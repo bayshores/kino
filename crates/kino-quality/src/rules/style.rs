@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use kino_anim::media_playback_range;
 use kino_schema::CueKind;
 
-use crate::check_view::{box_at, runs, sec, CheckView, ViewItem};
+use crate::check_view::{CheckView, ViewItem, box_at, runs, sec};
 use crate::techniques::{
     plate_changes, plates, pulses, technique_counts, techniques_used, text_entrances, transitions,
 };
@@ -142,20 +142,22 @@ pub fn check_few_techniques(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Fi
     let designed: Vec<&String> = used.keys().filter(|t| is_designed_technique(t)).collect();
     let min_needed = if view.duration >= 70.0 { 2 } else { 1 };
     if designed.len() < min_needed {
-        return vec![Finding::new(
-            "few_techniques",
-            Severity::Warn,
-            format!(
-                "Video uses {} designed techniques (need at least {} for {:.0}s runtime).",
-                designed.len(),
-                min_needed,
-                view.duration
-            ),
-        )
-        .with_measured(format!("{}", designed.len()), format!(">= {}", min_needed))
-        .with_fix(FixSpec::hint(
-            "Introduce a signature visual device or designed move and repeat it as a motif.",
-        ))];
+        return vec![
+            Finding::new(
+                "few_techniques",
+                Severity::Warn,
+                format!(
+                    "Video uses {} designed techniques (need at least {} for {:.0}s runtime).",
+                    designed.len(),
+                    min_needed,
+                    view.duration
+                ),
+            )
+            .with_measured(format!("{}", designed.len()), format!(">= {}", min_needed))
+            .with_fix(FixSpec::hint(
+                "Introduce a signature visual device or designed move and repeat it as a motif.",
+            )),
+        ];
     }
     Vec::new()
 }
@@ -289,7 +291,9 @@ pub fn check_technique_repeat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<F
                     ),
                 )
                 .with_measured(format!("{}x", cnt), format!("<= {}x", accent_limit))
-                .with_fix(FixSpec::hint("Reserve loud accents for the strongest hits.")),
+                .with_fix(FixSpec::hint(
+                    "Reserve loud accents for the strongest hits.",
+                )),
             );
         }
     }
@@ -355,20 +359,22 @@ pub fn check_metronome(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding
     let max_l = lens.iter().copied().fold(0.0_f64, f64::max);
     let spread = (max_l - min_l) / min_l.max(0.01);
     if spread < 0.20 {
-        return vec![Finding::new(
-            "metronome",
-            Severity::Warn,
-            format!(
-                "Shot lengths vary by only {:.0}% ({:.2}s to {:.2}s, target >= 20% spread).",
-                spread * 100.0,
-                min_l,
-                max_l
-            ),
-        )
-        .with_measured(format!("{:.0}%", spread * 100.0), ">= 20%")
-        .with_fix(FixSpec::hint(
-            "Break the metronome by pairing shorter cuts with a longer hold.",
-        ))];
+        return vec![
+            Finding::new(
+                "metronome",
+                Severity::Warn,
+                format!(
+                    "Shot lengths vary by only {:.0}% ({:.2}s to {:.2}s, target >= 20% spread).",
+                    spread * 100.0,
+                    min_l,
+                    max_l
+                ),
+            )
+            .with_measured(format!("{:.0}%", spread * 100.0), ">= 20%")
+            .with_fix(FixSpec::hint(
+                "Break the metronome by pairing shorter cuts with a longer hold.",
+            )),
+        ];
     }
     Vec::new()
 }
@@ -391,12 +397,14 @@ pub fn check_cut_motivation(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
     let mut word_edges: Vec<f64> = Vec::new();
     for entry in &ctx.speech {
         if let (Some(tr), Some(layer)) = (entry.transcript.as_ref(), view.layer_of(&entry.layer_id))
-            && layer.visible && layer.volume > 0.01 {
-                for w in kino_audio_plan::speech::speech_words(&view.scene, &[layer], tr) {
-                    word_edges.push(w.start);
-                    word_edges.push(w.end);
-                }
+            && layer.visible
+            && layer.volume > 0.01
+        {
+            for w in kino_audio_plan::speech::speech_words(&view.scene, &[layer], tr) {
+                word_edges.push(w.start);
+                word_edges.push(w.end);
             }
+        }
     }
 
     let mut unmotivated = 0usize;
@@ -410,10 +418,9 @@ pub fn check_cut_motivation(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
             .unwrap_or(false);
         let on_word = word_edges.iter().any(|&we| (we - ct).abs() <= 0.10);
         let idx = view.frame_at(ct);
-        let on_motion = view
-            .items
-            .iter()
-            .any(|it| it.samples.opacity[idx] >= 0.25 && view.speed_at(it, idx) >= view.width * 0.25);
+        let on_motion = view.items.iter().any(|it| {
+            it.samples.opacity[idx] >= 0.25 && view.speed_at(it, idx) >= view.width * 0.25
+        });
         if !on_cue && !on_grid && !on_word && !on_motion {
             unmotivated += 1;
         }
@@ -421,20 +428,22 @@ pub fn check_cut_motivation(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
 
     let share = unmotivated as f64 / cut_times.len() as f64;
     if share > 0.40 {
-        return vec![Finding::new(
-            "cut_motivation",
-            Severity::Warn,
-            format!(
-                "{} of {} cuts ({:.0}%) land off-beat and off-action (limit 40%).",
-                unmotivated,
-                cut_times.len(),
-                share * 100.0
-            ),
-        )
-        .with_measured(format!("{:.0}%", share * 100.0), "<= 40%")
-        .with_fix(FixSpec::hint(
-            "Align cuts to beats, speech pauses, or peaks of visible motion.",
-        ))];
+        return vec![
+            Finding::new(
+                "cut_motivation",
+                Severity::Warn,
+                format!(
+                    "{} of {} cuts ({:.0}%) land off-beat and off-action (limit 40%).",
+                    unmotivated,
+                    cut_times.len(),
+                    share * 100.0
+                ),
+            )
+            .with_measured(format!("{:.0}%", share * 100.0), "<= 40%")
+            .with_fix(FixSpec::hint(
+                "Align cuts to beats, speech pauses, or peaks of visible motion.",
+            )),
+        ];
     }
     Vec::new()
 }
@@ -443,16 +452,21 @@ pub fn check_cut_motivation(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
 pub fn check_beat_kick(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let p = pulses(view);
     if p.len() > 5 {
-        return vec![Finding::new(
-            "beat_kick",
-            Severity::Warn,
-            format!("{} identical small scale kicks detected (limit 5).", p.len()),
-        )
-        .with_time(p[5].at)
-        .with_measured(format!("{}", p.len()), "<= 5")
-        .with_fix(FixSpec::hint(
-            "Keep beat kicks for key accents instead of pulsing every beat.",
-        ))];
+        return vec![
+            Finding::new(
+                "beat_kick",
+                Severity::Warn,
+                format!(
+                    "{} identical small scale kicks detected (limit 5).",
+                    p.len()
+                ),
+            )
+            .with_time(p[5].at)
+            .with_measured(format!("{}", p.len()), "<= 5")
+            .with_fix(FixSpec::hint(
+                "Keep beat kicks for key accents instead of pulsing every beat.",
+            )),
+        ];
     }
     Vec::new()
 }
@@ -497,7 +511,11 @@ pub fn check_flat_sections(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Fin
         }
         stats.push((
             cut_rate,
-            if spd_n > 0 { spd_sum / spd_n as f64 } else { 0.0 },
+            if spd_n > 0 {
+                spd_sum / spd_n as f64
+            } else {
+                0.0
+            },
             has_pic,
             if scale_n > 0 {
                 scale_sum / scale_n as f64
@@ -638,19 +656,21 @@ pub fn check_deck_unused(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
     let used = techniques_used(view);
     let hit = active.iter().filter(|&&tag| used.contains_key(tag)).count();
     if hit * 2 < active.len() {
-        return vec![Finding::new(
-            "deck_unused",
-            Severity::Info,
-            format!(
-                "Only {} of {} active deck techniques appear in the edit.",
-                hit,
-                active.len()
-            ),
-        )
-        .with_measured(format!("{}/{}", hit, active.len()), ">= 50%")
-        .with_fix(FixSpec::hint(
-            "Use more of the selected creative deck cards or swap out unused ones.",
-        ))];
+        return vec![
+            Finding::new(
+                "deck_unused",
+                Severity::Info,
+                format!(
+                    "Only {} of {} active deck techniques appear in the edit.",
+                    hit,
+                    active.len()
+                ),
+            )
+            .with_measured(format!("{}/{}", hit, active.len()), ">= 50%")
+            .with_fix(FixSpec::hint(
+                "Use more of the selected creative deck cards or swap out unused ones.",
+            )),
+        ];
     }
     Vec::new()
 }
@@ -678,7 +698,10 @@ pub fn check_busy_edit(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding
         })
         .collect();
     if text_looks.len() > 2 {
-        reasons.push(format!("{} distinct text looks (limit 2)", text_looks.len()));
+        reasons.push(format!(
+            "{} distinct text looks (limit 2)",
+            text_looks.len()
+        ));
     }
     let shot_count = plates(view).len();
     if shot_count >= 5 && (view.moves.len() as f64 / shot_count as f64) > 0.40 {
@@ -688,14 +711,16 @@ pub fn check_busy_edit(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding
         ));
     }
     if !reasons.is_empty() {
-        return vec![Finding::new(
-            "busy_edit",
-            Severity::Info,
-            format!("Edit may feel cluttered: {}.", reasons.join("; ")),
-        )
-        .with_fix(FixSpec::hint(
-            "Simplify to a tight vocabulary of 2 to 3 devices and 1 to 2 text looks.",
-        ))];
+        return vec![
+            Finding::new(
+                "busy_edit",
+                Severity::Info,
+                format!("Edit may feel cluttered: {}.", reasons.join("; ")),
+            )
+            .with_fix(FixSpec::hint(
+                "Simplify to a tight vocabulary of 2 to 3 devices and 1 to 2 text looks.",
+            )),
+        ];
     }
     Vec::new()
 }
@@ -704,11 +729,7 @@ fn filter_look(name: &str) -> Option<&str> {
     let rest = name.strip_prefix("Filter ")?;
     let mut parts = rest.splitn(2, ' ');
     let look = parts.next()?;
-    if look.is_empty()
-        || !look
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b == b'-')
-    {
+    if look.is_empty() || !look.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
         return None;
     }
     if let Some(tail) = parts.next()
@@ -754,7 +775,9 @@ pub fn check_restraint(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
             continue;
         }
         for u in uses {
-            if !change_times.iter().any(|&at| (at - u.at).abs() <= AT_CHANGE)
+            if !change_times
+                .iter()
+                .any(|&at| (at - u.at).abs() <= AT_CHANGE)
                 && !trans_list
                     .iter()
                     .any(|tr| tr.tag == Some(tag.as_str()) && (tr.at - u.at).abs() <= AT_CHANGE)
@@ -1009,7 +1032,9 @@ pub fn check_effect_fit(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findin
         let motivated = cues
             .iter()
             .any(|&ct| ef.start <= ct + 0.01 && ct - ef.start <= two_frames)
-            || cut_times.iter().any(|&ct| (ct - ef.start).abs() <= two_frames);
+            || cut_times
+                .iter()
+                .any(|&ct| (ct - ef.start).abs() <= two_frames);
         if !motivated {
             out.push(
                 Finding::new(
@@ -1039,7 +1064,9 @@ pub fn check_effect_fit(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findin
                 )
                 .with_item(ef.item_id.clone())
                 .with_time(ef.start)
-                .with_fix(FixSpec::hint("Move the effect out of the rest onto the return cue.")),
+                .with_fix(FixSpec::hint(
+                    "Move the effect out of the rest onto the return cue.",
+                )),
             );
         }
     }
@@ -1097,9 +1124,7 @@ pub fn check_signature_missing(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
             matches!(it.kind.as_str(), "video" | "image" | "script")
                 && view.covers_frame(it)
                 && (0..view.times.len()).any(|i| {
-                    view.times[i] >= r.from
-                        && view.times[i] <= r.to
-                        && it.samples.opacity[i] >= 0.4
+                    view.times[i] >= r.from && view.times[i] <= r.to && it.samples.opacity[i] >= 0.4
                 })
         });
         if has_move || has_full_media {

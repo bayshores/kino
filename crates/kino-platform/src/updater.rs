@@ -505,13 +505,7 @@ mod tests {
 
     #[tokio::test]
     async fn sparkle_updater_reports_honestly_without_linked_framework() {
-        let updater = SparkleUpdater::new(
-            "0.2.0",
-            true,
-            false,
-            true,
-            SparkleFeedConfig::default(),
-        );
+        let updater = SparkleUpdater::new("0.2.0", true, false, true, SparkleFeedConfig::default());
         // When running under KINO_NO_OUTSIDE=1 it is disabled; otherwise without Sparkle.framework
         // it returns Unavailable rather than faking success.
         let res = updater.check_for_updates().await;

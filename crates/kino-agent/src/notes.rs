@@ -5,15 +5,17 @@
 
 use chrono::Utc;
 use kino_store::{
-    ApprovalAnswer, ApprovedRunReply, CommentActor, NewCommentInput, MAX_BOARDS, MAX_NOTES,
-    MAX_STOPS,
+    ApprovalAnswer, ApprovedRunReply, CommentActor, MAX_BOARDS, MAX_NOTES, MAX_STOPS,
+    NewCommentInput,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::reactions::{mark_reactions_read, record_reactions, summarize_reactions};
-use crate::tries::{create_try_round, list_tries, pick_try_option, record_judge_pair, summary_lines};
-use crate::types::{AgentError, CallerContext, ToolResponse};
 use crate::AgentService;
+use crate::reactions::{mark_reactions_read, record_reactions, summarize_reactions};
+use crate::tries::{
+    create_try_round, list_tries, pick_try_option, record_judge_pair, summary_lines,
+};
+use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// All 23 canonical `notes` actions.
 pub const NOTES_ACTIONS: [&str; 23] = [
@@ -99,7 +101,10 @@ fn author_name(input: &Value, caller: &CallerContext) -> String {
 
 async fn emit_project_event(svc: &AgentService, project_id: &str, event: Value) -> Value {
     svc.emit_event(event.clone());
-    let _ = svc.agent_state().record_event(project_id, event.clone()).await;
+    let _ = svc
+        .agent_state()
+        .record_event(project_id, event.clone())
+        .await;
     event
 }
 
@@ -544,7 +549,10 @@ async fn action_hold(
     Ok(ToolResponse::ok(
         json!({ "hold": hold, "releasedProjects": released }),
         if on {
-            format!("Agent writes held ({}).", if note.is_empty() { "no note" } else { note })
+            format!(
+                "Agent writes held ({}).",
+                if note.is_empty() { "no note" } else { note }
+            )
         } else {
             "Agent write hold released.".to_string()
         },
@@ -565,7 +573,10 @@ async fn action_approval_decision(
         .or_else(|| input.get("text"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    let always = input.get("always").and_then(Value::as_bool).unwrap_or(false);
+    let always = input
+        .get("always")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     // First check dashboard approval queue (Q1, Q2, ...).
     if svc.dashboard_state().get_approval(id).is_some() {
@@ -1095,7 +1106,9 @@ async fn action_set_plan(
     let plan = svc
         .agent_state()
         .update(project_id, |state| {
-            let mut steps: Vec<Value> = if let Some(arr) = input.get("steps").and_then(Value::as_array) {
+            let mut steps: Vec<Value> = if let Some(arr) =
+                input.get("steps").and_then(Value::as_array)
+            {
                 arr.iter()
                     .take(12)
                     .filter_map(|item| match item {

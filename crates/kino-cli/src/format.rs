@@ -4,7 +4,7 @@
 use kino_agent::{ToolResponse, ToolVerb};
 use serde_json::{Map, Value};
 
-use crate::verb_parser::{guess_note, ListGuess};
+use crate::verb_parser::{ListGuess, guess_note};
 
 /// A top `next:` line longer than this prints only the tool name; the exact call stays on the last line.
 pub const FIRST_NEXT_MAX: usize = 300;

@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::CliError;
 
@@ -83,7 +83,11 @@ impl SingleClient {
         match self {
             Self::Claude => home.join(".claude").join("skills").join("kino"),
             Self::Codex => home.join(".agents").join("skills").join("kino"),
-            Self::Agy => home.join(".gemini").join("config").join("skills").join("kino"),
+            Self::Agy => home
+                .join(".gemini")
+                .join("config")
+                .join("skills")
+                .join("kino"),
         }
     }
 }
@@ -211,7 +215,11 @@ impl SetupReport {
 
         if self.dry_run {
             lines.push("(--dry-run: nothing changed)".to_string());
-        } else if self.steps.iter().all(|s| s.status == StepStatus::AlreadyDone) {
+        } else if self
+            .steps
+            .iter()
+            .all(|s| s.status == StepStatus::AlreadyDone)
+        {
             lines.push("Nothing to change.".to_string());
         } else if self.has_blocked() {
             lines.push(
@@ -364,7 +372,10 @@ fn handle_json_mcp(
         if let Some(Value::Object(servers)) = root_map.get_mut("mcpServers") {
             servers.remove("kino");
         }
-        let serialized = format!("{}\n", serde_json::to_string_pretty(&Value::Object(root_map)).unwrap());
+        let serialized = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&Value::Object(root_map)).unwrap()
+        );
         write_config_with_backup(target, serialized.as_bytes(), existed)?;
         return Ok(SetupStep {
             client,
@@ -431,7 +442,10 @@ fn handle_json_mcp(
         .as_object_mut()
         .unwrap()
         .insert("kino".to_string(), desired_entry);
-    let serialized = format!("{}\n", serde_json::to_string_pretty(&Value::Object(root_map)).unwrap());
+    let serialized = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&Value::Object(root_map)).unwrap()
+    );
     write_config_with_backup(target, serialized.as_bytes(), existed)?;
     Ok(SetupStep {
         client,

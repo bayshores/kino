@@ -11,28 +11,28 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
+use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use base64::Engine as _;
 use kino_schema::{
-    builtin_stage_themes, is_valid_stage_id, validate_stage_theme_manifest, StageThemeManifest,
     CURATED_PACK_REGISTRY, CURATED_STAGE_PACKS, STAGE_PACK_MAX_BYTES, STAGE_PACK_MAX_CATALOG_BYTES,
-    STAGE_PACK_MAX_FILES,
+    STAGE_PACK_MAX_FILES, StageThemeManifest, builtin_stage_themes, is_valid_stage_id,
+    validate_stage_theme_manifest,
 };
 use kino_store::ensure_private_dir;
 use lru::LruCache;
 use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 use zip::ZipArchive;
 
-use crate::auth::{authorize_request, require_owner, ApiError};
 use crate::ServerState;
+use crate::auth::{ApiError, authorize_request, require_owner};
 
 pub const STAGE_THEME_MAX_FILES: usize = STAGE_PACK_MAX_FILES;
 pub const STAGE_THEME_MAX_BYTES: usize = STAGE_PACK_MAX_BYTES;
@@ -56,7 +56,9 @@ pub fn allowed_asset_mime(filename: &str) -> Option<&'static str> {
 
 fn windows_reserved_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])$").expect("valid regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])$").expect("valid regex")
+    })
 }
 
 fn svg_tag_re() -> &'static Regex {
@@ -72,8 +74,7 @@ fn svg_script_re() -> &'static Regex {
 }
 
 fn has_control_char(s: &str) -> bool {
-    s.chars()
-        .any(|c| matches!(c as u32, 0x00..=0x1F | 0x7F))
+    s.chars().any(|c| matches!(c as u32, 0x00..=0x1F | 0x7F))
 }
 
 /// Validate a Stage Theme pack ID against schema rules and Windows reserved names.
@@ -474,9 +475,7 @@ impl StageThemeManager {
             });
         }
 
-        Err(ApiError::not_found(
-            "That stage theme asset was not found.",
-        ))
+        Err(ApiError::not_found("That stage theme asset was not found."))
     }
 
     /// Install a Stage Theme pack from a local folder into `<data_dir>/stage-themes/<id>`.
@@ -659,10 +658,7 @@ impl StageThemeManager {
         let raw_manifest: Value = serde_json::from_slice(manifest_bytes)
             .map_err(|_| ApiError::bad_request("Stage theme manifest.json is not valid JSON."))?;
         let manifest = validate_stage_theme_manifest(&raw_manifest).map_err(|errs| {
-            ApiError::bad_request(format!(
-                "Invalid stage theme manifest: {}",
-                errs.join(" ")
-            ))
+            ApiError::bad_request(format!("Invalid stage theme manifest: {}", errs.join(" ")))
         })?;
         validate_theme_id(&manifest.id)?;
         if let Some(exp) = expected_id
@@ -720,8 +716,8 @@ impl StageThemeManager {
                 fs::write(&target, bytes).map_err(|e| ApiError::internal(e.to_string()))?;
             }
             if let Some(src) = source_record {
-                let src_bytes = serde_json::to_vec(&src)
-                    .map_err(|e| ApiError::internal(e.to_string()))?;
+                let src_bytes =
+                    serde_json::to_vec(&src).map_err(|e| ApiError::internal(e.to_string()))?;
                 fs::write(staging_dir.join(".source.json"), src_bytes)
                     .map_err(|e| ApiError::internal(e.to_string()))?;
             }
@@ -736,9 +732,7 @@ impl StageThemeManager {
         let final_dir = themes_root.join(&manifest.id);
         let backup_dir = themes_root.join(format!(".backup-{}", Uuid::new_v4()));
         let had_existing = fs::symlink_metadata(&final_dir).is_ok();
-        if had_existing
-            && let Err(err) = fs::rename(&final_dir, &backup_dir)
-        {
+        if had_existing && let Err(err) = fs::rename(&final_dir, &backup_dir) {
             let _ = fs::remove_dir_all(&staging_dir);
             return Err(ApiError::internal(format!(
                 "Failed to replace existing stage theme: {err}"
@@ -783,8 +777,9 @@ impl StageThemeManager {
         }
         let themes_root = Self::user_themes_dir(data_dir);
         let target_dir = themes_root.join(safe_id);
-        let meta = fs::symlink_metadata(&target_dir)
-            .map_err(|_| ApiError::not_found(format!("Stage theme \"{safe_id}\" is not installed.")))?;
+        let meta = fs::symlink_metadata(&target_dir).map_err(|_| {
+            ApiError::not_found(format!("Stage theme \"{safe_id}\" is not installed."))
+        })?;
         if meta.file_type().is_symlink() || !meta.is_dir() {
             return Err(ApiError::bad_request(format!(
                 "Stage theme \"{safe_id}\" is not a removable pack folder."
@@ -902,11 +897,7 @@ fn read_source_json(pack_dir: &Path) -> Option<Value> {
     }
     let text = fs::read_to_string(&source_path).ok()?;
     let val: Value = serde_json::from_str(&text).ok()?;
-    if val.is_object() {
-        Some(val)
-    } else {
-        None
-    }
+    if val.is_object() { Some(val) } else { None }
 }
 
 fn collect_folder_files(
@@ -1071,7 +1062,10 @@ pub struct ServeFileOptions<'a> {
 }
 
 /// Parse a single HTTP `Range: bytes=start-end` header against `file_size`.
-pub(crate) fn parse_byte_range(range_header: &str, file_size: u64) -> Result<Option<(u64, u64)>, ()> {
+pub(crate) fn parse_byte_range(
+    range_header: &str,
+    file_size: u64,
+) -> Result<Option<(u64, u64)>, ()> {
     let Some(spec) = range_header.trim().strip_prefix("bytes=") else {
         return Ok(None);
     };
@@ -1160,7 +1154,9 @@ pub(crate) fn serve_regular_file(
         base_headers.insert(header::CONTENT_DISPOSITION, v);
     }
 
-    if let Some(inm) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok())
+    if let Some(inm) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
         && inm == computed_etag
     {
         let mut resp = Response::new(Body::empty());
@@ -1254,9 +1250,10 @@ pub async fn get_stage_theme_asset_handler(
     let access = authorize_request(&headers, None, &state).await?;
     require_owner(&access)?;
     let cfg = state.service.config();
-    let asset = state
-        .stage_themes
-        .resolve_asset(&cfg.data_dir, cfg.repo_root.as_deref(), &id, &file)?;
+    let asset =
+        state
+            .stage_themes
+            .resolve_asset(&cfg.data_dir, cfg.repo_root.as_deref(), &id, &file)?;
     serve_regular_file(
         &headers,
         method == Method::HEAD,
@@ -1312,11 +1309,7 @@ pub async fn install_stage_theme_handler(
         }
         state
             .stage_themes
-            .install_from_folder(
-                &cfg.data_dir,
-                cfg.repo_root.as_deref(),
-                Path::new(trimmed),
-            )
+            .install_from_folder(&cfg.data_dir, cfg.repo_root.as_deref(), Path::new(trimmed))
             .await?
     } else {
         return Err(ApiError::bad_request(
@@ -1503,10 +1496,7 @@ pub async fn install_stage_theme_pack_handler(
         .as_deref()
         .or_else(|| curated.map(|c| c.tag))
         .unwrap_or(CURATED_PACK_REGISTRY.default_tag);
-    let subpath_raw = payload
-        .path
-        .as_deref()
-        .or_else(|| curated.map(|c| c.path));
+    let subpath_raw = payload.path.as_deref().or_else(|| curated.map(|c| c.path));
 
     let repo = validate_github_repo(repo_raw)?;
     let tag = validate_github_tag(tag_raw)?;
@@ -1518,11 +1508,10 @@ pub async fn install_stage_theme_pack_handler(
 
     let url = format!("https://codeload.github.com/{repo}/zip/refs/tags/{tag}");
     let client = no_redirect_http_client()?;
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| ApiError::bad_request(format!("Could not download stage theme pack: {e}")))?;
+    let resp =
+        client.get(&url).send().await.map_err(|e| {
+            ApiError::bad_request(format!("Could not download stage theme pack: {e}"))
+        })?;
     if !resp.status().is_success() {
         return Err(ApiError::bad_request(format!(
             "Stage theme pack download failed with HTTP {}.",

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::decode::StereoAudio;
-use crate::dsp::{linear_to_db, AudioMixer};
+use crate::dsp::{AudioMixer, linear_to_db};
 use crate::{AudioError, OUTPUT_CHANNELS};
 
 /// Sample encoding for standalone WAV output.
@@ -58,7 +58,11 @@ pub struct FfmpegAudioExportOptions {
 
 impl FfmpegAudioExportOptions {
     /// Creates export options for `output_path` with `codec` and `duration_seconds`.
-    pub fn new(output_path: impl Into<PathBuf>, codec: ExportAudioCodec, duration_seconds: f64) -> Self {
+    pub fn new(
+        output_path: impl Into<PathBuf>,
+        codec: ExportAudioCodec,
+        duration_seconds: f64,
+    ) -> Self {
         let ffmpeg_bin = std::env::var_os("KINO_FFMPEG")
             .or_else(|| std::env::var_os("OPEN_MOTION_FFMPEG"))
             .map(PathBuf::from)
@@ -257,7 +261,12 @@ pub fn stream_export_to_ffmpeg(
             .take()
             .ok_or_else(|| AudioError::Audio("ffmpeg stdin pipe unavailable".to_string()))?;
         let mut buffered = BufWriter::new(stdin);
-        stream_mixer_f32le(mixer, opts.duration_seconds, opts.block_frames, &mut buffered)?
+        stream_mixer_f32le(
+            mixer,
+            opts.duration_seconds,
+            opts.block_frames,
+            &mut buffered,
+        )?
     }; // Drop stdin to signal EOF to ffmpeg.
 
     let output = child.wait_with_output()?;

@@ -12,7 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use kino_schema::{create_document, create_layer_with_id, create_scene_with_id, LayerType};
+use kino_schema::{LayerType, create_document, create_layer_with_id, create_scene_with_id};
 use kino_store::{
     CommentActor, NewCommentInput, ProjectStore, SaveEasingInput, UpdateProjectOptions,
 };

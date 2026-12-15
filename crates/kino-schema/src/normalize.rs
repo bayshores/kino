@@ -9,15 +9,16 @@ use std::sync::OnceLock;
 use regex_lite::Regex;
 use serde_json::{Map, Value};
 
+use crate::SchemaError;
 use crate::animation::EasingSpec;
 use crate::board::normalize_board_value;
 use crate::document::Document;
-use crate::fps::{FrameRate, FPS_HELP};
-use crate::layer::{create_layer_with_id, LayerType};
+use crate::fps::{FPS_HELP, FrameRate};
+use crate::layer::{LayerType, create_layer_with_id};
 use crate::limits::{
-    DOCUMENT_VERSION, HIGHPASS_MAX, HIGHPASS_MIN, LETTERBOX_MAX, LETTERBOX_MIN,
-    LETTER_SPACING_LIMIT, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, LOWPASS_MIN, LOWPASS_OPEN,
-    MAX_ANIMATIONS_PER_LAYER, MAX_ANIMATIONS_TOTAL, MAX_ANIMATION_GROUP_DEPTH, MAX_ANIMATION_KEYS,
+    DOCUMENT_VERSION, HIGHPASS_MAX, HIGHPASS_MIN, LETTER_SPACING_LIMIT, LETTERBOX_MAX,
+    LETTERBOX_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, LOWPASS_MIN, LOWPASS_OPEN,
+    MAX_ANIMATION_GROUP_DEPTH, MAX_ANIMATION_KEYS, MAX_ANIMATIONS_PER_LAYER, MAX_ANIMATIONS_TOTAL,
     MAX_ASSERTIONS, MAX_BRANDS, MAX_CANVAS_COORDINATE, MAX_CLIP_LINKS, MAX_COMPONENT_DEPTH,
     MAX_COMPONENT_PATH_SEGMENTS, MAX_COORDINATE, MAX_CUES, MAX_DIMENSION, MAX_DOCUMENT_BYTES,
     MAX_LAYERS_PER_SCENE, MAX_LAYERS_TOTAL, MAX_MEDIA_FRAME_RATE, MAX_MEDIA_SECONDS,
@@ -36,7 +37,6 @@ use crate::validate::{
     require_color, require_font_source, require_id, require_integer, require_number,
     require_object, require_string, script_url_regex, validate_json_tree,
 };
-use crate::SchemaError;
 
 struct Counters {
     scene_ids: HashSet<String>,
@@ -103,7 +103,12 @@ pub fn parse_document_value(raw: Value) -> Result<Document, SchemaError> {
             }
             arr
         }
-        _ => return Err(SchemaError::validation("document.scenes", "must be an array")),
+        _ => {
+            return Err(SchemaError::validation(
+                "document.scenes",
+                "must be an array",
+            ));
+        }
     };
 
     let mut counters = Counters::new();
@@ -199,11 +204,17 @@ fn normalize_scene_value(
     let raw_obj = require_object(&raw, &path)?;
 
     let mut scene = Map::new();
-    scene.insert("name".to_string(), Value::String(format!("Scene {}", index + 1)));
+    scene.insert(
+        "name".to_string(),
+        Value::String(format!("Scene {}", index + 1)),
+    );
     scene.insert("width".to_string(), serde_json::json!(640.0));
     scene.insert("height".to_string(), serde_json::json!(360.0));
     scene.insert("duration".to_string(), serde_json::json!(4.0));
-    scene.insert("background".to_string(), Value::String("#ffffff".to_string()));
+    scene.insert(
+        "background".to_string(),
+        Value::String("#ffffff".to_string()),
+    );
     scene.insert("backgroundEnabled".to_string(), Value::Bool(true));
     scene.insert("backgroundAnimations".to_string(), Value::Array(Vec::new()));
     scene.insert("isComponent".to_string(), Value::Bool(false));
@@ -263,9 +274,24 @@ fn normalize_scene_value(
         }
     }
 
-    let width = require_number(scene.get("width"), &format!("{path}.width"), 1.0, MAX_DIMENSION)?;
-    let height = require_number(scene.get("height"), &format!("{path}.height"), 1.0, MAX_DIMENSION)?;
-    let duration = require_number(scene.get("duration"), &format!("{path}.duration"), 0.001, MAX_TIME)?;
+    let width = require_number(
+        scene.get("width"),
+        &format!("{path}.width"),
+        1.0,
+        MAX_DIMENSION,
+    )?;
+    let height = require_number(
+        scene.get("height"),
+        &format!("{path}.height"),
+        1.0,
+        MAX_DIMENSION,
+    )?;
+    let duration = require_number(
+        scene.get("duration"),
+        &format!("{path}.duration"),
+        0.001,
+        MAX_TIME,
+    )?;
     let background = normalize_paint_value(
         scene.get("background").unwrap_or(&Value::Null),
         &format!("{path}.background"),
@@ -315,7 +341,9 @@ fn normalize_scene_value(
     if counters.animation_ids.len() - before_bg_ids > MAX_ANIMATIONS_PER_LAYER {
         return Err(SchemaError::validation(
             format!("{path}.backgroundAnimations"),
-            format!("cannot contain more than {MAX_ANIMATIONS_PER_LAYER} operations including group members"),
+            format!(
+                "cannot contain more than {MAX_ANIMATIONS_PER_LAYER} operations including group members"
+            ),
         ));
     }
     scene.insert(
@@ -326,12 +354,13 @@ fn normalize_scene_value(
     let is_component = require_bool(scene.get("isComponent"), &format!("{path}.isComponent"))?;
     scene.insert("isComponent".to_string(), Value::Bool(is_component));
     if let Some(cp) = scene.get("componentPlayback")
-        && !matches!(cp.as_str(), Some("content" | "scene")) {
-            return Err(SchemaError::validation(
-                format!("{path}.componentPlayback"),
-                "must be content or scene",
-            ));
-        }
+        && !matches!(cp.as_str(), Some("content" | "scene"))
+    {
+        return Err(SchemaError::validation(
+            format!("{path}.componentPlayback"),
+            "must be content or scene",
+        ));
+    }
 
     let raw_layers = require_array(
         scene.get("layers").unwrap_or(&Value::Null),
@@ -464,12 +493,13 @@ fn normalize_layer_value(
     }
 
     if let Some(lso) = raw_obj.get("legacyStyleOverrides")
-        && (layer_type != LayerType::Component || lso.as_bool() != Some(true)) {
-            return Err(SchemaError::validation(
-                format!("{path}.legacyStyleOverrides"),
-                "is only a migration marker on component instances",
-            ));
-        }
+        && (layer_type != LayerType::Component || lso.as_bool() != Some(true))
+    {
+        return Err(SchemaError::validation(
+            format!("{path}.legacyStyleOverrides"),
+            "is only a migration marker on component instances",
+        ));
+    }
 
     // Key legacy normalization: missing mediaFreeze -> "both" on video layers, null -> "none".
     match raw_obj.get("mediaFreeze") {
@@ -521,14 +551,54 @@ fn normalize_layer_value(
     }
 
     // Geometry & transform
-    require_number(layer.get("x"), &format!("{path}.x"), -MAX_COORDINATE, MAX_COORDINATE)?;
-    require_number(layer.get("y"), &format!("{path}.y"), -MAX_COORDINATE, MAX_COORDINATE)?;
-    require_number(layer.get("width"), &format!("{path}.width"), 0.001, MAX_DIMENSION)?;
-    require_number(layer.get("height"), &format!("{path}.height"), 0.001, MAX_DIMENSION)?;
-    require_number(layer.get("rotation"), &format!("{path}.rotation"), -360_000.0, 360_000.0)?;
-    require_number(layer.get("scaleX"), &format!("{path}.scaleX"), -1_000.0, 1_000.0)?;
-    require_number(layer.get("scaleY"), &format!("{path}.scaleY"), -1_000.0, 1_000.0)?;
-    require_number(layer.get("skewX"), &format!("{path}.skewX"), -89.999, 89.999)?;
+    require_number(
+        layer.get("x"),
+        &format!("{path}.x"),
+        -MAX_COORDINATE,
+        MAX_COORDINATE,
+    )?;
+    require_number(
+        layer.get("y"),
+        &format!("{path}.y"),
+        -MAX_COORDINATE,
+        MAX_COORDINATE,
+    )?;
+    require_number(
+        layer.get("width"),
+        &format!("{path}.width"),
+        0.001,
+        MAX_DIMENSION,
+    )?;
+    require_number(
+        layer.get("height"),
+        &format!("{path}.height"),
+        0.001,
+        MAX_DIMENSION,
+    )?;
+    require_number(
+        layer.get("rotation"),
+        &format!("{path}.rotation"),
+        -360_000.0,
+        360_000.0,
+    )?;
+    require_number(
+        layer.get("scaleX"),
+        &format!("{path}.scaleX"),
+        -1_000.0,
+        1_000.0,
+    )?;
+    require_number(
+        layer.get("scaleY"),
+        &format!("{path}.scaleY"),
+        -1_000.0,
+        1_000.0,
+    )?;
+    require_number(
+        layer.get("skewX"),
+        &format!("{path}.skewX"),
+        -89.999,
+        89.999,
+    )?;
 
     match layer.get("skewY") {
         None | Some(Value::Null) => {
@@ -571,7 +641,12 @@ fn normalize_layer_value(
                     ));
                 }
                 if key == "perspective" {
-                    require_number(Some(v), &format!("{path}.{key}"), PERSPECTIVE_MIN, PERSPECTIVE_MAX)?;
+                    require_number(
+                        Some(v),
+                        &format!("{path}.{key}"),
+                        PERSPECTIVE_MIN,
+                        PERSPECTIVE_MAX,
+                    )?;
                 } else {
                     require_number(Some(v), &format!("{path}.{key}"), -TILT_LIMIT, TILT_LIMIT)?;
                 }
@@ -580,7 +655,10 @@ fn normalize_layer_value(
     }
 
     require_number(layer.get("opacity"), &format!("{path}.opacity"), 0.0, 1.0)?;
-    let fill = normalize_paint_value(layer.get("fill").unwrap_or(&Value::Null), &format!("{path}.fill"))?;
+    let fill = normalize_paint_value(
+        layer.get("fill").unwrap_or(&Value::Null),
+        &format!("{path}.fill"),
+    )?;
     layer.insert("fill".to_string(), fill);
     require_bool(layer.get("fillEnabled"), &format!("{path}.fillEnabled"))?;
     let stroke = normalize_paint_value(
@@ -588,7 +666,12 @@ fn normalize_layer_value(
         &format!("{path}.stroke"),
     )?;
     layer.insert("stroke".to_string(), stroke);
-    require_number(layer.get("strokeWidth"), &format!("{path}.strokeWidth"), 0.0, 10_000.0)?;
+    require_number(
+        layer.get("strokeWidth"),
+        &format!("{path}.strokeWidth"),
+        0.0,
+        10_000.0,
+    )?;
     if !matches!(
         layer.get("strokeAlign").and_then(Value::as_str),
         Some("center" | "inside" | "outside")
@@ -598,26 +681,47 @@ fn normalize_layer_value(
             "must be center, inside, or outside",
         ));
     }
-    require_number(layer.get("radius"), &format!("{path}.radius"), 0.0, MAX_DIMENSION)?;
+    require_number(
+        layer.get("radius"),
+        &format!("{path}.radius"),
+        0.0,
+        MAX_DIMENSION,
+    )?;
     if let Some(radii_val) = layer.get("cornerRadii")
-        && !radii_val.is_null() {
-            let radii = require_array(radii_val, &format!("{path}.cornerRadii"), 4)?;
-            if radii.len() != 4 {
-                return Err(SchemaError::validation(
-                    format!("{path}.cornerRadii"),
-                    "must be null or contain four corner radii",
-                ));
-            }
-            for (i, r) in radii.iter().enumerate() {
-                require_number(Some(r), &format!("{path}.cornerRadii[{i}]"), 0.0, MAX_DIMENSION)?;
-            }
+        && !radii_val.is_null()
+    {
+        let radii = require_array(radii_val, &format!("{path}.cornerRadii"), 4)?;
+        if radii.len() != 4 {
+            return Err(SchemaError::validation(
+                format!("{path}.cornerRadii"),
+                "must be null or contain four corner radii",
+            ));
         }
+        for (i, r) in radii.iter().enumerate() {
+            require_number(
+                Some(r),
+                &format!("{path}.cornerRadii[{i}]"),
+                0.0,
+                MAX_DIMENSION,
+            )?;
+        }
+    }
 
     require_number(layer.get("donut"), &format!("{path}.donut"), 0.0, 1.0)?;
     require_number(layer.get("sweep"), &format!("{path}.sweep"), 0.0, 1.0)?;
-    require_number(layer.get("startAngle"), &format!("{path}.startAngle"), -360_000.0, 360_000.0)?;
+    require_number(
+        layer.get("startAngle"),
+        &format!("{path}.startAngle"),
+        -360_000.0,
+        360_000.0,
+    )?;
     require_integer(layer.get("spikes"), &format!("{path}.spikes"), 0, 1_000)?;
-    require_number(layer.get("starThickness"), &format!("{path}.starThickness"), 0.0, 1.0)?;
+    require_number(
+        layer.get("starThickness"),
+        &format!("{path}.starThickness"),
+        0.0,
+        1.0,
+    )?;
     require_bool(layer.get("visible"), &format!("{path}.visible"))?;
     require_bool(layer.get("locked"), &format!("{path}.locked"))?;
     require_bool(layer.get("lockAspect"), &format!("{path}.lockAspect"))?;
@@ -632,7 +736,10 @@ fn normalize_layer_value(
         .and_then(Value::as_str)
         .filter(|s| blend_mode_regex().is_match(s))
         .ok_or_else(|| {
-            SchemaError::validation(format!("{path}.blendMode"), "must be a simple blend-mode name")
+            SchemaError::validation(
+                format!("{path}.blendMode"),
+                "must be a simple blend-mode name",
+            )
         })?;
     let _ = blend;
 
@@ -711,8 +818,18 @@ fn normalize_layer_value(
     for (idx, w) in windows.iter().enumerate() {
         let label = format!("{path}.playbackWindows[{idx}]");
         let wo = require_object(w, &label)?;
-        let start = require_number(wo.get("start"), &format!("{label}.start"), 0.0, MAX_TIME * 32.0)?;
-        require_number(wo.get("end"), &format!("{label}.end"), start, MAX_TIME * 32.0)?;
+        let start = require_number(
+            wo.get("start"),
+            &format!("{label}.start"),
+            0.0,
+            MAX_TIME * 32.0,
+        )?;
+        require_number(
+            wo.get("end"),
+            &format!("{label}.end"),
+            start,
+            MAX_TIME * 32.0,
+        )?;
         if !matches!(
             wo.get("visibility").and_then(Value::as_str),
             Some("during" | "before" | "after" | "both")
@@ -727,8 +844,16 @@ fn normalize_layer_value(
 
     // Component instance fields
     if layer_type == LayerType::Component {
-        require_id(layer.get("componentSceneId"), &format!("{path}.componentSceneId"))?;
-        require_number(layer.get("componentStart"), &format!("{path}.componentStart"), 0.0, MAX_TIME)?;
+        require_id(
+            layer.get("componentSceneId"),
+            &format!("{path}.componentSceneId"),
+        )?;
+        require_number(
+            layer.get("componentStart"),
+            &format!("{path}.componentStart"),
+            0.0,
+            MAX_TIME,
+        )?;
         require_bool(
             layer.get("componentBackgroundEnabled"),
             &format!("{path}.componentBackgroundEnabled"),
@@ -757,9 +882,10 @@ fn normalize_layer_value(
 
     // Shadow, stacked shadows, stacked strokes
     if let Some(shadow_val) = layer.get("shadow")
-        && !shadow_val.is_null() {
-            validate_shadow_value(shadow_val, &format!("{path}.shadow"))?;
-        }
+        && !shadow_val.is_null()
+    {
+        validate_shadow_value(shadow_val, &format!("{path}.shadow"))?;
+    }
     match layer.get("shadows").cloned() {
         None | Some(Value::Null) => {
             layer.remove("shadows");
@@ -780,10 +906,20 @@ fn normalize_layer_value(
                     let so = require_object(item, &at)?;
                     require_color(so.get("color"), &format!("{at}.color"))?;
                     if let Some(x) = so.get("x") {
-                        require_number(Some(x), &format!("{at}.x"), -SHADOW_OFFSET_LIMIT, SHADOW_OFFSET_LIMIT)?;
+                        require_number(
+                            Some(x),
+                            &format!("{at}.x"),
+                            -SHADOW_OFFSET_LIMIT,
+                            SHADOW_OFFSET_LIMIT,
+                        )?;
                     }
                     if let Some(y) = so.get("y") {
-                        require_number(Some(y), &format!("{at}.y"), -SHADOW_OFFSET_LIMIT, SHADOW_OFFSET_LIMIT)?;
+                        require_number(
+                            Some(y),
+                            &format!("{at}.y"),
+                            -SHADOW_OFFSET_LIMIT,
+                            SHADOW_OFFSET_LIMIT,
+                        )?;
                     }
                     if let Some(blur) = so.get("blur") {
                         require_number(Some(blur), &format!("{at}.blur"), 0.0, SHADOW_BLUR_LIMIT)?;
@@ -802,7 +938,11 @@ fn normalize_layer_value(
         Some(val) => {
             if !matches!(
                 layer_type,
-                LayerType::Rectangle | LayerType::Ellipse | LayerType::Star | LayerType::Path | LayerType::Text
+                LayerType::Rectangle
+                    | LayerType::Ellipse
+                    | LayerType::Star
+                    | LayerType::Path
+                    | LayerType::Text
             ) {
                 return Err(SchemaError::validation(
                     format!("{path}.strokes"),
@@ -832,7 +972,11 @@ fn normalize_layer_value(
     }
 
     // Text fields
-    let text_str = require_string(layer.get("text"), &format!("{path}.text"), MAX_STRING_LENGTH)?;
+    let text_str = require_string(
+        layer.get("text"),
+        &format!("{path}.text"),
+        MAX_STRING_LENGTH,
+    )?;
     if let Some(ranges_val) = layer.get("textStyleRanges").cloned() {
         if layer_type != LayerType::Text {
             return Err(SchemaError::validation(
@@ -844,9 +988,22 @@ fn normalize_layer_value(
     }
     require_string(layer.get("fontFamily"), &format!("{path}.fontFamily"), 256)?;
     require_font_source(layer.get("fontSource"), &format!("{path}.fontSource"))?;
-    require_number(layer.get("fontSize"), &format!("{path}.fontSize"), 0.1, 10_000.0)?;
-    require_number(layer.get("fontWeight"), &format!("{path}.fontWeight"), 1.0, 1_000.0)?;
-    if !matches!(layer.get("fontStyle").and_then(Value::as_str), Some("normal" | "italic")) {
+    require_number(
+        layer.get("fontSize"),
+        &format!("{path}.fontSize"),
+        0.1,
+        10_000.0,
+    )?;
+    require_number(
+        layer.get("fontWeight"),
+        &format!("{path}.fontWeight"),
+        1.0,
+        1_000.0,
+    )?;
+    if !matches!(
+        layer.get("fontStyle").and_then(Value::as_str),
+        Some("normal" | "italic")
+    ) {
         return Err(SchemaError::validation(
             format!("{path}.fontStyle"),
             "must be normal or italic",
@@ -907,16 +1064,20 @@ fn normalize_layer_value(
     }
 
     // Vector path fields
-    require_string(layer.get("path"), &format!("{path}.path"), MAX_STRING_LENGTH)?;
+    require_string(
+        layer.get("path"),
+        &format!("{path}.path"),
+        MAX_STRING_LENGTH,
+    )?;
     if let Some(cf) = layer.get("convertedFrom")
         && (layer_type != LayerType::Path
             || !matches!(cf.as_str(), Some("rectangle" | "ellipse" | "star")))
-        {
-            return Err(SchemaError::validation(
-                format!("{path}.convertedFrom"),
-                "must identify a rectangle, ellipse, or star converted to a path",
-            ));
-        }
+    {
+        return Err(SchemaError::validation(
+            format!("{path}.convertedFrom"),
+            "must identify a rectangle, ellipse, or star converted to a path",
+        ));
+    }
     if layer_type == LayerType::Path {
         if !matches!(
             layer.get("fillRule").and_then(Value::as_str),
@@ -942,9 +1103,24 @@ fn normalize_layer_value(
             "script URLs are not allowed",
         ));
     }
-    require_number(layer.get("mediaStart"), &format!("{path}.mediaStart"), 0.0, MAX_TIME)?;
-    let media_dur = require_number(layer.get("mediaDuration"), &format!("{path}.mediaDuration"), 0.0, MAX_TIME)?;
-    require_number(layer.get("mediaOffset"), &format!("{path}.mediaOffset"), 0.0, MAX_MEDIA_SECONDS)?;
+    require_number(
+        layer.get("mediaStart"),
+        &format!("{path}.mediaStart"),
+        0.0,
+        MAX_TIME,
+    )?;
+    let media_dur = require_number(
+        layer.get("mediaDuration"),
+        &format!("{path}.mediaDuration"),
+        0.0,
+        MAX_TIME,
+    )?;
+    require_number(
+        layer.get("mediaOffset"),
+        &format!("{path}.mediaOffset"),
+        0.0,
+        MAX_MEDIA_SECONDS,
+    )?;
     let media_src_dur = require_number(
         layer.get("mediaSourceDuration"),
         &format!("{path}.mediaSourceDuration"),
@@ -960,9 +1136,28 @@ fn normalize_layer_value(
             "must be none, first, last, or both",
         ));
     }
-    require_number(layer.get("volume"), &format!("{path}.volume"), 0.0, MAX_VOLUME)?;
-    normalize_optional_cutoff(&mut layer, "lowpass", LOWPASS_MIN, LOWPASS_OPEN, layer_type, path)?;
-    normalize_optional_cutoff(&mut layer, "highpass", HIGHPASS_MIN, HIGHPASS_MAX, layer_type, path)?;
+    require_number(
+        layer.get("volume"),
+        &format!("{path}.volume"),
+        0.0,
+        MAX_VOLUME,
+    )?;
+    normalize_optional_cutoff(
+        &mut layer,
+        "lowpass",
+        LOWPASS_MIN,
+        LOWPASS_OPEN,
+        layer_type,
+        path,
+    )?;
+    normalize_optional_cutoff(
+        &mut layer,
+        "highpass",
+        HIGHPASS_MIN,
+        HIGHPASS_MAX,
+        layer_type,
+        path,
+    )?;
     match layer.get("morphIn") {
         None | Some(Value::Null) => {
             layer.remove("morphIn");
@@ -996,9 +1191,20 @@ fn normalize_layer_value(
             }
         }
     } else {
-        require_string(layer.get("script"), &format!("{path}.script"), MAX_STRING_LENGTH)?;
-        require_array(layer.get("inputs").unwrap_or(&Value::Null), &format!("{path}.inputs"), 64)?;
-        require_object(layer.get("values").unwrap_or(&Value::Null), &format!("{path}.values"))?;
+        require_string(
+            layer.get("script"),
+            &format!("{path}.script"),
+            MAX_STRING_LENGTH,
+        )?;
+        require_array(
+            layer.get("inputs").unwrap_or(&Value::Null),
+            &format!("{path}.inputs"),
+            64,
+        )?;
+        require_object(
+            layer.get("values").unwrap_or(&Value::Null),
+            &format!("{path}.values"),
+        )?;
     }
 
     // Animations
@@ -1030,7 +1236,9 @@ fn normalize_layer_value(
     if counters.animation_ids.len() - before_ids > MAX_ANIMATIONS_PER_LAYER {
         return Err(SchemaError::validation(
             format!("{path}.animations"),
-            format!("cannot contain more than {MAX_ANIMATIONS_PER_LAYER} operations including group members"),
+            format!(
+                "cannot contain more than {MAX_ANIMATIONS_PER_LAYER} operations including group members"
+            ),
         ));
     }
     layer.insert("animations".to_string(), Value::Array(anims));
@@ -1064,7 +1272,10 @@ fn normalize_backdrop_style_on_layer(
         for (k, v) in obj {
             match k.as_str() {
                 "enabled" => {
-                    map.insert(k.clone(), Value::Bool(require_bool(Some(v), &format!("{path}.{key}.enabled"))?));
+                    map.insert(
+                        k.clone(),
+                        Value::Bool(require_bool(Some(v), &format!("{path}.{key}.enabled"))?),
+                    );
                 }
                 "radius" => {
                     let n = require_number(Some(v), &format!("{path}.{key}.radius"), 0.0, 100.0)?;
@@ -1098,7 +1309,10 @@ fn normalize_backdrop_style_on_layer(
         for (k, v) in obj {
             let bounds = match k.as_str() {
                 "enabled" => {
-                    map.insert(k.clone(), Value::Bool(require_bool(Some(v), &format!("{path}.{key}.enabled"))?));
+                    map.insert(
+                        k.clone(),
+                        Value::Bool(require_bool(Some(v), &format!("{path}.{key}.enabled"))?),
+                    );
                     continue;
                 }
                 "refraction" | "depth" | "dispersion" | "frost" | "blend" => (0.0, 100.0),
@@ -1159,8 +1373,14 @@ fn normalize_media_timing(
     path: &str,
 ) -> Result<(), SchemaError> {
     let timing_rules: [(&str, &[LayerType]); 6] = [
-        ("mediaSpeed", &[LayerType::Video, LayerType::Audio, LayerType::Image]),
-        ("mediaReverse", &[LayerType::Video, LayerType::Audio, LayerType::Image]),
+        (
+            "mediaSpeed",
+            &[LayerType::Video, LayerType::Audio, LayerType::Image],
+        ),
+        (
+            "mediaReverse",
+            &[LayerType::Video, LayerType::Audio, LayerType::Image],
+        ),
         ("mediaFrameRate", &[LayerType::Video, LayerType::Image]),
         ("mediaInterpolation", &[LayerType::Video]),
         ("mediaPitch", &[LayerType::Video, LayerType::Audio]),
@@ -1182,7 +1402,12 @@ fn normalize_media_timing(
         }
     }
     if let Some(v) = layer.get("mediaSpeed") {
-        require_number(Some(v), &format!("{path}.mediaSpeed"), MIN_MEDIA_SPEED, MAX_MEDIA_SPEED)?;
+        require_number(
+            Some(v),
+            &format!("{path}.mediaSpeed"),
+            MIN_MEDIA_SPEED,
+            MAX_MEDIA_SPEED,
+        )?;
     }
     if let Some(v) = layer.get("mediaFrameRate") {
         require_number(
@@ -1207,21 +1432,28 @@ fn normalize_media_timing(
         }
     }
     if let Some(v) = layer.get("mediaInterpolation")
-        && !matches!(v.as_str(), Some("nearest" | "blend" | "flow")) {
-            return Err(SchemaError::validation(
-                format!("{path}.mediaInterpolation"),
-                "must be nearest, blend, flow",
-            ));
-        }
+        && !matches!(v.as_str(), Some("nearest" | "blend" | "flow"))
+    {
+        return Err(SchemaError::validation(
+            format!("{path}.mediaInterpolation"),
+            "must be nearest, blend, flow",
+        ));
+    }
     if let Some(v) = layer.get("mediaPitch")
-        && !matches!(v.as_str(), Some("keep" | "follow")) {
-            return Err(SchemaError::validation(
-                format!("{path}.mediaPitch"),
-                "must be keep or follow",
-            ));
-        }
+        && !matches!(v.as_str(), Some("keep" | "follow"))
+    {
+        return Err(SchemaError::validation(
+            format!("{path}.mediaPitch"),
+            "must be keep or follow",
+        ));
+    }
     if let Some(v) = layer.get("mediaMotionBlur") {
-        require_number(Some(v), &format!("{path}.mediaMotionBlur"), 0.0, MAX_SHUTTER_ANGLE)?;
+        require_number(
+            Some(v),
+            &format!("{path}.mediaMotionBlur"),
+            0.0,
+            MAX_SHUTTER_ANGLE,
+        )?;
     }
     if let Some(v) = layer.get("mediaReverse") {
         let rev = require_bool(Some(v), &format!("{path}.mediaReverse"))?;
@@ -1277,9 +1509,24 @@ fn normalize_media_timing(
 fn validate_shadow_value(value: &Value, path: &str) -> Result<(), SchemaError> {
     let obj = require_object(value, path)?;
     require_color(obj.get("color"), &format!("{path}.color"))?;
-    require_number(obj.get("x"), &format!("{path}.x"), -SHADOW_OFFSET_LIMIT, SHADOW_OFFSET_LIMIT)?;
-    require_number(obj.get("y"), &format!("{path}.y"), -SHADOW_OFFSET_LIMIT, SHADOW_OFFSET_LIMIT)?;
-    require_number(obj.get("blur"), &format!("{path}.blur"), 0.0, SHADOW_BLUR_LIMIT)?;
+    require_number(
+        obj.get("x"),
+        &format!("{path}.x"),
+        -SHADOW_OFFSET_LIMIT,
+        SHADOW_OFFSET_LIMIT,
+    )?;
+    require_number(
+        obj.get("y"),
+        &format!("{path}.y"),
+        -SHADOW_OFFSET_LIMIT,
+        SHADOW_OFFSET_LIMIT,
+    )?;
+    require_number(
+        obj.get("blur"),
+        &format!("{path}.blur"),
+        0.0,
+        SHADOW_BLUR_LIMIT,
+    )?;
     Ok(())
 }
 
@@ -1291,7 +1538,12 @@ fn normalize_text_style_ranges(text: &str, value: &Value, path: &str) -> Result<
     for (idx, item) in arr.iter().enumerate() {
         let item_path = format!("{path}[{idx}]");
         let obj = require_object(item, &item_path)?;
-        let start = require_integer(obj.get("start"), &format!("{item_path}.start"), 0, utf16_len)?;
+        let start = require_integer(
+            obj.get("start"),
+            &format!("{item_path}.start"),
+            0,
+            utf16_len,
+        )?;
         let end = require_integer(obj.get("end"), &format!("{item_path}.end"), 0, utf16_len)?;
         if end < start {
             return Err(SchemaError::validation(
@@ -1300,7 +1552,10 @@ fn normalize_text_style_ranges(text: &str, value: &Value, path: &str) -> Result<
             ));
         }
         if start < prev_start {
-            return Err(SchemaError::validation(path, "ranges must be sorted by start offset"));
+            return Err(SchemaError::validation(
+                path,
+                "ranges must be sorted by start offset",
+            ));
         }
         if start < prev_end {
             return Err(SchemaError::validation(path, "ranges cannot overlap"));
@@ -1452,7 +1707,9 @@ fn normalize_animation_value(
             anim.remove("fromCurrent");
         }
         Some(v) if v.as_bool() == Some(true) => {
-            if anim.get("kind").and_then(Value::as_str) != Some("custom") || anim.contains_key("preset") {
+            if anim.get("kind").and_then(Value::as_str) != Some("custom")
+                || anim.contains_key("preset")
+            {
                 return Err(SchemaError::validation(
                     format!("{path}.fromCurrent"),
                     "requires a custom operation without preset metadata",
@@ -1552,10 +1809,30 @@ fn normalize_animation_value(
     match kind.as_str() {
         "hide" | "show" => {
             let forbidden = [
-                "duration", "easing", "intensity", "from", "to", "unit", "stagger", "delays",
-                "scatter", "range", "order", "orderSeed", "smoothing", "smoothingIntensity",
-                "textAnchor", "textClip", "anchor", "motionPath", "shadowChannels", "behavior",
-                "keys", "fill", "peak", "return",
+                "duration",
+                "easing",
+                "intensity",
+                "from",
+                "to",
+                "unit",
+                "stagger",
+                "delays",
+                "scatter",
+                "range",
+                "order",
+                "orderSeed",
+                "smoothing",
+                "smoothingIntensity",
+                "textAnchor",
+                "textClip",
+                "anchor",
+                "motionPath",
+                "shadowChannels",
+                "behavior",
+                "keys",
+                "fill",
+                "peak",
+                "return",
             ];
             for field in forbidden {
                 if anim.contains_key(field) {
@@ -1599,7 +1876,9 @@ fn normalize_animation_value(
             if start + effect_seconds > MAX_TIME || offset + start + effect_seconds > MAX_TIME {
                 return Err(SchemaError::validation(
                     path,
-                    format!("start plus the out and in effect durations cannot exceed {MAX_TIME} seconds"),
+                    format!(
+                        "start plus the out and in effect durations cannot exceed {MAX_TIME} seconds"
+                    ),
                 ));
             }
             anim.insert("out".to_string(), out_effect);
@@ -1613,8 +1892,12 @@ fn normalize_animation_value(
                     "a Counter needs a text layer",
                 ));
             }
-            let duration =
-                require_number(anim.get("duration"), &format!("{path}.duration"), 0.001, MAX_TIME)?;
+            let duration = require_number(
+                anim.get("duration"),
+                &format!("{path}.duration"),
+                0.001,
+                MAX_TIME,
+            )?;
             if start + duration > MAX_TIME {
                 return Err(SchemaError::validation(
                     path,
@@ -1627,7 +1910,11 @@ fn normalize_animation_value(
                 anim.insert("step".to_string(), serde_json::json!(1.0));
             }
             for f in ["from", "to", "step"] {
-                if !anim.get(f).and_then(Value::as_f64).is_some_and(f64::is_finite) {
+                if !anim
+                    .get(f)
+                    .and_then(Value::as_f64)
+                    .is_some_and(f64::is_finite)
+                {
                     return Err(SchemaError::validation(
                         format!("{path}.{f}"),
                         "must be a number",
@@ -1654,8 +1941,12 @@ fn normalize_animation_value(
                     "must name an effect",
                 ));
             }
-            let duration =
-                require_number(anim.get("duration"), &format!("{path}.duration"), 0.001, MAX_TIME)?;
+            let duration = require_number(
+                anim.get("duration"),
+                &format!("{path}.duration"),
+                0.001,
+                MAX_TIME,
+            )?;
             if start + duration > MAX_TIME {
                 return Err(SchemaError::validation(
                     path,
@@ -1665,7 +1956,10 @@ fn normalize_animation_value(
             let spec = effect_catalog().get(effect_key.as_str());
             let default_easing = spec.map_or("linear", |s| s.easing.as_str());
             if !anim.contains_key("easing") || anim.get("easing").is_some_and(Value::is_null) {
-                anim.insert("easing".to_string(), Value::String(default_easing.to_string()));
+                anim.insert(
+                    "easing".to_string(),
+                    Value::String(default_easing.to_string()),
+                );
             }
             normalize_easing_field(anim, path)?;
             match anim.get("intensity") {
@@ -1681,7 +1975,9 @@ fn normalize_animation_value(
                 .get("to")
                 .and_then(Value::as_object)
                 .cloned()
-                .ok_or_else(|| SchemaError::validation(format!("{path}.to"), "must be an object"))?;
+                .ok_or_else(|| {
+                    SchemaError::validation(format!("{path}.to"), "must be an object")
+                })?;
             let mut normalized_to = spec.map(|s| s.defaults.clone()).unwrap_or_default();
             for (k, v) in raw_to {
                 normalized_to.insert(k, v);
@@ -1709,7 +2005,9 @@ fn normalize_animation_value(
                 if !hold && spec.is_some_and(|s| s.kind == "ranged") {
                     return Err(SchemaError::validation(
                         format!("{path}.hold"),
-                        format!("hold is for value effects; {effect_key} draws only inside its window unless keepStill holds it"),
+                        format!(
+                            "hold is for value effects; {effect_key} draws only inside its window unless keepStill holds it"
+                        ),
                     ));
                 }
                 if hold {
@@ -1739,12 +2037,13 @@ fn normalize_animation_value(
                     ));
                 }
             } else if let Some(ks) = anim.get("keepStill")
-                && !matches!(ks.as_str(), Some("off" | "start" | "end" | "both")) {
-                    return Err(SchemaError::validation(
-                        format!("{path}.keepStill"),
-                        "must be off, start, end, or both",
-                    ));
-                }
+                && !matches!(ks.as_str(), Some("off" | "start" | "end" | "both"))
+            {
+                return Err(SchemaError::validation(
+                    format!("{path}.keepStill"),
+                    "must be off, start, end, or both",
+                ));
+            }
             Ok(raw)
         }
         "in" | "out" | "custom" => {
@@ -1754,8 +2053,12 @@ fn normalize_animation_value(
                     "effect and keepStill fields require kind effect",
                 ));
             }
-            let duration =
-                require_number(anim.get("duration"), &format!("{path}.duration"), 0.001, MAX_TIME)?;
+            let duration = require_number(
+                anim.get("duration"),
+                &format!("{path}.duration"),
+                0.001,
+                MAX_TIME,
+            )?;
             if start + duration > MAX_TIME {
                 return Err(SchemaError::validation(
                     path,
@@ -1809,9 +2112,10 @@ fn normalize_animation_value(
                         let mut kout = ko.clone();
                         if let Some(ease) = ko.get("ease") {
                             if !ease.is_null() {
-                                let normalized_ease = EasingSpec::from_value(ease).map_err(|m| {
-                                    SchemaError::validation(format!("{at}.ease"), m)
-                                })?;
+                                let normalized_ease =
+                                    EasingSpec::from_value(ease).map_err(|m| {
+                                        SchemaError::validation(format!("{at}.ease"), m)
+                                    })?;
                                 kout.insert("ease".to_string(), normalized_ease.to_value());
                             } else {
                                 kout.remove("ease");
@@ -1819,10 +2123,16 @@ fn normalize_animation_value(
                         }
                         normalized_keys.push(Value::Object(kout));
                     }
-                    if let Some(first_val) = normalized_keys.first().and_then(|k| k.get("value")).cloned() {
+                    if let Some(first_val) = normalized_keys
+                        .first()
+                        .and_then(|k| k.get("value"))
+                        .cloned()
+                    {
                         anim.insert("from".to_string(), first_val);
                     }
-                    if let Some(last_val) = normalized_keys.last().and_then(|k| k.get("value")).cloned() {
+                    if let Some(last_val) =
+                        normalized_keys.last().and_then(|k| k.get("value")).cloned()
+                    {
                         anim.insert("to".to_string(), last_val);
                     }
                     anim.insert("keys".to_string(), Value::Array(normalized_keys));
@@ -1904,18 +2214,23 @@ fn validate_components(scenes: &mut [Value]) -> Result<(), SchemaError> {
     // Clean invalid or duplicate bulkVariant references.
     let mut bulk_keys = HashSet::new();
     for scene in scenes.iter_mut() {
-        let sid = scene.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let sid = scene
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let remove = if let Some(bv) = scene.get("bulkVariant").and_then(Value::as_object) {
             let base = bv.get("baseSceneId").and_then(Value::as_str).unwrap_or("");
             let key = bv.get("key").and_then(Value::as_str).unwrap_or("");
-            base == sid || !scene_ids.contains(base) || !bulk_keys.insert((base.to_string(), key.to_string()))
+            base == sid
+                || !scene_ids.contains(base)
+                || !bulk_keys.insert((base.to_string(), key.to_string()))
         } else {
             false
         };
-        if remove
-            && let Some(obj) = scene.as_object_mut() {
-                obj.remove("bulkVariant");
-            }
+        if remove && let Some(obj) = scene.as_object_mut() {
+            obj.remove("bulkVariant");
+        }
     }
 
     // Build lookup of scene metadata for cycle/depth/size checks.
@@ -1924,16 +2239,31 @@ fn validate_components(scenes: &mut [Value]) -> Result<(), SchemaError> {
     let mut scene_info: SceneInfoMap = HashMap::with_capacity(scenes.len());
     let mut scene_layer_types: HashMap<String, HashMap<String, String>> = HashMap::new();
     for scene in scenes.iter() {
-        let sid = scene.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-        let is_comp = scene.get("isComponent").and_then(Value::as_bool).unwrap_or(false);
+        let sid = scene
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let is_comp = scene
+            .get("isComponent")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let w = scene.get("width").and_then(Value::as_f64).unwrap_or(640.0);
         let h = scene.get("height").and_then(Value::as_f64).unwrap_or(360.0);
         let mut comp_refs = Vec::new();
         let mut ltypes = HashMap::new();
         if let Some(layers) = scene.get("layers").and_then(Value::as_array) {
             for layer in layers {
-                let lid = layer.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                let ltype = layer.get("type").and_then(Value::as_str).unwrap_or("").to_string();
+                let lid = layer
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let ltype = layer
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 ltypes.insert(lid.clone(), ltype.clone());
                 if ltype == "component" {
                     let target = layer
@@ -2045,9 +2375,11 @@ fn validate_components(scenes: &mut [Value]) -> Result<(), SchemaError> {
                 lo.insert("width".to_string(), serde_json::json!(w));
                 lo.insert("height".to_string(), serde_json::json!(h));
             }
-            let legacy_styles = lo.remove("legacyStyleOverrides").and_then(|v| v.as_bool()) == Some(true);
+            let legacy_styles =
+                lo.remove("legacyStyleOverrides").and_then(|v| v.as_bool()) == Some(true);
             if let Some(overrides_val) = lo.get_mut("componentOverrides") {
-                let label = format!("document.scenes[{scene_idx}].layers[{layer_idx}].componentOverrides");
+                let label =
+                    format!("document.scenes[{scene_idx}].layers[{layer_idx}].componentOverrides");
                 let overrides_map = overrides_val.as_object_mut().ok_or_else(|| {
                     SchemaError::validation(
                         &label,
@@ -2057,14 +2389,18 @@ fn validate_components(scenes: &mut [Value]) -> Result<(), SchemaError> {
                 if overrides_map.len() > MAX_OVERRIDES_PER_INSTANCE {
                     return Err(SchemaError::validation(
                         &label,
-                        format!("cannot hold more than {MAX_OVERRIDES_PER_INSTANCE} component paths"),
+                        format!(
+                            "cannot hold more than {MAX_OVERRIDES_PER_INSTANCE} component paths"
+                        ),
                     ));
                 }
                 total_override_entries += overrides_map.len();
                 if total_override_entries > MAX_OVERRIDES_PER_DOCUMENT {
                     return Err(SchemaError::validation(
                         &label,
-                        format!("a document cannot hold more than {MAX_OVERRIDES_PER_DOCUMENT} component overrides"),
+                        format!(
+                            "a document cannot hold more than {MAX_OVERRIDES_PER_DOCUMENT} component overrides"
+                        ),
                     ));
                 }
                 let mut empty_paths = Vec::new();
@@ -2091,16 +2427,17 @@ fn validate_components(scenes: &mut [Value]) -> Result<(), SchemaError> {
                             "must be an object with at least one overridden property",
                         ));
                     }
-                    if legacy_styles && segments.len() == 1
+                    if legacy_styles
+                        && segments.len() == 1
                         && let Some(target_type) = scene_layer_types
                             .get(&target_id)
                             .and_then(|m| m.get(segments[0]))
-                        {
-                            strip_legacy_overrides_from_entry(entry, target_type);
-                            if entry.is_empty() {
-                                empty_paths.push(comp_path.clone());
-                            }
+                    {
+                        strip_legacy_overrides_from_entry(entry, target_type);
+                        if entry.is_empty() {
+                            empty_paths.push(comp_path.clone());
                         }
+                    }
                 }
                 for p in empty_paths {
                     overrides_map.remove(&p);
@@ -2148,7 +2485,14 @@ fn normalize_scene_finish(scene: &mut Map<String, Value>, path: &str) -> Result<
             Ok(())
         }
         Some(Value::Object(obj)) => {
-            let allowed = ["grain", "blackLift", "halation", "vignette", "soften", "haze"];
+            let allowed = [
+                "grain",
+                "blackLift",
+                "halation",
+                "vignette",
+                "soften",
+                "haze",
+            ];
             let mut out = Map::new();
             for (k, v) in obj {
                 if !allowed.contains(&k.as_str()) {
@@ -2179,7 +2523,10 @@ fn normalize_scene_finish(scene: &mut Map<String, Value>, path: &str) -> Result<
     }
 }
 
-fn normalize_scene_letterbox(scene: &mut Map<String, Value>, path: &str) -> Result<(), SchemaError> {
+fn normalize_scene_letterbox(
+    scene: &mut Map<String, Value>,
+    path: &str,
+) -> Result<(), SchemaError> {
     match scene.get("letterbox") {
         None | Some(Value::Null) | Some(Value::Bool(false)) => {
             scene.remove("letterbox");
@@ -2190,16 +2537,33 @@ fn normalize_scene_letterbox(scene: &mut Map<String, Value>, path: &str) -> Resu
             Ok(())
         }
         Some(v) => {
-            require_number(Some(v), &format!("{path}.letterbox"), LETTERBOX_MIN, LETTERBOX_MAX)?;
+            require_number(
+                Some(v),
+                &format!("{path}.letterbox"),
+                LETTERBOX_MIN,
+                LETTERBOX_MAX,
+            )?;
             Ok(())
         }
     }
 }
 
-fn normalize_quality_layer_fields(layer: &mut Map<String, Value>, path: &str) -> Result<(), SchemaError> {
+fn normalize_quality_layer_fields(
+    layer: &mut Map<String, Value>,
+    path: &str,
+) -> Result<(), SchemaError> {
     let roles = [
-        "headline", "subhead", "body", "caption", "cta", "label", "logo", "hero", "decor",
-        "background", "ui",
+        "headline",
+        "subhead",
+        "body",
+        "caption",
+        "cta",
+        "label",
+        "logo",
+        "hero",
+        "decor",
+        "background",
+        "ui",
     ];
     match layer.get("role") {
         None | Some(Value::Null) => {
@@ -2233,7 +2597,10 @@ fn normalize_quality_layer_fields(layer: &mut Map<String, Value>, path: &str) ->
     Ok(())
 }
 
-fn normalize_quality_scene_fields(scene: &mut Map<String, Value>, path: &str) -> Result<(), SchemaError> {
+fn normalize_quality_scene_fields(
+    scene: &mut Map<String, Value>,
+    path: &str,
+) -> Result<(), SchemaError> {
     match scene.get("rests").cloned() {
         None | Some(Value::Null) => {
             scene.remove("rests");
@@ -2245,7 +2612,8 @@ fn normalize_quality_scene_fields(scene: &mut Map<String, Value>, path: &str) ->
                 let at_path = format!("{path}.rests[{i}]");
                 let ro = require_object(item, &at_path)?;
                 let at = require_number(ro.get("at"), &format!("{at_path}.at"), 0.0, MAX_TIME)?;
-                let until = require_number(ro.get("until"), &format!("{at_path}.until"), 0.0, MAX_TIME)?;
+                let until =
+                    require_number(ro.get("until"), &format!("{at_path}.until"), 0.0, MAX_TIME)?;
                 if until <= at {
                     return Err(SchemaError::validation(
                         format!("{at_path}.until"),
@@ -2350,7 +2718,10 @@ fn normalize_quality_document_fields(doc: &mut Map<String, Value>) -> Result<(),
             } else {
                 0.0
             };
-            doc.insert("rhythm".to_string(), serde_json::json!({ "bpm": bpm, "offset": offset }));
+            doc.insert(
+                "rhythm".to_string(),
+                serde_json::json!({ "bpm": bpm, "offset": offset }),
+            );
         }
     }
 
@@ -2373,12 +2744,16 @@ fn normalize_quality_document_fields(doc: &mut Map<String, Value>) -> Result<(),
                         .get("code")
                         .and_then(Value::as_str)
                         .filter(|s| code_re.is_match(s))
-                        .ok_or_else(|| SchemaError::validation(format!("{p}.code"), "invalid code"))?;
+                        .ok_or_else(|| {
+                            SchemaError::validation(format!("{p}.code"), "invalid code")
+                        })?;
                     let target = wo
                         .get("target")
                         .and_then(Value::as_str)
                         .filter(|s| target_re.is_match(s))
-                        .ok_or_else(|| SchemaError::validation(format!("{p}.target"), "invalid target"))?;
+                        .ok_or_else(|| {
+                            SchemaError::validation(format!("{p}.target"), "invalid target")
+                        })?;
                     let reason = require_string(wo.get("reason"), &format!("{p}.reason"), 500)?;
                     if reason.trim().is_empty() {
                         return Err(SchemaError::validation(
@@ -2411,7 +2786,8 @@ fn normalize_quality_document_fields(doc: &mut Map<String, Value>) -> Result<(),
             if arr.is_empty() {
                 doc.remove("cues");
             } else {
-                let cue_name_re = Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$").expect("valid regex");
+                let cue_name_re =
+                    Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$").expect("valid regex");
                 let mut names = HashSet::new();
                 let mut normalized_cues: Vec<(f64, Value)> = Vec::with_capacity(arr.len());
                 for (i, item) in arr.iter().enumerate() {
@@ -2435,7 +2811,10 @@ fn normalize_quality_document_fields(doc: &mut Map<String, Value>) -> Result<(),
                     }
                     let time = require_number(co.get("time"), &format!("{p}.time"), 0.0, MAX_TIME)?;
                     let kind = co.get("kind").and_then(Value::as_str).unwrap_or("marker");
-                    if !matches!(kind, "marker" | "beat" | "onset" | "accent" | "word" | "line") {
+                    if !matches!(
+                        kind,
+                        "marker" | "beat" | "onset" | "accent" | "word" | "line"
+                    ) {
                         return Err(SchemaError::validation(
                             format!("{p}.kind"),
                             "must be one of marker, beat, onset, accent, word, line",
@@ -2530,7 +2909,10 @@ fn normalize_brands(doc: &mut Map<String, Value>) -> Result<(), SchemaError> {
     }
 }
 
-fn normalize_block_scene_fields(scene: &mut Map<String, Value>, path: &str) -> Result<(), SchemaError> {
+fn normalize_block_scene_fields(
+    scene: &mut Map<String, Value>,
+    path: &str,
+) -> Result<(), SchemaError> {
     if let Some(moves_val) = scene.get("moves") {
         if moves_val.is_null() {
             scene.remove("moves");
@@ -2546,9 +2928,24 @@ fn normalize_block_scene_fields(scene: &mut Map<String, Value>, path: &str) -> R
             scene.remove("template");
         } else {
             let to = require_object(tpl_val, &format!("{path}.template"))?;
-            let length = require_number(to.get("length"), &format!("{path}.template.length"), 0.001, MAX_TIME)?;
-            let intro = require_number(to.get("intro"), &format!("{path}.template.intro"), 0.0, MAX_TIME)?;
-            let outro = require_number(to.get("outro"), &format!("{path}.template.outro"), 0.0, MAX_TIME)?;
+            let length = require_number(
+                to.get("length"),
+                &format!("{path}.template.length"),
+                0.001,
+                MAX_TIME,
+            )?;
+            let intro = require_number(
+                to.get("intro"),
+                &format!("{path}.template.intro"),
+                0.0,
+                MAX_TIME,
+            )?;
+            let outro = require_number(
+                to.get("outro"),
+                &format!("{path}.template.outro"),
+                0.0,
+                MAX_TIME,
+            )?;
             if intro + outro >= length {
                 return Err(SchemaError::validation(
                     format!("{path}.template"),
@@ -2556,7 +2953,11 @@ fn normalize_block_scene_fields(scene: &mut Map<String, Value>, path: &str) -> R
                 ));
             }
             if let Some(fields) = to.get("fields") {
-                require_array(fields, &format!("{path}.template.fields"), MAX_TEMPLATE_FIELDS)?;
+                require_array(
+                    fields,
+                    &format!("{path}.template.fields"),
+                    MAX_TEMPLATE_FIELDS,
+                )?;
             }
         }
     }
@@ -2681,7 +3082,10 @@ fn normalize_text_effect(
     } else {
         0.0
     };
-    let order = obj.get("order").and_then(Value::as_str).unwrap_or("forward");
+    let order = obj
+        .get("order")
+        .and_then(Value::as_str)
+        .unwrap_or("forward");
     if !matches!(
         order,
         "forward" | "reverse" | "center-out" | "edges-in" | "random"
@@ -2701,41 +3105,50 @@ fn normalize_text_effect(
     out.insert("order".to_string(), Value::String(order.to_string()));
 
     if let Some(seed_val) = obj.get("orderSeed")
-        && !seed_val.is_null() {
-            if order != "random" {
-                return Err(SchemaError::validation(
-                    format!("{path}.orderSeed"),
-                    "only seeds order random",
-                ));
-            }
-            let seed = require_integer(Some(seed_val), &format!("{path}.orderSeed"), 0, 4_294_967_295)?;
-            out.insert("orderSeed".to_string(), serde_json::json!(seed));
+        && !seed_val.is_null()
+    {
+        if order != "random" {
+            return Err(SchemaError::validation(
+                format!("{path}.orderSeed"),
+                "only seeds order random",
+            ));
         }
+        let seed = require_integer(
+            Some(seed_val),
+            &format!("{path}.orderSeed"),
+            0,
+            4_294_967_295,
+        )?;
+        out.insert("orderSeed".to_string(), serde_json::json!(seed));
+    }
     if let Some(int_val) = obj.get("intensity") {
         let i = require_integer(Some(int_val), &format!("{path}.intensity"), 0, 100)?;
         out.insert("intensity".to_string(), serde_json::json!(i));
     }
     if let Some(sm_val) = obj.get("smoothing")
-        && !sm_val.is_null() {
-            let sm = EasingSpec::from_value(sm_val)
-                .map_err(|msg| SchemaError::validation(format!("{path}.smoothing"), msg))?;
-            out.insert("smoothing".to_string(), sm.to_value());
-        }
+        && !sm_val.is_null()
+    {
+        let sm = EasingSpec::from_value(sm_val)
+            .map_err(|msg| SchemaError::validation(format!("{path}.smoothing"), msg))?;
+        out.insert("smoothing".to_string(), sm.to_value());
+    }
     if let Some(smi_val) = obj.get("smoothingIntensity")
-        && !smi_val.is_null() {
-            let i = require_integer(Some(smi_val), &format!("{path}.smoothingIntensity"), 0, 100)?;
-            out.insert("smoothingIntensity".to_string(), serde_json::json!(i));
-        }
+        && !smi_val.is_null()
+    {
+        let i = require_integer(Some(smi_val), &format!("{path}.smoothingIntensity"), 0, 100)?;
+        out.insert("smoothingIntensity".to_string(), serde_json::json!(i));
+    }
     if let Some(range_val) = obj.get("range")
-        && !range_val.is_null() {
-            if unit == "layer" {
-                return Err(SchemaError::validation(
-                    format!("{path}.range"),
-                    "requires a unit of letters, words or lines",
-                ));
-            }
-            out.insert("range".to_string(), range_val.clone());
+        && !range_val.is_null()
+    {
+        if unit == "layer" {
+            return Err(SchemaError::validation(
+                format!("{path}.range"),
+                "requires a unit of letters, words or lines",
+            ));
         }
+        out.insert("range".to_string(), range_val.clone());
+    }
     let is_slide = matches!(
         preset,
         "slide-up" | "slide-down" | "slide-left" | "slide-right"

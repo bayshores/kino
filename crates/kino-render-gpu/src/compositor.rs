@@ -9,15 +9,16 @@ use std::collections::{BTreeMap, HashSet};
 
 use bytemuck::Pod;
 use kino_anim::{
-    build_render_tree, EffectKind, EvaluatedEffect, RenderNode, RenderNodeKind, RenderTree,
-    RenderTreeOptions,
+    EffectKind, EvaluatedEffect, RenderNode, RenderNodeKind, RenderTree, RenderTreeOptions,
+    build_render_tree,
 };
 use kino_geom::matrix::{Affine2D, Point};
-use kino_geom::tilt::{tilt_matrix4_around_pivot, Mat4};
+use kino_geom::tilt::{Mat4, tilt_matrix4_around_pivot};
 use kino_schema::{Document, GradientType, LayerType, MaskMode, Paint};
 use kino_text::FontRegistry;
 
-use crate::effects_gpu::{compile_effect, EffectAuxPlan};
+use crate::RenderError;
+use crate::effects_gpu::{EffectAuxPlan, compile_effect};
 use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer};
 use crate::gpu_context::{
     AccumUniforms, BgUniforms, BlurUniforms, FinishUniforms, GlassUniforms, GpuContext,
@@ -25,11 +26,10 @@ use crate::gpu_context::{
 };
 use crate::lut::LutCache;
 use crate::raster_cache::{
-    CachedLayerTexture, ExternalLayerSource, RasterCache, DEFAULT_CACHE_MAX_BYTES,
-    DEFAULT_CACHE_MAX_ENTRIES,
+    CachedLayerTexture, DEFAULT_CACHE_MAX_BYTES, DEFAULT_CACHE_MAX_ENTRIES, ExternalLayerSource,
+    RasterCache,
 };
 use crate::surface_bridge::{Nv12SurfaceEncoder, ZeroCopyNv12Surface};
-use crate::RenderError;
 
 /// Export dithering mode applied in the final finish pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -273,8 +273,14 @@ impl GpuCompositor {
         opts: &RenderFrameOptions,
         external: Option<&dyn ExternalLayerSource>,
     ) -> Result<Vec<u8>, RenderError> {
-        let w = opts.width.unwrap_or_else(|| tree.width.round().max(1.0) as u32).max(1);
-        let h = opts.height.unwrap_or_else(|| tree.height.round().max(1.0) as u32).max(1);
+        let w = opts
+            .width
+            .unwrap_or_else(|| tree.width.round().max(1.0) as u32)
+            .max(1);
+        let h = opts
+            .height
+            .unwrap_or_else(|| tree.height.round().max(1.0) as u32)
+            .max(1);
         self.ensure_targets(w, h);
         self.render_single_tree(tree, w, h, opts, external)?;
         let pool = self.targets.as_ref().expect("target pool allocated");
@@ -337,7 +343,11 @@ impl GpuCompositor {
         }
 
         let fps = opts.fps.max(1.0);
-        let angle = if shutter_deg > 0.0 { shutter_deg } else { 180.0 };
+        let angle = if shutter_deg > 0.0 {
+            shutter_deg
+        } else {
+            180.0
+        };
         let window_s = (angle / 360.0) / fps;
         let weight = 1.0 / samples as f32;
 
@@ -498,7 +508,15 @@ impl GpuCompositor {
             });
 
         // 1. Background pass -> pool.main
-        encode_background_pass(&self.ctx, &mut enc, &pool.main.view, tree, width, height, opts);
+        encode_background_pass(
+            &self.ctx,
+            &mut enc,
+            &pool.main.view,
+            tree,
+            width,
+            height,
+            opts,
+        );
 
         // 2. Layers in painter's order -> pool.main
         let scene_w = tree.width.max(1.0) as f32;
@@ -526,7 +544,13 @@ impl GpuCompositor {
         };
 
         for node in &tree.nodes {
-            render_node_into(&mut pass_ctx, &mut enc, node, &pool.main, ClipRegion::default())?;
+            render_node_into(
+                &mut pass_ctx,
+                &mut enc,
+                node,
+                &pool.main,
+                ClipRegion::default(),
+            )?;
         }
 
         // 3. Scene finish + letterbox + export dithering
@@ -698,7 +722,10 @@ fn render_node_into(
     }
 
     // Group or component container
-    if matches!(node.kind, RenderNodeKind::Group { .. } | RenderNodeKind::Component) {
+    if matches!(
+        node.kind,
+        RenderNodeKind::Group { .. } | RenderNodeKind::Component
+    ) {
         let mut child_clip = clip;
         if let RenderNodeKind::Group {
             radius,
@@ -706,7 +733,8 @@ fn render_node_into(
             ..
         } = node.kind
         {
-            child_clip = compute_group_clip(node, p.scene_w, p.scene_h, radius as f32, p.raster_scale);
+            child_clip =
+                compute_group_clip(node, p.scene_w, p.scene_h, radius as f32, p.raster_scale);
         }
 
         // Draw group's own visual surface if styled (fill/stroke/backgroundBlur/glass)
@@ -776,7 +804,10 @@ fn render_leaf_layer(
     clip: ClipRegion,
 ) -> Result<(), RenderError> {
     // 1. Backdrop Blur or Liquid Glass underneath the layer's own fill/stroke
-    let has_bg_blur = node.background_blur.as_ref().is_some_and(|b| b.enabled && b.radius > 0.0);
+    let has_bg_blur = node
+        .background_blur
+        .as_ref()
+        .is_some_and(|b| b.enabled && b.radius > 0.0);
     let has_glass = node.glass.as_ref().is_some_and(|g| g.enabled);
 
     let cached = p.raster_cache.get_or_rasterize(
@@ -788,7 +819,9 @@ fn render_leaf_layer(
         p.external,
         p.time,
     )?;
-    let layer_view = cached.texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let layer_view = cached
+        .texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
     let mvp = build_layer_mvp(node, cached, p.scene_w, p.scene_h);
     let premul = cached.premultiplied;
 
@@ -885,7 +918,11 @@ fn encode_backdrop_fx(
         p.out_h,
     );
 
-    if let Some(bg_blur) = node.background_blur.as_ref().filter(|b| b.enabled && b.radius > 0.0) {
+    if let Some(bg_blur) = node
+        .background_blur
+        .as_ref()
+        .filter(|b| b.enabled && b.radius > 0.0)
+    {
         let sigma = ((bg_blur.radius as f32) * p.raster_scale).clamp(0.5, 32.0);
         encode_blur_2pass(
             p.ctx,
@@ -1024,7 +1061,16 @@ fn apply_post_stack(
     // 1. Layer blur
     if node.blur > 0.01 {
         let sigma = ((node.blur as f32) * p.raster_scale).clamp(0.5, 32.0);
-        encode_blur_2pass(p.ctx, enc, &cur.view, &p.pool.aux_a, &nxt, p.out_w, p.out_h, sigma);
+        encode_blur_2pass(
+            p.ctx,
+            enc,
+            &cur.view,
+            &p.pool.aux_a,
+            &nxt,
+            p.out_w,
+            p.out_h,
+            sigma,
+        );
         std::mem::swap(&mut cur, &mut nxt);
     }
 
@@ -1070,7 +1116,8 @@ fn apply_post_stack(
                 height,
                 additive,
             } => {
-                let ptex = upload_rgba_tex(&p.ctx.device, &p.ctx.queue, width, height, &rgba, "fx-part");
+                let ptex =
+                    upload_rgba_tex(&p.ctx.device, &p.ctx.queue, width, height, &rgba, "fx-part");
                 let pview = ptex.create_view(&wgpu::TextureViewDescriptor::default());
                 let mode = if additive { "add" } else { "normal" };
                 let box_mvp = build_node_box_mvp(node, p.scene_w, p.scene_h);
@@ -1131,35 +1178,44 @@ fn apply_post_stack(
                     .get_or_upload(&p.ctx.device, &p.ctx.queue, "identity")
                     .view
                     .clone();
-                encode_effect_pass(p.ctx, enc, &compiled.uniforms, &cur.view, &cview, &lut_view, &nxt);
+                encode_effect_pass(
+                    p.ctx,
+                    enc,
+                    &compiled.uniforms,
+                    &cur.view,
+                    &cview,
+                    &lut_view,
+                    &nxt,
+                );
                 std::mem::swap(&mut cur, &mut nxt);
             }
             EffectAuxPlan::FieldGrid { size, rgba } => {
-                let ftex = upload_rgba_tex(&p.ctx.device, &p.ctx.queue, size, size, &rgba, "fx-field");
+                let ftex =
+                    upload_rgba_tex(&p.ctx.device, &p.ctx.queue, size, size, &rgba, "fx-field");
                 let fview = ftex.create_view(&wgpu::TextureViewDescriptor::default());
                 let lut_view = p
                     .lut_cache
                     .get_or_upload(&p.ctx.device, &p.ctx.queue, "identity")
                     .view
                     .clone();
-                encode_effect_pass(p.ctx, enc, &compiled.uniforms, &cur.view, &fview, &lut_view, &nxt);
+                encode_effect_pass(
+                    p.ctx,
+                    enc,
+                    &compiled.uniforms,
+                    &cur.view,
+                    &fview,
+                    &lut_view,
+                    &nxt,
+                );
                 std::mem::swap(&mut cur, &mut nxt);
             }
             EffectAuxPlan::Lut3dKey(key) => {
                 let lut = p.lut_cache.get_or_upload(&p.ctx.device, &p.ctx.queue, &key);
                 compiled.uniforms.p0[1] = lut.size as f32;
-                compiled.uniforms.lut_domain_min = [
-                    lut.domain_min[0],
-                    lut.domain_min[1],
-                    lut.domain_min[2],
-                    0.0,
-                ];
-                compiled.uniforms.lut_domain_max = [
-                    lut.domain_max[0],
-                    lut.domain_max[1],
-                    lut.domain_max[2],
-                    1.0,
-                ];
+                compiled.uniforms.lut_domain_min =
+                    [lut.domain_min[0], lut.domain_min[1], lut.domain_min[2], 0.0];
+                compiled.uniforms.lut_domain_max =
+                    [lut.domain_max[0], lut.domain_max[1], lut.domain_max[2], 1.0];
                 let lut_view = lut.view.clone();
                 encode_effect_pass(
                     p.ctx,
@@ -1225,7 +1281,15 @@ fn apply_post_stack(
         let mask_rt = RenderTarget::new(&p.ctx.device, p.out_w, p.out_h, fmt, "kino-mask-rt");
         clear_rt(enc, &mask_rt);
         render_node_into(p, enc, &mask.mask_node, &mask_rt, ClipRegion::default())?;
-        encode_mask_pass(p.ctx, enc, &cur.view, &mask_rt.view, &nxt, mask.mode, mask.invert);
+        encode_mask_pass(
+            p.ctx,
+            enc,
+            &cur.view,
+            &mask_rt.view,
+            &nxt,
+            mask.mode,
+            mask.invert,
+        );
         std::mem::swap(&mut cur, &mut nxt);
     }
 
@@ -1842,10 +1906,7 @@ fn build_node_box_mvp(node: &RenderNode, scene_w: f32, scene_h: f32) -> [[f32; 4
     mat4_to_f32_cols(ortho.multiply(model))
 }
 
-fn remap_effect_center_to_canvas(
-    u: &mut crate::effects_gpu::EffectUniforms,
-    node_uv: [f32; 4],
-) {
+fn remap_effect_center_to_canvas(u: &mut crate::effects_gpu::EffectUniforms, node_uv: [f32; 4]) {
     let du = (node_uv[2] - node_uv[0]).max(1e-4);
     let dv = (node_uv[3] - node_uv[1]).max(1e-4);
     let map_x = |lx: f32| node_uv[0] + lx * du;
@@ -1887,10 +1948,30 @@ fn fullscreen_quad_mvp() -> [[f32; 4]; 4] {
 fn mat4_to_f32_cols(m: Mat4) -> [[f32; 4]; 4] {
     let c = m.cols;
     [
-        [c[0][0] as f32, c[0][1] as f32, c[0][2] as f32, c[0][3] as f32],
-        [c[1][0] as f32, c[1][1] as f32, c[1][2] as f32, c[1][3] as f32],
-        [c[2][0] as f32, c[2][1] as f32, c[2][2] as f32, c[2][3] as f32],
-        [c[3][0] as f32, c[3][1] as f32, c[3][2] as f32, c[3][3] as f32],
+        [
+            c[0][0] as f32,
+            c[0][1] as f32,
+            c[0][2] as f32,
+            c[0][3] as f32,
+        ],
+        [
+            c[1][0] as f32,
+            c[1][1] as f32,
+            c[1][2] as f32,
+            c[1][3] as f32,
+        ],
+        [
+            c[2][0] as f32,
+            c[2][1] as f32,
+            c[2][2] as f32,
+            c[2][3] as f32,
+        ],
+        [
+            c[3][0] as f32,
+            c[3][1] as f32,
+            c[3][2] as f32,
+            c[3][3] as f32,
+        ],
     ]
 }
 

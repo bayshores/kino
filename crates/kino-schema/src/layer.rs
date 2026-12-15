@@ -95,7 +95,11 @@ impl LayerType {
     /// Box styles dormant on v3 -> v4 migrated layers (`engine/boxStyles.js`).
     pub fn legacy_box_styles(self) -> &'static [BoxStyleKind] {
         match self {
-            Self::Group => &[BoxStyleKind::Fill, BoxStyleKind::Stroke, BoxStyleKind::Corners],
+            Self::Group => &[
+                BoxStyleKind::Fill,
+                BoxStyleKind::Stroke,
+                BoxStyleKind::Corners,
+            ],
             Self::Image | Self::Video => &[BoxStyleKind::Stroke, BoxStyleKind::Corners],
             _ => &[],
         }
@@ -629,7 +633,11 @@ pub fn create_layer_with_id(layer_type: LayerType, id: impl Into<String>) -> Lay
         shadow: None,
         shadows: None,
         strokes: None,
-        text: if is_text { "Text".to_string() } else { String::new() },
+        text: if is_text {
+            "Text".to_string()
+        } else {
+            String::new()
+        },
         text_style_ranges: None,
         font_family: "Inter".to_string(),
         font_source: String::new(),

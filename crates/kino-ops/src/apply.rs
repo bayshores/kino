@@ -5,46 +5,44 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kino_anim::{animation_tree_entries, box_style_patch, create_component_instance};
 use kino_schema::{
-    create_layer, create_scene, is_valid_id, parse_document_value, Animation, Document, FillRule,
-    Layer, LayerType, MaskMode, Scene, MAX_VOLUME,
+    Animation, Document, FillRule, Layer, LayerType, MAX_VOLUME, MaskMode, Scene, create_layer,
+    create_scene, is_valid_id, parse_document_value,
 };
-use kino_text::{merge_axes, normalize_axes, FontRegistry};
+use kino_text::{FontRegistry, merge_axes, normalize_axes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::OpsError;
 use crate::animations::{
-    add_layer_animation, apply_animation_group_op, animation_list_problem,
+    add_layer_animation, animation_list_problem, apply_animation_group_op,
     background_animation_problem, delete_layer_animation, is_animation_group_op,
     rename_scene_animation, scene_animation_problem, stagger_scene_animations,
     update_layer_animation, update_scene_animations,
 };
-use crate::audio_ops::{
-    apply_audio_caption_operation, is_audio_caption_op, song_piece_operations,
-};
-use crate::bulk::{apply_bulk_create, parse_csv, plan_bulk_create, BulkMediaRecord};
+use crate::audio_ops::{apply_audio_caption_operation, is_audio_caption_op, song_piece_operations};
+use crate::bulk::{BulkMediaRecord, apply_bulk_create, parse_csv, plan_bulk_create};
 use crate::components::{
-    assert_replacement_keeps_overrides, component_overrides_with_patch,
+    UploadedMediaRecord, assert_replacement_keeps_overrides, component_overrides_with_patch,
     component_overrides_without, create_component_from_layers, detach_component,
     duplicate_scene_in_document, layer_with_replacement_media, media_id_from_source,
-    next_scene_position, UploadedMediaRecord,
+    next_scene_position,
 };
 use crate::grouping::{
-    group_layers, is_effectively_locked, move_layers, reorder_layers, set_layer_flags,
-    ungroup_layers, MoveTarget, ReorderTarget, ORDER_MOVES,
+    MoveTarget, ORDER_MOVES, ReorderTarget, group_layers, is_effectively_locked, move_layers,
+    reorder_layers, set_layer_flags, ungroup_layers,
 };
 use crate::helpers::{
-    apply_json_patch_to_layer, apply_poses, apply_project_update, apply_style_text_range,
-    board_span_before, color_filter_steps, convert_layer_to_shape, fit_new_text,
-    follow_board_length, follow_clip_timing, follow_last_layers, follow_scene_length, frame_shot,
-    kept_waivers, normalize_letterbox_value, normalize_scene_finish_value, normalize_shutter_angle,
-    outline_text_layers, patch_text_layer, refresh_behavior_links, script_patch,
-    settle_deleted_moves, with_doodle, with_waiver, without_waiver, SoundLevelData,
+    SoundLevelData, apply_json_patch_to_layer, apply_poses, apply_project_update,
+    apply_style_text_range, board_span_before, color_filter_steps, convert_layer_to_shape,
+    fit_new_text, follow_board_length, follow_clip_timing, follow_last_layers, follow_scene_length,
+    frame_shot, kept_waivers, normalize_letterbox_value, normalize_scene_finish_value,
+    normalize_shutter_angle, outline_text_layers, patch_text_layer, refresh_behavior_links,
+    script_patch, settle_deleted_moves, with_doodle, with_waiver, without_waiver,
 };
 use crate::masking::{create_mask, remove_masks, validate_mask_fields};
 use crate::transform::{
-    align_layers, alignment_frame, edit_layers, move_preset_animations, ALIGNMENT_IDS,
+    ALIGNMENT_IDS, align_layers, alignment_frame, edit_layers, move_preset_animations,
 };
-use crate::OpsError;
 
 /// All 55 supported `ENGINE_OPERATION_TYPES` matching `engine/operations.js`.
 pub const ENGINE_OPERATION_TYPES: &[&str] = &[
@@ -267,10 +265,9 @@ fn apply_single_operation(
     ctx: &OperationContext<'_>,
     reports: &mut Vec<OperationReport>,
 ) -> Result<(), OpsError> {
-    let op_type = op
-        .get("type")
-        .and_then(Value::as_str)
-        .ok_or_else(|| OpsError::Operation("Each operation must have a string type.".to_string()))?;
+    let op_type = op.get("type").and_then(Value::as_str).ok_or_else(|| {
+        OpsError::Operation("Each operation must have a string type.".to_string())
+    })?;
 
     // ---- 1. Document-level operations (7) ----
     match op_type {
@@ -308,8 +305,8 @@ fn apply_single_operation(
             added.canvas_x = Some(cx);
             added.canvas_y = Some(cy);
             if let Some(props) = op.get("properties").and_then(Value::as_object) {
-                let mut val = serde_json::to_value(&added)
-                    .map_err(|e| OpsError::Operation(e.to_string()))?;
+                let mut val =
+                    serde_json::to_value(&added).map_err(|e| OpsError::Operation(e.to_string()))?;
                 if let Some(obj) = val.as_object_mut() {
                     for (k, v) in props {
                         if v.is_null() {
@@ -319,14 +316,15 @@ fn apply_single_operation(
                         }
                     }
                 }
-                added = serde_json::from_value(val)
-                    .map_err(|e| OpsError::Operation(format!("add_scene invalid properties: {e}")))?;
+                added = serde_json::from_value(val).map_err(|e| {
+                    OpsError::Operation(format!("add_scene invalid properties: {e}"))
+                })?;
             }
             if added.drift == Some(Value::Bool(false)) || added.drift == Some(Value::Null) {
                 added.drift = None;
             }
-            if let Some(prob) =
-                background_animation_problem(&added).or_else(|| scene_animation_problem(&added, &[]))
+            if let Some(prob) = background_animation_problem(&added)
+                .or_else(|| scene_animation_problem(&added, &[]))
             {
                 return Err(OpsError::Operation(prob));
             }
@@ -337,7 +335,8 @@ fn apply_single_operation(
             let scene_id = op.get("sceneId").and_then(Value::as_str).ok_or_else(|| {
                 OpsError::Operation("create_component_from_layers needs sceneId.".to_string())
             })?;
-            let layer_ids = parse_layer_id_list(op.get("layerIds"), "create_component_from_layers")?;
+            let layer_ids =
+                parse_layer_id_list(op.get("layerIds"), "create_component_from_layers")?;
             let name = op.get("name").and_then(Value::as_str);
             let comp_id = op.get("componentSceneId").and_then(Value::as_str);
             let inst_id = op.get("instanceId").and_then(Value::as_str);
@@ -419,7 +418,9 @@ fn apply_single_operation(
                 let mut all_rows = Vec::with_capacity(raw_rows.len());
                 for r in raw_rows {
                     let cells = r.as_array().ok_or_else(|| {
-                        OpsError::Operation("bulk_create rows must be arrays of strings.".to_string())
+                        OpsError::Operation(
+                            "bulk_create rows must be arrays of strings.".to_string(),
+                        )
                     })?;
                     let mut row = Vec::with_capacity(cells.len());
                     for c in cells {
@@ -461,12 +462,10 @@ fn apply_single_operation(
                 None
             };
             let shutter_opt = if let Some(sv) = props.get("shutterAngle") {
-                Some(
-                    normalize_shutter_angle(Some(sv)).map_err(|e| {
-                        let m = e.to_string();
-                        OpsError::Operation(format!("update_scene properties.shutterAngle {m}"))
-                    })?,
-                )
+                Some(normalize_shutter_angle(Some(sv)).map_err(|e| {
+                    let m = e.to_string();
+                    OpsError::Operation(format!("update_scene properties.shutterAngle {m}"))
+                })?)
             } else {
                 None
             };
@@ -483,8 +482,9 @@ fn apply_single_operation(
                     }
                 }
             }
-            let mut updated: Scene = serde_json::from_value(val)
-                .map_err(|e| OpsError::Operation(format!("update_scene invalid properties: {e}")))?;
+            let mut updated: Scene = serde_json::from_value(val).map_err(|e| {
+                OpsError::Operation(format!("update_scene invalid properties: {e}"))
+            })?;
             updated.id = prev_scene.id.clone();
             if let Some(fin) = finish_opt {
                 updated.finish = fin;
@@ -500,7 +500,8 @@ fn apply_single_operation(
             {
                 return Err(OpsError::Operation(prob));
             }
-            if props.contains_key("duration") && (updated.duration - prev_scene.duration).abs() > 1e-12
+            if props.contains_key("duration")
+                && (updated.duration - prev_scene.duration).abs() > 1e-12
             {
                 let fps = document.fps.map(|f| f.as_f64()).unwrap_or(30.0);
                 let anims = follow_scene_length(&mut updated, prev_scene.duration, fps);
@@ -591,12 +592,12 @@ fn apply_single_operation(
             return Ok(());
         }
         "add_layer" => {
-            let lt_str = op.get("layerType").and_then(Value::as_str).ok_or_else(|| {
-                OpsError::Operation("add_layer needs layerType.".to_string())
-            })?;
-            let layer_type = LayerType::from_str_name(lt_str).ok_or_else(|| {
-                OpsError::Operation(format!("Unsupported layerType: {lt_str}"))
-            })?;
+            let lt_str = op
+                .get("layerType")
+                .and_then(Value::as_str)
+                .ok_or_else(|| OpsError::Operation("add_layer needs layerType.".to_string()))?;
+            let layer_type = LayerType::from_str_name(lt_str)
+                .ok_or_else(|| OpsError::Operation(format!("Unsupported layerType: {lt_str}")))?;
             let raw_props = op
                 .get("properties")
                 .and_then(Value::as_object)
@@ -683,7 +684,8 @@ fn apply_single_operation(
                         .filter(|s| !s.trim().is_empty() && s.chars().count() <= 256)
                         .ok_or_else(|| {
                             OpsError::Operation(
-                                "group_layers name must be text of 1 to 256 characters.".to_string(),
+                                "group_layers name must be text of 1 to 256 characters."
+                                    .to_string(),
                             )
                         })?;
                     Some(s)
@@ -728,7 +730,8 @@ fn apply_single_operation(
                 None => None,
                 Some(v) => Some(v.as_str().ok_or_else(|| {
                     OpsError::Operation(
-                        "create_mask maskLayerId must be the ID of one of the layerIds.".to_string(),
+                        "create_mask maskLayerId must be the ID of one of the layerIds."
+                            .to_string(),
                     )
                 })?),
             };
@@ -783,14 +786,15 @@ fn apply_single_operation(
                 ctx.fonts,
             )?;
             if (mask_invert.is_some() || mask_mode.is_some())
-                && let Some(grp) = made.layers.iter_mut().find(|l| l.id == made.group_id) {
-                    if let Some(inv) = mask_invert {
-                        grp.mask_invert = Some(inv);
-                    }
-                    if let Some(mode) = mask_mode {
-                        grp.mask_mode = Some(mode);
-                    }
+                && let Some(grp) = made.layers.iter_mut().find(|l| l.id == made.group_id)
+            {
+                if let Some(inv) = mask_invert {
+                    grp.mask_invert = Some(inv);
                 }
+                if let Some(mode) = mask_mode {
+                    grp.mask_mode = Some(mode);
+                }
+            }
             document.scenes[scene_idx].layers = made.layers;
             return Ok(());
         }
@@ -836,9 +840,11 @@ fn apply_single_operation(
                     ));
                 }
             };
-            if let Some(next) =
-                reorder_layers(&document.scenes[scene_idx].layers, &[lid.to_string()], &target)?
-            {
+            if let Some(next) = reorder_layers(
+                &document.scenes[scene_idx].layers,
+                &[lid.to_string()],
+                &target,
+            )? {
                 document.scenes[scene_idx].layers = next;
             }
             return Ok(());
@@ -868,9 +874,12 @@ fn apply_single_operation(
                     "set_layer_flags needs visible, locked, or both: true or false.".to_string(),
                 ));
             }
-            if let Some(next) =
-                set_layer_flags(&document.scenes[scene_idx].layers, &layer_ids, visible, locked)?
-            {
+            if let Some(next) = set_layer_flags(
+                &document.scenes[scene_idx].layers,
+                &layer_ids,
+                visible,
+                locked,
+            )? {
                 document.scenes[scene_idx].layers = next;
             }
             return Ok(());
@@ -954,11 +963,10 @@ fn apply_single_operation(
                 let mut selected_refs = Vec::with_capacity(layer_ids.len());
                 let mut old_map = HashMap::new();
                 for id in &layer_ids {
-                    let l = scene
-                        .layers
-                        .iter()
-                        .find(|l| &l.id == id)
-                        .ok_or_else(|| OpsError::Operation(format!("Layer {id} was not found.")))?;
+                    let l =
+                        scene.layers.iter().find(|l| &l.id == id).ok_or_else(|| {
+                            OpsError::Operation(format!("Layer {id} was not found."))
+                        })?;
                     selected_refs.push(l);
                     old_map.insert(l.id.clone(), l.clone());
                 }
@@ -1070,11 +1078,15 @@ fn apply_single_operation(
                 sh,
                 &taken,
             )?;
-            let updated =
-                apply_json_patch_to_layer(&document.scenes[scene_idx].layers[layer_idx], &shot.patch)?;
+            let updated = apply_json_patch_to_layer(
+                &document.scenes[scene_idx].layers[layer_idx],
+                &shot.patch,
+            )?;
             document.scenes[scene_idx].layers[layer_idx] = updated;
             if let Some(backdrop) = shot.backdrop {
-                document.scenes[scene_idx].layers.insert(layer_idx, backdrop);
+                document.scenes[scene_idx]
+                    .layers
+                    .insert(layer_idx, backdrop);
             }
             return Ok(());
         }
@@ -1103,7 +1115,8 @@ fn apply_single_operation(
                     .filter(|s| !s.is_empty() && s.chars().count() <= 65_536)
                     .ok_or_else(|| {
                         OpsError::Operation(
-                            "Choose a non-empty substring of at most 65,536 characters.".to_string(),
+                            "Choose a non-empty substring of at most 65,536 characters."
+                                .to_string(),
                         )
                     })?;
                 let byte_idx = layer.text.find(sub).ok_or_else(|| {
@@ -1146,8 +1159,8 @@ fn apply_single_operation(
                     )
                 })?;
             let layer = &document.scenes[scene_idx].layers[layer_idx];
-            let prev_media = media_id_from_source(&layer.src)
-                .and_then(|id| ctx.media_by_id.get(&id));
+            let prev_media =
+                media_id_from_source(&layer.src).and_then(|id| ctx.media_by_id.get(&id));
             let replacement = layer_with_replacement_media(
                 layer,
                 media,
@@ -1159,13 +1172,13 @@ fn apply_single_operation(
             return Ok(());
         }
         "convert_to_shape" => {
-            let converted =
-                convert_layer_to_shape(&document.scenes[scene_idx].layers[layer_idx])?;
+            let converted = convert_layer_to_shape(&document.scenes[scene_idx].layers[layer_idx])?;
             document.scenes[scene_idx].layers[layer_idx] = converted;
             return Ok(());
         }
         "outline_text" => {
-            let res = outline_text_layers(&document.scenes[scene_idx].layers[layer_idx], ctx.fonts)?;
+            let res =
+                outline_text_layers(&document.scenes[scene_idx].layers[layer_idx], ctx.fonts)?;
             let mut replacement = Vec::with_capacity(2 + res.letters.len());
             replacement.push(res.hidden);
             replacement.push(res.group);
@@ -1176,10 +1189,7 @@ fn apply_single_operation(
             return Ok(());
         }
         "set_component_overrides" => {
-            let replace = op
-                .get("replace")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let replace = op.get("replace").and_then(Value::as_bool).unwrap_or(false);
             let raw_ov = op
                 .get("overrides")
                 .and_then(Value::as_object)
@@ -1203,23 +1213,20 @@ fn apply_single_operation(
                         .collect(),
                 );
             }
-            let scenes_by_id: HashMap<&str, &Scene> = document
-                .scenes
-                .iter()
-                .map(|s| (s.id.as_str(), s))
-                .collect();
+            let scenes_by_id: HashMap<&str, &Scene> =
+                document.scenes.iter().map(|s| (s.id.as_str(), s)).collect();
             let next_ov = component_overrides_with_patch(
                 &document.scenes[scene_idx].layers[layer_idx],
                 &scenes_by_id,
                 &patch,
                 replace,
             )?;
-            document.scenes[scene_idx].layers[layer_idx].component_overrides =
-                if next_ov.is_empty() {
-                    None
-                } else {
-                    Some(next_ov)
-                };
+            document.scenes[scene_idx].layers[layer_idx].component_overrides = if next_ov.is_empty()
+            {
+                None
+            } else {
+                Some(next_ov)
+            };
             return Ok(());
         }
         "reset_component_overrides" => {
@@ -1285,33 +1292,34 @@ fn apply_single_operation(
 
             // Merge font axes per axis (`mergeAxes`).
             if let Some(axes_val) = changes.get("axes").cloned()
-                && let Some(axes_obj) = axes_val.as_object() {
-                    let mut patch_map: BTreeMap<String, Option<f64>> = BTreeMap::new();
-                    for (k, v) in axes_obj {
-                        if v.is_null() {
-                            patch_map.insert(k.clone(), None);
-                        } else if let Some(n) = v.as_f64() {
-                            patch_map.insert(k.clone(), Some(n));
-                        } else {
-                            return Err(OpsError::Operation(format!(
-                                "update_layer axes.{k} must be a number or null."
-                            )));
-                        }
-                    }
-                    let existing = before.axes.clone().unwrap_or_default();
-                    let merged = merge_axes(&existing, &patch_map);
-                    let normalized = normalize_axes(&merged, false)
-                        .map_err(|e| OpsError::Operation(e.to_string()))?;
-                    if normalized.is_empty() {
-                        changes.insert("axes".to_string(), Value::Null);
+                && let Some(axes_obj) = axes_val.as_object()
+            {
+                let mut patch_map: BTreeMap<String, Option<f64>> = BTreeMap::new();
+                for (k, v) in axes_obj {
+                    if v.is_null() {
+                        patch_map.insert(k.clone(), None);
+                    } else if let Some(n) = v.as_f64() {
+                        patch_map.insert(k.clone(), Some(n));
                     } else {
-                        changes.insert(
-                            "axes".to_string(),
-                            serde_json::to_value(&normalized)
-                                .map_err(|e| OpsError::Operation(e.to_string()))?,
-                        );
+                        return Err(OpsError::Operation(format!(
+                            "update_layer axes.{k} must be a number or null."
+                        )));
                     }
                 }
+                let existing = before.axes.clone().unwrap_or_default();
+                let merged = merge_axes(&existing, &patch_map);
+                let normalized = normalize_axes(&merged, false)
+                    .map_err(|e| OpsError::Operation(e.to_string()))?;
+                if normalized.is_empty() {
+                    changes.insert("axes".to_string(), Value::Null);
+                } else {
+                    changes.insert(
+                        "axes".to_string(),
+                        serde_json::to_value(&normalized)
+                            .map_err(|e| OpsError::Operation(e.to_string()))?,
+                    );
+                }
+            }
 
             let patched_script = script_patch(&before, &changes)?;
             let btree: BTreeMap<String, Value> = patched_script
@@ -1500,17 +1508,18 @@ pub fn apply_operations(
     let fps = document.fps.map(|f| f.as_f64()).unwrap_or(30.0);
     for scene in &mut document.scenes {
         if let Some(&was) = lengths_before.get(&scene.id)
-            && let Some(lf) = follow_last_layers(scene, was, fps) {
-                let mut obj = lf.as_object().cloned().unwrap_or_default();
-                obj.insert("was".to_string(), Value::from(was));
-                obj.insert("now".to_string(), Value::from(scene.duration));
-                reports.push(OperationReport {
-                    operation_index: None,
-                    operation_type: "layer_follow".to_string(),
-                    scene_id: Some(scene.id.clone()),
-                    report: serde_json::json!({ "layerFollow": Value::Object(obj) }),
-                });
-            }
+            && let Some(lf) = follow_last_layers(scene, was, fps)
+        {
+            let mut obj = lf.as_object().cloned().unwrap_or_default();
+            obj.insert("was".to_string(), Value::from(was));
+            obj.insert("now".to_string(), Value::from(scene.duration));
+            reports.push(OperationReport {
+                operation_index: None,
+                operation_type: "layer_follow".to_string(),
+                scene_id: Some(scene.id.clone()),
+                report: serde_json::json!({ "layerFollow": Value::Object(obj) }),
+            });
+        }
     }
 
     if document

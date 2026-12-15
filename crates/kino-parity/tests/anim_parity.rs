@@ -618,21 +618,64 @@ console.log(JSON.stringify(results));
 
     let node_out = eval_node_json(script).expect("Node golden evaluateLayer script should succeed");
     let entries = node_out.as_array().expect("expected array");
-    assert!(entries.len() >= 15, "expected at least 15 golden scenes, got {}", entries.len());
+    assert!(
+        entries.len() >= 15,
+        "expected at least 15 golden scenes, got {}",
+        entries.len()
+    );
 
     const COMPARED_FIELDS: &[&str] = &[
-        "id", "type", "visible", "x", "y", "width", "height",
-        "rotation", "scaleX", "scaleY", "skewX", "skewY",
-        "opacity", "blur", "backgroundBlur",
-        "fill", "fillEnabled", "stroke", "strokeWidth",
-        "radius", "cornerRadii", "path",
-        "spikes", "starThickness", "donut", "sweep", "startAngle",
-        "trimStart", "trimEnd", "trimOffset",
-        "rotateX", "rotateY", "perspective",
-        "shadow", "blendMode", "mask", "maskMode", "clipContent",
-        "letterSpacing", "lineHeight", "fontSize",
-        "reveal", "wipe", "mediaSpeed", "volume",
-        "roundCorners", "bloatAmount", "twistAngle", "zigzagSize", "offsetAmount", "roughenSize",
+        "id",
+        "type",
+        "visible",
+        "x",
+        "y",
+        "width",
+        "height",
+        "rotation",
+        "scaleX",
+        "scaleY",
+        "skewX",
+        "skewY",
+        "opacity",
+        "blur",
+        "backgroundBlur",
+        "fill",
+        "fillEnabled",
+        "stroke",
+        "strokeWidth",
+        "radius",
+        "cornerRadii",
+        "path",
+        "spikes",
+        "starThickness",
+        "donut",
+        "sweep",
+        "startAngle",
+        "trimStart",
+        "trimEnd",
+        "trimOffset",
+        "rotateX",
+        "rotateY",
+        "perspective",
+        "shadow",
+        "blendMode",
+        "mask",
+        "maskMode",
+        "clipContent",
+        "letterSpacing",
+        "lineHeight",
+        "fontSize",
+        "reveal",
+        "wipe",
+        "mediaSpeed",
+        "volume",
+        "roundCorners",
+        "bloatAmount",
+        "twistAngle",
+        "zigzagSize",
+        "offsetAmount",
+        "roughenSize",
     ];
 
     let pick_fields = |val: &Value| -> Value {
@@ -654,7 +697,8 @@ console.log(JSON.stringify(results));
         let doc = parse_document(&raw_str)
             .unwrap_or_else(|e| panic!("parse_document({name}) failed: {e}"));
 
-        let expanded = match expand_components(&doc, scene_id, &ExpandComponentsOptions::default()) {
+        let expanded = match expand_components(&doc, scene_id, &ExpandComponentsOptions::default())
+        {
             Ok(sc) => sc,
             Err(err) => {
                 failures.push(format!("golden[{name}]: expand_components failed: {err}"));
@@ -673,7 +717,9 @@ console.log(JSON.stringify(results));
 
         // Also smoke-check build_render_tree at t=0.5
         if let Err(err) = build_render_tree(&doc, scene_id, 0.5, &RenderTreeOptions::default()) {
-            failures.push(format!("golden[{name}]: build_render_tree(0.5) failed: {err}"));
+            failures.push(format!(
+                "golden[{name}]: build_render_tree(0.5) failed: {err}"
+            ));
         }
 
         let samples = entry["samples"].as_array().unwrap();
@@ -684,11 +730,18 @@ console.log(JSON.stringify(results));
                 Ok(Some(p)) => serde_json::to_value(p).unwrap(),
                 Ok(None) => Value::Null,
                 Err(err) => {
-                    failures.push(format!("golden[{name}]@t={t}: evaluate_scene_background failed: {err}"));
+                    failures.push(format!(
+                        "golden[{name}]@t={t}: evaluate_scene_background failed: {err}"
+                    ));
                     continue;
                 }
             };
-            if let Err(err) = assert_json_approx_eq(node_bg, &rust_bg, 1e-5, &format!("golden[{name}]@t={t}.background")) {
+            if let Err(err) = assert_json_approx_eq(
+                node_bg,
+                &rust_bg,
+                1e-5,
+                &format!("golden[{name}]@t={t}.background"),
+            ) {
                 failures.push(err);
             }
 
@@ -723,6 +776,11 @@ console.log(JSON.stringify(results));
         failures.is_empty(),
         "Golden scene animation parity failures ({} total, showing first 25):\n{}",
         failures.len(),
-        failures.iter().take(25).cloned().collect::<Vec<_>>().join("\n")
+        failures
+            .iter()
+            .take(25)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
     );
 }

@@ -136,10 +136,7 @@ impl RegisteredFace {
 
     /// Returns the number of cached static variation instances (max 16).
     pub fn static_variation_cache_len(&self) -> usize {
-        self.static_variations
-            .lock()
-            .map(|c| c.len())
-            .unwrap_or(0)
+        self.static_variations.lock().map(|c| c.len()).unwrap_or(0)
     }
 
     /// Returns the number of cached animated variation instances (max 256).
@@ -405,7 +402,11 @@ impl FontRegistry {
         match self.resolve(spec) {
             Ok(resolved) => Ok(resolved),
             Err(TextError::FontUnavailable(_)) => {
-                let family = if self.faces.iter().any(|f| matches_family(&f.entry, &spec.family)) {
+                let family = if self
+                    .faces
+                    .iter()
+                    .any(|f| matches_family(&f.entry, &spec.family))
+                {
                     spec.family.clone()
                 } else if self.faces.iter().any(|f| matches_family(&f.entry, "Inter")) {
                     "Inter".to_string()
@@ -424,11 +425,9 @@ impl FontRegistry {
                     .any(|f| matches_family(&f.entry, &family) && f.entry.style == spec.style)
                 {
                     spec.style
-                } else if self
-                    .faces
-                    .iter()
-                    .any(|f| matches_family(&f.entry, &family) && f.entry.style == FontStyle::Normal)
-                {
+                } else if self.faces.iter().any(|f| {
+                    matches_family(&f.entry, &family) && f.entry.style == FontStyle::Normal
+                }) {
                     FontStyle::Normal
                 } else {
                     self.faces
@@ -460,9 +459,10 @@ impl FontRegistry {
             return true;
         }
         if let Ok(mut cache) = resolved.face.coverage_cache.lock()
-            && let Some(&cached) = cache.get(text) {
-                return cached;
-            }
+            && let Some(&cached) = cache.get(text)
+        {
+            return cached;
+        }
         let supported = compute_face_coverage(resolved, text);
         if let Ok(mut cache) = resolved.face.coverage_cache.lock() {
             if cache.len() >= 10_000 {
@@ -536,11 +536,12 @@ impl FontRegistry {
 
             let run_id = chosen.run_id();
             if let Some(prev) = runs.last_mut()
-                && prev.face.run_id() == run_id {
-                    prev.text.push_str(grapheme);
-                    u16_cursor += grapheme.encode_utf16().count();
-                    continue;
-                }
+                && prev.face.run_id() == run_id
+            {
+                prev.text.push_str(grapheme);
+                u16_cursor += grapheme.encode_utf16().count();
+                continue;
+            }
             runs.push(FaceRun {
                 text: grapheme.to_string(),
                 byte_start,
@@ -571,15 +572,18 @@ fn matches_family(entry: &FontEntry, family: &str) -> bool {
     if family_key(&entry.family) == target {
         return true;
     }
-    entry.aliases.iter().any(|alias| family_key(alias) == target)
+    entry
+        .aliases
+        .iter()
+        .any(|alias| family_key(alias) == target)
 }
 
 fn build_registered_face(
     bytes: Vec<u8>,
     metadata: FontRegistrationMetadata,
 ) -> Result<RegisteredFace, TextError> {
-    let font = FontRef::new(&bytes)
-        .map_err(|e| TextError::Font(format!("unsupported font file: {e}")))?;
+    let font =
+        FontRef::new(&bytes).map_err(|e| TextError::Font(format!("unsupported font file: {e}")))?;
 
     let head = font
         .head()
@@ -607,7 +611,10 @@ fn build_registered_face(
     let name_family = font
         .localized_strings(StringId::TYPOGRAPHIC_FAMILY_NAME)
         .english_or_first()
-        .or_else(|| font.localized_strings(StringId::FAMILY_NAME).english_or_first())
+        .or_else(|| {
+            font.localized_strings(StringId::FAMILY_NAME)
+                .english_or_first()
+        })
         .map(|s| s.to_string())
         .unwrap_or_default();
 
@@ -714,9 +721,10 @@ fn resolve_face_variation(
     };
 
     if let Ok(mut guard) = cache.lock()
-        && let Some(hit) = guard.get(&key) {
-            return Ok(Some(Arc::clone(hit)));
-        }
+        && let Some(hit) = guard.get(&key)
+    {
+        return Ok(Some(Arc::clone(hit)));
+    }
 
     let font = face.font_ref()?;
     let skrifa_settings: Vec<(Tag, f32)> = settings
@@ -768,13 +776,12 @@ fn compute_face_coverage(resolved: &ResolvedFace, text: &str) -> bool {
             return false;
         }
         let gid16 = gid.to_u32() as u16;
-        if has_color
-            && let Some(color) = resolved.face.color_tables.glyph(gid16, 128.0, metrics) {
-                if matches!(color, ColorGlyphData::Unsupported { .. }) {
-                    return false;
-                }
-                continue;
+        if has_color && let Some(color) = resolved.face.color_tables.glyph(gid16, 128.0, metrics) {
+            if matches!(color, ColorGlyphData::Unsupported { .. }) {
+                return false;
             }
+            continue;
+        }
         match extract_glyph_outline_unscaled(&font, gid16, loc) {
             Ok(outline) if !outline.is_empty() => {}
             _ => return false,
@@ -785,7 +792,8 @@ fn compute_face_coverage(resolved: &ResolvedFace, text: &str) -> bool {
 
 /// True if every character in `text` is whitespace, control, or a Unicode Default_Ignorable code point.
 pub fn is_whitespace_or_ignorable(text: &str) -> bool {
-    text.chars().all(|c| c.is_whitespace() || is_ignorable_char(c))
+    text.chars()
+        .all(|c| c.is_whitespace() || is_ignorable_char(c))
 }
 
 /// True if `text` is non-empty and consists solely of control / Default_Ignorable formatting code points.
@@ -830,7 +838,9 @@ pub fn normalize_axes(axes: &FontAxes, allow_custom: bool) -> Result<FontAxes, T
     let mut out = FontAxes::new();
     for (tag, &val) in axes {
         if !val.is_finite() {
-            return Err(TextError::Font(format!("axes.{tag}: must be a finite number")));
+            return Err(TextError::Font(format!(
+                "axes.{tag}: must be a finite number"
+            )));
         }
         if let Some((min, max)) = standard_axis_limits(tag) {
             if val < min || val > max {
@@ -839,7 +849,8 @@ pub fn normalize_axes(axes: &FontAxes, allow_custom: bool) -> Result<FontAxes, T
                 )));
             }
             out.insert(tag.clone(), val);
-        } else if allow_custom && tag.len() == 4 && tag.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+        } else if allow_custom && tag.len() == 4 && tag.bytes().all(|b| (0x20..=0x7E).contains(&b))
+        {
             out.insert(tag.clone(), val);
         } else {
             return Err(TextError::Font(format!(
@@ -906,10 +917,7 @@ pub fn axes_problem(face: &FontEntry, axes: &FontAxes) -> Option<String> {
                 } else {
                     format!(" (it has {})", available.join(", "))
                 };
-                return Some(format!(
-                    "{} has no {tag} axis{hint}",
-                    face.family
-                ));
+                return Some(format!("{} has no {tag} axis{hint}", face.family));
             }
             Some(axis) => {
                 if value < axis.min || value > axis.max {

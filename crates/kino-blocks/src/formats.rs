@@ -63,12 +63,36 @@ pub struct AspectSpec {
 }
 
 pub const VIDEO_ASPECTS: [AspectSpec; 6] = [
-    AspectSpec { id: "16:9", w: 16, h: 9 },
-    AspectSpec { id: "9:16", w: 9, h: 16 },
-    AspectSpec { id: "1:1", w: 1, h: 1 },
-    AspectSpec { id: "4:5", w: 4, h: 5 },
-    AspectSpec { id: "4:3", w: 4, h: 3 },
-    AspectSpec { id: "21:9", w: 21, h: 9 },
+    AspectSpec {
+        id: "16:9",
+        w: 16,
+        h: 9,
+    },
+    AspectSpec {
+        id: "9:16",
+        w: 9,
+        h: 16,
+    },
+    AspectSpec {
+        id: "1:1",
+        w: 1,
+        h: 1,
+    },
+    AspectSpec {
+        id: "4:5",
+        w: 4,
+        h: 5,
+    },
+    AspectSpec {
+        id: "4:3",
+        w: 4,
+        h: 3,
+    },
+    AspectSpec {
+        id: "21:9",
+        w: 21,
+        h: 9,
+    },
 ];
 
 /// Supported output resolution tiers (`720p`, `1080p`, `4k`).
@@ -79,9 +103,18 @@ pub struct ResolutionSpec {
 }
 
 pub const VIDEO_RESOLUTIONS: [ResolutionSpec; 3] = [
-    ResolutionSpec { id: "720p", short_side: 720 },
-    ResolutionSpec { id: "1080p", short_side: 1080 },
-    ResolutionSpec { id: "4k", short_side: 2160 },
+    ResolutionSpec {
+        id: "720p",
+        short_side: 720,
+    },
+    ResolutionSpec {
+        id: "1080p",
+        short_side: 1080,
+    },
+    ResolutionSpec {
+        id: "4k",
+        short_side: 2160,
+    },
 ];
 
 /// Safe zone insets as shares of frame width/height.
@@ -123,7 +156,12 @@ pub struct RectBox {
 
 impl RectBox {
     pub const fn new(x: f64, y: f64, width: f64, height: f64) -> Self {
-        Self { x, y, width, height }
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
     }
 
     pub fn right(self) -> f64 {
@@ -267,9 +305,7 @@ pub fn dimensions_for_format(aspect: &str, resolution: &str) -> Result<(u32, u32
     let res = VIDEO_RESOLUTIONS
         .iter()
         .find(|r| r.id.eq_ignore_ascii_case(resolution.trim()))
-        .ok_or_else(|| {
-            BlocksError::InvalidInput(format!("unknown resolution \"{resolution}\""))
-        })?;
+        .ok_or_else(|| BlocksError::InvalidInput(format!("unknown resolution \"{resolution}\"")))?;
     let short = res.short_side as f64;
     let (w, h) = if asp.w >= asp.h {
         (even(short * (asp.w as f64) / (asp.h as f64)), even(short))
@@ -281,7 +317,9 @@ pub fn dimensions_for_format(aspect: &str, resolution: &str) -> Result<(u32, u32
 
 /// Match pixel dimensions to one of the 4 preset IDs, if exact.
 pub fn match_format_preset(width: u32, height: u32) -> Option<&'static FormatPreset> {
-    FORMATS.iter().find(|f| f.width == width && f.height == height)
+    FORMATS
+        .iter()
+        .find(|f| f.width == width && f.height == height)
 }
 
 /// True when the frame is taller than wide (`height > width`).
@@ -373,7 +411,12 @@ pub fn parse_slot(slot: &str) -> Result<SlotRange, BlocksError> {
         })
     } else {
         let (c, r) = parse_cell(resolved)?;
-        Ok(SlotRange { col0: c, row0: r, col1: c, row1: r })
+        Ok(SlotRange {
+            col0: c,
+            row0: r,
+            col1: c,
+            row1: r,
+        })
     }
 }
 
@@ -402,7 +445,11 @@ pub fn split_rows(box_rect: RectBox, weights: &[f64], gap: f64) -> Vec<RectBox> 
     let total_weight: f64 = weights.iter().copied().filter(|w| *w > 0.0).sum();
     let total_gap = gap * (weights.len().saturating_sub(1) as f64);
     let avail = (box_rect.height - total_gap).max(0.0);
-    let denom = if total_weight > 0.0 { total_weight } else { weights.len() as f64 };
+    let denom = if total_weight > 0.0 {
+        total_weight
+    } else {
+        weights.len() as f64
+    };
     let mut y = box_rect.y;
     let mut out = Vec::with_capacity(weights.len());
     for &w in weights {
@@ -422,7 +469,11 @@ pub fn split_columns(box_rect: RectBox, weights: &[f64], gap: f64) -> Vec<RectBo
     let total_weight: f64 = weights.iter().copied().filter(|w| *w > 0.0).sum();
     let total_gap = gap * (weights.len().saturating_sub(1) as f64);
     let avail = (box_rect.width - total_gap).max(0.0);
-    let denom = if total_weight > 0.0 { total_weight } else { weights.len() as f64 };
+    let denom = if total_weight > 0.0 {
+        total_weight
+    } else {
+        weights.len() as f64
+    };
     let mut x = box_rect.x;
     let mut out = Vec::with_capacity(weights.len());
     for &w in weights {
@@ -480,13 +531,16 @@ pub fn has_key_number(text: &str) -> bool {
                 return true;
             }
             if next.is_some_and(|s| s.is_whitespace())
-                && next2.is_some_and(|s| matches!(s, '%' | '$' | '\u{20ac}' | '\u{00a3}' | '\u{00a5}'))
+                && next2
+                    .is_some_and(|s| matches!(s, '%' | '$' | '\u{20ac}' | '\u{00a3}' | '\u{00a5}'))
             {
                 return true;
             }
             // Count numeric punctuation/digits run >= 3
             let mut j = i + 1;
-            while j < n && (chars[j].is_ascii_digit() || matches!(chars[j], '.' | ',' | ':' | '/' | '-')) {
+            while j < n
+                && (chars[j].is_ascii_digit() || matches!(chars[j], '.' | ',' | ':' | '/' | '-'))
+            {
                 j += 1;
             }
             if j - i >= 3 {
@@ -529,7 +583,9 @@ pub fn has_key_number(text: &str) -> bool {
 /// Clearcast recommended time on screen for reading `text`, in seconds.
 pub fn recommended_hold(text: &str) -> f64 {
     let words = words_of(text).len() as f64;
-    0.2 * words + if words <= 9.0 { 2.0 } else { 3.0 } + if has_key_number(text) { 2.0 } else { 0.0 }
+    0.2 * words
+        + if words <= 9.0 { 2.0 } else { 3.0 }
+        + if has_key_number(text) { 2.0 } else { 0.0 }
 }
 
 // ---------------------------------------------------------------------------
@@ -588,10 +644,9 @@ pub fn image_facts(gray: &[u8], width: usize, height: usize, flat_step: Option<u
     let mut sums = vec![0.0f64; stride * (height + 1)];
     for y in 0..height {
         for x in 0..width {
-            sums[(y + 1) * stride + (x + 1)] = energy[y * width + x]
-                + sums[y * stride + (x + 1)]
-                + sums[(y + 1) * stride + x]
-                - sums[y * stride + x];
+            sums[(y + 1) * stride + (x + 1)] =
+                energy[y * width + x] + sums[y * stride + (x + 1)] + sums[(y + 1) * stride + x]
+                    - sums[y * stride + x];
         }
     }
     let total = |x0: usize, y0: usize, x1: usize, y1: usize| -> f64 {
@@ -617,12 +672,18 @@ pub fn image_facts(gray: &[u8], width: usize, height: usize, flat_step: Option<u
             }
         }
     }
-    let pct = |val: usize, size: usize| -> f64 { ((1000.0 * val as f64) / size as f64).round() / 10.0 };
+    let pct =
+        |val: usize, size: usize| -> f64 { ((1000.0 * val as f64) / size as f64).round() / 10.0 };
     let px_count = (width * height) as f64;
     ImageFacts {
         edges: ((1000.0 * edges as f64) / px_count).round() / 1000.0,
         flat: ((1000.0 * flat as f64) / px_count).round() / 1000.0,
-        busy: [pct(best_x, width), pct(best_y, height), pct(w, width), pct(h, height)],
+        busy: [
+            pct(best_x, width),
+            pct(best_y, height),
+            pct(w, width),
+            pct(h, height),
+        ],
     }
 }
 
@@ -646,7 +707,13 @@ pub fn looks_like_screen_clip(width: f64, height: f64, edges: f64, flat: f64) ->
 
 /// Width of a screen recording in screen points (`points` override, else 3x portrait / 2x landscape).
 pub fn clip_points(width: f64, height: f64, points: Option<f64>) -> f64 {
-    points.unwrap_or_else(|| if height > width { width / 3.0 } else { width / 2.0 })
+    points.unwrap_or_else(|| {
+        if height > width {
+            width / 3.0
+        } else {
+            width / 2.0
+        }
+    })
 }
 
 /// Narrowest drawn width at which a screen recording's UI text remains legible in `frame`.

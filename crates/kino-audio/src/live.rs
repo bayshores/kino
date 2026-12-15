@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 
-use crate::dsp::AudioMixer;
 use crate::AudioError;
+use crate::dsp::AudioMixer;
 
 /// Lock-free atomic transport state shared between the UI thread and the real-time audio callback.
 #[derive(Debug)]
@@ -481,10 +481,8 @@ impl LiveAudioEngine {
         let config: StreamConfig = supported.into();
         let channels = config.channels as usize;
 
-        let mut cb_state = AudioCallbackState::new(
-            Arc::clone(&self.transport),
-            Arc::clone(&self.mixer),
-        );
+        let mut cb_state =
+            AudioCallbackState::new(Arc::clone(&self.transport), Arc::clone(&self.mixer));
 
         let err_fn = |err: cpal::Error| {
             let _ = err;

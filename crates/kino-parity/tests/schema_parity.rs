@@ -2,7 +2,7 @@
 
 use kino_parity::{assert_json_approx_eq, eval_node_json, eval_node_json_with_stdin};
 use kino_schema::{migrate_document_value, parse_document, serialize_document};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn node_parse_documents(docs: &[Value]) -> Vec<Value> {
     let script = r#"
@@ -14,9 +14,7 @@ console.log(JSON.stringify(results));
 "#;
     let out = eval_node_json_with_stdin(script, &Value::Array(docs.to_vec()))
         .expect("Node parseDocument batch should succeed");
-    out.as_array()
-        .expect("Node output should be array")
-        .clone()
+    out.as_array().expect("Node output should be array").clone()
 }
 
 fn node_migrate_documents(docs: &[Value]) -> Vec<Value> {
@@ -29,9 +27,7 @@ console.log(JSON.stringify(results));
 "#;
     let out = eval_node_json_with_stdin(script, &Value::Array(docs.to_vec()))
         .expect("Node migrateDocument batch should succeed");
-    out.as_array()
-        .expect("Node output should be array")
-        .clone()
+    out.as_array().expect("Node output should be array").clone()
 }
 
 fn build_version_fixtures() -> Vec<(&'static str, Value)> {
@@ -386,7 +382,12 @@ fn schema_migrate_and_parse_v1_through_v6_parity() {
     for (idx, (name, raw)) in fixtures.iter().enumerate() {
         // 1. Direct migrateDocument parity
         let rust_mig = migrate_document_value(raw.clone());
-        if let Err(err) = assert_json_approx_eq(&node_migrated[idx], &rust_mig, 1e-9, &format!("migrate[{name}]")) {
+        if let Err(err) = assert_json_approx_eq(
+            &node_migrated[idx],
+            &rust_mig,
+            1e-9,
+            &format!("migrate[{name}]"),
+        ) {
             failures.push(err);
         }
 
@@ -395,15 +396,27 @@ fn schema_migrate_and_parse_v1_through_v6_parity() {
         match parse_document(&raw_str) {
             Ok(rust_doc) => {
                 let rust_val: Value = serde_json::to_value(&rust_doc).unwrap();
-                if let Err(err) = assert_json_approx_eq(&node_parsed[idx], &rust_val, 1e-9, &format!("parse[{name}]")) {
+                if let Err(err) = assert_json_approx_eq(
+                    &node_parsed[idx],
+                    &rust_val,
+                    1e-9,
+                    &format!("parse[{name}]"),
+                ) {
                     failures.push(err);
                 }
 
                 // 3. Lossless JSON round-trip
-                let round_str = serialize_document(&rust_doc).expect("serialize_document should succeed");
-                let reparsed = parse_document(&round_str).expect("re-parsing serialized doc should succeed");
+                let round_str =
+                    serialize_document(&rust_doc).expect("serialize_document should succeed");
+                let reparsed =
+                    parse_document(&round_str).expect("re-parsing serialized doc should succeed");
                 let reparsed_val: Value = serde_json::to_value(&reparsed).unwrap();
-                if let Err(err) = assert_json_approx_eq(&rust_val, &reparsed_val, 1e-9, &format!("roundtrip[{name}]")) {
+                if let Err(err) = assert_json_approx_eq(
+                    &rust_val,
+                    &reparsed_val,
+                    1e-9,
+                    &format!("roundtrip[{name}]"),
+                ) {
                     failures.push(err);
                 }
             }
@@ -436,7 +449,9 @@ const out = scenes
 console.log(JSON.stringify(out));
 "#;
     let node_out = eval_node_json(script).expect("Node golden scenes parse should succeed");
-    let entries = node_out.as_array().expect("expected array of golden scenes");
+    let entries = node_out
+        .as_array()
+        .expect("expected array of golden scenes");
     assert!(
         entries.len() >= 38,
         "expected at least 38 golden scenes, got {}",
@@ -453,7 +468,9 @@ console.log(JSON.stringify(out));
         match parse_document(&raw_str) {
             Ok(rust_doc) => {
                 let rust_val: Value = serde_json::to_value(&rust_doc).unwrap();
-                if let Err(err) = assert_json_approx_eq(expected, &rust_val, 1e-9, &format!("golden[{name}]")) {
+                if let Err(err) =
+                    assert_json_approx_eq(expected, &rust_val, 1e-9, &format!("golden[{name}]"))
+                {
                     failures.push(err);
                 }
 
@@ -462,7 +479,12 @@ console.log(JSON.stringify(out));
                 match parse_document(&round_str) {
                     Ok(reparsed) => {
                         let reparsed_val: Value = serde_json::to_value(&reparsed).unwrap();
-                        if let Err(err) = assert_json_approx_eq(&rust_val, &reparsed_val, 1e-9, &format!("golden_roundtrip[{name}]")) {
+                        if let Err(err) = assert_json_approx_eq(
+                            &rust_val,
+                            &reparsed_val,
+                            1e-9,
+                            &format!("golden_roundtrip[{name}]"),
+                        ) {
                             failures.push(err);
                         }
                     }
@@ -655,7 +677,12 @@ fn schema_edge_cases_parity() {
         match parse_document(&raw_str) {
             Ok(rust_doc) => {
                 let rust_val: Value = serde_json::to_value(&rust_doc).unwrap();
-                if let Err(err) = assert_json_approx_eq(&node_parsed[idx], &rust_val, 1e-9, &format!("edge[{name}]")) {
+                if let Err(err) = assert_json_approx_eq(
+                    &node_parsed[idx],
+                    &rust_val,
+                    1e-9,
+                    &format!("edge[{name}]"),
+                ) {
                     failures.push(err);
                 }
             }

@@ -108,9 +108,7 @@ pub fn is_valid_media_id(id: &str) -> bool {
     }
     stem.bytes()
         .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
-        && ext
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'z'))
+        && ext.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'z'))
 }
 
 fn is_valid_share_query_val(s: &str) -> bool {
@@ -150,7 +148,10 @@ pub fn parse_media_source(source: &str) -> Option<ParsedMediaSource> {
                             && d.bytes().all(|b| b.is_ascii_digit())
                             && is_valid_share_query_val(s)
                     }
-                    None => (1..=4).contains(&after_dec.len()) && after_dec.bytes().all(|b| b.is_ascii_digit()),
+                    None => {
+                        (1..=4).contains(&after_dec.len())
+                            && after_dec.bytes().all(|b| b.is_ascii_digit())
+                    }
                 }
             } else if let Some(s) = q.strip_prefix("share=") {
                 is_valid_share_query_val(s)
@@ -219,9 +220,10 @@ pub fn document_media_ids(document: &Document) -> BTreeSet<String> {
             if let Some(ref ranges) = layer.text_style_ranges {
                 for r in ranges {
                     if let Some(ref fs) = r.style.font_source
-                        && let Some(parsed) = parse_media_source(fs) {
-                            ids.insert(parsed.id);
-                        }
+                        && let Some(parsed) = parse_media_source(fs)
+                    {
+                        ids.insert(parsed.id);
+                    }
                 }
             }
             if let Some(line_art_src) = layer
@@ -229,9 +231,10 @@ pub fn document_media_ids(document: &Document) -> BTreeSet<String> {
                 .get("lineArt")
                 .and_then(|v| v.get("src"))
                 .and_then(Value::as_str)
-                && let Some(parsed) = parse_media_source(line_art_src) {
-                    ids.insert(parsed.id);
-                }
+                && let Some(parsed) = parse_media_source(line_art_src)
+            {
+                ids.insert(parsed.id);
+            }
             if let Some(effects) = layer.extra.get("effects") {
                 collect_media_ids_from_value(effects, &mut ids);
             }
@@ -294,9 +297,12 @@ pub fn released_media_record(
     let mut retained_set: HashSet<String> = HashSet::new();
 
     if let Some(ref owner) = entry.project_id
-        && owner != project_id && live_ids.contains(owner.as_str()) && retained_set.insert(owner.clone()) {
-            retained.push(owner.clone());
-        }
+        && owner != project_id
+        && live_ids.contains(owner.as_str())
+        && retained_set.insert(owner.clone())
+    {
+        retained.push(owner.clone());
+    }
     for id in used {
         if id != project_id && live_ids.contains(id.as_str()) && retained_set.insert(id.clone()) {
             retained.push(id.clone());
@@ -454,7 +460,11 @@ impl MediaLibrary {
     }
 
     /// Record that `project_id` uses each media ID in `ids`.
-    pub async fn note_media_use(&self, project_id: &str, ids: &BTreeSet<String>) -> StoreResult<()> {
+    pub async fn note_media_use(
+        &self,
+        project_id: &str,
+        ids: &BTreeSet<String>,
+    ) -> StoreResult<()> {
         for id in ids {
             if !is_valid_media_id(id) {
                 continue;
@@ -549,10 +559,7 @@ impl MediaLibrary {
 
         let record_names: Vec<String> = all_names
             .iter()
-            .filter(|name| {
-                name.strip_suffix(".json")
-                    .is_some_and(is_valid_media_id)
-            })
+            .filter(|name| name.strip_suffix(".json").is_some_and(is_valid_media_id))
             .cloned()
             .collect();
 
@@ -692,14 +699,15 @@ impl MediaLibrary {
         }
 
         if holds.picture
-            && let Ok(Some(rec)) = self.read_record(from_id) {
-                for field in ["busy", "edges", "flat", "burnedText", "shots", "shotCuts"] {
-                    if let Some(val) = rec.extra.get(field) {
-                        carried.fields.push(field.to_string());
-                        carried.record_fields.insert(field.to_string(), val.clone());
-                    }
+            && let Ok(Some(rec)) = self.read_record(from_id)
+        {
+            for field in ["busy", "edges", "flat", "burnedText", "shots", "shotCuts"] {
+                if let Some(val) = rec.extra.get(field) {
+                    carried.fields.push(field.to_string());
+                    carried.record_fields.insert(field.to_string(), val.clone());
                 }
             }
+        }
 
         Ok(carried)
     }

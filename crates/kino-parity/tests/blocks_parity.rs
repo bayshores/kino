@@ -4,14 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kino_blocks::{
-    compose, deal_deck, deal_seed, list_moves, list_recipes, look_of, project_seed,
-    resolve_move_name, BeatInput, CompositionInput, DealOptions, ALL_MOVE_NAMES, ALL_RECIPE_NAMES,
-    BEAT_RECIPE_NAMES, LOOK_NAMES, TRANSITION_NAMES,
+    ALL_MOVE_NAMES, ALL_RECIPE_NAMES, BEAT_RECIPE_NAMES, BeatInput, CompositionInput, DealOptions,
+    LOOK_NAMES, TRANSITION_NAMES, compose, deal_deck, deal_seed, list_moves, list_recipes, look_of,
+    project_seed, resolve_move_name,
 };
-use kino_ops::{apply_operations, OperationContext};
+use kino_ops::{OperationContext, apply_operations};
 use kino_parity::{assert_json_approx_eq, eval_node_json, eval_node_json_with_stdin};
 use kino_schema::create_document;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 #[test]
 fn blocks_moves_catalog_all_64_parity() {
@@ -37,7 +37,8 @@ console.log(JSON.stringify({
     rust_canonical.sort();
 
     assert_eq!(
-        node_canonical, rust_canonical,
+        node_canonical,
+        rust_canonical,
         "canonical moves catalog mismatch between Node MOVE_NAMES ({}) and Rust list_moves ({})",
         node_canonical.len(),
         rust_canonical.len()
@@ -56,7 +57,11 @@ console.log(JSON.stringify({
     }
 
     let rust_all: BTreeSet<String> = ALL_MOVE_NAMES.iter().map(|s| s.to_string()).collect();
-    assert_eq!(expected_all.len(), 64, "expected 64 total resolved move names");
+    assert_eq!(
+        expected_all.len(),
+        64,
+        "expected 64 total resolved move names"
+    );
     assert_eq!(
         expected_all, rust_all,
         "ALL_MOVE_NAMES must match Node MOVE_NAMES union RENAMED_MOVES"
@@ -269,9 +274,18 @@ console.log(JSON.stringify({
     };
 
     let rust_comp = compose(&comp_input).expect("rust compose");
-    assert_eq!(rust_comp.format.width, node_out["sceneWidth"].as_u64().unwrap() as u32);
-    assert_eq!(rust_comp.format.height, node_out["sceneHeight"].as_u64().unwrap() as u32);
-    assert_eq!(rust_comp.beats.len(), node_out["beatCount"].as_u64().unwrap() as usize);
+    assert_eq!(
+        rust_comp.format.width,
+        node_out["sceneWidth"].as_u64().unwrap() as u32
+    );
+    assert_eq!(
+        rust_comp.format.height,
+        node_out["sceneHeight"].as_u64().unwrap() as u32
+    );
+    assert_eq!(
+        rust_comp.beats.len(),
+        node_out["beatCount"].as_u64().unwrap() as usize
+    );
     assert!(rust_comp.duration > 0.0);
     assert!(!rust_comp.operations.is_empty());
 
@@ -309,7 +323,10 @@ console.log(JSON.stringify({
         count: 5,
         ..DealOptions::default()
     });
-    assert_eq!(deck_a, deck_b, "deal_deck must be deterministic for same seed");
+    assert_eq!(
+        deck_a, deck_b,
+        "deal_deck must be deterministic for same seed"
+    );
     assert_eq!(
         deck_a.cards.len(),
         node_out["deck42"]["cards"].as_array().unwrap().len(),

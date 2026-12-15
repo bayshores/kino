@@ -162,7 +162,9 @@ mod tests {
     use std::pin::Pin;
     use std::sync::{Arc, Mutex};
 
-    use kino_agent::{AgentError, AgentService, CallerContext, ServiceConfig, ToolResponse, ToolVerb};
+    use kino_agent::{
+        AgentError, AgentService, CallerContext, ServiceConfig, ToolResponse, ToolVerb,
+    };
     use serde_json::{Value, json};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
     use tokio::sync::broadcast;
@@ -174,8 +176,7 @@ mod tests {
         parse_process_table, png_size, process_chain,
     };
 
-    const TINY_PNG_B64: &str =
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
     struct TempDir(PathBuf);
 
@@ -236,7 +237,11 @@ mod tests {
                 .insert(verb, Err(message.to_string()));
         }
 
-        fn set_remote_tools(&self, hash: Option<String>, snapshot: Option<Result<ToolListSnapshot, String>>) {
+        fn set_remote_tools(
+            &self,
+            hash: Option<String>,
+            snapshot: Option<Result<ToolListSnapshot, String>>,
+        ) {
             *self.remote_hash.lock().unwrap() = hash;
             *self.remote_tools.lock().unwrap() = snapshot;
         }
@@ -350,7 +355,10 @@ mod tests {
             let msg = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
             self.send_raw(&msg.to_string()).await;
             let line = self.read_line().await;
-            (id, serde_json::from_str(&line).expect("valid json-rpc response"))
+            (
+                id,
+                serde_json::from_str(&line).expect("valid json-rpc response"),
+            )
         }
 
         async fn read_line(&mut self) -> String {
@@ -420,7 +428,10 @@ mod tests {
         let list_id = client.next_id;
         client.next_id += 1;
         client
-            .send_raw(&json!({ "jsonrpc": "2.0", "id": list_id, "method": "tools/list", "params": {} }).to_string())
+            .send_raw(
+                &json!({ "jsonrpc": "2.0", "id": list_id, "method": "tools/list", "params": {} })
+                    .to_string(),
+            )
             .await;
         let raw_line = client.read_line().await;
 
@@ -474,10 +485,12 @@ mod tests {
             )
             .await;
         assert_eq!(refused["result"]["isError"], true);
-        assert!(refused["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("not found"));
+        assert!(
+            refused["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("not found")
+        );
 
         client.shutdown(handle).await;
     }
@@ -592,10 +605,12 @@ mod tests {
                 )
                 .await;
             assert_eq!(denied["result"]["isError"], true);
-            assert!(denied["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .starts_with("Unknown preview id"));
+            assert!(
+                denied["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Unknown preview id")
+            );
         }
 
         client.shutdown(handle).await;
@@ -635,7 +650,8 @@ mod tests {
             .await;
         assert_eq!(bad_mode["result"]["isError"], true);
         let refusal: Value =
-            serde_json::from_str(bad_mode["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            serde_json::from_str(bad_mode["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
         assert_eq!(refusal["error"], "bad_input");
         assert_eq!(refusal["next"], r#"look {"mode":"sheet","t":2}"#);
         assert!(backend.calls().is_empty());
@@ -803,10 +819,12 @@ mod tests {
             init["result"]["capabilities"]["experimental"]["claude/channel"],
             json!({})
         );
-        assert!(init["result"]["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("<channel source=\"kino\""));
+        assert!(
+            init["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("<channel source=\"kino\"")
+        );
 
         // Emit dashboard note, duplicate note, comment, and stop events through real AgentService!
         service.emit_event(json!({
@@ -984,7 +1002,10 @@ mod tests {
                     json!({ "name": "notes", "arguments": { "action": action } }),
                 )
                 .await;
-            assert!(resp["result"]["isError"].is_null(), "notes action {action} failed");
+            assert!(
+                resp["result"]["isError"].is_null(),
+                "notes action {action} failed"
+            );
         }
         for topic in LIBRARY_TOPICS {
             let (_, resp) = client
@@ -993,11 +1014,17 @@ mod tests {
                     json!({ "name": "library", "arguments": { "topic": topic } }),
                 )
                 .await;
-            assert!(resp["result"]["isError"].is_null(), "library topic {topic} failed");
+            assert!(
+                resp["result"]["isError"].is_null(),
+                "library topic {topic} failed"
+            );
         }
 
         let calls = backend.calls();
-        assert_eq!(calls[0].input["options"]["out"], "/fake-home/someone/Exports");
+        assert_eq!(
+            calls[0].input["options"]["out"],
+            "/fake-home/someone/Exports"
+        );
         assert_eq!(calls[1].input["options"]["name"], "~/not a path");
         assert_eq!(calls.len(), 2 + NOTES_ACTIONS.len() + LIBRARY_TOPICS.len());
 
@@ -1030,8 +1057,10 @@ mod tests {
         assert_eq!(named_session(Some("Orion_2")), Some("Orion_2".to_string()));
         assert_eq!(named_session(Some("Orion 2")), Some("Orion-2".to_string()));
         assert_eq!(named_session(Some("  ")), None);
-        let long = named_session(Some("this-is-a-very-long-agent-session-name-exceeding-limit"))
-            .unwrap();
+        let long = named_session(Some(
+            "this-is-a-very-long-agent-session-name-exceeding-limit",
+        ))
+        .unwrap();
         assert_eq!(long.len(), 32);
 
         let ps_table = "\
@@ -1069,8 +1098,9 @@ mod tests {
     fn meter_token_and_image_estimators_match_kino_contract() {
         assert_eq!(estimate_text_tokens(r#"{"a":1}"#), 4);
         assert_eq!(estimate_text_tokens("hello world"), 5);
-        let raw_png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, TINY_PNG_B64)
-            .unwrap();
+        let raw_png =
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, TINY_PNG_B64)
+                .unwrap();
         assert_eq!(png_size(&raw_png), Some((1, 1)));
         assert_eq!(claude_image_size(1920, 1080, true), (1920, 1080));
         assert_eq!(estimate_image_tokens(1, 1, true), 1);

@@ -7,16 +7,16 @@ use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::SchemaError;
 use crate::animation::EasingSpec;
 use crate::document::Document;
 use crate::limits::{
     HISTORY_LIMIT, MAX_COMMENT_MENTIONS, MAX_EASINGS, MAX_FOLDER_NAME, MAX_PROJECT_NAME,
-    MAX_TEXT_EFFECTS, MAX_TEXT_EFFECT_RECORD_BYTES, REQUEST_LIMIT, STORE_VERSION,
+    MAX_TEXT_EFFECT_RECORD_BYTES, MAX_TEXT_EFFECTS, REQUEST_LIMIT, STORE_VERSION,
 };
 use crate::migrate::migrate_document_value;
 use crate::normalize::parse_document_value;
 use crate::validate::validate_json_tree;
-use crate::SchemaError;
 
 /// Stored folder entry in `store.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,7 +154,11 @@ impl Default for StoreFile {
     }
 }
 
-fn validate_store_id(value: Option<&Value>, label: &str, re: &Regex) -> Result<String, SchemaError> {
+fn validate_store_id(
+    value: Option<&Value>,
+    label: &str,
+    re: &Regex,
+) -> Result<String, SchemaError> {
     let s = value.and_then(Value::as_str).ok_or_else(|| {
         SchemaError::validation(
             label,
@@ -227,17 +231,20 @@ fn valid_stored_comments(
             roots.insert(id.to_string());
         }
         if let Some(aid) = obj.get("authorId")
-            && !aid.as_str().is_some_and(|s| author_id_re.is_match(s)) {
-                return false;
-            }
+            && !aid.as_str().is_some_and(|s| author_id_re.is_match(s))
+        {
+            return false;
+        }
         if let Some(hash) = obj.get("authorKeyHash")
-            && !hash.as_str().is_some_and(|s| hash_re.is_match(s)) {
-                return false;
-            }
+            && !hash.as_str().is_some_and(|s| hash_re.is_match(s))
+        {
+            return false;
+        }
         if let Some(edited) = obj.get("editedAt")
-            && !edited.is_string() {
-                return false;
-            }
+            && !edited.is_string()
+        {
+            return false;
+        }
         let time_val = obj.get("time").and_then(Value::as_f64);
         if obj.contains_key("time") && !time_val.is_some_and(|t| t.is_finite() && t >= 0.0) {
             return false;
@@ -249,15 +256,17 @@ fn valid_stored_comments(
             }
         }
         if let Some(lid) = obj.get("layerId")
-            && !lid.as_str().is_some_and(|s| scene_id_re.is_match(s)) {
-                return false;
-            }
+            && !lid.as_str().is_some_and(|s| scene_id_re.is_match(s))
+        {
+            return false;
+        }
         if let Some(mentions) = obj.get("mentions")
             && !mentions.as_array().is_some_and(|arr| {
                 arr.len() <= MAX_COMMENT_MENTIONS && arr.iter().all(Value::is_string)
-            }) {
-                return false;
-            }
+            })
+        {
+            return false;
+        }
     }
     comments.iter().all(|c| {
         c.get("parentId")
@@ -346,12 +355,13 @@ pub fn parse_store_value(mut value: Value) -> Result<StoreFile, SchemaError> {
             })?;
             rec.insert("easing".to_string(), normalized_easing.to_value());
             if let Some(intensity) = rec.get("intensity")
-                && !intensity.as_u64().is_some_and(|n| n <= 100) {
-                    return Err(SchemaError::validation(
-                        "store.easings",
-                        "The project store contains an invalid saved easing.",
-                    ));
-                }
+                && !intensity.as_u64().is_some_and(|n| n <= 100)
+            {
+                return Err(SchemaError::validation(
+                    "store.easings",
+                    "The project store contains an invalid saved easing.",
+                ));
+            }
         }
     }
 
@@ -382,10 +392,13 @@ pub fn parse_store_value(mut value: Value) -> Result<StoreFile, SchemaError> {
                     "The project store contains an invalid saved text effect.",
                 ));
             }
-            if serde_json::to_string(item).map_or(true, |s| s.len() > MAX_TEXT_EFFECT_RECORD_BYTES) {
+            if serde_json::to_string(item).map_or(true, |s| s.len() > MAX_TEXT_EFFECT_RECORD_BYTES)
+            {
                 return Err(SchemaError::validation(
                     "store.textEffects",
-                    format!("A saved text effect cannot exceed {MAX_TEXT_EFFECT_RECORD_BYTES} bytes."),
+                    format!(
+                        "A saved text effect cannot exceed {MAX_TEXT_EFFECT_RECORD_BYTES} bytes."
+                    ),
                 ));
             }
         }
@@ -488,12 +501,15 @@ pub fn parse_store_value(mut value: Value) -> Result<StoreFile, SchemaError> {
                     "The project store contains invalid project metadata.",
                 ));
             }
-            let comments = rec.get("comments").and_then(Value::as_array).ok_or_else(|| {
-                SchemaError::validation(
-                    "store.projects",
-                    "The project store contains invalid project metadata.",
-                )
-            })?;
+            let comments = rec
+                .get("comments")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    SchemaError::validation(
+                        "store.projects",
+                        "The project store contains invalid project metadata.",
+                    )
+                })?;
             if !valid_stored_comments(comments, &id_re, &scene_id_re, &author_id_re, &sha256_re) {
                 return Err(SchemaError::validation(
                     "store.projects.comments",
@@ -501,12 +517,13 @@ pub fn parse_store_value(mut value: Value) -> Result<StoreFile, SchemaError> {
                 ));
             }
             if let Some(hid) = rec.get("historyId")
-                && !hid.as_str().is_some_and(|s| history_id_re.is_match(s)) {
-                    return Err(SchemaError::validation(
-                        "store.projects",
-                        "The project store contains invalid revision history.",
-                    ));
-                }
+                && !hid.as_str().is_some_and(|s| history_id_re.is_match(s))
+            {
+                return Err(SchemaError::validation(
+                    "store.projects",
+                    "The project store contains invalid revision history.",
+                ));
+            }
             if let Some(hrevs) = rec.get("historyRevisions") {
                 let valid_revs = rec.contains_key("historyId")
                     && hrevs.as_array().is_some_and(|arr| {
@@ -545,19 +562,19 @@ pub fn parse_store_value(mut value: Value) -> Result<StoreFile, SchemaError> {
                                 .get("fingerprint")
                                 .and_then(Value::as_str)
                                 .is_some_and(|s| sha256_re.is_match(s));
-                            let rev_ok = ro
-                                .get("revision")
-                                .and_then(Value::as_u64)
-                                .is_some_and(|rev| {
-                                    rev >= 1
-                                        && rev <= revision
-                                        && ro
-                                            .get("result")
-                                            .and_then(Value::as_object)
-                                            .and_then(|res| res.get("revision"))
-                                            .and_then(Value::as_u64)
-                                            == Some(rev)
-                                });
+                            let rev_ok =
+                                ro.get("revision")
+                                    .and_then(Value::as_u64)
+                                    .is_some_and(|rev| {
+                                        rev >= 1
+                                            && rev <= revision
+                                            && ro
+                                                .get("result")
+                                                .and_then(Value::as_object)
+                                                .and_then(|res| res.get("revision"))
+                                                .and_then(Value::as_u64)
+                                                == Some(rev)
+                                    });
                             id_ok && scope_ok && fp_ok && rev_ok
                         })
                 });

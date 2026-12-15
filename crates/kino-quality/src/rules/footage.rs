@@ -5,12 +5,14 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use kino_anim::{effective_media_duration, media_frame_state, media_playback_range, media_sound_time};
+use kino_anim::{
+    effective_media_duration, media_frame_state, media_playback_range, media_sound_time,
+};
 use kino_audio_plan::sync::link_lag;
 use kino_schema::{CueKind, Layer, LayerType};
 use serde_json::json;
 
-use crate::check_view::{area, box_at, intersection, longest_run, runs, sec, CheckView, ViewItem};
+use crate::check_view::{CheckView, ViewItem, area, box_at, intersection, longest_run, runs, sec};
 use crate::techniques::{covered_at, plate_changes, plates};
 use crate::types::{CheckContext, Finding, FixSpec, Rect, SampleRun, Severity};
 
@@ -246,7 +248,10 @@ pub fn check_frozen_footage(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
                 cut_in_idx -= 1;
             }
             let on_cut = start_t - view.times[cut_in_idx] <= CUE_WINDOW;
-            let on_cue = !on_cut && hit_times.iter().any(|&ht| (ht - start_t).abs() <= CUE_WINDOW);
+            let on_cue = !on_cut
+                && hit_times
+                    .iter()
+                    .any(|&ht| (ht - start_t).abs() <= CUE_WINDOW);
             let play_end = layer.media_start + effective_media_duration(layer);
             let held_after = play_end.is_finite()
                 && !media_frame_state(layer, view.times[from]).playing
@@ -478,7 +483,9 @@ pub fn check_source_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
                     )
                     .with_item(item.id.clone())
                     .with_time(scene_t)
-                    .with_fix(FixSpec::hint("Trim the layer to stay inside one source shot.")),
+                    .with_fix(FixSpec::hint(
+                        "Trim the layer to stay inside one source shot.",
+                    )),
                 );
                 break;
             }
@@ -672,9 +679,9 @@ pub fn check_narrow_window(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
                 .samples
                 .iter()
                 .any(|s| !s.faces.is_empty() || !s.saliency.is_empty())
-            {
-                continue;
-            }
+        {
+            continue;
+        }
         let fit = object_fit_of(view.layer_of(&item.id));
         let run_list = runs(view.times.len(), |i| {
             if item.samples.opacity[i] < 0.5 {
@@ -870,7 +877,9 @@ pub fn check_clip_reuse(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
                 .with_item(first_shot.item.id.clone())
                 .with_time(sec(view.times[first_shot.first]))
                 .with_measured(format!("{:.0}%", share * 100.0), "<= 60%")
-                .with_fix(FixSpec::hint("Bring in the unused imported footage for variety.")),
+                .with_fix(FixSpec::hint(
+                    "Bring in the unused imported footage for variety.",
+                )),
             );
         }
     }
@@ -881,7 +890,11 @@ pub fn check_clip_reuse(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
 pub fn check_jump_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut shots: Vec<(&ViewItem, usize, usize)> = Vec::new();
     for item in &view.items {
-        if item.kind != "video" || item.src.is_none() || view.is_helper_layer(item) || !view.covers_frame(item) {
+        if item.kind != "video"
+            || item.src.is_none()
+            || view.is_helper_layer(item)
+            || !view.covers_frame(item)
+        {
             continue;
         }
         let mut first = None;
@@ -924,7 +937,8 @@ pub fn check_jump_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
         let bb = box_at(b, bf);
         let size_diff = ((bb.width() - ba.width()).abs() / ba.width().max(1.0))
             .max((bb.height() - ba.height()).abs() / ba.height().max(1.0));
-        let place_diff = ((bb.x0 - ba.x0).abs() / view.width).max((bb.y0 - ba.y0).abs() / view.height);
+        let place_diff =
+            ((bb.x0 - ba.x0).abs() / view.width).max((bb.y0 - ba.y0).abs() / view.height);
         if size_diff > 0.10 || place_diff > 0.05 {
             continue;
         }
@@ -989,27 +1003,8 @@ pub fn check_track_lost(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
                 }
                 last_bad = t;
             } else if let Some(start) = bad_start.take()
-                && last_bad - start > 0.3 {
-                    out.push(
-                        Finding::new(
-                            "track_lost",
-                            Severity::Warn,
-                            format!(
-                                "{} loses track confidence (<0.5) from {:.2}s to {:.2}s.",
-                                ctx.format_item_name(Some(&layer.name)),
-                                start,
-                                last_bad
-                            ),
-                        )
-                        .with_item(layer.id.clone())
-                        .with_span(start, last_bad)
-                        .with_fix(FixSpec::hint("Re-track or unpin during the low-confidence stretch.")),
-                    );
-                    break;
-                }
-        }
-        if let Some(start) = bad_start
-            && last_bad - start > 0.3 {
+                && last_bad - start > 0.3
+            {
                 out.push(
                     Finding::new(
                         "track_lost",
@@ -1023,9 +1018,34 @@ pub fn check_track_lost(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
                     )
                     .with_item(layer.id.clone())
                     .with_span(start, last_bad)
-                    .with_fix(FixSpec::hint("Re-track or unpin during the low-confidence stretch.")),
+                    .with_fix(FixSpec::hint(
+                        "Re-track or unpin during the low-confidence stretch.",
+                    )),
                 );
+                break;
             }
+        }
+        if let Some(start) = bad_start
+            && last_bad - start > 0.3
+        {
+            out.push(
+                Finding::new(
+                    "track_lost",
+                    Severity::Warn,
+                    format!(
+                        "{} loses track confidence (<0.5) from {:.2}s to {:.2}s.",
+                        ctx.format_item_name(Some(&layer.name)),
+                        start,
+                        last_bad
+                    ),
+                )
+                .with_item(layer.id.clone())
+                .with_span(start, last_bad)
+                .with_fix(FixSpec::hint(
+                    "Re-track or unpin during the low-confidence stretch.",
+                )),
+            );
+        }
     }
     out
 }
@@ -1057,31 +1077,8 @@ pub fn check_head_cut_off(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
                 }
                 bad_end = s.t;
             } else if let Some(st) = bad_start.take()
-                && bad_end - st >= 1.0 {
-                    out.push(
-                        Finding::new(
-                            "head_cut_off",
-                            Severity::Warn,
-                            format!(
-                                "{} cuts off a person's head at the top edge for {:.2}s.",
-                                ctx.format_item_name(Some(&item.name)),
-                                bad_end - st
-                            ),
-                        )
-                        .with_item(item.id.clone())
-                        .with_span(item_start + st, item_start + bad_end)
-                        .with_fix(FixSpec::FrameShot {
-                            item_id: item.id.clone(),
-                            text: "Tilt or pan the crop upward so the person's head stays in frame."
-                                .to_string(),
-                            auto: false,
-                        }),
-                    );
-                    break;
-                }
-        }
-        if let Some(st) = bad_start
-            && bad_end - st >= 1.0 {
+                && bad_end - st >= 1.0
+            {
                 out.push(
                     Finding::new(
                         "head_cut_off",
@@ -1101,7 +1098,32 @@ pub fn check_head_cut_off(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
                         auto: false,
                     }),
                 );
+                break;
             }
+        }
+        if let Some(st) = bad_start
+            && bad_end - st >= 1.0
+        {
+            out.push(
+                Finding::new(
+                    "head_cut_off",
+                    Severity::Warn,
+                    format!(
+                        "{} cuts off a person's head at the top edge for {:.2}s.",
+                        ctx.format_item_name(Some(&item.name)),
+                        bad_end - st
+                    ),
+                )
+                .with_item(item.id.clone())
+                .with_span(item_start + st, item_start + bad_end)
+                .with_fix(FixSpec::FrameShot {
+                    item_id: item.id.clone(),
+                    text: "Tilt or pan the crop upward so the person's head stays in frame."
+                        .to_string(),
+                    auto: false,
+                }),
+            );
+        }
     }
     out
 }
@@ -1206,8 +1228,8 @@ pub fn check_lone_zoom(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
             if blocked_by_flat {
                 continue;
             }
-            let under_moves =
-                view.moving_at(under, view.times[i], None) || view.moving_at(under, view.times[j], None);
+            let under_moves = view.moving_at(under, view.times[i], None)
+                || view.moving_at(under, view.times[j], None);
             if !under_moves {
                 out.push(
                     Finding::new(
@@ -1303,7 +1325,8 @@ pub fn check_transition_dip(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
     let span = (DIP_WINDOW * view.fps).round().max(1.0) as usize;
 
     for change in plate_changes(view) {
-        let (Some(a), Some(b)) = (view.item_by_id(&change.from), view.item_by_id(&change.to)) else {
+        let (Some(a), Some(b)) = (view.item_by_id(&change.from), view.item_by_id(&change.to))
+        else {
             continue;
         };
         let floor = a.z.min(b.z);

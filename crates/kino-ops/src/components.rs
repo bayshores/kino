@@ -8,44 +8,37 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kino_anim::{
-    animates_speed, animation_playback_length, apply_component_override, component_path_problem,
-    create_component_instance, effective_media_duration, evaluate_layer, expand_components,
-    flatten_animations, has_media_play, is_gif_layer, is_reversed, max_play_duration,
-    max_play_offset, media_sound_time, overridable_keys, resolve_component_path,
-    visible_by_operations, EvalContext, ExpandComponentsOptions, OverrideMap,
-    MAX_OVERRIDES_PER_INSTANCE, MIN_PLAY_SECONDS,
+    EvalContext, ExpandComponentsOptions, MAX_OVERRIDES_PER_INSTANCE, MIN_PLAY_SECONDS,
+    OverrideMap, animates_speed, animation_playback_length, apply_component_override,
+    component_path_problem, create_component_instance, effective_media_duration, evaluate_layer,
+    expand_components, flatten_animations, has_media_play, is_gif_layer, is_reversed,
+    max_play_duration, max_play_offset, media_sound_time, overridable_keys, resolve_component_path,
+    visible_by_operations,
 };
 use kino_schema::{
-    create_scene_with_id, parse_document_value, Animation, ComponentPlayback, ComponentVisibility,
-    Document, Layer, LayerType, MediaFreeze, Paint, Scene, MAX_MEDIA_SECONDS, MAX_TIME, SCENE_GAP,
+    Animation, ComponentPlayback, ComponentVisibility, Document, Layer, LayerType,
+    MAX_MEDIA_SECONDS, MAX_TIME, MediaFreeze, Paint, SCENE_GAP, Scene, create_scene_with_id,
+    parse_document_value,
 };
 use kino_text::FontRegistry;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::OpsError;
 use crate::animations::{fresh_animation_ids, map_animation_tree};
 use crate::clipboard::{duplicate_layers, rebase_values};
 use crate::grouping::group_layers;
 use crate::transform::{move_layer_by_world_delta, selection_box, transform_targets};
-use crate::OpsError;
 
 fn round3(value: f64) -> f64 {
     let v = (value * 1000.0).round() / 1000.0;
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
+    if v == 0.0 { 0.0 } else { v }
 }
 
 fn round6(value: f64) -> f64 {
     let v = (value * 1e6).round() / 1e6;
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
+    if v == 0.0 { 0.0 } else { v }
 }
 
 fn label(layer: &Layer) -> String {
@@ -236,9 +229,10 @@ pub fn remap_component_overrides(
             remapped_segments.push(mapped);
             if let Some(scene) = scenes_by_id.get(current_scene_id)
                 && let Some(layer) = scene.layers.iter().find(|l| l.id == seg)
-                    && let Some(next_cid) = layer.component_scene_id.as_deref() {
-                        current_scene_id = next_cid;
-                    }
+                && let Some(next_cid) = layer.component_scene_id.as_deref()
+            {
+                current_scene_id = next_cid;
+            }
         }
         out.insert(remapped_segments.join("/"), entry.clone());
     }
@@ -247,8 +241,7 @@ pub fn remap_component_overrides(
 
 /// Collect synthetic overridden layers referenced by component instances (for media/font tracking).
 pub fn override_references(layers: &[Layer], scenes: &[Scene]) -> Vec<Layer> {
-    let scenes_by_id: HashMap<&str, &Scene> =
-        scenes.iter().map(|s| (s.id.as_str(), s)).collect();
+    let scenes_by_id: HashMap<&str, &Scene> = scenes.iter().map(|s| (s.id.as_str(), s)).collect();
     let mut out = Vec::new();
     for layer in layers {
         if layer.layer_type != LayerType::Component {
@@ -317,11 +310,12 @@ pub fn create_component_from_layers(
     fonts: Option<&FontRegistry>,
 ) -> Result<CreateComponentResult, OpsError> {
     if let Some(n) = name
-        && (n.trim().is_empty() || n.chars().count() > 256) {
-            return Err(OpsError::Operation(
-                "Can't create component: name must be text of 1 to 256 characters.".to_string(),
-            ));
-        }
+        && (n.trim().is_empty() || n.chars().count() > 256)
+    {
+        return Err(OpsError::Operation(
+            "Can't create component: name must be text of 1 to 256 characters.".to_string(),
+        ));
+    }
     if layer_ids.is_empty() || layer_ids.len() > 5000 {
         return Err(OpsError::Operation(
             "Can't create component: select 1 to 5000 layer IDs.".to_string(),
@@ -383,11 +377,8 @@ pub fn create_component_from_layers(
     // Update existing instance overrides if extracting from an existing main component.
     let mut updated_overrides: HashMap<String, OverrideMap> = HashMap::new();
     if scene.is_component {
-        let scenes_by_id: HashMap<&str, &Scene> = document
-            .scenes
-            .iter()
-            .map(|s| (s.id.as_str(), s))
-            .collect();
+        let scenes_by_id: HashMap<&str, &Scene> =
+            document.scenes.iter().map(|s| (s.id.as_str(), s)).collect();
         let original_by_id: HashMap<&str, &Layer> =
             scene.layers.iter().map(|l| (l.id.as_str(), l)).collect();
         let roots: HashMap<&str, &Layer> = grouped
@@ -422,7 +413,9 @@ pub fn create_component_from_layers(
                     let resolved = resolve_component_path(inst, &scenes_by_id, path);
                     let touches_scene = cid == scene.id
                         || resolved.as_ref().is_some_and(|r| {
-                            r.chain.iter().any(|scene_or_layer| scene_or_layer == &scene.id)
+                            r.chain
+                                .iter()
+                                .any(|scene_or_layer| scene_or_layer == &scene.id)
                         });
                     if different_parents && touches_scene {
                         return Err(OpsError::Operation(
@@ -431,32 +424,30 @@ pub fn create_component_from_layers(
                         ));
                     }
                     if let Some(res) = resolved
-                        && let Some(root) = roots.get(res.layer.id.as_str()).copied() {
-                            let mut single = BTreeMap::new();
-                            single.insert(path.clone(), entry.clone());
-                            let mapped = remap_component_overrides(
-                                &single,
-                                cid,
-                                &scenes_by_id,
-                                &scene_layer_maps,
-                            );
-                            if let Some(new_path) = mapped.keys().next()
-                                && let Some(next_entry) = remapped.get_mut(new_path) {
-                                    let orig = original_by_id[root.id.as_str()];
-                                    if let Some(vx) = entry.get("x").and_then(Value::as_f64) {
-                                        next_entry.insert(
-                                            "x".to_string(),
-                                            Value::from(vx + root.x - orig.x),
-                                        );
-                                    }
-                                    if let Some(vy) = entry.get("y").and_then(Value::as_f64) {
-                                        next_entry.insert(
-                                            "y".to_string(),
-                                            Value::from(vy + root.y - orig.y),
-                                        );
-                                    }
-                                }
+                        && let Some(root) = roots.get(res.layer.id.as_str()).copied()
+                    {
+                        let mut single = BTreeMap::new();
+                        single.insert(path.clone(), entry.clone());
+                        let mapped = remap_component_overrides(
+                            &single,
+                            cid,
+                            &scenes_by_id,
+                            &scene_layer_maps,
+                        );
+                        if let Some(new_path) = mapped.keys().next()
+                            && let Some(next_entry) = remapped.get_mut(new_path)
+                        {
+                            let orig = original_by_id[root.id.as_str()];
+                            if let Some(vx) = entry.get("x").and_then(Value::as_f64) {
+                                next_entry
+                                    .insert("x".to_string(), Value::from(vx + root.x - orig.x));
+                            }
+                            if let Some(vy) = entry.get("y").and_then(Value::as_f64) {
+                                next_entry
+                                    .insert("y".to_string(), Value::from(vy + root.y - orig.y));
+                            }
                         }
+                    }
                 }
                 updated_overrides.insert(inst.id.clone(), remapped);
             }
@@ -505,7 +496,13 @@ pub fn create_component_from_layers(
         .layers
         .into_iter()
         .filter(|l| !included.contains(&l.id))
-        .map(|l| if l.id == group.id { instance.clone() } else { l })
+        .map(|l| {
+            if l.id == group.id {
+                instance.clone()
+            } else {
+                l
+            }
+        })
         .collect();
 
     let mut next_scenes = Vec::with_capacity(document.scenes.len() + 1);
@@ -533,9 +530,8 @@ pub fn create_component_from_layers(
 
     let mut next_doc = document.clone();
     next_doc.scenes = next_scenes;
-    let validated = parse_doc(&next_doc).map_err(|e| {
-        OpsError::Operation(format!("Can't create component: {e}"))
-    })?;
+    let validated = parse_doc(&next_doc)
+        .map_err(|e| OpsError::Operation(format!("Can't create component: {e}")))?;
 
     Ok(CreateComponentResult {
         document: validated,
@@ -557,7 +553,9 @@ pub fn detach_component(
         .iter()
         .find(|s| s.id == scene_id)
         .ok_or_else(|| {
-            OpsError::Operation(format!("Component error: scene \"{scene_id}\" was not found."))
+            OpsError::Operation(format!(
+                "Component error: scene \"{scene_id}\" was not found."
+            ))
         })?;
     let is_component = scene
         .layers
@@ -742,10 +740,11 @@ pub fn duplicate_selection(
             layer.animations = m.animations.clone();
         }
         if let Some(orig) = original_of.get(&layer.id)
-            && let Some(custom) = custom_names.and_then(|m| m.get(orig)) {
-                layer.name = custom.clone();
-                continue;
-            }
+            && let Some(custom) = custom_names.and_then(|m| m.get(orig))
+        {
+            layer.name = custom.clone();
+            continue;
+        }
         layer.name = match name_fn {
             Some(f) => f(&layer.name),
             None => copy_name(&layer.name),
@@ -803,8 +802,11 @@ pub fn copy_offsets(
         }
         Some("radial") => {
             let places = (count + 1) as f64;
-            let ring = radius
-                .unwrap_or_else(|| (places * box_w.max(box_h) * 1.5 / (2.0 * std::f64::consts::PI)).round().max(50.0));
+            let ring = radius.unwrap_or_else(|| {
+                (places * box_w.max(box_h) * 1.5 / (2.0 * std::f64::consts::PI))
+                    .round()
+                    .max(50.0)
+            });
             if !ring.is_finite() || ring <= 0.0 {
                 return Err(OpsError::Operation(
                     "radius must be a number of pixels above 0.".to_string(),
@@ -814,7 +816,10 @@ pub fn copy_offsets(
                 .map(|n| {
                     let angle = -std::f64::consts::FRAC_PI_2
                         + (n as f64 * 2.0 * std::f64::consts::PI) / places;
-                    (round3(ring * angle.cos()), round3(ring + ring * angle.sin()))
+                    (
+                        round3(ring * angle.cos()),
+                        round3(ring + ring * angle.sin()),
+                    )
                 })
                 .collect())
         }
@@ -831,9 +836,11 @@ pub fn selection_start(layers: &[&Layer]) -> Option<f64> {
         if let Ok(flat) = flatten_animations(&layer.animations, false) {
             for anim in flat {
                 if let Animation::Show(v) = anim
-                    && !v.extra.contains_key("keeps") && v.start.is_finite() {
-                        shown.push(v.start);
-                    }
+                    && !v.extra.contains_key("keeps")
+                    && v.start.is_finite()
+                {
+                    shown.push(v.start);
+                }
             }
         }
     }
@@ -845,9 +852,7 @@ pub fn selection_start(layers: &[&Layer]) -> Option<f64> {
         if let Ok(flat) = flatten_animations(&layer.animations, false) {
             for anim in flat {
                 let s = anim.start();
-                if s.is_finite()
-                    && !matches!(anim, Animation::Effect(_) | Animation::Hide(_))
-                {
+                if s.is_finite() && !matches!(anim, Animation::Effect(_) | Animation::Hide(_)) {
                     times.push(s);
                 }
             }
@@ -857,9 +862,10 @@ pub fn selection_start(layers: &[&Layer]) -> Option<f64> {
         }
         if layer.layer_type == LayerType::Component
             && let Some(cs) = layer.component_start
-                && cs.is_finite() {
-                    times.push(cs);
-                }
+            && cs.is_finite()
+        {
+            times.push(cs);
+        }
     }
     times.into_iter().reduce(f64::min)
 }
@@ -901,9 +907,10 @@ pub fn delay_layers(
             layer.media_start = round3((layer.media_start + delay).max(0.0));
         }
         if layer.layer_type == LayerType::Component
-            && let Some(cs) = layer.component_start {
-                layer.component_start = Some(round3((cs + delay).max(0.0)));
-            }
+            && let Some(cs) = layer.component_start
+        {
+            layer.component_start = Some(round3((cs + delay).max(0.0)));
+        }
         for w in &mut layer.playback_windows {
             w.start = round3((w.start + delay).max(0.0));
             w.end = round3((w.end + delay).max(0.0));
@@ -944,16 +951,17 @@ pub fn duplicate_repeated(
         .ok_or_else(|| OpsError::Operation(format!("Scene {scene_id} was not found.")))?;
     let (bw, bh) = if layout.is_some() && spacing.is_none() && radius.is_none() {
         let targets = transform_targets(&scene.layers, layer_ids);
-        let b = selection_box(&targets, &scene.layers, &document.scenes, fonts).ok_or_else(|| {
-            OpsError::Operation(format!(
-                "The layers have no measurable box: give {}.",
-                if layout == Some("radial") {
-                    "radius"
-                } else {
-                    "spacing"
-                }
-            ))
-        })?;
+        let b =
+            selection_box(&targets, &scene.layers, &document.scenes, fonts).ok_or_else(|| {
+                OpsError::Operation(format!(
+                    "The layers have no measurable box: give {}.",
+                    if layout == Some("radial") {
+                        "radius"
+                    } else {
+                        "spacing"
+                    }
+                ))
+            })?;
         (b.width, b.height)
     } else {
         (0.0, 0.0)
@@ -967,7 +975,16 @@ pub fn duplicate_repeated(
             let base: String = name.chars().take(240).collect();
             format!("{base} {}", n + 1)
         };
-        let res = duplicate_selection(&next, scene_id, layer_ids, dx, dy, None, None, Some(&numbered))?;
+        let res = duplicate_selection(
+            &next,
+            scene_id,
+            layer_ids,
+            dx,
+            dy,
+            None,
+            None,
+            Some(&numbered),
+        )?;
         let delay = round3(n as f64 * stagger);
         let copy_set: HashSet<String> = res.copy_ids.iter().cloned().collect();
         next = if delay != 0.0 {
@@ -1172,7 +1189,8 @@ pub fn split_layer(
             label(layer)
         )));
     }
-    let inside = |t: f64| t.is_finite() && t >= start + MIN_PLAY_SECONDS && t <= end - MIN_PLAY_SECONDS;
+    let inside =
+        |t: f64| t.is_finite() && t >= start + MIN_PLAY_SECONDS && t <= end - MIN_PLAY_SECONDS;
     let range = format!(
         "{} to {}",
         round6(start),
@@ -1190,12 +1208,13 @@ pub fn split_layer(
         )));
     }
     if let Some(t) = to
-        && (!inside(t) || t <= at) {
-            return Err(OpsError::Operation(format!(
-                "to must be after from and inside {}'s Play, {range}.",
-                label(layer)
-            )));
-        }
+        && (!inside(t) || t <= at)
+    {
+        return Err(OpsError::Operation(format!(
+            "to must be after from and inside {}'s Play, {range}.",
+            label(layer)
+        )));
+    }
 
     let chosen_ids = copy_id_override.map(|cid| {
         let mut m = HashMap::new();
@@ -1245,31 +1264,37 @@ pub fn split_layer(
     }
     second_layer.media_duration =
         if !reversed && (!layer.media_duration.is_finite() || layer.media_duration <= 0.0) {
-        0.0
-    } else {
-        round6(rest_length)
-    };
+            0.0
+        } else {
+            round6(rest_length)
+        };
 
     let move_skip = |a: &Animation| -> Animation {
         if let Some(t) = to
-            && skip > 0.0 && a.start() >= t {
-                let mut c = a.clone();
-                let ns = round6(c.start() - skip);
-                match &mut c {
-                    Animation::In(x) | Animation::Out(x) | Animation::Custom(x) => x.start = ns,
-                    Animation::Hide(x) | Animation::Show(x) => x.start = ns,
-                    Animation::ChangeText(x) => x.start = ns,
-                    Animation::Counter(x) => x.start = ns,
-                    Animation::Composed(x) => x.start = ns,
-                    Animation::Effect(x) => x.start = ns,
-                }
-                return c;
+            && skip > 0.0
+            && a.start() >= t
+        {
+            let mut c = a.clone();
+            let ns = round6(c.start() - skip);
+            match &mut c {
+                Animation::In(x) | Animation::Out(x) | Animation::Custom(x) => x.start = ns,
+                Animation::Hide(x) | Animation::Show(x) => x.start = ns,
+                Animation::ChangeText(x) => x.start = ns,
+                Animation::Counter(x) => x.start = ns,
+                Animation::Composed(x) => x.start = ns,
+                Animation::Effect(x) => x.start = ns,
             }
+            return c;
+        }
         a.clone()
     };
 
     let first_end = at;
-    let second_end = if end.is_finite() { end - skip } else { at + 1.0 };
+    let second_end = if end.is_finite() {
+        end - skip
+    } else {
+        at + 1.0
+    };
     let timeline = |from: f64, until: f64| -> [f64; 3] {
         [
             round6(from).max(0.0),
@@ -1403,7 +1428,9 @@ pub fn play_field_patch(
             out.insert("volume".to_string(), Value::from(num.clamp(0.0, 1.0)));
         }
         _ => {
-            return Err(OpsError::Operation(format!("{field} is not a Play setting.")));
+            return Err(OpsError::Operation(format!(
+                "{field} is not a Play setting."
+            )));
         }
     }
     Ok(out)
@@ -1476,11 +1503,8 @@ pub fn assert_replacement_keeps_overrides(
     {
         return Ok(());
     }
-    let scenes_by_id: HashMap<&str, &Scene> = document
-        .scenes
-        .iter()
-        .map(|s| (s.id.as_str(), s))
-        .collect();
+    let scenes_by_id: HashMap<&str, &Scene> =
+        document.scenes.iter().map(|s| (s.id.as_str(), s)).collect();
     for scene in &document.scenes {
         for instance in &scene.layers {
             if instance.layer_type != LayerType::Component {
@@ -1494,12 +1518,13 @@ pub fn assert_replacement_keeps_overrides(
                     continue;
                 }
                 if let Some(res) = resolve_component_path(instance, &scenes_by_id, path)
-                    && res.layer.id == layer.id {
-                        return Err(OpsError::Operation(
+                    && res.layer.id == layer.id
+                {
+                    return Err(OpsError::Operation(
                             "Media wasn't replaced: an instance has an image source override on this layer. Keep an image/GIF source, or reset or detach the customized instances before changing the main component to video."
                                 .to_string(),
                         ));
-                    }
+                }
             }
         }
     }
@@ -1563,10 +1588,11 @@ pub fn layer_with_replacement_media(
     let source_id = media_id_from_source(&layer.src);
     if let (Some(sid), Some(prev)) = (source_id, previous_media)
         && media_id_from_source(&prev.src).as_deref() == Some(sid.as_str())
-            && prev.name.as_deref() == Some(layer.name.as_str())
-            && let Some(ref new_name) = media.name {
-                next.name = new_name.clone();
-            }
+        && prev.name.as_deref() == Some(layer.name.as_str())
+        && let Some(ref new_name) = media.name
+    {
+        next.name = new_name.clone();
+    }
 
     let src_dur = media
         .duration
@@ -1574,9 +1600,8 @@ pub fn layer_with_replacement_media(
         .map(|d| d.min(MAX_MEDIA_SECONDS))
         .unwrap_or(0.0);
     let animated = media.animated == Some(true) || media.frame_count.unwrap_or(0) > 1;
-    let next_timed = new_type == LayerType::Video
-        || new_type == LayerType::Audio
-        || (animated && src_dur > 0.0);
+    let next_timed =
+        new_type == LayerType::Video || new_type == LayerType::Audio || (animated && src_dur > 0.0);
     let had_play = matches!(layer.layer_type, LayerType::Video | LayerType::Audio)
         || (is_gif_layer(layer) && layer.media_duration > 0.0);
 

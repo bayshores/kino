@@ -5,18 +5,18 @@
 use std::collections::BTreeMap;
 
 use chrono::Utc;
-use kino_ops::{apply_operations, OperationContext};
+use kino_ops::{OperationContext, apply_operations};
 use kino_schema::Document;
-use kino_store::{create_operation_request, current_turn, UpdateProjectOptions};
-use serde_json::{json, Value};
+use kino_store::{UpdateProjectOptions, create_operation_request, current_turn};
+use serde_json::{Value, json};
 
+use crate::AgentService;
 use crate::blocks_bridge::{expand_block_op, is_block_op};
 use crate::board::settle_board;
-use crate::crew::{changed_parts_documents, ClaimResult, LockMode};
-use crate::refs::{assign_codes, code_of, RefKind, RefResolver};
+use crate::crew::{ClaimResult, LockMode, changed_parts_documents};
+use crate::refs::{RefKind, RefResolver, assign_codes, code_of};
 use crate::translate::translate_operations;
 use crate::types::{AgentError, CallerContext, ToolResponse};
-use crate::AgentService;
 
 const MAX_REFUSED_CACHED: usize = 64;
 
@@ -239,28 +239,25 @@ pub async fn handle_edit(
         .unwrap_or_default();
 
     // 1. Translate ergonomic agent ops + auto-repair common mistakes.
-    let translated = match translate_operations(
-        &entry.document,
-        &mut resolver,
-        &default_scene_id,
-        &raw_ops,
-    ) {
-        Ok(t) => t,
-        Err(err) => {
-            let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
-            let mut resp = ToolResponse::error("bad_op", format!("{err} (retryId: {retry_code})"))
-                .with_exit_code(2);
-            if let Some(obj) = resp.data.as_object_mut() {
-                obj.insert("opIndex".to_string(), json!(err.index));
-                obj.insert("opType".to_string(), json!(err.op_type));
-                obj.insert("fix".to_string(), json!(err.fix_hint));
-                obj.insert("suggestions".to_string(), json!(err.suggestions));
-                obj.insert("example".to_string(), json!(err.example));
-                obj.insert("retryId".to_string(), json!(retry_code));
+    let translated =
+        match translate_operations(&entry.document, &mut resolver, &default_scene_id, &raw_ops) {
+            Ok(t) => t,
+            Err(err) => {
+                let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
+                let mut resp =
+                    ToolResponse::error("bad_op", format!("{err} (retryId: {retry_code})"))
+                        .with_exit_code(2);
+                if let Some(obj) = resp.data.as_object_mut() {
+                    obj.insert("opIndex".to_string(), json!(err.index));
+                    obj.insert("opType".to_string(), json!(err.op_type));
+                    obj.insert("fix".to_string(), json!(err.fix_hint));
+                    obj.insert("suggestions".to_string(), json!(err.suggestions));
+                    obj.insert("example".to_string(), json!(err.example));
+                    obj.insert("retryId".to_string(), json!(retry_code));
+                }
+                return Ok(resp);
             }
-            return Ok(resp);
-        }
-    };
+        };
 
     // 2. Apply operations sequentially, expanding any high-level block ops against the live doc.
     let mut working_doc = entry.document.clone();
@@ -299,7 +296,10 @@ pub async fn handle_edit(
                                     cache_refused_edit(svc, &project_id, effective_input).await;
                                 let mut resp = ToolResponse::error(
                                     "op_failed",
-                                    format!("op {} ({op_type}): {e} (retryId: {retry_code})", idx + 1),
+                                    format!(
+                                        "op {} ({op_type}): {e} (retryId: {retry_code})",
+                                        idx + 1
+                                    ),
                                 )
                                 .with_exit_code(2);
                                 if let Some(obj) = resp.data.as_object_mut() {
@@ -449,10 +449,7 @@ pub async fn handle_edit(
     if let Some(bd) = &board_diff
         && !bd.lapse.is_empty()
     {
-        summary_parts.push(format!(
-            "board approval lapsed: {}",
-            bd.lapse.join("; ")
-        ));
+        summary_parts.push(format!("board approval lapsed: {}", bd.lapse.join("; ")));
     }
 
     let data = json!({

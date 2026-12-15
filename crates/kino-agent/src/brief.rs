@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use chrono::Utc;
 use kino_store::AgentState;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::types::AgentError;
 
@@ -24,13 +24,7 @@ pub const BRIEF_FIELDS: &[&str] = &[
 ];
 
 /// Required brief lines (the rest are optional).
-pub const REQUIRED_FIELDS: &[&str] = &[
-    "message",
-    "plays_on",
-    "made_from",
-    "look_sound",
-    "never",
-];
+pub const REQUIRED_FIELDS: &[&str] = &["message", "plays_on", "made_from", "look_sound", "never"];
 
 /// Maximum person replies allowed before brief confirmation.
 pub const REPLY_LIMIT: usize = 10;
@@ -144,19 +138,17 @@ fn parse_length_value(raw: &Value) -> Result<Option<BriefLength>, AgentError> {
     };
 
     let (seconds, tolerance) = if let Some(obj) = raw.as_object() {
-        let s = obj
-            .get("seconds")
-            .and_then(parse_num)
-            .ok_or_else(|| {
-                AgentError::InvalidInput(
-                    "length must be a positive number of seconds or {seconds, tolerance}."
-                        .to_string(),
-                )
-            })?;
+        let s = obj.get("seconds").and_then(parse_num).ok_or_else(|| {
+            AgentError::InvalidInput(
+                "length must be a positive number of seconds or {seconds, tolerance}.".to_string(),
+            )
+        })?;
         let tol = match obj.get("tolerance") {
             Some(Value::Null) | None => None,
             Some(v) => Some(parse_num(v).ok_or_else(|| {
-                AgentError::InvalidInput("length.tolerance must be a non-negative number.".to_string())
+                AgentError::InvalidInput(
+                    "length.tolerance must be a non-negative number.".to_string(),
+                )
             })?),
         };
         (s, tol)

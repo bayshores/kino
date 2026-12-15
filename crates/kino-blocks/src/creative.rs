@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use kino_schema::{Layer, LayerType, Scene};
 use serde::{Deserialize, Serialize};
 
-use crate::formats::{is_portrait_frame, safe_area, RectBox};
+use crate::formats::{RectBox, is_portrait_frame, safe_area};
 use crate::looks::round_n;
 
 // ---------------------------------------------------------------------------
@@ -110,7 +110,11 @@ pub fn names_family(text: &str) -> Option<&'static str> {
     if lower.contains("magazine") || lower.contains("serif") || lower.contains("warm") {
         return Some("editorial");
     }
-    if lower.contains("hype") || lower.contains("kinetic") || lower.contains("fast") || lower.contains("punchy") {
+    if lower.contains("hype")
+        || lower.contains("kinetic")
+        || lower.contains("fast")
+        || lower.contains("punchy")
+    {
         return Some("bold");
     }
     if lower.contains("chart") || lower.contains("metric") || lower.contains("dashboard") {
@@ -205,10 +209,26 @@ pub fn subject_room(frame_w: f64, frame_h: f64, subject: RectBox) -> SubjectRoom
     let right = (safe.right() - subject.right()).max(0.0);
 
     let candidates = [
-        ("top", top * safe.width, RectBox::new(safe.x, safe.y, safe.width, top)),
-        ("bottom", bottom * safe.width, RectBox::new(safe.x, subject.bottom().max(safe.y), safe.width, bottom)),
-        ("left", left * safe.height, RectBox::new(safe.x, safe.y, left, safe.height)),
-        ("right", right * safe.height, RectBox::new(subject.right().max(safe.x), safe.y, right, safe.height)),
+        (
+            "top",
+            top * safe.width,
+            RectBox::new(safe.x, safe.y, safe.width, top),
+        ),
+        (
+            "bottom",
+            bottom * safe.width,
+            RectBox::new(safe.x, subject.bottom().max(safe.y), safe.width, bottom),
+        ),
+        (
+            "left",
+            left * safe.height,
+            RectBox::new(safe.x, safe.y, left, safe.height),
+        ),
+        (
+            "right",
+            right * safe.height,
+            RectBox::new(subject.right().max(safe.x), safe.y, right, safe.height),
+        ),
     ];
     let best = candidates
         .iter()
@@ -240,7 +260,13 @@ pub fn plan_around(frame_w: f64, frame_h: f64, subject: RectBox, pad: f64) -> Re
 }
 
 /// Compute a smooth follow offset `(dx, dy)` keeping a floating callout anchored next to `subject`.
-pub fn plan_follow(frame_w: f64, frame_h: f64, subject: RectBox, offset_x: f64, offset_y: f64) -> (f64, f64) {
+pub fn plan_follow(
+    frame_w: f64,
+    frame_h: f64,
+    subject: RectBox,
+    offset_x: f64,
+    offset_y: f64,
+) -> (f64, f64) {
     let safe = safe_area(frame_w, frame_h);
     let x = (subject.cx() + offset_x).clamp(safe.x, safe.right());
     let y = (subject.cy() + offset_y).clamp(safe.y, safe.bottom());
@@ -304,7 +330,12 @@ pub fn shot_roles(count: usize) -> Vec<&'static str> {
 /// Recommend move names tailored to a shot kind and narrative role.
 pub fn picks_for(kind: &str, role: &str) -> Vec<&'static str> {
     match (kind, role) {
-        ("screen", _) => vec!["screen-recording", "window-punch-in", "cursor", "lift-focus"],
+        ("screen", _) => vec![
+            "screen-recording",
+            "window-punch-in",
+            "cursor",
+            "lift-focus",
+        ],
         ("title", "hook") => vec!["word-panel", "push-through-type", "headline-write"],
         ("title", _) => vec!["headline-write", "masked-type", "type-on"],
         ("talking", "hook") => vec!["punch-in", "caption-words", "perceive-insert"],
@@ -363,7 +394,11 @@ pub fn ask_matches(ask: &str, candidates: &[&str]) -> Vec<String> {
     let cand_lower: Vec<String> = candidates.iter().map(|c| c.to_ascii_lowercase()).collect();
     words
         .into_iter()
-        .filter(|w| cand_lower.iter().any(|c| c.contains(w.as_str()) || w.contains(c.as_str())))
+        .filter(|w| {
+            cand_lower
+                .iter()
+                .any(|c| c.contains(w.as_str()) || w.contains(c.as_str()))
+        })
         .collect()
 }
 
@@ -413,11 +448,7 @@ pub fn is_portrait(width: f64, height: f64) -> bool {
 }
 
 /// Measure duration, safe area, reading fit, and clear subject side for every shot in a board.
-pub fn shot_measures(
-    frame_w: f64,
-    frame_h: f64,
-    shots: &[ShotMeasureInput],
-) -> Vec<ShotMeasure> {
+pub fn shot_measures(frame_w: f64, frame_h: f64, shots: &[ShotMeasureInput]) -> Vec<ShotMeasure> {
     let portrait = is_portrait(frame_w, frame_h);
     let safe = safe_area(frame_w, frame_h);
     shots
@@ -427,7 +458,10 @@ pub fn shot_measures(
             let reading_seconds = if s.words == 0 {
                 0.0
             } else {
-                round_n(0.2 * (s.words as f64) + if s.words <= 9 { 1.6 } else { 2.4 }, 2)
+                round_n(
+                    0.2 * (s.words as f64) + if s.words <= 9 { 1.6 } else { 2.4 },
+                    2,
+                )
             };
             let clear_side = s
                 .subject
@@ -638,7 +672,11 @@ pub fn scene_shots(scene: &Scene) -> Vec<SceneShot> {
             duration: round_n((end - start).max(0.0), 3),
         });
     }
-    shots.sort_by(|a, b| a.start.total_cmp(&b.start).then_with(|| a.layer_id.cmp(&b.layer_id)));
+    shots.sort_by(|a, b| {
+        a.start
+            .total_cmp(&b.start)
+            .then_with(|| a.layer_id.cmp(&b.layer_id))
+    });
     shots
 }
 
@@ -718,7 +756,11 @@ pub fn edit_kind(prompt: &str) -> &'static str {
         "data"
     } else if lower.contains("serif") || lower.contains("editorial") || lower.contains("story") {
         "editorial"
-    } else if lower.contains("hype") || lower.contains("bold") || lower.contains("kinetic") || lower.contains("fast") {
+    } else if lower.contains("hype")
+        || lower.contains("bold")
+        || lower.contains("kinetic")
+        || lower.contains("fast")
+    {
         "kinetic"
     } else if lower.contains("calm") || lower.contains("minimal") || lower.contains("quiet") {
         "calm"

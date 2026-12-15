@@ -8,10 +8,10 @@ use std::sync::RwLock;
 use chrono::{DateTime, Utc};
 use kino_store::{ensure_private_dir, write_atomic};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::types::AgentError;
 use crate::AgentService;
+use crate::types::AgentError;
 
 /// Default quiet window (ms) after which an inactive agent's locks automatically expire.
 pub const LOCK_QUIET_MS: i64 = 90_000;
@@ -84,7 +84,9 @@ impl LockPart {
     }
 
     pub fn scene(scene_id: &str, scene_name: Option<&str>) -> Self {
-        let name = scene_name.filter(|s| !s.trim().is_empty()).unwrap_or(scene_id);
+        let name = scene_name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(scene_id);
         let label = if name.to_ascii_lowercase().starts_with("scene") {
             name.to_string()
         } else {
@@ -137,10 +139,7 @@ fn top_layer<'a>(layer_id: &str, by_id: &HashMap<&str, &'a Value>) -> Option<&'a
 }
 
 fn is_audio_layer(layer: Option<&Value>) -> bool {
-    layer
-        .and_then(|l| l.get("type"))
-        .and_then(Value::as_str)
-        == Some("audio")
+    layer.and_then(|l| l.get("type")).and_then(Value::as_str) == Some("audio")
 }
 
 /// Compute the top-level lock parts changed between two JSON document snapshots.
@@ -228,7 +227,11 @@ pub fn changed_parts(before: &Value, after: &Value) -> Vec<LockPart> {
             if a.is_some() && a == b {
                 continue;
             }
-            let tree = if b.is_some() { &new_layers } else { &old_layers };
+            let tree = if b.is_some() {
+                &new_layers
+            } else {
+                &old_layers
+            };
             let top = top_layer(layer_id, tree);
             if is_audio_layer(a) || is_audio_layer(b) || is_audio_layer(top) {
                 push_unique(LockPart::music());
@@ -287,7 +290,9 @@ pub struct LockConflict {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaimResult {
-    Claimed { taken: Vec<String> },
+    Claimed {
+        taken: Vec<String>,
+    },
     Waiting {
         conflicts: Vec<LockConflict>,
         message: String,
@@ -404,8 +409,7 @@ impl CrewLocks {
             if let Some(entry) = self.held.get(&id)
                 && entry.holder != holder
             {
-                let blocks =
-                    entry.mode == LockMode::Exclusive || mode == LockMode::Exclusive;
+                let blocks = entry.mode == LockMode::Exclusive || mode == LockMode::Exclusive;
                 if blocks {
                     conflicts.push(LockConflict {
                         key: entry.key.clone(),
@@ -480,7 +484,13 @@ impl CrewLocks {
         parts: &[LockPart],
         mode: LockMode,
     ) -> ClaimResult {
-        self.claim_at(project_id, holder, parts, mode, Utc::now().timestamp_millis())
+        self.claim_at(
+            project_id,
+            holder,
+            parts,
+            mode,
+            Utc::now().timestamp_millis(),
+        )
     }
 
     /// Renew `holder`'s active lease timestamp.
@@ -505,8 +515,8 @@ impl CrewLocks {
     pub fn release(&mut self, holder: &str, project_id: Option<&str>) -> Vec<String> {
         let mut freed = Vec::new();
         self.held.retain(|_, entry| {
-            let matches = entry.holder == holder
-                && project_id.is_none_or(|pid| entry.project_id == pid);
+            let matches =
+                entry.holder == holder && project_id.is_none_or(|pid| entry.project_id == pid);
             if matches {
                 freed.push(entry.label.clone());
                 false
@@ -1234,12 +1244,7 @@ impl CrewRegistry {
         })
     }
 
-    fn push_activity(
-        guard: &mut CrewInner,
-        kind: &str,
-        member: Option<&CrewMember>,
-        text: String,
-    ) {
+    fn push_activity(guard: &mut CrewInner, kind: &str, member: Option<&CrewMember>, text: String) {
         let id = guard.next_activity;
         guard.next_activity += 1;
         guard.activity.push(CrewActivity {
@@ -1303,7 +1308,11 @@ mod tests {
             }]
         });
         let parts = changed_parts(&before, &after);
-        assert!(parts.iter().any(|p| p.key == "layer:s1/grp1" && p.label == "Hero Card"));
+        assert!(
+            parts
+                .iter()
+                .any(|p| p.key == "layer:s1/grp1" && p.label == "Hero Card")
+        );
         assert!(parts.iter().any(|p| p.key == "music"));
     }
 
@@ -1368,13 +1377,22 @@ mod tests {
         let crew = CrewRegistry::open(dir.join("agent"));
         let mut rx = svc.subscribe_events();
 
-        let m1 = crew.register_or_touch(Some("sess-a"), None, None, Some("claude-code"), Some("p1"));
+        let m1 =
+            crew.register_or_touch(Some("sess-a"), None, None, Some("claude-code"), Some("p1"));
         let m2 = crew.register_or_touch(Some("sess-b"), None, None, Some("codex"), Some("p1"));
         assert_eq!(m1.name, "Agent");
         assert_eq!(m2.name, "Agent 1");
         assert_ne!(m1.color_index, m2.color_index);
 
-        let p = crew.presence_start(&svc, &m1, Some("p1"), "edit", Some("s1"), Some("L1"), Some(1.5));
+        let p = crew.presence_start(
+            &svc,
+            &m1,
+            Some("p1"),
+            "edit",
+            Some("s1"),
+            Some("L1"),
+            Some(1.5),
+        );
         assert_eq!(p.running, 1);
         let ev = rx.try_recv().expect("presence event emitted");
         assert_eq!(ev["type"], "presence");

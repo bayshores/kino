@@ -86,14 +86,24 @@ fn run_snapshot(opts: SnapshotOptions) {
             .is_some_and(|e| e.eq_ignore_ascii_case("png"));
 
     if is_single_png {
-        let theme_mode = opts.theme.modes().into_iter().next().unwrap_or(ThemeMode::Dark);
+        let theme_mode = opts
+            .theme
+            .modes()
+            .into_iter()
+            .next()
+            .unwrap_or(ThemeMode::Dark);
         let mut state = build_fixture(opts.fixture.as_deref().unwrap_or("populated"));
         state.settings.theme_mode = theme_mode;
         state.settings.theme_preference = match theme_mode {
             ThemeMode::Dark => ThemePreference::Dark,
             ThemeMode::Light => ThemePreference::Light,
         };
-        match capture_workspace_png(state, opts.width.round() as u32, opts.height.round() as u32, &opts.output) {
+        match capture_workspace_png(
+            state,
+            opts.width.round() as u32,
+            opts.height.round() as u32,
+            &opts.output,
+        ) {
             Ok(()) => {
                 println!(
                     "snapshot saved: {} ({}x{}, {})",
@@ -141,7 +151,12 @@ fn run_drive(opts: &SnapshotOptions, script_path: &std::path::Path) {
     };
     let source = fs::read_to_string(script_path).unwrap_or_else(|err| fail(err.to_string()));
     let steps = kino_ui::parse_drive_script(&source).unwrap_or_else(|err| fail(err));
-    let theme_mode = opts.theme.modes().into_iter().next().unwrap_or(ThemeMode::Dark);
+    let theme_mode = opts
+        .theme
+        .modes()
+        .into_iter()
+        .next()
+        .unwrap_or(ThemeMode::Dark);
     let mut state = build_fixture(opts.fixture.as_deref().unwrap_or("populated"));
     state.settings.theme_mode = theme_mode;
     state.settings.theme_preference = match theme_mode {
@@ -149,7 +164,11 @@ fn run_drive(opts: &SnapshotOptions, script_path: &std::path::Path) {
         ThemeMode::Light => ThemePreference::Light,
     };
     match kino_ui::drive_workspace(state, opts.width, opts.height, &steps, &opts.output) {
-        Ok(files) => println!("drive saved {} frames in {}", files.len(), opts.output.display()),
+        Ok(files) => println!(
+            "drive saved {} frames in {}",
+            files.len(),
+            opts.output.display()
+        ),
         Err(err) => fail(err),
     }
 }
@@ -255,7 +274,12 @@ fn build_snapshot_jobs(
         // 3 Secondary Screens
         let mut projects = AppState::demo_populated();
         projects.screen = AppScreen::Projects;
-        jobs.push((format!("projects-{tag}.png"), with_mode(projects), 1280, 800));
+        jobs.push((
+            format!("projects-{tag}.png"),
+            with_mode(projects),
+            1280,
+            800,
+        ));
 
         let mut studio = AppState::demo_populated();
         studio.screen = AppScreen::Studio(StudioTab::Library);
@@ -263,7 +287,12 @@ fn build_snapshot_jobs(
 
         let mut settings = AppState::demo_populated();
         settings.screen = AppScreen::Settings(SettingsSection::Appearance);
-        jobs.push((format!("settings-{tag}.png"), with_mode(settings), 1280, 800));
+        jobs.push((
+            format!("settings-{tag}.png"),
+            with_mode(settings),
+            1280,
+            800,
+        ));
 
         if opts.matrix {
             // Empty 1-second project + Drawer tabs + Storyboard + Overlays
@@ -276,21 +305,41 @@ fn build_snapshot_jobs(
 
             let mut activity = AppState::demo_populated();
             activity.drawer_tab = DrawerTab::Activity;
-            jobs.push((format!("drawer-activity-{tag}.png"), with_mode(activity), 1280, 800));
+            jobs.push((
+                format!("drawer-activity-{tag}.png"),
+                with_mode(activity),
+                1280,
+                800,
+            ));
 
             let mut project_tab = AppState::demo_populated();
             project_tab.drawer_tab = DrawerTab::Project;
-            jobs.push((format!("drawer-project-{tag}.png"), with_mode(project_tab), 1280, 800));
+            jobs.push((
+                format!("drawer-project-{tag}.png"),
+                with_mode(project_tab),
+                1280,
+                800,
+            ));
 
             let mut storyboard = AppState::demo_populated();
             storyboard.stage_mode = StageMode::Storyboard;
-            jobs.push((format!("storyboard-{tag}.png"), with_mode(storyboard), 1280, 800));
+            jobs.push((
+                format!("storyboard-{tag}.png"),
+                with_mode(storyboard),
+                1280,
+                800,
+            ));
 
             let mut palette = AppState::demo_populated();
             palette.overlay = OverlayState::Palette {
                 query: String::new(),
             };
-            jobs.push((format!("overlay-palette-{tag}.png"), with_mode(palette), 1280, 800));
+            jobs.push((
+                format!("overlay-palette-{tag}.png"),
+                with_mode(palette),
+                1280,
+                800,
+            ));
         }
     }
 

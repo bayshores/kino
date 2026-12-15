@@ -12,13 +12,13 @@ use kino_schema::limits::{MAX_CLIP_LINKS, MAX_TIME};
 use kino_schema::{ClipLink, Document, Layer, LayerType, MediaFreeze, Scene};
 use serde::{Deserialize, Serialize};
 
-use crate::beats::{fft, moving_average};
-use crate::common::{round3, round_places};
-use crate::speech::{
-    check_speech_layer, check_transcript, plain_word, speech_pieces, speech_words, SpeechWord,
-    Transcript,
-};
 use crate::AudioPlanError;
+use crate::beats::{fft, moving_average};
+use crate::common::{round_places, round3};
+use crate::speech::{
+    SpeechWord, Transcript, check_speech_layer, check_transcript, plain_word, speech_pieces,
+    speech_words,
+};
 
 // ---------------------------------------------------------------- clipSync.js
 
@@ -198,8 +198,8 @@ fn correlation(a: &[f32], b: &[f32]) -> Vec<f64> {
         let to = (b_len as isize).min(a_len as isize - shift) as usize;
         let a_from = (from as isize + shift) as usize;
         let a_to = (to as isize + shift) as usize;
-        let strength = ((a_sq[a_to] - a_sq[a_from]).max(0.0) * (b_sq[to] - b_sq[from]).max(0.0))
-            .sqrt();
+        let strength =
+            ((a_sq[a_to] - a_sq[a_from]).max(0.0) * (b_sq[to] - b_sq[from]).max(0.0)).sqrt();
         let idx = (shift + (b_len - 1) as isize) as usize;
         let fft_idx = ((shift + size as isize) as usize) % size;
         out[idx] = if strength > 1e-9 {
@@ -316,10 +316,9 @@ pub fn match_envelopes(a: &[Vec<f32>], b: &[Vec<f32>], opts: MatchOptions) -> En
     }
 
     let mut fine = best_shift as f64;
-    if let (Some(&left), Some(&right)) = (
-        scores.get(&(best_shift - 1)),
-        scores.get(&(best_shift + 1)),
-    ) {
+    if let (Some(&left), Some(&right)) =
+        (scores.get(&(best_shift - 1)), scores.get(&(best_shift + 1)))
+    {
         let bend = left - 2.0 * best_score + right;
         if bend < 0.0 {
             fine += (0.5 * (left - right) / bend).clamp(-0.5, 0.5);
@@ -578,7 +577,10 @@ pub fn apply_sync_clips(
         format!("{before_offset} -> {new_offset}")
     };
     let (in_step, note) = if in_step_end > in_step_start {
-        (Some(format!("{in_step_start}-{in_step_end} s of the scene")), None)
+        (
+            Some(format!("{in_step_start}-{in_step_end} s of the scene")),
+            None,
+        )
     } else {
         (
             None,
@@ -628,7 +630,9 @@ pub fn record_clip_link(document: &mut Document, link: ClipLink) {
         .take()
         .unwrap_or_default()
         .into_iter()
-        .filter(|old| !((old.a == link.a && old.b == link.b) || (old.a == link.b && old.b == link.a)))
+        .filter(|old| {
+            !((old.a == link.a && old.b == link.b) || (old.a == link.b && old.b == link.a))
+        })
         .collect();
     others.push(link);
     if others.len() > MAX_CLIP_LINKS {
@@ -681,8 +685,8 @@ const BROLL_STOP: &[&str] = &[
     "the", "and", "for", "with", "that", "this", "our", "your", "you", "are", "was", "were",
     "from", "into", "onto", "its", "his", "her", "their", "them", "they", "then", "than", "but",
     "not", "all", "any", "out", "about", "over", "just", "very", "some", "has", "have", "had",
-    "can", "will", "who", "what", "when", "where", "how", "why", "of", "at", "on", "in", "to",
-    "a", "an", "is", "it", "be", "as", "by", "or", "so", "we", "i",
+    "can", "will", "who", "what", "when", "where", "how", "why", "of", "at", "on", "in", "to", "a",
+    "an", "is", "it", "be", "as", "by", "or", "so", "we", "i",
 ];
 
 fn fail_broll(message: impl Into<String>) -> AudioPlanError {
@@ -697,13 +701,7 @@ pub fn stem(text: &str) -> String {
     } else if let Some(stripped) = word.strip_suffix('\'') {
         word = stripped.to_string();
     }
-    for (ending, swap) in [
-        ("ies", "y"),
-        ("ing", ""),
-        ("ed", ""),
-        ("es", ""),
-        ("s", ""),
-    ] {
+    for (ending, swap) in [("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", "")] {
         if word.ends_with(ending) && word.len() - ending.len() >= 3 {
             word.truncate(word.len() - ending.len());
             word.push_str(swap);
@@ -737,7 +735,9 @@ pub fn concept_stems(about: &str) -> Vec<String> {
 fn ends_sentence(text: &str) -> bool {
     let trimmed = text.trim();
     let without_closers = trimmed.trim_end_matches(['"', '\'', ')', ']']);
-    without_closers.ends_with('.') || without_closers.ends_with('?') || without_closers.ends_with('!')
+    without_closers.ends_with('.')
+        || without_closers.ends_with('?')
+        || without_closers.ends_with('!')
 }
 
 fn best_match(
@@ -806,7 +806,11 @@ pub struct ShotSpan {
     pub end: f64,
 }
 
-fn pick_shot(shots: Option<&[ShotSpan]>, need: f64, used: &mut HashSet<usize>) -> Option<(usize, f64)> {
+fn pick_shot(
+    shots: Option<&[ShotSpan]>,
+    need: f64,
+    used: &mut HashSet<usize>,
+) -> Option<(usize, f64)> {
     let shots = shots?;
     let usable: Vec<(usize, &ShotSpan)> = shots
         .iter()

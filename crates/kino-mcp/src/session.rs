@@ -387,7 +387,8 @@ fn query_current_process_chain() -> Vec<ChainEntry> {
             program.as_str(),
             "node" | "perl" | "python" | "python3" | "ruby"
         ) {
-            query_pid_args(pid).unwrap_or_else(|| vec![full_path.clone().unwrap_or(program.clone())])
+            query_pid_args(pid)
+                .unwrap_or_else(|| vec![full_path.clone().unwrap_or(program.clone())])
         } else {
             vec![full_path.clone().unwrap_or_else(|| program.clone())]
         };
@@ -447,7 +448,9 @@ fn macos_pid_info(pid: u32) -> Option<(u32, String, Option<String>)> {
     let full_path = if path_len > 0 {
         let slice = &path_buf[..(path_len as usize).min(path_buf.len())];
         let trimmed = slice.split(|&b| b == 0).next().unwrap_or(slice);
-        String::from_utf8(trimmed.to_vec()).ok().filter(|s| !s.is_empty())
+        String::from_utf8(trimmed.to_vec())
+            .ok()
+            .filter(|s| !s.is_empty())
     } else {
         None
     };
@@ -566,7 +569,8 @@ pub fn claude_image_size(width: u32, height: u32, high_tier: bool) -> (u32, u32)
         return (th, tw);
     }
     let aspect = (width as f64) / (height as f64);
-    let short_edge = |long: u32| -> u32 { round_half_to_even((long as f64) / aspect).max(1.0) as u32 };
+    let short_edge =
+        |long: u32| -> u32 { round_half_to_even((long as f64) / aspect).max(1.0) as u32 };
     let mut low = 1u32;
     let mut high = width;
     while low + 1 < high {

@@ -149,7 +149,11 @@ impl HelperDiscovery {
     pub fn for_current_process(workspace_root: Option<PathBuf>) -> Self {
         let bundle_resources_dir = std::env::current_exe()
             .ok()
-            .and_then(|exe| exe.parent().and_then(|p| p.parent()).map(|c| c.join("Resources")))
+            .and_then(|exe| {
+                exe.parent()
+                    .and_then(|p| p.parent())
+                    .map(|c| c.join("Resources"))
+            })
             .filter(|dir| dir.is_dir());
 
         let mut env_overrides = HashMap::new();
@@ -190,7 +194,10 @@ impl HelperDiscovery {
 
         if let Some(ref root) = self.workspace_root {
             let local_candidates = [
-                root.join(".local").join("macos-tools").join("helpers").join(name),
+                root.join(".local")
+                    .join("macos-tools")
+                    .join("helpers")
+                    .join(name),
                 root.join(".local")
                     .join("macos-tools")
                     .join("dist")
@@ -323,7 +330,9 @@ async fn run_helper_command(
     cancel: Option<&CancellationToken>,
 ) -> Result<Vec<u8>, PlatformError> {
     if cancel.is_some_and(CancellationToken::is_canceled) {
-        return Err(PlatformError::Canceled("helper canceled before start".into()));
+        return Err(PlatformError::Canceled(
+            "helper canceled before start".into(),
+        ));
     }
 
     let mut cmd = Command::new(binary);
@@ -597,7 +606,10 @@ impl RecorderHelper {
         let id = session.next_id;
         session.next_id += 1;
 
-        let line = format!("{}\n", json!({ "id": id, "method": method, "params": params }));
+        let line = format!(
+            "{}\n",
+            json!({ "id": id, "method": method, "params": params })
+        );
         session.stdin.write_all(line.as_bytes()).await?;
         session.stdin.flush().await?;
 
@@ -827,13 +839,8 @@ impl CutoutHelper {
         &self,
         cancel: Option<&CancellationToken>,
     ) -> Result<CutoutEnginesInfo, PlatformError> {
-        let out = run_helper_command(
-            &self.binary_path,
-            &["--engines".into()],
-            None,
-            cancel,
-        )
-        .await?;
+        let out =
+            run_helper_command(&self.binary_path, &["--engines".into()], None, cancel).await?;
         Ok(serde_json::from_slice(&out)?)
     }
 
@@ -1057,13 +1064,8 @@ impl MeasureHelper {
         &self,
         cancel: Option<&CancellationToken>,
     ) -> Result<MeasureAbilities, PlatformError> {
-        let out = run_helper_command(
-            &self.binary_path,
-            &["--abilities".into()],
-            None,
-            cancel,
-        )
-        .await?;
+        let out =
+            run_helper_command(&self.binary_path, &["--abilities".into()], None, cancel).await?;
         Ok(serde_json::from_slice(&out)?)
     }
 
@@ -1114,11 +1116,7 @@ impl MeasureHelper {
         sample_rate: u32,
         cancel: Option<&CancellationToken>,
     ) -> Result<Vec<SoundWindow>, PlatformError> {
-        let args = vec![
-            "--sounds".into(),
-            "--rate".into(),
-            sample_rate.to_string(),
-        ];
+        let args = vec!["--sounds".into(), "--rate".into(), sample_rate.to_string()];
         let out = run_helper_command(&self.binary_path, &args, Some(pcm_f32le), cancel).await?;
         let text = String::from_utf8_lossy(&out);
         let mut windows = Vec::new();
@@ -1178,13 +1176,8 @@ impl FramesHelper {
         &self,
         cancel: Option<&CancellationToken>,
     ) -> Result<FramesAbilities, PlatformError> {
-        let out = run_helper_command(
-            &self.binary_path,
-            &["--abilities".into()],
-            None,
-            cancel,
-        )
-        .await?;
+        let out =
+            run_helper_command(&self.binary_path, &["--abilities".into()], None, cancel).await?;
         Ok(serde_json::from_slice(&out)?)
     }
 
@@ -1297,10 +1290,8 @@ mod tests {
 
     #[test]
     fn helper_discovery_respects_env_none_bundle_and_newest_local_build() {
-        let base = std::env::temp_dir().join(format!(
-            "kino-platform-helpers-test-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("kino-platform-helpers-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
 
         let resources = base.join("App.app/Contents/Resources");
@@ -1323,7 +1314,10 @@ mod tests {
             workspace_root: Some(base.clone()),
             env_overrides: HashMap::new(),
         };
-        assert_eq!(discovery.resolve(HelperKind::Cutout), Some(helper_cutout.clone()));
+        assert_eq!(
+            discovery.resolve(HelperKind::Cutout),
+            Some(helper_cutout.clone())
+        );
 
         // 2. Bundled Contents/Resources/bin takes priority over local builds.
         let bundled_cutout = bundled_bin.join("kino-cutout");
@@ -1353,10 +1347,8 @@ mod tests {
 
     #[test]
     fn sha256_and_version_staleness_checks_detect_mismatch() {
-        let dir = std::env::temp_dir().join(format!(
-            "kino-platform-hash-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("kino-platform-hash-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -1399,13 +1391,8 @@ mod tests {
         });
 
         let start = std::time::Instant::now();
-        let res = run_helper_command(
-            Path::new("/bin/sleep"),
-            &["30".into()],
-            None,
-            Some(&token),
-        )
-        .await;
+        let res =
+            run_helper_command(Path::new("/bin/sleep"), &["30".into()], None, Some(&token)).await;
         assert!(matches!(res, Err(PlatformError::Canceled(_))));
         assert!(
             start.elapsed() < Duration::from_secs(2),

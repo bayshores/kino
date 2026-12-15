@@ -11,34 +11,38 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::PI;
 
-use kino_geom::matrix::{layer_matrix, pivot_of, Affine2D, LayerTransform, Point};
+use kino_geom::matrix::{Affine2D, LayerTransform, Point, layer_matrix, pivot_of};
 use kino_geom::paint::{
-    interpolate_paint, interpolate_shadow, mix_hex_color, shadow_alpha, transparent_shadow,
-    with_shadow_alpha, GradientKind as GeomGradKind, GradientPaint as GeomGradPaint,
-    GradientStop as GeomGradStop, Paint as GeomPaint, Shadow as GeomShadow,
+    GradientKind as GeomGradKind, GradientPaint as GeomGradPaint, GradientStop as GeomGradStop,
+    Paint as GeomPaint, Shadow as GeomShadow, interpolate_paint, interpolate_shadow, mix_hex_color,
+    shadow_alpha, transparent_shadow, with_shadow_alpha,
 };
-use kino_geom::path::{interpolate_path, motion_path_at, MotionPath as GeomMotionPath, MotionPathNode};
-use kino_geom::prng::{behavior_hash_u32, Mulberry32};
+use kino_geom::path::{
+    MotionPath as GeomMotionPath, MotionPathNode, interpolate_path, motion_path_at,
+};
+use kino_geom::prng::{Mulberry32, behavior_hash_u32};
 use kino_schema::{
-    create_layer_with_id, Animation, AnimationFillMode, AnimationKey, BoxStyleKind, EasingSpec,
-    EffectAnimation, KeepStill, Layer, LayerType, MaskMode, Paint, ResizeAnchor, Scene,
-    SceneFinish, ScatterSpec, ShadowChannel, TextLoop, TextResize, TextStyleRange, TextUnit,
-    TextUnitOrder, TimedAnimation, MAX_TIME,
+    Animation, AnimationFillMode, AnimationKey, BoxStyleKind, EasingSpec, EffectAnimation,
+    KeepStill, Layer, LayerType, MAX_TIME, MaskMode, Paint, ResizeAnchor, ScatterSpec, Scene,
+    SceneFinish, ShadowChannel, TextLoop, TextResize, TextStyleRange, TextUnit, TextUnitOrder,
+    TimedAnimation, create_layer_with_id,
 };
 use kino_text::{
-    interpolate_axes, layout_text, resize_text_box, text_range_progress as text_crate_range_progress,
-    FontRegistry, RangeMode, RangeShape, SweepValue, TextRangeSelector,
+    FontRegistry, RangeMode, RangeShape, SweepValue, TextRangeSelector, interpolate_axes,
+    layout_text, resize_text_box, text_range_progress as text_crate_range_progress,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::behavior::{behavior_jumps, behavior_offset, behavior_time, has_offsets, overshoot_offset};
+use crate::AnimError;
+use crate::behavior::{
+    behavior_jumps, behavior_offset, behavior_time, has_offsets, overshoot_offset,
+};
 use crate::easing::easing_at_or_linear;
 use crate::playback::{
-    layer_to_text_style, media_frame_state, resolve_playback, MAX_MEDIA_SPEED, MAX_VOLUME,
+    MAX_MEDIA_SPEED, MAX_VOLUME, layer_to_text_style, media_frame_state, resolve_playback,
 };
 use crate::presets::{discrete_progress, preset_values};
-use crate::AnimError;
 
 /// Maximum nesting depth for `composed` animation groups (`engine/animationTree.js`).
 pub const MAX_ANIMATION_GROUP_DEPTH: usize = 8;
@@ -247,7 +251,9 @@ fn kept_start(anim: &Animation, by_id: &HashMap<&str, &Animation>) -> Option<f64
     };
     let lead = extra.get("lead").and_then(|v| v.as_f64());
     let since = if end.is_finite() {
-        lead.filter(|v| v.is_finite()).map(|l| end - l).unwrap_or(0.0)
+        lead.filter(|v| v.is_finite())
+            .map(|l| end - l)
+            .unwrap_or(0.0)
     } else {
         0.0
     };
@@ -318,9 +324,10 @@ pub fn hidden_ranges(animations: &[Animation], duration: f64) -> Vec<(f64, f64)>
         let at = op.start.clamp(0.0, duration);
         if next_visible {
             if let Some(since) = hidden_since
-                && at > since {
-                    ranges.push((since, at));
-                }
+                && at > since
+            {
+                ranges.push((since, at));
+            }
             hidden_since = None;
         } else {
             hidden_since = Some(at);
@@ -328,9 +335,10 @@ pub fn hidden_ranges(animations: &[Animation], duration: f64) -> Vec<(f64, f64)>
         visible = next_visible;
     }
     if let Some(since) = hidden_since
-        && since < duration {
-            ranges.push((since, duration));
-        }
+        && since < duration
+    {
+        ranges.push((since, duration));
+    }
     ranges
 }
 
@@ -405,10 +413,7 @@ fn box_style_keys(kind: BoxStyleKind) -> &'static [&'static str] {
 }
 
 /// Adds `inactiveBoxStyles` activation updates to an edit patch (`engine/boxStyles.js boxStylePatch`).
-pub fn box_style_patch(
-    layer: &Layer,
-    patch: &BTreeMap<String, Value>,
-) -> BTreeMap<String, Value> {
+pub fn box_style_patch(layer: &Layer, patch: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
     if !matches!(
         layer.layer_type,
         LayerType::Group | LayerType::Image | LayerType::Video
@@ -704,7 +709,8 @@ pub fn wipe_field_at(field: &WipeField, x: f64, y: f64) -> f64 {
         "radial" => ((x - field.cx) / field.w).hypot((y - field.cy) / field.h) / field.k,
         "iris" => (x - field.cx).hypot(y - field.cy) / field.reach,
         _ => {
-            let turn = ((y - field.cy).atan2(x - field.cx) * 180.0 / PI - field.settings.angle) / 360.0;
+            let turn =
+                ((y - field.cy).atan2(x - field.cx) * 180.0 / PI - field.settings.angle) / 360.0;
             turn - turn.floor()
         }
     }
@@ -864,13 +870,15 @@ pub fn apply_pin(evaluated: &mut Layer, saved_layer: &Layer, t: f64) {
     evaluated.y += at[1] + dy - (saved_layer.y + saved_layer.height / 2.0);
     if pin.scale
         && let Some([bw, bh]) = pin.base
-            && bw > 0.0 && bh > 0.0 {
-                let grow = ((at[2] / bw) * (at[3] / bh)).sqrt();
-                if grow.is_finite() && grow > 0.0 {
-                    evaluated.scale_x *= grow;
-                    evaluated.scale_y *= grow;
-                }
-            }
+        && bw > 0.0
+        && bh > 0.0
+    {
+        let grow = ((at[2] / bw) * (at[3] / bh)).sqrt();
+        if grow.is_finite() && grow > 0.0 {
+            evaluated.scale_x *= grow;
+            evaluated.scale_y *= grow;
+        }
+    }
 }
 
 /// Runs of low-confidence samples lasting longer than `seconds`.
@@ -887,14 +895,16 @@ pub fn low_runs(path: &[[f64; 6]], seconds: f64) -> Vec<(f64, f64)> {
             continue;
         }
         if let Some(st) = start.take()
-            && prev - st > seconds {
-                runs.push((st, prev));
-            }
-    }
-    if let Some(st) = start
-        && prev - st > seconds {
+            && prev - st > seconds
+        {
             runs.push((st, prev));
         }
+    }
+    if let Some(st) = start
+        && prev - st > seconds
+    {
+        runs.push((st, prev));
+    }
     runs
 }
 
@@ -953,10 +963,11 @@ pub fn unit_delay(anim: &TimedAnimation, index: usize, count: usize) -> f64 {
         return 0.0;
     }
     if let Some(delays) = &anim.delays
-        && !delays.is_empty() {
-            let idx = index.min(delays.len() - 1);
-            return delays[idx].max(0.0);
-        }
+        && !delays.is_empty()
+    {
+        let idx = index.min(delays.len() - 1);
+        return delays[idx].max(0.0);
+    }
     let units = count.max(1);
     let stagger = anim.stagger.unwrap_or(0.0).max(0.0);
     if units <= 1 || stagger <= 0.0 {
@@ -989,14 +1000,15 @@ pub fn total_unit_delay(anim: &TimedAnimation, count: usize) -> f64 {
     }
     let units = count.max(1);
     if let Some(delays) = &anim.delays
-        && !delays.is_empty() {
-            return delays
-                .iter()
-                .take(units)
-                .copied()
-                .filter(|v| v.is_finite())
-                .fold(0.0_f64, f64::max);
-        }
+        && !delays.is_empty()
+    {
+        return delays
+            .iter()
+            .take(units)
+            .copied()
+            .filter(|v| v.is_finite())
+            .fold(0.0_f64, f64::max);
+    }
     let stagger = anim.stagger.unwrap_or(0.0).max(0.0);
     if units <= 1 || stagger <= 0.0 {
         return 0.0;
@@ -1222,9 +1234,18 @@ pub fn text_loop_offset(
     }
     let ramp = loop_spec.ramp.unwrap_or(TEXT_LOOP_RAMP).max(0.0);
     let smooth = |t: f64| t * t * (3.0 - 2.0 * t);
-    let side = |gap: f64| if ramp > 0.0 { smooth((gap / ramp).min(1.0)) } else { 1.0 };
-    let strength = (if from.is_finite() { side(time - from) } else { 1.0 })
-        * (if to.is_finite() { side(to - time) } else { 1.0 });
+    let side = |gap: f64| {
+        if ramp > 0.0 {
+            smooth((gap / ramp).min(1.0))
+        } else {
+            1.0
+        }
+    };
+    let strength = (if from.is_finite() {
+        side(time - from)
+    } else {
+        1.0
+    }) * (if to.is_finite() { side(to - time) } else { 1.0 });
     if strength <= 0.0 {
         return none;
     }
@@ -1392,9 +1413,10 @@ pub fn is_animation_compatible(layer: &Layer, animation: &Animation) -> bool {
                         if !matches!(
                             layer.layer_type,
                             LayerType::Video | LayerType::Audio | LayerType::Image
-                        ) => {
-                            return false;
-                        }
+                        ) =>
+                    {
+                        return false;
+                    }
                     _ => {}
                 }
             }
@@ -1540,7 +1562,11 @@ fn interpolate_json_value(from: &Value, to: &Value, progress: f64) -> Value {
             if let Some(color) = mix_hex_color(a, b, progress) {
                 return Value::String(color);
             }
-            return Value::String(if progress >= 1.0 { b.clone() } else { a.clone() });
+            return Value::String(if progress >= 1.0 {
+                b.clone()
+            } else {
+                a.clone()
+            });
         }
         (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
             return Value::Array(
@@ -1551,13 +1577,14 @@ fn interpolate_json_value(from: &Value, to: &Value, progress: f64) -> Value {
             );
         }
         (Value::Object(a), Value::Object(b))
-            if a.len() == b.len() && a.keys().all(|k| b.contains_key(k)) => {
-                let mut res = Map::with_capacity(a.len());
-                for (k, va) in a {
-                    res.insert(k.clone(), interpolate_json_value(va, &b[k], progress));
-                }
-                return Value::Object(res);
+            if a.len() == b.len() && a.keys().all(|k| b.contains_key(k)) =>
+        {
+            let mut res = Map::with_capacity(a.len());
+            for (k, va) in a {
+                res.insert(k.clone(), interpolate_json_value(va, &b[k], progress));
             }
+            return Value::Object(res);
+        }
         _ => {}
     }
     if progress >= 1.0 {
@@ -1627,27 +1654,31 @@ fn has_per_op_unit_opt_in(anim: &TimedAnimation) -> bool {
 
 fn operation_unit_index(anim: &TimedAnimation, ctx: &EvalContext<'_>) -> usize {
     if has_per_op_unit_opt_in(anim)
-        && let Some(groups) = &ctx.unit_groups {
-            let mode = anim.unit.unwrap_or(TextUnit::Layer);
-            return groups.get(&mode).map(|g| g.index).unwrap_or(0);
-        }
+        && let Some(groups) = &ctx.unit_groups
+    {
+        let mode = anim.unit.unwrap_or(TextUnit::Layer);
+        return groups.get(&mode).map(|g| g.index).unwrap_or(0);
+    }
     if let Some(ctx_unit) = ctx.unit
-        && anim.unit.unwrap_or(TextUnit::Layer) != ctx_unit {
-            return 0;
-        }
+        && anim.unit.unwrap_or(TextUnit::Layer) != ctx_unit
+    {
+        return 0;
+    }
     ctx.unit_index
 }
 
 fn operation_unit_count(anim: &TimedAnimation, ctx: &EvalContext<'_>) -> usize {
     if has_per_op_unit_opt_in(anim)
-        && let Some(groups) = &ctx.unit_groups {
-            let mode = anim.unit.unwrap_or(TextUnit::Layer);
-            return groups.get(&mode).map(|g| g.count).unwrap_or(1).max(1);
-        }
+        && let Some(groups) = &ctx.unit_groups
+    {
+        let mode = anim.unit.unwrap_or(TextUnit::Layer);
+        return groups.get(&mode).map(|g| g.count).unwrap_or(1).max(1);
+    }
     if let Some(ctx_unit) = ctx.unit
-        && anim.unit.unwrap_or(TextUnit::Layer) != ctx_unit {
-            return 1;
-        }
+        && anim.unit.unwrap_or(TextUnit::Layer) != ctx_unit
+    {
+        return 1;
+    }
     ctx.unit_count.max(1)
 }
 
@@ -1655,13 +1686,14 @@ fn operation_unit_count(anim: &TimedAnimation, ctx: &EvalContext<'_>) -> usize {
 pub fn operation_stagger(anim: &TimedAnimation, ctx: &EvalContext<'_>) -> f64 {
     let stagger = anim.stagger.unwrap_or(0.0);
     if has_per_op_unit_opt_in(anim)
-        && let Some(groups) = &ctx.unit_groups {
-            let mode = anim.unit.unwrap_or(TextUnit::Layer);
-            return groups
-                .get(&mode)
-                .map(|g| unit_delay(anim, g.index, g.count))
-                .unwrap_or(0.0);
-        }
+        && let Some(groups) = &ctx.unit_groups
+    {
+        let mode = anim.unit.unwrap_or(TextUnit::Layer);
+        return groups
+            .get(&mode)
+            .map(|g| unit_delay(anim, g.index, g.count))
+            .unwrap_or(0.0);
+    }
     let has_delays = anim.delays.as_ref().is_some_and(|d| !d.is_empty());
     if (stagger <= 0.0 && !has_delays)
         || ctx
@@ -1717,13 +1749,16 @@ fn is_move_animation(anim: &Animation) -> bool {
 
 fn map_layer_matrix(state: &Map<String, Value>) -> Affine2D {
     let num = |k: &str, fb: f64| state.get(k).and_then(|v| v.as_f64()).unwrap_or(fb);
-    let anchor = state.get("anchor").and_then(|v| v.as_array()).and_then(|a| {
-        if a.len() == 2 {
-            Some([a[0].as_f64()?, a[1].as_f64()?])
-        } else {
-            None
-        }
-    });
+    let anchor = state
+        .get("anchor")
+        .and_then(|v| v.as_array())
+        .and_then(|a| {
+            if a.len() == 2 {
+                Some([a[0].as_f64()?, a[1].as_f64()?])
+            } else {
+                None
+            }
+        });
     layer_matrix(&LayerTransform {
         x: num("x", 0.0),
         y: num("y", 0.0),
@@ -1752,7 +1787,10 @@ fn with_resolved_from(anim: &TimedAnimation, initial: &Map<String, Value>) -> Ti
             serde_json::to_value(normalize_reveal_value(initial.get("reveal")))
                 .unwrap_or(Value::Null)
         } else if key == "cornerRadii" && initial.get("cornerRadii").is_none_or(|v| v.is_null()) {
-            let r = initial.get("radius").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let r = initial
+                .get("radius")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
             json!([r, r, r, r])
         } else if let Some(v) = initial.get(key) {
             v.clone()
@@ -1844,30 +1882,30 @@ fn overshoot_move_info(
 ) -> OvershootMoveInfo {
     let step = (END_TIME / duration).min(1.0);
     if let Some(keys) = &anim.keys
-        && keys.len() > 1 {
-            let a = &keys[keys.len() - 2];
-            let b = &keys[keys.len() - 1];
-            let ease = a.ease.clone().unwrap_or_else(|| anim.easing.clone());
-            let span = b.t - a.t;
-            let share = (step / if span != 0.0 { span } else { 1.0 }).min(1.0);
-            let slope = (easing_at_or_linear(Some(&ease), 1.0, anim.intensity)
-                - easing_at_or_linear(Some(&ease), 1.0 - share, anim.intensity))
-                / share;
-            let rate = if b.t < 1.0 || span.is_nan() || span <= 0.0 {
-                0.0
-            } else {
-                slope / (span * duration)
-            };
-            return OvershootMoveInfo {
-                from: Some(a.value.clone()),
-                to: Some(b.value.clone()),
-                rate,
-                step,
-                is_keyed: true,
-            };
-        }
-    let rate = (eval_single_progress(anim, 1.0, ctx)
-        - eval_single_progress(anim, 1.0 - step, ctx))
+        && keys.len() > 1
+    {
+        let a = &keys[keys.len() - 2];
+        let b = &keys[keys.len() - 1];
+        let ease = a.ease.clone().unwrap_or_else(|| anim.easing.clone());
+        let span = b.t - a.t;
+        let share = (step / if span != 0.0 { span } else { 1.0 }).min(1.0);
+        let slope = (easing_at_or_linear(Some(&ease), 1.0, anim.intensity)
+            - easing_at_or_linear(Some(&ease), 1.0 - share, anim.intensity))
+            / share;
+        let rate = if b.t < 1.0 || span.is_nan() || span <= 0.0 {
+            0.0
+        } else {
+            slope / (span * duration)
+        };
+        return OvershootMoveInfo {
+            from: Some(a.value.clone()),
+            to: Some(b.value.clone()),
+            rate,
+            step,
+            is_keyed: true,
+        };
+    }
+    let rate = (eval_single_progress(anim, 1.0, ctx) - eval_single_progress(anim, 1.0 - step, ctx))
         / (step * duration);
     OvershootMoveInfo {
         from: None,
@@ -1945,9 +1983,10 @@ fn interpolate_channel(
     match key {
         "path" => {
             if let (Some(fs), Some(ts)) = (from_v.as_str(), to_v.as_str())
-                && let Ok(p) = interpolate_path(fs, ts, eased) {
-                    return Value::String(p);
-                }
+                && let Ok(p) = interpolate_path(fs, ts, eased)
+            {
+                return Value::String(p);
+            }
             if eased >= 1.0 {
                 to_v.clone()
             } else {
@@ -2085,42 +2124,47 @@ fn apply_operations(
         // Explicit text preset dynamic line-height travel
         if let Some(preset) = &anim.preset
             && preset.text == Some(true)
-                && let Ok(values) = preset_values(preset, layer) {
-                    for key in ["x", "y"] {
-                        let Some(vf) = values.from.get(key).and_then(|v| v.as_f64()) else {
-                            continue;
-                        };
-                        let vt = values.to.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0);
-                        let delta = vf - vt;
-                        let layer_val = if key == "x" { layer.x } else { layer.y };
-                        if kind_str == "in" {
-                            let to_val = anim
-                                .to
-                                .get(key)
-                                .and_then(|v| v.as_f64())
-                                .unwrap_or(layer_val);
-                            anim.from.insert(key.to_string(), json!(to_val + delta));
-                        } else {
-                            let from_val = anim
-                                .from
-                                .get(key)
-                                .and_then(|v| v.as_f64())
-                                .unwrap_or(layer_val);
-                            anim.to.insert(key.to_string(), json!(from_val - delta));
-                        }
-                    }
+            && let Ok(values) = preset_values(preset, layer)
+        {
+            for key in ["x", "y"] {
+                let Some(vf) = values.from.get(key).and_then(|v| v.as_f64()) else {
+                    continue;
+                };
+                let vt = values.to.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let delta = vf - vt;
+                let layer_val = if key == "x" { layer.x } else { layer.y };
+                if kind_str == "in" {
+                    let to_val = anim
+                        .to
+                        .get(key)
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(layer_val);
+                    anim.from.insert(key.to_string(), json!(to_val + delta));
+                } else {
+                    let from_val = anim
+                        .from
+                        .get(key)
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(layer_val);
+                    anim.to.insert(key.to_string(), json!(from_val - delta));
                 }
+            }
+        }
 
         if anim.scatter.is_some() {
             let unit_idx = operation_unit_index(&anim, ctx);
             anim = apply_scatter_to_anim(&anim, kind_str, unit_idx);
         }
 
-        let start = (if anim.start.is_finite() { anim.start } else { 0.0 })
-            + operation_stagger(&anim, ctx);
+        let start = (if anim.start.is_finite() {
+            anim.start
+        } else {
+            0.0
+        }) + operation_stagger(&anim, ctx);
 
         if uses_current_initial_value(orig_anim) && time >= start {
-            let init = compute_initial_state(layer, layer_map, ordered, index, start, ctx, initial_states);
+            let init =
+                compute_initial_state(layer, layer_map, ordered, index, start, ctx, initial_states);
             anim = with_resolved_from(&anim, &init);
         }
 
@@ -2147,8 +2191,8 @@ fn apply_operations(
 
         let before_w = target.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let before_h = target.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let track_transform = pivots.is_some()
-            && keys.iter().any(|k| TRANSFORM_KEYS.contains(&k.as_str()));
+        let track_transform =
+            pivots.is_some() && keys.iter().any(|k| TRANSFORM_KEYS.contains(&k.as_str()));
         let before_mat = if track_transform {
             Some(map_layer_matrix(target))
         } else {
@@ -2161,9 +2205,10 @@ fn apply_operations(
                 if kind_str == "in" {
                     for (key, from_val) in &anim.from {
                         if let Some(ok) = only_keys
-                            && !ok.contains(&key.as_str()) {
-                                continue;
-                            }
+                            && !ok.contains(&key.as_str())
+                        {
+                            continue;
+                        }
                         if key == "shadow" {
                             let unclaimed: Vec<ShadowChannel> = shadow_channels_of(&anim)
                                 .iter()
@@ -2254,14 +2299,15 @@ fn apply_operations(
                         );
                         if let (Some(pv), Some(bm)) = (&mut pivots, before_mat)
                             && layer.layer_type == LayerType::Text
-                                && let Some(ta) = anim.text_anchor
-                                    && ta != TextUnit::Layer {
-                                        pv.push(RecordedPivot {
-                                            mode: ta,
-                                            before: bm,
-                                            after: map_layer_matrix(target),
-                                        });
-                                    }
+                            && let Some(ta) = anim.text_anchor
+                            && ta != TextUnit::Layer
+                        {
+                            pv.push(RecordedPivot {
+                                mode: ta,
+                                before: bm,
+                                after: map_layer_matrix(target),
+                            });
+                        }
                     }
                 } else if holds_from_before_start(&anim) {
                     for key in &keys {
@@ -2312,14 +2358,15 @@ fn apply_operations(
                     }
                     if let (Some(pv), Some(bm)) = (&mut pivots, before_mat)
                         && layer.layer_type == LayerType::Text
-                            && let Some(ta) = anim.text_anchor
-                                && ta != TextUnit::Layer {
-                                    pv.push(RecordedPivot {
-                                        mode: ta,
-                                        before: bm,
-                                        after: map_layer_matrix(target),
-                                    });
-                                }
+                        && let Some(ta) = anim.text_anchor
+                        && ta != TextUnit::Layer
+                    {
+                        pv.push(RecordedPivot {
+                            mode: ta,
+                            before: bm,
+                            after: map_layer_matrix(target),
+                        });
+                    }
                 }
                 claim_keys(&mut claimed, &keys, &anim);
             }
@@ -2334,10 +2381,7 @@ fn apply_operations(
             0.0
         };
         let local = behavior_time(anim.behavior.as_ref(), time - start, duration);
-        let offsets = anim
-            .behavior
-            .as_ref()
-            .filter(|b| has_offsets(Some(b)));
+        let offsets = anim.behavior.as_ref().filter(|b| has_offsets(Some(b)));
         let after = time - start - duration;
         let overshoot = anim
             .behavior
@@ -2347,19 +2391,21 @@ fn apply_operations(
         let last_move = overshoot.map(|_| overshoot_move_info(&anim, duration, ctx));
 
         if let Some(b) = &anim.behavior
-            && b.loop_mode.as_ref().is_some_and(|l| l.mode == kino_schema::LoopMode::Cycle)
-                && duration > 0.0
-            {
-                let pass = ((time - start) / duration).floor() as i64;
-                let prev = target
-                    .get("_loopPass")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                target.insert(
-                    "_loopPass".to_string(),
-                    Value::String(format!("{prev}{}:{pass};", anim.id)),
-                );
-            }
+            && b.loop_mode
+                .as_ref()
+                .is_some_and(|l| l.mode == kino_schema::LoopMode::Cycle)
+            && duration > 0.0
+        {
+            let pass = ((time - start) / duration).floor() as i64;
+            let prev = target
+                .get("_loopPass")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            target.insert(
+                "_loopPass".to_string(),
+                Value::String(format!("{prev}{}:{pass};", anim.id)),
+            );
+        }
 
         let mut progress = if duration <= 0.0 {
             1.0
@@ -2493,69 +2539,67 @@ fn apply_operations(
             );
         }
 
-        if follows_path
-            && let Some(mp) = &anim.motion_path {
-                let start_pt = Point::new(
-                    anim.from
-                        .get("x")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(layer.x),
-                    anim.from
-                        .get("y")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(layer.y),
-                );
-                let end_pt = Point::new(
-                    anim.to.get("x").and_then(|v| v.as_f64()).unwrap_or(layer.x),
-                    anim.to.get("y").and_then(|v| v.as_f64()).unwrap_or(layer.y),
-                );
-                let geom_mp = GeomMotionPath {
-                    points: mp
-                        .points
-                        .iter()
-                        .map(|p| MotionPathNode {
-                            x: p.x,
-                            y: p.y,
-                            handle_in: Point::new(p.in_handle.x, p.in_handle.y),
-                            handle_out: Point::new(p.out_handle.x, p.out_handle.y),
-                        })
-                        .collect(),
-                    bezier_controls: mp.bezier_controls,
-                    align_to_path: mp.align_to_path,
-                    alignment_offset: mp.alignment_offset,
-                };
-                if let Ok(mut pose) = motion_path_at(start_pt, end_pt, Some(&geom_mp), eased) {
-                    if let (Some(ov), Some(lm)) = (overshoot, &last_move)
-                        && !lm.is_keyed {
-                            let near_eased = eval_single_progress(&anim, 1.0 - lm.step, ctx);
-                            if let Ok(near) =
-                                motion_path_at(start_pt, end_pt, Some(&geom_mp), near_eased)
-                            {
-                                pose.x += overshoot_offset(
-                                    ov,
-                                    after,
-                                    end_pt.x - start_pt.x,
-                                    (pose.x - near.x) / (lm.step * duration),
-                                );
-                                pose.y += overshoot_offset(
-                                    ov,
-                                    after,
-                                    end_pt.y - start_pt.y,
-                                    (pose.y - near.y) / (lm.step * duration),
-                                );
-                            }
-                        }
-                    if only_keys.is_none_or(|ok| ok.contains(&"x")) {
-                        target.insert("x".to_string(), json!(pose.x));
-                    }
-                    if only_keys.is_none_or(|ok| ok.contains(&"y")) {
-                        target.insert("y".to_string(), json!(pose.y));
-                    }
-                    if aligns {
-                        alignment = Some(pose.angle + mp.alignment_offset.unwrap_or(0.0));
+        if follows_path && let Some(mp) = &anim.motion_path {
+            let start_pt = Point::new(
+                anim.from
+                    .get("x")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(layer.x),
+                anim.from
+                    .get("y")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(layer.y),
+            );
+            let end_pt = Point::new(
+                anim.to.get("x").and_then(|v| v.as_f64()).unwrap_or(layer.x),
+                anim.to.get("y").and_then(|v| v.as_f64()).unwrap_or(layer.y),
+            );
+            let geom_mp = GeomMotionPath {
+                points: mp
+                    .points
+                    .iter()
+                    .map(|p| MotionPathNode {
+                        x: p.x,
+                        y: p.y,
+                        handle_in: Point::new(p.in_handle.x, p.in_handle.y),
+                        handle_out: Point::new(p.out_handle.x, p.out_handle.y),
+                    })
+                    .collect(),
+                bezier_controls: mp.bezier_controls,
+                align_to_path: mp.align_to_path,
+                alignment_offset: mp.alignment_offset,
+            };
+            if let Ok(mut pose) = motion_path_at(start_pt, end_pt, Some(&geom_mp), eased) {
+                if let (Some(ov), Some(lm)) = (overshoot, &last_move)
+                    && !lm.is_keyed
+                {
+                    let near_eased = eval_single_progress(&anim, 1.0 - lm.step, ctx);
+                    if let Ok(near) = motion_path_at(start_pt, end_pt, Some(&geom_mp), near_eased) {
+                        pose.x += overshoot_offset(
+                            ov,
+                            after,
+                            end_pt.x - start_pt.x,
+                            (pose.x - near.x) / (lm.step * duration),
+                        );
+                        pose.y += overshoot_offset(
+                            ov,
+                            after,
+                            end_pt.y - start_pt.y,
+                            (pose.y - near.y) / (lm.step * duration),
+                        );
                     }
                 }
+                if only_keys.is_none_or(|ok| ok.contains(&"x")) {
+                    target.insert("x".to_string(), json!(pose.x));
+                }
+                if only_keys.is_none_or(|ok| ok.contains(&"y")) {
+                    target.insert("y".to_string(), json!(pose.y));
+                }
+                if aligns {
+                    alignment = Some(pose.angle + mp.alignment_offset.unwrap_or(0.0));
+                }
             }
+        }
 
         record_resize_if_needed(
             &mut resizes,
@@ -2574,24 +2618,24 @@ fn apply_operations(
         );
         if let (Some(pv), Some(bm)) = (&mut pivots, before_mat)
             && layer.layer_type == LayerType::Text
-                && let Some(ta) = anim.text_anchor
-                    && ta != TextUnit::Layer {
-                        pv.push(RecordedPivot {
-                            mode: ta,
-                            before: bm,
-                            after: map_layer_matrix(target),
-                        });
-                    }
+            && let Some(ta) = anim.text_anchor
+            && ta != TextUnit::Layer
+        {
+            pv.push(RecordedPivot {
+                mode: ta,
+                before: bm,
+                after: map_layer_matrix(target),
+            });
+        }
     }
 
-    if include_alignment
-        && let Some(align) = alignment {
-            let cur = target
-                .get("rotation")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            target.insert("rotation".to_string(), json!(cur + align));
-        }
+    if include_alignment && let Some(align) = alignment {
+        let cur = target
+            .get("rotation")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        target.insert("rotation".to_string(), json!(cur + align));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2616,8 +2660,14 @@ fn record_resize_if_needed(
     let Some(anchor) = anim.anchor else {
         return;
     };
-    let after_w = target.get("width").and_then(|v| v.as_f64()).unwrap_or(before_w);
-    let after_h = target.get("height").and_then(|v| v.as_f64()).unwrap_or(before_h);
+    let after_w = target
+        .get("width")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(before_w);
+    let after_h = target
+        .get("height")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(before_h);
     let dw = if can_w { after_w - before_w } else { 0.0 };
     let dh = if can_h { after_h - before_h } else { 0.0 };
     if dw == 0.0 && dh == 0.0 {
@@ -2722,7 +2772,10 @@ pub fn resolve_initial_animations(
                 ctx,
                 &mut initial_states,
             );
-            resolved_by_id.insert(t.id.clone(), Animation::Custom(with_resolved_from(t, &init)));
+            resolved_by_id.insert(
+                t.id.clone(),
+                Animation::Custom(with_resolved_from(t, &init)),
+            );
         }
     }
     let mut by_orig = ordered;
@@ -2755,10 +2808,9 @@ fn range_rest_fill(
                         t.to.insert("fill".to_string(), rf.clone());
                     }
                 }
-                Animation::Out(t)
-                    if t.from.get("fill") == Some(layer_fill) => {
-                        t.from.insert("fill".to_string(), rf.clone());
-                    }
+                Animation::Out(t) if t.from.get("fill") == Some(layer_fill) => {
+                    t.from.insert("fill".to_string(), rf.clone());
+                }
                 _ => {}
             }
             next
@@ -2767,11 +2819,7 @@ fn range_rest_fill(
 }
 
 /// Evaluates `layer` at scene `time` with context `ctx` (`engine/animation.js evaluateLayer`).
-pub fn evaluate_layer(
-    layer: &Layer,
-    time: f64,
-    ctx: &EvalContext<'_>,
-) -> Result<Layer, AnimError> {
+pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result<Layer, AnimError> {
     if !time.is_finite() {
         return Err(AnimError::InvalidParameter(
             "time must be a finite number".to_string(),
@@ -2822,56 +2870,56 @@ pub fn evaluate_layer(
     // Styled text runs evaluate `fill` and `letterSpacing` with `rangeRestFill`.
     if styled.layer_type == LayerType::Text
         && let Some(ranges) = &styled.text_style_ranges
-            && !ranges.is_empty() {
-                let layer_fill_val = layer_map.get("fill").cloned().unwrap_or(Value::Null);
-                let mut evaluated_ranges: Vec<TextStyleRange> = Vec::with_capacity(ranges.len());
-                for range in ranges {
-                    let mut style_map = serde_json::to_value(&range.style)?
-                        .as_object()
-                        .cloned()
-                        .unwrap_or_default();
-                    let mut keys: Vec<&str> = Vec::new();
-                    if style_map.contains_key("fill") {
-                        keys.push("fill");
-                    }
-                    if style_map.contains_key("letterSpacing") {
-                        keys.push("letterSpacing");
-                    }
-                    if keys.is_empty() {
-                        evaluated_ranges.push(range.clone());
-                        continue;
-                    }
-                    let mut styled_map = layer_map.clone();
-                    for (k, v) in &style_map {
-                        styled_map.insert(k.clone(), v.clone());
-                    }
-                    let range_ordered =
-                        range_rest_fill(&ordered, &layer_fill_val, style_map.get("fill"));
-                    let mut range_inits = HashMap::new();
-                    apply_operations(
-                        &mut style_map,
-                        &styled,
-                        &styled_map,
-                        &range_ordered,
-                        clock,
-                        ctx,
-                        Some(&keys),
-                        true,
-                        &mut range_inits,
-                        None,
-                        None,
-                    );
-                    let mut next_range = range.clone();
-                    if let Ok(next_style) = serde_json::from_value(Value::Object(style_map)) {
-                        next_range.style = next_style;
-                    }
-                    evaluated_ranges.push(next_range);
-                }
-                target.insert(
-                    "textStyleRanges".to_string(),
-                    serde_json::to_value(&evaluated_ranges)?,
-                );
+        && !ranges.is_empty()
+    {
+        let layer_fill_val = layer_map.get("fill").cloned().unwrap_or(Value::Null);
+        let mut evaluated_ranges: Vec<TextStyleRange> = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            let mut style_map = serde_json::to_value(&range.style)?
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            let mut keys: Vec<&str> = Vec::new();
+            if style_map.contains_key("fill") {
+                keys.push("fill");
             }
+            if style_map.contains_key("letterSpacing") {
+                keys.push("letterSpacing");
+            }
+            if keys.is_empty() {
+                evaluated_ranges.push(range.clone());
+                continue;
+            }
+            let mut styled_map = layer_map.clone();
+            for (k, v) in &style_map {
+                styled_map.insert(k.clone(), v.clone());
+            }
+            let range_ordered = range_rest_fill(&ordered, &layer_fill_val, style_map.get("fill"));
+            let mut range_inits = HashMap::new();
+            apply_operations(
+                &mut style_map,
+                &styled,
+                &styled_map,
+                &range_ordered,
+                clock,
+                ctx,
+                Some(&keys),
+                true,
+                &mut range_inits,
+                None,
+                None,
+            );
+            let mut next_range = range.clone();
+            if let Ok(next_style) = serde_json::from_value(Value::Object(style_map)) {
+                next_range.style = next_style;
+            }
+            evaluated_ranges.push(next_range);
+        }
+        target.insert(
+            "textStyleRanges".to_string(),
+            serde_json::to_value(&evaluated_ranges)?,
+        );
+    }
 
     let mut evaluated: Layer = serde_json::from_value(Value::Object(target))?;
 
@@ -2879,26 +2927,27 @@ pub fn evaluate_layer(
     if styled.layer_type == LayerType::Text
         && styled.text_resize == TextResize::Height
         && !resizes.is_empty()
-        && let Some(reg) = ctx.fonts {
-            let mut total_dh = 0.0;
-            for r in &mut resizes {
-                let mut before_l = evaluated.clone();
-                before_l.width = r.width_before;
-                let mut after_l = evaluated.clone();
-                after_l.width = r.width_after;
-                let h_before = layout_text(&layer_to_text_style(&before_l), reg)
-                    .map(|l| l.height)
-                    .unwrap_or(0.0);
-                let h_after = layout_text(&layer_to_text_style(&after_l), reg)
-                    .map(|l| l.height)
-                    .unwrap_or(0.0);
-                r.dh = h_after - h_before;
-                total_dh += r.dh;
-            }
-            if total_dh != 0.0 {
-                evaluated.height += total_dh;
-            }
+        && let Some(reg) = ctx.fonts
+    {
+        let mut total_dh = 0.0;
+        for r in &mut resizes {
+            let mut before_l = evaluated.clone();
+            before_l.width = r.width_before;
+            let mut after_l = evaluated.clone();
+            after_l.width = r.width_after;
+            let h_before = layout_text(&layer_to_text_style(&before_l), reg)
+                .map(|l| l.height)
+                .unwrap_or(0.0);
+            let h_after = layout_text(&layer_to_text_style(&after_l), reg)
+                .map(|l| l.height)
+                .unwrap_or(0.0);
+            r.dh = h_after - h_before;
+            total_dh += r.dh;
         }
+        if total_dh != 0.0 {
+            evaluated.height += total_dh;
+        }
+    }
 
     // Apply Resize anchor shifts.
     if !resizes.is_empty() {
@@ -2906,13 +2955,17 @@ pub fn evaluate_layer(
         let mut sy_total = 0.0;
         for r in &resizes {
             let num = |k: &str, fb: f64| r.transform.get(k).and_then(|v| v.as_f64()).unwrap_or(fb);
-            let pivot_anc = r.transform.get("anchor").and_then(|v| v.as_array()).and_then(|a| {
-                if a.len() == 2 {
-                    Some([a[0].as_f64()?, a[1].as_f64()?])
-                } else {
-                    None
-                }
-            });
+            let pivot_anc = r
+                .transform
+                .get("anchor")
+                .and_then(|v| v.as_array())
+                .and_then(|a| {
+                    if a.len() == 2 {
+                        Some([a[0].as_f64()?, a[1].as_f64()?])
+                    } else {
+                        None
+                    }
+                });
             let (dx, dy) = resize_anchor_shift(
                 r.anchor,
                 r.dw,
@@ -2933,105 +2986,103 @@ pub fn evaluate_layer(
 
     // Per-unit text pivot shifts.
     if !pivots.is_empty()
-        && let Some(bounds_map) = &ctx.text_unit_bounds {
-            let measured_w = if let Some(reg) = ctx.fonts {
-                let style = layer_to_text_style(&evaluated);
-                layout_text(&style, reg)
-                    .map(|l| {
-                        let r = resize_text_box(evaluated.x, evaluated.y, &style, &l);
-                        (r.width, r.height)
-                    })
-                    .unwrap_or((evaluated.width, evaluated.height))
-            } else {
-                (evaluated.width, evaluated.height)
-            };
-            let (px, py) = pivot_of(measured_w.0, measured_w.1, evaluated.anchor);
-            for p in &pivots {
-                if let Some(b) = bounds_map.get(&p.mode) {
-                    let dx = b.x + b.width / 2.0 - px;
-                    let dy = b.y + b.height / 2.0 - py;
-                    evaluated.x += (p.before.0[0] - p.after.0[0]) * dx
-                        + (p.before.0[2] - p.after.0[2]) * dy;
-                    evaluated.y += (p.before.0[1] - p.after.0[1]) * dx
-                        + (p.before.0[3] - p.after.0[3]) * dy;
-                }
+        && let Some(bounds_map) = &ctx.text_unit_bounds
+    {
+        let measured_w = if let Some(reg) = ctx.fonts {
+            let style = layer_to_text_style(&evaluated);
+            layout_text(&style, reg)
+                .map(|l| {
+                    let r = resize_text_box(evaluated.x, evaluated.y, &style, &l);
+                    (r.width, r.height)
+                })
+                .unwrap_or((evaluated.width, evaluated.height))
+        } else {
+            (evaluated.width, evaluated.height)
+        };
+        let (px, py) = pivot_of(measured_w.0, measured_w.1, evaluated.anchor);
+        for p in &pivots {
+            if let Some(b) = bounds_map.get(&p.mode) {
+                let dx = b.x + b.width / 2.0 - px;
+                let dy = b.y + b.height / 2.0 - py;
+                evaluated.x +=
+                    (p.before.0[0] - p.after.0[0]) * dx + (p.before.0[2] - p.after.0[2]) * dy;
+                evaluated.y +=
+                    (p.before.0[1] - p.after.0[1]) * dx + (p.before.0[3] - p.after.0[3]) * dy;
             }
         }
+    }
 
     // Per-unit text loop (`engine/textLoop.js`).
     if styled.layer_type == LayerType::Text
-        && let (Some(text_loop), Some(groups)) = (&styled.text_loop, &ctx.unit_groups) {
-            let loop_unit = text_loop_unit(text_loop);
-            if let Some(group) = groups.get(&loop_unit) {
-                let mut from = f64::NEG_INFINITY;
-                let mut to = f64::INFINITY;
-                for anim in &enabled {
-                    match anim {
-                        Animation::In(t) => {
-                            let begin = t.start + operation_stagger(t, ctx);
-                            from = from.max(begin + t.duration);
-                        }
-                        Animation::Out(t) => {
-                            let begin = t.start + operation_stagger(t, ctx);
-                            to = to.min(begin);
-                        }
-                        _ => {}
+        && let (Some(text_loop), Some(groups)) = (&styled.text_loop, &ctx.unit_groups)
+    {
+        let loop_unit = text_loop_unit(text_loop);
+        if let Some(group) = groups.get(&loop_unit) {
+            let mut from = f64::NEG_INFINITY;
+            let mut to = f64::INFINITY;
+            for anim in &enabled {
+                match anim {
+                    Animation::In(t) => {
+                        let begin = t.start + operation_stagger(t, ctx);
+                        from = from.max(begin + t.duration);
                     }
-                }
-                let offset = text_loop_offset(text_loop, group.index, clock, from, to);
-                if offset.x != 0.0
-                    || offset.y != 0.0
-                    || offset.rotation != 0.0
-                    || offset.scale != 1.0
-                {
-                    let before = layer_matrix(&LayerTransform {
-                        x: evaluated.x,
-                        y: evaluated.y,
-                        width: evaluated.width,
-                        height: evaluated.height,
-                        rotation: evaluated.rotation,
-                        scale_x: evaluated.scale_x,
-                        scale_y: evaluated.scale_y,
-                        skew_x: evaluated.skew_x,
-                        skew_y: evaluated.skew_y.unwrap_or(0.0),
-                        anchor: evaluated.anchor,
-                    });
-                    if offset.rotation != 0.0 || offset.scale != 1.0 {
-                        evaluated.rotation += offset.rotation;
-                        evaluated.scale_x *= offset.scale;
-                        evaluated.scale_y *= offset.scale;
-                        if let Some(b) = ctx
-                            .text_unit_bounds
-                            .as_ref()
-                            .and_then(|m| m.get(&loop_unit))
-                        {
-                            let after = layer_matrix(&LayerTransform {
-                                x: evaluated.x,
-                                y: evaluated.y,
-                                width: evaluated.width,
-                                height: evaluated.height,
-                                rotation: evaluated.rotation,
-                                scale_x: evaluated.scale_x,
-                                scale_y: evaluated.scale_y,
-                                skew_x: evaluated.skew_x,
-                                skew_y: evaluated.skew_y.unwrap_or(0.0),
-                                anchor: evaluated.anchor,
-                            });
-                            let (px, py) =
-                                pivot_of(evaluated.width, evaluated.height, evaluated.anchor);
-                            let dx = b.x + b.width / 2.0 - px;
-                            let dy = b.y + b.height / 2.0 - py;
-                            evaluated.x += (before.0[0] - after.0[0]) * dx
-                                + (before.0[2] - after.0[2]) * dy;
-                            evaluated.y += (before.0[1] - after.0[1]) * dx
-                                + (before.0[3] - after.0[3]) * dy;
-                        }
+                    Animation::Out(t) => {
+                        let begin = t.start + operation_stagger(t, ctx);
+                        to = to.min(begin);
                     }
-                    evaluated.x += before.0[0] * offset.x + before.0[2] * offset.y;
-                    evaluated.y += before.0[1] * offset.x + before.0[3] * offset.y;
+                    _ => {}
                 }
             }
+            let offset = text_loop_offset(text_loop, group.index, clock, from, to);
+            if offset.x != 0.0 || offset.y != 0.0 || offset.rotation != 0.0 || offset.scale != 1.0 {
+                let before = layer_matrix(&LayerTransform {
+                    x: evaluated.x,
+                    y: evaluated.y,
+                    width: evaluated.width,
+                    height: evaluated.height,
+                    rotation: evaluated.rotation,
+                    scale_x: evaluated.scale_x,
+                    scale_y: evaluated.scale_y,
+                    skew_x: evaluated.skew_x,
+                    skew_y: evaluated.skew_y.unwrap_or(0.0),
+                    anchor: evaluated.anchor,
+                });
+                if offset.rotation != 0.0 || offset.scale != 1.0 {
+                    evaluated.rotation += offset.rotation;
+                    evaluated.scale_x *= offset.scale;
+                    evaluated.scale_y *= offset.scale;
+                    if let Some(b) = ctx
+                        .text_unit_bounds
+                        .as_ref()
+                        .and_then(|m| m.get(&loop_unit))
+                    {
+                        let after = layer_matrix(&LayerTransform {
+                            x: evaluated.x,
+                            y: evaluated.y,
+                            width: evaluated.width,
+                            height: evaluated.height,
+                            rotation: evaluated.rotation,
+                            scale_x: evaluated.scale_x,
+                            scale_y: evaluated.scale_y,
+                            skew_x: evaluated.skew_x,
+                            skew_y: evaluated.skew_y.unwrap_or(0.0),
+                            anchor: evaluated.anchor,
+                        });
+                        let (px, py) =
+                            pivot_of(evaluated.width, evaluated.height, evaluated.anchor);
+                        let dx = b.x + b.width / 2.0 - px;
+                        let dy = b.y + b.height / 2.0 - py;
+                        evaluated.x +=
+                            (before.0[0] - after.0[0]) * dx + (before.0[2] - after.0[2]) * dy;
+                        evaluated.y +=
+                            (before.0[1] - after.0[1]) * dx + (before.0[3] - after.0[3]) * dy;
+                    }
+                }
+                evaluated.x += before.0[0] * offset.x + before.0[2] * offset.y;
+                evaluated.y += before.0[1] * offset.x + before.0[3] * offset.y;
+            }
         }
+    }
 
     // Tracked pin is ALWAYS applied LAST, using scene `pin_time`.
     if styled.pin.is_some() {
@@ -3226,7 +3277,10 @@ pub fn scene_finish_layers(scene: &Scene) -> Vec<Layer> {
                 finish_fx(
                     "halation-curve",
                     "curves",
-                    BTreeMap::from([("master".to_string(), json!([[0.0, 0.0], [0.55, 0.0], [1.0, 1.0]]))]),
+                    BTreeMap::from([(
+                        "master".to_string(),
+                        json!([[0.0, 0.0], [0.55, 0.0], [1.0, 1.0]]),
+                    )]),
                     duration,
                 ),
                 finish_fx(
@@ -3461,10 +3515,7 @@ fn filter_cutoff_at(
         None,
         None,
     );
-    let oct = state
-        .get(key)
-        .and_then(|v| v.as_f64())
-        .unwrap_or(rest_oct);
+    let oct = state.get(key).and_then(|v| v.as_f64()).unwrap_or(rest_oct);
     cutoff(2.0_f64.powf(oct))
 }
 
@@ -3491,7 +3542,9 @@ pub fn highpass_at(layer: &Layer, time: f64) -> f64 {
         Some(hz) if hz > 0.0 => hz.clamp(HIGHPASS_MIN, HIGHPASS_MAX),
         _ => HIGHPASS_OPEN,
     };
-    filter_cutoff_at(layer, "highpass", rest, time, |hz| hz <= HIGHPASS_OPEN + 0.5)
+    filter_cutoff_at(layer, "highpass", rest, time, |hz| {
+        hz <= HIGHPASS_OPEN + 0.5
+    })
 }
 
 /// Enabled animations on `layer` that modify `"speed"`.
@@ -3604,11 +3657,7 @@ pub struct StaggerPlanResult {
 }
 
 /// Assigns cascade slot indices to items (`engine/stagger.js staggerSlots`).
-pub fn stagger_slots(
-    items: &[StaggerItem],
-    order: StaggerOrder,
-    seed: u32,
-) -> Vec<(usize, usize)> {
+pub fn stagger_slots(items: &[StaggerItem], order: StaggerOrder, seed: u32) -> Vec<(usize, usize)> {
     let mut by_timeline: Vec<usize> = (0..items.len()).collect();
     by_timeline.sort_by(|&a, &b| items[a].position.cmp(&items[b].position).then(a.cmp(&b)));
     match order {
@@ -3702,10 +3751,7 @@ pub fn stagger_plan(
             .fold(f64::NEG_INFINITY, f64::max);
         entries.push((idx, slot, start, end - start));
     }
-    let base = entries
-        .iter()
-        .map(|e| e.2)
-        .fold(f64::INFINITY, f64::min);
+    let base = entries.iter().map(|e| e.2).fold(f64::INFINITY, f64::min);
 
     let mut longest_delay = Some(f64::INFINITY);
     for &(_, slot, _, length) in &entries {
@@ -3715,9 +3761,10 @@ pub fn stagger_plan(
             break;
         }
         if slot > 0
-            && let Some(ld) = longest_delay.as_mut() {
-                *ld = ld.min(floor_ms(room / slot as f64));
-            }
+            && let Some(ld) = longest_delay.as_mut()
+        {
+            *ld = ld.min(floor_ms(room / slot as f64));
+        }
     }
     if let Some(ld) = longest_delay.as_mut() {
         *ld = ld.clamp(0.0, MAX_TIME);
@@ -3742,7 +3789,9 @@ pub fn stagger_plan(
                     longest_delay,
                 ),
                 _ => refused(
-                    format!("{what}, even without a delay. Make the scene longer or the animations shorter."),
+                    format!(
+                        "{what}, even without a delay. Make the scene longer or the animations shorter."
+                    ),
                     longest_delay,
                 ),
             };

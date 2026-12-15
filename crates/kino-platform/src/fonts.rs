@@ -110,7 +110,9 @@ fn is_dashboard_font_file(path: &Path) -> bool {
 }
 
 /// Collects valid `.ttf`/`.otf` dashboard font files from `font_dirs`, deduplicating by filename.
-pub fn collect_bundled_font_files(font_dirs: &[PathBuf]) -> (Vec<(PathBuf, Vec<u8>)>, Vec<PathBuf>) {
+pub fn collect_bundled_font_files(
+    font_dirs: &[PathBuf],
+) -> (Vec<(PathBuf, Vec<u8>)>, Vec<PathBuf>) {
     let mut loaded = Vec::new();
     let mut skipped = Vec::new();
     let mut seen_names = HashSet::new();
@@ -150,9 +152,10 @@ fn resolve_family(all_names: &[String], needle: &str, fallback: &'static str) ->
         .iter()
         .find(|name| name.eq_ignore_ascii_case(fallback))
         .or_else(|| {
-            all_names
-                .iter()
-                .find(|name| name.to_ascii_lowercase().contains(&needle.to_ascii_lowercase()))
+            all_names.iter().find(|name| {
+                name.to_ascii_lowercase()
+                    .contains(&needle.to_ascii_lowercase())
+            })
         })
         .cloned()
         .map(SharedString::from)

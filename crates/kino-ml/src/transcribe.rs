@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kino_audio_plan::speech::{
-    EnglishSegment, ReheardEntry, Transcript, TranscriptWord as AudioPlanWord, NO_SPACE_LANGUAGES,
+    EnglishSegment, NO_SPACE_LANGUAGES, ReheardEntry, Transcript, TranscriptWord as AudioPlanWord,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -346,7 +346,11 @@ pub fn onsets(db: &[f32], level: f32) -> Vec<f64> {
         if quiet_for >= 3 {
             found.push(frame as f64 * FRAME_SECONDS);
         } else if frame >= 1 && frame + 4 < db.len() {
-            let prev_prev = if frame >= 2 { db[frame - 2] } else { f32::INFINITY };
+            let prev_prev = if frame >= 2 {
+                db[frame - 2]
+            } else {
+                f32::INFINITY
+            };
             let dip = db[frame - 1] <= db[frame] && db[frame - 1] < prev_prev;
             let peak_ahead = db[frame + 1]
                 .max(db[frame + 2])
@@ -519,9 +523,8 @@ pub fn words_from_whisper_json(json: &Value, segment_words: bool) -> Vec<RawWhis
                 .map(|t| t / 100.0);
             let p = token.get("p").and_then(|v| v.as_f64()).unwrap_or(1.0);
 
-            let starts_word = text.chars().next().is_some_and(char::is_whitespace)
-                || words.is_empty()
-                || first;
+            let starts_word =
+                text.chars().next().is_some_and(char::is_whitespace) || words.is_empty() || first;
             first = false;
             let letters = has_letter_or_digit(text);
 
@@ -790,9 +793,7 @@ pub fn with_unclear(words: Vec<SnappedWord>, sound: &SoundEnvelope) -> Vec<Snapp
 
     let mut out = words;
     for part in loud {
-        let covered = out
-            .iter()
-            .any(|w| w.start < part.end && w.end > part.start);
+        let covered = out.iter().any(|w| w.start < part.end && w.end > part.start);
         if covered {
             continue;
         }
@@ -875,7 +876,13 @@ pub fn mark_loops(words: &[TranscriptWord]) -> Vec<TranscriptWord> {
     let mut out = words.to_vec();
     let keys: Vec<String> = words
         .iter()
-        .map(|w| if w.unclear { String::new() } else { plain_word(&w.text) })
+        .map(|w| {
+            if w.unclear {
+                String::new()
+            } else {
+                plain_word(&w.text)
+            }
+        })
         .collect();
 
     let mut at = 0usize;
@@ -1216,11 +1223,9 @@ pub fn names_in(texts: &[&str]) -> Vec<String> {
             let first_char = wchars.next().unwrap();
             let capital = first_char.is_uppercase();
             let all_alpha = word.chars().all(char::is_alphabetic);
-            let inner_capital = all_alpha
-                && word.chars().any(char::is_lowercase)
-                && wchars.any(char::is_uppercase);
-            let all_capitals =
-                !shouted && char_len <= 6 && word.chars().all(char::is_uppercase);
+            let inner_capital =
+                all_alpha && word.chars().any(char::is_lowercase) && wchars.any(char::is_uppercase);
+            let all_capitals = !shouted && char_len <= 6 && word.chars().all(char::is_uppercase);
 
             if !(inner_capital || all_capitals || (capital && after_word && !shouted && !titled)) {
                 continue;
@@ -1347,10 +1352,9 @@ pub fn pcm16_wav_bytes(samples: &[f32], sample_rate: u32) -> Vec<u8> {
 }
 
 fn clip_wav_bytes(samples: &[f32], part: TimeSpan) -> Vec<u8> {
-    let start = ((part.start * SPEECH_SAMPLE_RATE as f64).floor().max(0.0) as usize)
-        .min(samples.len());
-    let end =
-        ((part.end * SPEECH_SAMPLE_RATE as f64).ceil().max(0.0) as usize).min(samples.len());
+    let start =
+        ((part.start * SPEECH_SAMPLE_RATE as f64).floor().max(0.0) as usize).min(samples.len());
+    let end = ((part.end * SPEECH_SAMPLE_RATE as f64).ceil().max(0.0) as usize).min(samples.len());
     let slice = if end > start {
         &samples[start..end]
     } else {
@@ -1393,7 +1397,10 @@ pub fn model_name_from_path(model_path: &Path) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("unknown");
     let stripped = file.strip_prefix("ggml-").unwrap_or(file);
-    stripped.strip_suffix(".bin").unwrap_or(stripped).to_string()
+    stripped
+        .strip_suffix(".bin")
+        .unwrap_or(stripped)
+        .to_string()
 }
 
 /// Default English Whisper model search paths (`transcribe.mjs defaultModelPaths`).
@@ -1619,11 +1626,7 @@ impl WhisperCliTranscriber {
         args
     }
 
-    async fn run_whisper_cli(
-        &self,
-        args: &[String],
-        timeout: Duration,
-    ) -> Result<String, MlError> {
+    async fn run_whisper_cli(&self, args: &[String], timeout: Duration) -> Result<String, MlError> {
         let _permit = self
             .slots
             .acquire()
@@ -1844,7 +1847,14 @@ impl WhisperCliTranscriber {
             }
             let prompt = whisper_prompt(&request.names, false);
             let lists = self
-                .run_chunks(&files, model_path, language, threads, &prompt, request.timeout)
+                .run_chunks(
+                    &files,
+                    model_path,
+                    language,
+                    threads,
+                    &prompt,
+                    request.timeout,
+                )
                 .await?;
             let heard: Vec<RawWhisperWord> = lists
                 .into_iter()
@@ -1860,12 +1870,7 @@ impl WhisperCliTranscriber {
                 .filter(|w| w.at < sound.duration)
                 .collect();
 
-            let snapped = said_to_end(
-                snap_words(&heard, sound),
-                &heard,
-                language,
-                sound.duration,
-            );
+            let snapped = said_to_end(snap_words(&heard, sound), &heard, language, sound.duration);
             let with_unc = with_unclear(snapped, sound);
             let (raw_words, tail) = with_cuts(&with_unc, &sound.db, sound.duration);
             let words = mark_loops(&raw_words);
@@ -2229,9 +2234,21 @@ mod tests {
         ];
 
         let snapped = snap_words(&raw_words, &env);
-        assert!((snapped[0].start - 0.50).abs() <= 0.03, "snapped[0]={:?}", snapped[0]);
-        assert!((snapped[0].end - 1.50).abs() <= 0.03, "snapped[0]={:?}", snapped[0]);
-        assert!((snapped[1].start - 2.20).abs() <= 0.03, "snapped[1]={:?}", snapped[1]);
+        assert!(
+            (snapped[0].start - 0.50).abs() <= 0.03,
+            "snapped[0]={:?}",
+            snapped[0]
+        );
+        assert!(
+            (snapped[0].end - 1.50).abs() <= 0.03,
+            "snapped[0]={:?}",
+            snapped[0]
+        );
+        assert!(
+            (snapped[1].start - 2.20).abs() <= 0.03,
+            "snapped[1]={:?}",
+            snapped[1]
+        );
 
         // Uncovered loud burst 3 (4.3-6.5 s) becomes an `(unclear)` entry.
         let with_unc = with_unclear(snapped, &env);
@@ -2336,7 +2353,9 @@ mod tests {
             .unwrap();
         let samples = vec![0.0_f32; SPEECH_SAMPLE_RATE as usize];
         let req = TranscribeRequest::new("/nonexistent/audio.wav");
-        let err = rt.block_on(transcriber.transcribe_samples(&samples, &req)).unwrap_err();
+        let err = rt
+            .block_on(transcriber.transcribe_samples(&samples, &req))
+            .unwrap_err();
         assert!(matches!(err, MlError::ToolUnavailable(_)));
 
         // Missing model error when binary exists (e.g., /usr/bin/true).

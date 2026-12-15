@@ -9,44 +9,44 @@ use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Path as AxumPath, Query, Request, State, WebSocketUpgrade};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use kino_agent::{CallerContext, ToolVerb};
-use kino_ops::{apply_operations, OperationContext};
+use kino_ops::{OperationContext, apply_operations};
 use kino_render_gpu::{GpuCompositor, RenderFrameOptions};
 use kino_schema::{
-    create_document, load_settings, parse_document_value, Document, Paint, PieceCanvas, PieceKind,
-    MAX_UPLOAD_BYTES,
+    Document, MAX_UPLOAD_BYTES, Paint, PieceCanvas, PieceKind, create_document, load_settings,
+    parse_document_value,
 };
 use kino_store::{
+    Access, AccessRole, ApplyOperationsInput, ApprovalAnswer, ApprovedRunReply, CommentActor,
+    CommentPatch, MediaRecord, NewCommentInput, SavePieceInput, UpdateProjectOptions,
     comment_inbox_line, comment_key_hash, ensure_private_dir, is_valid_media_id,
-    percent_encode_component, public_comments, Access, AccessRole, ApplyOperationsInput,
-    ApprovalAnswer, ApprovedRunReply, CommentActor, CommentPatch, MediaRecord, NewCommentInput,
-    SavePieceInput, UpdateProjectOptions,
+    percent_encode_component, public_comments,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::ServerState;
 use crate::auth::{
+    ApiError, HEADER_AGENT, HEADER_CLIENT, HEADER_COMMENT_KEY, HEADER_SESSION, OWNER_COOKIE_NAME,
     authorize_request, authorize_share_token, check_origin, from_app_window,
     is_same_origin_browser, require_comment, require_edit, require_owner, require_project,
-    require_review_key, sanitize_json_secrets, ApiError, HEADER_AGENT, HEADER_CLIENT,
-    HEADER_COMMENT_KEY, HEADER_SESSION, OWNER_COOKIE_NAME,
+    require_review_key, sanitize_json_secrets,
 };
 use crate::sse::StreamQuery;
 use crate::stage_themes::{
-    delete_stage_theme_handler, get_stage_theme_asset_handler, install_stage_theme_handler,
-    install_stage_theme_pack_handler, list_stage_theme_registry_handler, list_stage_themes_handler,
-    serve_regular_file, ServeFileOptions,
+    ServeFileOptions, delete_stage_theme_handler, get_stage_theme_asset_handler,
+    install_stage_theme_handler, install_stage_theme_pack_handler,
+    list_stage_theme_registry_handler, list_stage_themes_handler, serve_regular_file,
 };
 use crate::viewer::{share_viewer_asset, share_viewer_page};
 use crate::ws::is_safe_id;
-use crate::ServerState;
 
 /// Total number of mounted routes (used in diagnostics and tests).
 pub const ROUTE_COUNT: usize = 52;
@@ -93,10 +93,7 @@ pub fn build_api_router(state: ServerState) -> Router {
             "/api/projects/{id}/permanent",
             delete(permanent_delete_project_handler),
         )
-        .route(
-            "/api/projects/{id}/history",
-            get(project_history_handler),
-        )
+        .route("/api/projects/{id}/history", get(project_history_handler))
         .route("/api/projects/{id}/ops", post(project_ops_handler))
         .route("/api/projects/{id}/operations", post(project_ops_handler))
         .route(
@@ -331,10 +328,13 @@ async fn dashboard_put_settings_handler(
 
 async fn apply_settings_update(state: &ServerState, patch: Value) -> Result<Json<Value>, ApiError> {
     if !patch.is_object() {
-        return Err(ApiError::bad_request("Settings patch must be a JSON object."));
+        return Err(ApiError::bad_request(
+            "Settings patch must be a JSON object.",
+        ));
     }
     let current = state.service.dashboard_state().settings();
-    let mut merged = serde_json::to_value(&current).map_err(|e| ApiError::internal(e.to_string()))?;
+    let mut merged =
+        serde_json::to_value(&current).map_err(|e| ApiError::internal(e.to_string()))?;
     deep_merge_json(&mut merged, &patch);
     let (next_settings, dropped) = load_settings(&merged);
     if !dropped.is_empty() {
@@ -348,10 +348,9 @@ async fn apply_settings_update(state: &ServerState, patch: Value) -> Result<Json
         .dashboard_state()
         .replace_settings(next_settings)
         .await?;
-    state.sse.publish(
-        json!({ "type": "settings", "settings": &saved }),
-        true,
-    );
+    state
+        .sse
+        .publish(json!({ "type": "settings", "settings": &saved }), true);
     Ok(Json(json!({ "settings": saved })))
 }
 
@@ -415,8 +414,7 @@ async fn create_project_handler(
     let access = authorize_request(&headers, None, &state).await?;
     require_owner(&access)?;
     let mut doc = match payload.document {
-        Some(raw) => parse_document_value(raw)
-            .map_err(|e| ApiError::bad_request(e.to_string()))?,
+        Some(raw) => parse_document_value(raw).map_err(|e| ApiError::bad_request(e.to_string()))?,
         None => create_document(),
     };
     if let Some(name) = payload.name {
@@ -431,7 +429,9 @@ async fn create_project_handler(
         .create_project(doc, payload.folder_id.as_deref())
         .await?;
     let projects = state.service.store().list_projects().await?;
-    state.sse.publish(json!({ "type": "projects", "projects": projects }), true);
+    state
+        .sse
+        .publish(json!({ "type": "projects", "projects": projects }), true);
     let mut body = serde_json::to_value(&entry).map_err(|e| ApiError::internal(e.to_string()))?;
     if let Some(map) = body.as_object_mut() {
         map.insert("access".to_string(), json!(access));
@@ -479,8 +479,8 @@ async fn put_project_handler(
     require_project(&access, &id)?;
     require_edit(&access)?;
 
-    let doc = parse_document_value(payload.document)
-        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let doc =
+        parse_document_value(payload.document).map_err(|e| ApiError::bad_request(e.to_string()))?;
     let updated = state
         .service
         .store()
@@ -573,9 +573,10 @@ async fn delete_project_handler(
     require_owner(&access)?;
     let entry = state.service.store().trash_project(&id).await?;
     state.ws.project_unavailable(&id, "trashed").await;
-    state
-        .sse
-        .publish(json!({ "type": "lifecycle", "projectId": id, "state": "trashed" }), true);
+    state.sse.publish(
+        json!({ "type": "lifecycle", "projectId": id, "state": "trashed" }),
+        true,
+    );
     Ok(Json(
         serde_json::to_value(entry).map_err(|e| ApiError::internal(e.to_string()))?,
     ))
@@ -589,9 +590,10 @@ async fn restore_project_handler(
     let access = authorize_request(&headers, None, &state).await?;
     require_owner(&access)?;
     let entry = state.service.store().restore_project(&id).await?;
-    state
-        .sse
-        .publish(json!({ "type": "lifecycle", "projectId": id, "state": "restored" }), true);
+    state.sse.publish(
+        json!({ "type": "lifecycle", "projectId": id, "state": "restored" }),
+        true,
+    );
     Ok(Json(
         serde_json::to_value(entry).map_err(|e| ApiError::internal(e.to_string()))?,
     ))
@@ -642,9 +644,10 @@ async fn permanent_delete_project_handler(
     }
     let deleted_id = state.service.store().delete_project_forever(&id).await?;
     state.ws.project_unavailable(&id, "deleted").await;
-    state
-        .sse
-        .publish(json!({ "type": "lifecycle", "projectId": id, "state": "deleted" }), true);
+    state.sse.publish(
+        json!({ "type": "lifecycle", "projectId": id, "state": "deleted" }),
+        true,
+    );
     Ok(Json(json!({ "deleted": true, "id": deleted_id })))
 }
 
@@ -788,7 +791,11 @@ async fn rename_folder_handler(
 ) -> Result<Json<Value>, ApiError> {
     let access = authorize_request(&headers, None, &state).await?;
     require_owner(&access)?;
-    let folder = state.service.store().rename_folder(&id, &payload.name).await?;
+    let folder = state
+        .service
+        .store()
+        .rename_folder(&id, &payload.name)
+        .await?;
     Ok(Json(json!({ "folder": folder })))
 }
 
@@ -824,7 +831,9 @@ struct AddCommentPayload {
 }
 
 fn parse_comment_actor(headers: &HeaderMap, access: &Access) -> Result<CommentActor, ApiError> {
-    let raw_key = headers.get(HEADER_COMMENT_KEY).and_then(|v| v.to_str().ok());
+    let raw_key = headers
+        .get(HEADER_COMMENT_KEY)
+        .and_then(|v| v.to_str().ok());
     let key_hash = comment_key_hash(raw_key)?;
     Ok(CommentActor::with_key_hash(access.role, key_hash))
 }
@@ -843,7 +852,9 @@ async fn list_project_comments_handler(
         .get_project(&id)
         .await?
         .ok_or_else(|| ApiError::not_found("This project could not be found."))?;
-    Ok(Json(json!({ "comments": public_comments(&entry.comments) })))
+    Ok(Json(
+        json!({ "comments": public_comments(&entry.comments) }),
+    ))
 }
 
 async fn add_project_comment_handler(
@@ -890,7 +901,10 @@ async fn create_comment_and_broadcast(
     if let Ok(Some(entry)) = state.service.store().get_project(project_id).await {
         let inbox_text = comment_inbox_line(&created, &entry.document, &entry.comments);
         let comment_id = created.id.clone();
-        let thread_id = created.parent_id.clone().unwrap_or_else(|| created.id.clone());
+        let thread_id = created
+            .parent_id
+            .clone()
+            .unwrap_or_else(|| created.id.clone());
         let _ = state
             .service
             .agent_state()
@@ -903,7 +917,10 @@ async fn create_comment_and_broadcast(
                 }));
             })
             .await;
-        state.ws.broadcast_comments(project_id, &entry.comments).await;
+        state
+            .ws
+            .broadcast_comments(project_id, &entry.comments)
+            .await;
         state.sse.publish(
             json!({
                 "type": "comments",
@@ -929,7 +946,9 @@ async fn update_project_comment_handler(
     require_comment(&access)?;
     let actor = parse_comment_actor(&headers, &access)?;
     let Some(obj) = raw.as_object() else {
-        return Err(ApiError::bad_request("Comment update must be a JSON object."));
+        return Err(ApiError::bad_request(
+            "Comment update must be a JSON object.",
+        ));
     };
     let patch = CommentPatch {
         text: obj.get("text").and_then(Value::as_str).map(str::to_string),
@@ -943,14 +962,10 @@ async fn update_project_comment_handler(
         resolved: obj.get("resolved").and_then(Value::as_bool),
         x: obj.get("x").map(Value::as_f64),
         y: obj.get("y").map(Value::as_f64),
-        scene_id: obj
-            .get("sceneId")
-            .map(|v| v.as_str().map(str::to_string)),
+        scene_id: obj.get("sceneId").map(|v| v.as_str().map(str::to_string)),
         time: obj.get("time").map(Value::as_f64),
         time_end: obj.get("timeEnd").map(Value::as_f64),
-        layer_id: obj
-            .get("layerId")
-            .map(|v| v.as_str().map(str::to_string)),
+        layer_id: obj.get("layerId").map(|v| v.as_str().map(str::to_string)),
     };
     let updated = state
         .service
@@ -1018,7 +1033,9 @@ async fn agent_verb_handler(
 
     if let Some(obj) = input.as_object_mut() {
         if caller.client.is_none()
-            && let Some(c) = obj.remove("client").and_then(|v| v.as_str().map(str::to_string))
+            && let Some(c) = obj
+                .remove("client")
+                .and_then(|v| v.as_str().map(str::to_string))
         {
             caller.client = Some(c);
         }
@@ -1062,7 +1079,11 @@ async fn allowed_media_ids(
     let Some(ref project_id) = access.project_id else {
         return Ok(None);
     };
-    let entry = state.service.store().get_project_readonly(project_id).await?;
+    let entry = state
+        .service
+        .store()
+        .get_project_readonly(project_id)
+        .await?;
     let doc = entry.as_ref().map(|e| e.document.as_ref());
     Ok(state.service.media().allowed_media(access, doc)?)
 }
@@ -1106,7 +1127,9 @@ async fn upload_media_handler(
     require_edit(&access)?;
 
     if headers.contains_key(HEADER_AGENT) && state.service.dashboard_state().hold().on {
-        return Err(ApiError::locked("Agent writes are on hold in the dashboard."));
+        return Err(ApiError::locked(
+            "Agent writes are on hold in the dashboard.",
+        ));
     }
     if body.is_empty() {
         return Err(ApiError::bad_request("Uploaded media file is empty."));
@@ -1586,7 +1609,8 @@ async fn add_share_comment_handler(
         .project_id
         .clone()
         .ok_or_else(|| ApiError::forbidden("Invalid share grant."))?;
-    let created = create_comment_and_broadcast(&state, &project_id, &headers, &access, payload).await?;
+    let created =
+        create_comment_and_broadcast(&state, &project_id, &headers, &access, payload).await?;
     Ok((StatusCode::CREATED, Json(sanitize_json_secrets(created))).into_response())
 }
 
@@ -1693,10 +1717,7 @@ async fn dashboard_stream_handler(
         [
             (header::CACHE_CONTROL, "no-store"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            (
-                header::HeaderName::from_static("x-accel-buffering"),
-                "no",
-            ),
+            (header::HeaderName::from_static("x-accel-buffering"), "no"),
         ],
         sse,
     ))
@@ -1750,7 +1771,9 @@ async fn dashboard_hold_handler(
             })
             .await;
     }
-    state.sse.publish(json!({ "type": "hold", "hold": &hold }), true);
+    state
+        .sse
+        .publish(json!({ "type": "hold", "hold": &hold }), true);
     Ok(Json(json!({ "hold": hold })))
 }
 
@@ -1871,7 +1894,9 @@ async fn dashboard_action_handler(
             let on = payload.get("on").and_then(Value::as_bool).unwrap_or(false);
             let note = payload.get("note").and_then(Value::as_str).unwrap_or("");
             let (hold, _) = state.service.dashboard_state().set_hold(on, note).await?;
-            state.sse.publish(json!({ "type": "hold", "hold": &hold }), true);
+            state
+                .sse
+                .publish(json!({ "type": "hold", "hold": &hold }), true);
             Ok(Json(json!({ "ok": true, "hold": hold })))
         }
         "approval" | "answer" => {
@@ -1886,7 +1911,10 @@ async fn dashboard_action_handler(
                 .to_string();
             let ans = AnswerApprovalPayload {
                 decision,
-                always: payload.get("always").and_then(Value::as_bool).unwrap_or(false),
+                always: payload
+                    .get("always")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 note: payload
                     .get("note")
                     .and_then(Value::as_str)
@@ -1923,7 +1951,10 @@ async fn dashboard_action_handler(
             ))
         }
         "settings" => {
-            let patch = payload.get("settings").cloned().unwrap_or_else(|| json!({}));
+            let patch = payload
+                .get("settings")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             apply_settings_update(&state, patch).await
         }
         other => Err(ApiError::bad_request(format!(
@@ -1940,7 +1971,12 @@ async fn resolve_dashboard_project(
         if !is_safe_id(pid) {
             return Err(ApiError::bad_request("Invalid project ID."));
         }
-        let exists = state.service.store().get_project_readonly(pid).await?.is_some();
+        let exists = state
+            .service
+            .store()
+            .get_project_readonly(pid)
+            .await?
+            .is_some();
         if !exists {
             return Err(ApiError::not_found("This project could not be found."));
         }
@@ -2275,7 +2311,10 @@ fn render_png_with_gpu_or_fallback(
     Ok(out)
 }
 
-fn validate_contained_file(allowed_roots: &[PathBuf], raw_path: &Path) -> Result<PathBuf, ApiError> {
+fn validate_contained_file(
+    allowed_roots: &[PathBuf],
+    raw_path: &Path,
+) -> Result<PathBuf, ApiError> {
     let meta = fs::symlink_metadata(raw_path)
         .map_err(|_| ApiError::not_found("Requested output file was not found."))?;
     if meta.file_type().is_symlink() || !meta.is_file() {

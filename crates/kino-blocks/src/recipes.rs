@@ -6,16 +6,15 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::formats::{safe_area, slot_box, split_columns, split_rows, RectBox};
-use crate::looks::{
-    align_in, custom_anim, entrance_anim, exit_anim, f64_param, hash_seed, hold_motion,
-    image_layer_val, kv_map, layers_to_add_ops, path_layer_val, read_seconds, round_n,
-    screen_push, seeded_rng, shape_layer_val, str_list_param, str_param, style_for,
-    text_layer_val, ResolvedStyle,
-};
 use crate::BlocksError;
+use crate::formats::{RectBox, safe_area, slot_box, split_columns, split_rows};
+use crate::looks::{
+    ResolvedStyle, align_in, custom_anim, entrance_anim, exit_anim, f64_param, hash_seed,
+    hold_motion, image_layer_val, kv_map, layers_to_add_ops, path_layer_val, read_seconds, round_n,
+    screen_push, seeded_rng, shape_layer_val, str_list_param, str_param, style_for, text_layer_val,
+};
 
 /// All 24 beat recipe names.
 pub const BEAT_RECIPE_NAMES: [&str; 24] = [
@@ -97,37 +96,226 @@ pub struct RecipeInfo {
 
 const RECIPE_CATALOG: [RecipeInfo; 27] = [
     // Promo (8)
-    RecipeInfo { name: "logo-sting", category: "promo", kind: "beat", description: "Brand mark entrance with crisp lockup and subtitle", default_slot: "center", default_duration: "2.4" },
-    RecipeInfo { name: "headline-reveal", category: "promo", kind: "beat", description: "Hero headline with supporting body line and subtle drift", default_slot: "center", default_duration: "2.8" },
-    RecipeInfo { name: "device-slide", category: "promo", kind: "beat", description: "Device frame sliding in alongside headline and description", default_slot: "full", default_duration: "3.2" },
-    RecipeInfo { name: "feature-callout", category: "promo", kind: "beat", description: "Numbered feature highlight card with accent marker", default_slot: "full", default_duration: "3.0" },
-    RecipeInfo { name: "screen-detail", category: "promo", kind: "beat", description: "UI screenshot with automated push toward busiest region", default_slot: "full", default_duration: "3.2" },
-    RecipeInfo { name: "callout", category: "promo", kind: "beat", description: "Focused callout box pointing to a detail with label", default_slot: "center", default_duration: "2.6" },
-    RecipeInfo { name: "price-pop", category: "promo", kind: "beat", description: "Bold price figure pop with plan title and cadence note", default_slot: "center", default_duration: "2.8" },
-    RecipeInfo { name: "cta-end", category: "promo", kind: "beat", description: "Closing call-to-action button, headline, and URL", default_slot: "center", default_duration: "3.0" },
+    RecipeInfo {
+        name: "logo-sting",
+        category: "promo",
+        kind: "beat",
+        description: "Brand mark entrance with crisp lockup and subtitle",
+        default_slot: "center",
+        default_duration: "2.4",
+    },
+    RecipeInfo {
+        name: "headline-reveal",
+        category: "promo",
+        kind: "beat",
+        description: "Hero headline with supporting body line and subtle drift",
+        default_slot: "center",
+        default_duration: "2.8",
+    },
+    RecipeInfo {
+        name: "device-slide",
+        category: "promo",
+        kind: "beat",
+        description: "Device frame sliding in alongside headline and description",
+        default_slot: "full",
+        default_duration: "3.2",
+    },
+    RecipeInfo {
+        name: "feature-callout",
+        category: "promo",
+        kind: "beat",
+        description: "Numbered feature highlight card with accent marker",
+        default_slot: "full",
+        default_duration: "3.0",
+    },
+    RecipeInfo {
+        name: "screen-detail",
+        category: "promo",
+        kind: "beat",
+        description: "UI screenshot with automated push toward busiest region",
+        default_slot: "full",
+        default_duration: "3.2",
+    },
+    RecipeInfo {
+        name: "callout",
+        category: "promo",
+        kind: "beat",
+        description: "Focused callout box pointing to a detail with label",
+        default_slot: "center",
+        default_duration: "2.6",
+    },
+    RecipeInfo {
+        name: "price-pop",
+        category: "promo",
+        kind: "beat",
+        description: "Bold price figure pop with plan title and cadence note",
+        default_slot: "center",
+        default_duration: "2.8",
+    },
+    RecipeInfo {
+        name: "cta-end",
+        category: "promo",
+        kind: "beat",
+        description: "Closing call-to-action button, headline, and URL",
+        default_slot: "center",
+        default_duration: "3.0",
+    },
     // Vertical (5)
-    RecipeInfo { name: "hook-slam", category: "vertical", kind: "beat", description: "High-impact vertical opener headline slamming into safe zone", default_slot: "center", default_duration: "2.2" },
-    RecipeInfo { name: "caption-pop", category: "vertical", kind: "beat", description: "Lower-third pill caption pop sized for vertical feeds", default_slot: "caption", default_duration: "2.2" },
-    RecipeInfo { name: "tip-card", category: "vertical", kind: "beat", description: "Vertical tip card with large numeral badge and takeaway", default_slot: "center", default_duration: "2.8" },
-    RecipeInfo { name: "progress-bar", category: "vertical", kind: "beat", description: "Top-bar linear progress indicator tracking beat span", default_slot: "top-bar", default_duration: "3.0" },
-    RecipeInfo { name: "follow-cta", category: "vertical", kind: "beat", description: "Vertical handle and follow button closing card", default_slot: "lower", default_duration: "2.6" },
+    RecipeInfo {
+        name: "hook-slam",
+        category: "vertical",
+        kind: "beat",
+        description: "High-impact vertical opener headline slamming into safe zone",
+        default_slot: "center",
+        default_duration: "2.2",
+    },
+    RecipeInfo {
+        name: "caption-pop",
+        category: "vertical",
+        kind: "beat",
+        description: "Lower-third pill caption pop sized for vertical feeds",
+        default_slot: "caption",
+        default_duration: "2.2",
+    },
+    RecipeInfo {
+        name: "tip-card",
+        category: "vertical",
+        kind: "beat",
+        description: "Vertical tip card with large numeral badge and takeaway",
+        default_slot: "center",
+        default_duration: "2.8",
+    },
+    RecipeInfo {
+        name: "progress-bar",
+        category: "vertical",
+        kind: "beat",
+        description: "Top-bar linear progress indicator tracking beat span",
+        default_slot: "top-bar",
+        default_duration: "3.0",
+    },
+    RecipeInfo {
+        name: "follow-cta",
+        category: "vertical",
+        kind: "beat",
+        description: "Vertical handle and follow button closing card",
+        default_slot: "lower",
+        default_duration: "2.6",
+    },
     // Explainer (6)
-    RecipeInfo { name: "step-list", category: "explainer", kind: "beat", description: "Staggered numbered step rows entering top to bottom", default_slot: "full", default_duration: "3.6" },
-    RecipeInfo { name: "diagram-build", category: "explainer", kind: "beat", description: "Connected node boxes assembling across a horizontal flow", default_slot: "full", default_duration: "3.4" },
-    RecipeInfo { name: "connector-draw", category: "explainer", kind: "beat", description: "Animated trim-path arrow connecting two labeled nodes", default_slot: "full", default_duration: "2.8" },
-    RecipeInfo { name: "bar-chart-grow", category: "explainer", kind: "beat", description: "Vertical data bars growing from baseline with labels", default_slot: "full", default_duration: "3.4" },
-    RecipeInfo { name: "line-chart-draw", category: "explainer", kind: "beat", description: "Animated SVG trend line drawing from left to right", default_slot: "full", default_duration: "3.4" },
-    RecipeInfo { name: "number-counter", category: "explainer", kind: "beat", description: "Large animated numeric KPI counter with caption", default_slot: "center", default_duration: "2.8" },
+    RecipeInfo {
+        name: "step-list",
+        category: "explainer",
+        kind: "beat",
+        description: "Staggered numbered step rows entering top to bottom",
+        default_slot: "full",
+        default_duration: "3.6",
+    },
+    RecipeInfo {
+        name: "diagram-build",
+        category: "explainer",
+        kind: "beat",
+        description: "Connected node boxes assembling across a horizontal flow",
+        default_slot: "full",
+        default_duration: "3.4",
+    },
+    RecipeInfo {
+        name: "connector-draw",
+        category: "explainer",
+        kind: "beat",
+        description: "Animated trim-path arrow connecting two labeled nodes",
+        default_slot: "full",
+        default_duration: "2.8",
+    },
+    RecipeInfo {
+        name: "bar-chart-grow",
+        category: "explainer",
+        kind: "beat",
+        description: "Vertical data bars growing from baseline with labels",
+        default_slot: "full",
+        default_duration: "3.4",
+    },
+    RecipeInfo {
+        name: "line-chart-draw",
+        category: "explainer",
+        kind: "beat",
+        description: "Animated SVG trend line drawing from left to right",
+        default_slot: "full",
+        default_duration: "3.4",
+    },
+    RecipeInfo {
+        name: "number-counter",
+        category: "explainer",
+        kind: "beat",
+        description: "Large animated numeric KPI counter with caption",
+        default_slot: "center",
+        default_duration: "2.8",
+    },
     // Kinetic (5)
-    RecipeInfo { name: "logo-build", category: "kinetic", kind: "beat", description: "Geometric emblem pieces assembling into brand mark", default_slot: "center", default_duration: "2.6" },
-    RecipeInfo { name: "wordmark-type", category: "kinetic", kind: "beat", description: "Wide tracked kinetic wordmark settling cleanly", default_slot: "center", default_duration: "2.4" },
-    RecipeInfo { name: "word-stack", category: "kinetic", kind: "beat", description: "Stacked display words entering on tight rhythmic staggers", default_slot: "center", default_duration: "2.8" },
-    RecipeInfo { name: "split-reveal", category: "kinetic", kind: "beat", description: "Two-tone horizontal rule wiping open a bold headline", default_slot: "full", default_duration: "2.6" },
-    RecipeInfo { name: "title-type", category: "kinetic", kind: "beat", description: "Display title and supporting subtitle with editorial balance", default_slot: "center", default_duration: "2.8" },
+    RecipeInfo {
+        name: "logo-build",
+        category: "kinetic",
+        kind: "beat",
+        description: "Geometric emblem pieces assembling into brand mark",
+        default_slot: "center",
+        default_duration: "2.6",
+    },
+    RecipeInfo {
+        name: "wordmark-type",
+        category: "kinetic",
+        kind: "beat",
+        description: "Wide tracked kinetic wordmark settling cleanly",
+        default_slot: "center",
+        default_duration: "2.4",
+    },
+    RecipeInfo {
+        name: "word-stack",
+        category: "kinetic",
+        kind: "beat",
+        description: "Stacked display words entering on tight rhythmic staggers",
+        default_slot: "center",
+        default_duration: "2.8",
+    },
+    RecipeInfo {
+        name: "split-reveal",
+        category: "kinetic",
+        kind: "beat",
+        description: "Two-tone horizontal rule wiping open a bold headline",
+        default_slot: "full",
+        default_duration: "2.6",
+    },
+    RecipeInfo {
+        name: "title-type",
+        category: "kinetic",
+        kind: "beat",
+        description: "Display title and supporting subtitle with editorial balance",
+        default_slot: "center",
+        default_duration: "2.8",
+    },
     // Transitions (3)
-    RecipeInfo { name: "cut-on-motion", category: "transition", kind: "transition", description: "Exit outgoing layers on motion momentum into incoming beat", default_slot: "full", default_duration: "0.35" },
-    RecipeInfo { name: "push", category: "transition", kind: "transition", description: "Directional slide push carrying outgoing beat off frame", default_slot: "full", default_duration: "0.45" },
-    RecipeInfo { name: "mask-wipe", category: "transition", kind: "transition", description: "Accent wipe band sweeping across the cut seam", default_slot: "full", default_duration: "0.42" },
+    RecipeInfo {
+        name: "cut-on-motion",
+        category: "transition",
+        kind: "transition",
+        description: "Exit outgoing layers on motion momentum into incoming beat",
+        default_slot: "full",
+        default_duration: "0.35",
+    },
+    RecipeInfo {
+        name: "push",
+        category: "transition",
+        kind: "transition",
+        description: "Directional slide push carrying outgoing beat off frame",
+        default_slot: "full",
+        default_duration: "0.45",
+    },
+    RecipeInfo {
+        name: "mask-wipe",
+        category: "transition",
+        kind: "transition",
+        description: "Accent wipe band sweeping across the cut seam",
+        default_slot: "full",
+        default_duration: "0.42",
+    },
 ];
 
 /// List all 27 recipes (24 beat recipes + 3 transitions).
@@ -155,7 +343,13 @@ pub struct RecipeContext {
 }
 
 impl RecipeContext {
-    pub fn default_for(scene_id: &str, width: f64, height: f64, look: Option<&str>, seed: u32) -> Result<Self, BlocksError> {
+    pub fn default_for(
+        scene_id: &str,
+        width: f64,
+        height: f64,
+        look: Option<&str>,
+        seed: u32,
+    ) -> Result<Self, BlocksError> {
         let style = style_for(look, None, width, height, seed)?;
         Ok(Self {
             scene_id: scene_id.to_string(),
@@ -227,7 +421,15 @@ pub fn run_recipe(
     let _jitter = rng.next_f64();
 
     // Note: `kicker` is intentionally never drawn (zero eyebrow labels rule).
-    let title = str_param(params, "title", str_param(params, "headline", str_param(params, "text", "Design in Motion")));
+    let title = str_param(
+        params,
+        "title",
+        str_param(
+            params,
+            "headline",
+            str_param(params, "text", "Design in Motion"),
+        ),
+    );
     let body = str_param(params, "body", str_param(params, "subtitle", ""));
     let label = str_param(params, "label", str_param(params, "cta", "Learn more"));
     let default_dur = info.default_duration.parse::<f64>().unwrap_or(2.8);
@@ -247,9 +449,16 @@ pub fn run_recipe(
     match info.name {
         // ----------------- PROMO (8) -----------------
         "logo-sting" => {
-            let mark_size = (box_rect.width.min(box_rect.height) * 0.28).round().max(72.0);
+            let mark_size = (box_rect.width.min(box_rect.height) * 0.28)
+                .round()
+                .max(72.0);
             let mark_box = align_in(
-                RectBox::new(box_rect.x, box_rect.y, box_rect.width, box_rect.height * 0.56),
+                RectBox::new(
+                    box_rect.x,
+                    box_rect.y,
+                    box_rect.width,
+                    box_rect.height * 0.56,
+                ),
                 mark_size,
                 mark_size,
                 "center",
@@ -276,10 +485,24 @@ pub fn run_recipe(
                         t0,
                         enter_d,
                         pop,
-                        kv_map(&[("opacity", json!(0.0)), ("scaleX", json!(0.65)), ("scaleY", json!(0.65))]),
-                        kv_map(&[("opacity", json!(1.0)), ("scaleX", json!(1.0)), ("scaleY", json!(1.0))]),
+                        kv_map(&[
+                            ("opacity", json!(0.0)),
+                            ("scaleX", json!(0.65)),
+                            ("scaleY", json!(0.65)),
+                        ]),
+                        kv_map(&[
+                            ("opacity", json!(1.0)),
+                            ("scaleX", json!(1.0)),
+                            ("scaleY", json!(1.0)),
+                        ]),
                     ),
-                    hold_motion(&format!("{pfx}-mark-hold"), hold_start, hold_dur, 1.0, s.motion.hold_drift),
+                    hold_motion(
+                        &format!("{pfx}-mark-hold"),
+                        hold_start,
+                        hold_dur,
+                        1.0,
+                        s.motion.hold_drift,
+                    ),
                 ],
             ));
             layers.push(text_layer_val(
@@ -332,7 +555,13 @@ pub fn run_recipe(
                         kv_map(&[("opacity", json!(0.0)), ("y", json!(rows[0].y + 40.0))]),
                         kv_map(&[("opacity", json!(1.0)), ("y", json!(rows[0].y))]),
                     ),
-                    hold_motion(&format!("{pfx}-hl-hold"), hold_start, hold_dur, 1.0, s.motion.hold_drift),
+                    hold_motion(
+                        &format!("{pfx}-hl-hold"),
+                        hold_start,
+                        hold_dur,
+                        1.0,
+                        s.motion.hold_drift,
+                    ),
                 ],
             ));
             if !body.is_empty() && rows.len() > 1 {
@@ -476,7 +705,13 @@ pub fn run_recipe(
         }
 
         "feature-callout" => {
-            let card = align_in(box_rect, box_rect.width * 0.84, box_rect.height * 0.62, "center", "center");
+            let card = align_in(
+                box_rect,
+                box_rect.width * 0.84,
+                box_rect.height * 0.62,
+                "center",
+                "center",
+            );
             layers.push(shape_layer_val(
                 &format!("{pfx}-card"),
                 "rectangle",
@@ -496,7 +731,12 @@ pub fn run_recipe(
                 )],
             ));
             let badge_w = 10.0 * s.scale;
-            let bar = RectBox::new(card.x + s.spacing.pad, card.y + s.spacing.pad, badge_w.max(6.0), card.height - s.spacing.pad * 2.0);
+            let bar = RectBox::new(
+                card.x + s.spacing.pad,
+                card.y + s.spacing.pad,
+                badge_w.max(6.0),
+                card.height - s.spacing.pad * 2.0,
+            );
             layers.push(shape_layer_val(
                 &format!("{pfx}-bar"),
                 "rectangle",
@@ -543,7 +783,11 @@ pub fn run_recipe(
                     kv_map(&[("opacity", json!(1.0)), ("x", json!(rows[0].x))]),
                 )],
             ));
-            let desc = if body.is_empty() { "Fast, predictable workflow built for teams" } else { body };
+            let desc = if body.is_empty() {
+                "Fast, predictable workflow built for teams"
+            } else {
+                body
+            };
             layers.push(text_layer_val(
                 &format!("{pfx}-body"),
                 "Feature Body",
@@ -575,15 +819,30 @@ pub fn run_recipe(
                 40.0,
                 40.0,
             ];
-            let push_anim = screen_push(&format!("{pfx}-push"), hold_start, hold_dur, box_rect, busy, 1.18);
+            let push_anim = screen_push(
+                &format!("{pfx}-push"),
+                hold_start,
+                hold_dur,
+                box_rect,
+                busy,
+                1.18,
+            );
             let enter = entrance_anim(
                 &format!("{pfx}-in"),
                 "Screen Enter",
                 t0,
                 enter_d,
                 ease,
-                kv_map(&[("opacity", json!(0.0)), ("scaleX", json!(0.96)), ("scaleY", json!(0.96))]),
-                kv_map(&[("opacity", json!(1.0)), ("scaleX", json!(1.0)), ("scaleY", json!(1.0))]),
+                kv_map(&[
+                    ("opacity", json!(0.0)),
+                    ("scaleX", json!(0.96)),
+                    ("scaleY", json!(0.96)),
+                ]),
+                kv_map(&[
+                    ("opacity", json!(1.0)),
+                    ("scaleX", json!(1.0)),
+                    ("scaleY", json!(1.0)),
+                ]),
             );
             if !src.is_empty() {
                 layers.push(image_layer_val(
@@ -627,8 +886,16 @@ pub fn run_recipe(
                     t0,
                     enter_d,
                     pop,
-                    kv_map(&[("opacity", json!(0.0)), ("scaleX", json!(0.85)), ("scaleY", json!(0.85))]),
-                    kv_map(&[("opacity", json!(1.0)), ("scaleX", json!(1.0)), ("scaleY", json!(1.0))]),
+                    kv_map(&[
+                        ("opacity", json!(0.0)),
+                        ("scaleX", json!(0.85)),
+                        ("scaleY", json!(0.85)),
+                    ]),
+                    kv_map(&[
+                        ("opacity", json!(1.0)),
+                        ("scaleX", json!(1.0)),
+                        ("scaleY", json!(1.0)),
+                    ]),
                 )],
             ));
             layers.push(text_layer_val(
@@ -656,7 +923,11 @@ pub fn run_recipe(
 
         "price-pop" => {
             let price = str_param(params, "price", str_param(params, "amount", "$29"));
-            let cadence = str_param(params, "cadence", if body.is_empty() { "per month" } else { body });
+            let cadence = str_param(
+                params,
+                "cadence",
+                if body.is_empty() { "per month" } else { body },
+            );
             let rows = split_rows(box_rect, &[0.24, 0.52, 0.24], s.spacing.gap * 0.5);
             layers.push(text_layer_val(
                 &format!("{pfx}-plan"),
@@ -696,8 +967,16 @@ pub fn run_recipe(
                     t0 + s.motion.stagger,
                     enter_d,
                     pop,
-                    kv_map(&[("opacity", json!(0.0)), ("scaleX", json!(0.7)), ("scaleY", json!(0.7))]),
-                    kv_map(&[("opacity", json!(1.0)), ("scaleX", json!(1.0)), ("scaleY", json!(1.0))]),
+                    kv_map(&[
+                        ("opacity", json!(0.0)),
+                        ("scaleX", json!(0.7)),
+                        ("scaleY", json!(0.7)),
+                    ]),
+                    kv_map(&[
+                        ("opacity", json!(1.0)),
+                        ("scaleX", json!(1.0)),
+                        ("scaleY", json!(1.0)),
+                    ]),
                 )],
             ));
             layers.push(text_layer_val(
@@ -764,8 +1043,16 @@ pub fn run_recipe(
                     t0 + s.motion.stagger * 2.0,
                     enter_d,
                     pop,
-                    kv_map(&[("opacity", json!(0.0)), ("scaleX", json!(0.82)), ("scaleY", json!(0.82))]),
-                    kv_map(&[("opacity", json!(1.0)), ("scaleX", json!(1.0)), ("scaleY", json!(1.0))]),
+                    kv_map(&[
+                        ("opacity", json!(0.0)),
+                        ("scaleX", json!(0.82)),
+                        ("scaleY", json!(0.82)),
+                    ]),
+                    kv_map(&[
+                        ("opacity", json!(1.0)),
+                        ("scaleX", json!(1.0)),
+                        ("scaleY", json!(1.0)),
+                    ]),
                 )],
             ));
             layers.push(text_layer_val(
@@ -834,10 +1121,24 @@ pub fn run_recipe(
                         t0,
                         (enter_d * 0.72).max(0.18),
                         "expo-out",
-                        kv_map(&[("opacity", json!(0.0)), ("scaleX", json!(1.32)), ("scaleY", json!(1.32))]),
-                        kv_map(&[("opacity", json!(1.0)), ("scaleX", json!(1.0)), ("scaleY", json!(1.0))]),
+                        kv_map(&[
+                            ("opacity", json!(0.0)),
+                            ("scaleX", json!(1.32)),
+                            ("scaleY", json!(1.32)),
+                        ]),
+                        kv_map(&[
+                            ("opacity", json!(1.0)),
+                            ("scaleX", json!(1.0)),
+                            ("scaleY", json!(1.0)),
+                        ]),
                     ),
-                    hold_motion(&format!("{pfx}-hold"), hold_start, hold_dur, 1.0, s.motion.hold_drift),
+                    hold_motion(
+                        &format!("{pfx}-hold"),
+                        hold_start,
+                        hold_dur,
+                        1.0,
+                        s.motion.hold_drift,
+                    ),
                 ],
             ));
         }
@@ -859,8 +1160,16 @@ pub fn run_recipe(
                     t0,
                     (enter_d * 0.65).max(0.16),
                     pop,
-                    kv_map(&[("opacity", json!(0.0)), ("scaleX", json!(0.86)), ("scaleY", json!(0.86))]),
-                    kv_map(&[("opacity", json!(1.0)), ("scaleX", json!(1.0)), ("scaleY", json!(1.0))]),
+                    kv_map(&[
+                        ("opacity", json!(0.0)),
+                        ("scaleX", json!(0.86)),
+                        ("scaleY", json!(0.86)),
+                    ]),
+                    kv_map(&[
+                        ("opacity", json!(1.0)),
+                        ("scaleX", json!(1.0)),
+                        ("scaleY", json!(1.0)),
+                    ]),
                 )],
             ));
             layers.push(text_layer_val(
@@ -888,7 +1197,13 @@ pub fn run_recipe(
 
         "tip-card" => {
             let number = str_param(params, "number", "01");
-            let card = align_in(box_rect, box_rect.width * 0.9, box_rect.height * 0.72, "center", "center");
+            let card = align_in(
+                box_rect,
+                box_rect.width * 0.9,
+                box_rect.height * 0.72,
+                "center",
+                "center",
+            );
             layers.push(shape_layer_val(
                 &format!("{pfx}-card"),
                 "rectangle",
@@ -1038,7 +1353,13 @@ pub fn run_recipe(
                     kv_map(&[("opacity", json!(1.0)), ("y", json!(rows[0].y))]),
                 )],
             ));
-            let btn = align_in(rows[1], (rows[1].width * 0.56).clamp(220.0, 420.0), 76.0 * s.scale, "center", "center");
+            let btn = align_in(
+                rows[1],
+                (rows[1].width * 0.56).clamp(220.0, 420.0),
+                76.0 * s.scale,
+                "center",
+                "center",
+            );
             layers.push(shape_layer_val(
                 &format!("{pfx}-btn"),
                 "rectangle",
@@ -1053,8 +1374,16 @@ pub fn run_recipe(
                     t0 + s.motion.stagger,
                     enter_d,
                     pop,
-                    kv_map(&[("opacity", json!(0.0)), ("scaleX", json!(0.8)), ("scaleY", json!(0.8))]),
-                    kv_map(&[("opacity", json!(1.0)), ("scaleX", json!(1.0)), ("scaleY", json!(1.0))]),
+                    kv_map(&[
+                        ("opacity", json!(0.0)),
+                        ("scaleX", json!(0.8)),
+                        ("scaleY", json!(0.8)),
+                    ]),
+                    kv_map(&[
+                        ("opacity", json!(1.0)),
+                        ("scaleX", json!(1.0)),
+                        ("scaleY", json!(1.0)),
+                    ]),
                 )],
             ));
             layers.push(text_layer_val(
@@ -1084,7 +1413,11 @@ pub fn run_recipe(
         "step-list" => {
             let mut items = str_list_param(params, "steps");
             if items.is_empty() {
-                items = vec!["Capture".to_string(), "Arrange".to_string(), "Ship".to_string()];
+                items = vec![
+                    "Capture".to_string(),
+                    "Arrange".to_string(),
+                    "Ship".to_string(),
+                ];
             }
             let weights = vec![1.0; items.len()];
             let rows = split_rows(box_rect, &weights, s.spacing.gap);
@@ -1157,13 +1490,23 @@ pub fn run_recipe(
         "diagram-build" => {
             let mut nodes = str_list_param(params, "nodes");
             if nodes.is_empty() {
-                nodes = vec!["Input".to_string(), "Engine".to_string(), "Output".to_string()];
+                nodes = vec![
+                    "Input".to_string(),
+                    "Engine".to_string(),
+                    "Output".to_string(),
+                ];
             }
             let weights = vec![1.0; nodes.len()];
             let cols = split_columns(box_rect, &weights, s.spacing.gap * 2.0);
             for (i, (node, col)) in nodes.iter().zip(cols.iter()).enumerate() {
                 let st = round_n(t0 + (i as f64) * (s.motion.stagger * 2.5), 3);
-                let node_box = align_in(*col, col.width, (col.height * 0.42).clamp(96.0, 220.0), "center", "center");
+                let node_box = align_in(
+                    *col,
+                    col.width,
+                    (col.height * 0.42).clamp(96.0, 220.0),
+                    "center",
+                    "center",
+                );
                 layers.push(shape_layer_val(
                     &format!("{pfx}-node-{i}"),
                     "rectangle",
@@ -1178,8 +1521,16 @@ pub fn run_recipe(
                         st,
                         enter_d,
                         pop,
-                        kv_map(&[("opacity", json!(0.0)), ("scaleX", json!(0.82)), ("scaleY", json!(0.82))]),
-                        kv_map(&[("opacity", json!(1.0)), ("scaleX", json!(1.0)), ("scaleY", json!(1.0))]),
+                        kv_map(&[
+                            ("opacity", json!(0.0)),
+                            ("scaleX", json!(0.82)),
+                            ("scaleY", json!(0.82)),
+                        ]),
+                        kv_map(&[
+                            ("opacity", json!(1.0)),
+                            ("scaleX", json!(1.0)),
+                            ("scaleY", json!(1.0)),
+                        ]),
                     )],
                 ));
                 layers.push(text_layer_val(
@@ -1367,7 +1718,9 @@ pub fn run_recipe(
             let mut d = String::new();
             for (i, &v) in values.iter().enumerate() {
                 let x = (i as f64) / ((values.len() - 1) as f64) * box_rect.width;
-                let y = box_rect.height - ((v - min_v) / span) * (box_rect.height * 0.85) - box_rect.height * 0.08;
+                let y = box_rect.height
+                    - ((v - min_v) / span) * (box_rect.height * 0.85)
+                    - box_rect.height * 0.08;
                 if i == 0 {
                     d.push_str(&format!("M{x:.1} {y:.1}"));
                 } else {
@@ -1448,7 +1801,9 @@ pub fn run_recipe(
 
         // ----------------- KINETIC (5) -----------------
         "logo-build" => {
-            let sz = (box_rect.width.min(box_rect.height) * 0.24).round().max(64.0);
+            let sz = (box_rect.width.min(box_rect.height) * 0.24)
+                .round()
+                .max(64.0);
             let gap = (sz * 0.16).round();
             let total = sz * 2.0 + gap;
             let ox = box_rect.cx() - total * 0.5;
@@ -1475,7 +1830,11 @@ pub fn run_recipe(
                         st,
                         enter_d,
                         pop,
-                        kv_map(&[("opacity", json!(0.0)), ("x", json!(x + dx)), ("y", json!(y + dy))]),
+                        kv_map(&[
+                            ("opacity", json!(0.0)),
+                            ("x", json!(x + dx)),
+                            ("y", json!(y + dy)),
+                        ]),
                         kv_map(&[("opacity", json!(1.0)), ("x", json!(*x)), ("y", json!(*y))]),
                     )],
                 ));
@@ -1548,7 +1907,12 @@ pub fn run_recipe(
 
         "split-reveal" => {
             let rule_h = (6.0 * s.scale).round().max(4.0);
-            let rule = RectBox::new(box_rect.x, box_rect.cy() - rule_h * 0.5, box_rect.width, rule_h);
+            let rule = RectBox::new(
+                box_rect.x,
+                box_rect.cy() - rule_h * 0.5,
+                box_rect.width,
+                rule_h,
+            );
             layers.push(shape_layer_val(
                 &format!("{pfx}-rule"),
                 "rectangle",
@@ -1567,7 +1931,12 @@ pub fn run_recipe(
                     kv_map(&[("scaleX", json!(1.0))]),
                 )],
             ));
-            let top_box = RectBox::new(box_rect.x, box_rect.y, box_rect.width, (box_rect.height * 0.46).max(40.0));
+            let top_box = RectBox::new(
+                box_rect.x,
+                box_rect.y,
+                box_rect.width,
+                (box_rect.height * 0.46).max(40.0),
+            );
             layers.push(text_layer_val(
                 &format!("{pfx}-top"),
                 "Split Headline",
@@ -1590,7 +1959,12 @@ pub fn run_recipe(
                 )],
             ));
             if !body.is_empty() {
-                let bot_box = RectBox::new(box_rect.x, rule.bottom() + s.spacing.gap, box_rect.width, (box_rect.height * 0.42).max(40.0));
+                let bot_box = RectBox::new(
+                    box_rect.x,
+                    rule.bottom() + s.spacing.gap,
+                    box_rect.width,
+                    (box_rect.height * 0.42).max(40.0),
+                );
                 layers.push(text_layer_val(
                     &format!("{pfx}-bot"),
                     "Split Subhead",
@@ -1803,7 +2177,11 @@ pub fn apply_transition(
                         t0,
                         dur,
                         "in-out",
-                        kv_map(&[("x", json!(-dx)), ("y", json!(-dy)), ("opacity", json!(0.95))]),
+                        kv_map(&[
+                            ("x", json!(-dx)),
+                            ("y", json!(-dy)),
+                            ("opacity", json!(0.95)),
+                        ]),
                         kv_map(&[("x", json!(dx)), ("y", json!(dy)), ("opacity", json!(0.0))]),
                     )],
                 );
@@ -1813,7 +2191,11 @@ pub fn apply_transition(
         }
         _ => {
             // "mask-wipe"
-            let start_x = if direction == "right" { -ctx.width } else { ctx.width };
+            let start_x = if direction == "right" {
+                -ctx.width
+            } else {
+                ctx.width
+            };
             let end_x = -start_x;
             let wipe = shape_layer_val(
                 &format!("{pfx}-wipe"),

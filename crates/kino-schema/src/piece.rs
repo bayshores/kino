@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::limits::{PIECE_DESCRIPTION_MAX, PIECE_FORMAT, PIECE_NAME_MAX, PIECE_VERSION};
 use crate::SchemaError;
+use crate::limits::{PIECE_DESCRIPTION_MAX, PIECE_FORMAT, PIECE_NAME_MAX, PIECE_VERSION};
 
 /// Whether a piece contains selected layers or a whole scene.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -81,7 +81,9 @@ pub fn parse_piece_value(value: &Value) -> Result<Piece, SchemaError> {
     if version != Some(u64::from(PIECE_VERSION)) {
         return Err(SchemaError::validation(
             "piece.version",
-            format!("This piece file is version {version:?}; this kino reads version {PIECE_VERSION}."),
+            format!(
+                "This piece file is version {version:?}; this kino reads version {PIECE_VERSION}."
+            ),
         ));
     }
 
@@ -105,12 +107,15 @@ pub fn parse_piece_value(value: &Value) -> Result<Piece, SchemaError> {
         ));
     }
 
-    let envelope = obj.get("envelope").and_then(Value::as_object).ok_or_else(|| {
-        SchemaError::validation(
-            "piece.envelope",
-            "The piece holds no kino clipboard data of its kind.",
-        )
-    })?;
+    let envelope = obj
+        .get("envelope")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            SchemaError::validation(
+                "piece.envelope",
+                "The piece holds no kino clipboard data of its kind.",
+            )
+        })?;
     if envelope.get("format").and_then(Value::as_str) != Some("kino.clipboard")
         || envelope.get("kind").and_then(Value::as_str) != kind
     {
@@ -131,10 +136,17 @@ pub fn parse_piece_value(value: &Value) -> Result<Piece, SchemaError> {
             .take(PIECE_DESCRIPTION_MAX)
             .collect::<String>();
         map.insert("description".to_string(), Value::String(desc));
-        let valid_canvas = map.get("canvas").and_then(Value::as_object).is_some_and(|c| {
-            c.get("width").and_then(Value::as_f64).is_some_and(f64::is_finite)
-                && c.get("height").and_then(Value::as_f64).is_some_and(f64::is_finite)
-        });
+        let valid_canvas = map
+            .get("canvas")
+            .and_then(Value::as_object)
+            .is_some_and(|c| {
+                c.get("width")
+                    .and_then(Value::as_f64)
+                    .is_some_and(f64::is_finite)
+                    && c.get("height")
+                        .and_then(Value::as_f64)
+                        .is_some_and(f64::is_finite)
+            });
         if !valid_canvas {
             map.insert(
                 "canvas".to_string(),

@@ -6,15 +6,15 @@
 use std::collections::BTreeMap;
 
 use chrono::Utc;
-use kino_ops::merge::{merge_documents_with_options, MergeOptions};
+use kino_ops::merge::{MergeOptions, merge_documents_with_options};
 use kino_schema::Document;
 use kino_store::UpdateProjectOptions;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use crate::AgentService;
 use crate::board::settle_board;
 use crate::refs::{assign_codes, closest, code_of};
 use crate::types::{AgentError, CallerContext, ToolResponse};
-use crate::AgentService;
 
 fn resolve_project_id(
     svc: &AgentService,
@@ -48,7 +48,13 @@ fn diff_documents(before: &Document, after: &Document, codes: &kino_store::Agent
     for (id, scene) in &after_scenes {
         match before_scenes.get(id) {
             None => scenes_added.push(code_of(id, codes).unwrap_or(id).to_string()),
-            Some(prev) if prev.name != scene.name || prev.duration != scene.duration || prev.width != scene.width || prev.height != scene.height || prev.background != scene.background => {
+            Some(prev)
+                if prev.name != scene.name
+                    || prev.duration != scene.duration
+                    || prev.width != scene.width
+                    || prev.height != scene.height
+                    || prev.background != scene.background =>
+            {
                 scenes_changed.push(code_of(id, codes).unwrap_or(id).to_string());
             }
             _ => {}
@@ -272,7 +278,9 @@ async fn handle_undo(
             .first()
             .and_then(|e| e.get("before"))
             .and_then(Value::as_u64)
-            .ok_or_else(|| AgentError::Internal("Turn edit missing before revision.".to_string()))?;
+            .ok_or_else(|| {
+                AgentError::Internal("Turn edit missing before revision.".to_string())
+            })?;
         let a = turn
             .edits
             .last()
@@ -350,11 +358,14 @@ async fn handle_undo(
                 && let Some(t) = draft.turns.iter_mut().find(|t| &t.id == tid)
             {
                 t.reverted = Some(true);
-                t.extra.insert("revertedAt".to_string(), json!(Utc::now().to_rfc3339()));
+                t.extra
+                    .insert("revertedAt".to_string(), json!(Utc::now().to_rfc3339()));
                 t.extra.insert("revertedRev".to_string(), json!(new_rev));
                 t.extra.insert("redoRev".to_string(), json!(after_rev));
             } else {
-                draft.extra.insert("lastUndoRev".to_string(), json!(entry.revision));
+                draft
+                    .extra
+                    .insert("lastUndoRev".to_string(), json!(entry.revision));
             }
             settle_board(draft, &updated.entry.document)
         })
@@ -364,7 +375,9 @@ async fn handle_undo(
         .as_deref()
         .map(|id| format!("undid turn {id}"))
         .unwrap_or_else(|| format!("undid rev {}", entry.revision));
-    let text = format!("{label} (restored rev {before_rev} -> now rev {new_rev}, {conflict_count} conflict(s))");
+    let text = format!(
+        "{label} (restored rev {before_rev} -> now rev {new_rev}, {conflict_count} conflict(s))"
+    );
 
     Ok(ToolResponse::ok(
         json!({
@@ -420,7 +433,9 @@ async fn handle_redo(
                     .and_then(|e| e.get("after"))
                     .and_then(Value::as_u64)
             })
-            .ok_or_else(|| AgentError::NotFound("No redo snapshot recorded for turn.".to_string()))?;
+            .ok_or_else(|| {
+                AgentError::NotFound("No redo snapshot recorded for turn.".to_string())
+            })?;
         (rev, Some(turn.id))
     } else if let Some(last_undo) = state.extra.get("lastUndoRev").and_then(Value::as_u64) {
         (last_undo, None)
@@ -493,7 +508,9 @@ async fn handle_restore(
         .or_else(|| input.get("revision"))
         .and_then(Value::as_u64)
         .ok_or_else(|| {
-            AgentError::InvalidInput("history restore requires \"rev\" (positive integer).".to_string())
+            AgentError::InvalidInput(
+                "history restore requires \"rev\" (positive integer).".to_string(),
+            )
         })?;
 
     let entry = svc
@@ -585,9 +602,7 @@ async fn handle_diff(
         svc.store()
             .get_project_revision(project_id, to_rev)
             .await?
-            .ok_or_else(|| {
-                AgentError::NotFound(format!("Revision {to_rev} is not in history."))
-            })?
+            .ok_or_else(|| AgentError::NotFound(format!("Revision {to_rev} is not in history.")))?
     };
 
     let state = svc.agent_state().read(project_id).await?;

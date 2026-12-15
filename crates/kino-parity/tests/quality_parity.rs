@@ -4,14 +4,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kino_parity::{assert_json_approx_eq, eval_node_json, eval_node_json_with_stdin, js_reference_root};
-use kino_quality::{
-    create_check_view, layout_signature, run_data_quality, structure_signature, techniques_used,
-    type_signature, CheckContext, CheckViewOptions, RULES, SILENCED_BY, TASTE_RULES,
+use kino_parity::{
+    assert_json_approx_eq, eval_node_json, eval_node_json_with_stdin, js_reference_root,
 };
-use kino_schema::{parse_document_value, Document};
+use kino_quality::{
+    CheckContext, CheckViewOptions, RULES, SILENCED_BY, TASTE_RULES, create_check_view,
+    layout_signature, run_data_quality, structure_signature, techniques_used, type_signature,
+};
+use kino_schema::{Document, parse_document_value};
 use kino_text::{FontRegistrationMetadata, FontRegistry, FontStyle};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn bundled_font_registry() -> FontRegistry {
     let fonts_dir = js_reference_root().join("assets").join("fonts");
@@ -83,12 +85,7 @@ console.log(JSON.stringify({
             })
         })
         .collect();
-    rust_rules.sort_by(|a, b| {
-        a["code"]
-            .as_str()
-            .unwrap()
-            .cmp(b["code"].as_str().unwrap())
-    });
+    rust_rules.sort_by(|a, b| a["code"].as_str().unwrap().cmp(b["code"].as_str().unwrap()));
 
     let mut rust_taste: Vec<&str> = TASTE_RULES.to_vec();
     rust_taste.sort_unstable();
@@ -264,7 +261,12 @@ console.log(JSON.stringify(out));
             .collect();
 
         let node_findings = &entry["findings"];
-        if let Err(err) = assert_json_approx_eq(node_findings, &json!(rust_findings), 0.0, &format!("{name}.findings")) {
+        if let Err(err) = assert_json_approx_eq(
+            node_findings,
+            &json!(rust_findings),
+            0.0,
+            &format!("{name}.findings"),
+        ) {
             let node_rules: BTreeSet<&str> = node_findings
                 .as_array()
                 .unwrap()

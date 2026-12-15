@@ -18,27 +18,27 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::Utc;
 use kino_schema::{
-    migrate_document_value, parse_document_value, parse_store_value, CommentRecord, Document,
-    EasingSpec, FolderRecord, OperationReceipt, ProjectRecord, SavedEasingRecord,
-    SavedTextEffectRecord, StoreFile, DOCUMENT_VERSION, HISTORY_LIMIT, MAX_EASINGS,
-    MAX_EASING_NAME, MAX_FOLDER_NAME, MAX_PROJECT_NAME, MAX_TEXT_EFFECTS,
-    MAX_TEXT_EFFECT_RECORD_BYTES, REQUEST_LIMIT, STORE_VERSION,
+    CommentRecord, DOCUMENT_VERSION, Document, EasingSpec, FolderRecord, HISTORY_LIMIT,
+    MAX_EASING_NAME, MAX_EASINGS, MAX_FOLDER_NAME, MAX_PROJECT_NAME, MAX_TEXT_EFFECT_RECORD_BYTES,
+    MAX_TEXT_EFFECTS, OperationReceipt, ProjectRecord, REQUEST_LIMIT, STORE_VERSION,
+    SavedEasingRecord, SavedTextEffectRecord, StoreFile, migrate_document_value,
+    parse_document_value, parse_store_value,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
 use serde_json::Value;
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::atomic::{ensure_private_dir, file_stamp, write_atomic, FileStamp};
+use crate::atomic::{FileStamp, ensure_private_dir, file_stamp, write_atomic};
 use crate::comments::{
-    change_comment, new_comment, public_comment, public_comments, remove_comment, CommentActor,
-    CommentPatch, NewCommentInput,
+    CommentActor, CommentPatch, NewCommentInput, change_comment, new_comment, public_comment,
+    public_comments, remove_comment,
 };
 use crate::error::{StoreError, StoreResult};
-use crate::history::{validate_history_id, ProjectHistory};
+use crate::history::{ProjectHistory, validate_history_id};
 use crate::lock::run_root_serialized;
-use crate::media::{document_media_ids, MediaProjectRef};
+use crate::media::{MediaProjectRef, document_media_ids};
 use crate::perf::global_perf_counters;
 
 const STORE_FILE: &str = "store.json";
@@ -707,9 +707,8 @@ impl ProjectStore {
     fn write_state_to_disk(&self, state: &mut CachedStoreState) -> StoreResult<FileStamp> {
         let text = serialize_store_state(state)?;
         global_perf_counters().inc_store_writes(text.len() as u64);
-        write_atomic(&self.store_path, text.as_bytes()).map_err(|err| {
-            StoreError::store_io(format!("Could not save the project store: {err}"))
-        })
+        write_atomic(&self.store_path, text.as_bytes())
+            .map_err(|err| StoreError::store_io(format!("Could not save the project store: {err}")))
     }
 
     fn current_state(&self) -> StoreResult<(Arc<CachedStoreState>, bool)> {
@@ -717,9 +716,10 @@ impl ProjectStore {
         {
             let guard = self.loaded.lock().expect("loaded cache poisoned");
             if let (Some(cache), Some(current_stamp)) = (guard.as_ref(), stamp)
-                && cache.stamp == current_stamp {
-                    return Ok((Arc::clone(&cache.state), false));
-                }
+                && cache.stamp == current_stamp
+            {
+                return Ok((Arc::clone(&cache.state), false));
+            }
         }
 
         global_perf_counters().inc_store_parses();
@@ -865,9 +865,10 @@ impl ProjectStore {
                 .collect();
             for old in &prev_state.projects {
                 if let Some(ref hid) = old.history_id
-                    && !remaining.contains(old.document.id.as_str()) {
-                        let _ = self.history.remove(hid);
-                    }
+                    && !remaining.contains(old.document.id.as_str())
+                {
+                    let _ = self.history.remove(hid);
+                }
             }
 
             Ok(result)
@@ -875,7 +876,11 @@ impl ProjectStore {
         .await?
     }
 
-    fn archived_document(&self, project: &CachedProject, revision: u64) -> StoreResult<Option<Document>> {
+    fn archived_document(
+        &self,
+        project: &CachedProject,
+        revision: u64,
+    ) -> StoreResult<Option<Document>> {
         if revision == project.revision {
             return Ok(Some((*project.document).clone()));
         }
@@ -1095,9 +1100,10 @@ impl ProjectStore {
             ));
         }
         if let Some(ref req) = options.request
-            && !valid_operation_request(req) {
-                return Err(StoreError::invalid_request("Invalid operation request."));
-            }
+            && !valid_operation_request(req)
+        {
+            return Err(StoreError::invalid_request("Invalid operation request."));
+        }
 
         self.mutate(|state| {
             let project = require_active_project_mut(
@@ -1107,9 +1113,10 @@ impl ProjectStore {
             )?;
 
             if let Some(ref req) = options.request
-                && let Some(first_result) = self.operation_result(project, req)? {
-                    return Ok(first_result);
-                }
+                && let Some(first_result) = self.operation_result(project, req)?
+            {
+                return Ok(first_result);
+            }
 
             let mut merged_flag = None;
             let mut conflicts_out = None;
@@ -1220,9 +1227,10 @@ impl ProjectStore {
             )?;
 
             if let Some(ref req) = request
-                && let Some(first_result) = self.operation_result(project, req)? {
-                    return Ok(first_result);
-                }
+                && let Some(first_result) = self.operation_result(project, req)?
+            {
+                return Ok(first_result);
+            }
 
             if input.revision > project.revision {
                 return Err(StoreError::conflict(project.entry()));
@@ -1341,7 +1349,8 @@ impl ProjectStore {
     pub async fn trash_project(&self, id: &str) -> StoreResult<ProjectEntry> {
         validate_id(id, "Project ID")?;
         self.mutate(|state| {
-            let project = require_active_project_mut(state, id, "Project is already in the trash.")?;
+            let project =
+                require_active_project_mut(state, id, "Project is already in the trash.")?;
             let now = now_iso();
             project.trashed_at = Some(now.clone());
             project.updated_at = now;
@@ -1363,9 +1372,10 @@ impl ProjectStore {
             }
             project.trashed_at = None;
             if let Some(ref fid) = project.folder_id
-                && !folder_ids.contains(fid) {
-                    project.folder_id = None;
-                }
+                && !folder_ids.contains(fid)
+            {
+                project.folder_id = None;
+            }
             project.revision += 1;
             project.updated_at = now_iso();
             Ok(project.entry())
@@ -1491,7 +1501,8 @@ impl ProjectStore {
         };
         self.mutate(|state| {
             require_folder_exists(state, validated_folder.as_deref())?;
-            let project = require_active_project_mut(state, id, "A trashed project cannot be moved.")?;
+            let project =
+                require_active_project_mut(state, id, "A trashed project cannot be moved.")?;
             if project.folder_id != validated_folder {
                 project.folder_id = validated_folder;
                 project.updated_at = now_iso();
@@ -1515,16 +1526,21 @@ impl ProjectStore {
             "ERR_INVALID_NAME",
         )?;
         let easing = EasingSpec::from_value(&input.easing).map_err(|err| {
-            StoreError::coded("ERR_INVALID_EASING", 400, format!("Invalid easing value: {err}"))
+            StoreError::coded(
+                "ERR_INVALID_EASING",
+                400,
+                format!("Invalid easing value: {err}"),
+            )
         })?;
         if let Some(intensity) = input.intensity
-            && intensity > 100 {
-                return Err(StoreError::coded(
-                    "ERR_INVALID_EASING",
-                    400,
-                    "Invalid easing value: intensity must be 0 to 100.",
-                ));
-            }
+            && intensity > 100
+        {
+            return Err(StoreError::coded(
+                "ERR_INVALID_EASING",
+                400,
+                "Invalid easing value: intensity must be 0 to 100.",
+            ));
+        }
         let record = SavedEasingRecord {
             id: Uuid::new_v4().to_string(),
             name,
@@ -1697,7 +1713,13 @@ impl ProjectStore {
                 project_id,
                 "A trashed project's comments cannot change. Restore the project first.",
             )?;
-            let comment = new_comment(input, project_id, &project.document, &project.comments, actor)?;
+            let comment = new_comment(
+                input,
+                project_id,
+                &project.document,
+                &project.comments,
+                actor,
+            )?;
             project.updated_at = comment.created_at.clone();
             let visible = public_comment(&comment);
             project.comments.push(comment);
@@ -1787,11 +1809,12 @@ fn assert_text_effect_size(record: &SavedTextEffectRecord) -> StoreResult<()> {
 
 fn require_folder_exists(state: &CachedStoreState, folder_id: Option<&str>) -> StoreResult<()> {
     if let Some(fid) = folder_id
-        && !state.folders.iter().any(|f| f.id == fid) {
-            return Err(StoreError::folder_not_found(
-                "Target folder does not exist.",
-            ));
-        }
+        && !state.folders.iter().any(|f| f.id == fid)
+    {
+        return Err(StoreError::folder_not_found(
+            "Target folder does not exist.",
+        ));
+    }
     Ok(())
 }
 

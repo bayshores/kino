@@ -316,19 +316,30 @@ pub fn text_effect_length(effect: &TextEffect, count: usize) -> f64 {
     } else {
         0.0
     };
-    dur + total_unit_delay(effect.stagger, effect.order, !effect.range.is_empty(), count)
+    dur + total_unit_delay(
+        effect.stagger,
+        effect.order,
+        !effect.range.is_empty(),
+        count,
+    )
 }
 
 /// Maximum duration of a Change Text's effects without stagger (`textChangeEffectSeconds`).
 pub fn text_change_effect_seconds(op: &TextChangeOp) -> f64 {
-    let out = op
-        .out
-        .as_ref()
-        .map_or(0.0, |e| if e.duration.is_finite() { e.duration.max(0.0) } else { 0.0 });
-    let into = op
-        .into
-        .as_ref()
-        .map_or(0.0, |e| if e.duration.is_finite() { e.duration.max(0.0) } else { 0.0 });
+    let out = op.out.as_ref().map_or(0.0, |e| {
+        if e.duration.is_finite() {
+            e.duration.max(0.0)
+        } else {
+            0.0
+        }
+    });
+    let into = op.into.as_ref().map_or(0.0, |e| {
+        if e.duration.is_finite() {
+            e.duration.max(0.0)
+        } else {
+            0.0
+        }
+    });
     if op.overlap {
         out.max(into)
     } else {
@@ -493,11 +504,7 @@ pub fn text_schedule_at(
         .enumerate()
         .filter(|(_, op)| op.enabled() && op.start().is_finite())
         .collect();
-    ordered.sort_by(|(ai, a), (bi, b)| {
-        a.start()
-            .total_cmp(&b.start())
-            .then_with(|| ai.cmp(bi))
-    });
+    ordered.sort_by(|(ai, a), (bi, b)| a.start().total_cmp(&b.start()).then_with(|| ai.cmp(bi)));
 
     let now = if clock.is_finite() { clock } else { 0.0 };
     let at = now + VISIBILITY_TIME_TOLERANCE;
@@ -572,9 +579,10 @@ pub fn text_schedule_at(
                 let first_step = counter_state_at(c, start).next.min(next_start);
 
                 let start_out = if changes_at_start {
-                    counter_op.out.as_ref().map(|e| {
-                        fitted_effect(e, first_step - start, count_units(&prev_text, e))
-                    })
+                    counter_op
+                        .out
+                        .as_ref()
+                        .map(|e| fitted_effect(e, first_step - start, count_units(&prev_text, e)))
                 } else {
                     None
                 };
@@ -665,8 +673,7 @@ pub fn text_schedule_at(
                 strings.push(active);
 
                 if state.next < next_start && next_start.is_finite() {
-                    let mut final_entry =
-                        make_counted(counter_state_at(c, next_start), next_start);
+                    let mut final_entry = make_counted(counter_state_at(c, next_start), next_start);
                     final_entry.index = strings.len();
                     strings.push(final_entry);
                 }
@@ -735,7 +742,12 @@ fn finer_mode(a: TextUnitMode, b: TextUnitMode) -> TextUnitMode {
     if fineness(b) < fineness(a) { b } else { a }
 }
 
-fn effect_progress_at(timing: &ScheduledEffect, unit_index: usize, unit_count: usize, clock: f64) -> f64 {
+fn effect_progress_at(
+    timing: &ScheduledEffect,
+    unit_index: usize,
+    unit_count: usize,
+    clock: f64,
+) -> f64 {
     let eff = &timing.effect;
     let delay = unit_delay(
         eff.stagger,
@@ -899,6 +911,7 @@ pub fn shown_text_at(
 ) -> String {
     let schedule = text_schedule_at(base_input, ops, clock, fonts);
     schedule
-        .into_iter().rfind(|s| is_string_drawn(s, clock))
+        .into_iter()
+        .rfind(|s| is_string_drawn(s, clock))
         .map_or_else(|| base_input.text.clone(), |s| s.text)
 }

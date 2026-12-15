@@ -5,11 +5,11 @@
 
 use kino_anim::{animation_tree_entries, evaluate_scene};
 use kino_schema::{Animation, Document, Layer, LayerType, Scene};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::refs::{assign_codes, code_of, RefKind, RefResolver};
-use crate::types::{AgentError, CallerContext, ToolResponse};
 use crate::AgentService;
+use crate::refs::{RefKind, RefResolver, assign_codes, code_of};
+use crate::types::{AgentError, CallerContext, ToolResponse};
 
 fn resolve_project_id(
     svc: &AgentService,
@@ -303,7 +303,16 @@ pub async fn handle_inspect(
                 let lower = target.to_ascii_lowercase();
                 if matches!(
                     lower.as_str(),
-                    "text" | "rectangle" | "ellipse" | "image" | "video" | "audio" | "group" | "path" | "star" | "script"
+                    "text"
+                        | "rectangle"
+                        | "ellipse"
+                        | "image"
+                        | "video"
+                        | "audio"
+                        | "group"
+                        | "path"
+                        | "star"
+                        | "script"
                 ) {
                     for layer in &default_scene.layers {
                         if layer.layer_type.as_str() == lower {
@@ -360,8 +369,10 @@ pub async fn handle_inspect(
                 if let Ok(anim_id) = resolver.resolve(target, RefKind::Animation) {
                     for scene in &doc.scenes {
                         for layer in &scene.layers {
-                            if let Ok(entries) = animation_tree_entries(&layer.animations, false, true)
-                                && let Some(found) = entries.iter().find(|e| e.stored.id() == anim_id)
+                            if let Ok(entries) =
+                                animation_tree_entries(&layer.animations, false, true)
+                                && let Some(found) =
+                                    entries.iter().find(|e| e.stored.id() == anim_id)
                             {
                                 let summary = animation_summary(&found.stored, &codes);
                                 lines.push(format!(
@@ -436,9 +447,9 @@ pub async fn handle_inspect(
         let layer_id = resolver
             .resolve(layer_ref, RefKind::Layer)
             .map_err(|e| AgentError::NotFound(e.message))?;
-        let scene_id = resolver
-            .scene_of_layer(&layer_id)
-            .ok_or_else(|| AgentError::NotFound(format!("Scene for layer \"{layer_ref}\" not found.")))?;
+        let scene_id = resolver.scene_of_layer(&layer_id).ok_or_else(|| {
+            AgentError::NotFound(format!("Scene for layer \"{layer_ref}\" not found."))
+        })?;
         let scene = doc
             .scenes
             .iter()
@@ -588,7 +599,11 @@ pub async fn handle_inspect(
         let code = code_of(&layer.id, &codes).unwrap_or(&layer.id);
         let extra = if layer.layer_type == LayerType::Text {
             let preview: String = layer.text.chars().take(32).collect();
-            format!(" text=\"{preview}\" {}px {}", layer.font_size.round() as i64, layer.font_family)
+            format!(
+                " text=\"{preview}\" {}px {}",
+                layer.font_size.round() as i64,
+                layer.font_family
+            )
         } else if !layer.src.is_empty() {
             format!(" src={} vol={:.2}", layer.src, layer.volume)
         } else {

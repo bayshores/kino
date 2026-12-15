@@ -122,7 +122,11 @@ impl MemoryLayerSource {
     }
 
     /// Registers a sequence of video frames (30fps indexed) under `src`.
-    pub fn insert_video_sequence(&mut self, src: impl Into<String>, frames: Vec<ExternalRgbaFrame>) {
+    pub fn insert_video_sequence(
+        &mut self,
+        src: impl Into<String>,
+        frames: Vec<ExternalRgbaFrame>,
+    ) {
         self.video_frames.insert(src.into(), frames);
     }
 }
@@ -505,10 +509,17 @@ fn rasterize_node(
     let total_h = local_h + 2.0 * pad_y;
     let max_scale_x = MAX_LAYER_TEXTURE_DIM as f32 / total_w.max(1.0);
     let max_scale_y = MAX_LAYER_TEXTURE_DIM as f32 / total_h.max(1.0);
-    let scale = raster_scale.clamp(0.1, 4.0).min(max_scale_x).min(max_scale_y);
+    let scale = raster_scale
+        .clamp(0.1, 4.0)
+        .min(max_scale_x)
+        .min(max_scale_y);
 
-    let px_w = (total_w * scale).ceil().clamp(1.0, MAX_LAYER_TEXTURE_DIM as f32) as u32;
-    let px_h = (total_h * scale).ceil().clamp(1.0, MAX_LAYER_TEXTURE_DIM as f32) as u32;
+    let px_w = (total_w * scale)
+        .ceil()
+        .clamp(1.0, MAX_LAYER_TEXTURE_DIM as f32) as u32;
+    let px_h = (total_h * scale)
+        .ceil()
+        .clamp(1.0, MAX_LAYER_TEXTURE_DIM as f32) as u32;
 
     // Fast path for external RGBA media without rounded clip or shadows.
     if let Some(ext) = external {
@@ -523,7 +534,10 @@ fn rasterize_node(
             } => *radius > 0.0 || corner_radii.is_some(),
             _ => false,
         };
-        if !needs_mask && node.shadow.is_none() && node.shadows.is_empty() && node.stroke_width <= 0.0
+        if !needs_mask
+            && node.shadow.is_none()
+            && node.shadows.is_empty()
+            && node.stroke_width <= 0.0
         {
             return Ok(RasterizedLayer {
                 width: ext.width,
@@ -727,24 +741,22 @@ fn rasterize_media_with_decorations(
             | RenderNodeKind::Video {
                 radius,
                 corner_radii,
-            } if *radius > 0.0 || corner_radii.is_some() => {
-                rectangle_contours(&RectangleSpec {
-                    width: node.transform.width,
-                    height: node.transform.height,
-                    radius: *radius,
-                    corner_radii: *corner_radii,
+            } if *radius > 0.0 || corner_radii.is_some() => rectangle_contours(&RectangleSpec {
+                width: node.transform.width,
+                height: node.transform.height,
+                radius: *radius,
+                corner_radii: *corner_radii,
+            })
+            .ok()
+            .and_then(|contours| {
+                let xf = Transform::from_scale(scale, scale)
+                    .post_translate(pad_x * scale, pad_y * scale);
+                contours_to_skia_path(&contours).and_then(|path| {
+                    let mut m = Mask::new(px_w, px_h)?;
+                    m.fill_path(&path, SkFillRule::Winding, true, xf);
+                    Some(m)
                 })
-                .ok()
-                .and_then(|contours| {
-                    let xf = Transform::from_scale(scale, scale)
-                        .post_translate(pad_x * scale, pad_y * scale);
-                    contours_to_skia_path(&contours).and_then(|path| {
-                        let mut m = Mask::new(px_w, px_h)?;
-                        m.fill_path(&path, SkFillRule::Winding, true, xf);
-                        Some(m)
-                    })
-                })
-            }
+            }),
             _ => None,
         };
         canvas.draw_pixmap(
@@ -817,10 +829,7 @@ fn paint_to_skia<'a>(paint: &Paint, w: f32, h: f32, alpha: f32) -> SkPaint<'a> {
             if let Some(shader) = gradient_to_shader(grad, w, h, alpha) {
                 sk.shader = shader;
             } else {
-                let fallback = grad
-                    .stops
-                    .first()
-                    .map_or("#ffffff", |s| s.color.as_str());
+                let fallback = grad.stops.first().map_or("#ffffff", |s| s.color.as_str());
                 sk.set_color(parse_skia_color(fallback, alpha));
             }
         }
@@ -828,22 +837,48 @@ fn paint_to_skia<'a>(paint: &Paint, w: f32, h: f32, alpha: f32) -> SkPaint<'a> {
     sk
 }
 
-fn gradient_to_shader<'a>(grad: &Gradient, w: f32, h: f32, alpha: f32) -> Option<tiny_skia::Shader<'a>> {
+fn gradient_to_shader<'a>(
+    grad: &Gradient,
+    w: f32,
+    h: f32,
+    alpha: f32,
+) -> Option<tiny_skia::Shader<'a>> {
     if grad.stops.is_empty() {
         return None;
     }
     let stops: Vec<SkStop> = grad
         .stops
         .iter()
-        .map(|s| SkStop::new(s.offset.clamp(0.0, 1.0) as f32, parse_skia_color(&s.color, alpha)))
+        .map(|s| {
+            SkStop::new(
+                s.offset.clamp(0.0, 1.0) as f32,
+                parse_skia_color(&s.color, alpha),
+            )
+        })
         .collect();
     match grad.kind {
         GradientType::Linear | GradientType::Conic => {
             let rad = (grad.angle as f32).to_radians();
-            let cos = if rad.cos().abs() < 1e-6 { 0.0 } else { rad.cos() };
-            let sin = if rad.sin().abs() < 1e-6 { 0.0 } else { rad.sin() };
-            let dist_x = if cos == 0.0 { f32::INFINITY } else { (w / (2.0 * cos)).abs() };
-            let dist_y = if sin == 0.0 { f32::INFINITY } else { (h / (2.0 * sin)).abs() };
+            let cos = if rad.cos().abs() < 1e-6 {
+                0.0
+            } else {
+                rad.cos()
+            };
+            let sin = if rad.sin().abs() < 1e-6 {
+                0.0
+            } else {
+                rad.sin()
+            };
+            let dist_x = if cos == 0.0 {
+                f32::INFINITY
+            } else {
+                (w / (2.0 * cos)).abs()
+            };
+            let dist_y = if sin == 0.0 {
+                f32::INFINITY
+            } else {
+                (h / (2.0 * sin)).abs()
+            };
             let distance = dist_x.min(dist_y).max(0.5);
             let cx = w * 0.5;
             let cy = h * 0.5;

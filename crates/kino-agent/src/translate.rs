@@ -10,11 +10,11 @@ use std::collections::BTreeMap;
 
 use kino_ops::ENGINE_OPERATION_TYPES;
 use kino_schema::{Document, EasingSpec};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::blocks_bridge::{is_block_op, BLOCK_OP_TYPES};
-use crate::refs::{closest, RefKind, RefResolver};
+use crate::blocks_bridge::{BLOCK_OP_TYPES, is_block_op};
+use crate::refs::{RefKind, RefResolver, closest};
 
 /// Error returned when an operation cannot be auto-repaired.
 #[derive(Debug, Clone)]
@@ -398,8 +398,12 @@ pub fn fix_layer_properties(props: &mut Map<String, Value>, fixes: &mut Vec<Stri
             if let Some(arr) = pos.as_array()
                 && arr.len() >= 2
             {
-                props.entry("x".to_string()).or_insert_with(|| arr[0].clone());
-                props.entry("y".to_string()).or_insert_with(|| arr[1].clone());
+                props
+                    .entry("x".to_string())
+                    .or_insert_with(|| arr[0].clone());
+                props
+                    .entry("y".to_string())
+                    .or_insert_with(|| arr[1].clone());
                 fixes.push(format!("{pos_key} -> x, y"));
             } else if let Some(obj) = pos.as_object() {
                 if let Some(x) = obj.get("x") {
@@ -518,7 +522,8 @@ fn fix_animation_object(anim: &mut Map<String, Value>, fixes: &mut Vec<String>) 
             } else {
                 "in"
             }
-        } else if anim.contains_key("from") || anim.contains_key("to") || anim.contains_key("keys") {
+        } else if anim.contains_key("from") || anim.contains_key("to") || anim.contains_key("keys")
+        {
             "custom"
         } else {
             "in"
@@ -660,7 +665,10 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
         } else if snake == "move_layer"
             && (obj.contains_key("x") || obj.contains_key("y") || obj.contains_key("properties"))
         {
-            obj.insert("type".to_string(), Value::String("update_layer".to_string()));
+            obj.insert(
+                "type".to_string(),
+                Value::String("update_layer".to_string()),
+            );
             fixes.push("op move_layer -> update_layer".to_string());
         }
     }
@@ -691,7 +699,11 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
         }
 
         // Map friendly layerType word or infer from text/src.
-        if let Some(lt) = obj.get("layerType").and_then(Value::as_str).map(String::from) {
+        if let Some(lt) = obj
+            .get("layerType")
+            .and_then(Value::as_str)
+            .map(String::from)
+        {
             if let Some(canon) = layer_type_from_word(&lt)
                 && canon != lt
             {
@@ -706,17 +718,11 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
                 .and_then(layer_type_from_src)
                 .or_else(|| {
                     if obj.contains_key("text")
-                        || obj
-                            .get("properties")
-                            .and_then(|p| p.get("text"))
-                            .is_some()
+                        || obj.get("properties").and_then(|p| p.get("text")).is_some()
                     {
                         Some("text")
                     } else if obj.contains_key("path")
-                        || obj
-                            .get("properties")
-                            .and_then(|p| p.get("path"))
-                            .is_some()
+                        || obj.get("properties").and_then(|p| p.get("path")).is_some()
                     {
                         Some("path")
                     } else {
@@ -837,7 +843,9 @@ pub fn translate_operations(
                         index: raw_idx,
                         op_type: None,
                         message: "Operation is missing \"op\" (or \"type\").".to_string(),
-                        fix_hint: Some("Add \"op\": \"add_layer\" (or another valid op).".to_string()),
+                        fix_hint: Some(
+                            "Add \"op\": \"add_layer\" (or another valid op).".to_string(),
+                        ),
                         suggestions: Vec::new(),
                         example: Some(json!({
                             "op": "update_layer",
@@ -851,7 +859,10 @@ pub fn translate_operations(
             if !known.iter().any(|k| k == &op_type) {
                 let near = closest(&op_type, &known, 3);
                 let fix = if near.is_empty() {
-                    Some("Check `library {topic:\"recipes\"}` or valid engine operation names.".to_string())
+                    Some(
+                        "Check `library {topic:\"recipes\"}` or valid engine operation names."
+                            .to_string(),
+                    )
                 } else {
                     Some(format!("Did you mean {}?", near.join(", ")))
                 };
@@ -873,7 +884,8 @@ pub fn translate_operations(
                 ("parent", "parentId"),
                 ("component", "componentSceneId"),
             ] {
-                if obj.contains_key(short) && !obj.contains_key(full)
+                if obj.contains_key(short)
+                    && !obj.contains_key(full)
                     && let Some(val) = obj.remove(short)
                 {
                     obj.insert(full.to_string(), val);
@@ -971,8 +983,13 @@ pub fn translate_operations(
                         return Err(TranslationError {
                             index: raw_idx,
                             op_type: Some(op_type.clone()),
-                            message: format!("\"{k}\" is not a valid field of {op_type}.{timed_hint}"),
-                            fix_hint: Some("Move layer properties into \"properties\" or remove unknown keys.".to_string()),
+                            message: format!(
+                                "\"{k}\" is not a valid field of {op_type}.{timed_hint}"
+                            ),
+                            fix_hint: Some(
+                                "Move layer properties into \"properties\" or remove unknown keys."
+                                    .to_string(),
+                            ),
                             suggestions: Vec::new(),
                             example: None,
                         });
@@ -986,7 +1003,10 @@ pub fn translate_operations(
                         trailing_animations = anims;
                     }
                     if !obj.contains_key("layerType") {
-                        obj.insert("layerType".to_string(), Value::String("rectangle".to_string()));
+                        obj.insert(
+                            "layerType".to_string(),
+                            Value::String("rectangle".to_string()),
+                        );
                         fixes.push("defaulted missing layerType -> \"rectangle\"".to_string());
                     }
                     if !props.contains_key("id") {
@@ -1009,7 +1029,10 @@ pub fn translate_operations(
                             op_type: Some(op_type.clone()),
                             message: e.message,
                             fix_hint: if e.suggestions.is_empty() {
-                                Some("Run `inspect` or `status` to see layer short codes (L1, L2).".to_string())
+                                Some(
+                                    "Run `inspect` or `status` to see layer short codes (L1, L2)."
+                                        .to_string(),
+                                )
                             } else {
                                 Some(format!("Use one of: {}", e.suggestions.join(", ")))
                             },
@@ -1042,7 +1065,9 @@ pub fn translate_operations(
                             index: raw_idx,
                             op_type: Some(op_type.clone()),
                             message: e.message,
-                            fix_hint: Some("Check layer IDs with `status` or `inspect`.".to_string()),
+                            fix_hint: Some(
+                                "Check layer IDs with `status` or `inspect`.".to_string(),
+                            ),
                             suggestions: e.suggestions,
                             example: None,
                         }
@@ -1067,7 +1092,9 @@ pub fn translate_operations(
                         index: raw_idx,
                         op_type: Some(op_type.clone()),
                         message: e.message,
-                        fix_hint: Some("Use short code A1 or layer.kind like \"title.in\".".to_string()),
+                        fix_hint: Some(
+                            "Use short code A1 or layer.kind like \"title.in\".".to_string(),
+                        ),
                         suggestions: e.suggestions,
                         example: None,
                     })?;
@@ -1086,16 +1113,17 @@ pub fn translate_operations(
 
             // Resolve `sceneId` (or fill default scene for scene-scoped ops).
             if let Some(raw_scene) = obj.get("sceneId").and_then(Value::as_str).map(String::from) {
-                let resolved = resolver
-                    .resolve(&raw_scene, RefKind::Scene)
-                    .map_err(|e| TranslationError {
-                        index: raw_idx,
-                        op_type: Some(op_type.clone()),
-                        message: e.message,
-                        fix_hint: Some("Pass scene short code like \"s1\".".to_string()),
-                        suggestions: e.suggestions,
-                        example: None,
-                    })?;
+                let resolved =
+                    resolver
+                        .resolve(&raw_scene, RefKind::Scene)
+                        .map_err(|e| TranslationError {
+                            index: raw_idx,
+                            op_type: Some(op_type.clone()),
+                            message: e.message,
+                            fix_hint: Some("Pass scene short code like \"s1\".".to_string()),
+                            suggestions: e.suggestions,
+                            example: None,
+                        })?;
                 obj.insert("sceneId".to_string(), Value::String(resolved));
             } else if !NO_SCENE_OPS.contains(&op_type.as_str()) {
                 let fallback = inferred_scene
@@ -1199,7 +1227,10 @@ pub fn translate_operations(
                         .and_then(Value::as_object)
                         .map(|p| {
                             (
-                                p.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+                                p.get("id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string(),
                                 p.get("name")
                                     .and_then(Value::as_str)
                                     .unwrap_or("Layer")

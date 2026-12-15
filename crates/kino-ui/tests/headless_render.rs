@@ -15,7 +15,11 @@ use kino_ui::{
 
 fn verify_png(path: &PathBuf, min_w: u32, min_h: u32) -> (u32, u32, u64) {
     let meta = fs::metadata(path).expect("snapshot PNG exists");
-    assert!(meta.len() > 4_000, "expected non-empty PNG at {}", path.display());
+    assert!(
+        meta.len() > 4_000,
+        "expected non-empty PNG at {}",
+        path.display()
+    );
 
     let file = fs::File::open(path).expect("open PNG");
     let decoder = png::Decoder::new(std::io::BufReader::new(file));
@@ -115,7 +119,12 @@ fn main() {
             800,
         ),
         ("decision-try", AppState::demo_decision_try(), 1280, 800),
-        ("reference-sound", AppState::demo_reference_sound(), 1280, 800),
+        (
+            "reference-sound",
+            AppState::demo_reference_sound(),
+            1280,
+            800,
+        ),
         (
             "storyboard",
             {
@@ -213,8 +222,7 @@ fn main() {
             {
                 let mut s = AppState::demo_populated();
                 s.overlay = OverlayState::Share;
-                s.share_last_created_url =
-                    Some("http://127.0.0.1:4317/s/review-demo".to_string());
+                s.share_last_created_url = Some("http://127.0.0.1:4317/s/review-demo".to_string());
                 s
             },
             1280,

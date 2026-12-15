@@ -208,11 +208,8 @@ impl CubeLut {
                 for b in 0..n {
                     for g in 0..n {
                         for r in 0..n {
-                            let sampled = self.sample([
-                                r as f32 / denom,
-                                g as f32 / denom,
-                                b as f32 / denom,
-                            ]);
+                            let sampled =
+                                self.sample([r as f32 / denom, g as f32 / denom, b as f32 / denom]);
                             out.push((sampled[0] * 255.0).round() as u8);
                             out.push((sampled[1] * 255.0).round() as u8);
                             out.push((sampled[2] * 255.0).round() as u8);
@@ -710,7 +707,11 @@ impl LutCache {
     }
 
     /// Registers an in-memory `.cube` LUT under `key` (such as `/api/media/abc.cube`).
-    pub fn register_cube_text(&mut self, key: impl Into<String>, text: &str) -> Result<(), RenderError> {
+    pub fn register_cube_text(
+        &mut self,
+        key: impl Into<String>,
+        text: &str,
+    ) -> Result<(), RenderError> {
         let lut = parse_cube_lut(text)?;
         let k = key.into();
         self.gpu.pop(&k);
@@ -726,7 +727,11 @@ impl LutCache {
     }
 
     /// Loads a `.cube` file from disk into the cache.
-    pub fn register_cube_file(&mut self, key: impl Into<String>, path: &Path) -> Result<(), RenderError> {
+    pub fn register_cube_file(
+        &mut self,
+        key: impl Into<String>,
+        path: &Path,
+    ) -> Result<(), RenderError> {
         let text = std::fs::read_to_string(path)?;
         self.register_cube_text(key, &text)
     }

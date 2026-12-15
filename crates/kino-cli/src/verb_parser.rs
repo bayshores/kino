@@ -813,7 +813,8 @@ where
         && !before.is_empty()
     {
         let last = &words[index];
-        let single_token = !last.is_empty() && !last.contains(',') && !last.chars().any(char::is_whitespace);
+        let single_token =
+            !last.is_empty() && !last.contains(',') && !last.chars().any(char::is_whitespace);
         if single_token && !check_besides(index) {
             let (prev_val, prev_idx) = before.pop().unwrap();
             value = trim_trailing_commas(&prev_val);
@@ -937,10 +938,7 @@ fn option_places(argv: &[String], verb: ToolVerb) -> Vec<(usize, String)> {
         let is_opt = if word.starts_with("--") {
             looks_like_option(&word)
         } else {
-            is_option_word(&word)
-                && fields.contains(
-                    &word[1..].split('=').next().unwrap_or(""),
-                )
+            is_option_word(&word) && fields.contains(&word[1..].split('=').next().unwrap_or(""))
         };
         if !is_opt && !is_field_word(&word) {
             if plain_words >= lead {
@@ -1240,14 +1238,7 @@ fn normalize_path(path: &Path) -> PathBuf {
 pub fn is_kino_import_id(value: &str) -> bool {
     let trimmed = value.trim();
     let lower = trimmed.to_ascii_lowercase();
-    for prefix in [
-        "openverse:",
-        "archive:",
-        "yt:",
-        "sfx:",
-        "music:",
-        "clip:",
-    ] {
+    for prefix in ["openverse:", "archive:", "yt:", "sfx:", "music:", "clip:"] {
         if lower.starts_with(prefix) {
             return true;
         }
@@ -1326,7 +1317,9 @@ fn set_nested_value(map: &mut Map<String, Value>, key: &str, value: Value) {
 fn plan_steps(words: &[String]) -> Vec<String> {
     let unquoted_comma = words.iter().any(|w| {
         let t = w.trim();
-        t.starts_with(',') || t.ends_with(',') || (t.contains(',') && !t.chars().any(char::is_whitespace))
+        t.starts_with(',')
+            || t.ends_with(',')
+            || (t.contains(',') && !t.chars().any(char::is_whitespace))
     });
     if unquoted_comma {
         words
@@ -1521,20 +1514,19 @@ pub fn parse_command_with_stdin(
             }
 
             if is_simple_ident(raw_key) {
-                let name = if verb == ToolVerb::Inspect
-                    && (raw_key == "layer" || raw_key == "layers")
-                {
-                    "targets"
-                } else {
-                    raw_key
-                };
+                let name =
+                    if verb == ToolVerb::Inspect && (raw_key == "layer" || raw_key == "layers") {
+                        "targets"
+                    } else {
+                        raw_key
+                    };
                 let mut typed = raw_val.to_string();
                 if is_list_field(verb, name) {
                     let start = at;
                     let besides = |last: usize| -> bool {
-                        rest.iter()
-                            .enumerate()
-                            .any(|(place, each)| (place < start || place > last) && is_target_word(each))
+                        rest.iter().enumerate().any(|(place, each)| {
+                            (place < start || place > last) && is_target_word(each)
+                        })
                     };
                     let (joined_val, last_idx, read_guesses) = if verb == ToolVerb::Inspect {
                         joined_list(name, rest, at, &typed, Some(&besides))
@@ -1558,9 +1550,8 @@ pub fn parse_command_with_stdin(
                         .spec
                         .is_some_and(|spec| spec.name == name && spec.kind == FieldKind::OrList)
                     {
-                        value = Value::Array(
-                            list_items(s).into_iter().map(Value::String).collect(),
-                        );
+                        value =
+                            Value::Array(list_items(s).into_iter().map(Value::String).collect());
                     }
                 }
 
@@ -1685,9 +1676,7 @@ fn apply_verb_positionals(
         return Ok(());
     }
 
-    if verb == ToolVerb::Notes
-        && matches!(first_action.as_deref(), Some("reply" | "resolve"))
-    {
+    if verb == ToolVerb::Notes && matches!(first_action.as_deref(), Some("reply" | "resolve")) {
         if !input.contains_key("action") && !free.is_empty() {
             input.insert("action".to_string(), Value::String(free.remove(0)));
         }
@@ -1721,10 +1710,7 @@ fn apply_verb_positionals(
                 }
             }
             words.extend(free);
-            let steps = plan_steps(&words)
-                .into_iter()
-                .map(Value::String)
-                .collect();
+            let steps = plan_steps(&words).into_iter().map(Value::String).collect();
             input.insert("steps".to_string(), Value::Array(steps));
         }
         return Ok(());
@@ -1798,10 +1784,7 @@ fn apply_verb_positionals(
             if !input.contains_key("mode") && !free.is_empty() {
                 input.insert("mode".to_string(), Value::String(free.remove(0)));
             }
-            if free.len() >= 2
-                && is_round_code(&free[0])
-                && !input.contains_key("round")
-            {
+            if free.len() >= 2 && is_round_code(&free[0]) && !input.contains_key("round") {
                 input.insert("round".to_string(), Value::String(free.remove(0)));
             }
             if !free.is_empty() && !input.contains_key("option") {
@@ -1874,9 +1857,8 @@ fn apply_verb_positionals(
 
 fn is_round_code(word: &str) -> bool {
     let mut chars = word.chars();
-    matches!(chars.next(), Some('T' | 't'))
-        && {
-            let rest = chars.as_str();
-            !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
-        }
+    matches!(chars.next(), Some('T' | 't')) && {
+        let rest = chars.as_str();
+        !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+    }
 }

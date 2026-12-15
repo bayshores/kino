@@ -1276,8 +1276,7 @@ pub fn probe_media(
                         .get("codec_name")
                         .and_then(Value::as_str)
                         .map(ToOwned::to_owned);
-                    probe.sample_rate =
-                        parse_json_u64(stream.get("sample_rate")).map(|v| v as u32);
+                    probe.sample_rate = parse_json_u64(stream.get("sample_rate")).map(|v| v as u32);
                     probe.channels = stream
                         .get("channels")
                         .and_then(Value::as_u64)
@@ -1938,7 +1937,8 @@ pub fn compare_video_frames(
 }
 
 fn strip_filter_graph(colour_flags: &str) -> String {
-    let mut graph = format!("[0:v:0]scale=flags={colour_flags},format=rgb24,split={AUDIT_THUMB_HEIGHT}");
+    let mut graph =
+        format!("[0:v:0]scale=flags={colour_flags},format=rgb24,split={AUDIT_THUMB_HEIGHT}");
     for y in 0..AUDIT_THUMB_HEIGHT {
         graph.push_str(&format!("[row{y}]"));
     }
@@ -2063,8 +2063,7 @@ pub fn parse_audio_audit_log(log: &str) -> AudioAuditStats {
     }
 
     let peak = true_peak.or(sample_peak);
-    let silent =
-        peak == Some(f64::NEG_INFINITY) && integrated == Some(f64::NEG_INFINITY);
+    let silent = peak == Some(f64::NEG_INFINITY) && integrated == Some(f64::NEG_INFINITY);
 
     AudioAuditStats {
         has_integrated_lufs: integrated.is_some(),
@@ -2132,13 +2131,7 @@ pub fn inspect_rendered_output(
     };
     let output_limit = expected.references.len() + 1;
     let output = Command::new(&config.ffmpeg_path)
-        .args([
-            "-hide_banner",
-            "-nostdin",
-            "-loglevel",
-            "error",
-            "-i",
-        ])
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i"])
         .arg(file_path)
         .args([
             "-filter_complex",
@@ -2233,9 +2226,8 @@ pub fn inspect_rendered_output(
                     } else {
                         AuditCheckStatus::Pass
                     },
-                    detail: at_full_scale.then(|| {
-                        "measured peak reaches full scale (0 dBFS)".to_string()
-                    }),
+                    detail: at_full_scale
+                        .then(|| "measured peak reaches full scale (0 dBFS)".to_string()),
                 },
             );
             if let (Some(target), Some(actual)) = (expected.target_lufs, stats.integrated_lufs)
@@ -2868,9 +2860,7 @@ pub fn write_credits_sidecar(
 }
 
 /// Read a `<video>.credits.json` sidecar back from disk.
-pub fn read_credits_sidecar(
-    path: impl AsRef<Path>,
-) -> Result<RenderCreditsDocument, RenderError> {
+pub fn read_credits_sidecar(path: impl AsRef<Path>) -> Result<RenderCreditsDocument, RenderError> {
     let text = fs::read_to_string(path)?;
     serde_json::from_str(&text)
         .map_err(|e| RenderError::Render(format!("invalid credits.json: {e}")))
@@ -3017,10 +3007,7 @@ pub fn parse_vtt(text: &str) -> Result<Vec<SubtitleEvent>, RenderError> {
             "WebVTT file must start with WEBVTT".to_string(),
         ));
     }
-    let rest = normalized
-        .split_once('\n')
-        .map(|(_, r)| r)
-        .unwrap_or("");
+    let rest = normalized.split_once('\n').map(|(_, r)| r).unwrap_or("");
     let mut events = Vec::new();
     for block in rest.split("\n\n") {
         let lines: Vec<&str> = block.lines().collect();
@@ -3086,9 +3073,7 @@ pub fn extract_caption_events(
         .find(|s| s.id == scene_id)
         .ok_or_else(|| RenderError::Render(format!("scene not found: {scene_id}")))?;
     let fps = fps.clamp(1.0, 120.0);
-    let duration = duration_override
-        .unwrap_or(scene.duration)
-        .max(1.0 / fps);
+    let duration = duration_override.unwrap_or(scene.duration).max(1.0 / fps);
 
     // Quick check for any caption text layers in the document.
     let has_any_caption = doc.scenes.iter().any(|s| {
@@ -3141,7 +3126,11 @@ pub fn extract_caption_events(
             if let Some((start, text)) = active.remove(&key)
                 && t > start
             {
-                events.push(SubtitleEvent { start, end: t, text });
+                events.push(SubtitleEvent {
+                    start,
+                    end: t,
+                    text,
+                });
             }
         }
         // Open newly visible captions.
@@ -3370,10 +3359,15 @@ mod tests {
                 audio: false,
             },
         ];
-        let cpath =
-            write_credits_sidecar(&video, Some("demo".into()), Some(3), Some("R1".into()), &credits)
-                .unwrap()
-                .unwrap();
+        let cpath = write_credits_sidecar(
+            &video,
+            Some("demo".into()),
+            Some(3),
+            Some("R1".into()),
+            &credits,
+        )
+        .unwrap()
+        .unwrap();
         let loaded = read_credits_sidecar(&cpath).unwrap();
         assert_eq!(loaded.kino, "render-credits");
         assert_eq!(loaded.version, 1);
@@ -3418,7 +3412,8 @@ mod tests {
         assert_eq!(probe.height, Some(h));
         assert!(!probe.has_audio);
 
-        let mut dec = FfmpegPipeDecoder::open(&config, &out_mp4, &PipeDecodeOptions::default()).unwrap();
+        let mut dec =
+            FfmpegPipeDecoder::open(&config, &out_mp4, &PipeDecodeOptions::default()).unwrap();
         let mut decoded_count = 0usize;
         while let Some(frame) = dec.read_next_frame().unwrap() {
             assert_eq!((frame.width, frame.height), (w, h));

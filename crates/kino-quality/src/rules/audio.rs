@@ -9,7 +9,7 @@ use kino_audio_plan::common::{audible_ranges, churn_run, is_music_layer, volume_
 use kino_audio_plan::speech::{plain_word, speech_words};
 use kino_schema::{Animation, CueKind, Layer, LayerType};
 
-use crate::check_view::{box_at, longest_run, runs, CheckView};
+use crate::check_view::{CheckView, box_at, longest_run, runs};
 use crate::types::{CheckContext, FadeChange, Finding, FixSpec, SampleRun, Severity, SpeechEntry};
 
 fn layer_by_id<'a>(view: &'a CheckView, id: &str) -> Option<&'a Layer> {
@@ -286,9 +286,12 @@ pub fn check_speech_unplayed(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
         }
     }
 
-    if has_spoken_clips && !any_heard
-        && let Some((layer, line)) = best_muted {
-            return vec![Finding::new(
+    if has_spoken_clips
+        && !any_heard
+        && let Some((layer, line)) = best_muted
+    {
+        return vec![
+            Finding::new(
                 "speech_unplayed",
                 Severity::Warn,
                 format!(
@@ -300,8 +303,9 @@ pub fn check_speech_unplayed(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
             .with_item(layer.id.clone())
             .with_fix(FixSpec::hint(
                 "Unmute a strong line with keep_line, or waive_check for a silent/music-only edit.",
-            ))];
-        }
+            )),
+        ];
+    }
     Vec::new()
 }
 
@@ -320,13 +324,15 @@ pub fn check_speech_quotes(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
     }
     let mut heard_words: Vec<String> = Vec::new();
     for entry in &ctx.speech {
-        if let (Some(tr), Some(layer)) =
-            (entry.transcript.as_ref(), layer_by_id(view, &entry.layer_id))
-            && !is_layer_muted(layer) {
-                for w in speech_words(&view.scene, &[layer], tr) {
-                    heard_words.push(plain_word(&w.text));
-                }
+        if let (Some(tr), Some(layer)) = (
+            entry.transcript.as_ref(),
+            layer_by_id(view, &entry.layer_id),
+        ) && !is_layer_muted(layer)
+        {
+            for w in speech_words(&view.scene, &[layer], tr) {
+                heard_words.push(plain_word(&w.text));
             }
+        }
     }
     if heard_words.is_empty() {
         return Vec::new();
@@ -338,7 +344,9 @@ pub fn check_speech_quotes(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
             continue;
         };
         let words: Vec<String> = txt.split_whitespace().map(plain_word).collect();
-        let is_spoken = words.iter().any(|w| !w.is_empty() && heard_words.contains(w));
+        let is_spoken = words
+            .iter()
+            .any(|w| !w.is_empty() && heard_words.contains(w));
         let key = (
             cap.font_family.clone(),
             cap.font_size.map(|s| s.round() as i32),
@@ -351,18 +359,20 @@ pub fn check_speech_quotes(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
         }
     }
     if let Some(cap) = unspoken_same {
-        return vec![Finding::new(
-            "speech_quotes",
-            Severity::Warn,
-            format!(
-                "Unspoken caption {} shares the exact style of spoken captions.",
-                ctx.format_item_name(Some(&cap.name))
-            ),
-        )
-        .with_item(cap.id.clone())
-        .with_fix(FixSpec::hint(
-            "Differentiate unspoken text with quotes, another font, or color.",
-        ))];
+        return vec![
+            Finding::new(
+                "speech_quotes",
+                Severity::Warn,
+                format!(
+                    "Unspoken caption {} shares the exact style of spoken captions.",
+                    ctx.format_item_name(Some(&cap.name))
+                ),
+            )
+            .with_item(cap.id.clone())
+            .with_fix(FixSpec::hint(
+                "Differentiate unspoken text with quotes, another font, or color.",
+            )),
+        ];
     }
     Vec::new()
 }
@@ -398,28 +408,28 @@ pub fn check_speech_fragment(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
         for k in 0..3 {
             if let Some(w) = words.get(idx + k)
                 && w.end - r_start <= 1.5
-                    && (w.text.ends_with('.') || w.text.ends_with('!') || w.text.ends_with('?'))
-                {
-                    let (at, _) = layer_span(layer, view.duration);
-                    out.push(
-                        Finding::new(
-                            "speech_fragment",
-                            Severity::Warn,
-                            format!(
-                                "{} starts on a {}-word sentence tail at {:.2}s.",
-                                layer_name(layer),
-                                k + 1,
-                                at
-                            ),
-                        )
-                        .with_item(layer.id.clone())
-                        .with_time(at)
-                        .with_fix(FixSpec::hint(
-                            "Trim mediaOffset forward past the sentence tail.",
-                        )),
-                    );
-                    break;
-                }
+                && (w.text.ends_with('.') || w.text.ends_with('!') || w.text.ends_with('?'))
+            {
+                let (at, _) = layer_span(layer, view.duration);
+                out.push(
+                    Finding::new(
+                        "speech_fragment",
+                        Severity::Warn,
+                        format!(
+                            "{} starts on a {}-word sentence tail at {:.2}s.",
+                            layer_name(layer),
+                            k + 1,
+                            at
+                        ),
+                    )
+                    .with_item(layer.id.clone())
+                    .with_time(at)
+                    .with_fix(FixSpec::hint(
+                        "Trim mediaOffset forward past the sentence tail.",
+                    )),
+                );
+                break;
+            }
         }
     }
     out
@@ -457,10 +467,7 @@ pub fn check_mute_word(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
             if dur > 0.5 || to_v > 0.35 || end >= l_end - 0.15 {
                 continue;
             }
-            if let Some(w) = spoken
-                .iter()
-                .find(|w| end > w.start - 0.03 && end < w.end)
-            {
+            if let Some(w) = spoken.iter().find(|w| end > w.start - 0.03 && end < w.end) {
                 out.push(
                     Finding::new(
                         "mute_word",
@@ -519,16 +526,20 @@ pub fn check_music_stall(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
     if let Some(r) = longest_run(&run_list) {
         let (start, end, dur) = run_times(view, r);
         if dur >= 2.5 {
-            return vec![Finding::new(
-                "music_stall",
-                Severity::Warn,
-                format!(
-                    "Loud music runs {:.2}s from {:.2}s with no cut or full-strength clip.",
-                    dur, start
-                ),
-            )
-            .with_span(start, end)
-            .with_fix(FixSpec::hint("Cut or bring in footage over the music stretch."))];
+            return vec![
+                Finding::new(
+                    "music_stall",
+                    Severity::Warn,
+                    format!(
+                        "Loud music runs {:.2}s from {:.2}s with no cut or full-strength clip.",
+                        dur, start
+                    ),
+                )
+                .with_span(start, end)
+                .with_fix(FixSpec::hint(
+                    "Cut or bring in footage over the music stretch.",
+                )),
+            ];
         }
     }
     Vec::new()
@@ -576,16 +587,20 @@ pub fn check_music_follow(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
     let hit_avg = hit_sum / hit_n as f64;
     let rest_avg = rest_sum / rest_n as f64;
     if rest_avg > 0.0 && hit_avg < rest_avg * 1.15 {
-        return vec![Finding::new(
-            "music_follow",
-            Severity::Info,
-            format!(
-                "Motion on strong song hits is {:.2}x the baseline (target 1.15x).",
-                hit_avg / rest_avg
-            ),
-        )
-        .with_measured(format!("{:.2}x", hit_avg / rest_avg), ">= 1.15x")
-        .with_fix(FixSpec::hint("Land designed moves on the strongest song hits."))];
+        return vec![
+            Finding::new(
+                "music_follow",
+                Severity::Info,
+                format!(
+                    "Motion on strong song hits is {:.2}x the baseline (target 1.15x).",
+                    hit_avg / rest_avg
+                ),
+            )
+            .with_measured(format!("{:.2}x", hit_avg / rest_avg), ">= 1.15x")
+            .with_fix(FixSpec::hint(
+                "Land designed moves on the strongest song hits.",
+            )),
+        ];
     }
     Vec::new()
 }
@@ -610,10 +625,9 @@ pub fn check_music_turn(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
             continue;
         }
         let t = beat.from;
-        let has_section_cue = view
-            .cues
-            .iter()
-            .any(|c| matches!(c.kind, CueKind::Marker | CueKind::Accent) && (c.time - t).abs() <= 0.5);
+        let has_section_cue = view.cues.iter().any(|c| {
+            matches!(c.kind, CueKind::Marker | CueKind::Accent) && (c.time - t).abs() <= 0.5
+        });
         let has_vol_change = music_layers.iter().any(|l| {
             let turns = volume_turns(l, 0.0, view.duration, &[]);
             turns.windows(2).any(|w| {
@@ -645,7 +659,8 @@ pub fn check_music_turn(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
 pub fn check_music_hard_stop(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for layer in &view.audio_layers {
-        if !layer.visible || layer.volume < 0.08 || !is_music_layer(layer, &view.scene, None, false) {
+        if !layer.visible || layer.volume < 0.08 || !is_music_layer(layer, &view.scene, None, false)
+        {
             continue;
         }
         let (_, end) = layer_span(layer, view.duration);
@@ -660,14 +675,15 @@ pub fn check_music_hard_stop(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
             continue;
         }
         if let Some(entry) = find_speech_entry(ctx, &layer.id)
-            && let Some(loud) = entry.loudness.as_ref() {
-                let med = median_f64(loud.db.clone()).unwrap_or(-20.0);
-                let tail_t = media_sound_time(layer, (end - 0.06).max(0.0));
-                let tail = peak_db_in_span(entry, (tail_t - 0.12).max(0.0), tail_t).unwrap_or(-90.0);
-                if tail < med - 10.0 {
-                    continue;
-                }
+            && let Some(loud) = entry.loudness.as_ref()
+        {
+            let med = median_f64(loud.db.clone()).unwrap_or(-20.0);
+            let tail_t = media_sound_time(layer, (end - 0.06).max(0.0));
+            let tail = peak_db_in_span(entry, (tail_t - 0.12).max(0.0), tail_t).unwrap_or(-90.0);
+            if tail < med - 10.0 {
+                continue;
             }
+        }
         out.push(
             Finding::new(
                 "music_hard_stop",
@@ -710,7 +726,12 @@ pub fn check_voice_under_bed(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
         })
         .filter_map(|l| {
             let e = find_speech_entry(ctx, &l.id)?;
-            if e.transcript.as_ref().map(|t| !t.words.is_empty()).unwrap_or(false) && !e.music {
+            if e.transcript
+                .as_ref()
+                .map(|t| !t.words.is_empty())
+                .unwrap_or(false)
+                && !e.music
+            {
                 return None;
             }
             Some((l, e))
@@ -803,7 +824,9 @@ pub fn check_bed_jump(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding>
                     .with_item(layer.id.clone())
                     .with_time(w[1].time)
                     .with_measured(format!("+{:.1} dB", db), "<= 8.0 dB")
-                    .with_fix(FixSpec::hint("Add a 0.2s fade-in or smooth the volume ramp.")),
+                    .with_fix(FixSpec::hint(
+                        "Add a 0.2s fade-in or smooth the volume ramp.",
+                    )),
                 );
                 break;
             }
@@ -872,7 +895,10 @@ pub fn check_voice_level_spread(view: &CheckView, ctx: &CheckContext<'_>) -> Vec
         return Vec::new();
     }
     let min_l = levels.iter().map(|(_, v)| *v).fold(f64::INFINITY, f64::min);
-    let max_l = levels.iter().map(|(_, v)| *v).fold(f64::NEG_INFINITY, f64::max);
+    let max_l = levels
+        .iter()
+        .map(|(_, v)| *v)
+        .fold(f64::NEG_INFINITY, f64::max);
     let spread = max_l - min_l;
     if spread > 3.0 {
         let quietest = levels
@@ -972,13 +998,15 @@ pub fn check_no_music(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
         } else {
             "Ask the user for a music track or waive_check for a no-music edit."
         };
-        return vec![Finding::new(
-            "no_music",
-            Severity::Warn,
-            format!("Video is {:.1}s long with no music track.", view.duration),
-        )
-        .with_measured("no music", "music >= 30% of runtime")
-        .with_fix(FixSpec::hint(hint))];
+        return vec![
+            Finding::new(
+                "no_music",
+                Severity::Warn,
+                format!("Video is {:.1}s long with no music track.", view.duration),
+            )
+            .with_measured("no music", "music >= 30% of runtime")
+            .with_fix(FixSpec::hint(hint)),
+        ];
     }
     Vec::new()
 }
@@ -1057,7 +1085,9 @@ pub fn check_sfx_restraint(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
                 .with_item(list[2].id.clone())
                 .with_time(list[2].media_start)
                 .with_measured(format!("{}x", list.len()), "< 3x")
-                .with_fix(FixSpec::hint("Remove decorative repeats or vary the sound asset.")),
+                .with_fix(FixSpec::hint(
+                    "Remove decorative repeats or vary the sound asset.",
+                )),
             );
         }
     }

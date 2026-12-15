@@ -5,19 +5,20 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kino_ops::{apply_operations, OperationContext};
+use kino_ops::{OperationContext, apply_operations};
 use kino_parity::{assert_json_approx_eq, js_reference_root};
-use kino_schema::{create_document, create_layer_with_id, create_scene_with_id, LayerType};
+use kino_schema::{LayerType, create_document, create_layer_with_id, create_scene_with_id};
 use kino_store::tokio::runtime::Runtime;
 use kino_store::{
-    current_turn, global_perf_counters, AgentStateStore, ApplyOperationsInput, CommentActor,
-    NewCommentInput, PerfSnapshot, ProjectStore, SaveEasingInput, StoreError, UpdateProjectOptions,
+    AgentStateStore, ApplyOperationsInput, CommentActor, NewCommentInput, PerfSnapshot,
+    ProjectStore, SaveEasingInput, StoreError, UpdateProjectOptions, current_turn,
+    global_perf_counters,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static PERF_COUNTER_GUARD: Mutex<()> = Mutex::new(());
@@ -31,10 +32,8 @@ impl TempDir {
             .expect("system clock")
             .as_nanos();
         let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "{prefix}-{}-{nanos}-{seq}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{seq}", std::process::id()));
         fs::create_dir_all(&dir).expect("create isolated temp dir");
         Self(dir)
     }
@@ -219,7 +218,9 @@ console.log(JSON.stringify({
             }
         ]);
 
-        let apply_closure = |doc: &kino_schema::Document, ops: &Value| -> Result<kino_schema::Document, StoreError> {
+        let apply_closure = |doc: &kino_schema::Document,
+                             ops: &Value|
+         -> Result<kino_schema::Document, StoreError> {
             let slice = ops
                 .as_array()
                 .ok_or_else(|| StoreError::invalid_request("operations must be array"))?;
@@ -364,8 +365,13 @@ console.log(JSON.stringify({
         .collect();
     assert!(text_effect_ids.contains(&text_effect_id.as_str()));
 
-    assert_json_approx_eq(&verified["document"], &rust_doc_after_ops, 1e-6, "roundtrip_doc")
-        .expect("Node reload of Rust-updated document must match 100%");
+    assert_json_approx_eq(
+        &verified["document"],
+        &rust_doc_after_ops,
+        1e-6,
+        "roundtrip_doc",
+    )
+    .expect("Node reload of Rust-updated document must match 100%");
 }
 
 #[test]

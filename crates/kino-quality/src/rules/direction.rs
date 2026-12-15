@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use kino_schema::{CueKind, VideoType};
 
 use crate::check_view::{
-    area, box_at, fill_colors_at, hex_rgba, intersection, longest_run, luminance, paint_colors,
-    runs, CheckView, ViewItem,
+    CheckView, ViewItem, area, box_at, fill_colors_at, hex_rgba, intersection, longest_run,
+    luminance, paint_colors, runs,
 };
 use crate::signatures::{
     layout_distance, layout_moments, same_structure, same_type, structure_alike,
@@ -66,9 +66,10 @@ fn is_logo_item(item: &ViewItem, ctx: &CheckContext<'_>) -> bool {
         .as_ref()
         .and_then(|s| s.logo.as_ref())
         .and_then(|l| l.asset.as_deref())
-        && item.src.as_deref() == Some(asset) {
-            return true;
-        }
+        && item.src.as_deref() == Some(asset)
+    {
+        return true;
+    }
     let l = item.name.to_ascii_lowercase();
     l.contains("logo") || l.contains("wordmark") || l == "mark"
 }
@@ -176,7 +177,10 @@ pub fn check_spine_drift(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
             Finding::new(
                 "spine_drift",
                 Severity::Warn,
-                format!("Second payoff beat at {:.2}s dilutes the climax.", second.from),
+                format!(
+                    "Second payoff beat at {:.2}s dilutes the climax.",
+                    second.from
+                ),
             )
             .with_time(second.from),
         );
@@ -447,7 +451,9 @@ pub fn check_role_font_drift(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
                     .entry(key)
                     .or_insert_with(|| {
                         (
-                            it.font_family.clone().unwrap_or_else(|| "Inter".to_string()),
+                            it.font_family
+                                .clone()
+                                .unwrap_or_else(|| "Inter".to_string()),
                             Vec::new(),
                         )
                     })
@@ -461,13 +467,13 @@ pub fn check_role_font_drift(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
             if !brand_pair && families.len() > 1 {
                 let mut ranked: Vec<(&String, &(String, Vec<&ViewItem>))> =
                     families.iter().collect();
-                ranked.sort_by_key(|a| std::cmp::Reverse(a.1 .1.len()));
+                ranked.sort_by_key(|a| std::cmp::Reverse(a.1.1.len()));
                 let keep = ranked
                     .iter()
                     .find(|(k, _)| brand_keys.contains(k))
                     .unwrap_or(&ranked[0])
                     .1
-                     .0
+                    .0
                     .clone();
                 let keep_key = keep.trim().to_ascii_lowercase();
                 let off: Vec<&ViewItem> = items
@@ -570,17 +576,19 @@ pub fn check_vocabulary_budget(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
         .cloned()
         .collect();
     if !extras.is_empty() {
-        return vec![Finding::new(
-            "vocabulary_budget",
-            Severity::Info,
-            format!(
-                "Techniques outside style.moves vocabulary: {}.",
-                extras.join(", ")
-            ),
-        )
-        .with_fix(FixSpec::hint(
-            "Stick to the declared style.moves vocabulary or update style.moves.",
-        ))];
+        return vec![
+            Finding::new(
+                "vocabulary_budget",
+                Severity::Info,
+                format!(
+                    "Techniques outside style.moves vocabulary: {}.",
+                    extras.join(", ")
+                ),
+            )
+            .with_fix(FixSpec::hint(
+                "Stick to the declared style.moves vocabulary or update style.moves.",
+            )),
+        ];
     }
     Vec::new()
 }
@@ -619,7 +627,9 @@ pub fn check_brand_consistency(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
                 format!("{}x", logos.len()),
                 format!("<= {}x", max_appearances),
             )
-            .with_fix(FixSpec::hint("Limit logo appearances to opener and end card.")),
+            .with_fix(FixSpec::hint(
+                "Limit logo appearances to opener and end card.",
+            )),
         );
     }
 
@@ -637,7 +647,9 @@ pub fn check_brand_consistency(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
                     treatments.len()
                 ),
             )
-            .with_fix(FixSpec::hint("Use one consistent logo asset or lockup treatment.")),
+            .with_fix(FixSpec::hint(
+                "Use one consistent logo asset or lockup treatment.",
+            )),
         );
     }
     out
@@ -678,20 +690,22 @@ pub fn check_accent_budget(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
     if let Some(r) = longest_run(&over_runs) {
         let (start, end, dur) = run_times(view, r);
         if dur > 1.0 {
-            return vec![Finding::new(
-                "accent_budget",
-                Severity::Warn,
-                format!(
-                    "Accent color {} exceeds its {:.0}% frame budget for {:.2}s.",
-                    accent.color,
-                    accent.share * 100.0,
-                    dur
-                ),
-            )
-            .with_span(start, end)
-            .with_fix(FixSpec::hint(
-                "Keep the accent color reserved for focal highlights.",
-            ))];
+            return vec![
+                Finding::new(
+                    "accent_budget",
+                    Severity::Warn,
+                    format!(
+                        "Accent color {} exceeds its {:.0}% frame budget for {:.2}s.",
+                        accent.color,
+                        accent.share * 100.0,
+                        dur
+                    ),
+                )
+                .with_span(start, end)
+                .with_fix(FixSpec::hint(
+                    "Keep the accent color reserved for focal highlights.",
+                )),
+            ];
         }
     }
     Vec::new()
@@ -725,19 +739,21 @@ pub fn check_pacing_jump(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
         let edge = (i + 1) as f64 * 8.0;
         let motivated = view.cues.iter().any(|c| (c.time - edge).abs() <= 1.0);
         if ratio > 3.0 && !motivated {
-            return vec![Finding::new(
-                "pacing_jump",
-                Severity::Info,
-                format!(
-                    "Median shot length jumps {:.1}x around {:.0}s with no cue or story beat.",
-                    ratio, edge
-                ),
-            )
-            .with_time(edge)
-            .with_measured(format!("{:.1}x", ratio), "<= 3.0x")
-            .with_fix(FixSpec::hint(
-                "Motivate major pace shifts with a music cue or story beat.",
-            ))];
+            return vec![
+                Finding::new(
+                    "pacing_jump",
+                    Severity::Info,
+                    format!(
+                        "Median shot length jumps {:.1}x around {:.0}s with no cue or story beat.",
+                        ratio, edge
+                    ),
+                )
+                .with_time(edge)
+                .with_measured(format!("{:.1}x", ratio), "<= 3.0x")
+                .with_fix(FixSpec::hint(
+                    "Motivate major pace shifts with a music cue or story beat.",
+                )),
+            ];
         }
     }
     Vec::new()
@@ -756,8 +772,7 @@ pub fn check_ending_count(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
         .filter(|i| {
             let (s, _) = item_span(view, i);
             s >= start_tail
-                && (is_logo_item(i, ctx)
-                    || matches!(i.role.as_deref(), Some("headline" | "cta")))
+                && (is_logo_item(i, ctx) || matches!(i.role.as_deref(), Some("headline" | "cta")))
         })
         .map(|i| item_span(view, i).0)
         .collect();
@@ -769,20 +784,22 @@ pub fn check_ending_count(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
         }
     }
     if distinct.len() > 2 {
-        return vec![Finding::new(
-            "ending_count",
-            Severity::Warn,
-            format!(
-                "Ending stacks {} separate closing beats after {:.1}s (limit 2).",
-                distinct.len(),
-                start_tail
-            ),
-        )
-        .with_time(distinct[2])
-        .with_measured(format!("{}", distinct.len()), "<= 2")
-        .with_fix(FixSpec::hint(
-            "Consolidate closing titles and logo into one decisive ending beat.",
-        ))];
+        return vec![
+            Finding::new(
+                "ending_count",
+                Severity::Warn,
+                format!(
+                    "Ending stacks {} separate closing beats after {:.1}s (limit 2).",
+                    distinct.len(),
+                    start_tail
+                ),
+            )
+            .with_time(distinct[2])
+            .with_measured(format!("{}", distinct.len()), "<= 2")
+            .with_fix(FixSpec::hint(
+                "Consolidate closing titles and logo into one decisive ending beat.",
+            )),
+        ];
     }
     Vec::new()
 }
@@ -794,9 +811,10 @@ pub fn check_template_end(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Find
     }
     let tail_start = (view.duration - 1.5).max(0.0);
     let idx = view.frame_at((tail_start + view.duration) * 0.5);
-    let has_video = view.items.iter().any(|i| {
-        i.kind == "video" && i.samples.opacity[idx] >= 0.7 && view.covers_frame(i)
-    });
+    let has_video = view
+        .items
+        .iter()
+        .any(|i| i.kind == "video" && i.samples.opacity[idx] >= 0.7 && view.covers_frame(i));
     if has_video {
         return Vec::new();
     }
@@ -818,18 +836,20 @@ pub fn check_template_end(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Find
         let sb = b.font_size.unwrap_or(24.0);
         let big_over_small = (ba.y0 < bb.y0 && sa > sb * 1.25) || (bb.y0 < ba.y0 && sb > sa * 1.25);
         if ac && bc && big_over_small {
-            return vec![Finding::new(
-                "template_end",
-                Severity::Warn,
-                format!(
-                    "Video ends on a generic centered two-line card for the last {:.1}s.",
-                    view.duration - tail_start
-                ),
-            )
-            .with_span(tail_start, view.duration)
-            .with_fix(FixSpec::hint(
-                "Give the ending a distinct composition or resolve over motion.",
-            ))];
+            return vec![
+                Finding::new(
+                    "template_end",
+                    Severity::Warn,
+                    format!(
+                        "Video ends on a generic centered two-line card for the last {:.1}s.",
+                        view.duration - tail_start
+                    ),
+                )
+                .with_span(tail_start, view.duration)
+                .with_fix(FixSpec::hint(
+                    "Give the ending a distinct composition or resolve over motion.",
+                )),
+            ];
         }
     }
     Vec::new()
@@ -862,18 +882,20 @@ pub fn check_story_stall(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
     if let Some(r) = longest_run(&stall_runs) {
         let (start, end, dur) = run_times(view, r);
         if dur > 4.0 {
-            return vec![Finding::new(
-                "story_stall",
-                Severity::Warn,
-                format!(
-                    "No visual picture appears on a dark frame for {:.2}s starting at {:.2}s.",
-                    dur, start
-                ),
-            )
-            .with_span(start, end)
-            .with_fix(FixSpec::hint(
-                "Bring in footage, imagery, or bold graphic motion during the middle stretch.",
-            ))];
+            return vec![
+                Finding::new(
+                    "story_stall",
+                    Severity::Warn,
+                    format!(
+                        "No visual picture appears on a dark frame for {:.2}s starting at {:.2}s.",
+                        dur, start
+                    ),
+                )
+                .with_span(start, end)
+                .with_fix(FixSpec::hint(
+                    "Bring in footage, imagery, or bold graphic motion during the middle stretch.",
+                )),
+            ];
         }
     }
     Vec::new()
@@ -956,19 +978,21 @@ pub fn check_text_only_open(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
         .map(|r| run_times(view, r).2)
         .sum();
     if dur > 3.0 {
-        return vec![Finding::new(
-            "text_only_open",
-            Severity::Warn,
-            format!(
-                "First 4s spend {:.2}s on text alone with no footage or logo (limit 3s).",
-                dur
-            ),
-        )
-        .with_span(0.0, 4.0)
-        .with_measured(format!("{:.2}s", dur), "<= 3.00s")
-        .with_fix(FixSpec::hint(
-            "Introduce footage, product imagery, or logo within the first 3 seconds.",
-        ))];
+        return vec![
+            Finding::new(
+                "text_only_open",
+                Severity::Warn,
+                format!(
+                    "First 4s spend {:.2}s on text alone with no footage or logo (limit 3s).",
+                    dur
+                ),
+            )
+            .with_span(0.0, 4.0)
+            .with_measured(format!("{:.2}s", dur), "<= 3.00s")
+            .with_fix(FixSpec::hint(
+                "Introduce footage, product imagery, or logo within the first 3 seconds.",
+            )),
+        ];
     }
     Vec::new()
 }
@@ -1134,9 +1158,10 @@ pub fn check_type_seen(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
     };
     for entry in ctx.house.iter().take(3) {
         if let Some(prev) = entry.r#type.as_ref()
-            && same_type(&sig, prev) {
-                let matched = type_alike(&sig, prev);
-                return vec![Finding::new(
+            && same_type(&sig, prev)
+        {
+            let matched = type_alike(&sig, prev);
+            return vec![Finding::new(
                     "type_seen",
                     Severity::Warn,
                     format!(
@@ -1151,7 +1176,7 @@ pub fn check_type_seen(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
                 .with_fix(FixSpec::hint(
                     "Pick a fresh typeface, weight, case, or reveal treatment, or waive citing the reference.",
                 ))];
-            }
+        }
     }
     Vec::new()
 }
@@ -1171,17 +1196,19 @@ pub fn check_ending_seen(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
             for hm in &entry.moments {
                 let d = layout_distance(&m.sig, &hm.sig);
                 if d <= 0.12 {
-                    return vec![Finding::new(
-                        "ending_seen",
-                        Severity::Warn,
-                        format!(
-                            "Ending layout at {:.2}s closely repeats \"{}\" (distance {:.3}).",
-                            m.t, entry.name, d
-                        ),
-                    )
-                    .with_time(m.t)
-                    .with_measured(format!("{:.3}", d), "> 0.12")
-                    .with_fix(FixSpec::hint("Design a distinct closing composition."))];
+                    return vec![
+                        Finding::new(
+                            "ending_seen",
+                            Severity::Warn,
+                            format!(
+                                "Ending layout at {:.2}s closely repeats \"{}\" (distance {:.3}).",
+                                m.t, entry.name, d
+                            ),
+                        )
+                        .with_time(m.t)
+                        .with_measured(format!("{:.3}", d), "> 0.12")
+                        .with_fix(FixSpec::hint("Design a distinct closing composition.")),
+                    ];
                 }
             }
         }
@@ -1310,8 +1337,8 @@ pub fn check_reference_closeness(view: &CheckView, ctx: &CheckContext<'_>) -> Ve
                 if !(0.5..=2.0).contains(&scale) {
                     continue;
                 }
-                let matched = (0..6)
-                    .all(|k| (lens[i + k] - fp.shot_lengths[j + k] * scale).abs() <= tol);
+                let matched =
+                    (0..6).all(|k| (lens[i + k] - fp.shot_lengths[j + k] * scale).abs() <= tol);
                 if matched {
                     return vec![Finding::new(
                         "reference_closeness",
@@ -1367,18 +1394,20 @@ pub fn check_shape_guess(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
     }
     let dominant = counts.into_iter().max_by_key(|&(_, c)| c).unwrap();
     if dominant.0 != video_shape && dominant.1 * 2 > total {
-        return vec![Finding::new(
-            "shape_guess",
-            Severity::Warn,
-            format!(
-                "Scene is {} ({:.0}x{:.0}) while most footage ({}/{}) is {}.",
-                video_shape, view.width, view.height, dominant.1, total, dominant.0
-            ),
-        )
-        .with_measured(video_shape, dominant.0)
-        .with_fix(FixSpec::hint(
-            "Match canvas aspect to the footage or confirm plays_on with the user.",
-        ))];
+        return vec![
+            Finding::new(
+                "shape_guess",
+                Severity::Warn,
+                format!(
+                    "Scene is {} ({:.0}x{:.0}) while most footage ({}/{}) is {}.",
+                    video_shape, view.width, view.height, dominant.1, total, dominant.0
+                ),
+            )
+            .with_measured(video_shape, dominant.0)
+            .with_fix(FixSpec::hint(
+                "Match canvas aspect to the footage or confirm plays_on with the user.",
+            )),
+        ];
     }
     Vec::new()
 }

@@ -8,26 +8,25 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kino_schema::{
-    create_document, create_layer_with_id, create_scene_with_id, ApprovalPolicy, LayerType,
-    PieceCanvas, PieceKind, PieceMedia, HISTORY_LIMIT,
+    ApprovalPolicy, HISTORY_LIMIT, LayerType, PieceCanvas, PieceKind, PieceMedia, create_document,
+    create_layer_with_id, create_scene_with_id,
 };
 use kino_store::{
+    Access, AccessRole, AgentStateStore, ApplyOperationsInput, ApprovalAnswer, ApprovalKindSpec,
+    ApprovalRequest, ApprovedRunReply, CachePruner, CommentActor, CommentPatch,
+    CurrentProjectStore, DIR_MODE, DashboardStateStore, DraftRenderPruneOptions, FILE_MODE,
+    HouseMemory, HouseMemoryRecord, MAX_ACTIVE_SHARES_PER_PROJECT, MEDIA_SIDECAR_SUFFIXES,
+    MediaLibrary, MediaRecord, NewCommentInput, PieceFileLimits, PieceStore, ProjectHistory,
+    ProjectStore, ReentrantLock, RenderPruneThrottle, RuntimeInfo, SaveEasingInput, SavePieceInput,
+    SaveTextEffectInput, ShareLinkPayload, ShareStore, TasteLog, UpdateProjectOptions,
     author_id_for_key_hash, comment_key_hash, create_operation_request, default_merge_documents,
     family_of, hide_share_secrets, read_runtime_file, render_stem, same_secret, write_atomic,
-    write_atomic_fast,
-    write_runtime_file, Access, AccessRole, AgentStateStore, ApprovalAnswer, ApprovalKindSpec,
-    ApprovalRequest, ApprovedRunReply, ApplyOperationsInput, CachePruner, CommentActor,
-    CommentPatch, CurrentProjectStore, DashboardStateStore, DraftRenderPruneOptions, HouseMemory,
-    HouseMemoryRecord, MediaLibrary, MediaRecord, NewCommentInput, PieceFileLimits, PieceStore,
-    ProjectHistory, ProjectStore, ReentrantLock, RenderPruneThrottle, RuntimeInfo, SaveEasingInput,
-    SavePieceInput, SaveTextEffectInput, ShareLinkPayload, ShareStore, TasteLog,
-    UpdateProjectOptions, DIR_MODE, FILE_MODE, MAX_ACTIVE_SHARES_PER_PROJECT,
-    MEDIA_SIDECAR_SUFFIXES,
+    write_atomic_fast, write_runtime_file,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -107,7 +106,10 @@ async fn atomic_io_permissions_and_reentrant_lock() {
         .unwrap()
         .flatten()
         .any(|e| e.file_name().to_string_lossy().ends_with(".tmp"));
-    assert!(!leftover_tmp, "no leftover temp files after write_atomic_fast");
+    assert!(
+        !leftover_tmp,
+        "no leftover temp files after write_atomic_fast"
+    );
 
     let link_target = temp.0.join("fast").join("link.json");
     std::os::unix::fs::symlink(&fast_target, &link_target).expect("create symlink");
@@ -237,16 +239,22 @@ async fn store_crud_merge_receipts_history_cap_and_comments() {
     assert_eq!(merged.conflicts, Some(Vec::new()));
     assert_eq!(merged.entry.revision, 3);
     assert_eq!(merged.entry.document.name, "Spot A Renamed");
-    assert_eq!(merged.entry.document.scenes[0].layers[0].text, "Updated by A");
+    assert_eq!(
+        merged.entry.document.scenes[0].layers[0].text,
+        "Updated by A"
+    );
 
     // Verify `default_merge_documents` delegates to `kino_ops::merge_documents` with conflict reporting
     let mut c_ours = created.document.clone();
     c_ours.scenes[0].layers[0].text = "Ours Text".to_string();
     let mut c_theirs = created.document.clone();
     c_theirs.scenes[0].layers[0].text = "Theirs Text".to_string();
-    let conflict_merge = default_merge_documents(&created.document, &c_ours, &c_theirs)
-        .expect("conflict merge");
-    assert_eq!(conflict_merge.document.scenes[0].layers[0].text, "Ours Text");
+    let conflict_merge =
+        default_merge_documents(&created.document, &c_ours, &c_theirs).expect("conflict merge");
+    assert_eq!(
+        conflict_merge.document.scenes[0].layers[0].text,
+        "Ours Text"
+    );
     assert!(
         !conflict_merge.conflicts.is_empty(),
         "concurrent edit to same text field must report conflict"
@@ -340,17 +348,19 @@ async fn store_crud_merge_receipts_history_cap_and_comments() {
     );
 
     // View link cannot post comments
-    assert!(store
-        .add_comment(
-            "p1",
-            &NewCommentInput {
-                text: "Nope".to_string(),
-                ..Default::default()
-            },
-            &view_actor,
-        )
-        .await
-        .is_err());
+    assert!(
+        store
+            .add_comment(
+                "p1",
+                &NewCommentInput {
+                    text: "Nope".to_string(),
+                    ..Default::default()
+                },
+                &view_actor,
+            )
+            .await
+            .is_err()
+    );
 
     let root_c = store
         .add_comment(
@@ -371,7 +381,10 @@ async fn store_crud_merge_receipts_history_cap_and_comments() {
         )
         .await
         .expect("add comment");
-    assert_eq!(root_c.author_id.as_deref(), Some(expected_author_id.as_str()));
+    assert_eq!(
+        root_c.author_id.as_deref(),
+        Some(expected_author_id.as_str())
+    );
     assert!(
         root_c.author_key_hash.is_none(),
         "public comment must strip authorKeyHash"
@@ -380,18 +393,20 @@ async fn store_crud_merge_receipts_history_cap_and_comments() {
     assert_eq!(root_c.mentions, Some(vec!["Bob".to_string()]));
 
     // Another user cannot edit Alice's text
-    assert!(store
-        .update_comment(
-            "p1",
-            &root_c.id,
-            &CommentPatch {
-                text: Some("Hijack".to_string()),
-                ..Default::default()
-            },
-            &other_actor,
-        )
-        .await
-        .is_err());
+    assert!(
+        store
+            .update_comment(
+                "p1",
+                &root_c.id,
+                &CommentPatch {
+                    text: Some("Hijack".to_string()),
+                    ..Default::default()
+                },
+                &other_actor,
+            )
+            .await
+            .is_err()
+    );
 
     // Alice can edit her own text + clear placement to whole-video
     let edited_c = store
@@ -441,7 +456,10 @@ async fn store_crud_merge_receipts_history_cap_and_comments() {
         })
         .await
         .expect("save easing");
-    let e2 = store.rename_easing(&e.id, "Pop").await.expect("rename easing");
+    let e2 = store
+        .rename_easing(&e.id, "Pop")
+        .await
+        .expect("rename easing");
     assert_eq!(e2.name, "Pop");
     store.delete_easing(&e.id).await.expect("delete easing");
     assert!(store.list_easings().await.unwrap().is_empty());
@@ -499,12 +517,20 @@ async fn store_crud_merge_receipts_history_cap_and_comments() {
         rev = res.entry.revision;
     }
     // Rev 1 should have been pruned; newest archived rev (rev - 1) must exist.
-    assert!(store.get_project_revision("p-hist", 1).await.unwrap().is_none());
-    assert!(store
-        .get_project_revision("p-hist", rev - 1)
-        .await
-        .unwrap()
-        .is_some());
+    assert!(
+        store
+            .get_project_revision("p-hist", 1)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .get_project_revision("p-hist", rev - 1)
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -549,7 +575,13 @@ async fn shares_auth_caching_limit_redaction_and_single_use_links() {
 
     // Wrong secret fails constant-time check
     assert!(!same_secret(&created.token, "wrong-secret"));
-    assert!(shares.authorize("not-a-valid-token").await.unwrap().is_none());
+    assert!(
+        shares
+            .authorize("not-a-valid-token")
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // Redactor tests
     let sample_url = format!("http://127.0.0.1:4781/#share={} ok", created.token);
@@ -577,10 +609,7 @@ async fn shares_auth_caching_limit_redaction_and_single_use_links() {
             desktop_url: None,
         },
     );
-    assert_eq!(
-        shares.pending_links().take("Q1").unwrap().url,
-        sample_url
-    );
+    assert_eq!(shares.pending_links().take("Q1").unwrap().url, sample_url);
     assert!(shares.pending_links().take("Q1").is_none());
 
     // Revoking disables authorization
@@ -597,10 +626,12 @@ async fn shares_auth_caching_limit_redaction_and_single_use_links() {
             .await
             .expect("create within cap");
     }
-    assert!(shares
-        .create("proj-cap", AccessRole::View, "Link 101")
-        .await
-        .is_err());
+    assert!(
+        shares
+            .create("proj-cap", AccessRole::View, "Link 101")
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -641,7 +672,11 @@ async fn media_retention_sidecars_and_piece_zip_security() {
         .await
         .unwrap();
 
-    fs::write(media.media_path(&media_shared_with_piece), b"fake-png-bytes").unwrap();
+    fs::write(
+        media.media_path(&media_shared_with_piece),
+        b"fake-png-bytes",
+    )
+    .unwrap();
     media
         .write_record(
             &media_shared_with_piece,
@@ -697,9 +732,11 @@ async fn media_retention_sidecars_and_piece_zip_security() {
         Some("other-proj".to_string()),
         Some(Uuid::new_v4().to_string()),
     );
-    assert!(media
-        .assert_media_access(&doc_with_media, &other_access, None)
-        .is_err());
+    assert!(
+        media
+            .assert_media_access(&doc_with_media, &other_access, None)
+            .is_err()
+    );
 
     // Delete proj-del: `media_unused` + ALL sidecars + media-frames MUST be removed, while
     // `media_shared_with_piece` MUST be retained because `saved_piece` references it!
@@ -770,7 +807,12 @@ async fn media_retention_sidecars_and_piece_zip_security() {
         z.write_all(b"pwned").unwrap();
         z.finish().unwrap();
     }
-    assert!(pieces2.import_from(&bad_traversal, true, Some(&media2)).await.is_err());
+    assert!(
+        pieces2
+            .import_from(&bad_traversal, true, Some(&media2))
+            .await
+            .is_err()
+    );
 
     // 2) Symlink entry inside ZIP
     let bad_symlink = temp.0.join("symlink.kinopiece");
@@ -783,7 +825,12 @@ async fn media_retention_sidecars_and_piece_zip_security() {
         z.write_all(b"/etc/passwd").unwrap();
         z.finish().unwrap();
     }
-    assert!(pieces2.import_from(&bad_symlink, true, Some(&media2)).await.is_err());
+    assert!(
+        pieces2
+            .import_from(&bad_symlink, true, Some(&media2))
+            .await
+            .is_err()
+    );
 
     // 3) Deflate size cap bomb protection
     let tiny_limits = PieceFileLimits {
@@ -791,8 +838,9 @@ async fn media_retention_sidecars_and_piece_zip_security() {
         max_total_bytes: 2048,
         ..Default::default()
     };
-    let pieces_strict = PieceStore::new(temp2.0.join("pieces-strict"), temp2.0.join("media-strict"))
-        .with_limits(tiny_limits);
+    let pieces_strict =
+        PieceStore::new(temp2.0.join("pieces-strict"), temp2.0.join("media-strict"))
+            .with_limits(tiny_limits);
     let bomb_zip = temp.0.join("bomb.kinopiece");
     {
         let mid = format!("{}.bin", Uuid::new_v4());
@@ -813,7 +861,12 @@ async fn media_retention_sidecars_and_piece_zip_security() {
         z.write_all(&vec![0u8; 4096]).unwrap(); // Deflates small, unpacks > 100 B cap!
         z.finish().unwrap();
     }
-    assert!(pieces_strict.import_from(&bomb_zip, true, None).await.is_err());
+    assert!(
+        pieces_strict
+            .import_from(&bomb_zip, true, None)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -930,10 +983,12 @@ async fn agent_state_lru_rotation_current_house_and_taste() {
     // TasteLog byte cap trim (down to 75% when adding would exceed cap)
     let taste = TasteLog::with_max_bytes(temp.0.join("taste"), 200);
     for i in 0..10 {
-        assert!(taste
-            .append(&json!({ "v": 1, "round": format!("r{i}"), "pick": "a" }))
-            .await
-            .unwrap());
+        assert!(
+            taste
+                .append(&json!({ "v": 1, "round": format!("r{i}"), "pick": "a" }))
+                .await
+                .unwrap()
+        );
     }
     let taste_size = fs::metadata(taste.file()).unwrap().len();
     assert!(taste_size <= 200, "taste log exceeded cap: {taste_size}");
@@ -1163,16 +1218,23 @@ fn pruners_cover_all_five_bounded_disk_caches() {
     assert!(busy_draft.exists(), "busy job preserved");
     assert!(newest_draft.exists(), "newest draft preserved");
     assert!(final_render.exists(), "final render preserved");
-    assert!(custom_out.exists(), "custom out outside renders dir preserved");
+    assert!(
+        custom_out.exists(),
+        "custom out outside renders dir preserved"
+    );
 
     // Throttled within 1 minute!
-    assert!(throttle
-        .maybe_prune(&pruner.renders_dir(), &opts, 1_030_000)
-        .is_none());
+    assert!(
+        throttle
+            .maybe_prune(&pruner.renders_dir(), &opts, 1_030_000)
+            .is_none()
+    );
     // Allowed after 1 minute!
-    assert!(throttle
-        .maybe_prune(&pruner.renders_dir(), &opts, 1_060_000)
-        .is_some());
+    assert!(
+        throttle
+            .maybe_prune(&pruner.renders_dir(), &opts, 1_060_000)
+            .is_some()
+    );
 
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1182,7 +1244,9 @@ fn pruners_cover_all_five_bounded_disk_caches() {
     // 2. cache/flow (.mkv)
     write_sized_file_with_age(&pruner.flow_dir().join("old.mkv"), 500, 7200);
     write_sized_file_with_age(&pruner.flow_dir().join("new.mkv"), 500, 10);
-    let flow_rep = pruner.prune_flow(Some(600), Some(60 * 60 * 1000), now_ms).unwrap();
+    let flow_rep = pruner
+        .prune_flow(Some(600), Some(60 * 60 * 1000), now_ms)
+        .unwrap();
     assert_eq!(flow_rep.count, 1);
     assert!(!pruner.flow_dir().join("old.mkv").exists());
     assert!(pruner.flow_dir().join("new.mkv").exists());
@@ -1226,7 +1290,9 @@ async fn concurrent_store_mutations_serialize_with_sibling_lock() {
         let s = store.clone();
         handles.push(tokio::spawn(async move {
             let doc = sample_doc(&format!("conc-{i}"), &format!("Concurrent {i}"));
-            s.create_project(doc, None).await.expect("concurrent create");
+            s.create_project(doc, None)
+                .await
+                .expect("concurrent create");
         }));
     }
     for h in handles {
@@ -1276,7 +1342,10 @@ async fn document_media_ids_extracts_all_sources_and_derived_media_carry_drop() 
         json!([{ "type": "lut", "enabled": false, "src": format!("/api/media/{lut_id}") }]),
     );
     let mut ov_fields = BTreeMap::new();
-    ov_fields.insert("src".to_string(), json!(format!("/api/media/{override_id}")));
+    ov_fields.insert(
+        "src".to_string(),
+        json!(format!("/api/media/{override_id}")),
+    );
     let mut ov_map = BTreeMap::new();
     ov_map.insert("child-1".to_string(), ov_fields);
     layer.component_overrides = Some(ov_map);
@@ -1286,8 +1355,18 @@ async fn document_media_ids_extracts_all_sources_and_derived_media_carry_drop() 
     doc.scenes[0].layers.push(gif_layer);
 
     let ids = kino_store::document_media_ids(&doc);
-    for expected in [&img_id, &font_id, &range_font_id, &lut_id, &override_id, &gif_id] {
-        assert!(ids.contains(expected), "missing extracted media ID {expected}");
+    for expected in [
+        &img_id,
+        &font_id,
+        &range_font_id,
+        &lut_id,
+        &override_id,
+        &gif_id,
+    ] {
+        assert!(
+            ids.contains(expected),
+            "missing extracted media ID {expected}"
+        );
     }
 
     // Carry knowledge & drop_made_media
@@ -1331,7 +1410,9 @@ async fn document_media_ids_extracts_all_sources_and_derived_media_carry_drop() 
     assert!(!carried.sidecars.contains(&"peaks".to_string()));
     assert_eq!(carried.record_fields.get("busy"), Some(&json!(0.4)));
 
-    let dropped = lib.drop_made_media(std::slice::from_ref(&src_id)).expect("drop");
+    let dropped = lib
+        .drop_made_media(std::slice::from_ref(&src_id))
+        .expect("drop");
     assert_eq!(dropped, vec![src_id.clone()]);
     assert!(!lib.media_path(&src_id).exists());
     assert!(!lib.sidecar_path(&src_id, ".people-v1").exists());

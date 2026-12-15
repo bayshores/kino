@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use kino_schema::{create_document, create_layer_with_id, create_scene_with_id, LayerType};
+use kino_schema::{LayerType, create_document, create_layer_with_id, create_scene_with_id};
 use kino_store::{
-    current_turn, global_perf_counters, AgentStateStore, PerfSnapshot, ProjectStore,
-    UpdateProjectOptions,
+    AgentStateStore, PerfSnapshot, ProjectStore, UpdateProjectOptions, current_turn,
+    global_perf_counters,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -72,7 +72,10 @@ async fn run_call_costs(project_count: usize) -> BTreeMap<String, PerfSnapshot> 
         rect.height = 200.0;
         scene.layers = vec![title, rect];
         doc.scenes = vec![scene];
-        store.create_project(doc, None).await.expect("create project");
+        store
+            .create_project(doc, None)
+            .await
+            .expect("create project");
     }
 
     // Warmup calls: establish initial cached state and first agent state file, matching JS test.
@@ -95,7 +98,12 @@ async fn run_call_costs(project_count: usize) -> BTreeMap<String, PerfSnapshot> 
         .expect("p0 exists");
     p0.document.scenes[0].layers[1].x = 110.0;
     store
-        .update_project("p0", p0.document, p0.revision, UpdateProjectOptions::default())
+        .update_project(
+            "p0",
+            p0.document,
+            p0.revision,
+            UpdateProjectOptions::default(),
+        )
         .await
         .expect("warmup edit");
 
@@ -109,10 +117,7 @@ async fn run_call_costs(project_count: usize) -> BTreeMap<String, PerfSnapshot> 
         let _ = store.get_project("p0").await.expect("status get");
         let _ = store.list_projects().await.expect("status list");
         // No-op code sync must NOT write to disk.
-        agent_state
-            .update("p0", |_st| {})
-            .await
-            .expect("noop sync");
+        agent_state.update("p0", |_st| {}).await.expect("noop sync");
         // Recording call increments turn counter (1 state write).
         agent_state
             .update("p0", |st| {
@@ -219,7 +224,10 @@ async fn run_call_costs(project_count: usize) -> BTreeMap<String, PerfSnapshot> 
 
 #[tokio::test]
 async fn perf_budget_o1_one_vs_twenty_projects() {
-    let budget_path = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/perf-budget.json"));
+    let budget_path = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/perf-budget.json"
+    ));
     let budget_text = fs::read_to_string(&budget_path).expect("read kino perf-budget.json");
     let budgets: BudgetFile = serde_json::from_str(&budget_text).expect("parse perf-budget.json");
 

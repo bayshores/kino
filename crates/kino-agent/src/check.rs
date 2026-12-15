@@ -3,19 +3,19 @@
 //!
 //! Strictly read-only on `store.json` unless `autoFix: true` is passed and produces safe fix ops.
 
-use kino_ops::{apply_operations, OperationContext};
+use kino_ops::{OperationContext, apply_operations};
 use kino_quality::{
-    check_document, check_scene, create_check_view, fix_ops_for, CheckContext, CheckOptions,
-    CheckReport, CheckViewOptions, Finding, Severity,
+    CheckContext, CheckOptions, CheckReport, CheckViewOptions, Finding, Severity, check_document,
+    check_scene, create_check_view, fix_ops_for,
 };
 use kino_render_gpu::GpuFrameProvider;
 use kino_schema::Document;
 use kino_store::UpdateProjectOptions;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::refs::{assign_codes, code_of, RefKind, RefResolver};
-use crate::types::{AgentError, CallerContext, ToolResponse};
 use crate::AgentService;
+use crate::refs::{RefKind, RefResolver, assign_codes, code_of};
+use crate::types::{AgentError, CallerContext, ToolResponse};
 
 fn resolve_project_id(
     svc: &AgentService,
@@ -126,7 +126,12 @@ pub async fn handle_check(
     } else {
         let saved_focus = state.extra.get("focus").and_then(Value::as_str);
         saved_focus
-            .and_then(|fid| doc.scenes.iter().find(|s| s.id == fid).map(|s| s.id.clone()))
+            .and_then(|fid| {
+                doc.scenes
+                    .iter()
+                    .find(|s| s.id == fid)
+                    .map(|s| s.id.clone())
+            })
             .or_else(|| doc.scenes.first().map(|s| s.id.clone()))
     };
 
@@ -198,7 +203,12 @@ pub async fn handle_check(
     {
         vec![svc.cached_data_check(&project_id, rev, &doc, scene, options.sample_fps)?]
     } else {
-        run_reports(&doc, target_scene_id.as_deref(), &options, gpu_provider.as_ref())?
+        run_reports(
+            &doc,
+            target_scene_id.as_deref(),
+            &options,
+            gpu_provider.as_ref(),
+        )?
     };
 
     // Optional `autoFix`: collect safe auto-fix ops and apply them atomically.

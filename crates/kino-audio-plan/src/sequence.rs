@@ -5,14 +5,14 @@ use std::collections::{BTreeMap, HashSet};
 use kino_anim::{create_component_instance, normalize_easing};
 use kino_schema::limits::{MAX_TIME, SCENE_GAP};
 use kino_schema::{
-    create_scene, create_scene_with_id, Animation, ComponentVisibility, Document, EasingSpec,
-    EffectAnimation, KeepStill, Paint, Scene,
+    Animation, ComponentVisibility, Document, EasingSpec, EffectAnimation, KeepStill, Paint, Scene,
+    create_scene, create_scene_with_id,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::common::{make_timed_animation, make_visibility_anim, new_id, round3};
 use crate::AudioPlanError;
+use crate::common::{make_timed_animation, make_visibility_anim, new_id, round3};
 
 pub const TRANSITIONS: &[&str] = &["cut", "crossfade", "push", "wipe", "zoom", "whip", "spin"];
 pub const TRANSITION_DIRECTIONS: &[&str] = &["left", "right", "up", "down"];
@@ -146,10 +146,16 @@ fn own_knob_names(kind: &str) -> &'static [&'static str] {
     }
 }
 
-fn validate_wipe_fields(knobs: &BTreeMap<String, Value>, label: &str) -> Result<(), AudioPlanError> {
+fn validate_wipe_fields(
+    knobs: &BTreeMap<String, Value>,
+    label: &str,
+) -> Result<(), AudioPlanError> {
     if let Some(shape) = knobs.get("shape") {
         let ok = shape.as_str().is_some_and(|s| {
-            matches!(s, "linear" | "iris" | "radial" | "diamond" | "barn" | "clock")
+            matches!(
+                s,
+                "linear" | "iris" | "radial" | "diamond" | "barn" | "clock"
+            )
         });
         if !ok {
             return Err(fail(format!(
@@ -158,23 +164,35 @@ fn validate_wipe_fields(knobs: &BTreeMap<String, Value>, label: &str) -> Result<
         }
     }
     if let Some(angle) = knobs.get("angle")
-        && !angle.as_f64().is_some_and(|v| v.is_finite() && (-360.0..=360.0).contains(&v)) {
-            return Err(fail(format!("{label}: angle must be -360 to 360.")));
-        }
+        && !angle
+            .as_f64()
+            .is_some_and(|v| v.is_finite() && (-360.0..=360.0).contains(&v))
+    {
+        return Err(fail(format!("{label}: angle must be -360 to 360.")));
+    }
     for key in ["centerX", "centerY"] {
         if let Some(val) = knobs.get(key)
-            && !val.as_f64().is_some_and(|v| v.is_finite() && (0.0..=1.0).contains(&v)) {
-                return Err(fail(format!("{label}: {key} must be 0 to 1.")));
-            }
+            && !val
+                .as_f64()
+                .is_some_and(|v| v.is_finite() && (0.0..=1.0).contains(&v))
+        {
+            return Err(fail(format!("{label}: {key} must be 0 to 1.")));
+        }
     }
     if let Some(ew) = knobs.get("edgeWidth")
-        && !ew.as_f64().is_some_and(|v| v.is_finite() && (0.0..=100.0).contains(&v)) {
-            return Err(fail(format!("{label}: edgeWidth must be 0 to 100.")));
-        }
+        && !ew
+            .as_f64()
+            .is_some_and(|v| v.is_finite() && (0.0..=100.0).contains(&v))
+    {
+        return Err(fail(format!("{label}: edgeWidth must be 0 to 100.")));
+    }
     if let Some(ec) = knobs.get("edgeColor")
-        && !ec.as_str().is_some_and(|s| s.starts_with('#') && (s.len() == 7 || s.len() == 9)) {
-            return Err(fail(format!("{label}: edgeColor must be a hex color.")));
-        }
+        && !ec
+            .as_str()
+            .is_some_and(|s| s.starts_with('#') && (s.len() == 7 || s.len() == 9))
+    {
+        return Err(fail(format!("{label}: edgeColor must be a hex color.")));
+    }
     Ok(())
 }
 
@@ -219,8 +237,8 @@ fn normalize_transition(
     }
     let ease = match cfg.ease.or_else(|| fallback.and_then(|fb| fb.ease.clone())) {
         Some(spec) => {
-            let normalized = normalize_easing(&spec)
-                .map_err(|e| fail(format!("{label} ease: {e}.")))?;
+            let normalized =
+                normalize_easing(&spec).map_err(|e| fail(format!("{label} ease: {e}.")))?;
             Some(normalized)
         }
         None => None,
@@ -232,9 +250,9 @@ fn normalize_transition(
     };
     for (key, val) in &cfg.knobs {
         if let Some(Some((lo, hi))) = allowed_knob_range(&kind, key) {
-            let num = val.as_f64().ok_or_else(|| {
-                fail(format!("{label} {key} must be {lo} to {hi}."))
-            })?;
+            let num = val
+                .as_f64()
+                .ok_or_else(|| fail(format!("{label} {key} must be {lo} to {hi}.")))?;
             if !num.is_finite() || num < lo || num > hi {
                 return Err(fail(format!("{label} {key} must be {lo} to {hi}.")));
             }
@@ -503,9 +521,15 @@ fn transition_animations(
         }
         "crossfade" => {
             let mut from = BTreeMap::new();
-            from.insert("opacity".to_string(), json!(if incoming { 0.0 } else { 1.0 }));
+            from.insert(
+                "opacity".to_string(),
+                json!(if incoming { 0.0 } else { 1.0 }),
+            );
             let mut to = BTreeMap::new();
-            to.insert("opacity".to_string(), json!(if incoming { 1.0 } else { 0.0 }));
+            to.insert(
+                "opacity".to_string(),
+                json!(if incoming { 1.0 } else { 0.0 }),
+            );
             vec![Animation::Custom(make_timed_animation(
                 &label, start, t.duration, ease, from, to,
             ))]
@@ -569,36 +593,47 @@ fn transition_animations(
                 .and_then(Value::as_f64)
                 .unwrap_or(WIPE_SOFTNESS);
             let has_shape = WIPE_FIELDS.iter().any(|k| t.knobs.contains_key(*k));
-            let build_reveal = |progress: f64, way: &str, invert: bool, include_edge: bool| -> Value {
-                let mut m = Map::new();
-                m.insert("progress".to_string(), json!(progress));
-                m.insert("direction".to_string(), json!(way));
-                m.insert("softness".to_string(), json!(softness));
-                if has_shape {
-                    for &field in WIPE_FIELDS {
-                        if !include_edge && matches!(field, "edgeColor" | "edgeWidth") {
-                            continue;
+            let build_reveal =
+                |progress: f64, way: &str, invert: bool, include_edge: bool| -> Value {
+                    let mut m = Map::new();
+                    m.insert("progress".to_string(), json!(progress));
+                    m.insert("direction".to_string(), json!(way));
+                    m.insert("softness".to_string(), json!(softness));
+                    if has_shape {
+                        for &field in WIPE_FIELDS {
+                            if !include_edge && matches!(field, "edgeColor" | "edgeWidth") {
+                                continue;
+                            }
+                            if let Some(v) = t.knobs.get(field) {
+                                m.insert(field.to_string(), v.clone());
+                            }
                         }
-                        if let Some(v) = t.knobs.get(field) {
-                            m.insert(field.to_string(), v.clone());
+                        if invert {
+                            m.insert("invert".to_string(), json!(true));
                         }
                     }
-                    if invert {
-                        m.insert("invert".to_string(), json!(true));
-                    }
-                }
-                Value::Object(m)
-            };
+                    Value::Object(m)
+                };
             let mut from = BTreeMap::new();
             let mut to = BTreeMap::new();
             if has_shape {
                 from.insert(
                     "reveal".to_string(),
-                    build_reveal(if incoming { 0.0 } else { 1.0 }, &t.direction, !incoming, incoming),
+                    build_reveal(
+                        if incoming { 0.0 } else { 1.0 },
+                        &t.direction,
+                        !incoming,
+                        incoming,
+                    ),
                 );
                 to.insert(
                     "reveal".to_string(),
-                    build_reveal(if incoming { 1.0 } else { 0.0 }, &t.direction, !incoming, incoming),
+                    build_reveal(
+                        if incoming { 1.0 } else { 0.0 },
+                        &t.direction,
+                        !incoming,
+                        incoming,
+                    ),
                 );
             } else if incoming {
                 from.insert(
@@ -702,7 +737,10 @@ pub fn plan_sequence(
     }
     let width = parts[0].width;
     let height = parts[0].height;
-    if let Some(odd) = parts.iter().find(|s| s.width != width || s.height != height) {
+    if let Some(odd) = parts
+        .iter()
+        .find(|s| s.width != width || s.height != height)
+    {
         return Err(fail(format!(
             "every scene must be {width}x{height} like \"{}\"; \"{}\" is {}x{}.",
             parts[0].name, odd.name, odd.width, odd.height
@@ -718,12 +756,13 @@ pub fn plan_sequence(
     };
     let fallback = normalize_transition(op.transition.as_ref(), Some(&default_cut), "transition")?;
     if let Some(ref list) = op.transitions
-        && list.len() != parts.len() - 1 {
-            return Err(fail(format!(
-                "transitions must list {} transitions, one between each pair of scenes.",
-                parts.len() - 1
-            )));
-        }
+        && list.len() != parts.len() - 1
+    {
+        return Err(fail(format!(
+            "transitions must list {} transitions, one between each pair of scenes.",
+            parts.len() - 1
+        )));
+    }
     let mut transitions = Vec::with_capacity(parts.len() - 1);
     for idx in 0..(parts.len() - 1) {
         let item = op.transitions.as_ref().and_then(|l| l.get(idx));

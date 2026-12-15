@@ -7,25 +7,25 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kino_anim::{
-    component_meta_str, effective_box_style, expand_components, flatten_animations,
-    ExpandComponentsOptions,
+    ExpandComponentsOptions, component_meta_str, effective_box_style, expand_components,
+    flatten_animations,
 };
 use kino_geom::{
-    layer_matrix, pivot_of, resolved_corner_radii, transform_properties, Affine2D, LayerTransform,
-    Point,
+    Affine2D, LayerTransform, Point, layer_matrix, pivot_of, resolved_corner_radii,
+    transform_properties,
 };
 use kino_schema::{
-    create_layer_with_id, Animation, Document, Layer, LayerType, MotionPath, Paint, PathBounds,
-    PlaybackWindow, Scene, StrokeAlign, TextResize, MAX_COORDINATE, MAX_DIMENSION,
-    MAX_PLAYBACK_WINDOWS,
+    Animation, Document, Layer, LayerType, MAX_COORDINATE, MAX_DIMENSION, MAX_PLAYBACK_WINDOWS,
+    MotionPath, Paint, PathBounds, PlaybackWindow, Scene, StrokeAlign, TextResize,
+    create_layer_with_id,
 };
 use kino_text::FontRegistry;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::OpsError;
 use crate::helpers::resize_text_layer_schema;
 use crate::transform::{geometry_of, shift_animation};
-use crate::OpsError;
 
 const MAX_ROTATION: f64 = 360_000.0;
 const MAX_SCALE: f64 = 1_000.0;
@@ -53,20 +53,12 @@ fn label_id(id: &str) -> String {
 
 fn tidy(value: f64) -> f64 {
     let v = (value * 1e12).round() / 1e12;
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
+    if v == 0.0 { 0.0 } else { v }
 }
 
 fn round6(value: f64) -> f64 {
     let v = (value * 1e6).round() / 1e6;
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
+    if v == 0.0 { 0.0 } else { v }
 }
 
 fn snap_edge(value: f64) -> f64 {
@@ -210,10 +202,7 @@ fn children_by_parent(layers: &[Layer]) -> HashMap<Option<&str>, Vec<&Layer>> {
     let mut children: HashMap<Option<&str>, Vec<&Layer>> = HashMap::new();
     children.insert(None, Vec::new());
     for layer in layers {
-        let pid = layer
-            .parent_id
-            .as_deref()
-            .filter(|id| by_id.contains(id));
+        let pid = layer.parent_id.as_deref().filter(|id| by_id.contains(id));
         children.entry(pid).or_default().push(layer);
     }
     children
@@ -323,10 +312,7 @@ pub fn mask_group_coverage(layers: &[Layer]) -> HashMap<String, HashSet<String>>
         let Some(mask_idx) = kids.iter().position(|l| l.id == mask.id) else {
             continue;
         };
-        let above: HashSet<&str> = kids[mask_idx + 1..]
-            .iter()
-            .map(|l| l.id.as_str())
-            .collect();
+        let above: HashSet<&str> = kids[mask_idx + 1..].iter().map(|l| l.id.as_str()).collect();
         let covered: HashSet<String> = layers
             .iter()
             .filter(|l| {
@@ -422,7 +408,9 @@ pub fn check_masks(
         let msg = if b.is_some() {
             format!("Can't {action}: the mask {mask_name} would stop masking {masked_name}. {hint}")
         } else {
-            format!("Can't {action}: the mask {mask_name} would start masking {masked_name}. {hint}")
+            format!(
+                "Can't {action}: the mask {mask_name} would start masking {masked_name}. {hint}"
+            )
         };
         return Err(OpsError::Operation(msg));
     }
@@ -464,7 +452,9 @@ pub fn check_group_masks(
                     "Can't {action}: the mask group {group_name} would use {new_mask} as its mask instead of {old_mask}."
                 )
             } else {
-                format!("Can't {action}: the mask group {group_name} would lose its mask {old_mask}.")
+                format!(
+                    "Can't {action}: the mask group {group_name} would lose its mask {old_mask}."
+                )
             }
         } else {
             let nid = next.unwrap_or("");
@@ -472,7 +462,9 @@ pub fn check_group_masks(
                 .get(nid)
                 .map(|m| label(m))
                 .unwrap_or_else(|| label_id(nid));
-            format!("Can't {action}: the mask group {group_name} would start using {new_mask} as its mask.")
+            format!(
+                "Can't {action}: the mask group {group_name} would start using {new_mask} as its mask."
+            )
         };
         return Err(OpsError::Operation(msg));
     }
@@ -507,9 +499,7 @@ pub fn visible_box_style_effect(layer: &Layer) -> Option<&'static str> {
     if style.fill_enabled && paint_is_visible(&style.fill) {
         return Some("has a fill");
     }
-    if style.stroke_width.is_finite()
-        && style.stroke_width > 0.0
-        && paint_is_visible(&style.stroke)
+    if style.stroke_width.is_finite() && style.stroke_width > 0.0 && paint_is_visible(&style.stroke)
     {
         return Some("has a stroke");
     }
@@ -530,12 +520,7 @@ pub fn group_effect(group: &Layer, masked_ids: &HashSet<String>) -> Option<&'sta
     if group.blur != 0.0 {
         return Some("has blur");
     }
-    if group.shadow.is_some()
-        || group
-            .shadows
-            .as_ref()
-            .is_some_and(|s| !s.is_empty())
-    {
+    if group.shadow.is_some() || group.shadows.as_ref().is_some_and(|s| !s.is_empty()) {
         return Some("has a shadow");
     }
     if group.blend_mode != "normal" && !group.blend_mode.is_empty() {
@@ -727,7 +712,12 @@ pub fn reparent_layer(layer: &Layer, matrix: Affine2D, size: &Layer) -> Result<L
     let width = size.width;
     let height = size.height;
     let [a0, b0, c0, d0, e, f] = matrix.0;
-    let [a, b, c, d] = [snap_entry(a0), snap_entry(b0), snap_entry(c0), snap_entry(d0)];
+    let [a, b, c, d] = [
+        snap_entry(a0),
+        snap_entry(b0),
+        snap_entry(c0),
+        snap_entry(d0),
+    ];
     let animated = animated_keys(layer);
     let same_shape = a == 1.0 && b == 0.0 && c == 0.0 && d == 1.0;
     let determinant = a * d - b * c;
@@ -764,8 +754,16 @@ pub fn reparent_layer(layer: &Layer, matrix: Affine2D, size: &Layer) -> Result<L
 
     enum TurnRule {
         None,
-        Uniform { angle: f64, reflected: f64, stretch: f64 },
-        AxisAligned { turn: f64, along_x: f64, along_y: f64 },
+        Uniform {
+            angle: f64,
+            reflected: f64,
+            stretch: f64,
+        },
+        AxisAligned {
+            turn: f64,
+            along_x: f64,
+            along_y: f64,
+        },
     }
 
     let (turn_rule, base_rot, base_sx, base_sy, base_skew_x, clear_skew_y, transform_angle) =
@@ -887,71 +885,73 @@ pub fn reparent_layer(layer: &Layer, matrix: Affine2D, size: &Layer) -> Result<L
         }
     };
 
-    let change_values = |values: &BTreeMap<String, Value>| -> Result<BTreeMap<String, Value>, OpsError> {
-        let mut next = values.clone();
-        let has_x = values.get("x").and_then(Value::as_f64);
-        let has_y = values.get("y").and_then(Value::as_f64);
-        if has_x.is_some() || has_y.is_some() {
-            next.remove("x");
-            next.remove("y");
-            if straight {
-                if let Some(vx) = has_x {
-                    next.insert("x".to_string(), Value::from(move_center(vx, 0.0).0));
-                }
-                if let Some(vy) = has_y {
-                    next.insert("y".to_string(), Value::from(move_center(0.0, vy).1));
-                }
-            } else if turned {
-                if let Some(vy) = has_y {
-                    next.insert("x".to_string(), Value::from(move_center(0.0, vy).0));
-                }
-                if let Some(vx) = has_x {
-                    next.insert("y".to_string(), Value::from(move_center(vx, 0.0).1));
-                }
-            } else {
-                let x = match has_x {
-                    Some(v) => v,
-                    None => {
-                        if animated.contains("x") {
-                            return Err(OpsError::Operation(format!(
-                                "{} animates x and y in separate keyframes, which can't keep their path when it moves into a rotated group. Animate x and y together first.",
-                                label(layer)
-                            )));
-                        }
-                        layer.x
+    let change_values =
+        |values: &BTreeMap<String, Value>| -> Result<BTreeMap<String, Value>, OpsError> {
+            let mut next = values.clone();
+            let has_x = values.get("x").and_then(Value::as_f64);
+            let has_y = values.get("y").and_then(Value::as_f64);
+            if has_x.is_some() || has_y.is_some() {
+                next.remove("x");
+                next.remove("y");
+                if straight {
+                    if let Some(vx) = has_x {
+                        next.insert("x".to_string(), Value::from(move_center(vx, 0.0).0));
                     }
-                };
-                let y = match has_y {
-                    Some(v) => v,
-                    None => {
-                        if animated.contains("y") {
-                            return Err(OpsError::Operation(format!(
-                                "{} animates x and y in separate keyframes, which can't keep their path when it moves into a rotated group. Animate x and y together first.",
-                                label(layer)
-                            )));
-                        }
-                        layer.y
+                    if let Some(vy) = has_y {
+                        next.insert("y".to_string(), Value::from(move_center(0.0, vy).1));
                     }
-                };
-                let (nx, ny) = move_center(x, y);
-                next.insert("x".to_string(), Value::from(nx));
-                next.insert("y".to_string(), Value::from(ny));
+                } else if turned {
+                    if let Some(vy) = has_y {
+                        next.insert("x".to_string(), Value::from(move_center(0.0, vy).0));
+                    }
+                    if let Some(vx) = has_x {
+                        next.insert("y".to_string(), Value::from(move_center(vx, 0.0).1));
+                    }
+                } else {
+                    let x = match has_x {
+                        Some(v) => v,
+                        None => {
+                            if animated.contains("x") {
+                                return Err(OpsError::Operation(format!(
+                                    "{} animates x and y in separate keyframes, which can't keep their path when it moves into a rotated group. Animate x and y together first.",
+                                    label(layer)
+                                )));
+                            }
+                            layer.x
+                        }
+                    };
+                    let y = match has_y {
+                        Some(v) => v,
+                        None => {
+                            if animated.contains("y") {
+                                return Err(OpsError::Operation(format!(
+                                    "{} animates x and y in separate keyframes, which can't keep their path when it moves into a rotated group. Animate x and y together first.",
+                                    label(layer)
+                                )));
+                            }
+                            layer.y
+                        }
+                    };
+                    let (nx, ny) = move_center(x, y);
+                    next.insert("x".to_string(), Value::from(nx));
+                    next.insert("y".to_string(), Value::from(ny));
+                }
             }
-        }
-        for key in ["rotation", "scaleX", "scaleY"] {
-            if let Some(v) = next.get(key).and_then(Value::as_f64)
-                && let Some(mapped) = apply_turn(key, v) {
+            for key in ["rotation", "scaleX", "scaleY"] {
+                if let Some(v) = next.get(key).and_then(Value::as_f64)
+                    && let Some(mapped) = apply_turn(key, v)
+                {
                     next.insert(key.to_string(), Value::from(mapped));
                 }
-        }
-        for key in ["x", "y", "rotation", "scaleX", "scaleY"] {
-            if let Some(v) = next.get(key).and_then(Value::as_f64) {
-                let checked = check_reparent_value(layer, key, v)?;
-                next.insert(key.to_string(), Value::from(checked));
             }
-        }
-        Ok(next)
-    };
+            for key in ["x", "y", "rotation", "scaleX", "scaleY"] {
+                if let Some(v) = next.get(key).and_then(Value::as_f64) {
+                    let checked = check_reparent_value(layer, key, v)?;
+                    next.insert(key.to_string(), Value::from(checked));
+                }
+            }
+            Ok(next)
+        };
 
     let map_pos = |pt: Point| -> Result<Point, OpsError> {
         let (nx, ny) = move_center(pt.x, pt.y);
@@ -1146,8 +1146,7 @@ fn keeps_scale_shape(layer: &Layer) -> bool {
                 if sx.is_none() && sy.is_none() {
                     continue;
                 }
-                let (Some(vx), Some(vy)) =
-                    (sx.and_then(Value::as_f64), sy.and_then(Value::as_f64))
+                let (Some(vx), Some(vy)) = (sx.and_then(Value::as_f64), sy.and_then(Value::as_f64))
                 else {
                     return false;
                 };
@@ -1226,16 +1225,15 @@ fn stretch_layer_internal(
     let (turn, slant, size_x, size_y) = if b.abs() < 1e-12 && c.abs() < 1e-12 && is_even(a, d) {
         (rotation, layer.skew_x, a, a)
     } else {
-        if !own_values_only
-            && let Some(reason) = uneven_problem(&layer, is_component) {
-                return Err(OpsError::UnevenStretch {
-                    message: format!(
-                        "Can't stretch {} more one way than the other: {reason}, which would then play differently. Drag a corner to resize it in proportion, or hold Control while dragging to resize only the group's box.",
-                        label(group)
-                    ),
-                    reason,
-                });
-            }
+        if !own_values_only && let Some(reason) = uneven_problem(&layer, is_component) {
+            return Err(OpsError::UnevenStretch {
+                message: format!(
+                    "Can't stretch {} more one way than the other: {reason}, which would then play differently. Drag a corner to resize it in proportion, or hold Control while dragging to resize only the group's box.",
+                    label(group)
+                ),
+                reason,
+            });
+        }
         let mut zero_box = box_geom.clone();
         zero_box.x = 0.0;
         zero_box.y = 0.0;
@@ -1337,7 +1335,9 @@ fn stretch_layer_internal(
             }
             Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
                 let active = is_active_motion(anim);
-                let update_side = |side: &BTreeMap<String, Value>, skip_pos: bool| -> Result<BTreeMap<String, Value>, OpsError> {
+                let update_side = |side: &BTreeMap<String, Value>,
+                                   skip_pos: bool|
+                 -> Result<BTreeMap<String, Value>, OpsError> {
                     let mut out = side.clone();
                     for (k, v) in side {
                         if skip_pos && (k == "x" || k == "y") {
@@ -1476,14 +1476,7 @@ fn stretch_children(
                 changes.push(changed);
                 if is_group {
                     visit(
-                        &layer.id,
-                        inner[0],
-                        inner[1],
-                        children,
-                        visited,
-                        scenes,
-                        fonts,
-                        group,
+                        &layer.id, inner[0], inner[1], children, visited, scenes, fonts, group,
                         changes,
                     )?;
                 }
@@ -1518,9 +1511,7 @@ pub fn stretch_layer_by(
         .iter()
         .find(|l| l.id == layer_id)
         .filter(|l| l.layer_type != LayerType::Audio)
-        .ok_or_else(|| {
-            OpsError::Operation(format!("Visual layer {layer_id} was not found."))
-        })?;
+        .ok_or_else(|| OpsError::Operation(format!("Visual layer {layer_id} was not found.")))?;
     if !matrix.is_finite() {
         return Err(OpsError::Operation(
             "A stretch needs a finite affine matrix.".to_string(),
@@ -1589,10 +1580,9 @@ pub fn resize_group(
         let corner = to_resized
             .multiply(layer_matrix_of(group))
             .transform_point(0.0, 0.0);
-        for child in layers
-            .iter()
-            .filter(|l| l.parent_id.as_deref() == Some(group.id.as_str()) && l.layer_type != LayerType::Audio)
-        {
+        for child in layers.iter().filter(|l| {
+            l.parent_id.as_deref() == Some(group.id.as_str()) && l.layer_type != LayerType::Audio
+        }) {
             let mut moved = child.clone();
             moved.x = check_group_position(child, child.x + corner.x)?;
             moved.y = check_group_position(child, child.y + corner.y)?;
@@ -1623,25 +1613,31 @@ pub fn resize_group(
 // Group and Ungroup (`engine/grouping.js`)
 // ---------------------------------------------------------------------------
 
-fn missing_layer_error(document: &Document, scene: &Scene, layer_id: &str, action: &str) -> OpsError {
+fn missing_layer_error(
+    document: &Document,
+    scene: &Scene,
+    layer_id: &str,
+    action: &str,
+) -> OpsError {
     let opts = ExpandComponentsOptions {
         camera: false,
         ..Default::default()
     };
     if let Ok(expanded) = expand_components(document, &scene.id, &opts)
         && let Some(drawn) = expanded.layers.iter().find(|l| l.id == layer_id)
-            && let Some(owner_id) = component_meta_str(drawn, "componentOwnerId") {
-                let owner_name = scene
-                    .layers
-                    .iter()
-                    .find(|l| l.id == owner_id)
-                    .map(label)
-                    .unwrap_or_else(|| label_id(owner_id));
-                return OpsError::Operation(format!(
-                    "Can't {action}: {} is part of the component instance {owner_name}. Edit the main component, or detach the instance first.",
-                    label(drawn)
-                ));
-            }
+        && let Some(owner_id) = component_meta_str(drawn, "componentOwnerId")
+    {
+        let owner_name = scene
+            .layers
+            .iter()
+            .find(|l| l.id == owner_id)
+            .map(label)
+            .unwrap_or_else(|| label_id(owner_id));
+        return OpsError::Operation(format!(
+            "Can't {action}: {} is part of the component instance {owner_name}. Edit the main component, or detach the instance first.",
+            label(drawn)
+        ));
+    }
     OpsError::Operation(format!("Layer {layer_id} was not found."))
 }
 
@@ -1757,13 +1753,14 @@ pub fn group_layers(
 
     // Mask group's own mask cannot be grouped inside it.
     if let Some(pm) = mask_of_group(parent, layers)
-        && roots.iter().any(|r| r.id == pm.id) {
-            return Err(OpsError::Operation(format!(
-                "Can't group: {} is the mask of the mask group {} and must stay its bottom layer. Group the mask group instead.",
-                label(pm),
-                label(parent.unwrap())
-            )));
-        }
+        && roots.iter().any(|r| r.id == pm.id)
+    {
+        return Err(OpsError::Operation(format!(
+            "Can't group: {} is the mask of the mask group {} and must stay its bottom layer. Group the mask group instead.",
+            label(pm),
+            label(parent.unwrap())
+        )));
+    }
 
     // 4. Bounding box in new group's parent space.
     let parent_world = parent
@@ -1810,9 +1807,15 @@ pub fn group_layers(
     }
 
     let min_x = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
-    let max_x = corners.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+    let max_x = corners
+        .iter()
+        .map(|p| p.x)
+        .fold(f64::NEG_INFINITY, f64::max);
     let min_y = corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
-    let max_y = corners.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+    let max_y = corners
+        .iter()
+        .map(|p| p.y)
+        .fold(f64::NEG_INFINITY, f64::max);
 
     let left = snap_edge(min_x);
     let top = snap_edge(min_y);
@@ -1869,7 +1872,13 @@ pub fn group_layers(
         "group",
         "Select the mask and the layer it masks together.",
     )?;
-    check_group_masks(&group_masks(layers), &group_masks(&next), layers, "group", None)?;
+    check_group_masks(
+        &group_masks(layers),
+        &group_masks(&next),
+        layers,
+        "group",
+        None,
+    )?;
     check_mask_sides(
         &mask_group_coverage(layers),
         &mask_group_coverage(&next),
@@ -1887,10 +1896,9 @@ pub fn group_layers(
 fn with_group_windows(group: &Layer, child: &Layer) -> Result<Vec<PlaybackWindow>, OpsError> {
     let mut windows = group.playback_windows.clone();
     for w in &child.playback_windows {
-        if let Some(same) = windows
-            .iter_mut()
-            .find(|item| item.start == w.start && item.end == w.end && item.visibility == w.visibility)
-        {
+        if let Some(same) = windows.iter_mut().find(|item| {
+            item.start == w.start && item.end == w.end && item.visibility == w.visibility
+        }) {
             same.hold |= w.hold;
         } else {
             windows.push(w.clone());
@@ -1928,7 +1936,8 @@ fn clip_changes_nothing(
                 return false;
             }
             if layer.layer_type == LayerType::Audio
-                || (layer.layer_type == LayerType::Group && visible_box_style_effect(layer).is_none())
+                || (layer.layer_type == LayerType::Group
+                    && visible_box_style_effect(layer).is_none())
             {
                 return true;
             }
@@ -2193,9 +2202,11 @@ fn check_mask_group_sides_move(
             if !inside_after {
                 continue;
             }
-            let stayed = by_id_before
-                .get(layer.id.as_str())
-                .is_some_and(|b| ancestors_of(b, &by_id_before).iter().any(|a| a.id == *group_id));
+            let stayed = by_id_before.get(layer.id.as_str()).is_some_and(|b| {
+                ancestors_of(b, &by_id_before)
+                    .iter()
+                    .any(|a| a.id == *group_id)
+            });
             let was_covered = if stayed {
                 covered_before.contains(&layer.id)
             } else {
@@ -2223,7 +2234,9 @@ fn check_mask_group_sides_move(
             let msg = if !stayed {
                 format!("{below} Drop it above the mask instead.")
             } else if was_covered {
-                format!("{below} Keep it above the mask, or drag it out of the mask group to stop masking it.")
+                format!(
+                    "{below} Keep it above the mask, or drag it out of the mask group to stop masking it."
+                )
             } else {
                 format!(
                     "Can't {action}: {} would go above {}, the mask of {}, and start being masked. Keep it below the mask, or move it with mask:true to mask it.",
@@ -2245,7 +2258,13 @@ fn check_mask_pairs(
     moved_ids: &HashSet<String>,
     mask_asked: bool,
 ) -> Result<(), OpsError> {
-    check_group_masks(&group_masks(before), &group_masks(after), before, action, None)?;
+    check_group_masks(
+        &group_masks(before),
+        &group_masks(after),
+        before,
+        action,
+        None,
+    )?;
     check_mask_group_sides_move(before, after, moved_ids, action, mask_asked)?;
     let mut was = mask_targets(before);
     let now = mask_targets(after);
@@ -2626,9 +2645,7 @@ pub fn reorder_layers(
                 filtered
             }
             _ => {
-                let grp = group_id
-                    .as_deref()
-                    .and_then(|gid| by_id.get(gid).copied());
+                let grp = group_id.as_deref().and_then(|gid| by_id.get(gid).copied());
                 let mask = mask_of_group(grp, layers);
                 let split = mask
                     .filter(|m| !chosen.contains(&m.id))

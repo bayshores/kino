@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use kino_schema::{parse_document_value, Document};
+use kino_schema::{Document, parse_document_value};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -318,10 +318,10 @@ pub fn merge_id_order(
         if let (Some(loc), Some(rem)) = (
             local_placements.get(id.as_str()),
             remote_placements.get(id.as_str()),
-        )
-            && loc != rem {
-                conflict_set.insert(id.as_str());
-            }
+        ) && loc != rem
+        {
+            conflict_set.insert(id.as_str());
+        }
     }
     let conflict_ids: Vec<String> = base_order
         .iter()
@@ -543,9 +543,10 @@ fn merge_value(
         let prev = previous.unwrap();
         if preserve_changed_ours
             && let (Some(l), None) = (left, right)
-                && !same_json_value(l, prev) {
-                    return Some(l.clone());
-                }
+            && !same_json_value(l, prev)
+        {
+            return Some(l.clone());
+        }
         let surviving = left.or(right).unwrap();
         if !same_json_value(surviving, prev) {
             conflicts.push(MergeConflict {
@@ -692,16 +693,17 @@ fn merge_entity_map(
             let prev_ent = prev.unwrap();
             if preserve_changed_ours
                 && let (Some(l), None) = (left, right)
-                    && (!same_json_value(&l.source, &prev_ent.source) || l.owner != prev_ent.owner) {
-                        merged.insert(
-                            id.clone(),
-                            MergedEntity {
-                                properties: l.properties.clone(),
-                                owner: l.owner.clone(),
-                            },
-                        );
-                        continue;
-                    }
+                && (!same_json_value(&l.source, &prev_ent.source) || l.owner != prev_ent.owner)
+            {
+                merged.insert(
+                    id.clone(),
+                    MergedEntity {
+                        properties: l.properties.clone(),
+                        owner: l.owner.clone(),
+                    },
+                );
+                continue;
+            }
             if let Some(surviving) = left.or(right) {
                 let props_changed = !same_json_value(
                     &Value::Object(surviving.properties.clone()),
@@ -750,7 +752,9 @@ fn merge_entity_map(
         let owner = if let Some(field) = owner_field_name {
             let mut owner_path = path.clone();
             owner_path.push(field.to_string());
-            let prev_owner = prev.and_then(|p| p.owner.as_ref()).map(|s| Value::String(s.clone()));
+            let prev_owner = prev
+                .and_then(|p| p.owner.as_ref())
+                .map(|s| Value::String(s.clone()));
             let l_owner = l.owner.as_ref().map(|s| Value::String(s.clone()));
             let r_owner = r.owner.as_ref().map(|s| Value::String(s.clone()));
             merge_value(
@@ -913,23 +917,25 @@ pub fn merge_document_values(
     let mut layers_by_scene: HashMap<String, Vec<String>> = HashMap::new();
     for lid in &layer_ids {
         if let Some(ent) = layers.get(lid)
-            && let Some(ref owner) = ent.owner {
-                layers_by_scene
-                    .entry(owner.clone())
-                    .or_default()
-                    .push(lid.clone());
-            }
+            && let Some(ref owner) = ent.owner
+        {
+            layers_by_scene
+                .entry(owner.clone())
+                .or_default()
+                .push(lid.clone());
+        }
     }
 
     let mut anims_by_owner: HashMap<String, Vec<String>> = HashMap::new();
     for aid in &anim_ids {
         if let Some(ent) = animations.get(aid)
-            && let Some(ref owner) = ent.owner {
-                anims_by_owner
-                    .entry(owner.clone())
-                    .or_default()
-                    .push(aid.clone());
-            }
+            && let Some(ref owner) = ent.owner
+        {
+            anims_by_owner
+                .entry(owner.clone())
+                .or_default()
+                .push(aid.clone());
+        }
     }
 
     let indexes = [&before, &local, &remote];
@@ -1101,10 +1107,7 @@ pub fn merge_document_values(
             &mut visiting,
             &mut conflicts,
         )?;
-        scene_obj.insert(
-            "backgroundAnimations".to_string(),
-            Value::Array(bg_anims),
-        );
+        scene_obj.insert("backgroundAnimations".to_string(), Value::Array(bg_anims));
         merged_scenes.push(Value::Object(scene_obj));
     }
 

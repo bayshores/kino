@@ -57,7 +57,11 @@ pub fn eval_node_json(script: &str) -> Result<Value, String> {
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("node exited with {}: {}", output.status, stderr.trim()));
+        return Err(format!(
+            "node exited with {}: {}",
+            output.status,
+            stderr.trim()
+        ));
     }
 
     let stdout = String::from_utf8(output.stdout)
@@ -93,7 +97,11 @@ pub fn eval_node_json_with_stdin(script: &str, input: &Value) -> Result<Value, S
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("node exited with {}: {}", output.status, stderr.trim()));
+        return Err(format!(
+            "node exited with {}: {}",
+            output.status,
+            stderr.trim()
+        ));
     }
 
     let stdout = String::from_utf8(output.stdout)
@@ -104,23 +112,38 @@ pub fn eval_node_json_with_stdin(script: &str, input: &Value) -> Result<Value, S
 
 /// Compare two JSON values recursively, allowing a numeric tolerance `eps` for floating-point
 /// values while requiring exact equality for booleans, strings, nulls, array lengths, and keys.
-pub fn assert_json_approx_eq(left: &Value, right: &Value, eps: f64, path: &str) -> Result<(), String> {
+pub fn assert_json_approx_eq(
+    left: &Value,
+    right: &Value,
+    eps: f64,
+    path: &str,
+) -> Result<(), String> {
     match (left, right) {
         (Value::Null, Value::Null) => Ok(()),
         (Value::Bool(a), Value::Bool(b)) if a == b => Ok(()),
         (Value::String(a), Value::String(b)) if a == b => Ok(()),
         (Value::Number(a), Value::Number(b)) => {
-            let af = a.as_f64().ok_or_else(|| format!("{path}: non-f64 left number {a}"))?;
-            let bf = b.as_f64().ok_or_else(|| format!("{path}: non-f64 right number {b}"))?;
+            let af = a
+                .as_f64()
+                .ok_or_else(|| format!("{path}: non-f64 left number {a}"))?;
+            let bf = b
+                .as_f64()
+                .ok_or_else(|| format!("{path}: non-f64 right number {b}"))?;
             if (af - bf).abs() <= eps {
                 Ok(())
             } else {
-                Err(format!("{path}: number mismatch left={af} right={bf} (eps={eps})"))
+                Err(format!(
+                    "{path}: number mismatch left={af} right={bf} (eps={eps})"
+                ))
             }
         }
         (Value::Array(a), Value::Array(b)) => {
             if a.len() != b.len() {
-                return Err(format!("{path}: array len mismatch left={} right={}", a.len(), b.len()));
+                return Err(format!(
+                    "{path}: array len mismatch left={} right={}",
+                    a.len(),
+                    b.len()
+                ));
             }
             for (idx, (la, rb)) in a.iter().zip(b.iter()).enumerate() {
                 assert_json_approx_eq(la, rb, eps, &format!("{path}[{idx}]"))?;
@@ -129,8 +152,10 @@ pub fn assert_json_approx_eq(left: &Value, right: &Value, eps: f64, path: &str) 
         }
         (Value::Object(a), Value::Object(b)) => {
             if a.len() != b.len() {
-                let mut left_only: Vec<&String> = a.keys().filter(|k| !b.contains_key(*k)).collect();
-                let mut right_only: Vec<&String> = b.keys().filter(|k| !a.contains_key(*k)).collect();
+                let mut left_only: Vec<&String> =
+                    a.keys().filter(|k| !b.contains_key(*k)).collect();
+                let mut right_only: Vec<&String> =
+                    b.keys().filter(|k| !a.contains_key(*k)).collect();
                 left_only.sort();
                 right_only.sort();
                 return Err(format!(

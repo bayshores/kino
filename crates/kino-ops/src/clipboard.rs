@@ -6,19 +6,20 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kino_anim::{
-    animation_tree_entries, expand_components, flatten_animations, is_animation_compatible,
-    ExpandComponentsOptions,
+    ExpandComponentsOptions, animation_tree_entries, expand_components, flatten_animations,
+    is_animation_compatible,
 };
 use kino_schema::{
-    create_scene_with_id, migrate_layers_value, migrate_scene_value, parse_document_value,
-    Animation, Document, Layer, LayerType, MotionPath, Scene, DOCUMENT_VERSION,
-    LETTER_SPACING_LIMIT, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN,
+    Animation, DOCUMENT_VERSION, Document, LETTER_SPACING_LIMIT, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN,
+    Layer, LayerType, MotionPath, Scene, create_scene_with_id, migrate_layers_value,
+    migrate_scene_value, parse_document_value,
 };
 use kino_text::{FontRegistry, FontSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::OpsError;
 use crate::animations::{fresh_animation_ids, map_animation_tree, selected_animation_entries};
 use crate::components::{next_scene_position, override_references, remap_component_overrides};
 use crate::grouping::{
@@ -26,7 +27,6 @@ use crate::grouping::{
     reparent_layer,
 };
 use crate::transform::geometry_of;
-use crate::OpsError;
 
 /// Clipboard envelope schema version (`engine/layerClipboard.js CLIPBOARD_VERSION`).
 pub const CLIPBOARD_VERSION: u32 = 6;
@@ -57,20 +57,12 @@ fn label(layer: &Layer) -> String {
 
 fn round3(value: f64) -> f64 {
     let v = (value * 1000.0).round() / 1000.0;
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
+    if v == 0.0 { 0.0 } else { v }
 }
 
 fn round6(value: f64) -> f64 {
     let v = (value * 1e6).round() / 1e6;
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
+    if v == 0.0 { 0.0 } else { v }
 }
 
 /// Source reference recorded inside a clipboard envelope.
@@ -193,9 +185,7 @@ fn is_media_source(src: &str) -> bool {
     };
     !base.is_empty()
         && !ext.is_empty()
-        && base
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() || c == '-')
+        && base.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
         && ext.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
@@ -315,7 +305,11 @@ fn component_closure(scenes_by_id: &HashMap<&str, &Scene>, layers: &[Layer]) -> 
     found
 }
 
-fn world_placement(layer: &Layer, layers: &[Layer], scenes: &[Scene]) -> Option<ClipboardRootPlacement> {
+fn world_placement(
+    layer: &Layer,
+    layers: &[Layer],
+    scenes: &[Scene],
+) -> Option<ClipboardRootPlacement> {
     layer.parent_id.as_ref()?;
     let size = geometry_of(layer, scenes, None);
     let mat = parent_matrix_of(&size, layers);
@@ -415,11 +409,8 @@ pub fn copy_layers(
         .cloned()
         .collect();
 
-    let scenes_by_id: HashMap<&str, &Scene> = document
-        .scenes
-        .iter()
-        .map(|s| (s.id.as_str(), s))
-        .collect();
+    let scenes_by_id: HashMap<&str, &Scene> =
+        document.scenes.iter().map(|s| (s.id.as_str(), s)).collect();
     let comp_ids = component_closure(&scenes_by_id, &layers);
     let components: Vec<Scene> = comp_ids
         .iter()
@@ -667,8 +658,8 @@ pub fn paste_layers(
 
     // Migrate older clipboard envelopes if version < DOCUMENT_VERSION.
     let copied: Vec<Layer> = if *version < DOCUMENT_VERSION {
-        let raw = serde_json::to_value(env_layers)
-            .map_err(|e| OpsError::Operation(e.to_string()))?;
+        let raw =
+            serde_json::to_value(env_layers).map_err(|e| OpsError::Operation(e.to_string()))?;
         let migrated = migrate_layers_value(raw, *version);
         serde_json::from_value(migrated).map_err(|e| OpsError::Operation(e.to_string()))?
     } else {
@@ -679,8 +670,8 @@ pub fn paste_layers(
         env_components
             .iter()
             .map(|c| {
-                let raw = serde_json::to_value(c)
-                    .map_err(|e| OpsError::Operation(e.to_string()))?;
+                let raw =
+                    serde_json::to_value(c).map_err(|e| OpsError::Operation(e.to_string()))?;
                 let migrated = migrate_scene_value(raw, *version);
                 serde_json::from_value(migrated).map_err(|e| OpsError::Operation(e.to_string()))
             })
@@ -793,12 +784,10 @@ pub fn paste_layers(
         .collect();
 
     // Link existing main components or add bundled ones once.
-    let target_scenes_map: HashMap<&str, &Scene> = document
-        .scenes
-        .iter()
-        .map(|s| (s.id.as_str(), s))
-        .collect();
-    let mut used_scene_ids: HashSet<String> = document.scenes.iter().map(|s| s.id.clone()).collect();
+    let target_scenes_map: HashMap<&str, &Scene> =
+        document.scenes.iter().map(|s| (s.id.as_str(), s)).collect();
+    let mut used_scene_ids: HashSet<String> =
+        document.scenes.iter().map(|s| s.id.clone()).collect();
     let mut scene_id_map: HashMap<String, String> = HashMap::new();
     let mut added_sources: Vec<Scene> = Vec::new();
 
@@ -903,18 +892,23 @@ pub fn paste_layers(
                     .or_else(|| top_parent(layer));
                 next.animations = layer.animations.iter().map(fresh_animation_ids).collect();
                 if next.layer_type == LayerType::Component
-                    && let Some(ref cid) = layer.component_scene_id {
-                        next.component_scene_id =
-                            Some(scene_id_map.get(cid).cloned().unwrap_or_else(|| cid.clone()));
-                        if let Some(ref ov) = layer.component_overrides {
-                            next.component_overrides = Some(remap_component_overrides(
-                                ov,
-                                cid,
-                                &copied_scenes_ref,
-                                &scene_layer_maps,
-                            ));
-                        }
+                    && let Some(ref cid) = layer.component_scene_id
+                {
+                    next.component_scene_id = Some(
+                        scene_id_map
+                            .get(cid)
+                            .cloned()
+                            .unwrap_or_else(|| cid.clone()),
+                    );
+                    if let Some(ref ov) = layer.component_overrides {
+                        next.component_overrides = Some(remap_component_overrides(
+                            ov,
+                            cid,
+                            &copied_scenes_ref,
+                            &scene_layer_maps,
+                        ));
                     }
+                }
                 next
             })
             .collect()
@@ -968,11 +962,8 @@ pub fn paste_layers(
         .splice(insert_at..insert_at, pasted_layers.clone());
     next_doc.scenes.extend(added_scenes.iter().cloned());
 
-    let next_scenes_ref: HashMap<&str, &Scene> = next_doc
-        .scenes
-        .iter()
-        .map(|s| (s.id.as_str(), s))
-        .collect();
+    let next_scenes_ref: HashMap<&str, &Scene> =
+        next_doc.scenes.iter().map(|s| (s.id.as_str(), s)).collect();
     if component_closure(&next_scenes_ref, &pasted_layers).contains(&target.id) {
         return Err(OpsError::Operation(format!(
             "Can't paste an instance of \u{201C}{}\u{201D} inside that main component.",
@@ -992,11 +983,7 @@ pub fn paste_layers(
             expected_masks.insert(nm.clone(), nt.clone());
         }
     }
-    let validated_target = validated
-        .scenes
-        .iter()
-        .find(|s| s.id == target.id)
-        .unwrap();
+    let validated_target = validated.scenes.iter().find(|s| s.id == target.id).unwrap();
     check_pasted_masks(
         &target.layers,
         &validated_target.layers,
@@ -1255,7 +1242,10 @@ pub fn paste_animations(
         .iter()
         .map(Animation::start)
         .fold(f64::INFINITY, f64::min);
-    let at = time.filter(|t| t.is_finite()).map(|t| t.max(0.0)).unwrap_or(earliest);
+    let at = time
+        .filter(|t| t.is_finite())
+        .map(|t| t.max(0.0))
+        .unwrap_or(earliest);
 
     let mut next_doc = document.clone();
     let target_scene_idx = next_doc
@@ -1334,29 +1324,28 @@ pub fn paste_animations(
                 ));
             }
             if reason.is_none()
-                && let Ok(flat) = flatten_animations(std::slice::from_ref(&rebased), false) {
-                    for leaf in &flat {
-                        match leaf {
-                            Animation::Hide(v) | Animation::Show(v)
-                                if v.start > scene.duration =>
-                            {
-                                reason = Some(format!(
-                                    "Hide/Show at {} s is past scene end ({} s)",
-                                    v.start, scene.duration
-                                ));
-                                break;
-                            }
-                            Animation::ChangeText(t) if t.start > scene.duration => {
-                                reason = Some(format!(
-                                    "Change text at {} s is past scene end ({} s)",
-                                    t.start, scene.duration
-                                ));
-                                break;
-                            }
-                            _ => {}
+                && let Ok(flat) = flatten_animations(std::slice::from_ref(&rebased), false)
+            {
+                for leaf in &flat {
+                    match leaf {
+                        Animation::Hide(v) | Animation::Show(v) if v.start > scene.duration => {
+                            reason = Some(format!(
+                                "Hide/Show at {} s is past scene end ({} s)",
+                                v.start, scene.duration
+                            ));
+                            break;
                         }
+                        Animation::ChangeText(t) if t.start > scene.duration => {
+                            reason = Some(format!(
+                                "Change text at {} s is past scene end ({} s)",
+                                t.start, scene.duration
+                            ));
+                            break;
+                        }
+                        _ => {}
                     }
                 }
+            }
 
             if let Some(r) = reason {
                 skipped.push(SkippedLayerAnimation {
@@ -1391,7 +1380,9 @@ pub fn paste_animations(
         let msg = skipped
             .first()
             .map(|s| s.reason.clone())
-            .unwrap_or_else(|| "None of the selected layers can take the copied animations.".to_string());
+            .unwrap_or_else(|| {
+                "None of the selected layers can take the copied animations.".to_string()
+            });
         return Err(OpsError::Operation(msg));
     }
 
@@ -1550,8 +1541,7 @@ pub fn paste_replace_layers(
         ));
     }
     let ClipboardEnvelope::Layers {
-        layers: env_layers,
-        ..
+        layers: env_layers, ..
     } = envelope
     else {
         return Err(OpsError::Operation(
@@ -1763,8 +1753,10 @@ pub fn paste_replace_layers(
             .iter()
             .find(|s| s.id == temp_scene_id)
             .unwrap();
-        let copied_desc =
-            with_descendants(&pasted_scratch.layers, std::slice::from_ref(&pasted_root_id));
+        let copied_desc = with_descendants(
+            &pasted_scratch.layers,
+            std::slice::from_ref(&pasted_root_id),
+        );
         let mut replacement_layers: Vec<Layer> = pasted_scratch
             .layers
             .iter()
@@ -1816,9 +1808,10 @@ pub fn paste_replace_layers(
                 Ok(mut res) => {
                     if let Some(s) = res.document.scenes.iter_mut().find(|s| s.id == scene_id)
                         && let Some(root) = s.layers.iter_mut().find(|l| l.id == target.id)
-                            && let Some(last) = root.animations.last_mut() {
-                                restore_anim_id(last, &orig_anim);
-                            }
+                        && let Some(last) = root.animations.last_mut()
+                    {
+                        restore_anim_id(last, &orig_anim);
+                    }
                     with_anims = res.document;
                 }
                 Err(e) => {

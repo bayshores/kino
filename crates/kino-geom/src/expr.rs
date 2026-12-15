@@ -582,12 +582,48 @@ fn eval_bin(op: BinOp, a: f64, b: f64) -> f64 {
         BinOp::Div => a / b,
         BinOp::Mod => a - b * (a / b).floor(),
         BinOp::Pow => a.powf(b),
-        BinOp::Lt => if a < b { 1.0 } else { 0.0 },
-        BinOp::Le => if a <= b { 1.0 } else { 0.0 },
-        BinOp::Gt => if a > b { 1.0 } else { 0.0 },
-        BinOp::Ge => if a >= b { 1.0 } else { 0.0 },
-        BinOp::Eq => if a == b { 1.0 } else { 0.0 },
-        BinOp::Ne => if a != b { 1.0 } else { 0.0 },
+        BinOp::Lt => {
+            if a < b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        BinOp::Le => {
+            if a <= b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        BinOp::Gt => {
+            if a > b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        BinOp::Ge => {
+            if a >= b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        BinOp::Eq => {
+            if a == b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        BinOp::Ne => {
+            if a != b {
+                1.0
+            } else {
+                0.0
+            }
+        }
     }
 }
 
@@ -650,7 +686,13 @@ fn eval_func(func: FuncId, args: &[f64], seed_state: u32) -> f64 {
             }
         }
         FuncId::Sqrt => args[0].sqrt(),
-        FuncId::Step => if args[1] < args[0] { 0.0 } else { 1.0 },
+        FuncId::Step => {
+            if args[1] < args[0] {
+                0.0
+            } else {
+                1.0
+            }
+        }
         FuncId::Tan => args[0].tan(),
     }
 }
@@ -855,7 +897,10 @@ pub fn compile_expression(
     let tree = parser.parse_compare()?;
     if !matches!(parser.peek().kind, TokenKind::End) {
         return Err(err_at(
-            format!("unexpected {}; expected an operator", parser.peek().describe()),
+            format!(
+                "unexpected {}; expected an operator",
+                parser.peek().describe()
+            ),
             parser.peek().at,
         ));
     }
@@ -884,7 +929,10 @@ pub fn compile_expression(
 }
 
 /// Compiles an expression using `STANDARD_EXPR_INPUTS` (`t, frame, fps, duration, width, height, index, count`).
-pub fn compile_standard_expression(source: &str, seed: f64) -> Result<CompiledExpression, GeomError> {
+pub fn compile_standard_expression(
+    source: &str,
+    seed: f64,
+) -> Result<CompiledExpression, GeomError> {
     compile_expression(source, &STANDARD_EXPR_INPUTS, seed)
 }
 
@@ -932,13 +980,21 @@ mod tests {
         let h_neg = compile_expression("hash(-0)", &[], 5.0).unwrap().run(&[]);
         assert_eq!(h_pos, h_neg);
 
-        let n2 = compile_expression("noise(1.25, 2.5)", &[], 7.0).unwrap().run(&[]);
-        let n2d = compile_expression("noise2d(1.25, 2.5)", &[], 7.0).unwrap().run(&[]);
+        let n2 = compile_expression("noise(1.25, 2.5)", &[], 7.0)
+            .unwrap()
+            .run(&[]);
+        let n2d = compile_expression("noise2d(1.25, 2.5)", &[], 7.0)
+            .unwrap()
+            .run(&[]);
         assert_eq!(n2, n2d);
         assert!((0.0..1.0).contains(&n2));
 
-        let n3 = compile_expression("noise(1.25, 2.5, 3.75)", &[], 7.0).unwrap().run(&[]);
-        let n3d = compile_expression("noise3d(1.25, 2.5, 3.75)", &[], 7.0).unwrap().run(&[]);
+        let n3 = compile_expression("noise(1.25, 2.5, 3.75)", &[], 7.0)
+            .unwrap()
+            .run(&[]);
+        let n3d = compile_expression("noise3d(1.25, 2.5, 3.75)", &[], 7.0)
+            .unwrap()
+            .run(&[]);
         assert_eq!(n3, n3d);
         assert!((0.0..1.0).contains(&n3));
     }

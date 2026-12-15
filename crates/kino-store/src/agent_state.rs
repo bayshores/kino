@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::atomic::{
-    append_private, ensure_private_dir, file_stamp, percent_decode_component,
-    percent_encode_component, write_atomic_fast, FileStamp, LruMap, FILE_MODE,
+    FILE_MODE, FileStamp, LruMap, append_private, ensure_private_dir, file_stamp,
+    percent_decode_component, percent_encode_component, write_atomic_fast,
 };
 use crate::error::{StoreError, StoreResult};
 use crate::lock::KeyedSerialQueue;
@@ -448,7 +448,10 @@ impl AgentStateStore {
             .await
     }
 
-    fn write_recent_decks_sync(&self, mut decks: Vec<RecentDeckEntry>) -> StoreResult<Vec<RecentDeckEntry>> {
+    fn write_recent_decks_sync(
+        &self,
+        mut decks: Vec<RecentDeckEntry>,
+    ) -> StoreResult<Vec<RecentDeckEntry>> {
         decks.sort_by(|a, b| b.dealt_at.cmp(&a.dealt_at));
         decks.truncate(RECENT_DECKS_KEPT);
         ensure_private_dir(&self.agent_root)?;
@@ -507,19 +510,21 @@ impl AgentStateStore {
         {
             let inner = self.inner.lock().expect("agent state lock poisoned");
             if let Some((cached_stamp, ref decks)) = inner.recent_decks_cache
-                && cached_stamp == stamp {
-                    return Ok(decks.clone());
-                }
+                && cached_stamp == stamp
+            {
+                return Ok(decks.clone());
+            }
         }
         if let Ok(text) = fs::read_to_string(&self.recent_decks_file)
             && let Ok(parsed) = serde_json::from_str::<RecentDecksFile>(&text)
-                && parsed.version == 1 {
-                    let mut decks = parsed.decks;
-                    decks.truncate(RECENT_DECKS_KEPT);
-                    let mut inner = self.inner.lock().expect("agent state lock poisoned");
-                    inner.recent_decks_cache = Some((stamp, decks.clone()));
-                    return Ok(decks);
-                }
+            && parsed.version == 1
+        {
+            let mut decks = parsed.decks;
+            decks.truncate(RECENT_DECKS_KEPT);
+            let mut inner = self.inner.lock().expect("agent state lock poisoned");
+            inner.recent_decks_cache = Some((stamp, decks.clone()));
+            return Ok(decks);
+        }
         self.seed_recent_decks_sync()
     }
 
@@ -802,7 +807,10 @@ impl CurrentProjectStore {
 pub fn family_of(name: &str) -> String {
     let lower = name.to_ascii_lowercase();
     let without_copy = lower.replace("[copy]", "");
-    let plain = without_copy.split_whitespace().collect::<Vec<_>>().join(" ");
+    let plain = without_copy
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let bytes = plain.as_bytes();
     // Strip trailing `[\s_-]+v?\d+[a-z]?$`
     let mut end = bytes.len();
@@ -946,9 +954,10 @@ impl HouseMemory {
                 continue;
             }
             if let Some(ref fam) = excluded_family
-                && family_of(&record.name) == *fam {
-                    continue;
-                }
+                && family_of(&record.name) == *fam
+            {
+                continue;
+            }
             found.push(record);
         }
         found

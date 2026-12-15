@@ -4,61 +4,61 @@ use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
 
 use kino_schema::{
-    create_document, create_layer, create_scene_with_id, Cue, CueKind, Document, Layer, LayerType,
-    Rhythm,
+    Cue, CueKind, Document, Layer, LayerType, Rhythm, create_document, create_layer,
+    create_scene_with_id,
 };
 
 use crate::beats::{
-    analyze_beats, apply_detect_beats, bar_grid, bar_lines, downbeat_phase, move_beat_cues,
-    BeatAnalysis, DetectBeatsOp, SongSection,
+    BeatAnalysis, DetectBeatsOp, SongSection, analyze_beats, apply_detect_beats, bar_grid,
+    bar_lines, downbeat_phase, move_beat_cues,
 };
 use crate::captions::{
-    apply_add_captions, apply_placeholder_lyrics, caption_look_spec, format_srt, format_vtt,
-    is_caption_cue, page_events, page_script, page_words, parse_srt, parse_synced_lyrics,
-    parse_timestamp, parse_vtt, phrases_of, placeholder_text, placeholders_in, readable_phrases,
-    repair_sung_words, split_into_pages, subtitle_format, sung_lines, wrap_caption, AddCaptionsOp,
-    CaptionBoxOption, DefaultTextMeasurer, SubtitleEvent, SubtitleFormat, SyncedLyricLine,
-    SyncedLyricsInput, SUBTITLE_LIMITS,
+    AddCaptionsOp, CaptionBoxOption, DefaultTextMeasurer, SUBTITLE_LIMITS, SubtitleEvent,
+    SubtitleFormat, SyncedLyricLine, SyncedLyricsInput, apply_add_captions,
+    apply_placeholder_lyrics, caption_look_spec, format_srt, format_vtt, is_caption_cue,
+    page_events, page_script, page_words, parse_srt, parse_synced_lyrics, parse_timestamp,
+    parse_vtt, phrases_of, placeholder_text, placeholders_in, readable_phrases, repair_sung_words,
+    split_into_pages, subtitle_format, sung_lines, wrap_caption,
 };
-use crate::common::{apply_set_cues, cue_slug, CueReplace, SetCueInput, SetCuesOp};
+use crate::common::{CueReplace, SetCueInput, SetCuesOp, apply_set_cues, cue_slug};
 use crate::keep_line::{
-    apply_keep_line, find_line, kept_ranges, lower_kept_line, match_key, KeepLineOp,
-    LINE_DOWN_NAME, LINE_MUTE_NAME, LINE_UP_NAME,
+    KeepLineOp, LINE_DOWN_NAME, LINE_MUTE_NAME, LINE_UP_NAME, apply_keep_line, find_line,
+    kept_ranges, lower_kept_line, match_key,
 };
 use crate::mix::{
-    apply_duck_audio, bed_loudness, cue_rise, duck_depth, duck_stretches, heard_loudness,
-    level_gain, line_evening, line_over_music, line_ways, loudness_over, quiet_share,
-    song_ending_readout, voice_leveling, BedSpec, DuckAudioOp, LineOverMusicInput, LoudnessCurve,
-    MixWindow, DUCK_NAME_DOWN, DUCK_NAME_UP, LINE_EVEN_LU,
+    BedSpec, DUCK_NAME_DOWN, DUCK_NAME_UP, DuckAudioOp, LINE_EVEN_LU, LineOverMusicInput,
+    LoudnessCurve, MixWindow, apply_duck_audio, bed_loudness, cue_rise, duck_depth, duck_stretches,
+    heard_loudness, level_gain, line_evening, line_over_music, line_ways, loudness_over,
+    quiet_share, song_ending_readout, voice_leveling,
 };
 use crate::music::{
-    apply_fit_music, apply_song_move_operation, apply_song_moves, build_music_map, dip_at,
-    fade_length, follow_dip, key_distance, key_of, peak_causes, snap_to_song, song_grid,
     FitMusicOp, PeakPlace, PeakPlayingClip, SongBars, SongMoveActionHint, SongMoveKind, SongMoveOp,
-    SongMoveSpec, SongShape,
+    SongMoveSpec, SongShape, apply_fit_music, apply_song_move_operation, apply_song_moves,
+    build_music_map, dip_at, fade_length, follow_dip, key_distance, key_of, peak_causes,
+    snap_to_song, song_grid,
 };
 use crate::sequence::{
-    apply_add_sequence, plan_sequence, AddSequenceOp, SequenceSceneProps, TransitionConfig,
-    TransitionInput,
+    AddSequenceOp, SequenceSceneProps, TransitionConfig, TransitionInput, apply_add_sequence,
+    plan_sequence,
 };
 use crate::sfx::{
-    apply_place_sounds, catalog_level, centroid_at, centroid_track, classify_effect, duck_offer,
-    effect_room, family_of_sound, heard_text, is_laser_sweep, is_voice_heard, louder_sound,
-    name_and_use, octaves_apart, pick_for_hit, plan_sound_pass, short_of, sound_family,
-    sound_features, sound_placement, themes_called_for, transient_of, visible_actions, voice_words,
     ClipActionEvent, HeardRecord, HitCandidate, PlaceSoundItem, PlaceSoundsOp, PoolSound,
-    SoundFacts, TechniqueUse, WaveformPeaks,
+    SoundFacts, TechniqueUse, WaveformPeaks, apply_place_sounds, catalog_level, centroid_at,
+    centroid_track, classify_effect, duck_offer, effect_room, family_of_sound, heard_text,
+    is_laser_sweep, is_voice_heard, louder_sound, name_and_use, octaves_apart, pick_for_hit,
+    plan_sound_pass, short_of, sound_family, sound_features, sound_placement, themes_called_for,
+    transient_of, visible_actions, voice_words,
 };
 use crate::speech::{
-    apply_cut_speech, caption_words_from_speech, clip_lines, file_words, names_other_language,
-    plain_word, plan_cut_speech, read_clip_sound, shift_scene_ranges, sound_events, sound_moments,
-    speech_flags, speech_pieces, CaptionWord, CutSpeechOp, PausePace, PauseSetting, SoundWindow,
-    TimeSpan, Transcript, TranscriptWord,
+    CaptionWord, CutSpeechOp, PausePace, PauseSetting, SoundWindow, TimeSpan, Transcript,
+    TranscriptWord, apply_cut_speech, caption_words_from_speech, clip_lines, file_words,
+    names_other_language, plain_word, plan_cut_speech, read_clip_sound, shift_scene_ranges,
+    sound_events, sound_moments, speech_flags, speech_pieces,
 };
 use crate::sync::{
+    EnvelopeMatch, MatchOptions, PlaceBrollOp, SYNC_SAMPLE_RATE, ShotSpan, SyncClipsOp, SyncPoint,
     alias_clip_links, apply_place_broll, apply_sync_clips, concept_stems, current_lag,
     footage_cue_time, link_lag, match_envelopes, record_clip_link, stem, sync_envelopes,
-    EnvelopeMatch, MatchOptions, PlaceBrollOp, ShotSpan, SyncClipsOp, SyncPoint, SYNC_SAMPLE_RATE,
 };
 
 fn make_word(text: &str, start: f64, end: f64, p: f64) -> TranscriptWord {
@@ -194,7 +194,9 @@ fn speech_plan_and_apply_cut_speech_splits_non_destructively_and_ripples() {
     let mut badge = create_layer(LayerType::Rectangle);
     badge.id = "r1".to_string();
     badge.name = "Badge".to_string();
-    badge.animations.push(crate::common::make_visibility_anim(true, 4.0));
+    badge
+        .animations
+        .push(crate::common::make_visibility_anim(true, 4.0));
     doc.scenes[0].layers.push(voice);
     doc.scenes[0].layers.push(badge);
 
@@ -239,7 +241,8 @@ fn speech_shift_scene_ranges_shifts_positively() {
     let mut l1 = create_layer(LayerType::Text);
     l1.id = "t1".to_string();
     l1.name = "Title".to_string();
-    l1.animations.push(crate::common::make_visibility_anim(true, 5.0));
+    l1.animations
+        .push(crate::common::make_visibility_anim(true, 5.0));
     doc.scenes[0].layers.push(l1);
     doc.cues = Some(vec![crate::common::make_cue("mark", 6.0, CueKind::Marker)]);
 
@@ -282,14 +285,46 @@ fn speech_sound_events_and_moments_join_and_rank_windows() {
 #[test]
 fn keep_line_fuzzy_matching_handles_punctuation_prefix_repeats_and_cjk() {
     let words = vec![
-        CaptionWord { text: "I".into(), start: 0.0, end: 0.2 },
-        CaptionWord { text: "can't,".into(), start: 0.2, end: 0.5 },
-        CaptionWord { text: "I".into(), start: 0.5, end: 0.7 },
-        CaptionWord { text: "can't,".into(), start: 0.7, end: 1.0 },
-        CaptionWord { text: "I".into(), start: 1.0, end: 1.2 },
-        CaptionWord { text: "can't".into(), start: 1.2, end: 1.5 },
-        CaptionWord { text: "believe".into(), start: 1.5, end: 2.0 },
-        CaptionWord { text: "everything!".into(), start: 2.0, end: 2.5 },
+        CaptionWord {
+            text: "I".into(),
+            start: 0.0,
+            end: 0.2,
+        },
+        CaptionWord {
+            text: "can't,".into(),
+            start: 0.2,
+            end: 0.5,
+        },
+        CaptionWord {
+            text: "I".into(),
+            start: 0.5,
+            end: 0.7,
+        },
+        CaptionWord {
+            text: "can't,".into(),
+            start: 0.7,
+            end: 1.0,
+        },
+        CaptionWord {
+            text: "I".into(),
+            start: 1.0,
+            end: 1.2,
+        },
+        CaptionWord {
+            text: "can't".into(),
+            start: 1.2,
+            end: 1.5,
+        },
+        CaptionWord {
+            text: "believe".into(),
+            start: 1.5,
+            end: 2.0,
+        },
+        CaptionWord {
+            text: "everything!".into(),
+            start: 2.0,
+            end: 2.5,
+        },
     ];
     let m1 = find_line(&words, "I cant believe").unwrap();
     assert_eq!(m1.words.len(), 3);
@@ -305,9 +340,21 @@ fn keep_line_fuzzy_matching_handles_punctuation_prefix_repeats_and_cjk() {
     assert_eq!(m4.words.len(), 3);
 
     let cjk = vec![
-        CaptionWord { text: "今日".into(), start: 0.0, end: 0.4 },
-        CaptionWord { text: "は".into(), start: 0.4, end: 0.5 },
-        CaptionWord { text: "晴れ".into(), start: 0.5, end: 0.9 },
+        CaptionWord {
+            text: "今日".into(),
+            start: 0.0,
+            end: 0.4,
+        },
+        CaptionWord {
+            text: "は".into(),
+            start: 0.4,
+            end: 0.5,
+        },
+        CaptionWord {
+            text: "晴れ".into(),
+            start: 0.5,
+            end: 0.9,
+        },
     ];
     let mcjk = find_line(&cjk, "今日は晴れ").unwrap();
     assert_eq!(mcjk.words.len(), 3);
@@ -351,7 +398,11 @@ fn keep_line_gates_volume_adds_subtitle_ducks_music_and_lowers_receipt() {
     assert!(receipt.ways.is_some());
     assert_eq!(receipt.subtitle.status(), "added");
 
-    let clip_after = doc.scenes[0].layers.iter().find(|l| l.id == "clip1").unwrap();
+    let clip_after = doc.scenes[0]
+        .layers
+        .iter()
+        .find(|l| l.id == "clip1")
+        .unwrap();
     let names: Vec<&str> = clip_after.animations.iter().map(|a| a.name()).collect();
     assert!(names.contains(&LINE_MUTE_NAME));
     assert!(names.contains(&LINE_UP_NAME));
@@ -397,9 +448,18 @@ fn mix_levels_ducking_and_readout_compute_accurate_lufs_and_envelopes() {
     let evening = line_evening(
         &curve,
         &[
-            TimeSpan { start: 0.2, end: 0.7 },
-            TimeSpan { start: 1.0, end: 1.5 },
-            TimeSpan { start: 1.8, end: 2.3 },
+            TimeSpan {
+                start: 0.2,
+                end: 0.7,
+            },
+            TimeSpan {
+                start: 1.0,
+                end: 1.5,
+            },
+            TimeSpan {
+                start: 1.8,
+                end: 2.3,
+            },
         ],
         LINE_EVEN_LU,
     )
@@ -437,9 +497,23 @@ fn mix_levels_ducking_and_readout_compute_accurate_lufs_and_envelopes() {
     )
     .unwrap();
     assert_eq!(duck_res.dips, 1);
-    let song_after = doc.scenes[0].layers.iter().find(|l| l.id == "song").unwrap();
-    assert!(song_after.animations.iter().any(|a| a.name() == DUCK_NAME_DOWN));
-    assert!(song_after.animations.iter().any(|a| a.name() == DUCK_NAME_UP));
+    let song_after = doc.scenes[0]
+        .layers
+        .iter()
+        .find(|l| l.id == "song")
+        .unwrap();
+    assert!(
+        song_after
+            .animations
+            .iter()
+            .any(|a| a.name() == DUCK_NAME_DOWN)
+    );
+    assert!(
+        song_after
+            .animations
+            .iter()
+            .any(|a| a.name() == DUCK_NAME_UP)
+    );
 
     let windows: Vec<MixWindow> = (0..40)
         .map(|i| {
@@ -484,8 +558,7 @@ fn beats_analyze_synthetic_120_bpm_click_track_and_bar_grid() {
             if start + i < total {
                 let env = (-(i as f64) / 220.0).exp();
                 let freq = if beat_idx % 4 == 0 { 120.0 } else { 800.0 };
-                samples[start + i] +=
-                    (amp * env * (2.0 * PI * freq * i as f64 / sr).sin()) as f32;
+                samples[start + i] += (amp * env * (2.0 * PI * freq * i as f64 / sr).sin()) as f32;
             }
         }
     }
@@ -520,7 +593,13 @@ fn beats_analyze_synthetic_120_bpm_click_track_and_bar_grid() {
     .unwrap();
     assert!(res.beats >= 12);
     assert!(doc.rhythm.is_some());
-    assert!(doc.cues.as_ref().unwrap().iter().any(|c| c.kind == CueKind::Beat));
+    assert!(
+        doc.cues
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|c| c.kind == CueKind::Beat)
+    );
 
     let mut starts_before = HashMap::new();
     starts_before.insert("m1".to_string(), 0.0);
@@ -582,7 +661,9 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
         whole: true,
         bars: Some(SongBars {
             lines: bar_times,
-            all: vec![-18.0, -18.0, -16.0, -14.0, -9.0, -9.0, -10.0, -10.0, -16.0, -18.0],
+            all: vec![
+                -18.0, -18.0, -16.0, -14.0, -9.0, -9.0, -10.0, -10.0, -16.0, -18.0,
+            ],
             out: Vec::new(),
             hits: Vec::new(),
             last: None,
@@ -745,8 +826,14 @@ fn sfx_features_classification_families_and_place_sounds() {
     assert!((c_at - 1000).abs() < 150);
     assert!(octaves_apart(1000.0, 2000.0) > 0.99);
     let cands = vec![
-        HitCandidate { id: "dark".into(), centroid: Some(300.0) },
-        HitCandidate { id: "mid".into(), centroid: Some(1050.0) },
+        HitCandidate {
+            id: "dark".into(),
+            centroid: Some(300.0),
+        },
+        HitCandidate {
+            id: "mid".into(),
+            centroid: Some(1050.0),
+        },
     ];
     let picked = pick_for_hit(&cands, 1000.0, &HashMap::new(), None, 2).unwrap();
     assert_eq!(picked.id, "mid");
@@ -785,7 +872,10 @@ fn sfx_features_classification_families_and_place_sounds() {
     let mut found = HashMap::new();
     found.insert(
         "whip-pan".to_string(),
-        vec![TechniqueUse { at: 2.0, item_id: Some("l1".to_string()) }],
+        vec![TechniqueUse {
+            at: 2.0,
+            item_id: Some("l1".to_string()),
+        }],
     );
     let events = vec![ClipActionEvent {
         kind: "impact".to_string(),
@@ -946,14 +1036,25 @@ fn sync_envelopes_matches_time_shifted_signal_and_applies_sync_clips() {
             scene_id: sid,
             layer_id: "cam_b".into(),
             to_id: "cam_a".into(),
-            at: Some(SyncPoint { layer: 2.5, to: 1.0 }),
+            at: Some(SyncPoint {
+                layer: 2.5,
+                to: 1.0,
+            }),
             envelope_match: None,
         },
     )
     .unwrap();
     assert_eq!(receipt.by, "at");
-    let cam_b_after = doc.scenes[0].layers.iter().find(|l| l.id == "cam_b").unwrap();
-    let cam_a_after = doc.scenes[0].layers.iter().find(|l| l.id == "cam_a").unwrap();
+    let cam_b_after = doc.scenes[0]
+        .layers
+        .iter()
+        .find(|l| l.id == "cam_b")
+        .unwrap();
+    let cam_a_after = doc.scenes[0]
+        .layers
+        .iter()
+        .find(|l| l.id == "cam_a")
+        .unwrap();
     assert!((current_lag(cam_b_after, cam_a_after) - 1.5).abs() < 1e-3);
     assert_eq!(
         link_lag(doc.clip_links.as_deref(), "cam_a.mp4", "cam_b.mp4"),
@@ -1006,8 +1107,14 @@ fn broll_footage_cues_set_cues_and_sequence_work_end_to_end() {
     shots.insert(
         "br1".to_string(),
         vec![
-            ShotSpan { start: 0.0, end: 0.8 },
-            ShotSpan { start: 2.0, end: 6.0 },
+            ShotSpan {
+                start: 0.0,
+                end: 0.8,
+            },
+            ShotSpan {
+                start: 2.0,
+                end: 6.0,
+            },
         ],
     );
     let res = apply_place_broll(
@@ -1187,12 +1294,36 @@ fn caption_paging_wrapping_looks_and_apply_add_captions() {
     assert_eq!(script.pages.len(), 2);
 
     let words = vec![
-        CaptionWord { text: "Ship".into(), start: 0.2, end: 0.4 },
-        CaptionWord { text: "fast".into(), start: 0.42, end: 0.6 },
-        CaptionWord { text: "every".into(), start: 0.65, end: 0.85 },
-        CaptionWord { text: "single".into(), start: 0.9, end: 1.1 },
-        CaptionWord { text: "day.".into(), start: 1.15, end: 1.4 },
-        CaptionWord { text: "Now.".into(), start: 2.5, end: 2.8 },
+        CaptionWord {
+            text: "Ship".into(),
+            start: 0.2,
+            end: 0.4,
+        },
+        CaptionWord {
+            text: "fast".into(),
+            start: 0.42,
+            end: 0.6,
+        },
+        CaptionWord {
+            text: "every".into(),
+            start: 0.65,
+            end: 0.85,
+        },
+        CaptionWord {
+            text: "single".into(),
+            start: 0.9,
+            end: 1.1,
+        },
+        CaptionWord {
+            text: "day.".into(),
+            start: 1.15,
+            end: 1.4,
+        },
+        CaptionWord {
+            text: "Now.".into(),
+            start: 2.5,
+            end: 2.8,
+        },
     ];
     let pw = page_words(&words, 30.0, SUBTITLE_LIMITS, None, |_| true).unwrap();
     assert!(!pw.pages.is_empty());
@@ -1221,7 +1352,13 @@ fn caption_paging_wrapping_looks_and_apply_add_captions() {
     assert!(rep_page.pages >= 1);
     assert!(!rep_page.replaced);
     let slug = cue_slug("subs", 80);
-    assert!(doc.cues.as_ref().unwrap().iter().any(|c| is_caption_cue(c, &slug)));
+    assert!(
+        doc.cues
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|c| is_caption_cue(c, &slug))
+    );
 
     let rep_phrase = apply_add_captions(
         &mut doc,
@@ -1244,7 +1381,10 @@ fn caption_paging_wrapping_looks_and_apply_add_captions() {
 
 #[test]
 fn lyrics_placeholders_lrc_parsing_and_whisper_repair() {
-    assert_eq!(placeholder_text("Lyric line 1"), Some("a numbered stand-in"));
+    assert_eq!(
+        placeholder_text("Lyric line 1"),
+        Some("a numbered stand-in")
+    );
     assert_eq!(placeholder_text("Lorem ipsum dolor"), Some("lorem ipsum"));
     assert_eq!(placeholder_text("Timeline"), None);
 
@@ -1255,7 +1395,8 @@ fn lyrics_placeholders_lrc_parsing_and_whisper_repair() {
     ]);
     assert_eq!(ph.len(), 2);
 
-    let lrc = "[ar:Artist]\n[00:01.50]First sung line.\n[00:04.00][00:08.00]Chorus line!\n[00:10.00]♪\n";
+    let lrc =
+        "[ar:Artist]\n[00:01.50]First sung line.\n[00:04.00][00:08.00]Chorus line!\n[00:10.00]♪\n";
     let synced = parse_synced_lyrics(lrc);
     assert_eq!(synced.len(), 3);
     assert_eq!(synced[0].text, "First sung line");
@@ -1267,9 +1408,11 @@ fn lyrics_placeholders_lrc_parsing_and_whisper_repair() {
         .enumerate()
         .map(|(i, w)| make_word(w, i as f64 * 0.4, (i + 1) as f64 * 0.4, 0.95))
         .collect();
-    for (i, w) in ["we", "run", "the", "night", "with", "fire", "now", "forever"]
-        .iter()
-        .enumerate()
+    for (i, w) in [
+        "we", "run", "the", "night", "with", "fire", "now", "forever",
+    ]
+    .iter()
+    .enumerate()
     {
         let s = 3.0 + i as f64 * 0.02;
         bad_words.push(make_word(w, s, s + 0.02, 0.8));
@@ -1291,7 +1434,8 @@ fn lyrics_placeholders_lrc_parsing_and_whisper_repair() {
     t2.id = "t2".into();
     t2.name = "Lyric 2".into();
     t2.text = "Lyric line 2".into();
-    t2.animations.push(crate::common::make_visibility_anim(true, 4.0));
+    t2.animations
+        .push(crate::common::make_visibility_anim(true, 4.0));
     doc.scenes[0].layers.extend([song, t1, t2]);
 
     let receipt = apply_placeholder_lyrics(
@@ -1305,8 +1449,14 @@ fn lyrics_placeholders_lrc_parsing_and_whisper_repair() {
                 title: Some("Track".into()),
                 artist: Some("Band".into()),
                 lines: vec![
-                    SyncedLyricLine { text: "First sung line".into(), start: 1.0 },
-                    SyncedLyricLine { text: "Second sung line".into(), start: 4.5 },
+                    SyncedLyricLine {
+                        text: "First sung line".into(),
+                        start: 1.0,
+                    },
+                    SyncedLyricLine {
+                        text: "Second sung line".into(),
+                        start: 4.5,
+                    },
                 ],
             }),
             ..AddCaptionsOp::default()
@@ -1316,11 +1466,21 @@ fn lyrics_placeholders_lrc_parsing_and_whisper_repair() {
     .unwrap();
     assert_eq!(receipt.replaced, 2);
     assert_eq!(
-        doc.scenes[0].layers.iter().find(|l| l.id == "t1").unwrap().text,
+        doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.id == "t1")
+            .unwrap()
+            .text,
         "First sung line"
     );
     assert_eq!(
-        doc.scenes[0].layers.iter().find(|l| l.id == "t2").unwrap().text,
+        doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.id == "t2")
+            .unwrap()
+            .text,
         "Second sung line"
     );
     let _ = (sung_lines, clip_lines, plain_word);
@@ -1378,10 +1538,12 @@ fn keep_line_dropout_beat_return_and_gain_lift() {
     )
     .unwrap();
     assert!(dropout_res.duck.is_some());
-    assert!(dropout_res
-        .notes
-        .iter()
-        .any(|n| n.contains("downbeat") || n.contains("beat")));
+    assert!(
+        dropout_res
+            .notes
+            .iter()
+            .any(|n| n.contains("downbeat") || n.contains("beat"))
+    );
 
     // 2) lift:"gain" keeps song untouched and sets voice_lift
     let gain_res = apply_keep_line(
@@ -1400,7 +1562,11 @@ fn keep_line_dropout_beat_return_and_gain_lift() {
     )
     .unwrap();
     assert!(gain_res.gain.is_some());
-    let clip_after = doc.scenes[0].layers.iter().find(|l| l.id == "clip1").unwrap();
+    let clip_after = doc.scenes[0]
+        .layers
+        .iter()
+        .find(|l| l.id == "clip1")
+        .unwrap();
     assert!(clip_after.voice_lift.is_some());
 }
 
@@ -1478,11 +1644,31 @@ fn captions_srt_input_and_bold_look_with_hook_and_highlight_look() {
     assert_eq!(rep_srt.pages, 2);
 
     let words = vec![
-        CaptionWord { text: "Ship".into(), start: 0.2, end: 0.5 },
-        CaptionWord { text: "now.".into(), start: 0.6, end: 1.0 },
-        CaptionWord { text: "Zero".into(), start: 2.5, end: 2.9 },
-        CaptionWord { text: "fluff".into(), start: 3.0, end: 3.4 },
-        CaptionWord { text: "here.".into(), start: 3.5, end: 4.0 },
+        CaptionWord {
+            text: "Ship".into(),
+            start: 0.2,
+            end: 0.5,
+        },
+        CaptionWord {
+            text: "now.".into(),
+            start: 0.6,
+            end: 1.0,
+        },
+        CaptionWord {
+            text: "Zero".into(),
+            start: 2.5,
+            end: 2.9,
+        },
+        CaptionWord {
+            text: "fluff".into(),
+            start: 3.0,
+            end: 3.4,
+        },
+        CaptionWord {
+            text: "here.".into(),
+            start: 3.5,
+            end: 4.0,
+        },
     ];
     let rep_bold = apply_add_captions(
         &mut doc,

@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use kino_schema::{
-    parse_piece_value, Piece, PieceCanvas, PieceKind, PieceMedia, MAX_UPLOAD_BYTES,
-    PIECE_DESCRIPTION_MAX, PIECE_FORMAT, PIECE_MAX_MEDIA, PIECE_NAME_MAX, PIECE_VERSION,
+    MAX_UPLOAD_BYTES, PIECE_DESCRIPTION_MAX, PIECE_FORMAT, PIECE_MAX_MEDIA, PIECE_NAME_MAX,
+    PIECE_VERSION, Piece, PieceCanvas, PieceKind, PieceMedia, parse_piece_value,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,9 +18,9 @@ use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::atomic::{ensure_private_dir, write_atomic, FILE_MODE};
+use crate::atomic::{FILE_MODE, ensure_private_dir, write_atomic};
 use crate::error::{StoreError, StoreResult};
-use crate::media::{is_valid_media_id, MediaLibrary, MediaProjectRef, MediaRecord};
+use crate::media::{MediaLibrary, MediaProjectRef, MediaRecord, is_valid_media_id};
 
 /// Strict archive limits for `.kinopiece` imports (`backend/piece-file.mjs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,10 +36,10 @@ impl Default for PieceFileLimits {
     fn default() -> Self {
         Self {
             max_entries: 500,
-            max_media_files: PIECE_MAX_MEDIA, // 400
+            max_media_files: PIECE_MAX_MEDIA,         // 400
             max_media_bytes: MAX_UPLOAD_BYTES as u64, // 100 MiB
-            max_json_bytes: 8 * 1024 * 1024, // 8 MiB
-            max_total_bytes: 400 * 1024 * 1024, // 400 MiB
+            max_json_bytes: 8 * 1024 * 1024,          // 8 MiB
+            max_total_bytes: 400 * 1024 * 1024,       // 400 MiB
         }
     }
 }
@@ -100,7 +100,11 @@ struct PieceFileManifestEntry {
 
 /// One-line summary of a piece matching `engine/piece.js pieceLine`.
 pub fn piece_line(piece: &Piece) -> String {
-    let fonts = piece.media.iter().filter(|m| m.media_type == "font").count();
+    let fonts = piece
+        .media
+        .iter()
+        .filter(|m| m.media_type == "font")
+        .count();
     let files = piece.media.len().saturating_sub(fonts);
     let tail = format!(
         "{}x{}, {}s, {} layer{}, needs {} font{} and {} media",
@@ -153,7 +157,9 @@ fn is_safe_archive_entry_name(name: &str) -> StoreResult<()> {
         || name.starts_with('/')
         || name.contains('\\')
         || name.contains(':')
-        || name.chars().any(|c| (c as u32) <= 0x1F || (c as u32) == 0x7F)
+        || name
+            .chars()
+            .any(|c| (c as u32) <= 0x1F || (c as u32) == 0x7F)
         || name
             .split('/')
             .any(|part| part.is_empty() || part == "." || part == "..")
@@ -171,9 +177,10 @@ fn is_safe_archive_entry_name(name: &str) -> StoreResult<()> {
         return Ok(());
     }
     if let Some(media_id) = name.strip_prefix("media/")
-        && is_valid_media_id(media_id) {
-            return Ok(());
-        }
+        && is_valid_media_id(media_id)
+    {
+        return Ok(());
+    }
     let display: String = name.chars().take(60).collect();
     Err(StoreError::piece(format!(
         "This is not a usable piece file: the entry \"{display}\" is not allowed: a piece file holds piece.json and media/<file> only."
@@ -611,11 +618,12 @@ impl PieceStore {
                 ));
             }
             if let Some(mode) = entry.unix_mode()
-                && (mode & 0o170000) == 0o120000 {
-                    return Err(StoreError::piece(format!(
-                        "This is not a usable piece file: the entry \"{name}\" is a link, which is not accepted."
-                    )));
-                }
+                && (mode & 0o170000) == 0o120000
+            {
+                return Err(StoreError::piece(format!(
+                    "This is not a usable piece file: the entry \"{name}\" is a link, which is not accepted."
+                )));
+            }
             if !matches!(
                 entry.compression(),
                 CompressionMethod::Stored | CompressionMethod::Deflated
@@ -689,7 +697,8 @@ impl PieceStore {
                 }
                 let mut out = Vec::with_capacity(arr.len());
                 for item in arr {
-                    if let Ok(entry) = serde_json::from_value::<PieceFileManifestEntry>(item.clone())
+                    if let Ok(entry) =
+                        serde_json::from_value::<PieceFileManifestEntry>(item.clone())
                     {
                         out.push(entry);
                     }
@@ -810,7 +819,10 @@ impl PieceStore {
                     lib.write_record(&item.id, &record).await?;
                 } else {
                     let rec_bytes = serde_json::to_vec(&record)?;
-                    write_atomic(&self.media_root.join(format!("{}.json", item.id)), &rec_bytes)?;
+                    write_atomic(
+                        &self.media_root.join(format!("{}.json", item.id)),
+                        &rec_bytes,
+                    )?;
                 }
             }
             Ok(())

@@ -5,15 +5,15 @@
 use std::collections::BTreeMap;
 
 use kino_blocks::{
-    apply_transition, backdrop_layers, compose, compose_footage, deal_deck, deck_line, doodle_path,
-    hatch_path, pen_path, place_move_ops, project_seed, remove_move_ops, resolve_move_name,
-    run_move, run_recipe, safe_area, slot_box, splatter_path, style_for, CompositionInput,
-    DealOptions, DoodleOptions, DrawPoint, FootagePlanInput, HatchOptions, MoveContext, PenOptions,
-    PenSample, RecipeContext, SplatterOptions, ALL_MOVE_NAMES, ALL_RECIPE_NAMES, LOOK_NAMES,
-    TRANSITION_NAMES,
+    ALL_MOVE_NAMES, ALL_RECIPE_NAMES, CompositionInput, DealOptions, DoodleOptions, DrawPoint,
+    FootagePlanInput, HatchOptions, LOOK_NAMES, MoveContext, PenOptions, PenSample, RecipeContext,
+    SplatterOptions, TRANSITION_NAMES, apply_transition, backdrop_layers, compose, compose_footage,
+    deal_deck, deck_line, doodle_path, hatch_path, pen_path, place_move_ops, project_seed,
+    remove_move_ops, resolve_move_name, run_move, run_recipe, safe_area, slot_box, splatter_path,
+    style_for,
 };
 use kino_schema::{Document, Scene};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::refs::closest;
@@ -185,7 +185,8 @@ fn expand_move(
     );
 
     if replace_existing || ctx.move_id.is_some() {
-        let (result, ops) = place_move_ops(scene, name, &params, &ctx).map_err(|e| e.to_string())?;
+        let (result, ops) =
+            place_move_ops(scene, name, &params, &ctx).map_err(|e| e.to_string())?;
         Ok(BlockExpansion {
             operations: ops,
             notes: vec![format!(
@@ -522,7 +523,11 @@ fn expand_deal_deck(
         .or(Some(1));
 
     let dealt = deal_deck(&DealOptions {
-        seed: if seed == 0 { project_seed(&doc.id) } else { seed },
+        seed: if seed == 0 {
+            project_seed(&doc.id)
+        } else {
+            seed
+        },
         count,
         prefer_tags,
         exclude_ids,
@@ -585,7 +590,10 @@ fn expand_place(scene: &Scene, obj: &Map<String, Value>) -> Result<BlockExpansio
 
     Ok(BlockExpansion {
         operations: ops,
-        notes: vec![format!("placed {} layer(s) into slot \"{slot}\"", layer_ids.len())],
+        notes: vec![format!(
+            "placed {} layer(s) into slot \"{slot}\"",
+            layer_ids.len()
+        )],
         metadata: Some(json!({
             "slot": slot,
             "box": [rect.x, rect.y, rect.width, rect.height],

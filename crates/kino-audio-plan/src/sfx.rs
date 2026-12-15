@@ -4,17 +4,19 @@
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
-use kino_anim::{media_playback_range, volume_at, MediaPlaybackRange};
-use kino_schema::{create_layer, Animation, Cue, CueKind, Document, Layer, LayerType, Rhythm, Scene};
+use kino_anim::{MediaPlaybackRange, media_playback_range, volume_at};
+use kino_schema::{
+    Animation, Cue, CueKind, Document, Layer, LayerType, Rhythm, Scene, create_layer,
+};
 use serde::{Deserialize, Serialize};
 
+use crate::AudioPlanError;
 use crate::beats::fft;
 use crate::common::{
-    anim_duration, anim_touches_volume, make_volume_anim, round1, round2, round3, round_places,
+    anim_duration, anim_touches_volume, make_volume_anim, round_places, round1, round2, round3,
 };
-use crate::mix::{bed_loudness, heard_loudness, BedSpec, LoudnessCurve};
-use crate::music::{apply_song_move_operation, SongMoveActionHint, SongMoveOp, SongMoveResult};
-use crate::AudioPlanError;
+use crate::mix::{BedSpec, LoudnessCurve, bed_loudness, heard_loudness};
+use crate::music::{SongMoveActionHint, SongMoveOp, SongMoveResult, apply_song_move_operation};
 
 // ---------------------------------------------------------------- sfxFeatures.js
 
@@ -224,7 +226,9 @@ pub fn sound_features(samples: &[f32], sample_rate: f64) -> Option<SoundFeatures
             .min(coarse[i - 2])
             .min(coarse[i - 3])
             .min(coarse[i - 4]);
-        if coarse[i] - floor >= 9.0 && coarse[i] >= coarse_top - 25.0 && (i as isize) - last_chop >= 2
+        if coarse[i] - floor >= 9.0
+            && coarse[i] >= coarse_top - 25.0
+            && (i as isize) - last_chop >= 2
         {
             chops += 1;
             last_chop = i as isize;
@@ -283,10 +287,7 @@ pub fn sound_features(samples: &[f32], sample_rate: f64) -> Option<SoundFeatures
         start += hop as isize;
     }
 
-    let loudest_frame = frames
-        .iter()
-        .map(|f| f.energy)
-        .fold(0.0_f64, f64::max);
+    let loudest_frame = frames.iter().map(|f| f.energy).fold(0.0_f64, f64::max);
     if loudest_frame.is_nan() || loudest_frame <= 0.0 {
         return None;
     }
@@ -491,7 +492,11 @@ pub fn centroid_track(samples: &[f32], sample_rate: f64, step: f64, span: f64) -
             energy += p;
             sum += k as f64 * bin_hz * p;
         }
-        frames.push(((start as f64 + size as f64 / 2.0) / sample_rate, energy, sum));
+        frames.push((
+            (start as f64 + size as f64 / 2.0) / sample_rate,
+            energy,
+            sum,
+        ));
         start += hop;
     }
 
@@ -521,7 +526,10 @@ pub fn centroid_track(samples: &[f32], sample_rate: f64, step: f64, span: f64) -
         });
         n += 1;
     }
-    CentroidTrack { step, centroid: track }
+    CentroidTrack {
+        step,
+        centroid: track,
+    }
 }
 
 /// Look up centroid at `at` seconds (`centroidAt`).
@@ -658,7 +666,9 @@ fn matches_theme(family: &str, text: &str) -> bool {
     match family {
         "game" => has_exact_word(
             &tokens,
-            &["game", "games", "gaming", "arcade", "8-bit", "8bit", "retro", "pixel"],
+            &[
+                "game", "games", "gaming", "arcade", "8-bit", "8bit", "retro", "pixel",
+            ],
         ),
         "sci-fi" => {
             lower.contains("science fiction")
@@ -767,22 +777,50 @@ fn matches_family_words(family: &str, text: &str) -> bool {
     match family {
         "voice" => matches_voice_text(&lower),
         "sci-fi" => {
-            ["laser", "blaster", "sci-fi", "scifi", "spaceship", "alien", "robot", "futuristic", "phaser", "lightsaber"]
-                .iter()
-                .any(|k| lower.contains(k))
+            [
+                "laser",
+                "blaster",
+                "sci-fi",
+                "scifi",
+                "spaceship",
+                "alien",
+                "robot",
+                "futuristic",
+                "phaser",
+                "lightsaber",
+            ]
+            .iter()
+            .any(|k| lower.contains(k))
                 || has_word_prefix(&tokens, &["zap"])
                 || has_exact_word(&tokens, &["pew", "space"])
         }
         "game" => {
-            ["video game", "arcade", "8-bit", "8bit", "power-up", "powerup", "chiptune", "retro game"]
-                .iter()
-                .any(|k| lower.contains(k))
+            [
+                "video game",
+                "arcade",
+                "8-bit",
+                "8bit",
+                "power-up",
+                "powerup",
+                "chiptune",
+                "retro game",
+            ]
+            .iter()
+            .any(|k| lower.contains(k))
                 || has_exact_word(&tokens, &["coin"])
         }
         "cartoon" => {
-            ["cartoon", "boing", "slide whistle", "bonk", "squeak", "comic", "honk"]
-                .iter()
-                .any(|k| lower.contains(k))
+            [
+                "cartoon",
+                "boing",
+                "slide whistle",
+                "bonk",
+                "squeak",
+                "comic",
+                "honk",
+            ]
+            .iter()
+            .any(|k| lower.contains(k))
                 || has_exact_word(&tokens, &["spring", "toy"])
         }
         "whoosh" => {
@@ -791,11 +829,19 @@ fn matches_family_words(family: &str, text: &str) -> bool {
                 .any(|k| lower.contains(k))
                 || has_exact_word(&tokens, &["air", "wind"])
         }
-        "impact" => {
-            ["impact", "boom", "explosion", "thud", "bass drop", "crash", "slam", "thump", "rumble"]
-                .iter()
-                .any(|k| lower.contains(k))
-        }
+        "impact" => [
+            "impact",
+            "boom",
+            "explosion",
+            "thud",
+            "bass drop",
+            "crash",
+            "slam",
+            "thump",
+            "rumble",
+        ]
+        .iter()
+        .any(|k| lower.contains(k)),
         "hit" => {
             ["punch", "slap", "snap", "knock", "drum", "kick", "stab"]
                 .iter()
@@ -803,20 +849,32 @@ fn matches_family_words(family: &str, text: &str) -> bool {
                 || has_exact_word(&tokens, &["hit"])
                 || has_word_prefix(&tokens, &["clap"])
         }
-        "riser" => {
-            ["riser", "rising", "build-up", "buildup", "swell", "crescendo"]
-                .iter()
-                .any(|k| lower.contains(k))
-        }
-        "glitch" => {
-            ["glitch", "stutter", "static", "distort", "digital noise"]
-                .iter()
-                .any(|k| lower.contains(k))
-        }
+        "riser" => [
+            "riser",
+            "rising",
+            "build-up",
+            "buildup",
+            "swell",
+            "crescendo",
+        ]
+        .iter()
+        .any(|k| lower.contains(k)),
+        "glitch" => ["glitch", "stutter", "static", "distort", "digital noise"]
+            .iter()
+            .any(|k| lower.contains(k)),
         "ui" => {
-            ["click", "beep", "notification", "chime", "interface", "button", "bleep", "blip"]
-                .iter()
-                .any(|k| lower.contains(k))
+            [
+                "click",
+                "beep",
+                "notification",
+                "chime",
+                "interface",
+                "button",
+                "bleep",
+                "blip",
+            ]
+            .iter()
+            .any(|k| lower.contains(k))
                 || has_exact_word(&tokens, &["ui", "tap", "pop", "ping", "ding", "bing"])
         }
         "foley" => {
@@ -855,7 +913,11 @@ fn kind_family(kind: &str) -> Option<&'static str> {
 }
 
 /// Score candidate families from words, CLAP top labels, and measured facts (`soundFamily`).
-pub fn sound_family(words: &str, clap: &[(String, f64)], facts: Option<&SoundFacts>) -> &'static str {
+pub fn sound_family(
+    words: &str,
+    clap: &[(String, f64)],
+    facts: Option<&SoundFacts>,
+) -> &'static str {
     let mut points: HashMap<&'static str, f64> = HashMap::new();
     let mut add = |fam: &'static str, amount: f64| {
         *points.entry(fam).or_insert(0.0) += amount;
@@ -870,18 +932,22 @@ pub fn sound_family(words: &str, clap: &[(String, f64)], facts: Option<&SoundFac
     }
     for (rank, (label, score)) in clap.iter().take(3).enumerate() {
         if *score >= CLAP_MIN
-            && let Some(&(_, fam)) = SOUND_LABELS.iter().find(|&&(name, _)| name == label.as_str()) {
-                add(fam, CLAP_POINTS[rank]);
-            }
+            && let Some(&(_, fam)) = SOUND_LABELS
+                .iter()
+                .find(|&&(name, _)| name == label.as_str())
+        {
+            add(fam, CLAP_POINTS[rank]);
+        }
     }
     if let Some(f) = facts {
         if is_laser_sweep(f.tonality, f.fall) {
             add("sci-fi", (f.fall as f64 / 8.0).min(3.0));
         }
         if let Some(kind) = f.kind.as_deref()
-            && let Some(fam) = kind_family(kind) {
-                add(fam, 1.0);
-            }
+            && let Some(fam) = kind_family(kind)
+        {
+            add(fam, 1.0);
+        }
     }
     let mut entries: Vec<(&'static str, f64)> = points.into_iter().collect();
     entries.sort_by(|a, b| {
@@ -897,9 +963,10 @@ pub fn sound_family(words: &str, clap: &[(String, f64)], facts: Option<&SoundFac
 /// Resolve a sound's family from its `heard` record or id/words (`familyOfSound`).
 pub fn family_of_sound(id: &str, words: &str, heard: Option<&HeardRecord>) -> String {
     if let Some(h) = heard
-        && !h.family.is_empty() {
-            return h.family.clone();
-        }
+        && !h.family.is_empty()
+    {
+        return h.family.clone();
+    }
     let combined = format!("{id} {words}");
     for &fam in THEMED_FAMILIES {
         if matches_family_words(fam, &combined) {
@@ -917,8 +984,14 @@ pub fn name_and_use(answer: &str) -> (String, String) {
         .collect();
     let normalized = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let clip = |value: &str, max_chars: usize| -> String {
-        let trimmed = value.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':'));
-        trimmed.chars().take(max_chars).collect::<String>().trim().to_string()
+        let trimmed = value
+            .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':'));
+        trimmed
+            .chars()
+            .take(max_chars)
+            .collect::<String>()
+            .trim()
+            .to_string()
     };
 
     // Strip optional leading "Sound:" / "Sound effect:" / "Name:"
@@ -963,9 +1036,10 @@ pub fn name_and_use(answer: &str) -> (String, String) {
         "used to",
     ] {
         if let Some(pos) = find_word_boundary(&rest_lower, kw)
-            && pos > 0 {
-                cut = Some(cut.map_or(pos, |c| c.min(pos)));
-            }
+            && pos > 0
+        {
+            cut = Some(cut.map_or(pos, |c| c.min(pos)));
+        }
     }
     match cut {
         None => (clip(rest, 60), String::new()),
@@ -1219,14 +1293,16 @@ pub fn visible_actions(
             });
         } else if event.kind == "light"
             && let Some(from) = event.from
-                && from.is_finite() && event.at - from <= LIGHT_FRAMES / fps + 1e-6 {
-                    raw.push(RawAction {
-                        at: event.at,
-                        kind: "flash",
-                        tag: "clip light".to_string(),
-                        layer: event.layer.clone(),
-                    });
-                }
+            && from.is_finite()
+            && event.at - from <= LIGHT_FRAMES / fps + 1e-6
+        {
+            raw.push(RawAction {
+                at: event.at,
+                kind: "flash",
+                tag: "clip light".to_string(),
+                layer: event.layer.clone(),
+            });
+        }
     }
 
     let kind_rank = |k: &str| KIND_ORDER.iter().position(|&x| x == k).unwrap_or(99);
@@ -1341,7 +1417,10 @@ pub fn plan_sound_pass(
     let mut landed: Vec<f64> = effects.to_vec();
 
     for action in actions {
-        if landed.iter().any(|&t| (t - action.at).abs() <= MERGE + 1e-9) {
+        if landed
+            .iter()
+            .any(|&t| (t - action.at).abs() <= MERGE + 1e-9)
+        {
             covered.push(action.clone());
             continue;
         }
@@ -1516,18 +1595,20 @@ pub fn sound_placement(
         for (idx, val_opt) in c.momentary.iter().enumerate() {
             if let Some(val) = *val_opt
                 && val.is_finite()
-                    && val > -70.0
-                    && idx as f64 * step >= media_offset - step / 2.0
-                    && loudest.is_none_or(|(_, best_v)| val > best_v)
-                {
-                    loudest = Some((idx, val));
-                }
+                && val > -70.0
+                && idx as f64 * step >= media_offset - step / 2.0
+                && loudest.is_none_or(|(_, best_v)| val > best_v)
+            {
+                loudest = Some((idx, val));
+            }
         }
     }
 
     let effect = match loudest {
         Some((_, v)) => Some(v),
-        None => peak.filter(|p| p.is_finite()).map(|p| p - PEAK_OVER_MOMENTARY),
+        None => peak
+            .filter(|p| p.is_finite())
+            .map(|p| p - PEAK_OVER_MOMENTARY),
     };
     let middle = match loudest {
         Some((idx, _)) if step > 0.0 => (at - transient + idx as f64 * step).max(0.0),
@@ -1612,7 +1693,11 @@ pub fn louder_sound(
     }
     let mut louder: Vec<(&PoolSound, f64)> = pool
         .iter()
-        .filter_map(|s| s.level.filter(|l| l.is_finite() && *l > own + 0.05).map(|l| (s, l)))
+        .filter_map(|s| {
+            s.level
+                .filter(|l| l.is_finite() && *l > own + 0.05)
+                .map(|l| (s, l))
+        })
         .collect();
     louder.sort_by(|a, b| a.1.total_cmp(&b.1));
     let pick = louder
@@ -1697,9 +1782,11 @@ pub fn effect_room(mix: f64, rest: f64, own: f64, ceiling: f64) -> Option<Effect
 /// Library catalog level for `louder_sound` (`catalogLevel`).
 pub fn catalog_level(lufs: Option<f64>, peak: Option<f64>) -> Option<f64> {
     if let Some(l) = lufs
-        && l.is_finite() && l > -70.0 {
-            return Some(l);
-        }
+        && l.is_finite()
+        && l > -70.0
+    {
+        return Some(l);
+    }
     peak.filter(|p| p.is_finite())
         .map(|p| p - PEAK_OVER_MOMENTARY)
 }
@@ -1856,7 +1943,9 @@ fn add_pump(layer: &mut Layer, range: MediaPlaybackRange, at: f64) -> Result<(),
         return Err("it does not play through the pump".to_string());
     }
     if let Some(busy) = layer.animations.iter().find(|a| {
-        anim_touches_volume(a) && a.start() < until - 1e-6 && a.start() + anim_duration(a) > from + 1e-6
+        anim_touches_volume(a)
+            && a.start() < until - 1e-6
+            && a.start() + anim_duration(a) > from + 1e-6
     }) {
         return Err(format!("it animates volume there ({})", busy.name()));
     }
@@ -2174,12 +2263,13 @@ pub fn apply_place_sounds(
         {
             for bed_id in &op.beds {
                 if let Some(layer) = scene.layers.iter_mut().find(|l| l.id == *bed_id)
-                    && let Some(range) = media_playback_range(layer, scene_duration) {
-                        match add_pump(layer, range, entry.at) {
-                            Ok(()) => pump_made.push((layer.id.clone(), entry.at)),
-                            Err(reason) => pump_skipped.push((layer.id.clone(), entry.at, reason)),
-                        }
+                    && let Some(range) = media_playback_range(layer, scene_duration)
+                {
+                    match add_pump(layer, range, entry.at) {
+                        Ok(()) => pump_made.push((layer.id.clone(), entry.at)),
+                        Err(reason) => pump_skipped.push((layer.id.clone(), entry.at, reason)),
                     }
+                }
             }
         }
     }
@@ -2418,21 +2508,23 @@ pub fn apply_place_sounds(
 
     let mut song_move_reports = Vec::new();
     if op.pass.is_some()
-        && let Some(sm_input) = &op.song_moves {
-            let sm_op = SongMoveOp {
-                scene_id: scene_id.clone(),
-                layer_id: op.song.clone(),
-                auto: true,
-                moves: Vec::new(),
-                actions: sm_input.actions.clone(),
-                fps: sm_input.fps,
-            };
-            if let Ok(res) = apply_song_move_operation(document, &sm_op)
-                && !res.moves.is_empty() {
-                    summary_lines.push(res.summary);
-                    song_move_reports = res.moves;
-                }
+        && let Some(sm_input) = &op.song_moves
+    {
+        let sm_op = SongMoveOp {
+            scene_id: scene_id.clone(),
+            layer_id: op.song.clone(),
+            auto: true,
+            moves: Vec::new(),
+            actions: sm_input.actions.clone(),
+            fps: sm_input.fps,
+        };
+        if let Ok(res) = apply_song_move_operation(document, &sm_op)
+            && !res.moves.is_empty()
+        {
+            summary_lines.push(res.summary);
+            song_move_reports = res.moves;
         }
+    }
 
     summary_lines.push(total_line);
     let _ = round_places(0.0, 2);

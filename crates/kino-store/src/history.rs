@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::atomic::{
-    open_dir_nofollow, open_file_nofollow_read, remove_tree_nofollow, sync_dir_handle, DIR_MODE,
-    FILE_MODE,
+    DIR_MODE, FILE_MODE, open_dir_nofollow, open_file_nofollow_read, remove_tree_nofollow,
+    sync_dir_handle,
 };
 use crate::error::{StoreError, StoreResult};
 
@@ -155,7 +155,9 @@ impl ProjectHistory {
     pub fn new(directory: impl Into<PathBuf>) -> StoreResult<Self> {
         let dir = directory.into();
         if dir.as_os_str().is_empty() {
-            return Err(StoreError::history("Project history directory is required."));
+            return Err(StoreError::history(
+                "Project history directory is required.",
+            ));
         }
         Ok(Self { root: dir })
     }

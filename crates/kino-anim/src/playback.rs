@@ -5,20 +5,22 @@
 use std::collections::{BTreeMap, HashMap};
 
 use kino_schema::{
-    Animation, ComponentPlayback, ComponentVisibility, Document, Layer, LayerType, MediaFreeze,
-    MediaInterpolation, MediaPitch, MAX_TIME,
+    Animation, ComponentPlayback, ComponentVisibility, Document, Layer, LayerType, MAX_TIME,
+    MediaFreeze, MediaInterpolation, MediaPitch,
 };
 use kino_text::FontRegistry;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::AnimError;
 use crate::behavior::loops;
-use crate::components::{apply_component_overrides, has_overrides, merge_overrides, overrides_under};
+use crate::components::{
+    apply_component_overrides, has_overrides, merge_overrides, overrides_under,
+};
 use crate::evaluate::{
     animates_speed, enabled_animations, flatten_animations, speed_animations, speed_at,
     total_unit_delay,
 };
-use crate::AnimError;
 
 /// Play ranges include their end time; anything later is outside Play.
 pub const PLAY_END_TOLERANCE: f64 = 1e-9;
@@ -90,11 +92,7 @@ pub struct MediaSyncState {
 
 #[inline]
 fn finite_or(value: f64, fallback: f64) -> f64 {
-    if value.is_finite() {
-        value
-    } else {
-        fallback
-    }
+    if value.is_finite() { value } else { fallback }
 }
 
 #[inline]
@@ -136,7 +134,9 @@ pub fn is_remapped(layer: &Layer) -> bool {
 /// Returns `nearest`, `blend`, or `flow` for video layers (otherwise `nearest`).
 pub fn media_interpolation_of(layer: &Layer) -> MediaInterpolation {
     if layer.layer_type == LayerType::Video {
-        layer.media_interpolation.unwrap_or(MediaInterpolation::Nearest)
+        layer
+            .media_interpolation
+            .unwrap_or(MediaInterpolation::Nearest)
     } else {
         MediaInterpolation::Nearest
     }
@@ -603,7 +603,10 @@ pub fn gif_frame_index(durations: &[f64], source_time: f64) -> isize {
     if durations.is_empty() {
         return -1;
     }
-    let total: f64 = durations.iter().map(|&d| if d > 0.0 { d } else { 0.0 }).sum();
+    let total: f64 = durations
+        .iter()
+        .map(|&d| if d > 0.0 { d } else { 0.0 })
+        .sum();
     if total.is_nan() || total <= 0.0 {
         return 0;
     }
@@ -727,7 +730,11 @@ pub fn media_scene_time(layer: &Layer, source_time: f64) -> Option<f64> {
     }
 }
 
-fn text_unit_count_for(layer: &Layer, unit: kino_schema::TextUnit, fonts: Option<&FontRegistry>) -> usize {
+fn text_unit_count_for(
+    layer: &Layer,
+    unit: kino_schema::TextUnit,
+    fonts: Option<&FontRegistry>,
+) -> usize {
     if layer.layer_type != LayerType::Text || unit == kino_schema::TextUnit::Layer {
         return 1;
     }
@@ -844,7 +851,8 @@ pub fn animation_playback_length(
             let flat = flatten_animations(std::slice::from_ref(animation), false)?;
             let mut max_len = 0.0_f64;
             for member in &flat {
-                let len = member.start() - c.start + animation_playback_length(layer, member, fonts)?;
+                let len =
+                    member.start() - c.start + animation_playback_length(layer, member, fonts)?;
                 max_len = max_len.max(len);
             }
             Ok(max_len)
@@ -906,10 +914,9 @@ pub fn get_scene_playback_duration(
             ));
         }
         let plain = !has_overrides(level_overrides);
-        if plain
-            && let Some(&cached) = memo.get(id) {
-                return Ok(cached);
-            }
+        if plain && let Some(&cached) = memo.get(id) {
+            return Ok(cached);
+        }
         let scene = scenes.get(id).ok_or_else(|| {
             AnimError::InvalidParameter(format!("Component source {id} was not found."))
         })?;
@@ -941,31 +948,27 @@ pub fn get_scene_playback_duration(
             }
             let eff_dur = effective_media_duration(layer);
             if has_media_play(layer) && eff_dur.is_finite() {
-                duration = duration.max((finite_or(layer.media_start, 0.0) + eff_dur).min(MAX_PLAY_END));
+                duration =
+                    duration.max((finite_or(layer.media_start, 0.0) + eff_dur).min(MAX_PLAY_END));
             }
             if layer.layer_type == LayerType::Component
-                && let Some(child_scene_id) = &layer.component_scene_id {
-                    let under = overrides_under(level_overrides, &layer.id);
-                    let nested = merge_overrides(layer.component_overrides.as_ref(), Some(&under));
-                    let mut next_stack = stack.to_vec();
-                    next_stack.push(id.to_string());
-                    let nested_ref = if nested.is_empty() {
-                        None
-                    } else {
-                        Some(&nested)
-                    };
-                    let child_dur = visit(
-                        child_scene_id,
-                        scenes,
-                        memo,
-                        &next_stack,
-                        fonts,
-                        nested_ref,
-                    )?;
-                    if child_dur > 0.0 {
-                        duration = duration.max(layer.component_start.unwrap_or(0.0) + child_dur);
-                    }
+                && let Some(child_scene_id) = &layer.component_scene_id
+            {
+                let under = overrides_under(level_overrides, &layer.id);
+                let nested = merge_overrides(layer.component_overrides.as_ref(), Some(&under));
+                let mut next_stack = stack.to_vec();
+                next_stack.push(id.to_string());
+                let nested_ref = if nested.is_empty() {
+                    None
+                } else {
+                    Some(&nested)
+                };
+                let child_dur =
+                    visit(child_scene_id, scenes, memo, &next_stack, fonts, nested_ref)?;
+                if child_dur > 0.0 {
+                    duration = duration.max(layer.component_start.unwrap_or(0.0) + child_dur);
                 }
+            }
             for window in &layer.playback_windows {
                 duration = duration.max(window.end);
             }

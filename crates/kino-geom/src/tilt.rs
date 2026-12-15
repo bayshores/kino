@@ -84,10 +84,8 @@ impl Mat4 {
     pub const fn to_cols_array(self) -> [f64; 16] {
         let c = self.cols;
         [
-            c[0][0], c[0][1], c[0][2], c[0][3],
-            c[1][0], c[1][1], c[1][2], c[1][3],
-            c[2][0], c[2][1], c[2][2], c[2][3],
-            c[3][0], c[3][1], c[3][2], c[3][3],
+            c[0][0], c[0][1], c[0][2], c[0][3], c[1][0], c[1][1], c[1][2], c[1][3], c[2][0],
+            c[2][1], c[2][2], c[2][3], c[3][0], c[3][1], c[3][2], c[3][3],
         ]
     }
 
@@ -105,10 +103,8 @@ impl Mat4 {
     pub const fn to_rows_array(self) -> [f64; 16] {
         let c = self.cols;
         [
-            c[0][0], c[1][0], c[2][0], c[3][0],
-            c[0][1], c[1][1], c[2][1], c[3][1],
-            c[0][2], c[1][2], c[2][2], c[3][2],
-            c[0][3], c[1][3], c[2][3], c[3][3],
+            c[0][0], c[1][0], c[2][0], c[3][0], c[0][1], c[1][1], c[2][1], c[3][1], c[0][2],
+            c[1][2], c[2][2], c[3][2], c[0][3], c[1][3], c[2][3], c[3][3],
         ]
     }
 
@@ -181,8 +177,8 @@ fn clamped_params(state: &TiltState) -> (f64, f64, f64) {
     let ry = finite_or(state.rotate_y, 0.0)
         .clamp(-TILT_LIMIT, TILT_LIMIT)
         .to_radians();
-    let p = finite_or(state.perspective, DEFAULT_PERSPECTIVE)
-        .clamp(PERSPECTIVE_MIN, PERSPECTIVE_MAX);
+    let p =
+        finite_or(state.perspective, DEFAULT_PERSPECTIVE).clamp(PERSPECTIVE_MIN, PERSPECTIVE_MAX);
     (rx, ry, p)
 }
 
@@ -284,17 +280,7 @@ pub fn tilt_homography(state: &TiltState) -> [f64; 9] {
     let (rx, ry, p) = clamped_params(state);
     let (sx, cx) = rx.sin_cos();
     let (sy, cy) = ry.sin_cos();
-    [
-        cy,
-        0.0,
-        0.0,
-        sy * sx,
-        cx,
-        0.0,
-        (sy * cx) / p,
-        -sx / p,
-        1.0,
-    ]
+    [cy, 0.0, 0.0, sy * sx, cx, 0.0, (sy * cx) / p, -sx / p, 1.0]
 }
 
 /// Returns true when the tilted plane faces away from the viewer (backface) or collapses.
@@ -326,10 +312,7 @@ pub struct TiltVisiblePart {
     pub points: Vec<[f64; 3]>,
 }
 
-fn clip_polygon(
-    polygon: &[[f64; 2]],
-    inside: impl Fn([f64; 2]) -> f64,
-) -> Vec<[f64; 2]> {
+fn clip_polygon(polygon: &[[f64; 2]], inside: impl Fn([f64; 2]) -> f64) -> Vec<[f64; 2]> {
     let mut kept = Vec::new();
     let n = polygon.len();
     for i in 0..n {
@@ -491,7 +474,12 @@ mod tests {
             perspective: 1200.0,
         };
         let mat = tilt_matrix4_local(&state);
-        for (u, v) in [(-100.0, -50.0), (100.0, -50.0), (100.0, 50.0), (-100.0, 50.0)] {
+        for (u, v) in [
+            (-100.0, -50.0),
+            (100.0, -50.0),
+            (100.0, 50.0),
+            (-100.0, 50.0),
+        ] {
             let projected = tilt_project_depth(&state, u, v);
             let m_pt = mat.project_point(u, v).unwrap();
             assert!((m_pt.x - projected.x).abs() < 1e-9);

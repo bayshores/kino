@@ -9,7 +9,7 @@ use kino_schema::{
 };
 use kino_store::AgentState;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const BOARD_FPS: f64 = 30.0;
 pub const CUT_FRAMES: i64 = 6;
@@ -197,8 +197,7 @@ fn record_time_move(
         && let Some(beat) = near_beat(mv.after, beats)
         && (mv.before - beat).abs() > ONE_FRAME + 1e-9
     {
-        diff.revisions
-            .push(format!("revision: {line} onto a beat"));
+        diff.revisions.push(format!("revision: {line} onto a beat"));
         return;
     }
     diff.revisions.push(format!("revision: {line}"));
@@ -225,16 +224,18 @@ pub fn diff_boards(
         .enumerate()
         .map(|(i, s)| (s.id.as_str(), i + 1))
         .collect();
-    let old: HashMap<&str, &BoardShot> = approved
-        .shots
-        .iter()
-        .map(|s| (s.id.as_str(), s))
-        .collect();
+    let old: HashMap<&str, &BoardShot> =
+        approved.shots.iter().map(|s| (s.id.as_str(), s)).collect();
     let old_next: HashMap<&str, Option<&str>> = approved
         .shots
         .iter()
         .enumerate()
-        .map(|(i, s)| (s.id.as_str(), approved.shots.get(i + 1).map(|n| n.id.as_str())))
+        .map(|(i, s)| {
+            (
+                s.id.as_str(),
+                approved.shots.get(i + 1).map(|n| n.id.as_str()),
+            )
+        })
         .collect();
 
     let kept_old: Vec<&str> = approved
@@ -409,7 +410,8 @@ pub fn diff_boards(
     }
 
     if approved.calls != current.calls {
-        diff.revisions.push("revision: my calls changed".to_string());
+        diff.revisions
+            .push("revision: my calls changed".to_string());
     }
     let added_open: Vec<&String> = current
         .open

@@ -25,27 +25,27 @@ pub use animation::{
     AudioBehavior, BehaviorSpec, ComposedAnimation, CounterAnimation, DiscreteSpec, EasingSpec,
     EffectAnimation, FollowBehavior, Handle2D, KeepStill, LoopBehavior, LoopMode, MotionPath,
     MotionPathPoint, OscillateBehavior, OvershootBehavior, PresetMetadata, RampBehavior,
-    RandomizeBehavior, RandomizeMode, ResizeAnchor, ScatterSpec, ShadowChannel, TextChangeAnimation,
-    TextEffect, TextUnit, TextUnitOrder, TimedAnimation, VisibilityAnimation, WaveShape,
-    WiggleBehavior,
+    RandomizeBehavior, RandomizeMode, ResizeAnchor, ScatterSpec, ShadowChannel,
+    TextChangeAnimation, TextEffect, TextUnit, TextUnitOrder, TimedAnimation, VisibilityAnimation,
+    WaveShape, WiggleBehavior,
 };
 pub use board::{
-    normalize_board_value, Board, BoardAlt, BoardCrop, BoardFollow, BoardInPoint, BoardLift,
-    BoardMove, BoardMoveKind, BoardPacing, BoardShot, BoardSound, BoardSoundKeep, BoardSoundSpec,
-    BoardSubject, BoardSubjectDetail, BoardText, BoardTextLine, BoardTextSpec, HoldUntil,
+    Board, BoardAlt, BoardCrop, BoardFollow, BoardInPoint, BoardLift, BoardMove, BoardMoveKind,
+    BoardPacing, BoardShot, BoardSound, BoardSoundKeep, BoardSoundSpec, BoardSubject,
+    BoardSubjectDetail, BoardText, BoardTextLine, BoardTextSpec, HoldUntil, normalize_board_value,
 };
 pub use document::{
-    create_document, create_scene, create_scene_with_id, Brand, BrandColors, BrandFont, BrandLogo,
-    BulkVariant, CheckWaiver, ClipLink, ComponentPlayback, Cue, CueBand, CueKind, Document,
-    MotionFeel, Rhythm, Scene, SceneAssertion, SceneFinish, SceneMove, SceneRest, SceneTemplate,
-    SceneTrack, SceneVariant, SourceEntry, TemplateField, VideoType,
+    Brand, BrandColors, BrandFont, BrandLogo, BulkVariant, CheckWaiver, ClipLink,
+    ComponentPlayback, Cue, CueBand, CueKind, Document, MotionFeel, Rhythm, Scene, SceneAssertion,
+    SceneFinish, SceneMove, SceneRest, SceneTemplate, SceneTrack, SceneVariant, SourceEntry,
+    TemplateField, VideoType, create_document, create_scene, create_scene_with_id,
 };
-pub use fps::{FrameRate, FPS_HELP, NTSC_DEN, NTSC_NUMERATORS, NTSC_TOLERANCE};
+pub use fps::{FPS_HELP, FrameRate, NTSC_DEN, NTSC_NUMERATORS, NTSC_TOLERANCE};
 pub use layer::{
-    create_layer, create_layer_with_id, BoxStyleKind, ComponentVisibility, FillRule, FontStyle,
-    Layer, LayerMove, LayerPin, LayerRecipe, LayerRole, LayerType, LetterJitter, MaskMode,
-    MediaFreeze, MediaInterpolation, MediaPitch, PathBounds, PlaybackWindow, TextAlign, TextCase,
-    TextLoop, TextRangeStyle, TextResize, TextStyleRange, VerticalAlign,
+    BoxStyleKind, ComponentVisibility, FillRule, FontStyle, Layer, LayerMove, LayerPin,
+    LayerRecipe, LayerRole, LayerType, LetterJitter, MaskMode, MediaFreeze, MediaInterpolation,
+    MediaPitch, PathBounds, PlaybackWindow, TextAlign, TextCase, TextLoop, TextRangeStyle,
+    TextResize, TextStyleRange, VerticalAlign, create_layer, create_layer_with_id,
 };
 pub use limits::*;
 pub use migrate::{migrate_document_value, migrate_layers_value, migrate_scene_value};
@@ -54,31 +54,30 @@ pub use paint::{
     BackgroundBlur, Glass, Gradient, GradientStop, GradientType, Paint, Shadow, StackedShadow,
     StrokeAlign, StrokeCap, StrokeJoin, StrokeSpec, StrokeStyle, StrokeTaper,
 };
-pub use piece::{parse_piece_value, Piece, PieceCanvas, PieceKind, PieceMedia};
-pub use recording::{validate_recording_value, ClickButton, ClickSource, LayerRecording};
+pub use piece::{Piece, PieceCanvas, PieceKind, PieceMedia, parse_piece_value};
+pub use recording::{ClickButton, ClickSource, LayerRecording, validate_recording_value};
 pub use settings::{
-    is_absolute_path, is_valid_stage_id, load_settings, AgentTools, AgentsSettings,
-    AppearanceSettings, ApprovalPolicy, ComputeSettings, DashboardSettings, ExportFormat,
-    ExportSettings, FramesAtOnce, FramesAtOnceAuto, LimitsSettings, NotifySettings, NumericBound,
-    SettingsBounds, SoundsSettings, VideoEncoder, VideoQuality, MAX_STAGE_LIST,
+    AgentTools, AgentsSettings, AppearanceSettings, ApprovalPolicy, ComputeSettings,
+    DashboardSettings, ExportFormat, ExportSettings, FramesAtOnce, FramesAtOnceAuto,
+    LimitsSettings, MAX_STAGE_LIST, NotifySettings, NumericBound, SettingsBounds, SoundsSettings,
+    VideoEncoder, VideoQuality, is_absolute_path, is_valid_stage_id, load_settings,
 };
 pub use stage_themes::{
-    builtin_stage_themes, eligible_stage_editions, match_easter_egg_phrase,
-    matches_konami_sequence, next_stage_edition, pick_stage_edition, strip_banned_cta_glyphs,
-    validate_stage_theme_manifest, CuratedPackPalette, CuratedPackRegistryMeta, CuratedStagePack,
-    DockLayoutId, DockLayoutSpec, StageAlignment, StageBackdrop, StageMode, StageMotion,
-    StageThemeManifest, StageThemeMode, CORE_STAGE_THEME_IDS, CURATED_PACK_REGISTRY,
-    CURATED_STAGE_PACKS, DOCK_LAYOUTS, EASTER_EGG_PHRASES, EASTER_EGG_PILL_CLICKS,
-    KONAMI_SEQUENCE, LATE_NIGHT_HOUR_END, LATE_NIGHT_HOUR_START, LATE_NIGHT_SURPRISE_CHANCE,
-    PROMPT_WHISPERS_ANGEL_HOUR, PROMPT_WHISPERS_DEFAULT, PROMPT_WHISPERS_LATE_NIGHT,
-    SECRET_STAGE_THEME_IDS, STAGE_PACK_ALLOWED_ASSET_FILES, STAGE_PACK_MAX_BYTES,
-    STAGE_PACK_MAX_CATALOG_BYTES, STAGE_PACK_MAX_FILES, STAGE_PACK_MAX_SCRIM,
-    STAGE_PACK_MAX_SCRIM_PERCENT, STAGE_PACK_MIN_SCRIM, STAGE_PACK_MIN_SCRIM_PERCENT,
-    STAGE_THEME_SCHEMA_VERSION,
+    CORE_STAGE_THEME_IDS, CURATED_PACK_REGISTRY, CURATED_STAGE_PACKS, CuratedPackPalette,
+    CuratedPackRegistryMeta, CuratedStagePack, DOCK_LAYOUTS, DockLayoutId, DockLayoutSpec,
+    EASTER_EGG_PHRASES, EASTER_EGG_PILL_CLICKS, KONAMI_SEQUENCE, LATE_NIGHT_HOUR_END,
+    LATE_NIGHT_HOUR_START, LATE_NIGHT_SURPRISE_CHANCE, PROMPT_WHISPERS_ANGEL_HOUR,
+    PROMPT_WHISPERS_DEFAULT, PROMPT_WHISPERS_LATE_NIGHT, SECRET_STAGE_THEME_IDS,
+    STAGE_PACK_ALLOWED_ASSET_FILES, STAGE_PACK_MAX_BYTES, STAGE_PACK_MAX_CATALOG_BYTES,
+    STAGE_PACK_MAX_FILES, STAGE_PACK_MAX_SCRIM, STAGE_PACK_MAX_SCRIM_PERCENT, STAGE_PACK_MIN_SCRIM,
+    STAGE_PACK_MIN_SCRIM_PERCENT, STAGE_THEME_SCHEMA_VERSION, StageAlignment, StageBackdrop,
+    StageMode, StageMotion, StageThemeManifest, StageThemeMode, builtin_stage_themes,
+    eligible_stage_editions, match_easter_egg_phrase, matches_konami_sequence, next_stage_edition,
+    pick_stage_edition, strip_banned_cta_glyphs, validate_stage_theme_manifest,
 };
 pub use store::{
-    parse_store_file, parse_store_value, CommentRecord, FolderRecord, OperationReceipt,
-    ProjectRecord, SavedEasingRecord, SavedTextEffectRecord, StoreFile,
+    CommentRecord, FolderRecord, OperationReceipt, ProjectRecord, SavedEasingRecord,
+    SavedTextEffectRecord, StoreFile, parse_store_file, parse_store_value,
 };
 pub use validate::{
     is_valid_color, is_valid_font_source, is_valid_id, normalize_paint_value, validate_json_tree,

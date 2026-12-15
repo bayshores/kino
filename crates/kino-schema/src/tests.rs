@@ -1,4 +1,4 @@
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::*;
 
@@ -105,7 +105,9 @@ fn validation_rejects_depth_nodes_unsafe_keys_and_bad_numbers() {
 
     // NaN / Infinity rejected at JSON parse time
     assert!(parse_document(r#"{"version":6,"id":"d1","name":"n","scenes":[],"x":NaN}"#).is_err());
-    assert!(parse_document(r#"{"version":6,"id":"d1","name":"n","scenes":[],"x":Infinity}"#).is_err());
+    assert!(
+        parse_document(r#"{"version":6,"id":"d1","name":"n","scenes":[],"x":Infinity}"#).is_err()
+    );
 
     // |n| > 1e12 rejected
     let huge = json!({
@@ -669,10 +671,12 @@ fn parent_hierarchy_and_component_cycle_rejections() {
             ]
         }]
     });
-    assert!(parse_document_value(non_group)
-        .unwrap_err()
-        .to_string()
-        .contains("group layer"));
+    assert!(
+        parse_document_value(non_group)
+            .unwrap_err()
+            .to_string()
+            .contains("group layer")
+    );
 
     // Group cycle rejected
     let group_cycle = json!({
@@ -687,10 +691,12 @@ fn parent_hierarchy_and_component_cycle_rejections() {
             ]
         }]
     });
-    assert!(parse_document_value(group_cycle)
-        .unwrap_err()
-        .to_string()
-        .contains("cycle"));
+    assert!(
+        parse_document_value(group_cycle)
+            .unwrap_err()
+            .to_string()
+            .contains("cycle")
+    );
 
     // Component self-cycle rejected
     let comp_cycle = json!({
@@ -707,10 +713,12 @@ fn parent_hierarchy_and_component_cycle_rejections() {
             }]
         }]
     });
-    assert!(parse_document_value(comp_cycle)
-        .unwrap_err()
-        .to_string()
-        .contains("cycle"));
+    assert!(
+        parse_document_value(comp_cycle)
+            .unwrap_err()
+            .to_string()
+            .contains("cycle")
+    );
 }
 
 #[test]
@@ -727,7 +735,11 @@ fn easing_aliases_and_security_and_text_range_rejections() {
         EasingSpec::Named("custom".into()).normalize().unwrap(),
         EasingSpec::CubicBezier([0.5, 0.0, 0.5, 1.0])
     );
-    assert!(EasingSpec::CubicBezier([1.5, 0.0, 0.5, 1.0]).normalize().is_err());
+    assert!(
+        EasingSpec::CubicBezier([1.5, 0.0, 0.5, 1.0])
+            .normalize()
+            .is_err()
+    );
 
     // Script URL in src rejected
     let bad_src = json!({
@@ -739,10 +751,12 @@ fn easing_aliases_and_security_and_text_range_rejections() {
             "layers": [{ "id": "img", "type": "image", "src": "javascript:alert(1)" }]
         }]
     });
-    assert!(parse_document_value(bad_src)
-        .unwrap_err()
-        .to_string()
-        .contains("script URLs"));
+    assert!(
+        parse_document_value(bad_src)
+            .unwrap_err()
+            .to_string()
+            .contains("script URLs")
+    );
 
     // Path traversal in fontSource rejected
     let bad_font = json!({
@@ -774,10 +788,12 @@ fn easing_aliases_and_security_and_text_range_rejections() {
             }]
         }]
     });
-    assert!(parse_document_value(bad_ranges)
-        .unwrap_err()
-        .to_string()
-        .contains("overlap"));
+    assert!(
+        parse_document_value(bad_ranges)
+            .unwrap_err()
+            .to_string()
+            .contains("overlap")
+    );
 }
 
 #[test]
@@ -808,7 +824,13 @@ fn backdrop_styles_stacked_shadows_and_strokes() {
     assert_eq!(glass.refraction, 50.0); // filled default
     assert_eq!(glass.frost, 25.0);
     let stroke = &layer.strokes.as_ref().unwrap()[0];
-    assert_eq!(stroke.taper, Some(StrokeTaper { start: 0.2, end: 0.2 }));
+    assert_eq!(
+        stroke.taper,
+        Some(StrokeTaper {
+            start: 0.2,
+            end: 0.2
+        })
+    );
 }
 
 #[test]
@@ -1007,7 +1029,10 @@ fn piece_settings_and_store_schemas() {
         settings.appearance.unlocked_stages,
         vec!["angel-hour".to_string(), "late-night-cut".to_string()]
     );
-    assert_eq!(settings.appearance.disabled_stages, vec!["concrete".to_string()]);
+    assert_eq!(
+        settings.appearance.disabled_stages,
+        vec!["concrete".to_string()]
+    );
     assert_eq!(dropped.len(), 1);
     assert_eq!(SettingsBounds::FRAMES_AT_ONCE.max, 8);
     assert_eq!(SettingsBounds::SCRIM_OPACITY.max, 70);
@@ -1104,7 +1129,8 @@ fn parse_real_kino_golden_scenes_when_present() {
     if !output.status.success() {
         return;
     }
-    let fixtures: Vec<Value> = serde_json::from_slice(&output.stdout).expect("valid JSON from node");
+    let fixtures: Vec<Value> =
+        serde_json::from_slice(&output.stdout).expect("valid JSON from node");
     assert!(
         fixtures.len() >= 30,
         "expected at least 30 real golden fixtures, got {}",
@@ -1119,7 +1145,10 @@ fn parse_real_kino_golden_scenes_when_present() {
             .unwrap_or_else(|e| panic!("failed to serialize real golden scene '{name}': {e}"));
         let reparsed = parse_document(&serialized)
             .unwrap_or_else(|e| panic!("failed to re-parse real golden scene '{name}': {e}"));
-        assert_eq!(parsed, reparsed, "round-trip mismatch on golden scene '{name}'");
+        assert_eq!(
+            parsed, reparsed,
+            "round-trip mismatch on golden scene '{name}'"
+        );
     }
 }
 
@@ -1207,8 +1236,9 @@ fn stage_themes_catalog_dock_layouts_and_manifest_validation() {
     // Every built-in pack must pass manifest v1 validation cleanly.
     for pack in &packs {
         let val = serde_json::to_value(pack).unwrap();
-        let validated = validate_stage_theme_manifest(&val)
-            .unwrap_or_else(|errs| panic!("built-in pack '{}' failed validation: {errs:?}", pack.id));
+        let validated = validate_stage_theme_manifest(&val).unwrap_or_else(|errs| {
+            panic!("built-in pack '{}' failed validation: {errs:?}", pack.id)
+        });
         assert_eq!(validated.id, pack.id);
         assert_eq!(validated.version, STAGE_THEME_SCHEMA_VERSION);
     }
@@ -1248,9 +1278,8 @@ fn stage_themes_catalog_dock_layouts_and_manifest_validation() {
 
 #[test]
 fn project_stub_backward_compatibility() {
-    let stub = ProjectStub::from_json(
-        r#"{"id":"p1","name":"Test","width":1920,"height":1080,"fps":30}"#,
-    )
-    .unwrap();
+    let stub =
+        ProjectStub::from_json(r#"{"id":"p1","name":"Test","width":1920,"height":1080,"fps":30}"#)
+            .unwrap();
     assert_eq!(stub.width, 1920);
 }

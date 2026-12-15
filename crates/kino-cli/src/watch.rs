@@ -12,12 +12,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use kino_store::{percent_encode_component, AgentStateStore, CurrentProjectStore};
+use kino_store::{AgentStateStore, CurrentProjectStore, percent_encode_component};
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::client::{apply_auth_headers, probe_server_health, resolve_live_connection, LiveConnection};
 use crate::CliError;
+use crate::client::{
+    LiveConnection, apply_auth_headers, probe_server_health, resolve_live_connection,
+};
 
 /// Options for `kino watch`.
 #[derive(Debug, Clone)]
@@ -36,7 +38,10 @@ fn clip_text(text: &str, max_chars: usize) -> String {
     if count <= max_chars {
         collapsed
     } else {
-        let kept: String = collapsed.chars().take(max_chars.saturating_sub(3)).collect();
+        let kept: String = collapsed
+            .chars()
+            .take(max_chars.saturating_sub(3))
+            .collect();
         format!("{kept}...")
     }
 }
@@ -64,11 +69,7 @@ pub fn batch_line(project_id: &str, notes: &[Value]) -> String {
     } else {
         format!("{} new notes", notes.len())
     };
-    let joined = notes
-        .iter()
-        .map(note_text)
-        .collect::<Vec<_>>()
-        .join(" | ");
+    let joined = notes.iter().map(note_text).collect::<Vec<_>>().join(" | ");
     format!(
         "kino: {count} on {project_id}: {joined} | read them with notes {{action:\"list\", project:\"{project_id}\"}}, act, then reply to each"
     )

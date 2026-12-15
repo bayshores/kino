@@ -11,18 +11,18 @@
 
 use std::path::{Path, PathBuf};
 
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
-use image::imageops::FilterType;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use image::DynamicImage;
+use image::imageops::FilterType;
 use ort::session::Session;
 use ort::value::TensorRef;
 use serde::{Deserialize, Serialize};
 use tokenizers::{PaddingDirection, PaddingParams, PaddingStrategy, Tokenizer, TruncationParams};
 
+use crate::MlError;
 use crate::onnx::{OnnxRuntimeManager, OnnxSessionConfig};
 use crate::voice::fft_in_place;
-use crate::MlError;
 
 /// Canonical CLAP model identifier (matching `backend/music-embed.mjs`).
 pub const CLAP_MODEL: &str = "Xenova/clap-htsat-unfused";
@@ -84,7 +84,11 @@ pub fn f32_to_f16_bits(value: f32) -> u16 {
 /// Convert IEEE-754 half-precision (`u16` bits) back to `f32`, matching `music-embed.mjs fromHalf()`.
 #[inline]
 pub fn f16_bits_to_f32(half: u16) -> f32 {
-    let sign = if (half & 0x8000) != 0 { -1.0_f32 } else { 1.0_f32 };
+    let sign = if (half & 0x8000) != 0 {
+        -1.0_f32
+    } else {
+        1.0_f32
+    };
     let exponent = ((half >> 10) & 0x1f) as i32;
     let mantissa = (half & 0x03ff) as f32;
     if exponent == 0 {
@@ -581,14 +585,18 @@ impl ClapEmbedder {
         let mut accum = vec![0.0_f64; CLAP_DIM];
         for window in &windows {
             let mel = clap_log_mel_spectrogram(window);
-            let mel_tensor =
-                TensorRef::from_array_view(([1usize, 1, CLAP_MAX_FRAMES, CLAP_N_MELS], mel.as_slice()))
-                    .map_err(|err| MlError::Ml(format!("Failed to create CLAP mel tensor: {err}")))?;
+            let mel_tensor = TensorRef::from_array_view((
+                [1usize, 1, CLAP_MAX_FRAMES, CLAP_N_MELS],
+                mel.as_slice(),
+            ))
+            .map_err(|err| MlError::Ml(format!("Failed to create CLAP mel tensor: {err}")))?;
 
             let outputs = if needs_is_longer {
                 let is_longer = [false];
                 let longer_tensor = TensorRef::from_array_view(([1usize, 1], is_longer.as_slice()))
-                    .map_err(|err| MlError::Ml(format!("Failed to create is_longer tensor: {err}")))?;
+                    .map_err(|err| {
+                        MlError::Ml(format!("Failed to create is_longer tensor: {err}"))
+                    })?;
                 session
                     .run(ort::inputs![
                         feature_input_name.as_str() => mel_tensor,
@@ -601,12 +609,10 @@ impl ClapEmbedder {
                     .map_err(|err| MlError::Ml(format!("CLAP audio inference failed: {err}")))?
             };
 
-            let out_val = outputs
-                .get("audio_embeds")
-                .unwrap_or(&outputs[0]);
-            let (_, data) = out_val
-                .try_extract_tensor::<f32>()
-                .map_err(|err| MlError::Ml(format!("Failed to extract CLAP audio_embeds: {err}")))?;
+            let out_val = outputs.get("audio_embeds").unwrap_or(&outputs[0]);
+            let (_, data) = out_val.try_extract_tensor::<f32>().map_err(|err| {
+                MlError::Ml(format!("Failed to extract CLAP audio_embeds: {err}"))
+            })?;
             if data.len() < CLAP_DIM {
                 return Err(MlError::Ml(format!(
                     "CLAP audio output has {} floats, expected at least {CLAP_DIM}",
@@ -648,7 +654,9 @@ impl ClapEmbedder {
         let batch = encodings.len();
         let seq_len = encodings.first().map(|e| e.len()).unwrap_or(0);
         if seq_len == 0 {
-            return Err(MlError::InvalidInput("tokenized sequence is empty".to_string()));
+            return Err(MlError::InvalidInput(
+                "tokenized sequence is empty".to_string(),
+            ));
         }
 
         let mut input_ids = Vec::with_capacity(batch * seq_len);
@@ -660,9 +668,8 @@ impl ClapEmbedder {
 
         let ids_tensor = TensorRef::from_array_view(([batch, seq_len], input_ids.as_slice()))
             .map_err(|err| MlError::Ml(format!("Failed to build CLAP input_ids: {err}")))?;
-        let mask_tensor =
-            TensorRef::from_array_view(([batch, seq_len], attention_mask.as_slice()))
-                .map_err(|err| MlError::Ml(format!("Failed to build CLAP attention_mask: {err}")))?;
+        let mask_tensor = TensorRef::from_array_view(([batch, seq_len], attention_mask.as_slice()))
+            .map_err(|err| MlError::Ml(format!("Failed to build CLAP attention_mask: {err}")))?;
 
         let needs_mask = session
             .inputs()
@@ -846,7 +853,9 @@ impl SiglipEmbedder {
                 flat.extend_from_slice(&preprocess_siglip_image(img));
             }
             let tensor = TensorRef::from_array_view(([b, 3, side, side], flat.as_slice()))
-                .map_err(|err| MlError::Ml(format!("Failed to build SigLIP pixel_values: {err}")))?;
+                .map_err(|err| {
+                    MlError::Ml(format!("Failed to build SigLIP pixel_values: {err}"))
+                })?;
 
             let outputs = session
                 .run(ort::inputs![input_name.as_str() => tensor])
@@ -856,9 +865,9 @@ impl SiglipEmbedder {
                 .get("pooler_output")
                 .or_else(|| outputs.get("image_embeds"))
                 .unwrap_or(&outputs[0]);
-            let (_, data) = out_val
-                .try_extract_tensor::<f32>()
-                .map_err(|err| MlError::Ml(format!("Failed to extract SigLIP pooler_output: {err}")))?;
+            let (_, data) = out_val.try_extract_tensor::<f32>().map_err(|err| {
+                MlError::Ml(format!("Failed to extract SigLIP pooler_output: {err}"))
+            })?;
             if data.len() < b * SIGLIP_DIM {
                 return Err(MlError::Ml(format!(
                     "SigLIP vision output has {} floats, expected {}",
@@ -903,7 +912,9 @@ impl SiglipEmbedder {
         let batch = encodings.len();
         let seq_len = encodings.first().map(|e| e.len()).unwrap_or(0);
         if seq_len == 0 {
-            return Err(MlError::InvalidInput("tokenized sequence is empty".to_string()));
+            return Err(MlError::InvalidInput(
+                "tokenized sequence is empty".to_string(),
+            ));
         }
 
         let mut input_ids = Vec::with_capacity(batch * seq_len);
@@ -942,9 +953,11 @@ impl SiglipEmbedder {
             .get("pooler_output")
             .or_else(|| outputs.get("text_embeds"))
             .unwrap_or(&outputs[0]);
-        let (_, data) = out_val
-            .try_extract_tensor::<f32>()
-            .map_err(|err| MlError::Ml(format!("Failed to extract SigLIP text pooler_output: {err}")))?;
+        let (_, data) = out_val.try_extract_tensor::<f32>().map_err(|err| {
+            MlError::Ml(format!(
+                "Failed to extract SigLIP text pooler_output: {err}"
+            ))
+        })?;
         if data.len() < batch * SIGLIP_DIM {
             return Err(MlError::Ml(format!(
                 "SigLIP text output has {} floats, expected {}",
@@ -974,9 +987,7 @@ mod tests {
 
     #[test]
     fn float16_base64_round_trip_matches_js_codec() {
-        let sample: Vec<f32> = (0..512)
-            .map(|i| ((i as f32) * 0.17).sin() * 0.25)
-            .collect();
+        let sample: Vec<f32> = (0..512).map(|i| ((i as f32) * 0.17).sin() * 0.25).collect();
         let normed = l2_normalize(&sample);
         let encoded = encode_vector(&normed);
         let decoded = decode_vector(&encoded).unwrap();
@@ -1012,14 +1023,20 @@ mod tests {
     fn clap_log_mel_spectrogram_produces_expected_shape_and_finite_values() {
         // 1 s 440 Hz tone at 48 kHz.
         let tone: Vec<f32> = (0..CLAP_SAMPLE_RATE as usize)
-            .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / CLAP_SAMPLE_RATE as f32).sin() * 0.5)
+            .map(|i| {
+                (2.0 * std::f32::consts::PI * 440.0 * i as f32 / CLAP_SAMPLE_RATE as f32).sin()
+                    * 0.5
+            })
             .collect();
         let mel = clap_log_mel_spectrogram(&tone);
         assert_eq!(mel.len(), CLAP_MAX_FRAMES * CLAP_N_MELS);
         assert!(mel.iter().all(|v| v.is_finite()));
         let min = mel.iter().copied().fold(f32::INFINITY, f32::min);
         let max = mel.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        assert!(max > min + 10.0, "expected tonal spectral contrast: min={min}, max={max}");
+        assert!(
+            max > min + 10.0,
+            "expected tonal spectral contrast: min={min}, max={max}"
+        );
     }
 
     #[test]

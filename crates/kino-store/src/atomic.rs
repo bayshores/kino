@@ -67,7 +67,10 @@ pub fn file_stamp(path: &Path) -> io::Result<Option<FileStamp>> {
 
 /// Ensure `dir` exists recursively with `0o700` permissions.
 pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(DIR_MODE).create(dir)?;
+    DirBuilder::new()
+        .recursive(true)
+        .mode(DIR_MODE)
+        .create(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(DIR_MODE))?;
     Ok(())
 }
@@ -105,7 +108,10 @@ pub fn sync_dir_handle(handle: &File) -> io::Result<()> {
 /// -> `write_all` -> `sync_all` -> `stat` stamp -> close -> `rename` -> parent dir `sync_all`.
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<FileStamp> {
     let parent = target.parent().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "target path has no parent directory")
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "target path has no parent directory",
+        )
     })?;
     ensure_private_dir(parent)?;
 
@@ -253,12 +259,13 @@ pub fn open_dir_nofollow(dir: &Path, label: &str) -> io::Result<File> {
         Ok(h) => h,
         Err(err) => {
             if let Ok(meta) = fs::symlink_metadata(dir)
-                && meta.file_type().is_symlink() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("{label} must not be a symbolic link."),
-                    ));
-                }
+                && meta.file_type().is_symlink()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{label} must not be a symbolic link."),
+                ));
+            }
             return Err(err);
         }
     };
@@ -440,9 +447,10 @@ impl<K: Eq + Hash + Clone, V> LruMap<K, V> {
     pub fn remove(&mut self, key: &K) -> Option<V> {
         let removed = self.entries.remove(key);
         if removed.is_some()
-            && let Some(pos) = self.order.iter().position(|k| k == key) {
-                self.order.remove(pos);
-            }
+            && let Some(pos) = self.order.iter().position(|k| k == key)
+        {
+            self.order.remove(pos);
+        }
         removed
     }
 

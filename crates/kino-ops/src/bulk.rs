@@ -4,16 +4,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kino_schema::{
-    create_layer_with_id, create_scene_with_id, BulkVariant, ComponentVisibility, Document, Layer,
-    LayerType, Scene, MAX_LAYERS_TOTAL, MAX_SCENES, MAX_STRING_LENGTH,
+    BulkVariant, ComponentVisibility, Document, Layer, LayerType, MAX_LAYERS_TOTAL, MAX_SCENES,
+    MAX_STRING_LENGTH, Scene, create_layer_with_id, create_scene_with_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::OpsError;
 use crate::animations::{animation_tree_ids, map_animation_tree_ids};
 use crate::components::{component_overrides_with_patch, component_overrides_without_keys};
 use crate::merge::same_json_value;
-use crate::OpsError;
 
 /// Maximum UTF-8 byte length of a CSV input (2 MiB).
 pub const MAX_CSV_BYTES: usize = 2 * 1024 * 1024;
@@ -371,11 +371,7 @@ pub fn write_csv(rows: &[Vec<String>], bom: bool) -> String {
         })
         .collect::<Vec<_>>()
         .join("\r\n");
-    if bom {
-        format!("\u{FEFF}{body}")
-    } else {
-        body
-    }
+    if bom { format!("\u{FEFF}{body}") } else { body }
 }
 
 // ---------------------------------------------------------------------------
@@ -618,11 +614,9 @@ pub fn bulk_create_template(
     base_row.push("Base scene (not created)".to_string());
     rows.push(base_row);
 
-    for scene in document
-        .scenes
-        .iter()
-        .filter(|s| s.bulk_variant.as_ref().map(|v| v.base_scene_id.as_str()) == Some(base.id.as_str()))
-    {
+    for scene in document.scenes.iter().filter(|s| {
+        s.bulk_variant.as_ref().map(|v| v.base_scene_id.as_str()) == Some(base.id.as_str())
+    }) {
         let bv = scene.bulk_variant.as_ref().unwrap();
         let instance = variant_instance(scene, base);
         let mut row = vec![bv.key.clone()];
@@ -647,7 +641,10 @@ pub fn bulk_create_template(
         row.push(if instance.is_some() {
             String::new()
         } else {
-            format!("Error: Variant {} no longer uses {}; skipped", bv.key, base.name)
+            format!(
+                "Error: Variant {} no longer uses {}; skipped",
+                bv.key, base.name
+            )
         });
         rows.push(row);
     }
@@ -738,7 +735,9 @@ fn matching_columns(
                 .collect()
         };
         if matches.len() != 1 || owned.contains(&matches[0].layer_id) {
-            let message = if matches.len() > 1 || matches.first().is_some_and(|m| owned.contains(&m.layer_id)) {
+            let message = if matches.len() > 1
+                || matches.first().is_some_and(|m| owned.contains(&m.layer_id))
+            {
                 format!("Column {name} is ambiguous; use each exact layer name once.")
             } else {
                 format!("Column {name} does not match a unique text or image layer; ignored.")
@@ -871,16 +870,14 @@ fn match_image_cell(
         return Err(format!("{value}: missing"));
     }
     if matches.len() > 1
-        && let Some(orig) = original_src {
-            let orig_matches: Vec<&BulkMediaRecord> = matches
-                .iter()
-                .copied()
-                .filter(|r| r.src == orig)
-                .collect();
-            if orig_matches.len() == 1 {
-                matches = orig_matches;
-            }
+        && let Some(orig) = original_src
+    {
+        let orig_matches: Vec<&BulkMediaRecord> =
+            matches.iter().copied().filter(|r| r.src == orig).collect();
+        if orig_matches.len() == 1 {
+            matches = orig_matches;
         }
+    }
     if matches.len() > 1 {
         let names: Vec<&str> = matches.iter().filter_map(|r| r.name.as_deref()).collect();
         return Err(format!("{value}: ambiguous: {}", names.join(" and ")));
@@ -925,10 +922,7 @@ fn build_row_overrides(
             }
         } else {
             let key = change.saved_src.as_deref().unwrap_or(&change.value);
-            let src = media_by_src
-                .get(key)
-                .map(|r| r.src.as_str())
-                .unwrap_or(key);
+            let src = media_by_src.get(key).map(|r| r.src.as_str()).unwrap_or(key);
             if !is_valid_image_source(src) {
                 return Err(OpsError::Operation(format!(
                     "Image {key} has not finished uploading."
@@ -987,10 +981,7 @@ pub fn plan_bulk_create(
         .scenes
         .iter()
         .filter(|s| {
-            s.bulk_variant
-                .as_ref()
-                .map(|v| v.base_scene_id.as_str())
-                == Some(base_scene_id)
+            s.bulk_variant.as_ref().map(|v| v.base_scene_id.as_str()) == Some(base_scene_id)
         })
         .collect();
     let by_key: HashMap<&str, &Scene> = variants
@@ -1015,7 +1006,11 @@ pub fn plan_bulk_create(
 
     for (index, cells) in rows.iter().enumerate() {
         let row_num = index + 2;
-        let key = cells.get(id_index).map(|s| s.trim()).unwrap_or("").to_string();
+        let key = cells
+            .get(id_index)
+            .map(|s| s.trim())
+            .unwrap_or("")
+            .to_string();
         if key.is_empty() {
             let res = BulkRowResult {
                 index,
@@ -1040,22 +1035,29 @@ pub fn plan_bulk_create(
             problems.push("id must be 1 to 128 characters".to_string());
         }
         if let Some(dups) = key_rows.get(&key)
-            && dups.len() > 1 {
-                let others: Vec<String> = dups
-                    .iter()
-                    .copied()
-                    .filter(|&r| r != row_num)
-                    .map(|r| r.to_string())
-                    .collect();
-                problems.push(format!("Repeated id {key}; also on row {}", others.join(", ")));
-            }
+            && dups.len() > 1
+        {
+            let others: Vec<String> = dups
+                .iter()
+                .copied()
+                .filter(|&r| r != row_num)
+                .map(|r| r.to_string())
+                .collect();
+            problems.push(format!(
+                "Repeated id {key}; also on row {}",
+                others.join(", ")
+            ));
+        }
         if cells.len() > header.len() && cells[header.len()..].iter().any(|c| !c.is_empty()) {
             problems.push("Row has more cells than the header".to_string());
         }
         let existing = by_key.get(key.as_str()).copied();
         let instance = existing.and_then(|s| variant_instance(s, base));
         if existing.is_some() && instance.is_none() {
-            problems.push(format!("Variant {key} no longer uses {}; skipped", base.name));
+            problems.push(format!(
+                "Variant {key} no longer uses {}; skipped",
+                base.name
+            ));
         }
 
         let mut changes = Vec::new();
@@ -1131,8 +1133,7 @@ pub fn plan_bulk_create(
             "created".to_string()
         } else {
             let inst = instance.unwrap();
-            let next_ov =
-                build_row_overrides(base, inst, &matched, &entry.changes, media_by_src)?;
+            let next_ov = build_row_overrides(base, inst, &matched, &entry.changes, media_by_src)?;
             let prev_ov = inst.component_overrides.clone().unwrap_or_default();
             let prev_json = serde_json::to_value(&prev_ov).unwrap_or(Value::Null);
             let next_json = serde_json::to_value(&next_ov).unwrap_or(Value::Null);
@@ -1291,9 +1292,7 @@ pub fn apply_bulk_create(
         .iter()
         .enumerate()
         .filter(|(_, s)| {
-            s.bulk_variant
-                .as_ref()
-                .map(|v| v.base_scene_id.as_str())
+            s.bulk_variant.as_ref().map(|v| v.base_scene_id.as_str())
                 == Some(base_snapshot.id.as_str())
         })
         .map(|(i, _)| i)

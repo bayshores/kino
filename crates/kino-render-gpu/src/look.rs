@@ -18,10 +18,10 @@ use tiny_skia::{
     Rect, Stroke, StrokeDash, Transform,
 };
 
-use crate::{FfmpegPipeConfig, RenderError};
 use crate::ffmpeg_pipe::{
     FfmpegPipeDecoder, FrameRenderer, PipeDecodeOptions, RgbaFrameBuffer, probe_media,
 };
+use crate::{FfmpegPipeConfig, RenderError};
 
 // ============================================================================
 // Look Plan Constants & Helpers (`backend/agent/look-plan.mjs`)
@@ -165,7 +165,8 @@ impl LookCanvas {
             let mut paint = SkiaPaint::default();
             paint.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
             paint.anti_alias = true;
-            self.pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+            self.pixmap
+                .fill_rect(rect, &paint, Transform::identity(), None);
         }
     }
 
@@ -352,11 +353,7 @@ impl LookCanvas {
     pub fn measure_text(text: &str, scale: u32) -> u32 {
         let s = scale.max(1);
         let count = text.chars().count() as u32;
-        if count == 0 {
-            0
-        } else {
-            count * (6 * s) - s
-        }
+        if count == 0 { 0 } else { count * (6 * s) - s }
     }
 
     /// Draw crisp bitmap text at `(x, y)` (top-left of glyph cell) with integer `scale`.
@@ -398,13 +395,7 @@ impl LookCanvas {
             box_h as f32,
             [0, 0, 0, 184],
         );
-        self.draw_text(
-            label,
-            tile_x as i32 + pad_x,
-            box_y + pad_y,
-            s,
-            COLOR_WHITE,
-        );
+        self.draw_text(label, tile_x as i32 + pad_x, box_y + pad_y, s, COLOR_WHITE);
     }
 
     /// Draw a colored tag box clamped inside `area` (`drawTag`).
@@ -420,12 +411,7 @@ impl LookCanvas {
         let tag_w = Self::measure_text(word, scale) as i32 + 8;
         let tag_h = 13i32;
         let tag_x = x.max(area.0).min(area.0 + area.2 - tag_w);
-        let tag_y = if y - tag_h >= area.1 {
-            y - tag_h
-        } else {
-            y
-        }
-        .min(area.1 + area.3 - tag_h);
+        let tag_y = if y - tag_h >= area.1 { y - tag_h } else { y }.min(area.1 + area.3 - tag_h);
         self.fill_rect(tag_x as f32, tag_y as f32, tag_w as f32, tag_h as f32, bg);
         self.draw_text(word, tag_x + 4, tag_y + 3, scale, COLOR_BLACK);
     }
@@ -491,7 +477,14 @@ pub fn compose_sheet(
     for (idx, tile) in tiles.iter().enumerate() {
         let x = (idx % cols) as u32 * (tile_width + TILE_GAP);
         let y = (idx / cols) as u32 * (tile_height + TILE_GAP);
-        canvas.draw_rgba(&tile.frame, tile.crop, x as i32, y as i32, tile_width, tile_height)?;
+        canvas.draw_rgba(
+            &tile.frame,
+            tile.crop,
+            x as i32,
+            y as i32,
+            tile_width,
+            tile_height,
+        )?;
         if !tile.label.is_empty() {
             canvas.draw_tile_badge(&tile.label, x, y + tile_height, label_scale);
         }
@@ -561,12 +554,14 @@ pub fn compose_zoom(
         }
         let scale_txt = (out_w.min(out_h) / 260).clamp(1, 2);
         for (c, letter) in letters.iter().enumerate().take(cols) {
-            let cx = ((out_w as f32 * (c as f32 + 0.5)) / cols as f32) as i32 - 3 * scale_txt as i32;
+            let cx =
+                ((out_w as f32 * (c as f32 + 0.5)) / cols as f32) as i32 - 3 * scale_txt as i32;
             canvas.draw_text(letter, cx.max(2), 4, scale_txt, COLOR_BLACK);
             canvas.draw_text(letter, (cx - 1).max(2), 3, scale_txt, COLOR_GRID_MAGENTA);
         }
         for r in 0..rows {
-            let cy = ((out_h as f32 * (r as f32 + 0.5)) / rows as f32) as i32 - 3 * scale_txt as i32;
+            let cy =
+                ((out_h as f32 * (r as f32 + 0.5)) / rows as f32) as i32 - 3 * scale_txt as i32;
             let num = (r + 1).to_string();
             canvas.draw_text(&num, 5, cy.max(2), scale_txt, COLOR_BLACK);
             canvas.draw_text(&num, 4, (cy - 1).max(2), scale_txt, COLOR_GRID_MAGENTA);
@@ -604,7 +599,8 @@ pub fn compose_side_by_side(
         ));
     }
     let total_w = tile_width * 2 + TILE_GAP;
-    let total_h = pairs.len() as u32 * tile_height + (pairs.len().saturating_sub(1) as u32) * TILE_GAP;
+    let total_h =
+        pairs.len() as u32 * tile_height + (pairs.len().saturating_sub(1) as u32) * TILE_GAP;
     let mut canvas = LookCanvas::dark(total_w, total_h)?;
     let mut counts = Vec::with_capacity(pairs.len());
 
@@ -678,12 +674,27 @@ fn draw_source_marks(
             "vision" => COLOR_VISION_TEAL,
             _ => COLOR_WHITE,
         };
-        canvas.stroke_rect(p0[0] + 1.0, p0[1] + 1.0, p1[0] - p0[0] - 2.0, p1[1] - p0[1] - 2.0, 2.0, col);
+        canvas.stroke_rect(
+            p0[0] + 1.0,
+            p0[1] + 1.0,
+            p1[0] - p0[0] - 2.0,
+            p1[1] - p0[1] - 2.0,
+            2.0,
+            col,
+        );
     }
     if let Some(e) = eyes {
         let p0 = at(e.from, e.y);
         let p1 = at(e.to, e.y);
-        canvas.stroke_line(p0[0], p0[1], p1[0], p1[1], 1.5, COLOR_AGENT_YELLOW, Some(&[4.0, 3.0]));
+        canvas.stroke_line(
+            p0[0],
+            p0[1],
+            p1[0],
+            p1[1],
+            1.5,
+            COLOR_AGENT_YELLOW,
+            Some(&[4.0, 3.0]),
+        );
     }
 
     // Draw tags last so they sit above lines.
@@ -706,7 +717,13 @@ fn draw_source_marks(
     }
     if let Some(e) = eyes {
         let p = at(e.to, e.y);
-        canvas.draw_tag(panel, "eyes", p[0] as i32 - 32, p[1] as i32, COLOR_AGENT_YELLOW);
+        canvas.draw_tag(
+            panel,
+            "eyes",
+            p[0] as i32 - 32,
+            p[1] as i32,
+            COLOR_AGENT_YELLOW,
+        );
     }
 }
 
@@ -750,7 +767,13 @@ pub fn compose_board_image(rows: &[BoardRowInput]) -> Result<RgbaFrameBuffer, Re
             canvas.fill_rect(0.0, top as f32, BOARD_WIDTH as f32, 1.0, COLOR_DIVIDER);
         }
         let panel_y = top + 1 + pad + header_h;
-        canvas.draw_text(&row.header, pad as i32, (top + 1 + pad + 4) as i32, 1, COLOR_WHITE);
+        canvas.draw_text(
+            &row.header,
+            pad as i32,
+            (top + 1 + pad + 4) as i32,
+            1,
+            COLOR_WHITE,
+        );
 
         if let Some(src) = &row.source_frame {
             let fit = (BOARD_SOURCE_W as f64 / src.width as f64)
@@ -786,8 +809,8 @@ pub fn compose_board_image(rows: &[BoardRowInput]) -> Result<RgbaFrameBuffer, Re
         }
 
         let sf = &row.still_frame;
-        let sfit = (BOARD_STILL_W as f64 / sf.width as f64)
-            .min(BOARD_STILL_H as f64 / sf.height as f64);
+        let sfit =
+            (BOARD_STILL_W as f64 / sf.width as f64).min(BOARD_STILL_H as f64 / sf.height as f64);
         let sw = ((sf.width as f64 * sfit).round() as u32).max(2);
         let sh = ((sf.height as f64 * sfit).round() as u32).max(2);
         let sx = still_x + (BOARD_STILL_W.saturating_sub(sw)) / 2;
@@ -901,7 +924,10 @@ pub fn compose_review_pages(
         let wrapped_strips: Vec<(Vec<String>, Vec<String>)> = chunk
             .iter()
             .map(|e| {
-                let lbl: Vec<String> = wrap_plain_text(&e.label, max_chars).into_iter().take(2).collect();
+                let lbl: Vec<String> = wrap_plain_text(&e.label, max_chars)
+                    .into_iter()
+                    .take(2)
+                    .collect();
                 let notes: Vec<String> = e
                     .notes
                     .iter()
@@ -919,12 +945,10 @@ pub fn compose_review_pages(
         let strip_h = pad + line_h * max_lines as u32 + pad / 2;
         let cell_w = tile_w;
         let cell_h = tile_h + strip_h;
-        let page_w = cols as u32 * cell_w
-            + (cols.saturating_sub(1) as u32) * REVIEW_GAP
-            + 2 * REVIEW_MARGIN;
-        let page_h = rows as u32 * cell_h
-            + (rows.saturating_sub(1) as u32) * REVIEW_GAP
-            + 2 * REVIEW_MARGIN;
+        let page_w =
+            cols as u32 * cell_w + (cols.saturating_sub(1) as u32) * REVIEW_GAP + 2 * REVIEW_MARGIN;
+        let page_h =
+            rows as u32 * cell_h + (rows.saturating_sub(1) as u32) * REVIEW_GAP + 2 * REVIEW_MARGIN;
         let mut canvas = LookCanvas::dark(page_w, page_h)?;
 
         for (i, entry) in chunk.iter().enumerate() {
@@ -1048,8 +1072,9 @@ impl CheckProxyManager {
         if source_width <= PROXY_WIDTH || source_height == 0 {
             return None;
         }
-        let proxy_h = 2 * (((PROXY_WIDTH as f64 * source_height as f64) / source_width as f64 / 2.0)
-            .round() as u32);
+        let proxy_h = 2
+            * (((PROXY_WIDTH as f64 * source_height as f64) / source_width as f64 / 2.0).round()
+                as u32);
         if target_width > PROXY_WIDTH || target_height > proxy_h {
             return None;
         }
@@ -1079,7 +1104,10 @@ impl CheckProxyManager {
         let sdr = |val: Option<&str>| -> bool {
             match val {
                 None => true,
-                Some(v) => matches!(v, "bt709" | "bt470bg" | "smpte170m" | "unknown" | "unspecified"),
+                Some(v) => matches!(
+                    v,
+                    "bt709" | "bt470bg" | "smpte170m" | "unknown" | "unspecified"
+                ),
             }
         };
         let pix_ok = matches!(
@@ -1162,7 +1190,12 @@ impl CheckProxyManager {
         match status {
             Ok(s) if s.success() => {
                 fs::rename(&part, &target)?;
-                let _ = trim_cache_dir(&self.cache_dir, "mp4", self.max_bytes, Duration::from_secs(600));
+                let _ = trim_cache_dir(
+                    &self.cache_dir,
+                    "mp4",
+                    self.max_bytes,
+                    Duration::from_secs(600),
+                );
                 Ok(Some(target))
             }
             _ => {
@@ -1255,7 +1288,9 @@ pub fn measure_poster_stats(
     let mut max_edge = 0.0f64;
     for y in 1..sh - 1 {
         for x in 1..sw - 1 {
-            let p = |dx: isize, dy: isize| gray[(y as isize + dy) as usize * sw + (x as isize + dx) as usize];
+            let p = |dx: isize, dy: isize| {
+                gray[(y as isize + dy) as usize * sw + (x as isize + dx) as usize]
+            };
             let gx = -p(-1, -1) + p(1, -1) - 2.0 * p(-1, 0) + 2.0 * p(1, 0) - p(-1, 1) + p(1, 1);
             let gy = -p(-1, -1) - 2.0 * p(0, -1) - p(1, -1) + p(-1, 1) + 2.0 * p(0, 1) + p(1, 1);
             let mag = (gx.abs() + gy.abs()).min(255.0);
@@ -1276,7 +1311,9 @@ pub fn measure_poster_stats(
 }
 
 /// Pick the representative candidate nearest median luma & saturation, skipping blank frames when possible.
-pub fn pick_representative_poster(candidates: &[PosterCandidateStats]) -> Option<PosterCandidateStats> {
+pub fn pick_representative_poster(
+    candidates: &[PosterCandidateStats],
+) -> Option<PosterCandidateStats> {
     if candidates.is_empty() {
         return None;
     }
@@ -1396,13 +1433,8 @@ impl PosterGenerator {
             let file = File::create(&part)?;
             let mut enc =
                 image::codecs::jpeg::JpegEncoder::new_with_quality(BufWriter::new(file), 82);
-            enc.encode(
-                rgb.as_raw(),
-                out_w,
-                out_h,
-                image::ExtendedColorType::Rgb8,
-            )
-            .map_err(|e| RenderError::Render(format!("poster JPEG encode error: {e}")))?;
+            enc.encode(rgb.as_raw(), out_w, out_h, image::ExtendedColorType::Rgb8)
+                .map_err(|e| RenderError::Render(format!("poster JPEG encode error: {e}")))?;
         }
         fs::rename(&part, target)?;
         let _ = trim_cache_dir(&self.cache_dir, "jpg", self.max_bytes, Duration::ZERO);
@@ -1470,58 +1502,160 @@ fn fnv1a_64(bytes: &[u8], seed: u64) -> u64 {
 /// Compact 5x7 uppercase/ASCII bitmap glyph table for zero-dependency crisp overlay labels.
 fn bitmap_glyph_5x7(ch: char) -> [u8; 7] {
     match ch.to_ascii_uppercase() {
-        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
-        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
-        'D' => [0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100],
-        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
-        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
-        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
-        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
-        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
-        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
-        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
-        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
-        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
-        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
-        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
-        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
-        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
-        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
-        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
-        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
-        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
-        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
-        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
-        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
-        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        '6' => [0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110],
-        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
-        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
-        ',' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100, 0b01000],
-        ':' => [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000],
-        '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
-        '+' => [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000],
-        '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
-        '%' => [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011],
-        '(' => [0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010],
-        ')' => [0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000],
-        '[' => [0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110],
-        ']' => [0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110],
-        '!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100],
-        '?' => [0b01110, 0b10001, 0b00001, 0b00110, 0b00100, 0b00000, 0b00100],
-        '_' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111],
+        'A' => [
+            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'B' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
+        ],
+        'C' => [
+            0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110,
+        ],
+        'D' => [
+            0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100,
+        ],
+        'E' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
+        ],
+        'F' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'G' => [
+            0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110,
+        ],
+        'H' => [
+            0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'I' => [
+            0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        'J' => [
+            0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100,
+        ],
+        'K' => [
+            0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
+        ],
+        'L' => [
+            0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
+        ],
+        'M' => [
+            0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
+        ],
+        'N' => [
+            0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
+        ],
+        'O' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'Q' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101,
+        ],
+        'R' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
+        ],
+        'S' => [
+            0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        'T' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'U' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'V' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
+        ],
+        'W' => [
+            0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001,
+        ],
+        'X' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001,
+        ],
+        'Y' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'Z' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111,
+        ],
+        '0' => [
+            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111,
+        ],
+        '3' => [
+            0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+        ],
+        '6' => [
+            0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110,
+        ],
+        '.' => [
+            0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100,
+        ],
+        ',' => [
+            0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100, 0b01000,
+        ],
+        ':' => [
+            0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000,
+        ],
+        '-' => [
+            0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000,
+        ],
+        '+' => [
+            0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000,
+        ],
+        '/' => [
+            0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000,
+        ],
+        '%' => [
+            0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011,
+        ],
+        '(' => [
+            0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010,
+        ],
+        ')' => [
+            0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000,
+        ],
+        '[' => [
+            0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110,
+        ],
+        ']' => [
+            0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110,
+        ],
+        '!' => [
+            0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100,
+        ],
+        '?' => [
+            0b01110, 0b10001, 0b00001, 0b00110, 0b00100, 0b00000, 0b00100,
+        ],
+        '_' => [
+            0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111,
+        ],
         ' ' => [0b00000; 7],
-        _ => [0b00000, 0b00000, 0b01110, 0b01110, 0b01110, 0b00000, 0b00000],
+        _ => [
+            0b00000, 0b00000, 0b01110, 0b01110, 0b01110, 0b00000, 0b00000,
+        ],
     }
 }
 
@@ -1651,7 +1785,10 @@ mod tests {
         assert_eq!((board.width, board.height), (BOARD_WIDTH, BOARD_ROW));
 
         let (thumb, digest) = build_review_thumb(&f1).unwrap();
-        assert_eq!(thumb.len(), (REVIEW_THUMB_WIDTH * REVIEW_THUMB_HEIGHT) as usize);
+        assert_eq!(
+            thumb.len(),
+            (REVIEW_THUMB_WIDTH * REVIEW_THUMB_HEIGHT) as usize
+        );
         assert_eq!(digest.len(), 24);
 
         let pages = compose_review_pages(

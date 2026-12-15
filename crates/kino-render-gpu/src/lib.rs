@@ -26,13 +26,11 @@ pub mod zip_export;
 #[cfg(test)]
 mod tests_gpu;
 
-pub use compositor::{
-    CompositorFrameRenderer, DitherMode, GpuCompositor, RenderFrameOptions,
-};
+pub use compositor::{CompositorFrameRenderer, DitherMode, GpuCompositor, RenderFrameOptions};
 pub use lut::{CubeLut, LutCache};
 pub use quality_bridge::GpuFrameProvider;
 pub use raster_cache::{ExternalLayerSource, ExternalRgbaFrame, MemoryLayerSource};
-pub use surface_bridge::{supports_zero_copy_nv12, ZeroCopyNv12Surface};
+pub use surface_bridge::{ZeroCopyNv12Surface, supports_zero_copy_nv12};
 
 #[derive(Debug, Error)]
 pub enum RenderError {

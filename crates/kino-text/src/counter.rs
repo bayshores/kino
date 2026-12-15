@@ -153,51 +153,47 @@ fn read_number(rest: &str) -> ReadNumber {
     }
     if (1..=3).contains(&lead_digits)
         && let Some(sep) = rest[lead_digits..].chars().next()
-            && is_group_separator(sep) {
-                let sep_len = sep.len_utf8();
-                let mut pos = lead_digits;
-                let mut group_count = 0usize;
-                while rest[pos..].starts_with(sep) {
-                    let after_sep = pos + sep_len;
-                    if after_sep + 3 <= bytes.len()
-                        && bytes[after_sep..after_sep + 3]
-                            .iter()
-                            .all(|b| b.is_ascii_digit())
-                        && !bytes
-                            .get(after_sep + 3)
-                            .is_some_and(|b| b.is_ascii_digit())
-                    {
-                        pos = after_sep + 3;
-                        group_count += 1;
-                    } else {
-                        break;
-                    }
-                }
-                if group_count > 0 {
-                    let whole: String = rest[..pos]
-                        .chars()
-                        .filter(|c| c.is_ascii_digit())
-                        .collect();
-                    let mut frac = String::new();
-                    let mut total_len = pos;
-                    if bytes.get(pos) == Some(&b'.')
-                        && bytes.get(pos + 1).is_some_and(|b| b.is_ascii_digit())
-                    {
-                        let mut fend = pos + 1;
-                        while fend < bytes.len() && bytes[fend].is_ascii_digit() {
-                            fend += 1;
-                        }
-                        frac = rest[pos + 1..fend].to_string();
-                        total_len = fend;
-                    }
-                    return ReadNumber {
-                        whole,
-                        fraction: frac,
-                        separator: sep.to_string(),
-                        byte_len: total_len,
-                    };
-                }
+        && is_group_separator(sep)
+    {
+        let sep_len = sep.len_utf8();
+        let mut pos = lead_digits;
+        let mut group_count = 0usize;
+        while rest[pos..].starts_with(sep) {
+            let after_sep = pos + sep_len;
+            if after_sep + 3 <= bytes.len()
+                && bytes[after_sep..after_sep + 3]
+                    .iter()
+                    .all(|b| b.is_ascii_digit())
+                && !bytes.get(after_sep + 3).is_some_and(|b| b.is_ascii_digit())
+            {
+                pos = after_sep + 3;
+                group_count += 1;
+            } else {
+                break;
             }
+        }
+        if group_count > 0 {
+            let whole: String = rest[..pos].chars().filter(|c| c.is_ascii_digit()).collect();
+            let mut frac = String::new();
+            let mut total_len = pos;
+            if bytes.get(pos) == Some(&b'.')
+                && bytes.get(pos + 1).is_some_and(|b| b.is_ascii_digit())
+            {
+                let mut fend = pos + 1;
+                while fend < bytes.len() && bytes[fend].is_ascii_digit() {
+                    fend += 1;
+                }
+                frac = rest[pos + 1..fend].to_string();
+                total_len = fend;
+            }
+            return ReadNumber {
+                whole,
+                fraction: frac,
+                separator: sep.to_string(),
+                byte_len: total_len,
+            };
+        }
+    }
 
     // 3. Dot thousands groups:
     // - Two or more dot groups: "1.234.567" (lead 1..=3 digits)
@@ -217,13 +213,9 @@ fn read_number(rest: &str) -> ReadNumber {
                 break;
             }
         }
-        let valid_dot_grouping =
-            dot_groups >= 2 || (dot_groups == 1 && bytes[0] != b'0');
+        let valid_dot_grouping = dot_groups >= 2 || (dot_groups == 1 && bytes[0] != b'0');
         if valid_dot_grouping {
-            let whole: String = rest[..pos]
-                .chars()
-                .filter(|c| c.is_ascii_digit())
-                .collect();
+            let whole: String = rest[..pos].chars().filter(|c| c.is_ascii_digit()).collect();
             return ReadNumber {
                 whole,
                 fraction: String::new(),
@@ -236,9 +228,7 @@ fn read_number(rest: &str) -> ReadNumber {
     // 4. Plain integer or decimal: /^(\d+)(?:\.(\d+))?/
     let mut end = lead_digits;
     let mut frac = String::new();
-    if bytes.get(end) == Some(&b'.')
-        && bytes.get(end + 1).is_some_and(|b| b.is_ascii_digit())
-    {
+    if bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(|b| b.is_ascii_digit()) {
         let mut fend = end + 1;
         while fend < bytes.len() && bytes[fend].is_ascii_digit() {
             fend += 1;
@@ -294,7 +284,9 @@ pub fn parse_counter_text(text: &str) -> Option<CounterFormat> {
                 }
             }
             if currency_start < prefix.len() {
-                if let Some((before_idx, before_ch)) = prefix[..currency_start].char_indices().next_back() {
+                if let Some((before_idx, before_ch)) =
+                    prefix[..currency_start].char_indices().next_back()
+                {
                     if is_sign_char(before_ch) && sign_allowed(&prefix, before_idx) {
                         sign = Some(before_ch);
                         prefix.remove(before_idx);
@@ -463,11 +455,7 @@ fn to_fixed_half_up(abs_val: f64, places: usize) -> String {
 /// Formats `value` using `format` and `decimals` (defaulting to `format.decimals`).
 ///
 /// Mirrors `formatCounterValue` in `engine/counterFormat.js`.
-pub fn format_counter_value(
-    format: &CounterFormat,
-    value: f64,
-    decimals: Option<usize>,
-) -> String {
+pub fn format_counter_value(format: &CounterFormat, value: f64, decimals: Option<usize>) -> String {
     let places = decimals
         .unwrap_or(format.decimals)
         .min(MAX_COUNTER_DECIMALS);
@@ -659,7 +647,11 @@ pub fn counter_format_of(layer_text: &str, counter: &CounterSpec) -> CounterForm
 
 /// Formatted counter text at `index` steps (`counterTextAt`).
 pub fn counter_text_at(format: &CounterFormat, index: u64, steps: CounterSteps) -> String {
-    format_counter_value(format, counter_value_at(index, steps), Some(format.decimals))
+    format_counter_value(
+        format,
+        counter_value_at(index, steps),
+        Some(format.decimals),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -769,7 +761,10 @@ pub fn counter_state_at(counter: &CounterSpec, time: f64) -> CounterState {
     };
     let pieces = easing_pieces(&counter.easing, counter.intensity);
     let steps_at = |progress: f64| -> u64 {
-        counter_index_at(clamped_easing(&counter.easing, progress, counter.intensity), steps)
+        counter_index_at(
+            clamped_easing(&counter.easing, progress, counter.intensity),
+            steps,
+        )
     };
     let seconds = |progress: f64| -> f64 { start + progress * duration };
     let progress = (time - start) / duration;

@@ -5,20 +5,20 @@
 use std::collections::{BTreeMap, HashMap};
 
 use kino_anim::media_playback_range;
-use kino_audio_plan::beats::{fft, onset_strength, SongSection};
+use kino_audio_plan::beats::{SongSection, fft, onset_strength};
 use kino_audio_plan::mix::DuckSpanInput;
-use kino_audio_plan::speech::{without_glued_tag, PauseSetting};
+use kino_audio_plan::speech::{PauseSetting, without_glued_tag};
 use kino_audio_plan::{
-    analyze_beats, apply_cut_speech, apply_duck_audio, apply_keep_line, bar_lines,
-    caption_words_from_speech, downbeat_phase, duck_stretches, find_line, format_srt, format_vtt,
-    kept_ranges, loud_spans, parse_srt, parse_subtitles, parse_timestamp, parse_vtt, plain_word,
-    read_clip_sound, sound_events, sound_moments, speech_flags, speech_words, subtitle_format,
-    without_dips, CaptionWord, CutSpeechOp, DefaultTextMeasurer, DuckAudioOp, KeepLineOp,
-    LoudnessCurve, PausePace, SoundWindow, SubtitleEvent, TimeSpan, Transcript, TranscriptWord,
+    CaptionWord, CutSpeechOp, DefaultTextMeasurer, DuckAudioOp, KeepLineOp, LoudnessCurve,
+    PausePace, SoundWindow, SubtitleEvent, TimeSpan, Transcript, TranscriptWord, analyze_beats,
+    apply_cut_speech, apply_duck_audio, apply_keep_line, bar_lines, caption_words_from_speech,
+    downbeat_phase, duck_stretches, find_line, format_srt, format_vtt, kept_ranges, loud_spans,
+    parse_srt, parse_subtitles, parse_timestamp, parse_vtt, plain_word, read_clip_sound,
+    sound_events, sound_moments, speech_flags, speech_words, subtitle_format, without_dips,
 };
 use kino_parity::{assert_json_approx_eq, eval_node_json_with_stdin};
-use kino_schema::{parse_document_value, Document};
-use serde_json::{json, Value};
+use kino_schema::{Document, parse_document_value};
+use serde_json::{Value, json};
 
 fn is_uuid_like(s: &str) -> bool {
     let b = s.as_bytes();
@@ -281,14 +281,70 @@ console.log(JSON.stringify({
 fn audio_plan_speech_and_cut_speech_parity() {
     let transcript = Transcript {
         words: vec![
-            TranscriptWord { text: "So".into(), start: 0.2, end: 0.45, p: 0.96, cut: None, unclear: false },
-            TranscriptWord { text: "um".into(), start: 0.5, end: 0.72, p: 0.91, cut: None, unclear: false },
-            TranscriptWord { text: "we".into(), start: 0.78, end: 0.95, p: 0.98, cut: None, unclear: false },
-            TranscriptWord { text: "we".into(), start: 0.98, end: 1.15, p: 0.97, cut: None, unclear: false },
-            TranscriptWord { text: "built".into(), start: 1.18, end: 1.48, p: 0.95, cut: None, unclear: false },
-            TranscriptWord { text: "kino.".into(), start: 2.65, end: 3.10, p: 0.42, cut: None, unclear: false },
-            TranscriptWord { text: "[laughter]".into(), start: 3.20, end: 3.70, p: 0.88, cut: None, unclear: false },
-            TranscriptWord { text: "Fast!".into(), start: 3.85, end: 4.30, p: 0.99, cut: None, unclear: false },
+            TranscriptWord {
+                text: "So".into(),
+                start: 0.2,
+                end: 0.45,
+                p: 0.96,
+                cut: None,
+                unclear: false,
+            },
+            TranscriptWord {
+                text: "um".into(),
+                start: 0.5,
+                end: 0.72,
+                p: 0.91,
+                cut: None,
+                unclear: false,
+            },
+            TranscriptWord {
+                text: "we".into(),
+                start: 0.78,
+                end: 0.95,
+                p: 0.98,
+                cut: None,
+                unclear: false,
+            },
+            TranscriptWord {
+                text: "we".into(),
+                start: 0.98,
+                end: 1.15,
+                p: 0.97,
+                cut: None,
+                unclear: false,
+            },
+            TranscriptWord {
+                text: "built".into(),
+                start: 1.18,
+                end: 1.48,
+                p: 0.95,
+                cut: None,
+                unclear: false,
+            },
+            TranscriptWord {
+                text: "kino.".into(),
+                start: 2.65,
+                end: 3.10,
+                p: 0.42,
+                cut: None,
+                unclear: false,
+            },
+            TranscriptWord {
+                text: "[laughter]".into(),
+                start: 3.20,
+                end: 3.70,
+                p: 0.88,
+                cut: None,
+                unclear: false,
+            },
+            TranscriptWord {
+                text: "Fast!".into(),
+                start: 3.85,
+                end: 4.30,
+                p: 0.99,
+                cut: None,
+                unclear: false,
+            },
         ],
         duration: Some(5.0),
         language: Some("en".into()),
@@ -482,12 +538,36 @@ console.log(JSON.stringify({
 #[test]
 fn audio_plan_keep_line_and_duck_audio_parity() {
     let words = vec![
-        CaptionWord { text: "Wait,".into(), start: 0.2, end: 0.45 },
-        CaptionWord { text: "no".into(), start: 0.5, end: 0.7 },
-        CaptionWord { text: "no".into(), start: 0.72, end: 0.9 },
-        CaptionWord { text: "this".into(), start: 1.0, end: 1.2 },
-        CaptionWord { text: "is".into(), start: 1.25, end: 1.4 },
-        CaptionWord { text: "incredible!".into(), start: 1.45, end: 2.0 },
+        CaptionWord {
+            text: "Wait,".into(),
+            start: 0.2,
+            end: 0.45,
+        },
+        CaptionWord {
+            text: "no".into(),
+            start: 0.5,
+            end: 0.7,
+        },
+        CaptionWord {
+            text: "no".into(),
+            start: 0.72,
+            end: 0.9,
+        },
+        CaptionWord {
+            text: "this".into(),
+            start: 1.0,
+            end: 1.2,
+        },
+        CaptionWord {
+            text: "is".into(),
+            start: 1.25,
+            end: 1.4,
+        },
+        CaptionWord {
+            text: "incredible!".into(),
+            start: 1.45,
+            end: 2.0,
+        },
     ];
     let queries = vec![
         "this is incredible",
@@ -498,11 +578,46 @@ fn audio_plan_keep_line_and_duck_audio_parity() {
 
     let transcript = Transcript {
         words: vec![
-            TranscriptWord { text: "Hello".into(), start: 0.5, end: 0.9, p: 0.99, cut: None, unclear: false },
-            TranscriptWord { text: "everyone".into(), start: 0.95, end: 1.4, p: 0.98, cut: None, unclear: false },
-            TranscriptWord { text: "watch".into(), start: 2.0, end: 2.35, p: 0.99, cut: None, unclear: false },
-            TranscriptWord { text: "this".into(), start: 2.4, end: 2.75, p: 0.99, cut: None, unclear: false },
-            TranscriptWord { text: "magic".into(), start: 2.8, end: 3.3, p: 0.97, cut: None, unclear: false },
+            TranscriptWord {
+                text: "Hello".into(),
+                start: 0.5,
+                end: 0.9,
+                p: 0.99,
+                cut: None,
+                unclear: false,
+            },
+            TranscriptWord {
+                text: "everyone".into(),
+                start: 0.95,
+                end: 1.4,
+                p: 0.98,
+                cut: None,
+                unclear: false,
+            },
+            TranscriptWord {
+                text: "watch".into(),
+                start: 2.0,
+                end: 2.35,
+                p: 0.99,
+                cut: None,
+                unclear: false,
+            },
+            TranscriptWord {
+                text: "this".into(),
+                start: 2.4,
+                end: 2.75,
+                p: 0.99,
+                cut: None,
+                unclear: false,
+            },
+            TranscriptWord {
+                text: "magic".into(),
+                start: 2.8,
+                end: 3.3,
+                p: 0.97,
+                cut: None,
+                unclear: false,
+            },
         ],
         duration: Some(6.0),
         language: Some("en".into()),
@@ -554,10 +669,30 @@ fn audio_plan_keep_line_and_duck_audio_parity() {
     let levels_clip = LoudnessCurve {
         step: 0.25,
         momentary: vec![
-            Some(-40.0), Some(-38.0), Some(-18.0), Some(-17.0), Some(-19.0), Some(-20.0),
-            Some(-40.0), Some(-39.0), Some(-16.0), Some(-15.5), Some(-16.5), Some(-17.0),
-            Some(-18.0), Some(-38.0), Some(-40.0), Some(-40.0), Some(-40.0), Some(-40.0),
-            Some(-40.0), Some(-40.0), Some(-40.0), Some(-40.0), Some(-40.0), Some(-40.0),
+            Some(-40.0),
+            Some(-38.0),
+            Some(-18.0),
+            Some(-17.0),
+            Some(-19.0),
+            Some(-20.0),
+            Some(-40.0),
+            Some(-39.0),
+            Some(-16.0),
+            Some(-15.5),
+            Some(-16.5),
+            Some(-17.0),
+            Some(-18.0),
+            Some(-38.0),
+            Some(-40.0),
+            Some(-40.0),
+            Some(-40.0),
+            Some(-40.0),
+            Some(-40.0),
+            Some(-40.0),
+            Some(-40.0),
+            Some(-40.0),
+            Some(-40.0),
+            Some(-40.0),
         ],
     };
 
@@ -675,7 +810,10 @@ console.log(JSON.stringify({
         &levels_clip,
         &rust_doc_duck.scenes[0].layers[0],
         clip_range,
-        &[TimeSpan { start: 0.0, end: 6.0 }],
+        &[TimeSpan {
+            start: 0.0,
+            end: 6.0,
+        }],
     );
     let mut speech_map = HashMap::new();
     speech_map.insert("clip1".to_string(), transcript);

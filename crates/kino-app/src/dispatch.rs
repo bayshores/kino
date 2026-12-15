@@ -215,40 +215,40 @@ fn parse_snapshot_args(args: &[String]) -> Result<SnapshotOptions, String> {
             output = Some(PathBuf::from(val));
             i += 2;
         } else if let Some(val) = arg.strip_prefix("--theme=") {
-            theme = SnapshotTheme::parse(val)
-                .ok_or_else(|| format!("Invalid --theme \"{val}\" (expected dark, light, or both)"))?;
+            theme = SnapshotTheme::parse(val).ok_or_else(|| {
+                format!("Invalid --theme \"{val}\" (expected dark, light, or both)")
+            })?;
             i += 1;
         } else if arg == "--theme" {
             let val = args
                 .get(i + 1)
                 .ok_or_else(|| "Missing value after --theme".to_string())?;
-            theme = SnapshotTheme::parse(val)
-                .ok_or_else(|| format!("Invalid --theme \"{val}\" (expected dark, light, or both)"))?;
+            theme = SnapshotTheme::parse(val).ok_or_else(|| {
+                format!("Invalid --theme \"{val}\" (expected dark, light, or both)")
+            })?;
             i += 2;
         } else if arg == "--matrix" {
             matrix = true;
             i += 1;
         } else if let Some(val) = arg.strip_prefix("--width=") {
-            width = parse_positive_f32(val)
-                .ok_or_else(|| format!("Invalid --width \"{val}\""))?;
+            width = parse_positive_f32(val).ok_or_else(|| format!("Invalid --width \"{val}\""))?;
             i += 1;
         } else if arg == "--width" {
             let val = args
                 .get(i + 1)
                 .ok_or_else(|| "Missing value after --width".to_string())?;
-            width = parse_positive_f32(val)
-                .ok_or_else(|| format!("Invalid --width \"{val}\""))?;
+            width = parse_positive_f32(val).ok_or_else(|| format!("Invalid --width \"{val}\""))?;
             i += 2;
         } else if let Some(val) = arg.strip_prefix("--height=") {
-            height = parse_positive_f32(val)
-                .ok_or_else(|| format!("Invalid --height \"{val}\""))?;
+            height =
+                parse_positive_f32(val).ok_or_else(|| format!("Invalid --height \"{val}\""))?;
             i += 1;
         } else if arg == "--height" {
             let val = args
                 .get(i + 1)
                 .ok_or_else(|| "Missing value after --height".to_string())?;
-            height = parse_positive_f32(val)
-                .ok_or_else(|| format!("Invalid --height \"{val}\""))?;
+            height =
+                parse_positive_f32(val).ok_or_else(|| format!("Invalid --height \"{val}\""))?;
             i += 2;
         } else if let Some(val) = arg.strip_prefix("--fixture=") {
             fixture = Some(val.to_string());

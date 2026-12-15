@@ -15,12 +15,12 @@ use kino_schema::{CheckWaiver, Document, Scene};
 use rayon::prelude::*;
 
 use crate::auto_fix::{fix_ops_for, keep_layouts};
-use crate::check_view::{create_check_view, CheckView, CheckViewOptions};
+use crate::check_view::{CheckView, CheckViewOptions, create_check_view};
 use crate::pixels::{
-    check_contrast, check_dark_under_title, check_flashing, check_frozen_picture, check_luma_jump,
-    check_reference_drift, check_reference_range, check_render_artifact, check_script_layer_empty,
-    check_script_layer_error, check_small_on_empty, check_source_jump, check_text_on_busy,
-    CachedFrameProvider,
+    CachedFrameProvider, check_contrast, check_dark_under_title, check_flashing,
+    check_frozen_picture, check_luma_jump, check_reference_drift, check_reference_range,
+    check_render_artifact, check_script_layer_empty, check_script_layer_error,
+    check_small_on_empty, check_source_jump, check_text_on_busy,
 };
 use crate::rules::{audio, direction, footage, layout, motion, style, tells, typography};
 use crate::types::{
@@ -1488,9 +1488,10 @@ fn outside_signatures(
             let Some(at) = f.at else {
                 return true;
             };
-            let inside = style.signature_ranges.iter().any(|r| {
-                at >= r.from && at <= r.to && !f.until.map(|u| u > r.to).unwrap_or(false)
-            });
+            let inside = style
+                .signature_ranges
+                .iter()
+                .any(|r| at >= r.from && at <= r.to && !f.until.map(|u| u > r.to).unwrap_or(false));
             !inside
         })
         .collect();
@@ -1566,18 +1567,19 @@ pub fn run_quality(
     let mut notes = Vec::new();
 
     if let Some(style) = ctx.style.as_ref()
-        && !style.guessed.is_empty() {
-            let verb = if style.guessed.len() == 1 {
-                "is"
-            } else {
-                "are"
-            };
-            notes.push(format!(
-                "style spec: {} {} guessed, so it turns no rule off.",
-                style.guessed.join(", "),
-                verb
-            ));
-        }
+        && !style.guessed.is_empty()
+    {
+        let verb = if style.guessed.len() == 1 {
+            "is"
+        } else {
+            "are"
+        };
+        notes.push(format!(
+            "style spec: {} {} guessed, so it turns no rule off.",
+            style.guessed.join(", "),
+            verb
+        ));
+    }
 
     let use_pixels = options.pixels && ctx.frame_provider.is_some();
     let chosen: Vec<&RuleSpec> = RULES
@@ -1642,7 +1644,8 @@ pub fn run_quality(
     }
 
     // Merge document-level and context-level waivers
-    let mut active_waivers: Vec<CheckWaiver> = Vec::with_capacity(document_waivers.len() + ctx.waivers.len());
+    let mut active_waivers: Vec<CheckWaiver> =
+        Vec::with_capacity(document_waivers.len() + ctx.waivers.len());
     active_waivers.extend_from_slice(document_waivers);
     active_waivers.extend_from_slice(&ctx.waivers);
 
@@ -1654,10 +1657,7 @@ pub fn run_quality(
             f.waiver_reason = Some(w.reason.clone());
         }
         for u in matched.used {
-            if let Some(idx) = active_waivers
-                .iter()
-                .position(|cand| std::ptr::eq(cand, u))
-            {
+            if let Some(idx) = active_waivers.iter().position(|cand| std::ptr::eq(cand, u)) {
                 used_waiver_indices.insert(idx);
             }
         }
@@ -1683,10 +1683,7 @@ pub fn run_quality(
         sev_rank(a.severity)
             .cmp(&sev_rank(b.severity))
             .then_with(|| rule_rank(&a.rule).cmp(&rule_rank(&b.rule)))
-            .then_with(|| {
-                a.at.unwrap_or(0.0)
-                    .total_cmp(&b.at.unwrap_or(0.0))
-            })
+            .then_with(|| a.at.unwrap_or(0.0).total_cmp(&b.at.unwrap_or(0.0)))
     });
 
     let mut counts = SeverityCounts::default();
@@ -1708,9 +1705,7 @@ pub fn run_quality(
 
     let top_findings: Vec<Finding> = open.iter().take(10).cloned().collect();
     let taste = taste_notes(&all_findings);
-    let blocked = all_findings
-        .iter()
-        .any(|f| blocks_final(f, ctx.real_edit));
+    let blocked = all_findings.iter().any(|f| blocks_final(f, ctx.real_edit));
 
     // Generate auto-fix op suggestions for open findings
     let mut fallback_doc = kino_schema::create_document();

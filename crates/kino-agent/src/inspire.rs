@@ -10,10 +10,10 @@ use std::process::Command;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::types::{AgentError, ToolResponse};
 use crate::AgentService;
+use crate::types::{AgentError, ToolResponse};
 
 const ALLOWED_LICENSES: [&str; 12] = [
     "cc0",
@@ -266,11 +266,7 @@ pub async fn handle_inspire(
                     format!("- {id}: {title}")
                 })
                 .collect();
-            format!(
-                "{} saved reference(s):\n{}",
-                cached.len(),
-                lines.join("\n")
-            )
+            format!("{} saved reference(s):\n{}", cached.len(), lines.join("\n"))
         };
         return Ok(ToolResponse::ok(
             json!({
@@ -290,7 +286,10 @@ pub async fn handle_inspire(
             .iter()
             .find(|r| r.get("id").and_then(Value::as_str) == Some(wanted_id.as_str()))
         {
-            let title = hit.get("title").and_then(Value::as_str).unwrap_or(&wanted_id);
+            let title = hit
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or(&wanted_id);
             return Ok(ToolResponse::ok(
                 json!({
                     "topic": "inspire",
@@ -349,7 +348,10 @@ pub async fn handle_inspire(
 
     let args: Vec<String> = if let Some(raw_target) = target {
         let ref_url = if let Some(id) = extract_ref_id(raw_target) {
-            format!("https://www.youtube.com/watch?v={}", id.trim_start_matches("yt:"))
+            format!(
+                "https://www.youtube.com/watch?v={}",
+                id.trim_start_matches("yt:")
+            )
         } else {
             raw_target.to_string()
         };

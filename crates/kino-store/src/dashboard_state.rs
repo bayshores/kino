@@ -8,17 +8,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::Utc;
-use kino_schema::{load_settings, ApprovalPolicy, DashboardSettings};
+use kino_schema::{ApprovalPolicy, DashboardSettings, load_settings};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::atomic::{current_uid, write_atomic, write_atomic_fast, FILE_MODE};
+use crate::atomic::{FILE_MODE, current_uid, write_atomic, write_atomic_fast};
 use crate::error::{StoreError, StoreResult};
 use crate::lock::KeyedSerialQueue;
 use crate::shares::{
-    hide_share_secrets, random_token_secret_43, same_secret, ShareLinkPayload, SingleUseShareLinks,
-    SHARE_LINK_RESULT,
+    SHARE_LINK_RESULT, ShareLinkPayload, SingleUseShareLinks, hide_share_secrets,
+    random_token_secret_43, same_secret,
 };
 
 pub const EVENTS_KEPT: usize = 1_000;
@@ -236,70 +236,73 @@ impl DashboardStateStore {
         let mut recovered_approvals = 0usize;
 
         if let Ok(text) = fs::read_to_string(&file)
-            && let Ok(stored) = serde_json::from_str::<Value>(&text) {
-                let (settings, dropped) = match stored.get("settings") {
-                    Some(v) => load_settings(v),
-                    None => (DashboardSettings::default(), Vec::new()),
-                };
-                dropped_warnings = dropped;
+            && let Ok(stored) = serde_json::from_str::<Value>(&text)
+        {
+            let (settings, dropped) = match stored.get("settings") {
+                Some(v) => load_settings(v),
+                None => (DashboardSettings::default(), Vec::new()),
+            };
+            dropped_warnings = dropped;
 
-                let mut approvals: Vec<ApprovalRecord> = stored
-                    .get("approvals")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|item| serde_json::from_value::<ApprovalRecord>(item.clone()).ok())
-                            .collect()
-                    })
-                    .unwrap_or_default();
+            let mut approvals: Vec<ApprovalRecord> = stored
+                .get("approvals")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            serde_json::from_value::<ApprovalRecord>(item.clone()).ok()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
 
-                // Crash recovery: mid-flight allowed entries without a result are marked failed.
-                for entry in &mut approvals {
-                    if entry.status == "allowed" && !entry.resend && entry.result.is_none() {
-                        entry.result = Some(ApprovalResult {
-                            text: "The app stopped before the approved action finished.".to_string(),
-                            is_error: true,
-                            job: None,
-                        });
-                        recovered_approvals += 1;
-                    }
+            // Crash recovery: mid-flight allowed entries without a result are marked failed.
+            for entry in &mut approvals {
+                if entry.status == "allowed" && !entry.resend && entry.result.is_none() {
+                    entry.result = Some(ApprovalResult {
+                        text: "The app stopped before the approved action finished.".to_string(),
+                        is_error: true,
+                        job: None,
+                    });
+                    recovered_approvals += 1;
                 }
-
-                let highest = approvals
-                    .iter()
-                    .map(|e| parse_q_number(&e.id))
-                    .max()
-                    .unwrap_or(0);
-                let stored_next = stored
-                    .get("nextApproval")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(1);
-                let hold = HoldState {
-                    on: stored
-                        .get("hold")
-                        .and_then(|h| h.get("on"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    since: stored
-                        .get("hold")
-                        .and_then(|h| h.get("since"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    note: stored
-                        .get("hold")
-                        .and_then(|h| h.get("note"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                };
-
-                saved = DashboardFile {
-                    settings,
-                    approvals,
-                    next_approval: stored_next.max(highest + 1),
-                    hold,
-                };
             }
+
+            let highest = approvals
+                .iter()
+                .map(|e| parse_q_number(&e.id))
+                .max()
+                .unwrap_or(0);
+            let stored_next = stored
+                .get("nextApproval")
+                .and_then(Value::as_u64)
+                .unwrap_or(1);
+            let hold = HoldState {
+                on: stored
+                    .get("hold")
+                    .and_then(|h| h.get("on"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                since: stored
+                    .get("hold")
+                    .and_then(|h| h.get("since"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                note: stored
+                    .get("hold")
+                    .and_then(|h| h.get("note"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            };
+
+            saved = DashboardFile {
+                settings,
+                approvals,
+                next_approval: stored_next.max(highest + 1),
+                hold,
+            };
+        }
 
         let boot = Uuid::new_v4().to_string()[..8].to_string();
         let store = Self {
@@ -380,9 +383,10 @@ impl DashboardStateStore {
         if keep {
             inner.events.push_back(event.clone());
             if inner.events.len() > EVENTS_KEPT
-                && let Some(dropped) = inner.events.pop_front() {
-                    inner.dropped_through = dropped.seq;
-                }
+                && let Some(dropped) = inner.events.pop_front()
+            {
+                inner.dropped_through = dropped.seq;
+            }
         }
         event
     }
@@ -430,7 +434,10 @@ impl DashboardStateStore {
             .clone()
     }
 
-    pub async fn replace_settings(&self, next: DashboardSettings) -> StoreResult<DashboardSettings> {
+    pub async fn replace_settings(
+        &self,
+        next: DashboardSettings,
+    ) -> StoreResult<DashboardSettings> {
         {
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
             inner.saved.settings = next.clone();
@@ -488,7 +495,10 @@ impl DashboardStateStore {
             (inner.saved.hold.clone(), released)
         };
         self.persist().await?;
-        self.publish(serde_json::json!({ "type": "hold", "hold": &next_hold }), true);
+        self.publish(
+            serde_json::json!({ "type": "hold", "hold": &next_hold }),
+            true,
+        );
         Ok((next_hold, released_projects))
     }
 
@@ -733,10 +743,9 @@ impl DashboardStateStore {
         let reply = run(snapshot.clone()).await;
         let made_link = !reply.is_error
             && (snapshot.kinds.iter().any(|k| k == "share-link") || snapshot.kind == "share-link");
-        if made_link
-            && let Some(link) = reply.share_link {
-                self.share_links.insert(snapshot.id.clone(), link);
-            }
+        if made_link && let Some(link) = reply.share_link {
+            self.share_links.insert(snapshot.id.clone(), link);
+        }
         let result_text = if made_link {
             SHARE_LINK_RESULT.to_string()
         } else {
@@ -859,7 +868,10 @@ fn is_valid_loopback_origin(origin: &str) -> bool {
 }
 
 fn is_valid_owner_token(token: &str) -> bool {
-    token.len() == 64 && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    token.len() == 64
+        && token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Atomically write `runtime.json` with `0o600` permissions after verifying version, loopback

@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::embeddings::{centered_cosine, cosine_similarity, decode_vector, l2_normalize};
 use crate::MlError;
+use crate::embeddings::{centered_cosine, cosine_similarity, decode_vector, l2_normalize};
 
 /// Canonical music lane ID-to-prompt pairs matching `backend/music-embed.mjs LANES`.
 pub const MUSIC_LANES: &[(&str, &str)] = &[
@@ -32,10 +32,7 @@ pub const MUSIC_LANES: &[(&str, &str)] = &[
     ("guitar", "indie rock or funk band with electric guitar"),
     ("hip-hop", "hip hop beat with sampled drums"),
     ("lo-fi", "mellow lo-fi chill beat"),
-    (
-        "cinematic",
-        "cinematic orchestral strings and piano score",
-    ),
+    ("cinematic", "cinematic orchestral strings and piano score"),
     ("synthwave", "retro 80s synthwave"),
     ("ambient", "calm ambient downtempo electronic"),
     ("folk", "acoustic folk guitar and singing"),
@@ -403,9 +400,8 @@ fn read_json_file<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, MlErro
     let raw = fs::read_to_string(path).map_err(|err| {
         MlError::ModelUnavailable(format!("Failed to read catalog {}: {err}", path.display()))
     })?;
-    serde_json::from_str(&raw).map_err(|err| {
-        MlError::Ml(format!("Failed to parse catalog {}: {err}", path.display()))
-    })
+    serde_json::from_str(&raw)
+        .map_err(|err| MlError::Ml(format!("Failed to parse catalog {}: {err}", path.display())))
 }
 
 /// Resolve the path to `music-lane-vectors.json` checking `backend_dir` then `assets_dir`.
@@ -438,10 +434,7 @@ impl AssetCatalogs {
     }
 
     /// Load all 6 bundled catalogs from explicit `assets_dir` and optional `backend_dir`.
-    pub fn load_from_dirs(
-        assets_dir: &Path,
-        backend_dir: Option<&Path>,
-    ) -> Result<Self, MlError> {
+    pub fn load_from_dirs(assets_dir: &Path, backend_dir: Option<&Path>) -> Result<Self, MlError> {
         let foundry_fonts: FoundryFontsCatalog =
             read_json_file(&assets_dir.join("foundry-fonts.json"))?;
         let hero_raw: HeroPromptVectorsJson =
@@ -455,12 +448,8 @@ impl AssetCatalogs {
         let music_lanes_path = resolve_music_lane_vectors_path(assets_dir, backend_dir);
         let music_lanes_raw: MusicLaneVectorsJson = read_json_file(&music_lanes_path)?;
 
-        let hero_prompt_vectors = VectorIndex::from_encoded_map(
-            hero_raw.model,
-            hero_raw.about,
-            &hero_raw.prompts,
-            None,
-        )?;
+        let hero_prompt_vectors =
+            VectorIndex::from_encoded_map(hero_raw.model, hero_raw.about, &hero_raw.prompts, None)?;
         let sound_label_vectors = VectorIndex::from_encoded_map(
             sound_labels_raw.model,
             sound_labels_raw.about,
@@ -547,7 +536,7 @@ impl AssetCatalogs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::embeddings::{encode_vector, CLAP_DIM, CLAP_MODEL, SIGLIP_DIM, SIGLIP_MODEL};
+    use crate::embeddings::{CLAP_DIM, CLAP_MODEL, SIGLIP_DIM, SIGLIP_MODEL, encode_vector};
 
     fn kino_repo_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -582,7 +571,11 @@ mod tests {
 
         assert_eq!(catalogs.move_bank.moves.len(), 111);
         assert_eq!(catalogs.move_bank.refs.len(), 15);
-        assert!(!catalogs.query_moves(Some("drop"), None, None, None).is_empty());
+        assert!(
+            !catalogs
+                .query_moves(Some("drop"), None, None, None)
+                .is_empty()
+        );
 
         assert_eq!(catalogs.music_lane_vectors.model, CLAP_MODEL);
         assert_eq!(catalogs.music_lane_vectors.dim, CLAP_DIM);
@@ -631,10 +624,7 @@ mod tests {
             .expect("synthwave lane");
         let lane_hits = catalogs.search_music_lanes(&synthwave.vector, 3);
         assert_eq!(lane_hits[0].key, "synthwave");
-        assert_eq!(
-            lane_hits[0].label.as_deref(),
-            Some("retro 80s synthwave")
-        );
+        assert_eq!(lane_hits[0].label.as_deref(), Some("retro 80s synthwave"));
         assert!(lane_hits[0].score > 0.999);
     }
 }

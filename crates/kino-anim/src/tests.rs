@@ -3,13 +3,13 @@
 use std::collections::BTreeMap;
 
 use kino_schema::{
-    create_document, create_layer_with_id, create_scene_with_id, Animation, AnimationKey,
-    AudioBehavior, BoxStyleKind, ComponentPlayback, ComponentVisibility, ComposedAnimation,
-    EasingSpec, EffectAnimation, Handle2D, KeepStill, LayerPin, LayerType, MaskMode, MediaFreeze,
-    MotionPath, MotionPathPoint, OscillateBehavior, OvershootBehavior, Paint, PlaybackWindow,
-    RampBehavior, RandomizeBehavior, RandomizeMode, ResizeAnchor, SceneFinish, Shadow,
-    ShadowChannel, TextRangeStyle, TextStyleRange, TextUnit, TextUnitOrder, TimedAnimation,
-    VisibilityAnimation, WaveShape, WiggleBehavior,
+    Animation, AnimationKey, AudioBehavior, BoxStyleKind, ComponentPlayback, ComponentVisibility,
+    ComposedAnimation, EasingSpec, EffectAnimation, Handle2D, KeepStill, LayerPin, LayerType,
+    MaskMode, MediaFreeze, MotionPath, MotionPathPoint, OscillateBehavior, OvershootBehavior,
+    Paint, PlaybackWindow, RampBehavior, RandomizeBehavior, RandomizeMode, ResizeAnchor,
+    SceneFinish, Shadow, ShadowChannel, TextRangeStyle, TextStyleRange, TextUnit, TextUnitOrder,
+    TimedAnimation, VisibilityAnimation, WaveShape, WiggleBehavior, create_document,
+    create_layer_with_id, create_scene_with_id,
 };
 use serde_json::json;
 
@@ -74,14 +74,26 @@ fn easings_match_node_oracle_1e9() {
             approx(got, expected[i], 1e-9);
         }
     };
-    check("smooth", 50, [0.22456656235350075, 0.8508035730291919, 0.9738228223248115]);
-    check("natural", 100, [0.029724605505393357, 0.5, 0.9702753944946066]);
+    check(
+        "smooth",
+        50,
+        [0.22456656235350075, 0.8508035730291919, 0.9738228223248115],
+    );
+    check(
+        "natural",
+        100,
+        [0.029724605505393357, 0.5, 0.9702753944946066],
+    );
     approx(
         easing_at(&EasingSpec::Named("ease-in".into()), 0.5, 75).unwrap(),
         0.0645161324231648,
         1e-9,
     );
-    check("elastic", 50, [1.0744632050292084, 1.0021989484229323, 0.9993642311966797]);
+    check(
+        "elastic",
+        50,
+        [1.0744632050292084, 1.0021989484229323, 0.9993642311966797],
+    );
     check("bounce", 50, [0.5625, 0.75, 0.9375]);
     assert_eq!(
         easing_breakpoints(&EasingSpec::Named("bounce".into()), 50)
@@ -90,10 +102,30 @@ fn easings_match_node_oracle_1e9() {
             .len(),
         105
     );
-    check("overshoot", 50, [1.2018879508389084, 1.0861499909887797, 1.0163099807809042]);
-    check("impulse", 50, [-0.17868276056256577, 0.37749100519743994, 0.8966273333968904]);
-    check("swing", 50, [-0.159709529506297, 1.0371147022786598, 1.0499596539384213]);
-    check("spring", 50, [0.8541316499203886, 1.0678135725107245, 0.994673550327432]);
+    check(
+        "overshoot",
+        50,
+        [1.2018879508389084, 1.0861499909887797, 1.0163099807809042],
+    );
+    check(
+        "impulse",
+        50,
+        [
+            -0.17868276056256577,
+            0.37749100519743994,
+            0.8966273333968904,
+        ],
+    );
+    check(
+        "swing",
+        50,
+        [-0.159709529506297, 1.0371147022786598, 1.0499596539384213],
+    );
+    check(
+        "spring",
+        50,
+        [0.8541316499203886, 1.0678135725107245, 0.994673550327432],
+    );
     check("back-out", 50, [0.8174096875, 1.0876975, 1.0641365625]);
     approx(
         easing_at(&EasingSpec::Named("steps".into()), 0.5, 5).unwrap(),
@@ -119,7 +151,11 @@ fn behaviors_match_node_oracle_1e9() {
         wave: Some(WaveShape::Sine),
         decay: Some(0.2),
     };
-    approx(oscillate_offset(&osc_sine, "y", 0.6, 2.0), -10.763005589439466, 1e-9);
+    approx(
+        oscillate_offset(&osc_sine, "y", 0.6, 2.0),
+        -10.763005589439466,
+        1e-9,
+    );
 
     let osc_tri = OscillateBehavior {
         wave: Some(WaveShape::Triangle),
@@ -177,7 +213,11 @@ fn behaviors_match_node_oracle_1e9() {
         bounce: Some(0.4),
         settle: Some(0.8),
     };
-    approx(overshoot_offset(&ov, 0.15, 200.0, 350.0), 63.57502205558771, 1e-9);
+    approx(
+        overshoot_offset(&ov, 0.15, 200.0, 350.0),
+        63.57502205558771,
+        1e-9,
+    );
 
     let audio = AudioBehavior {
         layer: "bgm".into(),
@@ -191,7 +231,11 @@ fn behaviors_match_node_oracle_1e9() {
         shake: Some(6.0),
         levels: Some(json!({ "rate": 10.0, "values": [0.0, 1.0, 0.2, 0.0, 0.0] })),
     };
-    approx(audio_offset(&audio, "x", 0.25, 1.0), 0.6486596463829242, 1e-9);
+    approx(
+        audio_offset(&audio, "x", 0.25, 1.0),
+        0.6486596463829242,
+        1e-9,
+    );
 }
 
 #[test]
@@ -300,7 +344,10 @@ fn linked_components_deterministic_ids_and_overrides_match_node_oracle() {
     inst.component_start = Some(1.0);
     inst.component_overrides = Some(BTreeMap::from([(
         "title".into(),
-        BTreeMap::from([("text".into(), json!("Hello Rust")), ("x".into(), json!(30.0))]),
+        BTreeMap::from([
+            ("text".into(), json!("Hello Rust")),
+            ("x".into(), json!(30.0)),
+        ]),
     )]));
     main_scene.layers.push(inst);
 
@@ -390,8 +437,14 @@ fn evaluate_composed_keys_resize_anchor_and_shadow_channels_match_node_oracle() 
         0.0,
         1.0,
         "linear",
-        BTreeMap::from([("width".into(), json!(100.0)), ("height".into(), json!(50.0))]),
-        BTreeMap::from([("width".into(), json!(200.0)), ("height".into(), json!(50.0))]),
+        BTreeMap::from([
+            ("width".into(), json!(100.0)),
+            ("height".into(), json!(50.0)),
+        ]),
+        BTreeMap::from([
+            ("width".into(), json!(200.0)),
+            ("height".into(), json!(50.0)),
+        ]),
     );
     resize.anchor = Some(ResizeAnchor::TopLeft);
     rect.animations.push(Animation::Custom(resize));
@@ -603,7 +656,11 @@ fn effects_at_value_chaining_hold_false_and_pulse() {
 
     let mid = effects_at(&layer, 1.5).unwrap();
     assert_eq!(mid.len(), 1);
-    approx(mid[0].parameters.get("amount").unwrap().as_f64().unwrap(), 1.5, 1e-9);
+    approx(
+        mid[0].parameters.get("amount").unwrap().as_f64().unwrap(),
+        1.5,
+        1e-9,
+    );
 
     // At t = 2.0, `hold: false` releases the value effect so stack is empty.
     let end = effects_at(&layer, 2.0).unwrap();
@@ -631,9 +688,17 @@ fn effects_at_value_chaining_hold_false_and_pulse() {
     let mut layer2 = create_layer_with_id(LayerType::Rectangle, "r2");
     layer2.animations.push(Animation::Effect(glow));
     let at_peak = effects_at(&layer2, 1.0).unwrap();
-    approx(at_peak[0].parameters["strength"].as_f64().unwrap(), 2.0, 1e-9);
+    approx(
+        at_peak[0].parameters["strength"].as_f64().unwrap(),
+        2.0,
+        1e-9,
+    );
     let at_three_quarter = effects_at(&layer2, 1.5).unwrap();
-    approx(at_three_quarter[0].parameters["strength"].as_f64().unwrap(), 1.0, 1e-9);
+    approx(
+        at_three_quarter[0].parameters["strength"].as_f64().unwrap(),
+        1.0,
+        1e-9,
+    );
 }
 
 #[test]

@@ -4,8 +4,8 @@
 
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use futures_util::Stream;
 use kino_agent::AgentService;
 use kino_store::{DashboardEvent, DashboardStateStore};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
@@ -262,7 +262,10 @@ fn resolve_replay_cursor(
     if let Some(since) = query.since {
         return (
             Some(since),
-            query.boot.clone().or_else(|| Some(current_boot.to_string())),
+            query
+                .boot
+                .clone()
+                .or_else(|| Some(current_boot.to_string())),
         );
     }
     if let Some(raw_id) = headers.get("last-event-id").and_then(|v| v.to_str().ok()) {
@@ -275,7 +278,10 @@ fn resolve_replay_cursor(
         if let Ok(seq) = trimmed.parse::<u64>() {
             return (
                 Some(seq),
-                query.boot.clone().or_else(|| Some(current_boot.to_string())),
+                query
+                    .boot
+                    .clone()
+                    .or_else(|| Some(current_boot.to_string())),
             );
         }
     }

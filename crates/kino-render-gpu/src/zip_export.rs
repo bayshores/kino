@@ -256,7 +256,9 @@ impl PngSequenceZipWriter {
         buf_file.flush()?;
         drop(buf_file);
         fs::rename(&self.tmp_path, &self.output_path)?;
-        let size_bytes = fs::metadata(&self.output_path).map(|m| m.len()).unwrap_or(0);
+        let size_bytes = fs::metadata(&self.output_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
         Ok(ZipExportStats {
             output_path: self.output_path.clone(),
             entry_count: self.guard.files.len(),
@@ -579,8 +581,17 @@ mod tests {
         let mut renderer = |t: f64, w: u32, h: u32| {
             RgbaFrameBuffer::solid(w, h, [(t * 100.0) as u8, 50, 200, 255])
         };
-        export_png_sequence_dir(16, 16, &[0.0, 0.5], &seq_dir, true, None, &mut renderer, |_, _| {})
-            .unwrap();
+        export_png_sequence_dir(
+            16,
+            16,
+            &[0.0, 0.5],
+            &seq_dir,
+            true,
+            None,
+            &mut renderer,
+            |_, _| {},
+        )
+        .unwrap();
 
         let out_zip = guard.0.join("bundled.zip");
         let stats = archive_png_sequence(&seq_dir, 2, &out_zip, None).unwrap();

@@ -9,32 +9,30 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use kino_anim::{
     box_style_patch, effective_box_style, has_media_play, is_component_background, preset_values,
 };
-use kino_geom::{box_around, sized_box, union_box, Affine2D, BoundingBox, Point, RectEdges};
+use kino_geom::{Affine2D, BoundingBox, Point, RectEdges, box_around, sized_box, union_box};
 use kino_schema::{
-    create_layer_with_id, Animation, Document, Layer, LayerType, MotionPath, Scene, TextResize,
-    MAX_COORDINATE,
+    Animation, Document, Layer, LayerType, MAX_COORDINATE, MotionPath, Scene, TextResize,
+    create_layer_with_id,
 };
 use kino_text::FontRegistry;
 use serde_json::{Map, Value};
 
+use crate::OpsError;
 use crate::components::play_field_patch;
 use crate::grouping::{
     ancestors_of, is_effectively_locked, layer_matrix_of, paint_order, parent_matrix_of,
     reparent_layer, resize_group, stretch_layer_by, with_drawn_box, world_matrix_of,
 };
-use crate::helpers::{apply_json_patch_to_layer, patch_text_layer, resize_text_layer_schema, script_patch};
+use crate::helpers::{
+    apply_json_patch_to_layer, patch_text_layer, resize_text_layer_schema, script_patch,
+};
 use crate::merge::same_json_value;
-use crate::OpsError;
 
 const MIN_MOVE: f64 = 1e-6;
 
 fn round6(value: f64) -> f64 {
     let v = (value * 1e6).round() / 1e6;
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
+    if v == 0.0 { 0.0 } else { v }
 }
 
 // ---------------------------------------------------------------------------
@@ -178,9 +176,10 @@ pub fn carry_animations(
             }
         }
         if turn != 0.0
-            && let Some(v) = side.get("rotation").and_then(Value::as_f64) {
-                next.insert("rotation".to_string(), Value::from(round6(v + turn)));
-            }
+            && let Some(v) = side.get("rotation").and_then(Value::as_f64)
+        {
+            next.insert("rotation".to_string(), Value::from(round6(v + turn)));
+        }
         next
     };
 
@@ -299,12 +298,13 @@ pub fn geometry_of(layer: &Layer, scenes: &[Scene], fonts: Option<&FontRegistry>
     }
     if layer.layer_type == LayerType::Component
         && let Some(cid) = layer.component_scene_id.as_deref()
-            && let Some(src) = scenes.iter().find(|s| s.id == cid) {
-                let mut copy = layer.clone();
-                copy.width = src.width;
-                copy.height = src.height;
-                return copy;
-            }
+        && let Some(src) = scenes.iter().find(|s| s.id == cid)
+    {
+        let mut copy = layer.clone();
+        copy.width = src.width;
+        copy.height = src.height;
+        return copy;
+    }
     layer.clone()
 }
 
@@ -384,7 +384,11 @@ pub fn alignment_frame(
 }
 
 /// Distance in scene pixels along the alignment axis (`engine/arrange.js alignmentDistance`).
-pub fn alignment_distance(edges: RectEdges, frame: RectEdges, align: &str) -> Result<(f64, f64), OpsError> {
+pub fn alignment_distance(
+    edges: RectEdges,
+    frame: RectEdges,
+    align: &str,
+) -> Result<(f64, f64), OpsError> {
     match align {
         "left" => Ok((frame.left - edges.left, 0.0)),
         "center" => Ok((
@@ -992,8 +996,14 @@ pub fn edit_layers(
         if layer.layer_type == LayerType::Group
             && (patch_map.contains_key("width") || patch_map.contains_key("height"))
         {
-            let bx = patch_map.get("x").and_then(Value::as_f64).unwrap_or(layer.x);
-            let by = patch_map.get("y").and_then(Value::as_f64).unwrap_or(layer.y);
+            let bx = patch_map
+                .get("x")
+                .and_then(Value::as_f64)
+                .unwrap_or(layer.x);
+            let by = patch_map
+                .get("y")
+                .and_then(Value::as_f64)
+                .unwrap_or(layer.y);
             let bw = patch_map
                 .get("width")
                 .and_then(Value::as_f64)

@@ -233,9 +233,9 @@ fn is_valid_node_id(value: &str) -> bool {
         && value.len() <= 128
         && value != "."
         && value != ".."
-        && value.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-')
-        })
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
 
 fn is_valid_component_path(value: &str) -> bool {
@@ -422,7 +422,11 @@ pub fn desktop_link_url(value: &str, origin: &str) -> Option<String> {
         return None;
     };
     let host_port = origin.strip_prefix("http://")?;
-    if host_port.contains('@') || host_port.contains('/') || host_port.contains('?') || host_port.contains('#') {
+    if host_port.contains('@')
+        || host_port.contains('/')
+        || host_port.contains('?')
+        || host_port.contains('#')
+    {
         return None;
     }
     let (host, port_opt) = match host_port.split_once(':') {
@@ -438,7 +442,10 @@ pub fn desktop_link_url(value: &str, origin: &str) -> Option<String> {
         return None;
     }
 
-    let mut params = vec![format!("project={}", percent_encode_param(&target.project_id))];
+    let mut params = vec![format!(
+        "project={}",
+        percent_encode_param(&target.project_id)
+    )];
     if let Some(ref scene) = target.scene_id {
         params.push(format!("scene={}", percent_encode_param(scene)));
     }
@@ -497,7 +504,10 @@ pub fn is_allowed_external_url(url: &str) -> bool {
     if url.is_empty() || url.len() > MAX_EXTERNAL_URL_LEN {
         return false;
     }
-    if url.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+    if url
+        .bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
         return false;
     }
 
@@ -520,10 +530,7 @@ pub fn is_allowed_external_url(url: &str) -> bool {
         return false;
     };
 
-    let authority = rest
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("");
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty() || authority.contains('@') || authority.contains(':') {
         return false;
     }
@@ -873,9 +880,7 @@ mod tests {
         );
         // Extra fragment parameter
         assert_eq!(
-            parse_desktop_link(&format!(
-                "kino://open?project=demo#share={token}&extra=1"
-            )),
+            parse_desktop_link(&format!("kino://open?project=demo#share={token}&extra=1")),
             None
         );
         // Non-loopback origin rejected by desktop_link_url
@@ -891,30 +896,52 @@ mod tests {
     #[test]
     fn external_url_allowlist_and_kill_switch() {
         // Allowed reference & sound sources
-        assert!(is_allowed_external_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(is_allowed_external_url(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        ));
         assert!(is_allowed_external_url("https://youtu.be/dQw4w9WgXcQ"));
         assert!(is_allowed_external_url("https://openverse.org/audio/123"));
-        assert!(is_allowed_external_url("https://freesound.org/people/a/sounds/1/"));
-        assert!(is_allowed_external_url("https://archive.org/details/sample"));
-        assert!(is_allowed_external_url("https://commons.wikimedia.org/wiki/File:Test.ogg"));
+        assert!(is_allowed_external_url(
+            "https://freesound.org/people/a/sounds/1/"
+        ));
+        assert!(is_allowed_external_url(
+            "https://archive.org/details/sample"
+        ));
+        assert!(is_allowed_external_url(
+            "https://commons.wikimedia.org/wiki/File:Test.ogg"
+        ));
         // Allowed agent install URLs and deep links
-        assert!(is_allowed_external_url("https://code.claude.com/docs/en/overview"));
+        assert!(is_allowed_external_url(
+            "https://code.claude.com/docs/en/overview"
+        ));
         assert!(is_allowed_external_url("https://github.com/openai/codex"));
-        assert!(is_allowed_external_url("https://antigravity.google/download"));
-        assert!(is_allowed_external_url("cursor://anysphere.cursor-deeplink/mcp/install?name=kino"));
+        assert!(is_allowed_external_url(
+            "https://antigravity.google/download"
+        ));
+        assert!(is_allowed_external_url(
+            "cursor://anysphere.cursor-deeplink/mcp/install?name=kino"
+        ));
         assert!(is_allowed_external_url("vscode:mcp/install?name=kino"));
         // Allowed macOS Screen Recording privacy URL
         assert!(is_allowed_external_url(SCREEN_RECORDING_PRIVACY_URL));
 
         // Rejected URLs
         assert!(!is_allowed_external_url("http://youtube.com/watch?v=123"));
-        assert!(!is_allowed_external_url("https://youtube.com.evil.com/watch?v=123"));
-        assert!(!is_allowed_external_url("https://user@youtube.com/watch?v=123"));
-        assert!(!is_allowed_external_url("https://youtube.com:8443/watch?v=123"));
+        assert!(!is_allowed_external_url(
+            "https://youtube.com.evil.com/watch?v=123"
+        ));
+        assert!(!is_allowed_external_url(
+            "https://user@youtube.com/watch?v=123"
+        ));
+        assert!(!is_allowed_external_url(
+            "https://youtube.com:8443/watch?v=123"
+        ));
         assert!(!is_allowed_external_url("https://evil.example.com/phish"));
         assert!(!is_allowed_external_url("file:///etc/passwd"));
         assert!(!is_allowed_external_url("javascript:alert(1)"));
-        assert!(!is_allowed_external_url("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"));
+        assert!(!is_allowed_external_url(
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+        ));
 
         // Kill switch semantics
         assert!(is_outside_blocked_with(Some("1")));
@@ -957,10 +984,8 @@ mod tests {
 
     #[test]
     fn instance_lock_prevents_second_instance_and_releases_on_drop() {
-        let dir = std::env::temp_dir().join(format!(
-            "kino-platform-lock-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("kino-platform-lock-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
 
         let first = InstanceLock::acquire(&dir).expect("first lock should succeed");
@@ -981,10 +1006,8 @@ mod tests {
 
     #[test]
     fn agent_sign_in_script_has_0o700_permissions() {
-        let dir = std::env::temp_dir().join(format!(
-            "kino-platform-signin-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("kino-platform-signin-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
 
         let script =

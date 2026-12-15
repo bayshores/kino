@@ -15,9 +15,11 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use kino_agent::{AgentService, CallerContext, ServiceConfig, ToolVerb};
-use kino_render_gpu::compositor::{GpuCompositor, RenderFrameOptions};
-use kino_render_gpu::ffmpeg_pipe::{FfmpegPipeEncoder, Mp4CodecChoice, PipeEncodeSpec, PipeQuality};
 use kino_render_gpu::FfmpegPipeConfig;
+use kino_render_gpu::compositor::{GpuCompositor, RenderFrameOptions};
+use kino_render_gpu::ffmpeg_pipe::{
+    FfmpegPipeEncoder, Mp4CodecChoice, PipeEncodeSpec, PipeQuality,
+};
 use kino_schema::{
     Animation, Document, LayerType, Paint, create_document, create_layer_with_id,
     create_scene_with_id,
@@ -136,10 +138,14 @@ async fn bench_agent_calls(project_count: usize) -> AgentBenchSummary {
     // Warmup 3 iterations per verb so allocator caches and CPU clocks stabilize.
     for w in 0..3usize {
         assert!(
-            svc.call(ToolVerb::Status, json!({ "project": project }), caller.clone())
-                .await
-                .unwrap()
-                .ok
+            svc.call(
+                ToolVerb::Status,
+                json!({ "project": project }),
+                caller.clone()
+            )
+            .await
+            .unwrap()
+            .ok
         );
         assert!(
             svc.call(
@@ -176,7 +182,13 @@ async fn bench_agent_calls(project_count: usize) -> AgentBenchSummary {
     // Measure exact tests/perf-budget.json counters.
     let mut budgets = BTreeMap::new();
     for (verb, payload, exp_store_writes, exp_doc_texts, max_state_writes) in [
-        (ToolVerb::Status, json!({ "project": project }), 0u64, 0u64, 1u64),
+        (
+            ToolVerb::Status,
+            json!({ "project": project }),
+            0u64,
+            0u64,
+            1u64,
+        ),
         (
             ToolVerb::Inspect,
             json!({ "project": project, "targets": ["s1"] }),
@@ -242,10 +254,14 @@ async fn bench_agent_calls(project_count: usize) -> AgentBenchSummary {
     for _ in 0..iters {
         let t0 = Instant::now();
         assert!(
-            svc.call(ToolVerb::Status, json!({ "project": project }), caller.clone())
-                .await
-                .unwrap()
-                .ok
+            svc.call(
+                ToolVerb::Status,
+                json!({ "project": project }),
+                caller.clone()
+            )
+            .await
+            .unwrap()
+            .ok
         );
         status_samples.push(t0.elapsed().as_secs_f64() * 1000.0);
     }
@@ -498,7 +514,15 @@ async fn bench_phase8_cutover_suite() {
 
     println!(
         "EXPORT 1080p 60f MP4: VideoToolbox={:.1} fps ({:.2}s, {} B), libx264-draft={:.1} fps ({:.2}s, {} B), libx264-final={:.1} fps ({:.2}s, {} B)",
-        vt_fps, vt_s, vt_bytes, x264_draft_fps, x264_draft_s, x264_draft_bytes, x264_final_fps, x264_final_s, x264_final_bytes
+        vt_fps,
+        vt_s,
+        vt_bytes,
+        x264_draft_fps,
+        x264_draft_s,
+        x264_draft_bytes,
+        x264_final_fps,
+        x264_final_s,
+        x264_final_bytes
     );
 
     let budget_json = |map: &BTreeMap<String, PerfSnapshot>| -> Value {
@@ -561,5 +585,8 @@ async fn bench_phase8_cutover_suite() {
             },
         }
     });
-    println!("CUTOVER_BENCH_JSON:{}", serde_json::to_string(&report).unwrap());
+    println!(
+        "CUTOVER_BENCH_JSON:{}",
+        serde_json::to_string(&report).unwrap()
+    );
 }

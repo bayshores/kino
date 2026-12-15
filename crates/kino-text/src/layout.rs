@@ -19,9 +19,7 @@ use crate::metrics::{
     layout_font_size, letter_jitter_at, letter_spacing_pixels, line_height_pixels,
 };
 use crate::outline::{extract_glyph_outline_unscaled, missing_glyph_outline};
-use crate::registry::{
-    FontRegistry, ResolvedFace, is_formatting_only, is_whitespace_or_ignorable,
-};
+use crate::registry::{FontRegistry, ResolvedFace, is_formatting_only, is_whitespace_or_ignorable};
 use crate::utf16::{
     GraphemeSpan, TextSourceMap, grapheme_spans, nfc_normalize, slice_text_style_ranges,
     utf8_to_utf16_offset, utf16_len,
@@ -264,7 +262,11 @@ fn shape_face_run(run: &ItemizedRun) -> Result<ShapedRunInternal, TextError> {
                     descent: -descent_units,
                     advance_width: f64::from(pos.x_advance.max(1)),
                 };
-                color = run.face.face.color_tables.glyph(gid16, font_size, c_metrics);
+                color = run
+                    .face
+                    .face
+                    .color_tables
+                    .glyph(gid16, font_size, c_metrics);
             }
 
             if let Some(ref c) = color {
@@ -299,13 +301,15 @@ fn shape_face_run(run: &ItemizedRun) -> Result<ShapedRunInternal, TextError> {
                         let mut right = f64::NEG_INFINITY;
                         let mut bottom = f64::NEG_INFINITY;
                         for l in layers {
-                            if let Ok(lo) = extract_glyph_outline_unscaled(&skrifa_font, l.glyph_id, loc)
-                                && let Some(b) = lo.ink_box {
-                                    left = left.min(b.x);
-                                    right = right.max(b.x + b.width);
-                                    top = top.min(-(b.y + b.height));
-                                    bottom = bottom.max(-b.y);
-                                }
+                            if let Ok(lo) =
+                                extract_glyph_outline_unscaled(&skrifa_font, l.glyph_id, loc)
+                                && let Some(b) = lo.ink_box
+                            {
+                                left = left.min(b.x);
+                                right = right.max(b.x + b.width);
+                                top = top.min(-(b.y + b.height));
+                                bottom = bottom.max(-b.y);
+                            }
                         }
                         if left.is_finite() {
                             bounds = TextBox {
@@ -431,8 +435,8 @@ fn shape_face_run(run: &ItemizedRun) -> Result<ShapedRunInternal, TextError> {
         }
     }
 
-    let has_fallback = run.face.fallback_for.is_some()
-        || glyphs.iter().any(|g| g.color.is_some() || g.missing);
+    let has_fallback =
+        run.face.fallback_for.is_some() || glyphs.iter().any(|g| g.color.is_some() || g.missing);
 
     Ok(ShapedRunInternal {
         utf16_start: run.utf16_start,
@@ -513,7 +517,8 @@ fn shape_line_runs(
                     Some(n) if n.utf16_end == run.utf16_start => &n.style,
                     _ => &run.style,
                 };
-                cursor += letter_spacing_pixels(spacing_style.letter_spacing, spacing_style.font_size);
+                cursor +=
+                    letter_spacing_pixels(spacing_style.letter_spacing, spacing_style.font_size);
             }
         }
         max_ascent = max_ascent.max(run.ascent);
@@ -642,10 +647,7 @@ fn wrap_paragraph(
 
         start = boundary;
         while start < graphemes.len()
-            && graphemes[start]
-                .text
-                .chars()
-                .all(|c| c == ' ' || c == '\t')
+            && graphemes[start].text.chars().all(|c| c == ' ' || c == '\t')
         {
             start += 1;
         }
@@ -677,13 +679,8 @@ fn build_display_style_runs(
     }
 
     let raw_u16_len = utf16_len(&input.text);
-    let segments = slice_text_style_ranges(
-        &input.text,
-        &input.text_style_ranges,
-        0,
-        raw_u16_len,
-        true,
-    )?;
+    let segments =
+        slice_text_style_ranges(&input.text, &input.text_style_ranges, 0, raw_u16_len, true)?;
 
     let mut runs = Vec::with_capacity(segments.len());
     for seg in segments {
@@ -783,10 +780,7 @@ pub fn layout_text(input: &TextLayoutInput, fonts: &FontRegistry) -> Result<Shap
         para_utf16_start += utf16_len(paragraph) + 1;
     }
 
-    let natural_width = shaped_lines
-        .iter()
-        .map(|l| l.width)
-        .fold(0.0f64, f64::max);
+    let natural_width = shaped_lines.iter().map(|l| l.width).fold(0.0f64, f64::max);
     let natural_height: f64 = shaped_lines.iter().map(|l| l.line_height).sum();
 
     let width = match input.text_resize {
@@ -829,12 +823,7 @@ pub fn layout_text(input: &TextLayoutInput, fonts: &FontRegistry) -> Result<Shap
 
 /// Computes the intrinsic resized `(x, y, width, height)` box preserving alignment anchors,
 /// mirroring `resizeTextLayer` in `engine/textLayout.js`.
-pub fn resize_text_box(
-    x: f64,
-    y: f64,
-    input: &TextLayoutInput,
-    layout: &ShapedText,
-) -> TextBox {
+pub fn resize_text_box(x: f64, y: f64, input: &TextLayoutInput, layout: &ShapedText) -> TextBox {
     if input.text_resize == TextResize::Fixed {
         return TextBox {
             x,
@@ -1080,13 +1069,14 @@ pub fn text_units(layout: &ShapedText, mode: TextUnitMode) -> Vec<TextUnitBox> {
             };
 
             if let Some(idx) = unit_idx
-                && let Some(u) = line_units.get_mut(idx) {
-                    let mut placed = g.clone();
-                    placed.x += line.x;
-                    placed.y += line.y;
-                    u.3.push(global_glyph_offset + local_g_idx);
-                    u.4.push(placed);
-                }
+                && let Some(u) = line_units.get_mut(idx)
+            {
+                let mut placed = g.clone();
+                placed.x += line.x;
+                placed.y += line.y;
+                u.3.push(global_glyph_offset + local_g_idx);
+                u.4.push(placed);
+            }
         }
 
         for (text, src_start, src_end, glyph_indices, glyphs) in line_units {

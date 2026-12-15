@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use tokio::sync::RwLock;
 
-use crate::providers::ProviderKind;
 use crate::AgentService;
+use crate::providers::ProviderKind;
 
 /// Default cache TTL (60 s) matching `backend/agent/ready.mjs`.
 pub const DEFAULT_READY_TTL_MS: i64 = 60_000;
@@ -578,7 +578,9 @@ async fn probe_ffmpeg(
                     missing.join(", ")
                 )),
                 missing_features: missing,
-                fix_hint: Some("Upgrade FFmpeg to 5.1 or newer with: brew upgrade ffmpeg".to_string()),
+                fix_hint: Some(
+                    "Upgrade FFmpeg to 5.1 or newer with: brew upgrade ffmpeg".to_string(),
+                ),
             };
         }
     }
@@ -778,7 +780,8 @@ fn probe_ml_models(data_dir: &Path, workspace_root: Option<&Path>) -> MlModelsPr
     let clap_flat = ClapModelPaths::from_dir(&model_root);
     let clap_ready = (clap_hf.audio_model.is_file() && clap_hf.text_model.is_file())
         || (clap_flat.audio_model.is_file() && clap_flat.text_model.is_file());
-    let siglip_hf = SiglipModelPaths::from_dir(&model_root.join("hf/Xenova/siglip-base-patch16-224"));
+    let siglip_hf =
+        SiglipModelPaths::from_dir(&model_root.join("hf/Xenova/siglip-base-patch16-224"));
     let siglip_flat = SiglipModelPaths::from_dir(&model_root);
     let siglip_ready = (siglip_hf.vision_model.is_file() && siglip_hf.text_model.is_file())
         || (siglip_flat.vision_model.is_file() && siglip_flat.text_model.is_file());
@@ -824,7 +827,10 @@ fn probe_fonts(workspace_root: Option<&Path>) -> FontsProbe {
 
 /// Convenience helper probing the environment for an `AgentService`.
 pub async fn probe_environment(svc: &AgentService, fresh: bool) -> ReadyReport {
-    let probe = ReadyProbe::new(svc.config().data_dir.clone(), svc.config().repo_root.clone());
+    let probe = ReadyProbe::new(
+        svc.config().data_dir.clone(),
+        svc.config().repo_root.clone(),
+    );
     probe.probe(fresh).await
 }
 
@@ -843,13 +849,20 @@ mod tests {
 
     #[test]
     fn parses_versions_login_path_and_ffmpeg_features() {
-        assert_eq!(version_of("2.1.337 (Claude Code)").as_deref(), Some("2.1.337"));
+        assert_eq!(
+            version_of("2.1.337 (Claude Code)").as_deref(),
+            Some("2.1.337")
+        );
         assert_eq!(version_of("codex-cli 0.169.0").as_deref(), Some("0.169.0"));
         assert_eq!(
-            parse_login_path_marker("banner\n__KINO_PATH__/opt/homebrew/bin:/usr/bin__KINO_END__\n").as_deref(),
+            parse_login_path_marker(
+                "banner\n__KINO_PATH__/opt/homebrew/bin:/usr/bin__KINO_END__\n"
+            )
+            .as_deref(),
             Some("/opt/homebrew/bin:/usr/bin")
         );
-        let filters = " ... scdet V->V Detect video scene change\n ... signalstats V->V Generate stats\n";
+        let filters =
+            " ... scdet V->V Detect video scene change\n ... signalstats V->V Generate stats\n";
         let help = "-fps_mode[:stream_specifier] parameter\n";
         assert!(missing_ffmpeg_features(filters, help).is_empty());
         assert_eq!(
@@ -881,19 +894,41 @@ esac"#,
         );
         let ffprobe = write_stub_script(&bin_dir, "ffprobe", r#"echo "ffprobe version 7.1.1""#);
         let gifski = write_stub_script(&bin_dir, "gifski", r#"echo "gifski 1.34.0""#);
-        let whisper = write_stub_script(&bin_dir, "whisper-cli", r#"echo "usage: whisper-cli 1.7.2""#);
+        let whisper = write_stub_script(
+            &bin_dir,
+            "whisper-cli",
+            r#"echo "usage: whisper-cli 1.7.2""#,
+        );
         let ytdlp = write_stub_script(&bin_dir, "yt-dlp", r#"echo "2025.03.10""#);
         let claude = write_stub_script(&bin_dir, "claude", r#"echo "2.1.337 (Claude Code)""#);
         let helper = write_stub_script(&bin_dir, "kino-recorder", r#"echo "1""#);
 
         let mut env = HashMap::new();
         env.insert("PATH".to_string(), bin_dir.to_string_lossy().into_owned());
-        env.insert("KINO_FFMPEG".to_string(), ffmpeg.to_string_lossy().into_owned());
-        env.insert("KINO_FFPROBE".to_string(), ffprobe.to_string_lossy().into_owned());
-        env.insert("KINO_GIFSKI".to_string(), gifski.to_string_lossy().into_owned());
-        env.insert("KINO_WHISPER_CLI".to_string(), whisper.to_string_lossy().into_owned());
-        env.insert("KINO_YTDLP".to_string(), ytdlp.to_string_lossy().into_owned());
-        env.insert("KINO_CLAUDE".to_string(), claude.to_string_lossy().into_owned());
+        env.insert(
+            "KINO_FFMPEG".to_string(),
+            ffmpeg.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "KINO_FFPROBE".to_string(),
+            ffprobe.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "KINO_GIFSKI".to_string(),
+            gifski.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "KINO_WHISPER_CLI".to_string(),
+            whisper.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "KINO_YTDLP".to_string(),
+            ytdlp.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "KINO_CLAUDE".to_string(),
+            claude.to_string_lossy().into_owned(),
+        );
         env.insert("KINO_CODEX".to_string(), "none".to_string());
         env.insert("KINO_AGY".to_string(), "none".to_string());
         env.insert(
@@ -913,8 +948,16 @@ esac"#,
         assert!(r1.gifski.ok);
         assert!(r1.whisper_cli.ok);
         assert!(r1.yt_dlp.ok);
-        assert!(r1.providers.iter().any(|p| p.kind == ProviderKind::ClaudeCode && p.found));
-        assert!(r1.providers.iter().any(|p| p.kind == ProviderKind::Codex && !p.found));
+        assert!(
+            r1.providers
+                .iter()
+                .any(|p| p.kind == ProviderKind::ClaudeCode && p.found)
+        );
+        assert!(
+            r1.providers
+                .iter()
+                .any(|p| p.kind == ProviderKind::Codex && !p.found)
+        );
         assert!(r1.helpers.iter().any(|h| h.name == "kino-recorder" && h.ok));
 
         // Cached within TTL returns identical timestamp

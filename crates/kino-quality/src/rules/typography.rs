@@ -10,13 +10,13 @@ use kino_schema::{Paint, VideoType};
 use serde_json::json;
 
 use crate::check_view::{
-    area, at_full_opacity, box_at, characters_of, hex_rgba, intersection, is_gradient, longest_run,
-    luminance, max_opacity, overlap_area, paint_colors, recommended_hold, round_box, runs, sec,
-    words_of, CheckView, ViewItem,
+    CheckView, ViewItem, area, at_full_opacity, box_at, characters_of, hex_rgba, intersection,
+    is_gradient, longest_run, luminance, max_opacity, overlap_area, paint_colors, recommended_hold,
+    round_box, runs, sec, words_of,
 };
 use crate::rules::layout::safe_rect;
 use crate::techniques::covered_at;
-use crate::types::{quote_text, CheckContext, Finding, FixSpec, Rect, SampleRun, Severity};
+use crate::types::{CheckContext, Finding, FixSpec, Rect, SampleRun, Severity, quote_text};
 
 const CHARS_PER_SEC: f64 = 20.0;
 const MIN_READ_SEC: f64 = 20.0 / 30.0;
@@ -54,13 +54,14 @@ fn strings_of(item: &ViewItem) -> Vec<(String, Option<i16>)> {
         return vec![(item.text.clone().unwrap_or_default(), None)];
     }
     if let Some(texts) = &item.texts
-        && !texts.is_empty() {
-            return texts
-                .iter()
-                .enumerate()
-                .map(|(i, s)| (s.clone(), Some(i as i16)))
-                .collect();
-        }
+        && !texts.is_empty()
+    {
+        return texts
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.clone(), Some(i as i16)))
+            .collect();
+    }
     vec![(item.text.clone().unwrap_or_default(), None)]
 }
 
@@ -137,7 +138,8 @@ pub fn reading_time(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 let t0 = view.times[b.from];
                 tweens
                     .iter()
-                    .copied().rfind(|tw| tw.end <= t0 + 2.0 / view.fps && tw.kind == "in")
+                    .copied()
+                    .rfind(|tw| tw.end <= t0 + 2.0 / view.fps && tw.kind == "in")
             });
 
             let fix = if let Some(ex) = exit.filter(|ex| ex.end + short <= view.duration + 1e-6) {
@@ -199,7 +201,11 @@ pub fn type_min(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
             continue;
         }
         let is_headline = item.role.as_deref() == Some("headline");
-        let required = if is_headline { headline_floor } else { body_floor };
+        let required = if is_headline {
+            headline_floor
+        } else {
+            body_floor
+        };
         let measured = view.drawn_size(item);
         if measured + 0.5 >= required {
             continue;
@@ -222,13 +228,19 @@ pub fn type_min(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 };
                 let mut x = (item.rest_x - (width - item.rest_width) * anchor).round();
                 if item.parent_id.is_none() {
-                    x = x.clamp((0.05 * view.width).round(), (0.95 * view.width).round() - width);
+                    x = x.clamp(
+                        (0.05 * view.width).round(),
+                        (0.95 * view.width).round() - width,
+                    );
                 }
                 props.insert("width".to_string(), json!(width));
                 props.insert("x".to_string(), json!(x));
             }
             if item.text_resize.as_deref() == Some("fixed") && item.rest_height > 0.0 {
-                props.insert("height".to_string(), json!((item.rest_height * grow).ceil()));
+                props.insert(
+                    "height".to_string(),
+                    json!((item.rest_height * grow).ceil()),
+                );
             }
         }
         findings.push(
@@ -245,7 +257,10 @@ pub fn type_min(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 ),
             )
             .with_item(&item.id)
-            .with_measured(format!("{}px", measured.round() as i32), format!("{}px", required.round() as i32))
+            .with_measured(
+                format!("{}px", measured.round() as i32),
+                format!("{}px", required.round() as i32),
+            )
             .with_fix(FixSpec::Item {
                 item_id: item.id.clone(),
                 properties: props,
@@ -329,7 +344,11 @@ pub fn font_fallback(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 .with_item(&item.id)
                 .with_items(vec![item.id.clone()])
                 .with_measured(
-                    format!("{} has no {} axis", font.drawn_family, font.missing_axes.join(", ")),
+                    format!(
+                        "{} has no {} axis",
+                        font.drawn_family,
+                        font.missing_axes.join(", ")
+                    ),
                     format!("variable {}", font.family),
                 ),
             );
@@ -338,7 +357,12 @@ pub fn font_fallback(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         if !fam_off && !wt_off && !st_off {
             continue;
         }
-        let key = format!("{}|{}|{}", family_key(&font.family), font.weight as i32, font.style);
+        let key = format!(
+            "{}|{}|{}",
+            family_key(&font.family),
+            font.weight as i32,
+            font.style
+        );
         by_face
             .entry(key)
             .or_insert_with(|| (font.clone(), Vec::new(), fam_off))
@@ -372,7 +396,10 @@ pub fn font_fallback(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
             .with_item(&items[0].id)
             .with_items(item_ids.clone())
             .with_measured(
-                format!("drawn in {} {}", font.drawn_family, font.drawn_weight as i32),
+                format!(
+                    "drawn in {} {}",
+                    font.drawn_family, font.drawn_weight as i32
+                ),
                 format!("{} {}", font.family, font.weight as i32),
             )
             .with_fix(FixSpec::Font {
@@ -404,22 +431,34 @@ pub fn text_wrap(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
             continue;
         }
         let words = words_of(item.text.as_deref().unwrap_or("")).len();
-        let problem: Option<(Severity, String)> = if let Some(lone) = lines.windows(2).find_map(|w| {
-            if w[0].soft && !w[1].text.is_empty() && w[1].text.chars().all(|c| !c.is_alphanumeric()) {
-                Some(&w[1].text)
-            } else {
-                None
-            }
-        }) {
+        let problem: Option<(Severity, String)> = if let Some(lone) =
+            lines.windows(2).find_map(|w| {
+                if w[0].soft
+                    && !w[1].text.is_empty()
+                    && w[1].text.chars().all(|c| !c.is_alphanumeric())
+                {
+                    Some(&w[1].text)
+                } else {
+                    None
+                }
+            }) {
             Some((Severity::Error, format!("\"{lone}\" alone on a line")))
         } else if words <= 3 {
             Some((
-                if words == 1 { Severity::Error } else { Severity::Warn },
+                if words == 1 {
+                    Severity::Error
+                } else {
+                    Severity::Warn
+                },
                 format!("a {words}-word title broken over {} lines", lines.len()),
             ))
         } else {
             lines.windows(2).find_map(|w| {
-                if w[0].soft && !w[1].soft && words_of(&w[1].text).len() == 1 && w[1].width <= 0.4 * w[0].width {
+                if w[0].soft
+                    && !w[1].soft
+                    && words_of(&w[1].text).len() == 1
+                    && w[1].width <= 0.4 * w[0].width
+                {
                     Some((
                         Severity::Warn,
                         format!("\"{}\" alone under \"{}\"", w[1].text, w[0].text),
@@ -565,8 +604,13 @@ pub fn text_collision(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
                 .with_item(&two.id)
                 .with_other(&one.id)
                 .with_span(sec(view.times[run.from]), sec(view.times[run.to]))
-                .with_measured(format!("{}s touching", sec(secs)), "a clear gap between texts")
-                .with_fix(FixSpec::hint("Separate the two text boxes or stagger their timing.")),
+                .with_measured(
+                    format!("{}s touching", sec(secs)),
+                    "a clear gap between texts",
+                )
+                .with_fix(FixSpec::hint(
+                    "Separate the two text boxes or stagger their timing.",
+                )),
             );
         }
     }
@@ -596,8 +640,18 @@ pub fn text_ghost(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 if p <= 0.25 || q <= 0.25 || p.min(q) >= 0.95 * max_both {
                     return false;
                 }
-                let t1 = one.text.as_deref().unwrap_or("").trim().to_ascii_lowercase();
-                let t2 = two.text.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+                let t1 = one
+                    .text
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let t2 = two
+                    .text
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
                 if t1 == t2 {
                     return false;
                 }
@@ -618,25 +672,42 @@ pub fn text_ghost(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
             if (run.length as f64 / view.fps) <= least + 1e-6 {
                 continue;
             }
-            let first_one = one.samples.opacity.iter().position(|&v| v > 0.25).unwrap_or(0);
-            let first_two = two.samples.opacity.iter().position(|&v| v > 0.25).unwrap_or(0);
-            let (outgoing, incoming) = if first_one < first_two || (first_one == first_two && one.z <= two.z) {
-                (one, two)
-            } else {
-                (two, one)
-            };
+            let first_one = one
+                .samples
+                .opacity
+                .iter()
+                .position(|&v| v > 0.25)
+                .unwrap_or(0);
+            let first_two = two
+                .samples
+                .opacity
+                .iter()
+                .position(|&v| v > 0.25)
+                .unwrap_or(0);
+            let (outgoing, incoming) =
+                if first_one < first_two || (first_one == first_two && one.z <= two.z) {
+                    (one, two)
+                } else {
+                    (two, one)
+                };
             let mut gone = run.to + 1;
             while gone < view.times.len() && outgoing.samples.opacity[gone] > 0.05 {
                 gone += 1;
             }
-            let has_in = view.tweens_of(&incoming.id).iter().any(|tw| tw.kind == "in");
+            let has_in = view
+                .tweens_of(&incoming.id)
+                .iter()
+                .any(|tw| tw.kind == "in");
             let fix = if gone < view.times.len() && has_in {
                 FixSpec::Retime {
                     item_id: incoming.id.clone(),
                     start: Some(sec(view.times[gone])),
                     end: None,
                     auto: true,
-                    why: Some(format!("start entrance at {}s after old text is gone", sec(view.times[gone]))),
+                    why: Some(format!(
+                        "start entrance at {}s after old text is gone",
+                        sec(view.times[gone])
+                    )),
                 }
             } else {
                 FixSpec::hint("Stagger them so the old text is gone before the new one fades in.")
@@ -690,7 +761,11 @@ pub fn off_brand_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
     let mut findings = Vec::new();
     if !ctx.brand_fonts.is_empty() {
         let allowed: HashSet<String> = ctx.brand_fonts.iter().map(|f| family_key(f)).collect();
-        let heads: HashSet<&str> = view.headlines().into_iter().map(|i| i.id.as_str()).collect();
+        let heads: HashSet<&str> = view
+            .headlines()
+            .into_iter()
+            .map(|i| i.id.as_str())
+            .collect();
         for (k, (fam, items)) in families {
             if allowed.contains(&k) {
                 continue;
@@ -928,9 +1003,10 @@ fn backdrops(view: &CheckView) -> Vec<(&Paint, Option<&ViewItem>)> {
         if !item.is_mask
             && !matches!(item.kind.as_str(), "image" | "video")
             && view.covers_frame(item)
-            && let Some(fill) = &item.fill {
-                list.push((fill, Some(item)));
-            }
+            && let Some(fill) = &item.fill
+        {
+            list.push((fill, Some(item)));
+        }
     }
     list
 }
@@ -995,9 +1071,10 @@ pub fn neon_on_dark(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
         }
         let mut cols = paint_colors(item.fill.as_ref());
         if let Some(sh) = &item.shadow
-            && let Some(sc) = &sh.color {
-                cols.push(sc.clone());
-            }
+            && let Some(sc) = &sh.color
+        {
+            cols.push(sc.clone());
+        }
         for c in cols {
             if is_neon(&c) {
                 let norm: String = c.to_ascii_lowercase().chars().take(7).collect();
@@ -1013,20 +1090,27 @@ pub fn neon_on_dark(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let Some(first) = first_item else {
         return Vec::new();
     };
-    vec![Finding::new(
-        "neon_on_dark",
-        Severity::Warn,
-        format!(
-            "\"{}\" uses neon {} on a near-black background, the common \"hacker\" dark look.",
-            view.scene_name,
-            neon_colors.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
-        ),
-    )
-    .with_item(&first.id)
-    .with_measured(neon_colors.join(", "), "not neon on near-black")
-    .with_fix(FixSpec::hint(
-        "Use a warmer or less saturated accent, or a lighter background.",
-    ))]
+    vec![
+        Finding::new(
+            "neon_on_dark",
+            Severity::Warn,
+            format!(
+                "\"{}\" uses neon {} on a near-black background, the common \"hacker\" dark look.",
+                view.scene_name,
+                neon_colors
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )
+        .with_item(&first.id)
+        .with_measured(neon_colors.join(", "), "not neon on near-black")
+        .with_fix(FixSpec::hint(
+            "Use a warmer or less saturated accent, or a lighter background.",
+        )),
+    ]
 }
 
 /// `pure_frame`: no full frames of pure `#000000` or `#ffffff` (`rules/look.js`).
@@ -1036,13 +1120,13 @@ pub fn pure_frame(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         let Paint::Solid(hex) = paint else { continue };
         if let Some(it) = item
             && let Some(mid) = &it.move_id
-                && view
-                    .moves
-                    .iter()
-                    .any(|m| m.id == *mid && m.name == "flash" && m.settings.contains_key("frames"))
-                {
-                    continue;
-                }
+            && view
+                .moves
+                .iter()
+                .any(|m| m.id == *mid && m.name == "flash" && m.settings.contains_key("frames"))
+        {
+            continue;
+        }
         let Some(rgba) = hex_rgba(hex) else { continue };
         if rgba[3] < 255 {
             continue;
@@ -1077,7 +1161,10 @@ pub fn pure_frame(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                     item_id: it.id.clone(),
                     properties: props,
                     auto: true,
-                    why: Some(format!("use off-{} ({better})", if black { "black" } else { "white" })),
+                    why: Some(format!(
+                        "use off-{} ({better})",
+                        if black { "black" } else { "white" }
+                    )),
                 }
             }
         } else {
@@ -1286,7 +1373,10 @@ pub fn text_load(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
                 ),
             )
             .with_span(sec(view.times[run.from]), sec(view.times[run.to]))
-            .with_measured("3+ texts over footage", "at most 2 separate texts over footage")
+            .with_measured(
+                "3+ texts over footage",
+                "at most 2 separate texts over footage",
+            )
             .with_fix(FixSpec::hint(
                 "Keep at most 2 text blocks over footage at once.",
             )),
@@ -1355,15 +1445,24 @@ pub fn word_load(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
         idx += step;
     }
 
-    let captions_led = total_samples > 0 && (captioned_samples as f64) >= 0.3 * total_samples as f64;
+    let captions_led =
+        total_samples > 0 && (captioned_samples as f64) >= 0.3 * total_samples as f64;
     let relaxed = view.video_type == Some(VideoType::Explainer) || captions_led;
-    let (rate_budget, frame_budget) = if relaxed { (3.5, 24usize) } else { (2.0, 12usize) };
+    let (rate_budget, frame_budget) = if relaxed {
+        (3.5, 24usize)
+    } else {
+        (2.0, 12usize)
+    };
     let is_promo = match view.video_type {
         Some(VideoType::Promo | VideoType::Ad) => true,
         Some(_) => false,
         None => view.items.iter().any(|i| i.role.as_deref() == Some("logo")),
     };
-    let severity = if is_promo { Severity::Warn } else { Severity::Info };
+    let severity = if is_promo {
+        Severity::Warn
+    } else {
+        Severity::Info
+    };
     let mut findings = Vec::new();
 
     // Sliding 5s window
@@ -1414,8 +1513,13 @@ pub fn word_load(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
             ),
         )
         .with_time(sec(busiest.1))
-        .with_measured(format!("{} words at once", busiest.0), format!("at most {frame_budget} words at once"))
-        .with_fix(FixSpec::hint("Show one line at a time and trim redundant on-screen text."));
+        .with_measured(
+            format!("{} words at once", busiest.0),
+            format!("at most {frame_budget} words at once"),
+        )
+        .with_fix(FixSpec::hint(
+            "Show one line at a time and trim redundant on-screen text.",
+        ));
         if let Some(id) = busiest.2 {
             f = f.with_item(id);
         }

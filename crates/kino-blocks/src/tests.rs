@@ -1,47 +1,47 @@
 use std::collections::BTreeMap;
 
-use kino_ops::{apply_operations, OperationContext};
-use kino_schema::{create_document, parse_document, serialize_document, Document};
-use serde_json::{json, Map, Value};
+use kino_ops::{OperationContext, apply_operations};
+use kino_schema::{Document, create_document, parse_document, serialize_document};
+use serde_json::{Map, Value, json};
 
-use crate::compose::{compose, expand_video_format, BeatInput, CompositionInput};
+use crate::compose::{BeatInput, CompositionInput, compose, expand_video_format};
 use crate::creative::{
-    ask_line, ask_matches, ask_words, beat_line, board_picks, crop_on_source, cut_facts, cut_lines,
-    cuts_on_beats, direction_lock, edit_kind, inside_share, kind_faces, pace_line, plan_around,
-    scene_shots, shot_measures, shot_tiles, style_context, subject_box, subject_on_scene,
-    subject_room, ShotMeasureInput,
+    ShotMeasureInput, ask_line, ask_matches, ask_words, beat_line, board_picks, crop_on_source,
+    cut_facts, cut_lines, cuts_on_beats, direction_lock, edit_kind, inside_share, kind_faces,
+    pace_line, plan_around, scene_shots, shot_measures, shot_tiles, style_context, subject_box,
+    subject_on_scene, subject_room,
 };
 use crate::deck::{
-    apply_swap, deal_deck, deal_seed, deck_line, deck_use, material_of, project_seed,
-    shares_material, swap_problem, DealOptions, TECHNIQUES,
+    DealOptions, TECHNIQUES, apply_swap, deal_deck, deal_seed, deck_line, deck_use, material_of,
+    project_seed, shares_material, swap_problem,
 };
 use crate::draw::{
+    DOODLE_KINDS, DoodleOptions, DrawPoint, HatchOptions, PenOptions, PenSample, SplatterOptions,
     doodle_box, doodle_path, hatch_path, line_art_frame_at, pen_path, splatter_path, trace_image,
-    trace_lines, trace_svg, with_doodle, with_splatter, DoodleOptions, DrawPoint, HatchOptions,
-    PenOptions, PenSample, SplatterOptions, DOODLE_KINDS,
+    trace_lines, trace_svg, with_doodle, with_splatter,
 };
 use crate::footage::{
-    burned_text_facts, compose_footage, cover_box, crop_past_marks, face_part_point, fit_box,
-    pick_face, sentences, shot_layout, snap_to_impact, BurnedRegion, DeckCardInput, FootageAudio,
-    FootageClip, FootageMoment, FootagePlanInput, NormBox, SubjectKind, WordTiming,
+    BurnedRegion, DeckCardInput, FootageAudio, FootageClip, FootageMoment, FootagePlanInput,
+    NormBox, SubjectKind, WordTiming, burned_text_facts, compose_footage, cover_box,
+    crop_past_marks, face_part_point, fit_box, pick_face, sentences, shot_layout, snap_to_impact,
 };
 use crate::formats::{
-    dimensions_for_format, image_facts, parse_format, parse_slot, recommended_hold, safe_area,
-    slot_box, FORMATS, NAMED_SLOTS,
+    FORMATS, NAMED_SLOTS, dimensions_for_format, image_facts, parse_format, parse_slot,
+    recommended_hold, safe_area, slot_box,
 };
 use crate::looks::{
-    backdrop_layers, duration_of, easing_of, look_of, parse_at, resolve_at, seeded_look,
-    style_for, TimingContext, LOOK_NAMES,
+    LOOK_NAMES, TimingContext, backdrop_layers, duration_of, easing_of, look_of, parse_at,
+    resolve_at, seeded_look, style_for,
 };
 use crate::moves::{
-    auto_zooms, compact_recording, list_moves, move_info, place_move_ops, remove_move_ops,
-    resolve_move_name, run_move, smooth_cursor, spring_ease, spring_seconds, typing_runs,
-    ClickEvent, CursorSample, MoveContext, RecordingData, ALL_MOVE_NAMES, CANONICAL_MOVE_COUNT,
-    RESOLVED_MOVE_COUNT,
+    ALL_MOVE_NAMES, CANONICAL_MOVE_COUNT, ClickEvent, CursorSample, MoveContext,
+    RESOLVED_MOVE_COUNT, RecordingData, auto_zooms, compact_recording, list_moves, move_info,
+    place_move_ops, remove_move_ops, resolve_move_name, run_move, smooth_cursor, spring_ease,
+    spring_seconds, typing_runs,
 };
 use crate::recipes::{
-    list_recipes, recipe_info, run_recipe, RecipeContext, ALL_RECIPE_NAMES, BEAT_RECIPE_NAMES,
-    TRANSITION_NAMES,
+    ALL_RECIPE_NAMES, BEAT_RECIPE_NAMES, RecipeContext, TRANSITION_NAMES, list_recipes,
+    recipe_info, run_recipe,
 };
 
 fn base_doc() -> (Document, String) {
@@ -75,7 +75,10 @@ fn all_4_formats_safe_zones_and_slots() {
     assert_eq!(parse_format(Some("1:1")).unwrap().id, "1080x1080");
     assert_eq!(parse_format(Some("4:5")).unwrap().id, "1080x1350");
     assert_eq!(parse_format(Some("800x600")).unwrap().width, 800);
-    assert_eq!(dimensions_for_format("16:9", "1080p").unwrap(), (1920, 1080));
+    assert_eq!(
+        dimensions_for_format("16:9", "1080p").unwrap(),
+        (1920, 1080)
+    );
     assert_eq!(dimensions_for_format("9:16", "720p").unwrap(), (720, 1280));
 
     for (name, _) in NAMED_SLOTS {
@@ -103,7 +106,10 @@ fn all_5_looks_tokens_and_zero_eyebrow_labels() {
     assert_eq!(LOOK_NAMES.len(), 5);
     for look in LOOK_NAMES {
         let spec = look_of(Some(look)).expect("look resolves");
-        assert!(!spec.eyebrow_labels, "look {look} must never enable eyebrow labels");
+        assert!(
+            !spec.eyebrow_labels,
+            "look {look} must never enable eyebrow labels"
+        );
         let style = style_for(Some(look), None, 1920.0, 1080.0, 42).expect("style_for");
         assert!(!style.eyebrow_labels);
         assert!(style.typography.display_size > style.typography.body_size);
@@ -116,7 +122,10 @@ fn all_5_looks_tokens_and_zero_eyebrow_labels() {
 
     let tctx = TimingContext {
         scene_duration: 10.0,
-        rhythm: Some(kino_schema::Rhythm { bpm: 120.0, offset: 0.0 }),
+        rhythm: Some(kino_schema::Rhythm {
+            bpm: 120.0,
+            offset: 0.0,
+        }),
         cues: Vec::new(),
         last_end: 2.0,
     };
@@ -139,17 +148,33 @@ fn all_64_moves_resolve_and_apply_cleanly_with_deterministic_seeds() {
         params.insert("text".to_string(), json!("Ship faster"));
         params.insert("kicker".to_string(), json!("RETIRED EYEBROW"));
 
-        let res1 = run_move(name, &params, &ctx).unwrap_or_else(|e| panic!("move {name} failed: {e}"));
+        let res1 =
+            run_move(name, &params, &ctx).unwrap_or_else(|e| panic!("move {name} failed: {e}"));
         let res2 = run_move(name, &params, &ctx).unwrap();
-        assert_eq!(res1.seed, res2.seed, "move {name} seed must be deterministic");
-        assert_eq!(res1.operations, res2.operations, "move {name} ops must be deterministic");
-        assert!(!res1.layers.is_empty(), "move {name} must produce at least one layer");
-        assert!(!res1.operations.is_empty(), "move {name} must emit kino_ops");
+        assert_eq!(
+            res1.seed, res2.seed,
+            "move {name} seed must be deterministic"
+        );
+        assert_eq!(
+            res1.operations, res2.operations,
+            "move {name} ops must be deterministic"
+        );
+        assert!(
+            !res1.layers.is_empty(),
+            "move {name} must produce at least one layer"
+        );
+        assert!(
+            !res1.operations.is_empty(),
+            "move {name} must emit kino_ops"
+        );
 
         // Ensure retired kicker eyebrow text is never rendered
         for layer in &res1.layers {
             if let Some(txt) = layer.get("text").and_then(Value::as_str) {
-                assert_ne!(txt, "RETIRED EYEBROW", "move {name} emitted retired eyebrow label");
+                assert_ne!(
+                    txt, "RETIRED EYEBROW",
+                    "move {name} emitted retired eyebrow label"
+                );
             }
         }
 
@@ -188,14 +213,40 @@ fn screen_recording_move_zooms_cursor_rings_and_typing() {
         height: Some(1080.0),
         duration: Some(5.0),
         cursor: vec![
-            CursorSample { t: 0.0, x: 0.15, y: 0.2 },
-            CursorSample { t: 1.0, x: 0.52, y: 0.45 },
-            CursorSample { t: 2.5, x: 0.78, y: 0.62 },
-            CursorSample { t: 4.5, x: 0.35, y: 0.55 },
+            CursorSample {
+                t: 0.0,
+                x: 0.15,
+                y: 0.2,
+            },
+            CursorSample {
+                t: 1.0,
+                x: 0.52,
+                y: 0.45,
+            },
+            CursorSample {
+                t: 2.5,
+                x: 0.78,
+                y: 0.62,
+            },
+            CursorSample {
+                t: 4.5,
+                x: 0.35,
+                y: 0.55,
+            },
         ],
         clicks: vec![
-            ClickEvent { t: 1.0, x: 0.52, y: 0.45, button: Some("left".to_string()) },
-            ClickEvent { t: 3.2, x: 0.78, y: 0.62, button: Some("left".to_string()) },
+            ClickEvent {
+                t: 1.0,
+                x: 0.52,
+                y: 0.45,
+                button: Some("left".to_string()),
+            },
+            ClickEvent {
+                t: 3.2,
+                x: 0.78,
+                y: 0.62,
+                button: Some("left".to_string()),
+            },
         ],
         key_times: vec![1.5, 1.65, 1.8, 1.95, 2.1],
     };
@@ -217,12 +268,25 @@ fn screen_recording_move_zooms_cursor_rings_and_typing() {
     params.insert("src".to_string(), json!("demo-capture.mp4"));
     params.insert("recording".to_string(), serde_json::to_value(&rec).unwrap());
     let res = run_move("screen-recording", &params, &ctx).unwrap();
-    assert!(res.layers.len() >= 4, "frame + video + click rings + cursor");
+    assert!(
+        res.layers.len() >= 4,
+        "frame + video + click rings + cursor"
+    );
     assert!(res.cues.len() >= 3, "2 click cues + 1 typing cue");
 
     let next = apply_and_roundtrip(&doc, &res.operations);
-    assert!(next.scenes[0].layers.iter().any(|l| l.name == "Screen Recording"));
-    assert!(next.scenes[0].layers.iter().any(|l| l.name == "Pointer Cursor"));
+    assert!(
+        next.scenes[0]
+            .layers
+            .iter()
+            .any(|l| l.name == "Screen Recording")
+    );
+    assert!(
+        next.scenes[0]
+            .layers
+            .iter()
+            .any(|l| l.name == "Pointer Cursor")
+    );
 }
 
 #[test]
@@ -242,8 +306,8 @@ fn all_27_recipes_apply_and_roundtrip_without_eyebrows() {
         params.insert("body".to_string(), json!("Motion graphics built by agents"));
         params.insert("kicker".to_string(), json!("NO EYEBROW ALLOWED"));
 
-        let res = run_recipe(name, &params, &ctx)
-            .unwrap_or_else(|e| panic!("recipe {name} failed: {e}"));
+        let res =
+            run_recipe(name, &params, &ctx).unwrap_or_else(|e| panic!("recipe {name} failed: {e}"));
         assert!(!res.operations.is_empty(), "recipe {name} must produce ops");
         for l in &res.layers {
             if let Some(t) = l.get("text").and_then(Value::as_str) {
@@ -340,10 +404,26 @@ fn compose_footage_planner_cuts_impacts_burned_crop_cards_and_framing() {
             label: Some("hero laugh".to_string()),
         }],
         words: vec![
-            WordTiming { word: "Build".to_string(), start: 0.2, end: 0.5 },
-            WordTiming { word: "fast.".to_string(), start: 0.55, end: 0.9 },
-            WordTiming { word: "Ship".to_string(), start: 1.5, end: 1.8 },
-            WordTiming { word: "clean.".to_string(), start: 1.85, end: 2.2 },
+            WordTiming {
+                word: "Build".to_string(),
+                start: 0.2,
+                end: 0.5,
+            },
+            WordTiming {
+                word: "fast.".to_string(),
+                start: 0.55,
+                end: 0.9,
+            },
+            WordTiming {
+                word: "Ship".to_string(),
+                start: 1.5,
+                end: 1.8,
+            },
+            WordTiming {
+                word: "clean.".to_string(),
+                start: 1.85,
+                end: 2.2,
+            },
         ],
         tags: vec!["talking".to_string(), "studio".to_string()],
     };
@@ -416,7 +496,10 @@ fn compose_footage_planner_cuts_impacts_burned_crop_cards_and_framing() {
     assert!(res.shots.iter().any(|s| s.cropped_burned == Some(true)));
     // Verify cuts are strictly seam-locked (no gaps or overlaps)
     for w in res.shots.windows(2) {
-        assert!((w[0].end - w[1].start).abs() < 0.01, "shots must be seam-locked");
+        assert!(
+            (w[0].end - w[1].start).abs() < 0.01,
+            "shots must be seam-locked"
+        );
     }
 
     let next = apply_and_roundtrip(&doc, &res.operations);
@@ -477,11 +560,17 @@ fn creative_deck_style_board_measure_cut_facts_and_source_view() {
     // Style spec + ask words + type kinds
     let sc = style_context("Make a bold kinetic launch video with punchy cuts");
     assert_eq!(sc.lock.family, "bold");
-    assert_eq!(direction_lock("warm editorial serif story").family, "editorial");
+    assert_eq!(
+        direction_lock("warm editorial serif story").family,
+        "editorial"
+    );
     assert_eq!(edit_kind("metrics dashboard chart"), "data");
     assert_eq!(kind_faces("editorial").0, "Noto Serif");
     let words = ask_words("Make a fast kinetic promo with clean typography");
-    let matches = ask_matches("Make a fast kinetic promo with clean typography", &["kinetic", "typography"]);
+    let matches = ask_matches(
+        "Make a fast kinetic promo with clean typography",
+        &["kinetic", "typography"],
+    );
     assert!(!words.is_empty() && matches.len() == 2);
     assert!(ask_line("test", &matches).contains("kinetic"));
 
@@ -549,9 +638,15 @@ fn procedural_drawing_ops_are_deterministic_and_valid() {
         let p1 = doodle_path(&opts);
         let p2 = doodle_path(&opts);
         assert_eq!(p1, p2, "doodle {kind} must be deterministic");
-        assert!(p1.starts_with('M'), "doodle {kind} must emit valid SVG path");
+        assert!(
+            p1.starts_with('M'),
+            "doodle {kind} must emit valid SVG path"
+        );
     }
-    let db = doodle_box(crate::formats::RectBox::new(100.0, 100.0, 200.0, 60.0), 12.0);
+    let db = doodle_box(
+        crate::formats::RectBox::new(100.0, 100.0, 200.0, 60.0),
+        12.0,
+    );
     assert_eq!(db.x, 88.0);
     let mut props = Map::new();
     props.insert("doodle".to_string(), json!({ "kind": "circle", "seed": 5 }));
@@ -560,10 +655,26 @@ fn procedural_drawing_ops_are_deterministic_and_valid() {
 
     // Pen
     let samples = vec![
-        PenSample { x: 0.0, y: 0.0, pressure: 0.5 },
-        PenSample { x: 40.0, y: 12.0, pressure: 0.8 },
-        PenSample { x: 90.0, y: 24.0, pressure: 0.9 },
-        PenSample { x: 140.0, y: 18.0, pressure: 0.4 },
+        PenSample {
+            x: 0.0,
+            y: 0.0,
+            pressure: 0.5,
+        },
+        PenSample {
+            x: 40.0,
+            y: 12.0,
+            pressure: 0.8,
+        },
+        PenSample {
+            x: 90.0,
+            y: 24.0,
+            pressure: 0.9,
+        },
+        PenSample {
+            x: 140.0,
+            y: 18.0,
+            pressure: 0.4,
+        },
     ];
     let pen = pen_path(&samples, &PenOptions::default());
     assert!(pen.starts_with('M') && pen.ends_with('Z'));
@@ -575,11 +686,25 @@ fn procedural_drawing_ops_are_deterministic_and_valid() {
         DrawPoint::new(120.0, 80.0),
         DrawPoint::new(0.0, 80.0),
     ];
-    let hatch = hatch_path(&poly, &HatchOptions { cross: true, seed: 9, ..Default::default() });
+    let hatch = hatch_path(
+        &poly,
+        &HatchOptions {
+            cross: true,
+            seed: 9,
+            ..Default::default()
+        },
+    );
     assert!(hatch.starts_with('M'));
     assert_eq!(
         hatch,
-        hatch_path(&poly, &HatchOptions { cross: true, seed: 9, ..Default::default() })
+        hatch_path(
+            &poly,
+            &HatchOptions {
+                cross: true,
+                seed: 9,
+                ..Default::default()
+            }
+        )
     );
 
     // Line art + trace image
@@ -605,8 +730,14 @@ fn procedural_drawing_ops_are_deterministic_and_valid() {
     assert!(svg.starts_with("<svg") && svg.ends_with("</svg>"));
 
     // Splatter
-    let sp1 = splatter_path(&SplatterOptions { seed: 12, ..Default::default() });
-    let sp2 = splatter_path(&SplatterOptions { seed: 12, ..Default::default() });
+    let sp1 = splatter_path(&SplatterOptions {
+        seed: 12,
+        ..Default::default()
+    });
+    let sp2 = splatter_path(&SplatterOptions {
+        seed: 12,
+        ..Default::default()
+    });
     assert_eq!(sp1, sp2);
     assert!(sp1.starts_with('M'));
     let mut sp_props = Map::new();
@@ -616,7 +747,7 @@ fn procedural_drawing_ops_are_deterministic_and_valid() {
 
 #[test]
 fn brand_overrides_timing_anchors_and_error_paths() {
-    use crate::compose::{deck_composition, deck_finish, VIDEO_FORMATS};
+    use crate::compose::{VIDEO_FORMATS, deck_composition, deck_finish};
     use crate::looks::with_alpha;
     use crate::moves::{clamp_zoom_offset, cursor_hidden};
     use kino_schema::{Brand, BrandColors, BrandFont, Cue, CueKind, MotionFeel};
@@ -640,7 +771,10 @@ fn brand_overrides_timing_anchors_and_error_paths() {
         extra: BTreeMap::new(),
     };
     let style = style_for(Some("crisp"), Some(&brand), 1920.0, 1080.0, 11).unwrap();
-    assert_eq!(style.palette.text, "#111318", "low contrast brand text must be corrected");
+    assert_eq!(
+        style.palette.text, "#111318",
+        "low contrast brand text must be corrected"
+    );
     assert_eq!(style.typography.display_family, "DM Sans");
     assert_eq!(style.motion.feel, "calm");
     assert_eq!(with_alpha("#3B82F6", 0.5), "#3B82F680");
@@ -664,9 +798,18 @@ fn brand_overrides_timing_anchors_and_error_paths() {
         }],
         last_end: 3.0,
     };
-    assert_eq!(resolve_at(&parse_at(&json!("cue:drop")).unwrap(), &tctx), 4.25);
-    assert_eq!(resolve_at(&parse_at(&json!("after:0.5")).unwrap(), &tctx), 3.5);
-    assert_eq!(resolve_at(&parse_at(&json!("end:-1.5")).unwrap(), &tctx), 10.5);
+    assert_eq!(
+        resolve_at(&parse_at(&json!("cue:drop")).unwrap(), &tctx),
+        4.25
+    );
+    assert_eq!(
+        resolve_at(&parse_at(&json!("after:0.5")).unwrap(), &tctx),
+        3.5
+    );
+    assert_eq!(
+        resolve_at(&parse_at(&json!("end:-1.5")).unwrap(), &tctx),
+        10.5
+    );
 
     // All 5 video formats expand cleanly
     for vf in VIDEO_FORMATS {
@@ -682,9 +825,21 @@ fn brand_overrides_timing_anchors_and_error_paths() {
 
     // Screen recording cursor idle and zoom clamping
     let idle_samples = vec![
-        CursorSample { t: 0.0, x: 0.5, y: 0.5 },
-        CursorSample { t: 0.5, x: 0.5, y: 0.5 },
-        CursorSample { t: 1.0, x: 0.5, y: 0.5 },
+        CursorSample {
+            t: 0.0,
+            x: 0.5,
+            y: 0.5,
+        },
+        CursorSample {
+            t: 0.5,
+            x: 0.5,
+            y: 0.5,
+        },
+        CursorSample {
+            t: 1.0,
+            x: 0.5,
+            y: 0.5,
+        },
     ];
     assert!(cursor_hidden(&idle_samples, 1.0, 0.8));
     let box_rect = crate::formats::RectBox::new(0.0, 0.0, 1920.0, 1080.0);

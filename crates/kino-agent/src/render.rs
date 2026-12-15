@@ -11,16 +11,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use kino_audio::{
-    decode_file, stream_mixer_to_wav, AudioMixer, MixerTrack, WavSampleFormat,
-};
+use kino_audio::{AudioMixer, MixerTrack, WavSampleFormat, decode_file, stream_mixer_to_wav};
 use kino_render_gpu::export::{
-    run_export_job, ExportCancellation, ExportJob, ExportOptions, ExportOutputFormat,
-    ExportRuntime, PlaybackDirection, RenderQualityTier,
+    ExportCancellation, ExportJob, ExportOptions, ExportOutputFormat, ExportRuntime,
+    PlaybackDirection, RenderQualityTier, run_export_job,
 };
 use kino_render_gpu::ffmpeg_pipe::{
-    estimate_words, render_estimate, AudioMuxInput, FinishedJobSample, FrameRenderer,
-    RgbaFrameBuffer, SegmentCache,
+    AudioMuxInput, FinishedJobSample, FrameRenderer, RgbaFrameBuffer, SegmentCache, estimate_words,
+    render_estimate,
 };
 use kino_render_gpu::look::LookCanvas;
 use kino_render_gpu::{
@@ -28,11 +26,11 @@ use kino_render_gpu::{
 };
 use kino_schema::{Document, LayerType, Paint, Scene, VideoEncoder, VideoQuality};
 use kino_store::{CachePruner, DraftRenderPruneOptions};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::types::{AgentError, CallerContext, ToolResponse};
 use crate::AgentService;
+use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// All 9 supported `render` output format names.
 pub const RENDER_FORMATS: [&str; 9] = [
@@ -91,7 +89,9 @@ fn select_scene<'a>(doc: &'a Document, input: &Value) -> Result<&'a Scene, Agent
         {
             return Ok(s);
         }
-        return Err(AgentError::NotFound(format!("Scene \"{wanted}\" not found.")));
+        return Err(AgentError::NotFound(format!(
+            "Scene \"{wanted}\" not found."
+        )));
     }
     doc.scenes
         .first()
@@ -180,7 +180,10 @@ async fn action_status(svc: &AgentService, input: &Value) -> Result<ToolResponse
         .cloned()
         .ok_or_else(|| AgentError::NotFound(format!("Render job \"{job_id}\" not found.")))?;
 
-    let status = job.get("status").and_then(Value::as_str).unwrap_or("unknown");
+    let status = job
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
     Ok(ToolResponse::ok(
         json!({ "job": job }),
         format!("Render job {job_id}: {status}."),
@@ -235,8 +238,8 @@ async fn action_wait(svc: &AgentService, input: &Value) -> Result<ToolResponse, 
         }
 
         if let Some(n) = notify {
-            let _ = tokio::time::timeout(remaining.min(Duration::from_millis(500)), n.notified())
-                .await;
+            let _ =
+                tokio::time::timeout(remaining.min(Duration::from_millis(500)), n.notified()).await;
         } else {
             tokio::time::sleep(remaining.min(Duration::from_millis(100))).await;
         }
@@ -350,7 +353,10 @@ async fn action_queue(
     options.preview_fast = preview_fast;
     options.render_quality = quality_tier;
     options.width = input.get("width").and_then(Value::as_u64).map(|v| v as u32);
-    options.height = input.get("height").and_then(Value::as_u64).map(|v| v as u32);
+    options.height = input
+        .get("height")
+        .and_then(Value::as_u64)
+        .map(|v| v as u32);
     options.fps = input
         .get("fps")
         .and_then(Value::as_f64)
@@ -396,7 +402,9 @@ async fn action_queue(
     let est_h = if preview_fast {
         360
     } else {
-        options.height.unwrap_or(scene.height.round().max(2.0) as u32)
+        options
+            .height
+            .unwrap_or(scene.height.round().max(2.0) as u32)
     };
     let est_fps = if preview_fast {
         15.0
@@ -493,10 +501,11 @@ async fn action_queue(
             }
         }
 
-        let result = tokio::task::spawn_blocking(move || execute_export_job(&job_with_audio, &scene_clone))
-            .await
-            .map_err(|e| RenderError::Render(format!("render worker panicked: {e}")))
-            .and_then(|r| r);
+        let result =
+            tokio::task::spawn_blocking(move || execute_export_job(&job_with_audio, &scene_clone))
+                .await
+                .map_err(|e| RenderError::Render(format!("render worker panicked: {e}")))
+                .and_then(|r| r);
 
         if let Some(wav) = temp_audio_wav {
             let _ = fs::remove_file(wav);
@@ -530,10 +539,8 @@ async fn action_queue(
                     map.insert("artifact".to_string(), json!(artifact));
                 }
                 let pruner = CachePruner::new(&svc_bg.config().data_dir);
-                let _ = pruner.prune_renders_throttled(
-                    &DraftRenderPruneOptions::default(),
-                    finished_ms,
-                );
+                let _ = pruner
+                    .prune_renders_throttled(&DraftRenderPruneOptions::default(), finished_ms);
                 svc_bg.emit_event(json!({
                     "type": "render_completed",
                     "jobId": job_id_bg,
@@ -585,7 +592,11 @@ async fn action_queue(
         json!({ "job": initial_record }),
         format!(
             "Queued render job {job_id} ({format_label}, {}, eta ~{}).",
-            if preview_fast { "preview=fast 640px/15fps" } else { quality_str },
+            if preview_fast {
+                "preview=fast 640px/15fps"
+            } else {
+                quality_str
+            },
             estimate_words(estimate.seconds)
         ),
     )
@@ -604,7 +615,13 @@ impl FrameRenderer for FallbackExportRenderer {
         height: u32,
     ) -> Result<RgbaFrameBuffer, RenderError> {
         let mut canvas = LookCanvas::new(width.max(2), height.max(2), self.bg)?;
-        canvas.draw_text(&format!("t={time_secs:.2}s"), 8, 8, 1, [0xff, 0xff, 0xff, 0xff]);
+        canvas.draw_text(
+            &format!("t={time_secs:.2}s"),
+            8,
+            8,
+            1,
+            [0xff, 0xff, 0xff, 0xff],
+        );
         Ok(canvas.into_rgba())
     }
 }
@@ -625,8 +642,13 @@ fn execute_export_job(
     };
 
     if let Ok(mut comp) = GpuCompositor::new() {
-        let mut renderer =
-            CompositorFrameRenderer::new(&mut comp, &job.document, job.scene_id.clone(), opts, None);
+        let mut renderer = CompositorFrameRenderer::new(
+            &mut comp,
+            &job.document,
+            job.scene_id.clone(),
+            opts,
+            None,
+        );
         return run_export_job(job, &runtime, &mut renderer);
     }
 
@@ -699,7 +721,12 @@ fn mix_scene_audio(svc: &AgentService, scene: &Scene, wav_out: &Path) -> Result<
     }
     let file = File::create(wav_out)?;
     let mut writer = BufWriter::new(file);
-    stream_mixer_to_wav(&mut mixer, scene.duration.max(0.1), WavSampleFormat::Pcm16, &mut writer)
-        .map_err(|e| AgentError::Internal(format!("audio mix export failed: {e}")))?;
+    stream_mixer_to_wav(
+        &mut mixer,
+        scene.duration.max(0.1),
+        WavSampleFormat::Pcm16,
+        &mut writer,
+    )
+    .map_err(|e| AgentError::Internal(format!("audio mix export failed: {e}")))?;
     Ok(true)
 }

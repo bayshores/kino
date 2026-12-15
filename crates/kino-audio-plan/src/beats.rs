@@ -7,17 +7,17 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::PI;
 
 use kino_anim::{
-    animates_speed, animation_tree_entries, constant_speed, is_remapped, media_playback_range,
-    media_scene_time, media_sound_time, MediaPlaybackRange,
+    MediaPlaybackRange, animates_speed, animation_tree_entries, constant_speed, is_remapped,
+    media_playback_range, media_scene_time, media_sound_time,
 };
-use kino_schema::{Cue, CueBand, CueKind, Document, Layer, LayerType, Rhythm, Scene, MAX_CUES};
+use kino_schema::{Cue, CueBand, CueKind, Document, Layer, LayerType, MAX_CUES, Rhythm, Scene};
 use serde::{Deserialize, Serialize};
 
-use crate::common::{
-    layer_enabled, make_cue, median_f64, round2, round3, round4, with_cues, RemoveCuesFilter,
-    MUSIC_CUE_KINDS,
-};
 use crate::AudioPlanError;
+use crate::common::{
+    MUSIC_CUE_KINDS, RemoveCuesFilter, layer_enabled, make_cue, median_f64, round2, round3, round4,
+    with_cues,
+};
 
 // ---------------------------------------------------------------- beatDetection.js constants
 
@@ -548,7 +548,10 @@ pub fn find_onsets(samples: &[f32], sample_rate: f64, strength: &OnsetStrength) 
             1.0
         };
         let refined = refine_onset(samples, sample_rate, strength.times[i]);
-        if onsets.last().is_some_and(|prev| refined - prev.time <= 0.02) {
+        if onsets
+            .last()
+            .is_some_and(|prev| refined - prev.time <= 0.02)
+        {
             continue;
         }
         onsets.push(Onset {
@@ -575,9 +578,7 @@ pub fn estimate_period(strength: &OnsetStrength, min_bpm: f64, max_bpm: f64) -> 
     }
     let mean = strength.flux.iter().sum::<f64>() / n as f64;
     let curve: Vec<f64> = strength.flux.iter().map(|&v| (v - mean).max(0.0)).collect();
-    let shortest = ((60.0 / max_bpm) / strength.hop_seconds)
-        .floor()
-        .max(1.0) as usize;
+    let shortest = ((60.0 / max_bpm) / strength.hop_seconds).floor().max(1.0) as usize;
     let longest = ((60.0 / min_bpm) / strength.hop_seconds).ceil() as usize;
     if curve.len() < longest * 2 {
         return None;
@@ -673,7 +674,11 @@ fn tempo_bell(bpm: f64) -> f64 {
 
 fn pulse(curve: &[f64], lag: f64, span: usize) -> (f64, f64) {
     let places = lag.round().max(1.0) as usize;
-    let near = |x: f64| lerp_at(curve, x - 1.0).max(lerp_at(curve, x)).max(lerp_at(curve, x + 1.0));
+    let near = |x: f64| {
+        lerp_at(curve, x - 1.0)
+            .max(lerp_at(curve, x))
+            .max(lerp_at(curve, x + 1.0))
+    };
     let mut on = 0.0;
     let mut between = 0.0;
     let mut from = 0usize;
@@ -721,8 +726,7 @@ pub fn estimate_tempo(strength: &OnsetStrength, min_bpm: f64, max_bpm: f64) -> T
     let ac = autocorrelation(&all, (longest * 4.0).ceil() as usize + 2);
     let score = |bpm: f64| -> f64 {
         let lag = (60.0 / bpm) / hop;
-        (lerp_at(&ac, lag) + 0.5 * lerp_at(&ac, 2.0 * lag) + 0.5 * lerp_at(&ac, 4.0 * lag))
-            .max(0.0)
+        (lerp_at(&ac, lag) + 0.5 * lerp_at(&ac, 2.0 * lag) + 0.5 * lerp_at(&ac, 4.0 * lag)).max(0.0)
             * tempo_bell(bpm)
     };
     let mut bpm = 0.0;
@@ -953,9 +957,10 @@ fn nearby_beat(grid: &FittedGrid, index: i64) -> f64 {
         let min_i = near.iter().map(|e| e.index).min().unwrap();
         let max_i = near.iter().map(|e| e.index).max().unwrap();
         if max_i - min_i >= 4
-            && let Some((period, phase)) = fit_line(&near) {
-                return phase + index as f64 * period;
-            }
+            && let Some((period, phase)) = fit_line(&near)
+        {
+            return phase + index as f64 * period;
+        }
     }
     let mut weight = 0.0;
     let mut shift = 0.0;
@@ -1029,7 +1034,8 @@ fn starts_with_hit(samples: &[f32], sample_rate: f64) -> bool {
     let mut from = 0usize;
     while from < FRAME / 2 {
         let head = rms_loudness(samples, from, from + slice);
-        if head > 4.0 * quietest && head > 1.2 * rms_loudness(samples, from + slice, from + 3 * slice)
+        if head > 4.0 * quietest
+            && head > 1.2 * rms_loudness(samples, from + slice, from + 3 * slice)
         {
             return true;
         }
@@ -1113,9 +1119,8 @@ pub fn analyze_beats_with_range(
 
     let tempo = estimate_tempo(&strength, min_bpm, max_bpm);
     let Some(tempo_period) = tempo.period else {
-        result.note = Some(
-            "Too short to find a beat (it needs two beats at 60 a minute).".to_string(),
-        );
+        result.note =
+            Some("Too short to find a beat (it needs two beats at 60 a minute).".to_string());
         return result;
     };
 
@@ -1159,7 +1164,8 @@ pub fn analyze_beats_with_range(
         while cursor < result.onsets.len() && result.onsets[cursor].time < beat - MATCH_SECONDS {
             cursor += 1;
         }
-        if cursor < result.onsets.len() && (result.onsets[cursor].time - beat).abs() <= MATCH_SECONDS
+        if cursor < result.onsets.len()
+            && (result.onsets[cursor].time - beat).abs() <= MATCH_SECONDS
         {
             landed += 1;
         }
@@ -1177,8 +1183,7 @@ pub fn analyze_beats_with_range(
     result.beats = beats;
     result.confidence = confidence;
     if confidence < CONFIDENT {
-        result.note =
-            Some("Beat grid uncertain: check it by ear before timing to it.".to_string());
+        result.note = Some("Beat grid uncertain: check it by ear before timing to it.".to_string());
     }
     result
 }
@@ -1477,7 +1482,8 @@ pub fn pick_accents(
             .collect()
     };
 
-    let count_up_to = |list: &[f64], time: f64| list.iter().filter(|&&v| v <= time + EARLY_BAR).count();
+    let count_up_to =
+        |list: &[f64], time: f64| list.iter().filter(|&&v| v <= time + EARLY_BAR).count();
     let mut sections: BTreeMap<usize, BTreeMap<usize, PlacedOnset>> = BTreeMap::new();
     for onset in onsets {
         let section = count_up_to(&edges, onset.time);
@@ -1619,7 +1625,10 @@ pub fn apply_detect_beats(
         .iter()
         .find(|l| l.id == op.layer_id)
         .ok_or_else(|| {
-            AudioPlanError::Plan(format!("detect_beats: layer {} was not found.", op.layer_id))
+            AudioPlanError::Plan(format!(
+                "detect_beats: layer {} was not found.",
+                op.layer_id
+            ))
         })?
         .clone();
     if !is_sound_type(layer.layer_type) || layer.src.is_empty() {
@@ -1657,7 +1666,8 @@ pub fn apply_detect_beats(
         .iter()
         .enumerate()
         .flat_map(|(idx, &t)| {
-            let is_down = head_index.is_some_and(|h| (idx as isize - h as isize).rem_euclid(4) == 0);
+            let is_down =
+                head_index.is_some_and(|h| (idx as isize - h as isize).rem_euclid(4) == 0);
             through(t).into_iter().map(move |placed| PlacedBeat {
                 time: placed,
                 downbeat: is_down,
@@ -1676,21 +1686,23 @@ pub fn apply_detect_beats(
             .onsets
             .iter()
             .flat_map(|onset| {
-                through(onset.time).into_iter().map(move |time| PlacedOnset {
-                    time,
-                    strength: onset.strength,
-                    weight: if weighted {
-                        Some(onset.weight.unwrap_or(0.0))
-                    } else {
-                        None
-                    },
-                    band: if weighted {
-                        Some(onset.band.unwrap_or(CueBand::Mid))
-                    } else {
-                        None
-                    },
-                    rank: None,
-                })
+                through(onset.time)
+                    .into_iter()
+                    .map(move |time| PlacedOnset {
+                        time,
+                        strength: onset.strength,
+                        weight: if weighted {
+                            Some(onset.weight.unwrap_or(0.0))
+                        } else {
+                            None
+                        },
+                        band: if weighted {
+                            Some(onset.band.unwrap_or(CueBand::Mid))
+                        } else {
+                            None
+                        },
+                        rank: None,
+                    })
             })
             .collect();
         if weighted {
@@ -1698,7 +1710,8 @@ pub fn apply_detect_beats(
             accents = pick_accents(&placed, &beats, existing_cues);
             accents.truncate(max_accents);
         }
-        let room = MAX_ONSET_CUES.min(MAX_CUES.saturating_sub(others + beats.len() + accents.len()));
+        let room =
+            MAX_ONSET_CUES.min(MAX_CUES.saturating_sub(others + beats.len() + accents.len()));
         placed.sort_by(|a, b| b.strength.total_cmp(&a.strength));
         placed.truncate(room);
         placed.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -1804,8 +1817,13 @@ pub fn apply_detect_beats(
             None
         },
         note: (!notes.is_empty()).then(|| notes.join("; ")),
-        cues_moved: (!cues_moved.is_empty())
-            .then(|| cues_moved.iter().take(MAX_MOVED_REPORTED).cloned().collect()),
+        cues_moved: (!cues_moved.is_empty()).then(|| {
+            cues_moved
+                .iter()
+                .take(MAX_MOVED_REPORTED)
+                .cloned()
+                .collect()
+        }),
         cues_moved_more: cues_moved
             .len()
             .checked_sub(MAX_MOVED_REPORTED)
@@ -1952,13 +1970,12 @@ pub fn move_beat_cues(
     cues.sort_by(|a, b| a.time.total_cmp(&b.time));
     document.cues = if cues.is_empty() { None } else { Some(cues) };
 
-    if rhythm_moves
-        && let Some(rhythm) = &mut document.rhythm {
-            let at = round3(move_time(rhythm.offset));
-            if at.is_finite() {
-                rhythm.offset = at.max(0.0);
-            }
+    if rhythm_moves && let Some(rhythm) = &mut document.rhythm {
+        let at = round3(move_time(rhythm.offset));
+        if at.is_finite() {
+            rhythm.offset = at.max(0.0);
         }
+    }
 
     let plays_now = range.map(|r| file_span(&sound, r));
     let played_before = before_range.map(|r| file_span(&sound_before, r));

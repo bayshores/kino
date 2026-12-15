@@ -23,8 +23,8 @@ use crate::decision::render_decision_with_focus;
 use crate::new_video::render_new_video_with_motion;
 use crate::reference::render_reference;
 use crate::state::{
-    AppState, LayerKind, NewVideoPopover, ReactionKind, StageMode, TogglePlay,
-    UndoTurn, format_short_time, format_timecode,
+    AppState, LayerKind, NewVideoPopover, ReactionKind, StageMode, TogglePlay, UndoTurn,
+    format_short_time, format_timecode,
 };
 use crate::storyboard::render_storyboard_with_draft;
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};

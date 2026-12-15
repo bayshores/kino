@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::check_view::{
-    area, box_at, max_opacity, overlap_area, sec, CheckView, MotionGroup, ViewItem,
+    CheckView, MotionGroup, ViewItem, area, box_at, max_opacity, overlap_area, sec,
 };
 use crate::types::ViewEffect;
 
@@ -58,69 +58,475 @@ const fn tech(
 /// Complete vocabulary of all 58 techniques from `engine/techniques.js`.
 pub const TECHNIQUES: &[TechniqueSpec] = &[
     // Transitions (11)
-    tech("cut", "transition", "the picture changes from one frame to the next", "action, speech and music that drive the change", true, true),
-    tech("match-cut", "transition", "a cut that joins two shots by a shared shape, place or motion", "two shots with a common shape or movement", false, true),
-    tech("dissolve", "transition", "two full-frame pictures cross, one fading in over the other", "screen recordings, time passing, a calm or dreamy tone", true, true),
-    tech("fade-black", "transition", "the picture fades to dark, then the next fades up", "the end of a chapter, a pause before the reveal", true, true),
-    tech("blur-through", "transition", "the picture blurs out and the next blurs in", "soft changes inside one place or one idea", true, true),
-    tech("zoom-through", "transition", "a fast large zoom into the picture carries into the next shot", "energy, going inside a screen or an object", true, true),
-    tech("whip-pan", "transition", "a fast slide of the whole picture with motion blur into the next shot", "fast pace, moving between places", true, true),
-    tech("mask-wipe", "transition", "the next picture is revealed through a moving edge or shape", "graphic, designed edits; a shape that leads the eye", true, true),
-    tech("glitch-hit", "transition", "a short digital glitch on a change or an entrance", "tech, noise, a hard accent", true, false),
-    tech("flash", "transition", "a short bright frame on the change", "a hit in the music, a photo flash, impact", true, false),
-    tech("push-transition", "transition", "the old picture is pushed off as the new one slides in", "slides, lists, phone screens, things in a row", true, true),
+    tech(
+        "cut",
+        "transition",
+        "the picture changes from one frame to the next",
+        "action, speech and music that drive the change",
+        true,
+        true,
+    ),
+    tech(
+        "match-cut",
+        "transition",
+        "a cut that joins two shots by a shared shape, place or motion",
+        "two shots with a common shape or movement",
+        false,
+        true,
+    ),
+    tech(
+        "dissolve",
+        "transition",
+        "two full-frame pictures cross, one fading in over the other",
+        "screen recordings, time passing, a calm or dreamy tone",
+        true,
+        true,
+    ),
+    tech(
+        "fade-black",
+        "transition",
+        "the picture fades to dark, then the next fades up",
+        "the end of a chapter, a pause before the reveal",
+        true,
+        true,
+    ),
+    tech(
+        "blur-through",
+        "transition",
+        "the picture blurs out and the next blurs in",
+        "soft changes inside one place or one idea",
+        true,
+        true,
+    ),
+    tech(
+        "zoom-through",
+        "transition",
+        "a fast large zoom into the picture carries into the next shot",
+        "energy, going inside a screen or an object",
+        true,
+        true,
+    ),
+    tech(
+        "whip-pan",
+        "transition",
+        "a fast slide of the whole picture with motion blur into the next shot",
+        "fast pace, moving between places",
+        true,
+        true,
+    ),
+    tech(
+        "mask-wipe",
+        "transition",
+        "the next picture is revealed through a moving edge or shape",
+        "graphic, designed edits; a shape that leads the eye",
+        true,
+        true,
+    ),
+    tech(
+        "glitch-hit",
+        "transition",
+        "a short digital glitch on a change or an entrance",
+        "tech, noise, a hard accent",
+        true,
+        false,
+    ),
+    tech(
+        "flash",
+        "transition",
+        "a short bright frame on the change",
+        "a hit in the music, a photo flash, impact",
+        true,
+        false,
+    ),
+    tech(
+        "push-transition",
+        "transition",
+        "the old picture is pushed off as the new one slides in",
+        "slides, lists, phone screens, things in a row",
+        true,
+        true,
+    ),
     // Camera (8)
-    tech("slow-push", "camera", "a slow zoom in (or out) on a large picture over seconds", "holding on a picture or a line without it feeling still", true, true),
-    tech("drift", "camera", "a slow sideways or vertical move of a large picture", "calm stretches, a still image that should feel alive", true, true),
-    tech("parallax", "camera", "layers at different depths move at different speeds", "depth from flat material: cutouts, type over footage", true, true),
-    tech("orbit-3d", "camera", "the picture turns in 3D space", "showing a device or a card from another side", true, true),
-    tech("speed-ramp", "camera", "footage speeds up or slows down within a shot", "action, skating, a moment to stretch", true, true),
-    tech("freeze-frame", "camera", "footage stops on one frame", "a moment to point at, a name or a punchline", true, true),
-    tech("shake", "camera", "the picture shakes or wiggles", "impact, bass hits, handheld energy", true, false),
-    tech("punch-in", "camera", "the frame jumps or snaps closer on a moment", "a hit, a reaction, a line that lands", true, true),
+    tech(
+        "slow-push",
+        "camera",
+        "a slow zoom in (or out) on a large picture over seconds",
+        "holding on a picture or a line without it feeling still",
+        true,
+        true,
+    ),
+    tech(
+        "drift",
+        "camera",
+        "a slow sideways or vertical move of a large picture",
+        "calm stretches, a still image that should feel alive",
+        true,
+        true,
+    ),
+    tech(
+        "parallax",
+        "camera",
+        "layers at different depths move at different speeds",
+        "depth from flat material: cutouts, type over footage",
+        true,
+        true,
+    ),
+    tech(
+        "orbit-3d",
+        "camera",
+        "the picture turns in 3D space",
+        "showing a device or a card from another side",
+        true,
+        true,
+    ),
+    tech(
+        "speed-ramp",
+        "camera",
+        "footage speeds up or slows down within a shot",
+        "action, skating, a moment to stretch",
+        true,
+        true,
+    ),
+    tech(
+        "freeze-frame",
+        "camera",
+        "footage stops on one frame",
+        "a moment to point at, a name or a punchline",
+        true,
+        true,
+    ),
+    tech(
+        "shake",
+        "camera",
+        "the picture shakes or wiggles",
+        "impact, bass hits, handheld energy",
+        true,
+        false,
+    ),
+    tech(
+        "punch-in",
+        "camera",
+        "the frame jumps or snaps closer on a moment",
+        "a hit, a reaction, a line that lands",
+        true,
+        true,
+    ),
     // Type (13)
-    tech("type-cut", "type", "text appears at once, with no entrance", "speech-led and plain edits; text that follows the cut", true, true),
-    tech("type-fade", "type", "text fades in", "quiet, elegant moments", true, true),
-    tech("type-slide", "type", "text slides in from a side", "lists, steps, labels", true, true),
-    tech("type-pop", "type", "text grows or pops in, often with a small overshoot", "playful, punchy beats", true, true),
-    tech("type-words", "type", "text is revealed word by word", "captions read in time with the voice, lowercase captions", true, true),
-    tech("type-letters", "type", "text is revealed letter by letter", "titles, typing, a name", true, true),
-    tech("type-mask-rise", "type", "text rises into view from behind an edge", "editorial titles, clean reveals", true, true),
-    tech("type-blur-in", "type", "text comes into focus from a blur", "only when a reference shows it; it reads as generic otherwise", true, false),
-    tech("type-giant", "type", "oversized type that fills most of the frame", "one word that is the whole message; pushing through type", true, true),
-    tech("type-counter", "type", "a number counts up or down", "stats, prices, time", true, true),
-    tech("type-swap", "type", "one text changes into another in place", "a word that changes its meaning, lists in one place", true, true),
-    tech("accent-hit", "type", "one word or shape flashes to an accent color with a glow and settles back", "the word that matters, a verb as it is said, a status turning on", true, true),
-    tech("type-kinetic", "type", "text keeps moving after it arrives (turns, scales, travels)", "music-led edits, lyrics, energy", true, true),
+    tech(
+        "type-cut",
+        "type",
+        "text appears at once, with no entrance",
+        "speech-led and plain edits; text that follows the cut",
+        true,
+        true,
+    ),
+    tech(
+        "type-fade",
+        "type",
+        "text fades in",
+        "quiet, elegant moments",
+        true,
+        true,
+    ),
+    tech(
+        "type-slide",
+        "type",
+        "text slides in from a side",
+        "lists, steps, labels",
+        true,
+        true,
+    ),
+    tech(
+        "type-pop",
+        "type",
+        "text grows or pops in, often with a small overshoot",
+        "playful, punchy beats",
+        true,
+        true,
+    ),
+    tech(
+        "type-words",
+        "type",
+        "text is revealed word by word",
+        "captions read in time with the voice, lowercase captions",
+        true,
+        true,
+    ),
+    tech(
+        "type-letters",
+        "type",
+        "text is revealed letter by letter",
+        "titles, typing, a name",
+        true,
+        true,
+    ),
+    tech(
+        "type-mask-rise",
+        "type",
+        "text rises into view from behind an edge",
+        "editorial titles, clean reveals",
+        true,
+        true,
+    ),
+    tech(
+        "type-blur-in",
+        "type",
+        "text comes into focus from a blur",
+        "only when a reference shows it; it reads as generic otherwise",
+        true,
+        false,
+    ),
+    tech(
+        "type-giant",
+        "type",
+        "oversized type that fills most of the frame",
+        "one word that is the whole message; pushing through type",
+        true,
+        true,
+    ),
+    tech(
+        "type-counter",
+        "type",
+        "a number counts up or down",
+        "stats, prices, time",
+        true,
+        true,
+    ),
+    tech(
+        "type-swap",
+        "type",
+        "one text changes into another in place",
+        "a word that changes its meaning, lists in one place",
+        true,
+        true,
+    ),
+    tech(
+        "accent-hit",
+        "type",
+        "one word or shape flashes to an accent color with a glow and settles back",
+        "the word that matters, a verb as it is said, a status turning on",
+        true,
+        true,
+    ),
+    tech(
+        "type-kinetic",
+        "type",
+        "text keeps moving after it arrives (turns, scales, travels)",
+        "music-led edits, lyrics, energy",
+        true,
+        true,
+    ),
     // Texture (8)
-    tech("speed-lines", "texture", "streaks that show fast movement, or lines pointing in at a hit", "speed, an impact, a reaction, a phone flying in", true, true),
-    tech("particles", "texture", "particles: dust, snow, sparks, embers, rain, bokeh, fog", "atmosphere, weather, celebration", true, true),
-    tech("rgb-split", "texture", "the color channels pull apart", "tech, noise, a glitchy accent", true, false),
-    tech("light-sweep", "texture", "light passes over the picture (rays, flare, leaks)", "a reveal, warmth, a product shine", true, true),
-    tech("grain", "texture", "film grain or noise over the picture", "film look, analog warmth", true, true),
-    tech("vignette", "texture", "the picture darkens toward its edges and corners", "film look, pulling the eye to the middle", true, true),
-    tech("depth-blur", "texture", "a blurred full-frame picture behind sharp layers", "floating clips or text in front of a scene", true, true),
-    tech("motion-blur", "texture", "a directional, zoom or spin blur on something that moves", "fast moves that should feel physical", true, true),
+    tech(
+        "speed-lines",
+        "texture",
+        "streaks that show fast movement, or lines pointing in at a hit",
+        "speed, an impact, a reaction, a phone flying in",
+        true,
+        true,
+    ),
+    tech(
+        "particles",
+        "texture",
+        "particles: dust, snow, sparks, embers, rain, bokeh, fog",
+        "atmosphere, weather, celebration",
+        true,
+        true,
+    ),
+    tech(
+        "rgb-split",
+        "texture",
+        "the color channels pull apart",
+        "tech, noise, a glitchy accent",
+        true,
+        false,
+    ),
+    tech(
+        "light-sweep",
+        "texture",
+        "light passes over the picture (rays, flare, leaks)",
+        "a reveal, warmth, a product shine",
+        true,
+        true,
+    ),
+    tech(
+        "grain",
+        "texture",
+        "film grain or noise over the picture",
+        "film look, analog warmth",
+        true,
+        true,
+    ),
+    tech(
+        "vignette",
+        "texture",
+        "the picture darkens toward its edges and corners",
+        "film look, pulling the eye to the middle",
+        true,
+        true,
+    ),
+    tech(
+        "depth-blur",
+        "texture",
+        "a blurred full-frame picture behind sharp layers",
+        "floating clips or text in front of a scene",
+        true,
+        true,
+    ),
+    tech(
+        "motion-blur",
+        "texture",
+        "a directional, zoom or spin blur on something that moves",
+        "fast moves that should feel physical",
+        true,
+        true,
+    ),
     // Set pieces (12)
-    tech("tile-ring", "set-piece", "one clip breaks into a turning ring of tiles", "a hero moment for one clip", true, true),
-    tech("clip-field", "set-piece", "a 3D field of floating clips with depth blur", "many clips at once: a product's range, a community", false, true),
-    tech("draw-on", "set-piece", "a line, outline or route draws itself on along its stroke", "underlines, circled numbers, map routes, diagrams, signatures", true, true),
-    tech("swipe-cards", "set-piece", "cards swipe past like a phone UI", "apps, choices, lists", true, true),
-    tech("logo-match-move", "set-piece", "the logo flies into a place in a screenshot or scene", "ending on the product in use", true, true),
-    tech("status-line", "set-piece", "a persistent icon with a live status line ('is speaking...')", "assistants, live apps", true, true),
-    tech("split-screen", "set-piece", "two or more clips side by side", "comparisons, before and after, two places at once", true, true),
-    tech("device-in-scene", "set-piece", "a device mockup placed in the scene with the footage", "apps shown in real life", false, true),
-    tech("ui-build", "set-piece", "the parts of a real screenshot come in one by one, each resolving from a blur", "an app panel, list or table built up row by row", true, true),
-    tech("screen-zoom", "set-piece", "a zoom into a screen recording to one detail", "UI details, a button, a number", true, true),
-    tech("cursor", "set-piece", "a pointer glides to a real button in the product and clicks it, or drags a card", "showing what a person does in the app", true, true),
-    tech("type-behind", "set-piece", "a word stands behind a person cut out of the footage", "one word that names the moment, once or twice", true, false),
+    tech(
+        "tile-ring",
+        "set-piece",
+        "one clip breaks into a turning ring of tiles",
+        "a hero moment for one clip",
+        true,
+        true,
+    ),
+    tech(
+        "clip-field",
+        "set-piece",
+        "a 3D field of floating clips with depth blur",
+        "many clips at once: a product's range, a community",
+        false,
+        true,
+    ),
+    tech(
+        "draw-on",
+        "set-piece",
+        "a line, outline or route draws itself on along its stroke",
+        "underlines, circled numbers, map routes, diagrams, signatures",
+        true,
+        true,
+    ),
+    tech(
+        "swipe-cards",
+        "set-piece",
+        "cards swipe past like a phone UI",
+        "apps, choices, lists",
+        true,
+        true,
+    ),
+    tech(
+        "logo-match-move",
+        "set-piece",
+        "the logo flies into a place in a screenshot or scene",
+        "ending on the product in use",
+        true,
+        true,
+    ),
+    tech(
+        "status-line",
+        "set-piece",
+        "a persistent icon with a live status line ('is speaking...')",
+        "assistants, live apps",
+        true,
+        true,
+    ),
+    tech(
+        "split-screen",
+        "set-piece",
+        "two or more clips side by side",
+        "comparisons, before and after, two places at once",
+        true,
+        true,
+    ),
+    tech(
+        "device-in-scene",
+        "set-piece",
+        "a device mockup placed in the scene with the footage",
+        "apps shown in real life",
+        false,
+        true,
+    ),
+    tech(
+        "ui-build",
+        "set-piece",
+        "the parts of a real screenshot come in one by one, each resolving from a blur",
+        "an app panel, list or table built up row by row",
+        true,
+        true,
+    ),
+    tech(
+        "screen-zoom",
+        "set-piece",
+        "a zoom into a screen recording to one detail",
+        "UI details, a button, a number",
+        true,
+        true,
+    ),
+    tech(
+        "cursor",
+        "set-piece",
+        "a pointer glides to a real button in the product and clicks it, or drags a card",
+        "showing what a person does in the app",
+        true,
+        true,
+    ),
+    tech(
+        "type-behind",
+        "set-piece",
+        "a word stands behind a person cut out of the footage",
+        "one word that names the moment, once or twice",
+        true,
+        false,
+    ),
     // Rhythm (6)
-    tech("beat-cut", "rhythm", "a cut on the beat", "music-led edits", true, true),
-    tech("beat-kick", "rhythm", "a small scale pulse on the beat", "a bass hit worth feeling, used now and then", true, true),
-    tech("syncopated", "rhythm", "cuts or accents placed between beats on purpose", "variety in music-led edits", true, true),
-    tech("roll", "rhythm", "a run of words, pictures or clips in one place that speeds up and lands on one", "a list that builds to the product's name; a montage into the payoff", true, true),
-    tech("hold", "rhythm", "a long still moment with nothing changing", "letting something land; contrast after a fast run", true, true),
-    tech("hue-cycle", "rhythm", "one shot changes to a new color on each beat", "a hype section of a music or anime edit, a held or repeated shot", true, false),
+    tech(
+        "beat-cut",
+        "rhythm",
+        "a cut on the beat",
+        "music-led edits",
+        true,
+        true,
+    ),
+    tech(
+        "beat-kick",
+        "rhythm",
+        "a small scale pulse on the beat",
+        "a bass hit worth feeling, used now and then",
+        true,
+        true,
+    ),
+    tech(
+        "syncopated",
+        "rhythm",
+        "cuts or accents placed between beats on purpose",
+        "variety in music-led edits",
+        true,
+        true,
+    ),
+    tech(
+        "roll",
+        "rhythm",
+        "a run of words, pictures or clips in one place that speeds up and lands on one",
+        "a list that builds to the product's name; a montage into the payoff",
+        true,
+        true,
+    ),
+    tech(
+        "hold",
+        "rhythm",
+        "a long still moment with nothing changing",
+        "letting something land; contrast after a fast run",
+        true,
+        true,
+    ),
+    tech(
+        "hue-cycle",
+        "rhythm",
+        "one shot changes to a new color on each beat",
+        "a hype section of a music or anime edit, a held or repeated shot",
+        true,
+        false,
+    ),
 ];
 
 pub fn technique_of(tag: &str) -> Option<&'static TechniqueSpec> {
@@ -202,8 +608,19 @@ pub struct ScalePulse {
 }
 
 const PARTICLE_KEYS: &[&str] = &[
-    "snow", "rain", "dust", "sparks", "embers", "confetti", "bokeh", "fog", "stars", "fireflies",
-    "bubbles", "ash", "petals",
+    "snow",
+    "rain",
+    "dust",
+    "sparks",
+    "embers",
+    "confetti",
+    "bokeh",
+    "fog",
+    "stars",
+    "fireflies",
+    "bubbles",
+    "ash",
+    "petals",
 ];
 const LIGHT_KEYS: &[&str] = &["light-leaks", "light-rays", "lens-flare", "film-burn"];
 const LINE_KEYS: &[&str] = &["speed-lines", "impact-lines"];
@@ -277,11 +694,12 @@ fn scan_plate_changes(view: &CheckView, merge_within: f64) -> Vec<PlateChange> {
         }
         if let (Some(cur), Some(prev)) = (current, previous) {
             if let Some(last) = found.last_mut()
-                && t - last.at < merge_within {
-                    last.to = cur.id.clone();
-                    previous = current;
-                    continue;
-                }
+                && t - last.at < merge_within
+            {
+                last.to = cur.id.clone();
+                previous = current;
+                continue;
+            }
             found.push(PlateChange {
                 index: idx,
                 at: t,
@@ -369,7 +787,11 @@ fn motions_near<'a>(
     start: f64,
     end: f64,
 ) -> Vec<&'a MotionGroup> {
-    let ids: HashSet<&str> = view.chain_of(item).into_iter().map(|e| e.id.as_str()).collect();
+    let ids: HashSet<&str> = view
+        .chain_of(item)
+        .into_iter()
+        .map(|e| e.id.as_str())
+        .collect();
     all_motions
         .iter()
         .filter(|m| ids.contains(m.item_id.as_str()) && m.start <= end && m.end >= start)
@@ -441,7 +863,10 @@ fn transition_at(
     let a = view.item_by_id(&change.from)?;
     let b = view.item_by_id(&change.to)?;
     let s = view.scale_of();
-    let near = (view.frame_at(change.at - 0.8), view.frame_at(change.at + 0.8));
+    let near = (
+        view.frame_at(change.at - 0.8),
+        view.frame_at(change.at + 0.8),
+    );
     let before = (view.frame_at(change.at - 0.8), view.frame_at(change.at));
     let after = (view.frame_at(change.at), view.frame_at(change.at + 0.8));
 
@@ -450,7 +875,13 @@ fn transition_at(
         ids.insert(e.id.as_str());
     }
     let mut near_motions = motions_near(view, all_motions, a, change.at - 0.8, change.at + 0.1);
-    near_motions.extend(motions_near(view, all_motions, b, change.at - 0.1, change.at + 0.8));
+    near_motions.extend(motions_near(
+        view,
+        all_motions,
+        b,
+        change.at - 0.1,
+        change.at + 0.8,
+    ));
 
     if near_motions
         .iter()
@@ -495,10 +926,10 @@ fn transition_at(
     for cid in &b.clip_ids {
         if let Some(mask) = view.item_by_id(cid)
             && mask.is_mask
-                && !motions_near(view, all_motions, mask, change.at - 0.3, change.at + 0.8).is_empty()
-            {
-                return Some("mask-wipe");
-            }
+            && !motions_near(view, all_motions, mask, change.at - 0.3, change.at + 0.8).is_empty()
+        {
+            return Some("mask-wipe");
+        }
     }
     let blur_at = |item: &ViewItem, idx: usize| (item.samples.blur[idx] as f64).max(item.blur);
     let peak_blur = |item: &ViewItem, range: (usize, usize)| {
@@ -559,9 +990,11 @@ pub fn flat_joins(view: &CheckView) -> Vec<f64> {
             let after = top_plate(&plate_list, (idx + len).min(op.len() - 1));
             if len as f64 / view.fps <= 0.401
                 && let (Some(b), Some(a)) = (before, after)
-                    && b.id != a.id && a.id != item.id {
-                        found.push(view.times[idx]);
-                    }
+                && b.id != a.id
+                && a.id != item.id
+            {
+                found.push(view.times[idx]);
+            }
         }
     }
     found
@@ -683,13 +1116,16 @@ pub fn text_entrances(view: &CheckView) -> Vec<TextEntrance> {
         };
         let at = view.times[first];
         let own = own_entrances.iter().find(|m| m.item_id == item.id);
-        let starting: Vec<&MotionGroup> = motions_near(view, &all_motions, item, at - step, at + step)
-            .into_iter()
-            .filter(|m| {
-                (m.start - at).abs() <= 1.5 * step
-                    || own.is_some_and(|o| o.item_id == m.item_id && (o.start - m.start).abs() < 1e-6)
-            })
-            .collect();
+        let starting: Vec<&MotionGroup> =
+            motions_near(view, &all_motions, item, at - step, at + step)
+                .into_iter()
+                .filter(|m| {
+                    (m.start - at).abs() <= 1.5 * step
+                        || own.is_some_and(|o| {
+                            o.item_id == m.item_id && (o.start - m.start).abs() < 1e-6
+                        })
+                })
+                .collect();
         let tag = entrance_tag(view, item, &starting, first);
         let move_key = if timed.contains(&item.id) {
             Some("voice captions".to_string())
@@ -796,9 +1232,10 @@ fn entrance_tag(
 /// Runs the full technique detector over `view`, returning `{ tag: Vec<TechniqueUse> }` sorted by time.
 pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> {
     let mut found: BTreeMap<String, Vec<TechniqueUse>> = BTreeMap::new();
-    let add = |map: &mut BTreeMap<String, Vec<TechniqueUse>>, tag: &str, use_entry: TechniqueUse| {
-        map.entry(tag.to_string()).or_default().push(use_entry);
-    };
+    let add =
+        |map: &mut BTreeMap<String, Vec<TechniqueUse>>, tag: &str, use_entry: TechniqueUse| {
+            map.entry(tag.to_string()).or_default().push(use_entry);
+        };
     let simple_use = |at: f64, item_id: Option<&str>| TechniqueUse {
         at: sec(at),
         item_id: item_id.map(String::from),
@@ -832,7 +1269,11 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
         if preset_of_motion(view, m) == Some("glitch") {
             let k = (sec(m.start) * 100.0).round() as i64;
             if glitch_times.insert(k) {
-                add(&mut found, "glitch-hit", simple_use(m.start, Some(&m.item_id)));
+                add(
+                    &mut found,
+                    "glitch-hit",
+                    simple_use(m.start, Some(&m.item_id)),
+                );
             }
         }
     }
@@ -884,7 +1325,10 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
     let joins = flat_joins(view);
     if let Some(flashes) = found.get_mut("flash") {
         for entry in flashes {
-            if joins.iter().any(|&jt| (jt - entry.at).abs() <= step + 0.001) {
+            if joins
+                .iter()
+                .any(|&jt| (jt - entry.at).abs() <= step + 0.001)
+            {
                 entry.join = true;
             }
         }
@@ -903,18 +1347,19 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
         }
     }
     if let Some(rhythm) = &view.rhythm
-        && rhythm.bpm > 0.0 {
-            let beat = 60.0 / rhythm.bpm;
-            for &t in &all_cuts {
-                let beats = (t - rhythm.offset) / beat;
-                let off = (beats - beats.round()).abs() * beat;
-                if off <= step + 0.001 {
-                    add(&mut found, "beat-cut", simple_use(t, None));
-                } else if off >= 0.2 * beat {
-                    add(&mut found, "syncopated", simple_use(t, None));
-                }
+        && rhythm.bpm > 0.0
+    {
+        let beat = 60.0 / rhythm.bpm;
+        for &t in &all_cuts {
+            let beats = (t - rhythm.offset) / beat;
+            let off = (beats - beats.round()).abs() * beat;
+            if off <= step + 0.001 {
+                add(&mut found, "beat-cut", simple_use(t, None));
+            } else if off >= 0.2 * beat {
+                add(&mut found, "syncopated", simple_use(t, None));
             }
         }
+    }
 
     // 3. Camera: slow-push, drift, parallax, screen-zoom, speed-ramp, freeze-frame
     struct SlowMove<'a> {
@@ -1012,9 +1457,13 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
             && !found
                 .get(tag)
                 .is_some_and(|l| l.iter().any(|e| (e.at - retime.start).abs() < 0.1))
-            {
-                add(&mut found, tag, simple_use(retime.start, Some(&retime.item_id)));
-            }
+        {
+            add(
+                &mut found,
+                tag,
+                simple_use(retime.start, Some(&retime.item_id)),
+            );
+        }
     }
 
     // 4. Effects (3D orbit, shake, particles, light-sweep, speed-lines, rgb-split, grain, vignette, motion-blur)
@@ -1036,7 +1485,11 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
         }
         match ef.effect.as_str() {
             "3d-orbit" | "card-flip" => {
-                add(&mut found, "orbit-3d", simple_use(ef.start, Some(&ef.item_id)));
+                add(
+                    &mut found,
+                    "orbit-3d",
+                    simple_use(ef.start, Some(&ef.item_id)),
+                );
             }
             "wiggle" => {
                 let wx = ef.to.get("wiggleX").and_then(Value::as_f64).unwrap_or(3.0);
@@ -1048,7 +1501,9 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
                     TechniqueUse {
                         at: sec(ef.start),
                         item_id: Some(ef.item_id.clone()),
-                        strength: Some(((wx.max(wy) / (0.02 * view.width)).min(1.5) * 100.0).round() / 100.0),
+                        strength: Some(
+                            ((wx.max(wy) / (0.02 * view.width)).min(1.5) * 100.0).round() / 100.0,
+                        ),
                         frames: Some(((ef.end - ef.start) * 30.0).round().max(1.0) as u32),
                         shape: Some("steady".to_string()),
                         rate: Some(spd),
@@ -1059,24 +1514,51 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
                 );
             }
             k if PARTICLE_KEYS.contains(&k) => {
-                add(&mut found, "particles", simple_use(ef.start, Some(&ef.item_id)));
+                add(
+                    &mut found,
+                    "particles",
+                    simple_use(ef.start, Some(&ef.item_id)),
+                );
             }
             k if LIGHT_KEYS.contains(&k) => {
-                add(&mut found, "light-sweep", simple_use(ef.start, Some(&ef.item_id)));
+                add(
+                    &mut found,
+                    "light-sweep",
+                    simple_use(ef.start, Some(&ef.item_id)),
+                );
             }
             k if LINE_KEYS.contains(&k) => {
-                add(&mut found, "speed-lines", simple_use(ef.start, Some(&ef.item_id)));
+                add(
+                    &mut found,
+                    "speed-lines",
+                    simple_use(ef.start, Some(&ef.item_id)),
+                );
             }
             "rgb-shift" => {
-                add(&mut found, "rgb-split", simple_use(ef.start, Some(&ef.item_id)));
+                add(
+                    &mut found,
+                    "rgb-split",
+                    simple_use(ef.start, Some(&ef.item_id)),
+                );
             }
             "grain" | "vignette" => {
-                add(&mut found, ef.effect.as_str(), simple_use(ef.start, Some(&ef.item_id)));
+                add(
+                    &mut found,
+                    ef.effect.as_str(),
+                    simple_use(ef.start, Some(&ef.item_id)),
+                );
             }
             k if MOTION_BLUR_KEYS.contains(&k)
-                && !transition_blurs.iter().any(|&tb| (tb - ef.start).abs() <= 0.8) => {
-                    add(&mut found, "motion-blur", simple_use(ef.start, Some(&ef.item_id)));
-                }
+                && !transition_blurs
+                    .iter()
+                    .any(|&tb| (tb - ef.start).abs() <= 0.8) =>
+            {
+                add(
+                    &mut found,
+                    "motion-blur",
+                    simple_use(ef.start, Some(&ef.item_id)),
+                );
+            }
             _ => {}
         }
     }
@@ -1095,7 +1577,9 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
                 TechniqueUse {
                     at: sec(beh.start),
                     item_id: Some(beh.item_id.clone()),
-                    strength: Some(((beh.amount / (0.02 * view.width)).min(1.5) * 100.0).round() / 100.0),
+                    strength: Some(
+                        ((beh.amount / (0.02 * view.width)).min(1.5) * 100.0).round() / 100.0,
+                    ),
                     frames: Some(((beh.end - beh.start) * 30.0).round().max(1.0) as u32),
                     shape: Some(if decays { "decay" } else { "steady" }.to_string()),
                     rate: Some((beh.rate * 100.0).round() / 100.0),
@@ -1122,7 +1606,11 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
             .map(|i| view.times[i])
             .unwrap_or(0.0);
         if item.counter {
-            add(&mut found, "type-counter", simple_use(first, Some(&item.id)));
+            add(
+                &mut found,
+                "type-counter",
+                simple_use(first, Some(&item.id)),
+            );
         }
         if item.texts.as_ref().is_some_and(|t| t.len() >= 2) {
             add(&mut found, "type-swap", simple_use(first, Some(&item.id)));
@@ -1139,12 +1627,20 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
                     .iter()
                     .any(|&k| matches!(k, "scaleX" | "scaleY" | "x" | "y" | "rotation"))
         }) {
-            add(&mut found, "type-kinetic", simple_use(kin.start, Some(&item.id)));
+            add(
+                &mut found,
+                "type-kinetic",
+                simple_use(kin.start, Some(&item.id)),
+            );
         }
     }
 
     // 6. Depth blur
-    let reading_ids: HashSet<&str> = view.reading_texts().into_iter().map(|i| i.id.as_str()).collect();
+    let reading_ids: HashSet<&str> = view
+        .reading_texts()
+        .into_iter()
+        .map(|i| i.id.as_str())
+        .collect();
     for back in view
         .items
         .iter()
@@ -1172,7 +1668,11 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
                     }
             });
             if has_sharp {
-                add(&mut found, "depth-blur", simple_use(view.times[idx], Some(&back.id)));
+                add(
+                    &mut found,
+                    "depth-blur",
+                    simple_use(view.times[idx], Some(&back.id)),
+                );
                 break;
             }
         }
@@ -1225,7 +1725,8 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
         for word in view.reading_texts() {
             let mut earliest: Option<usize> = None;
             for &cut in &cutouts {
-                let Some(src_clip) = cut.cutout_of.as_deref().and_then(|id| view.item_by_id(id)) else {
+                let Some(src_clip) = cut.cutout_of.as_deref().and_then(|id| view.item_by_id(id))
+                else {
                     continue;
                 };
                 if !(src_clip.z < word.z && word.z < cut.z) {
@@ -1240,7 +1741,11 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
                 }
             }
             if let Some(idx) = earliest {
-                add(&mut found, "type-behind", simple_use(view.times[idx], Some(&word.id)));
+                add(
+                    &mut found,
+                    "type-behind",
+                    simple_use(view.times[idx], Some(&word.id)),
+                );
             }
         }
     }
@@ -1280,8 +1785,7 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
                     .item_by_id(&m.item_id)
                     .is_some_and(|it| it.samples.opacity[view.frame_at(start.max(m.start))] > 0.05)
         }) || view.items.iter().any(|it| {
-            (it.kind == "video"
-                || it.samples.moving.as_ref().is_some_and(|mv| mv[mid_idx] > 0))
+            (it.kind == "video" || it.samples.moving.as_ref().is_some_and(|mv| mv[mid_idx] > 0))
                 && it.samples.opacity[mid_idx] > 0.05
         });
         if !busy {
@@ -1292,9 +1796,10 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
     // 10. Set pieces recorded on scene.moves
     for mv in &view.moves {
         for tag in &mv.tags {
-            let already = found
-                .get(tag)
-                .is_some_and(|l| l.iter().any(|e| e.at >= mv.start - 0.3 && e.at <= mv.end + 0.3));
+            let already = found.get(tag).is_some_and(|l| {
+                l.iter()
+                    .any(|e| e.at >= mv.start - 0.3 && e.at <= mv.end + 0.3)
+            });
             if already {
                 continue;
             }
@@ -1331,10 +1836,8 @@ pub fn techniques_used(view: &CheckView) -> BTreeMap<String, Vec<TechniqueUse>> 
 
 /// Counts uses per detected tag, sorted most-used first then alphabetically.
 pub fn technique_counts(found: &BTreeMap<String, Vec<TechniqueUse>>) -> Vec<(String, usize)> {
-    let mut entries: Vec<(String, usize)> = found
-        .iter()
-        .map(|(k, v)| (k.clone(), v.len()))
-        .collect();
+    let mut entries: Vec<(String, usize)> =
+        found.iter().map(|(k, v)| (k.clone(), v.len())).collect();
     entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     entries
 }

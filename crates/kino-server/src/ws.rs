@@ -9,13 +9,13 @@ use std::time::{Duration, Instant};
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use kino_schema::{CommentRecord, Document, MAX_COMMENT_AUTHOR};
-use kino_store::{public_comments, Access};
-use serde_json::{json, Value};
-use tokio::sync::{mpsc, RwLock};
+use kino_store::{Access, public_comments};
+use serde_json::{Value, json};
+use tokio::sync::{RwLock, mpsc};
 use uuid::Uuid;
 
-use crate::auth::require_project;
 use crate::ServerState;
+use crate::auth::require_project;
 
 /// Exact 10 non-purple peer colors from `backend/presence.mjs`.
 pub const PRESENCE_COLORS: [&str; 10] = [
@@ -469,7 +469,12 @@ impl CollaborationHub {
                     else {
                         continue;
                     };
-                    let Ok(Some(record)) = state.service.store().get_project_readonly(&project_id).await else {
+                    let Ok(Some(record)) = state
+                        .service
+                        .store()
+                        .get_project_readonly(&project_id)
+                        .await
+                    else {
                         continue;
                     };
                     if record.trashed_at.is_some() {
@@ -545,7 +550,12 @@ impl CollaborationHub {
                     else {
                         continue;
                     };
-                    let Ok(Some(record)) = state.service.store().get_project_readonly(&project_id).await else {
+                    let Ok(Some(record)) = state
+                        .service
+                        .store()
+                        .get_project_readonly(&project_id)
+                        .await
+                    else {
                         continue;
                     };
                     if record.trashed_at.is_some() {

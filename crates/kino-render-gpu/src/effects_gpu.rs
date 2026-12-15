@@ -53,15 +53,26 @@ impl Default for EffectUniforms {
 pub enum EffectAuxPlan {
     None,
     /// Blur the source layer with `sigma_px` (and optional `passes` for glow).
-    BlurSource { sigma_px: f32, passes: u32 },
+    BlurSource {
+        sigma_px: f32,
+        passes: u32,
+    },
     /// Upload a 256x1 RGBA8 curve LUT texture.
     CurvesLut256(Vec<u8>),
     /// Bind a 3D LUT texture from `LutCache` by key (e.g. `.cube` path or `look:<name>`).
     Lut3dKey(String),
     /// Upload a pre-evaluated `grid x grid` RGBA8 field texture from `kino_geom::expr`.
-    FieldGrid { size: u32, rgba: Vec<u8> },
+    FieldGrid {
+        size: u32,
+        rgba: Vec<u8>,
+    },
     /// Composite deterministic particles (`embers`, `sparks`, `snow`, `dust`, `rain`, `streaks`, `bokeh`, `fog`, `light-leaks`).
-    ParticlesOverlay { rgba: Vec<u8>, width: u32, height: u32, additive: bool },
+    ParticlesOverlay {
+        rgba: Vec<u8>,
+        width: u32,
+        height: u32,
+        additive: bool,
+    },
     /// Temporal echo effect (composited by `GpuCompositor` over prior time samples).
     EchoTrail {
         count: u32,
@@ -170,17 +181,11 @@ fn num(params: &BTreeMap<String, Value>, key: &str, default: f32) -> f32 {
 }
 
 fn boolean(params: &BTreeMap<String, Value>, key: &str, default: bool) -> bool {
-    params
-        .get(key)
-        .and_then(|v| v.as_bool())
-        .unwrap_or(default)
+    params.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
 }
 
 fn string<'a>(params: &'a BTreeMap<String, Value>, key: &str, default: &'a str) -> &'a str {
-    params
-        .get(key)
-        .and_then(|v| v.as_str())
-        .unwrap_or(default)
+    params.get(key).and_then(|v| v.as_str()).unwrap_or(default)
 }
 
 fn color4(params: &BTreeMap<String, Value>, key: &str, default: &str) -> [f32; 4] {
@@ -217,11 +222,7 @@ fn parse_curve_points(params: &BTreeMap<String, Value>, key: &str) -> Vec<[f64; 
 }
 
 /// Compiles one evaluated catalog effect into a GPU shader uniform packet + auxiliary pass plan.
-pub fn compile_effect(
-    fx: &EvaluatedEffect,
-    width: u32,
-    height: u32,
-) -> CompiledEffectPass {
+pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> CompiledEffectPass {
     let p = &fx.parameters;
     let mix = num(p, "mix", 1.0).clamp(0.0, 1.0);
     let seed = num(p, "seed", 1.0);
@@ -345,7 +346,11 @@ pub fn compile_effect(
             ];
             u.c0 = color4(p, "color", "#000000");
             let grid = (num(p, "grid", 64.0) as u32).clamp(16, 128);
-            let expr_x = string(p, "expression", "noise(u*10, v*10)*0.7 + noise(u*40, v*40)*0.3");
+            let expr_x = string(
+                p,
+                "expression",
+                "noise(u*10, v*10)*0.7 + noise(u*40, v*40)*0.3",
+            );
             let expr_y = string(p, "expressionY", "");
             let rgba = evaluate_field_grid(
                 grid,
@@ -847,7 +852,12 @@ pub fn compile_effect(
                 num(p, "baseSpeed", 0.25),
                 0.0,
             ];
-            u.p1 = [num(p, "scaleFactor", 0.7), num(p, "lineOffset", 0.5), 0.0, 0.0];
+            u.p1 = [
+                num(p, "scaleFactor", 0.7),
+                num(p, "lineOffset", 0.5),
+                0.0,
+                0.0,
+            ];
         }
         "grid-scroll-y" => {
             u.header[0] = 80.0;
@@ -857,7 +867,12 @@ pub fn compile_effect(
                 0.0,
                 num(p, "baseSpeed", 0.25),
             ];
-            u.p1 = [num(p, "scaleFactor", 0.7), num(p, "lineOffset", 0.5), 0.0, 0.0];
+            u.p1 = [
+                num(p, "scaleFactor", 0.7),
+                num(p, "lineOffset", 0.5),
+                0.0,
+                0.0,
+            ];
         }
         "noise-tile" => {
             u.header[0] = 80.0;
@@ -1044,7 +1059,12 @@ pub fn compile_effect(
                 "down" => (0.0, copies),
                 _ => (0.0, -copies),
             };
-            u.p0 = [1.0, 1.0, sx * (1.0 - fx.progress as f32), sy * (1.0 - fx.progress as f32)];
+            u.p0 = [
+                1.0,
+                1.0,
+                sx * (1.0 - fx.progress as f32),
+                sy * (1.0 - fx.progress as f32),
+            ];
         }
         _ => {
             u.header[0] = 0.0;
@@ -1181,10 +1201,13 @@ pub fn render_particles_rgba(
 
         let turb_phase = rng.next_f64() as f32 * 6.283_185_5;
         let x = x0 + vx * age_raw + (age_raw * 2.1 + turb_phase).sin() * turbulence;
-        let y = y0 + vy * age_raw + 0.5 * gravity * age_raw * age_raw
+        let y = y0
+            + vy * age_raw
+            + 0.5 * gravity * age_raw * age_raw
             + (age_raw * 1.7 + turb_phase * 1.3).cos() * turbulence * 0.6;
 
-        let sz = (size * (0.5 + rng.next_f64() as f32)).clamp(1.0, if is_cloud { 320.0 } else { 96.0 });
+        let sz =
+            (size * (0.5 + rng.next_f64() as f32)).clamp(1.0, if is_cloud { 320.0 } else { 96.0 });
         let fade_in = (life_u / 0.12).min(1.0);
         let fade_out = ((1.0 - life_u) / 0.22).min(1.0);
         let flick = 1.0 - flicker * 0.5 * (1.0 + (age_raw * 18.0 + turb_phase).sin());
@@ -1256,7 +1279,8 @@ fn splat_disc(
             let d = d2.sqrt();
             let falloff = if ring_bokeh {
                 let rim = 0.65 + 0.35 * (d * d);
-                let edge = 1.0 - ((d - (1.0 - softness * 0.4)) / (softness * 0.4 + 0.05)).clamp(0.0, 1.0);
+                let edge =
+                    1.0 - ((d - (1.0 - softness * 0.4)) / (softness * 0.4 + 0.05)).clamp(0.0, 1.0);
                 rim * edge
             } else {
                 let edge_start = (1.0 - softness).clamp(0.0, 0.95);
@@ -1289,12 +1313,25 @@ fn splat_segment(
     col: [f32; 3],
     alpha: f32,
 ) {
-    let steps = ((x1 - x0).hypot(y1 - y0) / (radius.max(0.8))).ceil().clamp(1.0, 40.0) as usize;
+    let steps = ((x1 - x0).hypot(y1 - y0) / (radius.max(0.8)))
+        .ceil()
+        .clamp(1.0, 40.0) as usize;
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
         let x = x0 + (x1 - x0) * t;
         let y = y0 + (y1 - y0) * t;
-        splat_disc(buf, w, h, x, y, radius, col, alpha * (0.3 + 0.7 * t), 0.4, false);
+        splat_disc(
+            buf,
+            w,
+            h,
+            x,
+            y,
+            radius,
+            col,
+            alpha * (0.3 + 0.7 * t),
+            0.4,
+            false,
+        );
     }
 }
 

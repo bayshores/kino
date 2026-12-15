@@ -1109,9 +1109,7 @@ impl AppState {
 
     /// Returns `true` if a beat lock exists within `0.15s` of `secs`.
     pub fn is_beat_locked_near(&self, secs: f64) -> bool {
-        self.locked_beats
-            .iter()
-            .any(|t| (*t - secs).abs() <= 0.15)
+        self.locked_beats.iter().any(|t| (*t - secs).abs() <= 0.15)
     }
 
     /// Toggles a beat lock near `secs`. Returns `true` when locked, `false` when unlocked.
@@ -1644,9 +1642,9 @@ impl AppState {
             playing: true,
             playhead_secs: 14.0,
             waveform_peaks: vec![
-                0.18, 0.24, 0.20, 0.28, 0.35, 0.30, 0.42, 0.38, 0.46, 0.52, 0.44, 0.58, 0.62,
-                0.55, 0.70, 0.78, 0.85, 0.94, 0.88, 0.76, 0.82, 0.91, 0.74, 0.68, 0.60, 0.66,
-                0.54, 0.48, 0.40, 0.32, 0.25, 0.16,
+                0.18, 0.24, 0.20, 0.28, 0.35, 0.30, 0.42, 0.38, 0.46, 0.52, 0.44, 0.58, 0.62, 0.55,
+                0.70, 0.78, 0.85, 0.94, 0.88, 0.76, 0.82, 0.91, 0.74, 0.68, 0.60, 0.66, 0.54, 0.48,
+                0.40, 0.32, 0.25, 0.16,
             ],
             beat_markers: vec![0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875],
         });
@@ -1700,8 +1698,9 @@ pub(crate) fn default_studio_library() -> Vec<StudioLibraryItem> {
             id: "lib-kinetic-type".to_string(),
             title: "Kinetic typography".to_string(),
             category: "Type".to_string(),
-            summary: "Beat-synced display headlines, variable-font weight reveals, and tight lockups."
-                .to_string(),
+            summary:
+                "Beat-synced display headlines, variable-font weight reveals, and tight lockups."
+                    .to_string(),
             starter_prompt: "Build a kinetic typography opener for: ".to_string(),
         },
         StudioLibraryItem {
@@ -1716,24 +1715,27 @@ pub(crate) fn default_studio_library() -> Vec<StudioLibraryItem> {
             id: "lib-color".to_string(),
             title: "Color finish".to_string(),
             category: "Look".to_string(),
-            summary: "Color looks, hue adjustments, color grades (.cube), halation, and film grain."
-                .to_string(),
+            summary:
+                "Color looks, hue adjustments, color grades (.cube), halation, and film grain."
+                    .to_string(),
             starter_prompt: "Apply a color finish and subtle film grain to match: ".to_string(),
         },
         StudioLibraryItem {
             id: "lib-beat-sync".to_string(),
             title: "Music beat cut".to_string(),
             category: "Audio".to_string(),
-            summary: "Detect beats and lock cuts, scale hits, and title entrances onto the downbeat."
-                .to_string(),
+            summary:
+                "Detect beats and lock cuts, scale hits, and title entrances onto the downbeat."
+                    .to_string(),
             starter_prompt: "Cut and sync scene transitions to the beat of: ".to_string(),
         },
         StudioLibraryItem {
             id: "lib-shader-bg".to_string(),
             title: "Ambient backdrop".to_string(),
             category: "Look".to_string(),
-            summary: "Looping optical caustics, rain glass, film darkroom, or paper grain canvases."
-                .to_string(),
+            summary:
+                "Looping optical caustics, rain glass, film darkroom, or paper grain canvases."
+                    .to_string(),
             starter_prompt: "Set a looping ambient visual backdrop for: ".to_string(),
         },
         StudioLibraryItem {
@@ -1748,8 +1750,9 @@ pub(crate) fn default_studio_library() -> Vec<StudioLibraryItem> {
             id: "lib-transitions".to_string(),
             title: "Optical transitions".to_string(),
             category: "Motion".to_string(),
-            summary: "Whip pans, match cuts, iris wipes, and light-leak bridge cuts between scenes."
-                .to_string(),
+            summary:
+                "Whip pans, match cuts, iris wipes, and light-leak bridge cuts between scenes."
+                    .to_string(),
             starter_prompt: "Connect the scenes with crisp optical transitions for: ".to_string(),
         },
     ]
@@ -1787,7 +1790,10 @@ mod tests {
             let json = serde_json::to_string(&fixture).expect("serialize fixture");
             assert!(!json.contains('\u{2014}'), "em dash found in fixture");
             assert!(!json.contains("Rive"), "trademark found in fixture");
-            assert!(!json.contains(" · "), "dot-separated string found in fixture");
+            assert!(
+                !json.contains(" · "),
+                "dot-separated string found in fixture"
+            );
         }
     }
 

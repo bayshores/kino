@@ -41,19 +41,45 @@ fn inter_registry() -> FontRegistry {
 
 fn style_to_json(s: &TextStyleOverrides) -> Value {
     let mut map = serde_json::Map::new();
-    if let Some(ref v) = s.font_family { map.insert("fontFamily".into(), json!(v)); }
-    if let Some(ref v) = s.font_source { map.insert("fontSource".into(), json!(v)); }
-    if let Some(v) = s.font_weight { map.insert("fontWeight".into(), json!(v)); }
-    if let Some(v) = s.font_style {
-        map.insert("fontStyle".into(), json!(match v { FontStyle::Normal => "normal", FontStyle::Italic => "italic" }));
+    if let Some(ref v) = s.font_family {
+        map.insert("fontFamily".into(), json!(v));
     }
-    if let Some(v) = s.font_size { map.insert("fontSize".into(), json!(v)); }
-    if let Some(ref v) = s.fill { map.insert("fill".into(), json!(v)); }
-    if let Some(v) = s.letter_spacing { map.insert("letterSpacing".into(), json!(v)); }
-    if let Some(v) = s.rotation { map.insert("rotation".into(), json!(v)); }
-    if let Some(v) = s.baseline_shift { map.insert("baselineShift".into(), json!(v)); }
-    if let Some(v) = s.scale_x { map.insert("scaleX".into(), json!(v)); }
-    if let Some(v) = s.scale_y { map.insert("scaleY".into(), json!(v)); }
+    if let Some(ref v) = s.font_source {
+        map.insert("fontSource".into(), json!(v));
+    }
+    if let Some(v) = s.font_weight {
+        map.insert("fontWeight".into(), json!(v));
+    }
+    if let Some(v) = s.font_style {
+        map.insert(
+            "fontStyle".into(),
+            json!(match v {
+                FontStyle::Normal => "normal",
+                FontStyle::Italic => "italic",
+            }),
+        );
+    }
+    if let Some(v) = s.font_size {
+        map.insert("fontSize".into(), json!(v));
+    }
+    if let Some(ref v) = s.fill {
+        map.insert("fill".into(), json!(v));
+    }
+    if let Some(v) = s.letter_spacing {
+        map.insert("letterSpacing".into(), json!(v));
+    }
+    if let Some(v) = s.rotation {
+        map.insert("rotation".into(), json!(v));
+    }
+    if let Some(v) = s.baseline_shift {
+        map.insert("baselineShift".into(), json!(v));
+    }
+    if let Some(v) = s.scale_x {
+        map.insert("scaleX".into(), json!(v));
+    }
+    if let Some(v) = s.scale_y {
+        map.insert("scaleY".into(), json!(v));
+    }
     Value::Object(map)
 }
 
@@ -90,13 +116,27 @@ console.log(JSON.stringify({
     let node = eval_node_json(script).expect("Node textStyleRanges script should succeed");
 
     let text = "Hello 🇺🇸 world";
-    let bold = TextStyleOverrides { font_weight: Some(700.0), ..Default::default() };
+    let bold = TextStyleOverrides {
+        font_weight: Some(700.0),
+        ..Default::default()
+    };
     let raw_ranges = vec![
-        TextStyleRange { start: 0, end: 5, style: bold.clone() },
-        TextStyleRange { start: 5, end: 10, style: bold },
+        TextStyleRange {
+            start: 0,
+            end: 5,
+            style: bold.clone(),
+        },
+        TextStyleRange {
+            start: 5,
+            end: 10,
+            style: bold,
+        },
     ];
     let normalized = normalize_text_style_ranges(text, &raw_ranges).expect("normalize");
-    let red = TextStyleOverrides { fill: Some("#ff0000".into()), ..Default::default() };
+    let red = TextStyleOverrides {
+        fill: Some("#ff0000".into()),
+        ..Default::default()
+    };
     let patched = apply_text_style_range(text, &normalized, 6, 16, &red).expect("apply");
     let segments = slice_text_style_ranges(text, &patched, 0, 16, true).expect("slice");
     let edited = remap_ranges_for_edited_text(text, "Hello! 🇺🇸 world", &patched).expect("remap");
@@ -104,13 +144,17 @@ console.log(JSON.stringify({
     let ranges_json = |rs: &[TextStyleRange]| -> Value {
         Value::Array(
             rs.iter()
-                .map(|r| json!({ "start": r.start, "end": r.end, "style": style_to_json(&r.style) }))
+                .map(
+                    |r| json!({ "start": r.start, "end": r.end, "style": style_to_json(&r.style) }),
+                )
                 .collect(),
         )
     };
     let segs_json: Vec<Value> = segments
         .iter()
-        .map(|s| json!({ "start": s.start, "end": s.end, "overrides": style_to_json(&s.overrides) }))
+        .map(
+            |s| json!({ "start": s.start, "end": s.end, "overrides": style_to_json(&s.overrides) }),
+        )
         .collect();
 
     let rust = json!({
@@ -219,7 +263,9 @@ console.log(JSON.stringify({ parsed, formatted, decimals, counterResults, plain2
         })
     };
 
-    let format_values = [-12345.67, -0.5, -0.25, 0.0, 0.25, 0.5, 1.005, 2.5, 7.0, 42.5, 1000000.0];
+    let format_values = [
+        -12345.67, -0.5, -0.25, 0.0, 0.25, 0.5, 1.005, 2.5, 7.0, 42.5, 1000000.0,
+    ];
     let rust_parsed: Vec<Value> = samples
         .iter()
         .map(|s| match parse_counter_text(s) {
@@ -245,10 +291,50 @@ console.log(JSON.stringify({ parsed, formatted, decimals, counterResults, plain2
         .collect();
 
     let rust_counters = [
-        CounterSpec { id: "c1".into(), start: 0.5, duration: 2.0, easing: Easing::Named(NamedEasing::Linear), intensity: 50, from: 0.0, to: 100.0, step: 1.0, enabled: true },
-        CounterSpec { id: "c2".into(), start: 0.0, duration: 1.5, easing: Easing::Named(NamedEasing::ExpoOut), intensity: 50, from: 10.0, to: -5.0, step: 0.5, enabled: true },
-        CounterSpec { id: "c3".into(), start: 1.0, duration: 2.0, easing: Easing::Named(NamedEasing::Bounce), intensity: 70, from: 0.0, to: 10.0, step: 1.0, enabled: true },
-        CounterSpec { id: "c4".into(), start: 0.0, duration: 1.0, easing: Easing::Named(NamedEasing::Overshoot), intensity: 80, from: 0.0, to: 50.0, step: 5.0, enabled: true },
+        CounterSpec {
+            id: "c1".into(),
+            start: 0.5,
+            duration: 2.0,
+            easing: Easing::Named(NamedEasing::Linear),
+            intensity: 50,
+            from: 0.0,
+            to: 100.0,
+            step: 1.0,
+            enabled: true,
+        },
+        CounterSpec {
+            id: "c2".into(),
+            start: 0.0,
+            duration: 1.5,
+            easing: Easing::Named(NamedEasing::ExpoOut),
+            intensity: 50,
+            from: 10.0,
+            to: -5.0,
+            step: 0.5,
+            enabled: true,
+        },
+        CounterSpec {
+            id: "c3".into(),
+            start: 1.0,
+            duration: 2.0,
+            easing: Easing::Named(NamedEasing::Bounce),
+            intensity: 70,
+            from: 0.0,
+            to: 10.0,
+            step: 1.0,
+            enabled: true,
+        },
+        CounterSpec {
+            id: "c4".into(),
+            start: 0.0,
+            duration: 1.0,
+            easing: Easing::Named(NamedEasing::Overshoot),
+            intensity: 80,
+            from: 0.0,
+            to: 50.0,
+            step: 5.0,
+            enabled: true,
+        },
     ];
     let layer_texts = ["$0.00", "10.0 kg", "0", "+0%"];
     let times = [0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0];
@@ -301,8 +387,16 @@ console.log(JSON.stringify({ parsed, formatted, decimals, counterResults, plain2
     });
 
     let mut failures = Vec::new();
-    for key in ["parsed", "formatted", "decimals", "counterResults", "plain2"] {
-        if let Err(e) = assert_json_approx_eq(&node[key], &rust[key], 1e-6, &format!("counter.{key}")) {
+    for key in [
+        "parsed",
+        "formatted",
+        "decimals",
+        "counterResults",
+        "plain2",
+    ] {
+        if let Err(e) =
+            assert_json_approx_eq(&node[key], &rust[key], 1e-6, &format!("counter.{key}"))
+        {
             failures.push(e);
         }
     }
@@ -500,13 +594,15 @@ console.log(JSON.stringify({
 
     let sched: Vec<Value> = text_change_schedule(&base_input, &ops, None)
         .into_iter()
-        .map(|e| json!({
-            "key": e.key, "index": e.index, "text": e.text,
-            "appear": if e.appear.is_finite() { json!(e.appear) } else { Value::Null },
-            "disappear": if e.disappear.is_finite() { json!(e.disappear) } else { Value::Null },
-            "inStart": e.into.map(|x| x.start),
-            "outStart": e.out.map(|x| x.start),
-        }))
+        .map(|e| {
+            json!({
+                "key": e.key, "index": e.index, "text": e.text,
+                "appear": if e.appear.is_finite() { json!(e.appear) } else { Value::Null },
+                "disappear": if e.disappear.is_finite() { json!(e.disappear) } else { Value::Null },
+                "inStart": e.into.map(|x| x.start),
+                "outStart": e.out.map(|x| x.start),
+            })
+        })
         .collect();
 
     let spans: Vec<Value> = text_change_spans(&base_input, &ops, None)
@@ -515,19 +611,43 @@ console.log(JSON.stringify({
         .collect();
 
     let presets = [
-        TextEffectPreset::FadeOut, TextEffectPreset::ShrinkOut, TextEffectPreset::BlurOut,
-        TextEffectPreset::FadeIn, TextEffectPreset::SlideUp, TextEffectPreset::SlideDown,
-        TextEffectPreset::SlideLeft, TextEffectPreset::SlideRight, TextEffectPreset::GrowIn,
-        TextEffectPreset::BlurIn, TextEffectPreset::RotateIn,
+        TextEffectPreset::FadeOut,
+        TextEffectPreset::ShrinkOut,
+        TextEffectPreset::BlurOut,
+        TextEffectPreset::FadeIn,
+        TextEffectPreset::SlideUp,
+        TextEffectPreset::SlideDown,
+        TextEffectPreset::SlideLeft,
+        TextEffectPreset::SlideRight,
+        TextEffectPreset::GrowIn,
+        TextEffectPreset::BlurIn,
+        TextEffectPreset::RotateIn,
     ];
-    let base_state = TextUnitVisualState { x: 10.0, y: 20.0, scale_x: 1.0, scale_y: 1.0, rotation: 0.0, opacity: 0.8, blur: 0.0 };
+    let base_state = TextUnitVisualState {
+        x: 10.0,
+        y: 20.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        rotation: 0.0,
+        opacity: 0.8,
+        blur: 0.0,
+    };
     let effects: Vec<Value> = presets
         .iter()
         .map(|&preset| {
             let eff = TextEffect {
-                preset, duration: 0.6, easing: Easing::Named(NamedEasing::Smooth), intensity: 50,
-                unit: TextUnitMode::Layer, stagger: 0.0, order: TextUnitOrder::Forward, order_seed: 1,
-                distance: Some(80.0), smoothing: None, smoothing_intensity: 50, range: vec![],
+                preset,
+                duration: 0.6,
+                easing: Easing::Named(NamedEasing::Smooth),
+                intensity: 50,
+                unit: TextUnitMode::Layer,
+                stagger: 0.0,
+                order: TextUnitOrder::Forward,
+                order_seed: 1,
+                distance: Some(80.0),
+                smoothing: None,
+                smoothing_intensity: 50,
+                range: vec![],
             };
             let st = apply_text_effect(base_state, &eff, 0.4);
             json!({
@@ -539,29 +659,67 @@ console.log(JSON.stringify({
 
     let fitted = fitted_effect(
         &TextEffect {
-            preset: TextEffectPreset::FadeIn, duration: 0.6, easing: Easing::Named(NamedEasing::Smooth),
-            intensity: 50, unit: TextUnitMode::Letters, stagger: 0.05, order: TextUnitOrder::Forward,
-            order_seed: 1, distance: None, smoothing: None, smoothing_intensity: 50, range: vec![],
+            preset: TextEffectPreset::FadeIn,
+            duration: 0.6,
+            easing: Easing::Named(NamedEasing::Smooth),
+            intensity: 50,
+            unit: TextUnitMode::Letters,
+            stagger: 0.05,
+            order: TextUnitOrder::Forward,
+            order_seed: 1,
+            distance: None,
+            smoothing: None,
+            smoothing_intensity: 50,
+            range: vec![],
         },
         0.4,
         6,
     );
 
-    let counter_input = TextLayoutInput { text: "$0".into(), text_case: TextCase::None, ..Default::default() };
+    let counter_input = TextLayoutInput {
+        text: "$0".into(),
+        text_case: TextCase::None,
+        ..Default::default()
+    };
     let counter_ops = vec![TextTimelineOp::Counter(CounterOp {
         spec: CounterSpec {
-            id: "cnt1".into(), start: 0.5, duration: 1.0, easing: Easing::Named(NamedEasing::Linear),
-            intensity: 50, from: 0.0, to: 4.0, step: 1.0, enabled: true,
+            id: "cnt1".into(),
+            start: 0.5,
+            duration: 1.0,
+            easing: Easing::Named(NamedEasing::Linear),
+            intensity: 50,
+            from: 0.0,
+            to: 4.0,
+            step: 1.0,
+            enabled: true,
         },
         out: Some(TextEffect {
-            preset: TextEffectPreset::FadeOut, duration: 0.1, easing: Easing::Named(NamedEasing::Smooth),
-            intensity: 50, unit: TextUnitMode::Layer, stagger: 0.0, order: TextUnitOrder::Forward,
-            order_seed: 1, distance: None, smoothing: None, smoothing_intensity: 50, range: vec![],
+            preset: TextEffectPreset::FadeOut,
+            duration: 0.1,
+            easing: Easing::Named(NamedEasing::Smooth),
+            intensity: 50,
+            unit: TextUnitMode::Layer,
+            stagger: 0.0,
+            order: TextUnitOrder::Forward,
+            order_seed: 1,
+            distance: None,
+            smoothing: None,
+            smoothing_intensity: 50,
+            range: vec![],
         }),
         into: Some(TextEffect {
-            preset: TextEffectPreset::FadeIn, duration: 0.1, easing: Easing::Named(NamedEasing::Smooth),
-            intensity: 50, unit: TextUnitMode::Layer, stagger: 0.0, order: TextUnitOrder::Forward,
-            order_seed: 1, distance: None, smoothing: None, smoothing_intensity: 50, range: vec![],
+            preset: TextEffectPreset::FadeIn,
+            duration: 0.1,
+            easing: Easing::Named(NamedEasing::Smooth),
+            intensity: 50,
+            unit: TextUnitMode::Layer,
+            stagger: 0.0,
+            order: TextUnitOrder::Forward,
+            order_seed: 1,
+            distance: None,
+            smoothing: None,
+            smoothing_intensity: 50,
+            range: vec![],
         }),
     })];
     let sched_at: Vec<Value> = [0.2, 0.75, 1.0, 2.0]
@@ -706,10 +864,24 @@ console.log(JSON.stringify({ layouts, helpers }));
             "inter_unkerned_specimen",
             TextLayoutInput {
                 text: "AVATAR office ffi".into(),
-                font: FontSpec { family: "Inter".into(), weight: 400.0, style: FontStyle::Normal, ..Default::default() },
-                font_size: 36.0, width: 300.0, height: 44.0, letter_spacing: 0.0, line_height: Some(1.2),
-                text_align: TextAlign::Center, vertical_align: VerticalAlign::Middle, text_resize: TextResize::WidthHeight,
-                text_case: TextCase::None, kerning: false, ligatures: true, tabular_numbers: false,
+                font: FontSpec {
+                    family: "Inter".into(),
+                    weight: 400.0,
+                    style: FontStyle::Normal,
+                    ..Default::default()
+                },
+                font_size: 36.0,
+                width: 300.0,
+                height: 44.0,
+                letter_spacing: 0.0,
+                line_height: Some(1.2),
+                text_align: TextAlign::Center,
+                vertical_align: VerticalAlign::Middle,
+                text_resize: TextResize::WidthHeight,
+                text_case: TextCase::None,
+                kerning: false,
+                ligatures: true,
+                tabular_numbers: false,
                 ..Default::default()
             },
         ),
@@ -717,10 +889,24 @@ console.log(JSON.stringify({ layouts, helpers }));
             "inter_kerned_specimen",
             TextLayoutInput {
                 text: "AVATAR office ffi".into(),
-                font: FontSpec { family: "Inter".into(), weight: 400.0, style: FontStyle::Normal, ..Default::default() },
-                font_size: 36.0, width: 300.0, height: 44.0, letter_spacing: 0.0, line_height: Some(1.2),
-                text_align: TextAlign::Left, vertical_align: VerticalAlign::Top, text_resize: TextResize::WidthHeight,
-                text_case: TextCase::None, kerning: true, ligatures: true, tabular_numbers: false,
+                font: FontSpec {
+                    family: "Inter".into(),
+                    weight: 400.0,
+                    style: FontStyle::Normal,
+                    ..Default::default()
+                },
+                font_size: 36.0,
+                width: 300.0,
+                height: 44.0,
+                letter_spacing: 0.0,
+                line_height: Some(1.2),
+                text_align: TextAlign::Left,
+                vertical_align: VerticalAlign::Top,
+                text_resize: TextResize::WidthHeight,
+                text_case: TextCase::None,
+                kerning: true,
+                ligatures: true,
+                tabular_numbers: false,
                 ..Default::default()
             },
         ),
@@ -728,10 +914,24 @@ console.log(JSON.stringify({ layouts, helpers }));
             "inter_wrapped_center_middle",
             TextLayoutInput {
                 text: "The quick brown fox jumps over the lazy dog".into(),
-                font: FontSpec { family: "Inter".into(), weight: 400.0, style: FontStyle::Normal, ..Default::default() },
-                font_size: 32.0, width: 240.0, height: 400.0, letter_spacing: 5.0, line_height: Some(1.5),
-                text_align: TextAlign::Center, vertical_align: VerticalAlign::Middle, text_resize: TextResize::Fixed,
-                text_case: TextCase::None, kerning: true, ligatures: true, tabular_numbers: false,
+                font: FontSpec {
+                    family: "Inter".into(),
+                    weight: 400.0,
+                    style: FontStyle::Normal,
+                    ..Default::default()
+                },
+                font_size: 32.0,
+                width: 240.0,
+                height: 400.0,
+                letter_spacing: 5.0,
+                line_height: Some(1.5),
+                text_align: TextAlign::Center,
+                vertical_align: VerticalAlign::Middle,
+                text_resize: TextResize::Fixed,
+                text_case: TextCase::None,
+                kerning: true,
+                ligatures: true,
+                tabular_numbers: false,
                 ..Default::default()
             },
         ),
@@ -739,10 +939,24 @@ console.log(JSON.stringify({ layouts, helpers }));
             "inter_height_resize_right_upper",
             TextLayoutInput {
                 text: "Motion design for agents".into(),
-                font: FontSpec { family: "Inter".into(), weight: 700.0, style: FontStyle::Normal, ..Default::default() },
-                font_size: 28.0, width: 220.0, height: 100.0, letter_spacing: 2.0, line_height: Some(1.3),
-                text_align: TextAlign::Right, vertical_align: VerticalAlign::Bottom, text_resize: TextResize::Height,
-                text_case: TextCase::Upper, kerning: true, ligatures: true, tabular_numbers: false,
+                font: FontSpec {
+                    family: "Inter".into(),
+                    weight: 700.0,
+                    style: FontStyle::Normal,
+                    ..Default::default()
+                },
+                font_size: 28.0,
+                width: 220.0,
+                height: 100.0,
+                letter_spacing: 2.0,
+                line_height: Some(1.3),
+                text_align: TextAlign::Right,
+                vertical_align: VerticalAlign::Bottom,
+                text_resize: TextResize::Height,
+                text_case: TextCase::Upper,
+                kerning: true,
+                ligatures: true,
+                tabular_numbers: false,
                 ..Default::default()
             },
         ),
@@ -750,10 +964,24 @@ console.log(JSON.stringify({ layouts, helpers }));
             "inter_tabular_numbers",
             TextLayoutInput {
                 text: "1111 8888".into(),
-                font: FontSpec { family: "Inter".into(), weight: 400.0, style: FontStyle::Normal, ..Default::default() },
-                font_size: 40.0, width: 400.0, height: 60.0, letter_spacing: 0.0, line_height: Some(1.2),
-                text_align: TextAlign::Left, vertical_align: VerticalAlign::Top, text_resize: TextResize::WidthHeight,
-                text_case: TextCase::None, kerning: true, ligatures: true, tabular_numbers: true,
+                font: FontSpec {
+                    family: "Inter".into(),
+                    weight: 400.0,
+                    style: FontStyle::Normal,
+                    ..Default::default()
+                },
+                font_size: 40.0,
+                width: 400.0,
+                height: 60.0,
+                letter_spacing: 0.0,
+                line_height: Some(1.2),
+                text_align: TextAlign::Left,
+                vertical_align: VerticalAlign::Top,
+                text_resize: TextResize::WidthHeight,
+                text_case: TextCase::None,
+                kerning: true,
+                ligatures: true,
+                tabular_numbers: true,
                 ..Default::default()
             },
         ),
@@ -783,7 +1011,11 @@ console.log(JSON.stringify({ layouts, helpers }));
         })
         .collect();
 
-    let jitter_cfg = LetterJitter { rotation: 8.0, baseline: 6.0, seed: 7 };
+    let jitter_cfg = LetterJitter {
+        rotation: 8.0,
+        baseline: 6.0,
+        seed: 7,
+    };
     let jitter_vals: Vec<Value> = [0u32, 1, 2, 5]
         .iter()
         .map(|&off| {

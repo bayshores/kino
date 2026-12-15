@@ -40,9 +40,15 @@ const ELASTIC_PERIODS: [f64; 3] = [0.63810572, 0.36260465, 0.17135067];
 const ELASTIC_DAMPING: f64 = 10.0;
 
 const OVERSHOOT_PARAMETERS: [[f64; 8]; 3] = [
-    [0.4491, 0.0502, 0.9011, 1.6952, 1.0387, 1.8669, 1.3147, 1.5638],
-    [0.2507, 0.2019, 0.8923, 1.7813, 1.0372, 1.6810, 1.3978, 1.5798],
-    [0.1645, 1.0096, 0.8609, 2.1073, 1.0259, 1.1163, 1.6777, 1.2529],
+    [
+        0.4491, 0.0502, 0.9011, 1.6952, 1.0387, 1.8669, 1.3147, 1.5638,
+    ],
+    [
+        0.2507, 0.2019, 0.8923, 1.7813, 1.0372, 1.6810, 1.3978, 1.5798,
+    ],
+    [
+        0.1645, 1.0096, 0.8609, 2.1073, 1.0259, 1.1163, 1.6777, 1.2529,
+    ],
 ];
 
 const IMPULSE_PARAMETERS: [[f64; 12]; 3] = [
@@ -96,7 +102,9 @@ const SWING_DEPTH: [f64; 3] = [0.1, 0.2, 1.0];
 const SWING_RISE: [[f64; 6]; 3] = [
     [1.439011, 2.686646, 1.031098, 4.150343, -4.489936, -0.342248],
     [0.466433, 2.395648, 4.47299, 15.539843, -17.493119, 5.808173],
-    [0.010022, 26.481129, 5.248207, -21.25424, 29.733771, -68.673419],
+    [
+        0.010022, 26.481129, 5.248207, -21.25424, 29.733771, -68.673419,
+    ],
 ];
 const SWING_TAIL: [[f64; 3]; 3] = [
     [2.470351, 2.362796, -2.054728],
@@ -339,15 +347,22 @@ fn logistic_segment(
 }
 
 fn overshoot_at(time: f64, intensity: u32) -> f64 {
-    let [middle, amount, rise_left, fall_left, shift_left, rise_right, fall_right, shift_right] =
-        interpolated_parameters(&OVERSHOOT_PARAMETERS, intensity);
+    let [
+        middle,
+        amount,
+        rise_left,
+        fall_left,
+        shift_left,
+        rise_right,
+        fall_right,
+        shift_right,
+    ] = interpolated_parameters(&OVERSHOOT_PARAMETERS, intensity);
     if time <= middle {
         return (1.0 + amount)
             * logistic_segment(time / middle, rise_left, fall_left, shift_left, 0.0, 0.0);
     }
     let progress = (time - middle) / (1.0 - middle);
-    1.0 + amount
-        * (1.0 - logistic_segment(progress, rise_right, fall_right, shift_right, 0.0, 0.0))
+    1.0 + amount * (1.0 - logistic_segment(progress, rise_right, fall_right, shift_right, 0.0, 0.0))
 }
 
 fn impulse_at(time: f64, intensity: u32) -> f64 {
@@ -402,12 +417,8 @@ fn swing_at(time: f64, intensity: u32) -> f64 {
         SWING_PEAK_TIME[2],
         intensity,
     );
-    let depth = interpolate_intensity_anchors(
-        SWING_DEPTH[0],
-        SWING_DEPTH[1],
-        SWING_DEPTH[2],
-        intensity,
-    );
+    let depth =
+        interpolate_intensity_anchors(SWING_DEPTH[0], SWING_DEPTH[1], SWING_DEPTH[2], intensity);
     let smooth = |progress: f64| progress * progress * (3.0 - 2.0 * progress);
     if time <= dip_time {
         return -depth * smooth(time / dip_time);
@@ -562,9 +573,11 @@ mod tests {
         for w in bp.windows(2) {
             assert!(w[1] > w[0]);
         }
-        assert!(easing_breakpoints(&EasingSpec::Named("smooth".to_string()), 50)
-            .unwrap()
-            .is_none());
+        assert!(
+            easing_breakpoints(&EasingSpec::Named("smooth".to_string()), 50)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

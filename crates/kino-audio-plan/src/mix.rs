@@ -5,18 +5,18 @@
 use std::collections::{HashMap, HashSet};
 
 use kino_anim::{
-    animates_volume, effective_media_duration, media_playback_range, volume_at, MediaPlaybackRange,
+    MediaPlaybackRange, animates_volume, effective_media_duration, media_playback_range, volume_at,
 };
 use kino_schema::{Animation, Cue, Document, Layer, LayerType, Scene};
 use serde::{Deserialize, Serialize};
 
+use crate::AudioPlanError;
 use crate::common::{
     anim_from_volume, anim_to_volume, audible_ranges, churn_run, db_from_volume, fit_music_head,
     layer_enabled, make_volume_anim, median_f64, power_sum, round1, round2, round3, signed_str,
     volume_from_db,
 };
-use crate::speech::{is_sound_tag, plain_word, speech_words, TimeSpan, Transcript};
-use crate::AudioPlanError;
+use crate::speech::{TimeSpan, Transcript, is_sound_tag, plain_word, speech_words};
 
 // ---------------------------------------------------------------- mixLevels.js constants
 
@@ -746,9 +746,11 @@ pub fn line_evening(
         let idx = ((word.start + word.end) / 2.0 / curve.step).round();
         if idx >= 0.0
             && let Some(Some(val)) = curve.momentary.get(idx as usize)
-                && val.is_finite() && *val > SILENCE_LUFS {
-                    return Some(*val);
-                }
+            && val.is_finite()
+            && *val > SILENCE_LUFS
+        {
+            return Some(*val);
+        }
         loudness_over(curve, &[word])
     };
 
@@ -778,20 +780,22 @@ pub fn line_evening(
             continue;
         }
         if let Some(last) = places.last_mut()
-            && last.db.signum() == db.signum() && word.start - last.end < 2.0 * EVEN_RAMP {
-                last.end = word.end;
-                if let Some(new_lufs) = word_lufs(TimeSpan {
-                    start: last.start,
-                    end: last.end,
-                }) {
-                    last.lufs = new_lufs;
-                    let next_db = gain_for(new_lufs);
-                    if next_db != 0.0 {
-                        last.db = next_db;
-                    }
+            && last.db.signum() == db.signum()
+            && word.start - last.end < 2.0 * EVEN_RAMP
+        {
+            last.end = word.end;
+            if let Some(new_lufs) = word_lufs(TimeSpan {
+                start: last.start,
+                end: last.end,
+            }) {
+                last.lufs = new_lufs;
+                let next_db = gain_for(new_lufs);
+                if next_db != 0.0 {
+                    last.db = next_db;
                 }
-                continue;
             }
+            continue;
+        }
         places.push(LineEveningPlace {
             start: word.start,
             end: word.end,
@@ -843,9 +847,8 @@ pub fn ways_text(ways: &LineWaysResult, level: f64) -> String {
             Some(h) => format!(", {} dB over the song's loudest moment", -h),
         }
     };
-    let factor = |db: f64| -> String {
-        format!("x{} ({} dB)", round2(volume_from_db(db)), signed_str(db))
-    };
+    let factor =
+        |db: f64| -> String { format!("x{} ({} dB)", round2(volume_from_db(db)), signed_str(db)) };
     let part1 = format!(
         "song untouched, line {}: {} LU over it{}{}",
         factor(ways.lift.db),
@@ -893,12 +896,14 @@ pub fn loudest_heard(
         let idx = ((range.offset + (time - range.start)) / curve.step).floor();
         if idx >= 0.0
             && let Some(Some(val)) = curve.momentary.get(idx as usize)
-                && val.is_finite() && *val > SILENCE_LUFS {
-                    let heard = *val + db_from_volume(volume_at(layer, time + curve.step / 2.0));
-                    if loudest.is_none_or(|cur| heard > cur) {
-                        loudest = Some(heard);
-                    }
-                }
+            && val.is_finite()
+            && *val > SILENCE_LUFS
+        {
+            let heard = *val + db_from_volume(volume_at(layer, time + curve.step / 2.0));
+            if loudest.is_none_or(|cur| heard > cur) {
+                loudest = Some(heard);
+            }
+        }
         time += curve.step;
     }
     loudest.map(round1)
@@ -917,10 +922,11 @@ pub fn voice_leveling(
     let mut groups: Vec<Vec<TimeSpan>> = Vec::new();
     for span in sorted {
         if let Some(group) = groups.last_mut()
-            && span.start - group.last().unwrap().end <= LINE_PAUSE {
-                group.push(span);
-                continue;
-            }
+            && span.start - group.last().unwrap().end <= LINE_PAUSE
+        {
+            group.push(span);
+            continue;
+        }
         groups.push(vec![span]);
     }
     let lines: Vec<(f64, f64, f64)> = groups
@@ -970,9 +976,10 @@ pub fn level_at(leveling: Option<&VoiceLevelingResult>, time: f64) -> f64 {
         return 0.0;
     };
     if let Some(lines) = &lev.lines
-        && let Some(seg) = lines.iter().find(|l| time >= l.from && time < l.to) {
-            return seg.gain;
-        }
+        && let Some(seg) = lines.iter().find(|l| time >= l.from && time < l.to)
+    {
+        return seg.gain;
+    }
     lev.gain
 }
 
@@ -990,10 +997,7 @@ pub fn leveled_loudness(curve: &LoudnessCurve, spans: &[TimeSpan]) -> Option<f64
 }
 
 /// Override `own` stretches (kept non-speech sounds) to 0 dB in a leveling plan (`withOwnLevel`).
-pub fn with_own_level(
-    leveling: &VoiceLevelingResult,
-    own: &[TimeSpan],
-) -> VoiceLevelingResult {
+pub fn with_own_level(leveling: &VoiceLevelingResult, own: &[TimeSpan]) -> VoiceLevelingResult {
     if own.is_empty() {
         return leveling.clone();
     }
@@ -1041,10 +1045,11 @@ pub fn with_own_level(
             level_at(Some(leveling), probe)
         };
         if let Some(last) = lines.last_mut()
-            && (last.gain - gain).abs() < 1e-12 {
-                last.to = to;
-                continue;
-            }
+            && (last.gain - gain).abs() < 1e-12
+        {
+            last.to = to;
+            continue;
+        }
         lines.push(VoiceLevelingSegment { from, to, gain });
     }
     VoiceLevelingResult {
@@ -1082,9 +1087,11 @@ pub fn heard_loudness(
         let idx = ((range.offset + (time - range.start)) / step).floor();
         if idx >= 0.0
             && let Some(Some(val)) = curve.momentary.get(idx as usize)
-                && val.is_finite() && *val > SILENCE_LUFS {
-                    values.push(*val + gain + db_from_volume(volume_at(layer, time + step / 2.0)));
-                }
+            && val.is_finite()
+            && *val > SILENCE_LUFS
+        {
+            values.push(*val + gain + db_from_volume(volume_at(layer, time + step / 2.0)));
+        }
         time += step;
     }
     energy_mean(&values)
@@ -1107,11 +1114,12 @@ pub fn bed_loudness(beds: &[BedSpec<'_>], from: f64, to: f64) -> Option<f64> {
             let idx = ((bed.range.offset + (time - bed.range.start)) / bed.curve.step).floor();
             if idx >= 0.0
                 && let Some(Some(val)) = bed.curve.momentary.get(idx as usize)
-                    && val.is_finite() && *val > SILENCE_LUFS {
-                        let heard =
-                            *val + db_from_volume(volume_at(bed.layer, time + BED_STEP / 2.0));
-                        energy += 10f64.powf(heard / 10.0);
-                    }
+                && val.is_finite()
+                && *val > SILENCE_LUFS
+            {
+                let heard = *val + db_from_volume(volume_at(bed.layer, time + BED_STEP / 2.0));
+                energy += 10f64.powf(heard / 10.0);
+            }
         }
         if energy > 0.0 {
             totals.push(10.0 * energy.log10());
@@ -1163,22 +1171,24 @@ pub fn voice_lines(
             .collect();
         let lufs_vals: Vec<f64> = heard.iter().filter_map(|w| w.lufs).collect();
         if let Some(lufs) = energy_mean(&lufs_vals)
-            && end - start >= 0.4 {
-                lines.push(VoiceLine {
-                    words: words_taken,
-                    start,
-                    end,
-                    lufs,
-                    heard,
-                });
-            }
+            && end - start >= 0.4
+        {
+            lines.push(VoiceLine {
+                words: words_taken,
+                start,
+                end,
+                lufs,
+                heard,
+            });
+        }
     };
 
     for word in words {
         if let Some(last) = run.last()
-            && word.1 - last.2 > LINE_PAUSE {
-                close(&mut run, &mut lines);
-            }
+            && word.1 - last.2 > LINE_PAUSE
+        {
+            close(&mut run, &mut lines);
+        }
         run.push(word.clone());
     }
     close(&mut run, &mut lines);
@@ -1314,7 +1324,8 @@ pub fn song_dips(layer: &Layer, at: f64, lines: &[NamedLineSpan]) -> Vec<SongDip
             least = least.min(volume_at(layer, each));
             each += MIX_STEP;
         }
-        let overlap = |l: &NamedLineSpan| l.end.min(to).min(at) - l.start.max(from).max(at - CUE_SIDE);
+        let overlap =
+            |l: &NamedLineSpan| l.end.min(to).min(at) - l.start.max(from).max(at - CUE_SIDE);
         let under = lines
             .iter()
             .filter(|l| overlap(l) > 0.0)
@@ -1462,7 +1473,9 @@ pub fn volume_fall(layer: &Layer, end: f64, start: f64) -> Option<VolumeFall> {
         }
         time
     };
-    let to = walk(end - 0.001, &|earlier, _| volume_at(layer, earlier) <= last + 1e-4);
+    let to = walk(end - 0.001, &|earlier, _| {
+        volume_at(layer, earlier) <= last + 1e-4
+    });
     let from = walk(to, &|earlier, time| {
         volume_at(layer, earlier) > volume_at(layer, time) + 1e-6
     });
@@ -1487,14 +1500,16 @@ pub fn song_ending_readout(
         return None;
     }
     let sound_end = windows
-        .iter().rfind(|w| w.peak > HEARD_DBFS)
+        .iter()
+        .rfind(|w| w.peak > HEARD_DBFS)
         .map(|w| round2((w.t + MIX_WINDOW_STEP).min(duration)));
     let after = sound_end.map(|s| round2((duration - s).max(0.0)));
     let onsets: &[f64] = grid.map(|g| g.onsets.as_slice()).unwrap_or(&[]);
 
     let onset_facts = |at: f64| -> (Option<f64>, Option<f64>) {
         if let Some(&onset) = onsets
-            .iter().rfind(|&&t| t <= at + 1e-6 && at - t <= HARD_STOP + 1e-6)
+            .iter()
+            .rfind(|&&t| t <= at + 1e-6 && at - t <= HARD_STOP + 1e-6)
         {
             return (Some(round2(onset)), None);
         }
@@ -1693,7 +1708,8 @@ pub fn song_presence(layer: &Layer, scene: &Scene) -> SongPresenceResult {
         for &(entry, plays) in &sounds {
             if at < plays.start
                 || at >= plays.end
-                || volume_at(entry, at).partial_cmp(&MIX_SILENT) != Some(std::cmp::Ordering::Greater)
+                || volume_at(entry, at).partial_cmp(&MIX_SILENT)
+                    != Some(std::cmp::Ordering::Greater)
             {
                 continue;
             }
@@ -1763,10 +1779,7 @@ pub fn cue_rise_text(rise: &CueRiseResult) -> String {
         None => String::new(),
     };
     let peak_part = match &rise.peak {
-        Some(p)
-            if p.over.is_some()
-                && rise.before.is_none_or(|b| p.lufs - b > 1.0) =>
-        {
+        Some(p) if p.over.is_some() && rise.before.is_none_or(|b| p.lufs - b > 1.0) => {
             format!(
                 "; its loudest 0.4 s reading in the 1 s before: {} LUFS ending {} s, the 1 s after sits {} LU over it",
                 p.lufs,
@@ -1814,14 +1827,20 @@ pub fn cue_rise_text(rise: &CueRiseResult) -> String {
 
 pub fn ending_text(name: &str, ending: &SongEndingReadout) -> String {
     let picture = match (ending.sound_end, ending.after) {
-        (Some(se), Some(af)) => format!(
-            "; the mix's sound ends at {se} s, the picture runs {af} s past it"
-        ),
+        (Some(se), Some(af)) => {
+            format!("; the mix's sound ends at {se} s, the picture runs {af} s past it")
+        }
         _ => String::new(),
     };
     match ending.kind.as_str() {
-        "tail" => format!("ending: {name} plays to its file's own end at {} s (a tail){picture}", ending.at),
-        "up" => format!("ending: {name} is still up when the picture ends at {} s{picture}", ending.at),
+        "tail" => format!(
+            "ending: {name} plays to its file's own end at {} s (a tail){picture}",
+            ending.at
+        ),
+        "up" => format!(
+            "ending: {name} is still up when the picture ends at {} s{picture}",
+            ending.at
+        ),
         "stop" => {
             let onset_str = if let Some(o) = ending.onset {
                 format!(", {} s after its onset at {o} s", round2(ending.at - o))
@@ -1918,10 +1937,12 @@ pub fn without_dips(layer: &Layer) -> Layer {
                     t.to.insert("volume".to_string(), serde_json::json!(target));
                 }
             } else if anim.name() == FIT_NAME_OUT
-                && let Animation::Custom(ref mut t) = anim {
-                    let target = round3(volume_at(&bare, t.start));
-                    t.from.insert("volume".to_string(), serde_json::json!(target));
-                }
+                && let Animation::Custom(ref mut t) = anim
+            {
+                let target = round3(volume_at(&bare, t.start));
+                t.from
+                    .insert("volume".to_string(), serde_json::json!(target));
+            }
             anim
         })
         .collect();
@@ -1987,16 +2008,19 @@ pub fn loud_spans(
         let idx = ((range.offset + (time - range.start)) / curve.step).floor();
         if idx >= 0.0
             && let Some(Some(val)) = curve.momentary.get(idx as usize)
-                && val.is_finite() && *val + gain > LOUD_LUFS {
-                    let end = (time + curve.step).min(range.end);
-                    if let Some(last) = runs.last_mut()
-                        && time - last.end < LOUD_GAP {
-                            last.end = end;
-                            time += curve.step;
-                            continue;
-                        }
-                    runs.push(TimeSpan { start: time, end });
-                }
+            && val.is_finite()
+            && *val + gain > LOUD_LUFS
+        {
+            let end = (time + curve.step).min(range.end);
+            if let Some(last) = runs.last_mut()
+                && time - last.end < LOUD_GAP
+            {
+                last.end = end;
+                time += curve.step;
+                continue;
+            }
+            runs.push(TimeSpan { start: time, end });
+        }
         time += curve.step;
     }
     let loud: Vec<TimeSpan> = runs
@@ -2078,12 +2102,12 @@ pub fn duck_stretches(
             cue.is_none() && span.start - down < last.end + up.max(join) + MIN_UP
         });
 
-        
         let target_idx: usize = if should_chain {
             if let Some(last) = joined.last_mut()
-                && span.start < last.end {
-                    last.end = span.start;
-                }
+                && span.start < last.end
+            {
+                last.end = span.start;
+            }
             joined.push(DuckStretch {
                 start: span.start,
                 end: span.end,
@@ -2111,10 +2135,11 @@ pub fn duck_stretches(
             let mut down_from = None;
             if let Some(c) = cue
                 && let Some(last) = joined.last_mut()
-                    && span.start - down <= last.end + up {
-                        last.up_by = Some(c);
-                        down_from = Some(c);
-                    }
+                && span.start - down <= last.end + up
+            {
+                last.up_by = Some(c);
+                down_from = Some(c);
+            }
             joined.push(DuckStretch {
                 start: span.start,
                 end: span.end,
@@ -2138,9 +2163,10 @@ pub fn duck_stretches(
             last.level = Some(last.level.map_or(lv, |cur| cur.min(lv)));
         }
         if let Some(name) = span.name
-            && !last.names.contains(&name) {
-                last.names.push(name);
-            }
+            && !last.names.contains(&name)
+        {
+            last.names.push(name);
+        }
         if let Some(v) = span.voice.filter(|v| v.is_finite()) {
             last.voice = Some(last.voice.map_or(v, |cur| cur.min(v)));
         }
@@ -2186,10 +2212,7 @@ pub fn earlier_dips(layer: &Layer, scene_duration: f64) -> Vec<EarlierDip> {
                     start,
                     end: mark.start(),
                     earlier,
-                    ramps: DipRamps {
-                        fade,
-                        fade_up: 0.0,
-                    },
+                    ramps: DipRamps { fade, fade_up: 0.0 },
                 });
             }
             let vol = anim_to_volume(mark).unwrap_or(1.0);
@@ -2201,10 +2224,7 @@ pub fn earlier_dips(layer: &Layer, scene_duration: f64) -> Vec<EarlierDip> {
                 start,
                 end: mark.start(),
                 earlier,
-                ramps: DipRamps {
-                    fade,
-                    fade_up: dur,
-                },
+                ramps: DipRamps { fade, fade_up: dur },
             });
             open = None;
         }
@@ -2214,10 +2234,7 @@ pub fn earlier_dips(layer: &Layer, scene_duration: f64) -> Vec<EarlierDip> {
             start,
             end: scene_duration,
             earlier,
-            ramps: DipRamps {
-                fade,
-                fade_up: 0.0,
-            },
+            ramps: DipRamps { fade, fade_up: 0.0 },
         });
     }
     dips.into_iter()
@@ -2497,7 +2514,10 @@ struct AudibleSpan {
     last_word: Option<(String, f64, f64)>,
 }
 
-fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioReceipt, AudioPlanError> {
+fn duck_once(
+    document: &mut Document,
+    op: &DuckAudioOp,
+) -> Result<DuckAudioReceipt, AudioPlanError> {
     let scene_idx = document
         .scenes
         .iter()
@@ -2520,9 +2540,12 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
     let fade = op.fade.unwrap_or(DUCK_FADE_DOWN);
     let fade_up = op.fade_up.or(op.fade).unwrap_or(DUCK_FADE_UP);
     if let Some(to) = op.to
-        && !(to.is_finite() && (0.0..=1.0).contains(&to)) {
-            return Err(duck_fail("to is the volume during a dip, a number from 0 to 1."));
-        }
+        && !(to.is_finite() && (0.0..=1.0).contains(&to))
+    {
+        return Err(duck_fail(
+            "to is the volume during a dip, a number from 0 to 1.",
+        ));
+    }
     for (label, val) in [("fade", fade), ("fadeUp", fade_up)] {
         if !(val.is_finite() && (0.0..=MAX_FADE_SECONDS).contains(&val)) {
             return Err(duck_fail(format!(
@@ -2557,16 +2580,12 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
         if !seen_under.insert(id.as_str()) {
             continue;
         }
-        let other = scene
-            .layers
-            .iter()
-            .find(|l| &l.id == id)
-            .ok_or_else(|| {
-                duck_fail(format!(
-                    "under: layer {id} was not found in scene {}.",
-                    scene.id
-                ))
-            })?;
+        let other = scene.layers.iter().find(|l| &l.id == id).ok_or_else(|| {
+            duck_fail(format!(
+                "under: layer {id} was not found in scene {}.",
+                scene.id
+            ))
+        })?;
         if other.id == layer.id || piece_id_set.contains(&other.id) {
             return Err(duck_fail(
                 "under: a layer cannot duck under itself (or another piece of its song).",
@@ -2613,11 +2632,12 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
             let mut runs: Vec<(f64, f64, (String, f64, f64))> = Vec::new();
             for w in said {
                 if let Some(last) = runs.last_mut()
-                    && w.start - last.1 < SPEECH_GAP {
-                        last.1 = last.1.max(w.end);
-                        last.2 = (w.text.trim().to_string(), w.start, w.end);
-                        continue;
-                    }
+                    && w.start - last.1 < SPEECH_GAP
+                {
+                    last.1 = last.1.max(w.end);
+                    last.2 = (w.text.trim().to_string(), w.start, w.end);
+                    continue;
+                }
                 runs.push((w.start, w.end, (w.text.trim().to_string(), w.start, w.end)));
             }
             let mut out = Vec::new();
@@ -2649,9 +2669,10 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
         };
         let total_len = |list: &[TimeSpan]| list.iter().map(|s| s.end - s.start).sum::<f64>();
         if let Some(ref l) = loud
-            && total_len(l) < total_len(&heard) - 0.05 {
-                by_loudness.push(other.name.clone());
-            }
+            && total_len(l) < total_len(&heard) - 0.05
+        {
+            by_loudness.push(other.name.clone());
+        }
         let mine: Vec<SpokenSpan> = if let Some(sp) = spoken.clone() {
             sp
         } else if let Some(ld) = loud {
@@ -2770,19 +2791,22 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
     let mut clear: Vec<(AudibleSpan, f64)> = Vec::new();
     let mut audible: Vec<AudibleSpan> = Vec::new();
     for span in spans {
-        if op.to.is_none() && !op.own_line
+        if op.to.is_none()
+            && !op.own_line
             && let (Some(c), Some(r), Some(ll)) = (song_curve, own, span.line_level)
-                && let Some(under) = heard_loudness(c, &first, r, span.start, span.end, 0.0)
-                    && let Some(way) = line_ways(LineOverMusicInput {
-                        line: ll,
-                        around: None,
-                        under,
-                        ceiling,
-                    })
-                        && way.lift.short == 0.0 && way.lift.db <= 0.0 {
-                            clear.push((span, round1(ll - under)));
-                            continue;
-                        }
+            && let Some(under) = heard_loudness(c, &first, r, span.start, span.end, 0.0)
+            && let Some(way) = line_ways(LineOverMusicInput {
+                line: ll,
+                around: None,
+                under,
+                ceiling,
+            })
+            && way.lift.short == 0.0
+            && way.lift.db <= 0.0
+        {
+            clear.push((span, round1(ll - under)));
+            continue;
+        }
         audible.push(span);
     }
 
@@ -2792,24 +2816,27 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
     for span in audible {
         if let Some(&cue) = drops.iter().find(|&&t| t > span.start && t < span.end) {
             if let Some(ref lw) = span.last_word
-                && lw.1 < cue && lw.2 > cue && (lw.2 - span.end).abs() < 1e-6 {
-                    held_past.push((
-                        AudibleSpan {
-                            start: span.start,
-                            end: span.end,
-                            layer_id: span.layer_id.clone(),
-                            layer_name: span.layer_name.clone(),
-                            layer_volume: span.layer_volume,
-                            line_level: span.line_level,
-                            voice: span.voice,
-                            unlined: span.unlined,
-                            last_word: span.last_word.clone(),
-                        },
-                        cue,
-                    ));
-                    ducked.push(span);
-                    continue;
-                }
+                && lw.1 < cue
+                && lw.2 > cue
+                && (lw.2 - span.end).abs() < 1e-6
+            {
+                held_past.push((
+                    AudibleSpan {
+                        start: span.start,
+                        end: span.end,
+                        layer_id: span.layer_id.clone(),
+                        layer_name: span.layer_name.clone(),
+                        layer_volume: span.layer_volume,
+                        line_level: span.line_level,
+                        voice: span.voice,
+                        unlined: span.unlined,
+                        last_word: span.last_word.clone(),
+                    },
+                    cue,
+                ));
+                ducked.push(span);
+                continue;
+            }
             if cue - span.start >= RAMP_MIN + 0.1 {
                 ducked.push(AudibleSpan {
                     start: span.start,
@@ -2959,11 +2986,7 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
             duck_depth(voice, music, volume_at(&first, s.start).max(0.02))
         })
         .collect();
-    let measured_depth = depths
-        .iter()
-        .flatten()
-        .copied()
-        .reduce(f64::min);
+    let measured_depth = depths.iter().flatten().copied().reduce(f64::min);
     let default_to = op.to.or(measured_depth).unwrap_or(0.25);
 
     let song_pieces_owned: Vec<(Layer, MediaPlaybackRange)> = piece_ids
@@ -3055,9 +3078,7 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
             } else {
                 None
             };
-            let chained_out = stretches
-                .get(number + 1)
-                .is_some_and(|next| next.chained);
+            let chained_out = stretches.get(number + 1).is_some_and(|next| next.chained);
             let mut down_start = round3(
                 (stretch.start - ramps.fade)
                     .max(stretch.down_from.unwrap_or(0.0))
@@ -3130,12 +3151,7 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
                 } else {
                     stretch.end
                 };
-                end = round3(
-                    scene
-                        .duration
-                        .min(stretch.end + ramps.fade_up)
-                        .min(by),
-                );
+                end = round3(scene.duration.min(stretch.end + ramps.fade_up).min(by));
                 let to_vol = round3(volume_at(&base, end));
                 added.push(make_volume_anim(
                     DUCK_NAME_UP,
@@ -3186,11 +3202,12 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
                         t.to.insert("volume".to_string(), serde_json::json!(target));
                     }
                 } else if anim.name() == FIT_NAME_OUT
-                    && let Animation::Custom(ref mut t) = anim {
-                        let target = round3(volume_at(&level_layer, t.start));
-                        t.from
-                            .insert("volume".to_string(), serde_json::json!(target));
-                    }
+                    && let Animation::Custom(ref mut t) = anim
+                {
+                    let target = round3(volume_at(&level_layer, t.start));
+                    t.from
+                        .insert("volume".to_string(), serde_json::json!(target));
+                }
                 anim
             })
             .collect();
@@ -3286,11 +3303,7 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
             ),
             _ => " (not measured)".to_string(),
         };
-        let word_text = span
-            .last_word
-            .as_ref()
-            .map(|w| w.0.as_str())
-            .unwrap_or("");
+        let word_text = span.last_word.as_ref().map(|w| w.0.as_str()).unwrap_or("");
         payoff_notes.push(format!(
             "the dip under {} holds to the end of its last word \"{word_text}\" at {} s, {} s past the song's drop at {} s, then comes up in {RAMP_MIN} s{rise_part}",
             span.layer_name,
@@ -3319,21 +3332,22 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
             }
             if let (Some(sc), Some(r), Some(ll)) = (song_curve, own, sp.line_level)
                 && let Some(under) = heard_loudness(sc, &first, r, sp.start, sp.end, 0.0)
-                    && let Some(w) = line_ways(LineOverMusicInput {
-                        line: ll,
-                        around: None,
-                        under,
-                        ceiling,
-                    }) {
-                        seen_way.push((&sp.layer_id, sp.start));
-                        ways_list.push(format!(
-                            "{} {}-{} s: {}",
-                            sp.layer_name,
-                            round3(sp.start),
-                            round3(sp.end),
-                            ways_text(&w, round3(volume_at(&first, sp.start)))
-                        ));
-                    }
+                && let Some(w) = line_ways(LineOverMusicInput {
+                    line: ll,
+                    around: None,
+                    under,
+                    ceiling,
+                })
+            {
+                seen_way.push((&sp.layer_id, sp.start));
+                ways_list.push(format!(
+                    "{} {}-{} s: {}",
+                    sp.layer_name,
+                    round3(sp.start),
+                    round3(sp.end),
+                    ways_text(&w, round3(volume_at(&first, sp.start)))
+                ));
+            }
         }
     }
 
@@ -3350,10 +3364,7 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
         .collect();
     let headline = op.to.unwrap_or_else(|| {
         if !made_levels.is_empty() {
-            made_levels
-                .iter()
-                .copied()
-                .fold(f64::INFINITY, f64::min)
+            made_levels.iter().copied().fold(f64::INFINITY, f64::min)
         } else if !dips.is_empty() {
             dips.iter().map(|d| d.level).fold(f64::INFINITY, f64::min)
         } else {
@@ -3394,12 +3405,12 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
         duck_summary(&layer.name, headline, &summary_dips)
     };
 
-    let final_to = if !dips.is_empty() && dips.iter().all(|d| (d.level - dips[0].level).abs() < 1e-12)
-    {
-        dips[0].level
-    } else {
-        headline
-    };
+    let final_to =
+        if !dips.is_empty() && dips.iter().all(|d| (d.level - dips[0].level).abs() < 1e-12) {
+            dips[0].level
+        } else {
+            headline
+        };
 
     let mut receipt_ways = None;
     if !ways_list.is_empty() {

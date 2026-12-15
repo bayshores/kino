@@ -62,17 +62,18 @@ fn scene_to_version_3(mut scene: Value) -> Value {
 
     let mut background_enabled = true;
     if let Some(bg_str) = obj.get("background").and_then(Value::as_str)
-        && zero_alpha_hex_regex().is_match(bg_str) {
-            background_enabled = false;
-            let replacement = if bg_str.eq_ignore_ascii_case("#00000000") {
-                "#ffffff".to_string()
-            } else if bg_str.len() == 9 {
-                bg_str[..7].to_string()
-            } else {
-                bg_str[..4].to_string()
-            };
-            obj.insert("background".to_string(), Value::String(replacement));
-        }
+        && zero_alpha_hex_regex().is_match(bg_str)
+    {
+        background_enabled = false;
+        let replacement = if bg_str.eq_ignore_ascii_case("#00000000") {
+            "#ffffff".to_string()
+        } else if bg_str.len() == 9 {
+            bg_str[..7].to_string()
+        } else {
+            bg_str[..4].to_string()
+        };
+        obj.insert("background".to_string(), Value::String(replacement));
+    }
 
     obj.insert(
         "backgroundEnabled".to_string(),
@@ -113,10 +114,9 @@ fn layer_to_version_4(mut layer: Value) -> Value {
                 serde_json::json!(["stroke", "corners"]),
             );
         }
-        "component"
-            if obj.get("componentOverrides").is_some_and(is_truthy_json) => {
-                obj.insert("legacyStyleOverrides".to_string(), Value::Bool(true));
-            }
+        "component" if obj.get("componentOverrides").is_some_and(is_truthy_json) => {
+            obj.insert("legacyStyleOverrides".to_string(), Value::Bool(true));
+        }
         _ => {}
     }
     layer
@@ -139,13 +139,14 @@ pub fn migrate_scene_value(mut scene: Value, from_version: u32) -> Value {
     for step in from_version..DOCUMENT_VERSION {
         if matches!(step, 1 | 3)
             && let Some(obj) = scene.as_object_mut()
-                && let Some(Value::Array(layers)) = obj.remove("layers") {
-                    let migrated = layers
-                        .into_iter()
-                        .map(|layer| apply_layer_step(layer, step))
-                        .collect();
-                    obj.insert("layers".to_string(), Value::Array(migrated));
-                }
+            && let Some(Value::Array(layers)) = obj.remove("layers")
+        {
+            let migrated = layers
+                .into_iter()
+                .map(|layer| apply_layer_step(layer, step))
+                .collect();
+            obj.insert("layers".to_string(), Value::Array(migrated));
+        }
         if step == 2 {
             scene = scene_to_version_3(scene);
         }
@@ -206,7 +207,14 @@ pub(crate) fn is_legacy_style_override(layer_type: &str, key: &str) -> bool {
     match layer_type {
         "group" => matches!(
             key,
-            "fill" | "fillEnabled" | "stroke" | "strokeWidth" | "strokeAlign" | "radius" | "cornerRadii" | "clipContent"
+            "fill"
+                | "fillEnabled"
+                | "stroke"
+                | "strokeWidth"
+                | "strokeAlign"
+                | "radius"
+                | "cornerRadii"
+                | "clipContent"
         ),
         "image" | "video" => matches!(
             key,

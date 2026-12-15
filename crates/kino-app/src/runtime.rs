@@ -13,9 +13,7 @@ use kino_agent::{AgentService, ServiceConfig};
 use kino_platform::DisplayAccessibilityState;
 use kino_schema::Document;
 use kino_server::{RunningServer, ServerConfig, ServerOptions};
-use kino_ui::live_bridge::{
-    LiveDesktopBridge, build_clean_empty_state, build_workspace_snapshot,
-};
+use kino_ui::live_bridge::{LiveDesktopBridge, build_clean_empty_state, build_workspace_snapshot};
 use kino_ui::{AppState, ThemeMode, ThemePreference};
 
 /// Live desktop session holding the in-process `AgentService`, background HTTP/SSE server,
@@ -119,10 +117,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "kino-runtime-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("kino-runtime-{tag}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir).expect("create temp workspace dir");
         dir
     }
@@ -189,11 +185,9 @@ mod tests {
                             return;
                         }
                     }
-                    let _ = tokio::time::timeout(
-                        std::time::Duration::from_millis(150),
-                        wake.recv(),
-                    )
-                    .await;
+                    let _ =
+                        tokio::time::timeout(std::time::Duration::from_millis(150), wake.recv())
+                            .await;
                 }
             });
         }

@@ -9,10 +9,10 @@ use kino_geom::paint::{contrast_ratio, mix_hex_color, parse_hex_color};
 use kino_geom::prng::Mulberry32;
 use kino_schema::{Brand, Cue, MotionFeel, Rhythm};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::formats::{frame_scale, is_portrait_frame, recommended_hold, RectBox};
 use crate::BlocksError;
+use crate::formats::{RectBox, frame_scale, is_portrait_frame, recommended_hold};
 
 // ---------------------------------------------------------------------------
 // Tokens (`engine/blocks/tokens.js`)
@@ -204,13 +204,21 @@ pub struct ResolvedStyle {
 
 /// Minimum legible body font size for a frame (`36px` landscape / `32px` portrait at 1080p).
 pub fn type_floor(width: f64, height: f64) -> f64 {
-    let base = if is_portrait_frame(width, height) { 32.0 } else { 36.0 };
+    let base = if is_portrait_frame(width, height) {
+        32.0
+    } else {
+        36.0
+    };
     (base * frame_scale(width, height)).ceil().max(16.0)
 }
 
 /// Minimum headline font size for a frame (`64px` landscape / `90px` portrait at 1080p).
 pub fn headline_floor(width: f64, height: f64) -> f64 {
-    let base = if is_portrait_frame(width, height) { 90.0 } else { 64.0 };
+    let base = if is_portrait_frame(width, height) {
+        90.0
+    } else {
+        64.0
+    };
     (base * frame_scale(width, height)).ceil().max(24.0)
 }
 
@@ -547,10 +555,9 @@ pub fn style_for(
     if let Some(bg_rgba) = parse_hex_color(&palette.bg)
         && contrast_ratio(&palette.bg, &palette.text).is_some_and(|r| r < 4.5)
     {
-        let luma = (0.2126 * bg_rgba.r as f64
-            + 0.7152 * bg_rgba.g as f64
-            + 0.0722 * bg_rgba.b as f64)
-            / 255.0;
+        let luma =
+            (0.2126 * bg_rgba.r as f64 + 0.7152 * bg_rgba.g as f64 + 0.0722 * bg_rgba.b as f64)
+                / 255.0;
         palette.text = if luma > 0.5 {
             "#111318".to_string()
         } else {
@@ -742,13 +749,7 @@ pub fn last_entrance_end(layers: &[Value]) -> f64 {
 // ---------------------------------------------------------------------------
 
 /// Build a gentle continuous hold drift animation (slow zoom/float so beats never look frozen).
-pub fn hold_motion(
-    id: &str,
-    start: f64,
-    duration: f64,
-    base_scale: f64,
-    drift: f64,
-) -> Value {
+pub fn hold_motion(id: &str, start: f64, duration: f64, base_scale: f64, drift: f64) -> Value {
     let dur = duration.max(0.4);
     let end_scale = round_n(base_scale * (1.0 + drift.clamp(-0.08, 0.08)), 4);
     json!({
@@ -800,12 +801,7 @@ pub fn screen_push(
 }
 
 /// Generate subtle look-appropriate backdrop layers (`decor`/`background` role, non-intrusive).
-pub fn backdrop_layers(
-    style: &ResolvedStyle,
-    width: f64,
-    height: f64,
-    prefix: &str,
-) -> Vec<Value> {
+pub fn backdrop_layers(style: &ResolvedStyle, width: f64, height: f64, prefix: &str) -> Vec<Value> {
     let mut out = Vec::new();
     match style.backdrop_kind.as_str() {
         "band" | "subtle-grid" | "data-grid" => {
@@ -1057,7 +1053,10 @@ pub fn layer_to_add_op(scene_id: &str, layer: &Value) -> Value {
 
 /// Convert a batch of layer JSON objects into `kino-ops` `add_layer` operations.
 pub fn layers_to_add_ops(scene_id: &str, layers: &[Value]) -> Vec<Value> {
-    layers.iter().map(|l| layer_to_add_op(scene_id, l)).collect()
+    layers
+        .iter()
+        .map(|l| layer_to_add_op(scene_id, l))
+        .collect()
 }
 
 /// Align an inner size `(w, h)` inside an outer box `outer`.
@@ -1131,8 +1130,14 @@ pub fn shape_layer_val(
     obj.insert("role".into(), Value::String(role.to_string()));
     obj.insert("x".into(), Value::from(round_n(box_rect.x, 1)));
     obj.insert("y".into(), Value::from(round_n(box_rect.y, 1)));
-    obj.insert("width".into(), Value::from(round_n(box_rect.width.max(1.0), 1)));
-    obj.insert("height".into(), Value::from(round_n(box_rect.height.max(1.0), 1)));
+    obj.insert(
+        "width".into(),
+        Value::from(round_n(box_rect.width.max(1.0), 1)),
+    );
+    obj.insert(
+        "height".into(),
+        Value::from(round_n(box_rect.height.max(1.0), 1)),
+    );
     obj.insert("fill".into(), Value::String(fill.to_string()));
     obj.insert("opacity".into(), Value::from(1.0));
     if let Some(r) = corner_radius
@@ -1168,8 +1173,14 @@ pub fn path_layer_val(
     obj.insert("role".into(), Value::String(role.to_string()));
     obj.insert("x".into(), Value::from(round_n(box_rect.x, 1)));
     obj.insert("y".into(), Value::from(round_n(box_rect.y, 1)));
-    obj.insert("width".into(), Value::from(round_n(box_rect.width.max(1.0), 1)));
-    obj.insert("height".into(), Value::from(round_n(box_rect.height.max(1.0), 1)));
+    obj.insert(
+        "width".into(),
+        Value::from(round_n(box_rect.width.max(1.0), 1)),
+    );
+    obj.insert(
+        "height".into(),
+        Value::from(round_n(box_rect.height.max(1.0), 1)),
+    );
     obj.insert("path".into(), Value::String(path_data.to_string()));
     if fill == "transparent" {
         obj.insert("fill".into(), Value::String("#000000".to_string()));
@@ -1180,7 +1191,10 @@ pub fn path_layer_val(
     }
     if let Some(sc) = stroke_color {
         obj.insert("stroke".into(), Value::String(sc.to_string()));
-        obj.insert("strokeWidth".into(), Value::from(round_n(stroke_width.max(1.0), 2)));
+        obj.insert(
+            "strokeWidth".into(),
+            Value::from(round_n(stroke_width.max(1.0), 2)),
+        );
     }
     obj.insert("opacity".into(), Value::from(1.0));
     obj.insert("animations".into(), Value::Array(animations));
@@ -1234,10 +1248,22 @@ pub fn video_layer_val(
     obj.insert("src".into(), Value::String(src.to_string()));
     obj.insert("x".into(), Value::from(round_n(box_rect.x, 1)));
     obj.insert("y".into(), Value::from(round_n(box_rect.y, 1)));
-    obj.insert("width".into(), Value::from(round_n(box_rect.width.max(1.0), 1)));
-    obj.insert("height".into(), Value::from(round_n(box_rect.height.max(1.0), 1)));
-    obj.insert("mediaStart".into(), Value::from(round_n(media_start.max(0.0), 3)));
-    obj.insert("mediaOffset".into(), Value::from(round_n(media_in.max(0.0), 3)));
+    obj.insert(
+        "width".into(),
+        Value::from(round_n(box_rect.width.max(1.0), 1)),
+    );
+    obj.insert(
+        "height".into(),
+        Value::from(round_n(box_rect.height.max(1.0), 1)),
+    );
+    obj.insert(
+        "mediaStart".into(),
+        Value::from(round_n(media_start.max(0.0), 3)),
+    );
+    obj.insert(
+        "mediaOffset".into(),
+        Value::from(round_n(media_in.max(0.0), 3)),
+    );
     if let Some(mo) = media_out {
         let dur = (mo - media_in).max(0.04);
         obj.insert("mediaDuration".into(), Value::from(round_n(dur, 3)));

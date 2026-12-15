@@ -4,15 +4,15 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::draw::{doodle_path, DoodleOptions};
-use crate::formats::{split_columns, split_rows, RectBox};
+use crate::draw::{DoodleOptions, doodle_path};
+use crate::formats::{RectBox, split_columns, split_rows};
 use crate::looks::{
     align_in, custom_anim, entrance_anim, f64_param, kv_map, path_layer_val, round_n,
     shape_layer_val, str_list_param, str_param, text_layer_val,
 };
-use crate::moves::kit::{finalize_move, MoveContext, MoveInfo, MoveResult};
+use crate::moves::kit::{MoveContext, MoveInfo, MoveResult, finalize_move};
 
 /// Dispatch any of the 27 content/type/product/setpiece/word-panel moves.
 pub fn run_content_move(
@@ -37,7 +37,11 @@ pub fn run_content_move(
     let text = str_param(
         params,
         "text",
-        str_param(params, "headline", str_param(params, "title", "Built for motion")),
+        str_param(
+            params,
+            "headline",
+            str_param(params, "title", "Built for motion"),
+        ),
     );
     let body = str_param(params, "body", str_param(params, "subtitle", ""));
     let enter_d = s.motion.enter_duration;
@@ -61,7 +65,11 @@ pub fn run_content_move(
                     &s.typography.display_family,
                     s.typography.display_weight,
                     s.typography.subhead_size,
-                    if i == count - 1 { &s.palette.accent } else { &s.palette.text },
+                    if i == count - 1 {
+                        &s.palette.accent
+                    } else {
+                        &s.palette.text
+                    },
                     "center",
                     "caption",
                     vec![entrance_anim(
@@ -70,14 +78,24 @@ pub fn run_content_move(
                         st,
                         0.18,
                         pop,
-                        kv_map(&[("opacity", json!(0.0)), ("scaleX", json!(0.8)), ("scaleY", json!(0.8))]),
-                        kv_map(&[("opacity", json!(1.0)), ("scaleX", json!(1.0)), ("scaleY", json!(1.0))]),
+                        kv_map(&[
+                            ("opacity", json!(0.0)),
+                            ("scaleX", json!(0.8)),
+                            ("scaleY", json!(0.8)),
+                        ]),
+                        kv_map(&[
+                            ("opacity", json!(1.0)),
+                            ("scaleX", json!(1.0)),
+                            ("scaleY", json!(1.0)),
+                        ]),
                     )],
                 ));
             }
         }
         "logo-match-move" | "logo-settle" => {
-            let mark_sz = (box_rect.width.min(box_rect.height) * 0.28).round().max(72.0);
+            let mark_sz = (box_rect.width.min(box_rect.height) * 0.28)
+                .round()
+                .max(72.0);
             let mark = align_in(box_rect, mark_sz, mark_sz, "center", "center");
             layers.push(shape_layer_val(
                 &format!("{pfx}-logo"),
@@ -93,11 +111,24 @@ pub fn run_content_move(
                     t0,
                     enter_d * 1.1,
                     pop,
-                    kv_map(&[("opacity", json!(0.0)), ("scaleX", json!(0.68)), ("scaleY", json!(0.68))]),
-                    kv_map(&[("opacity", json!(1.0)), ("scaleX", json!(1.0)), ("scaleY", json!(1.0))]),
+                    kv_map(&[
+                        ("opacity", json!(0.0)),
+                        ("scaleX", json!(0.68)),
+                        ("scaleY", json!(0.68)),
+                    ]),
+                    kv_map(&[
+                        ("opacity", json!(1.0)),
+                        ("scaleX", json!(1.0)),
+                        ("scaleY", json!(1.0)),
+                    ]),
                 )],
             ));
-            let lbl_box = RectBox::new(box_rect.x, mark.bottom() + s.spacing.gap, box_rect.width, s.typography.headline_size * 1.2);
+            let lbl_box = RectBox::new(
+                box_rect.x,
+                mark.bottom() + s.spacing.gap,
+                box_rect.width,
+                s.typography.headline_size * 1.2,
+            );
             layers.push(text_layer_val(
                 &format!("{pfx}-name"),
                 "Logo Wordmark",
@@ -121,7 +152,13 @@ pub fn run_content_move(
             ));
         }
         "speed-lines-phone" => {
-            let phone = align_in(full_box, (full_box.height * 0.46).min(380.0), full_box.height * 0.82, "center", "center");
+            let phone = align_in(
+                full_box,
+                (full_box.height * 0.46).min(380.0),
+                full_box.height * 0.82,
+                "center",
+                "center",
+            );
             for i in 0..4 {
                 let y = full_box.y + full_box.height * (0.18 + (i as f64) * 0.2);
                 layers.push(shape_layer_val(
@@ -189,7 +226,11 @@ pub fn run_content_move(
         "swipe-cards" => {
             let mut items = str_list_param(params, "cards");
             if items.is_empty() {
-                items = vec!["First".to_string(), "Second".to_string(), "Third".to_string()];
+                items = vec![
+                    "First".to_string(),
+                    "Second".to_string(),
+                    "Third".to_string(),
+                ];
             }
             let card_w = (full_box.width * 0.56).min(640.0);
             let card_h = (full_box.height * 0.56).min(420.0);
@@ -254,7 +295,11 @@ pub fn run_content_move(
                     "rectangle",
                     &format!("Parallax Layer {}", i + 1),
                     layer_box,
-                    if i == 2 { &s.palette.accent } else { &s.palette.surface },
+                    if i == 2 {
+                        &s.palette.accent
+                    } else {
+                        &s.palette.surface
+                    },
                     Some(s.spacing.radius),
                     "ui",
                     vec![custom_anim(
@@ -282,7 +327,11 @@ pub fn run_content_move(
                     "rectangle",
                     &format!("Ring Tile {}", i + 1),
                     RectBox::new(x, y, sz, sz),
-                    if i % 2 == 0 { &s.palette.accent } else { &s.palette.surface },
+                    if i % 2 == 0 {
+                        &s.palette.accent
+                    } else {
+                        &s.palette.surface
+                    },
                     Some(s.spacing.radius * 0.7),
                     "decor",
                     vec![entrance_anim(
@@ -291,15 +340,33 @@ pub fn run_content_move(
                         round_n(t0 + (i as f64) * 0.06, 3),
                         enter_d,
                         pop,
-                        kv_map(&[("scaleX", json!(0.4)), ("scaleY", json!(0.4)), ("opacity", json!(0.0))]),
-                        kv_map(&[("scaleX", json!(1.0)), ("scaleY", json!(1.0)), ("opacity", json!(1.0))]),
+                        kv_map(&[
+                            ("scaleX", json!(0.4)),
+                            ("scaleY", json!(0.4)),
+                            ("opacity", json!(0.0)),
+                        ]),
+                        kv_map(&[
+                            ("scaleX", json!(1.0)),
+                            ("scaleY", json!(1.0)),
+                            ("opacity", json!(1.0)),
+                        ]),
                     )],
                 ));
             }
         }
         "window-punch-in" | "lift-focus" | "card-into-device" | "ui-plane" => {
-            let card = align_in(full_box, full_box.width * 0.76, full_box.height * 0.72, "center", "center");
-            let from_scale = if info.name == "window-punch-in" { 0.88 } else { 0.94 };
+            let card = align_in(
+                full_box,
+                full_box.width * 0.76,
+                full_box.height * 0.72,
+                "center",
+                "center",
+            );
+            let from_scale = if info.name == "window-punch-in" {
+                0.88
+            } else {
+                0.94
+            };
             let to_scale = if info.name == "lift-focus" { 1.06 } else { 1.0 };
             layers.push(shape_layer_val(
                 &format!("{pfx}-window"),
@@ -315,11 +382,24 @@ pub fn run_content_move(
                     t0,
                     dur,
                     ease,
-                    kv_map(&[("scaleX", json!(from_scale)), ("scaleY", json!(from_scale)), ("opacity", json!(0.0))]),
-                    kv_map(&[("scaleX", json!(to_scale)), ("scaleY", json!(to_scale)), ("opacity", json!(1.0))]),
+                    kv_map(&[
+                        ("scaleX", json!(from_scale)),
+                        ("scaleY", json!(from_scale)),
+                        ("opacity", json!(0.0)),
+                    ]),
+                    kv_map(&[
+                        ("scaleX", json!(to_scale)),
+                        ("scaleY", json!(to_scale)),
+                        ("opacity", json!(1.0)),
+                    ]),
                 )],
             ));
-            let header = RectBox::new(card.x + s.spacing.pad, card.y + s.spacing.pad, card.width - s.spacing.pad * 2.0, s.typography.headline_size * 1.2);
+            let header = RectBox::new(
+                card.x + s.spacing.pad,
+                card.y + s.spacing.pad,
+                card.width - s.spacing.pad * 2.0,
+                s.typography.headline_size * 1.2,
+            );
             layers.push(text_layer_val(
                 &format!("{pfx}-title"),
                 "Window Title",
@@ -452,7 +532,13 @@ pub fn run_content_move(
             ));
         }
         "perceive-insert" => {
-            let card = align_in(full_box, full_box.width * 0.68, full_box.height * 0.45, "center", "center");
+            let card = align_in(
+                full_box,
+                full_box.width * 0.68,
+                full_box.height * 0.45,
+                "center",
+                "center",
+            );
             layers.push(shape_layer_val(
                 &format!("{pfx}-insert"),
                 "rectangle",
@@ -487,13 +573,21 @@ pub fn run_content_move(
         }
         "voice-type" | "type-on" | "stream" | "decode" => {
             let stagger = if info.name == "stream" { 0.025 } else { 0.04 };
-            let unit = if info.name == "voice-type" { "words" } else { "letters" };
+            let unit = if info.name == "voice-type" {
+                "words"
+            } else {
+                "letters"
+            };
             layers.push(text_layer_val(
                 &format!("{pfx}-txt"),
                 &format!("{} Text", info.name),
                 text,
                 box_rect,
-                if info.name == "decode" { &s.typography.mono_family } else { &s.typography.display_family },
+                if info.name == "decode" {
+                    &s.typography.mono_family
+                } else {
+                    &s.typography.display_family
+                },
                 s.typography.display_weight,
                 s.typography.headline_size,
                 &s.palette.text,
@@ -514,7 +608,15 @@ pub fn run_content_move(
             ));
         }
         "rewrite" => {
-            let after_text = str_param(params, "to", if body.is_empty() { "Better every frame" } else { body });
+            let after_text = str_param(
+                params,
+                "to",
+                if body.is_empty() {
+                    "Better every frame"
+                } else {
+                    body
+                },
+            );
             layers.push(text_layer_val(
                 &format!("{pfx}-rw"),
                 "Rewrite Text",
@@ -571,7 +673,11 @@ pub fn run_content_move(
                     "rectangle",
                     &format!("Part {}", i + 1),
                     *col,
-                    if i == 1 { &s.palette.accent } else { &s.palette.surface },
+                    if i == 1 {
+                        &s.palette.accent
+                    } else {
+                        &s.palette.surface
+                    },
                     Some(s.spacing.radius),
                     "ui",
                     vec![entrance_anim(
@@ -580,15 +686,29 @@ pub fn run_content_move(
                         st,
                         enter_d,
                         pop,
-                        kv_map(&[("opacity", json!(0.0)), ("x", json!(col.x + dx)), ("y", json!(col.y + dy))]),
-                        kv_map(&[("opacity", json!(1.0)), ("x", json!(col.x)), ("y", json!(col.y))]),
+                        kv_map(&[
+                            ("opacity", json!(0.0)),
+                            ("x", json!(col.x + dx)),
+                            ("y", json!(col.y + dy)),
+                        ]),
+                        kv_map(&[
+                            ("opacity", json!(1.0)),
+                            ("x", json!(col.x)),
+                            ("y", json!(col.y)),
+                        ]),
                     )],
                 ));
             }
         }
         "word-panel" => {
             let panel_h = (s.typography.headline_size * 2.0).max(110.0);
-            let panel = align_in(box_rect, (box_rect.width * 0.84).max(320.0), panel_h, "center", "center");
+            let panel = align_in(
+                box_rect,
+                (box_rect.width * 0.84).max(320.0),
+                panel_h,
+                "center",
+                "center",
+            );
             layers.push(shape_layer_val(
                 &format!("{pfx}-panel"),
                 "rectangle",

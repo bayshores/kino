@@ -4,24 +4,24 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
 use kino_schema::{
-    create_document, create_layer, create_scene, Animation, CheckWaiver, ClipLink, Cue, CueKind,
-    Document, FrameRate, Layer, LayerRole, LayerType, Paint, Scene, TextCase, VideoType,
-    VisibilityAnimation,
+    Animation, CheckWaiver, ClipLink, Cue, CueKind, Document, FrameRate, Layer, LayerRole,
+    LayerType, Paint, Scene, TextCase, VideoType, VisibilityAnimation, create_document,
+    create_layer, create_scene,
 };
 use serde_json::json;
 
 use crate::auto_fix::{fix_ops_for, keep_layouts};
 use crate::catalog::{
-    blocks_final, check_scene, rule_of, run_quality, taste_notes, FINAL_GATES, RULES, SILENCED_BY,
-    TASTE_RULES, TASTE_WARNINGS,
+    FINAL_GATES, RULES, SILENCED_BY, TASTE_RULES, TASTE_WARNINGS, blocks_final, check_scene,
+    rule_of, run_quality, taste_notes,
 };
-use crate::check_view::{create_check_view, CheckViewOptions};
+use crate::check_view::{CheckViewOptions, create_check_view};
 use crate::pixels::{FrameProvider, RgbaFrame};
 use crate::signatures::{
     layout_distance, layout_moments, layout_signature, same_type, shape_of, structure_signature,
     type_signature,
 };
-use crate::techniques::{technique_counts, techniques_line, techniques_used, TECHNIQUES};
+use crate::techniques::{TECHNIQUES, technique_counts, techniques_line, techniques_used};
 use crate::types::{
     CheckContext, CheckOptions, Finding, FixSpec, HouseMemoryEntry, HouseMoment, MediaSize,
     QualityError, ReferenceFingerprint, ReferenceSpec, ScriptIssue, Severity, StyleContext,
@@ -140,7 +140,8 @@ fn make_text_layer(
     l.font_size = font_size;
     l.font_family = "Space Grotesk".to_string();
     l.fill = Paint::solid("#f2f4f8");
-    l.animations.extend(make_show_hide(id, start, end, scene_dur));
+    l.animations
+        .extend(make_show_hide(id, start, end, scene_dur));
     l
 }
 
@@ -252,9 +253,9 @@ fn catalog_matches_exact_153_rule_counts_and_flags() {
 fn waivers_clear_matching_findings_and_report_stale_ones() {
     let (mut doc, mut scene) = make_doc_and_scene(4.0);
     let mut title = make_text_layer("t1", "Hello world", 200.0, 200.0, 64.0, 0.0, 4.0, 4.0);
-    title.animations.push(make_timed_anim(
-        "a1", "x", 200.0, 600.0, 0.2, 1.2, "linear",
-    ));
+    title
+        .animations
+        .push(make_timed_anim("a1", "x", 200.0, 600.0, 0.2, 1.2, "linear"));
     scene.layers.push(title);
     doc.scenes = vec![scene.clone()];
 
@@ -614,8 +615,9 @@ fn data_rules_and_auto_fix_op_generation() {
         6.0,
     );
     t1.role = Some(LayerRole::Headline);
-    t1.animations
-        .push(make_timed_anim("a_lin", "x", 10.0, 200.0, 0.5, 1.5, "linear"));
+    t1.animations.push(make_timed_anim(
+        "a_lin", "x", 10.0, 200.0, 0.5, 1.5, "linear",
+    ));
 
     let t2 = make_text_layer(
         "t2",
@@ -661,7 +663,10 @@ fn data_rules_and_auto_fix_op_generation() {
     assert!(rules_hit.contains("linear_motion"), "linear_motion missing");
     assert!(rules_hit.contains("type_min"), "type_min missing");
     assert!(rules_hit.contains("safe_zone"), "safe_zone missing");
-    assert!(rules_hit.contains("placeholder_text"), "placeholder_text missing");
+    assert!(
+        rules_hit.contains("placeholder_text"),
+        "placeholder_text missing"
+    );
     assert!(rules_hit.contains("rejected_text"), "rejected_text missing");
     assert!(rules_hit.contains("stock_copy"), "stock_copy missing");
     assert!(rules_hit.contains("pure_frame"), "pure_frame missing");
@@ -694,9 +699,11 @@ fn data_rules_and_auto_fix_op_generation() {
         auto: true,
         why: None,
     };
-    let mut fake_finding = vec![Finding::new("safe_zone", Severity::Error, "out")
-        .with_item("t1")
-        .with_fix(fix.clone())];
+    let mut fake_finding = vec![
+        Finding::new("safe_zone", Severity::Error, "out")
+            .with_item("t1")
+            .with_fix(fix.clone()),
+    ];
     let sug = fix_ops_for(&fix, &fake_finding[0], &view, &doc);
     assert!(!sug.ops.is_empty());
     keep_layouts(&view, &mut fake_finding);
@@ -777,7 +784,11 @@ fn out_of_sync_and_spine_drift_and_silenced_by_work() {
 
 #[test]
 fn house_memory_signatures_and_techniques_detector() {
-    assert_eq!(TECHNIQUES.len(), 58, "all 58 techniques from engine/techniques.js");
+    assert_eq!(
+        TECHNIQUES.len(),
+        58,
+        "all 58 techniques from engine/techniques.js"
+    );
     let detectable = TECHNIQUES.iter().filter(|t| t.detect).count();
     assert_eq!(detectable, 55, "55 detectable techniques");
 
@@ -788,7 +799,13 @@ fn house_memory_signatures_and_techniques_detector() {
     h1.font_weight = 700.0;
     h1.text_case = TextCase::Upper;
     h1.animations.push(make_timed_anim(
-        "ent1", "opacity", 0.0, 1.0, 0.0, 0.4, "easeOutCubic",
+        "ent1",
+        "opacity",
+        0.0,
+        1.0,
+        0.0,
+        0.4,
+        "easeOutCubic",
     ));
     let mut sub = make_text_layer("sub", "Built for speed", 300.0, 420.0, 44.0, 0.0, 6.0, 6.0);
     sub.role = Some(LayerRole::Subhead);
@@ -897,7 +914,8 @@ fn benchmark_60_layer_animated_scene_check_speed() {
             sh.width = 220.0;
             sh.height = 140.0;
             sh.fill = Paint::solid("#2a3347");
-            sh.animations.extend(make_show_hide(&sh.id, start, end, 6.0));
+            sh.animations
+                .extend(make_show_hide(&sh.id, start, end, 6.0));
             sh
         };
         l.animations.push(make_timed_anim(
@@ -1009,10 +1027,22 @@ fn extra_rules_overlap_spring_fade_covered_stacked_no_music_signature_missing() 
     let rep = check_scene(&doc, &scene, &CheckOptions::data_only(), &ctx).unwrap();
     let hit: HashSet<&str> = rep.findings.iter().map(|f| f.rule.as_str()).collect();
     assert!(hit.contains("overlap"), "overlap should trigger");
-    assert!(hit.contains("spring_on_fade"), "spring_on_fade should trigger");
-    assert!(hit.contains("covered_layer"), "covered_layer should trigger");
-    assert!(hit.contains("stacked_label"), "stacked_label should trigger");
-    assert!(hit.contains("no_music"), "no_music should trigger on 12s silent scene");
+    assert!(
+        hit.contains("spring_on_fade"),
+        "spring_on_fade should trigger"
+    );
+    assert!(
+        hit.contains("covered_layer"),
+        "covered_layer should trigger"
+    );
+    assert!(
+        hit.contains("stacked_label"),
+        "stacked_label should trigger"
+    );
+    assert!(
+        hit.contains("no_music"),
+        "no_music should trigger on 12s silent scene"
+    );
     assert!(
         hit.contains("signature_missing"),
         "signature_missing should trigger when style.idea has no signature_ranges"
@@ -1022,7 +1052,10 @@ fn extra_rules_overlap_spring_fade_covered_stacked_no_music_signature_missing() 
         .iter()
         .find(|f| f.rule == "signature_missing")
         .unwrap();
-    assert!(sig_f.final_gate, "signature_missing must be marked final_gate");
+    assert!(
+        sig_f.final_gate,
+        "signature_missing must be marked final_gate"
+    );
 }
 
 #[test]

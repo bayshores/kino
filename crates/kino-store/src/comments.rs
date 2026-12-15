@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use chrono::Utc;
 use kino_schema::{
-    CommentRecord, Document, Scene, MAX_COMMENTS_PER_PROJECT, MAX_COMMENT_AUTHOR,
-    MAX_COMMENT_COORDINATE, MAX_COMMENT_MENTIONS, MAX_COMMENT_TEXT, MAX_TIME,
+    CommentRecord, Document, MAX_COMMENT_AUTHOR, MAX_COMMENT_COORDINATE, MAX_COMMENT_MENTIONS,
+    MAX_COMMENT_TEXT, MAX_COMMENTS_PER_PROJECT, MAX_TIME, Scene,
 };
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -251,9 +251,7 @@ fn find_scene<'a>(document: &'a Document, scene_id: &str) -> StoreResult<&'a Sce
         .scenes
         .iter()
         .find(|s| s.id == scene_id)
-        .ok_or_else(|| {
-            StoreError::invalid_comment("Comment scene does not exist in this project.")
-        })
+        .ok_or_else(|| StoreError::invalid_comment("Comment scene does not exist in this project."))
 }
 
 #[derive(Default)]
@@ -269,47 +267,55 @@ struct Placement {
 fn place_in_scene(place: &mut Placement, scene: &Scene, check_fields: &[&str]) -> StoreResult<()> {
     if check_fields.contains(&"x")
         && let Some(x) = place.x
-            && scene.width.is_finite() && x > scene.width {
-                return Err(StoreError::invalid_comment(
-                    "Comment x must be within the selected scene.",
-                ));
-            }
+        && scene.width.is_finite()
+        && x > scene.width
+    {
+        return Err(StoreError::invalid_comment(
+            "Comment x must be within the selected scene.",
+        ));
+    }
     if check_fields.contains(&"y")
         && let Some(y) = place.y
-            && scene.height.is_finite() && y > scene.height {
-                return Err(StoreError::invalid_comment(
-                    "Comment y must be within the selected scene.",
-                ));
-            }
+        && scene.height.is_finite()
+        && y > scene.height
+    {
+        return Err(StoreError::invalid_comment(
+            "Comment y must be within the selected scene.",
+        ));
+    }
     let duration = if scene.duration.is_finite() {
         scene.duration
     } else {
         MAX_COMMENT_TIME
     };
     if check_fields.contains(&"time")
-        && let Some(t) = place.time {
-            place.time = Some(time_in_scene(t, duration)?);
-        }
+        && let Some(t) = place.time
+    {
+        place.time = Some(time_in_scene(t, duration)?);
+    }
     if check_fields.contains(&"timeEnd")
-        && let Some(te) = place.time_end {
-            place.time_end = Some(time_in_scene(te, duration)?);
-        }
+        && let Some(te) = place.time_end
+    {
+        place.time_end = Some(time_in_scene(te, duration)?);
+    }
     if (check_fields.contains(&"time") || check_fields.contains(&"timeEnd"))
-        && let Some(te) = place.time_end {
-            let start = place.time.unwrap_or(f64::NAN);
-            if te.partial_cmp(&start) != Some(std::cmp::Ordering::Greater) {
-                return Err(StoreError::invalid_comment(
-                    "Comment timeEnd must be after its time.",
-                ));
-            }
+        && let Some(te) = place.time_end
+    {
+        let start = place.time.unwrap_or(f64::NAN);
+        if te.partial_cmp(&start) != Some(std::cmp::Ordering::Greater) {
+            return Err(StoreError::invalid_comment(
+                "Comment timeEnd must be after its time.",
+            ));
         }
+    }
     if check_fields.contains(&"layerId")
         && let Some(ref lid) = place.layer_id
-            && !scene.layers.iter().any(|l| l.id == *lid) {
-                return Err(StoreError::invalid_comment(
-                    "Comment layer does not exist in its scene.",
-                ));
-            }
+        && !scene.layers.iter().any(|l| l.id == *lid)
+    {
+        return Err(StoreError::invalid_comment(
+            "Comment layer does not exist in its scene.",
+        ));
+    }
     Ok(())
 }
 
@@ -498,7 +504,10 @@ pub fn change_comment(
                 "This comment was posted without an author key, so its text cannot be edited. The owner can delete it.",
             ));
         }
-        if !same_author_key(comment.author_key_hash.as_deref(), actor.key_hash.as_deref()) {
+        if !same_author_key(
+            comment.author_key_hash.as_deref(),
+            actor.key_hash.as_deref(),
+        ) {
             return Err(StoreError::comment_forbidden(
                 "Only the person who wrote this comment can edit it.",
             ));
@@ -700,7 +709,10 @@ pub fn remove_comment(
         .find(|entry| entry.id == comment_id)
         .ok_or_else(|| StoreError::comment_not_found("This comment no longer exists."))?;
     if actor.role != AccessRole::Owner
-        && !same_author_key(comment.author_key_hash.as_deref(), actor.key_hash.as_deref())
+        && !same_author_key(
+            comment.author_key_hash.as_deref(),
+            actor.key_hash.as_deref(),
+        )
     {
         return Err(StoreError::comment_forbidden(
             "Only the person who wrote this comment or the file's owner can delete it.",

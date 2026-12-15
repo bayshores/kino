@@ -5,15 +5,18 @@ use std::collections::{BTreeMap, HashSet};
 
 use kino_geom::{Affine2D, Point};
 use kino_schema::{
-    create_document, create_layer_with_id, create_scene_with_id, Animation, Board, Document,
-    EasingSpec, Layer, LayerMove, LayerType, Paint, SceneMove, TimedAnimation, VideoType,
+    Animation, Board, Document, EasingSpec, Layer, LayerMove, LayerType, Paint, SceneMove,
+    TimedAnimation, VideoType, create_document, create_layer_with_id, create_scene_with_id,
 };
 use kino_text::{FontRegistrationMetadata, FontRegistry, FontStyle as KtFontStyle};
 use serde_json::json;
 
 use crate::*;
 
-const INTER_400: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-400.ttf");
+const INTER_400: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/fonts/Inter-400.ttf"
+);
 
 fn test_fonts() -> FontRegistry {
     let mut reg = FontRegistry::new();
@@ -118,9 +121,11 @@ fn document_ops_rename_update_waivers_color_filter_add_scene() {
     assert!(d.scenes[1].canvas_x.unwrap() > d.scenes[0].width);
     // color_filter "warm" adds 2 named effects ("Filter warm", "Filter warm 2").
     assert_eq!(d.scenes[0].layers[0].animations.len(), 2);
-    assert!(d.scenes[0].layers[0].animations[0]
-        .name()
-        .starts_with("Filter warm"));
+    assert!(
+        d.scenes[0].layers[0].animations[0]
+            .name()
+            .starts_with("Filter warm")
+    );
 
     // Replacing with "none" clears filter effects; deleting target layer lapses waiver.
     let res2 = apply_operations(
@@ -529,7 +534,13 @@ fn align_layers_multi_transform_selection_and_shared_value() {
         Some("r1")
     );
     assert_eq!(
-        pick_layer(&grouped.layers, &["r1".to_string()], &["r2".to_string()], false).as_deref(),
+        pick_layer(
+            &grouped.layers,
+            &["r1".to_string()],
+            &["r2".to_string()],
+            false
+        )
+        .as_deref(),
         Some("r1")
     );
 }
@@ -628,8 +639,16 @@ fn component_extract_overrides_reset_detach_and_duplicate_scene() {
     )
     .expect("reset + detach");
     let detached_layers = &detached.document.scenes[0].layers;
-    assert!(detached_layers.iter().any(|l| l.layer_type == LayerType::Group));
-    assert!(detached_layers.iter().any(|l| l.layer_type == LayerType::Text));
+    assert!(
+        detached_layers
+            .iter()
+            .any(|l| l.layer_type == LayerType::Group)
+    );
+    assert!(
+        detached_layers
+            .iter()
+            .any(|l| l.layer_type == LayerType::Text)
+    );
 }
 
 #[test]
@@ -799,7 +818,10 @@ fn layer_ops_poses_status_line_style_range_convert_shape_and_outline_text() {
     let layers = &res.document.scenes[0].layers;
     let vid_pos = layers.iter().position(|l| l.id == "vid1").unwrap();
     let badge_pos = layers.iter().position(|l| l.id == "badge").unwrap();
-    assert!(vid_pos < badge_pos, "video must insert under status-line badge");
+    assert!(
+        vid_pos < badge_pos,
+        "video must insert under status-line badge"
+    );
 
     let p1 = layers.iter().find(|l| l.id == "p1").unwrap();
     assert_eq!(p1.animations.len(), 1);
@@ -879,10 +901,11 @@ fn animation_ops_add_update_delete_compose_ungroup_duplicate_convert_stagger() {
     let r1 = &added.document.scenes[0].layers[0];
     assert_eq!(r1.anchor, Some([0.0, 0.0]));
     // slide-up at t=1.0 has no opacity:0, so showBeforeEntrance adds a Show at 1.0.
-    assert!(r1
-        .animations
-        .iter()
-        .any(|a| matches!(a, Animation::Show(v) if (v.start - 1.0).abs() < 1e-6)));
+    assert!(
+        r1.animations
+            .iter()
+            .any(|a| matches!(a, Animation::Show(v) if (v.start - 1.0).abs() < 1e-6))
+    );
 
     // Rename, update_animation, update_animations, stagger_animations.
     let edited = apply_operations(
@@ -899,14 +922,21 @@ fn animation_ops_add_update_delete_compose_ungroup_duplicate_convert_stagger() {
 
     let r1_ed = &edited.document.scenes[0].layers[0];
     assert_eq!(
-        r1_ed.animations.iter().find(|a| a.id() == "a2").unwrap().name(),
+        r1_ed
+            .animations
+            .iter()
+            .find(|a| a.id() == "a2")
+            .unwrap()
+            .name(),
         "Spin"
     );
     // Entrance Show followed a1 from 1.0 -> 1.5!
-    assert!(r1_ed
-        .animations
-        .iter()
-        .any(|a| matches!(a, Animation::Show(v) if (v.start - 1.5).abs() < 1e-6)));
+    assert!(
+        r1_ed
+            .animations
+            .iter()
+            .any(|a| matches!(a, Animation::Show(v) if (v.start - 1.5).abs() < 1e-6))
+    );
 
     // Group, duplicate, ungroup, and convert_to_actions.
     let grouped = apply_operations(
@@ -950,10 +980,12 @@ fn animation_ops_add_update_delete_compose_ungroup_duplicate_convert_stagger() {
         &ctx,
     )
     .expect("delete_animation");
-    assert!(!deleted.document.scenes[0].layers[0]
-        .animations
-        .iter()
-        .any(|a| matches!(a, Animation::Show(_))));
+    assert!(
+        !deleted.document.scenes[0].layers[0]
+            .animations
+            .iter()
+            .any(|a| matches!(a, Animation::Show(_)))
+    );
 }
 
 #[test]
@@ -997,13 +1029,15 @@ fn update_scene_duration_follows_whole_scene_effects_and_board() {
         .expect("board"),
     );
     let mut bg_rect = rect_layer("bg", "Plate", 0.0, 0.0, 1280.0, 720.0);
-    bg_rect.animations.push(Animation::Hide(kino_schema::VisibilityAnimation {
-        id: "h-end".to_string(),
-        name: "Hide".to_string(),
-        start: 5.0,
-        enabled: None,
-        extra: BTreeMap::new(),
-    }));
+    bg_rect
+        .animations
+        .push(Animation::Hide(kino_schema::VisibilityAnimation {
+            id: "h-end".to_string(),
+            name: "Hide".to_string(),
+            start: 5.0,
+            enabled: None,
+            extra: BTreeMap::new(),
+        }));
     doc.scenes[0].layers.push(bg_rect);
 
     let ctx = OperationContext::default();
@@ -1172,14 +1206,8 @@ fn clipboard_copy_paste_layers_animations_scene_and_paste_replace() {
 
     // Copy & paste animation onto r2: x rebases (+300) and opacity scales (0.5x).
     let anim_env = copy_animation(&doc, "s1", "r1", "slide1").expect("copy_animation");
-    let pasted_anim = paste_animations(
-        &doc,
-        "s1",
-        &["r2".to_string()],
-        &anim_env,
-        Some(1.0),
-    )
-    .expect("paste_animations");
+    let pasted_anim = paste_animations(&doc, "s1", &["r2".to_string()], &anim_env, Some(1.0))
+        .expect("paste_animations");
     let r2_after = pasted_anim.document.scenes[0]
         .layers
         .iter()
@@ -1197,7 +1225,8 @@ fn clipboard_copy_paste_layers_animations_scene_and_paste_replace() {
 
     // Scene copy & paste.
     let scene_env = copy_scene(&doc, "s1").expect("copy_scene");
-    let (with_scene, new_sid) = paste_scene(&doc, None, &scene_env, false, None).expect("paste_scene");
+    let (with_scene, new_sid) =
+        paste_scene(&doc, None, &scene_env, false, None).expect("paste_scene");
     assert_eq!(with_scene.scenes.len(), 3);
     assert_eq!(
         with_scene
@@ -1285,18 +1314,24 @@ fn three_way_merge_clean_and_conflicts() {
     // Ours wins conflicting value (99.0).
     assert_eq!(conflicted.document.scenes[0].layers[0].x, 99.0);
     // Delete wins over concurrent edit of l2.
-    assert!(conflicted.document.scenes[0]
-        .layers
-        .iter()
-        .all(|l| l.id != "l2"));
-    assert!(conflicted
-        .conflicts
-        .iter()
-        .any(|c| c.resolution == ConflictResolution::Ours));
-    assert!(conflicted
-        .conflicts
-        .iter()
-        .any(|c| c.resolution == ConflictResolution::Deleted && c.ours_deleted));
+    assert!(
+        conflicted.document.scenes[0]
+            .layers
+            .iter()
+            .all(|l| l.id != "l2")
+    );
+    assert!(
+        conflicted
+            .conflicts
+            .iter()
+            .any(|c| c.resolution == ConflictResolution::Ours)
+    );
+    assert!(
+        conflicted
+            .conflicts
+            .iter()
+            .any(|c| c.resolution == ConflictResolution::Deleted && c.ours_deleted)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1317,19 +1352,30 @@ fn svg_import_converts_into_normalized_kino_layers() {
         .expect("import SVG");
     assert_eq!(imported.width, 400.0);
     assert_eq!(imported.height, 300.0);
-    assert!(imported.layers.iter().any(|l| l.layer_type == LayerType::Group));
-    assert!(imported
-        .layers
-        .iter()
-        .any(|l| l.layer_type == LayerType::Rectangle && (l.radius - 8.0).abs() < 1e-6));
-    assert!(imported
-        .layers
-        .iter()
-        .any(|l| l.layer_type == LayerType::Ellipse));
-    assert!(imported
-        .layers
-        .iter()
-        .any(|l| l.layer_type == LayerType::Path && !l.path.is_empty()));
+    assert!(
+        imported
+            .layers
+            .iter()
+            .any(|l| l.layer_type == LayerType::Group)
+    );
+    assert!(
+        imported
+            .layers
+            .iter()
+            .any(|l| l.layer_type == LayerType::Rectangle && (l.radius - 8.0).abs() < 1e-6)
+    );
+    assert!(
+        imported
+            .layers
+            .iter()
+            .any(|l| l.layer_type == LayerType::Ellipse)
+    );
+    assert!(
+        imported
+            .layers
+            .iter()
+            .any(|l| l.layer_type == LayerType::Path && !l.path.is_empty())
+    );
 
     // Ensure imported layers pass full document schema validation!
     let mut doc = doc_with_scene("svg-scene");
@@ -1353,7 +1399,8 @@ fn update_layer_merges_axes_script_values_carries_presets_and_volume() {
     text.axes = Some(axes);
 
     let mut script = create_layer_with_id(LayerType::Script, "sc1");
-    script.script = Some("export default function setup() { return function draw() {}; }".to_string());
+    script.script =
+        Some("export default function setup() { return function draw() {}; }".to_string());
     script.inputs = Some(vec![
         json!({ "key": "speed", "type": "number", "min": 0, "max": 10 }),
         json!({ "key": "tint", "type": "color" }),
@@ -1481,7 +1528,8 @@ fn selection_transform_drag_and_fields_math() {
 
     let ids = vec!["r1".to_string(), "r2".to_string()];
     let targets = transform_targets(&doc.scenes[0].layers, &ids);
-    let sel_box = selection_box(&targets, &doc.scenes[0].layers, &doc.scenes, None).expect("sel_box");
+    let sel_box =
+        selection_box(&targets, &doc.scenes[0].layers, &doc.scenes, None).expect("sel_box");
     let scaled = selection_transform_from_fields(
         &doc.scenes[0].layers,
         &ids,
@@ -1615,10 +1663,12 @@ fn audio_ops_set_cues_add_captions_detect_beats_and_add_sequence() {
     assert!(cues.iter().any(|c| c.kind == kino_schema::CueKind::Beat));
     assert!(cues.iter().any(|c| c.kind == kino_schema::CueKind::Line));
     assert!(res.document.rhythm.is_some());
-    assert!(res.document.scenes[0]
-        .layers
-        .iter()
-        .any(|l| l.name == "Captions" && l.layer_type == LayerType::Group));
+    assert!(
+        res.document.scenes[0]
+            .layers
+            .iter()
+            .any(|l| l.name == "Captions" && l.layer_type == LayerType::Group)
+    );
     let seq = res
         .document
         .scenes
@@ -1626,9 +1676,21 @@ fn audio_ops_set_cues_add_captions_detect_beats_and_add_sequence() {
         .find(|s| s.id == "seq1")
         .expect("sequence scene");
     assert_eq!(seq.name, "Master Edit");
-    assert!(res.reports.iter().any(|r| r.operation_type == "add_captions"));
-    assert!(res.reports.iter().any(|r| r.operation_type == "detect_beats"));
-    assert!(res.reports.iter().any(|r| r.operation_type == "add_sequence"));
+    assert!(
+        res.reports
+            .iter()
+            .any(|r| r.operation_type == "add_captions")
+    );
+    assert!(
+        res.reports
+            .iter()
+            .any(|r| r.operation_type == "detect_beats")
+    );
+    assert!(
+        res.reports
+            .iter()
+            .any(|r| r.operation_type == "add_sequence")
+    );
 }
 
 #[test]
@@ -1749,7 +1811,11 @@ fn audio_ops_cut_speech_sync_clips_duck_audio_place_broll_and_keep_line() {
     .expect("sync_clips + place_broll + duck_audio + cut_speech + keep_line");
 
     assert!(res.reports.iter().any(|r| r.operation_type == "sync_clips"));
-    assert!(res.reports.iter().any(|r| r.operation_type == "place_broll"));
+    assert!(
+        res.reports
+            .iter()
+            .any(|r| r.operation_type == "place_broll")
+    );
     assert!(res.reports.iter().any(|r| r.operation_type == "duck_audio"));
     assert!(res.reports.iter().any(|r| r.operation_type == "cut_speech"));
     assert!(res.reports.iter().any(|r| r.operation_type == "keep_line"));
@@ -1865,14 +1931,18 @@ fn audio_ops_fit_music_place_sounds_song_move_and_piece_propagation() {
     .expect("fit_music + place_sounds + song_move");
 
     assert!(res.reports.iter().any(|r| r.operation_type == "fit_music"));
-    assert!(res.reports.iter().any(|r| r.operation_type == "place_sounds"));
+    assert!(
+        res.reports
+            .iter()
+            .any(|r| r.operation_type == "place_sounds")
+    );
     assert!(res.reports.iter().any(|r| r.operation_type == "song_move"));
-    assert!(res
-        .document
-        .scenes[0]
-        .layers
-        .iter()
-        .any(|l| l.id == "sfx-whoosh-1"));
+    assert!(
+        res.document.scenes[0]
+            .layers
+            .iter()
+            .any(|l| l.id == "sfx-whoosh-1")
+    );
 
     // Verify song_piece_operations propagates volume updates across split song pieces!
     let split_pieces: Vec<&Layer> = res.document.scenes[0]
@@ -1883,7 +1953,10 @@ fn audio_ops_fit_music_place_sounds_song_move_and_piece_propagation() {
                 || l.extra.get("fitMusic").and_then(serde_json::Value::as_str) == Some("song")
         })
         .collect();
-    assert!(split_pieces.len() >= 2, "expected gap move to split song into >= 2 pieces");
+    assert!(
+        split_pieces.len() >= 2,
+        "expected gap move to split song into >= 2 pieces"
+    );
 
     let updated = apply_operations(
         &res.document,

@@ -9,14 +9,14 @@ use std::collections::BTreeMap;
 
 use kino_schema::{Brand, Cue, CueKind, Rhythm};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::formats::{parse_format, safe_area, RectBox};
-use crate::looks::{
-    custom_anim, entrance_anim, hash_seed, kv_map, layers_to_add_ops, round_n, shape_layer_val,
-    style_for, text_layer_val, video_layer_val, ResolvedStyle,
-};
 use crate::BlocksError;
+use crate::formats::{RectBox, parse_format, safe_area};
+use crate::looks::{
+    ResolvedStyle, custom_anim, entrance_anim, hash_seed, kv_map, layers_to_add_ops, round_n,
+    shape_layer_val, style_for, text_layer_val, video_layer_val,
+};
 
 // ---------------------------------------------------------------------------
 // Data models
@@ -264,7 +264,12 @@ pub fn fit_box(src_w: f64, src_h: f64, frame_w: f64, frame_h: f64) -> RectBox {
     let scale = (frame_w / sw).min(frame_h / sh);
     let w = (sw * scale).round();
     let h = (sh * scale).round();
-    RectBox::new(((frame_w - w) * 0.5).round(), ((frame_h - h) * 0.5).round(), w, h)
+    RectBox::new(
+        ((frame_w - w) * 0.5).round(),
+        ((frame_h - h) * 0.5).round(),
+        w,
+        h,
+    )
 }
 
 /// Pick the highest-priority face box from `subjects`, if any.
@@ -400,7 +405,12 @@ pub fn subtitle_ranges(regions: &[BurnedRegion]) -> Vec<(f64, f64)> {
 }
 
 /// Scale & shift `box_rect` vertically to push a bottom burned-in band past the frame bottom edge.
-pub fn crop_past(box_rect: RectBox, frame_w: f64, frame_h: f64, bottom_band: f64) -> Option<RectBox> {
+pub fn crop_past(
+    box_rect: RectBox,
+    frame_w: f64,
+    frame_h: f64,
+    bottom_band: f64,
+) -> Option<RectBox> {
     if bottom_band <= 0.01 || bottom_band > 0.34 {
         return None;
     }
@@ -642,7 +652,11 @@ pub fn phrase_plan(
 
     while cur + pace.min_shot < total - 0.15 {
         let in_burst = bursts.iter().any(|&(bs, be)| cur >= bs && cur < be);
-        let step = if in_burst { pace.burst_shot } else { pace.target_shot };
+        let step = if in_burst {
+            pace.burst_shot
+        } else {
+            pace.target_shot
+        };
         let raw_next = (cur + step).min(total);
         if total - raw_next < pace.min_shot * 0.75 {
             break;
@@ -693,16 +707,27 @@ pub fn sentences(words: &[WordTiming], pause_gap: f64) -> Vec<(f64, f64, String)
 pub fn speech_span(words: &[WordTiming]) -> Option<(f64, f64)> {
     let first = words.first()?;
     let last = words.last()?;
-    Some((round_n(first.start, 3), round_n(last.end.max(first.start), 3)))
+    Some((
+        round_n(first.start, 3),
+        round_n(last.end.max(first.start), 3),
+    ))
 }
 
 /// Score and rank moments within a clip (higher energy + face + sharpness wins).
 pub fn rank_moments(moments: &[FootageMoment]) -> Vec<FootageMoment> {
     let score = |m: &FootageMoment| -> f64 {
-        m.energy * 0.35 + m.motion * 0.25 + m.face_score * 0.2 + m.speech_score * 0.1 + m.sharpness * 0.1
+        m.energy * 0.35
+            + m.motion * 0.25
+            + m.face_score * 0.2
+            + m.speech_score * 0.1
+            + m.sharpness * 0.1
     };
     let mut ranked = moments.to_vec();
-    ranked.sort_by(|a, b| score(b).total_cmp(&score(a)).then_with(|| a.start.total_cmp(&b.start)));
+    ranked.sort_by(|a, b| {
+        score(b)
+            .total_cmp(&score(a))
+            .then_with(|| a.start.total_cmp(&b.start))
+    });
     ranked
 }
 
@@ -792,10 +817,14 @@ pub fn compose_footage(input: &FootagePlanInput) -> Result<FootageEditResult, Bl
     let frame_w = format.width as f64;
     let frame_h = format.height as f64;
     let look_name = edit_style(input.look.as_deref(), input.pace.as_deref());
-    let seed = input
-        .seed
-        .unwrap_or_else(|| hash_seed(&scene_id, 101));
-    let style = style_for(Some(&look_name), input.brand.as_ref(), frame_w, frame_h, seed)?;
+    let seed = input.seed.unwrap_or_else(|| hash_seed(&scene_id, 101));
+    let style = style_for(
+        Some(&look_name),
+        input.brand.as_ref(),
+        frame_w,
+        frame_h,
+        seed,
+    )?;
     let crop_burned = input.crop_burned.unwrap_or(true);
 
     let total_clip_dur: f64 = input.clips.iter().map(|c| c.duration.max(0.5)).sum();
@@ -838,8 +867,14 @@ pub fn compose_footage(input: &FootagePlanInput) -> Result<FootageEditResult, Bl
         }
     }
 
-    let opening_len: f64 = opening_cards.iter().map(|c| c.duration.unwrap_or(1.6)).sum();
-    let closing_len: f64 = closing_cards.iter().map(|c| c.duration.unwrap_or(1.8)).sum();
+    let opening_len: f64 = opening_cards
+        .iter()
+        .map(|c| c.duration.unwrap_or(1.6))
+        .sum();
+    let closing_len: f64 = closing_cards
+        .iter()
+        .map(|c| c.duration.unwrap_or(1.8))
+        .sum();
     let middle_len: f64 = middle_cards.iter().map(|c| c.duration.unwrap_or(1.4)).sum();
     let footage_span = (target_dur - opening_len - closing_len - middle_len).max(1.0);
 
@@ -1031,8 +1066,16 @@ pub fn footage_cues(shots: &[PlannedShot], beats: &[f64]) -> Vec<Cue> {
             time: s.start,
             kind: CueKind::Marker,
             layer: if is_clip { Some(s.id.clone()) } else { None },
-            media: if is_clip { Some(s.media_in.unwrap_or(0.0)) } else { None },
-            weight: Some(if s.snapped_to_impact.unwrap_or(false) { 1.0 } else { 0.7 }),
+            media: if is_clip {
+                Some(s.media_in.unwrap_or(0.0))
+            } else {
+                None
+            },
+            weight: Some(if s.snapped_to_impact.unwrap_or(false) {
+                1.0
+            } else {
+                0.7
+            }),
             band: None,
             rank: None,
             downbeat: None,
@@ -1075,7 +1118,9 @@ pub fn footage_ops(
 
     for s in shots {
         if s.kind == "clip" {
-            let box_rect = s.layout.unwrap_or_else(|| RectBox::new(0.0, 0.0, frame_w, frame_h));
+            let box_rect = s
+                .layout
+                .unwrap_or_else(|| RectBox::new(0.0, 0.0, frame_w, frame_h));
             let src = s.src.as_deref().unwrap_or("clip.mp4");
             let mut anims = Vec::new();
             // Hide video layer before start and after end so seam-locked cuts are razor clean
@@ -1126,7 +1171,9 @@ pub fn footage_ops(
                     &format!("{}-ln-in", s.id),
                     "Line Rise",
                     s.start,
-                    (style.motion.enter_duration * 0.7).min(s.duration * 0.5).max(0.12),
+                    (style.motion.enter_duration * 0.7)
+                        .min(s.duration * 0.5)
+                        .max(0.12),
                     &style.motion.enter_ease,
                     kv_map(&[("opacity", json!(0.0)), ("y", json!(cap_box.y + 20.0))]),
                     kv_map(&[("opacity", json!(1.0)), ("y", json!(cap_box.y))]),

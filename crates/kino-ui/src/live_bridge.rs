@@ -468,7 +468,9 @@ impl BridgeRuntimeState {
         let snap = CachedStorageSnapshot {
             measured_at: Instant::now(),
             storage_bytes: directory_size_bytes(data_dir),
-            preview_cache_used_bytes: directory_size_bytes(&data_dir.join("cache").join("segments")),
+            preview_cache_used_bytes: directory_size_bytes(
+                &data_dir.join("cache").join("segments"),
+            ),
             frame_cache_used_bytes: directory_size_bytes(&data_dir.join("cache").join("flow")),
             render_cache_used_bytes: directory_size_bytes(&data_dir.join("renders")),
             installed_stage_packs: scan_installed_stage_packs(data_dir),
@@ -481,7 +483,11 @@ impl BridgeRuntimeState {
         snap
     }
 
-    fn get_cached_project_dims(&self, project_id: &str, rev: u64) -> Option<&CachedProjectDimensions> {
+    fn get_cached_project_dims(
+        &self,
+        project_id: &str,
+        rev: u64,
+    ) -> Option<&CachedProjectDimensions> {
         self.project_meta_cache
             .get(project_id)
             .filter(|entry| entry.rev == rev)
@@ -759,12 +765,17 @@ pub async fn build_workspace_snapshot(
 /// Maps a persisted `Document` + revision into `ProjectMeta`.
 pub fn project_meta_from_document(doc: &Document, rev: u64) -> ProjectMeta {
     let scene = doc.scenes.first();
-    let width = scene.map(|s| s.width.round().max(1.0) as u32).unwrap_or(1920);
+    let width = scene
+        .map(|s| s.width.round().max(1.0) as u32)
+        .unwrap_or(1920);
     let height = scene
         .map(|s| s.height.round().max(1.0) as u32)
         .unwrap_or(1080);
     let duration_secs = scene.map(|s| s.duration.max(0.1)).unwrap_or(1.0);
-    let fps = doc.fps.map(|f| f.as_f64().round().max(1.0) as u32).unwrap_or(30);
+    let fps = doc
+        .fps
+        .map(|f| f.as_f64().round().max(1.0) as u32)
+        .unwrap_or(30);
     let aspect_label = format_aspect_label(width, height);
 
     ProjectMeta {
@@ -815,7 +826,8 @@ pub fn timeline_layers_from_document(doc: &Document) -> Vec<TimelineLayer> {
             } else {
                 scene_dur
             };
-            let end_secs = (start_secs + dur).clamp(start_secs + 0.05, scene_dur.max(start_secs + 0.05));
+            let end_secs =
+                (start_secs + dur).clamp(start_secs + 0.05, scene_dur.max(start_secs + 0.05));
             TimelineLayer {
                 id: layer.id.clone(),
                 name: if layer.name.trim().is_empty() {
@@ -974,7 +986,11 @@ fn forward_render_event(
                     message: format!("Render failed: {err}"),
                 },
             );
-            push_event(queue, notify, LiveEvent::ErrorFlash(format!("Render failed: {err}")));
+            push_event(
+                queue,
+                notify,
+                LiveEvent::ErrorFlash(format!("Render failed: {err}")),
+            );
         }
         "render_cancelled" => {
             push_event(
@@ -1236,10 +1252,7 @@ async fn handle_ui_command(
                     push_event(
                         queue,
                         notify,
-                        LiveEvent::StatusFlash(format!(
-                            "Restored \"{}\".",
-                            restored.document.name
-                        )),
+                        LiveEvent::StatusFlash(format!("Restored \"{}\".", restored.document.name)),
                     );
                 }
                 Err(err) => {
@@ -1261,7 +1274,9 @@ async fn handle_ui_command(
                 push_event(
                     queue,
                     notify,
-                    LiveEvent::ErrorFlash("Create or open a video before sending a message.".to_string()),
+                    LiveEvent::ErrorFlash(
+                        "Create or open a video before sending a message.".to_string(),
+                    ),
                 );
                 return;
             };
@@ -1396,7 +1411,11 @@ async fn handle_ui_command(
                         queue,
                         notify,
                         LiveEvent::RenderProgress(ActiveRender {
-                            format_label: format!("{} {}", qual_label(&qual), fmt.to_ascii_uppercase()),
+                            format_label: format!(
+                                "{} {}",
+                                qual_label(&qual),
+                                fmt.to_ascii_uppercase()
+                            ),
                             progress_pct: 10,
                             eta_label: eta,
                         }),
@@ -1541,7 +1560,9 @@ async fn handle_ui_command(
                 push_event(
                     queue,
                     notify,
-                    LiveEvent::ErrorFlash("Open a project before creating a share link.".to_string()),
+                    LiveEvent::ErrorFlash(
+                        "Open a project before creating a share link.".to_string(),
+                    ),
                 );
                 return;
             };
@@ -1555,7 +1576,11 @@ async fn handle_ui_command(
             } else {
                 label.trim().chars().take(100).collect()
             };
-            match service.shares().create(&pid, access_role, &clean_label).await {
+            match service
+                .shares()
+                .create(&pid, access_role, &clean_label)
+                .await
+            {
                 Ok(created) => {
                     let origin = runtime_origin(&service.config().data_dir);
                     let url = format!("{origin}/?project={pid}#share={}", created.token);
@@ -1567,7 +1592,10 @@ async fn handle_ui_command(
                     push_event(
                         queue,
                         notify,
-                        LiveEvent::StatusFlash(format!("Created share link \"{}\".", created.grant.label)),
+                        LiveEvent::StatusFlash(format!(
+                            "Created share link \"{}\".",
+                            created.grant.label
+                        )),
                     );
                 }
                 Err(err) => {
@@ -1808,7 +1836,10 @@ async fn handle_ui_command(
                     push_event(
                         queue,
                         notify,
-                        LiveEvent::StatusFlash(format!("Revealed {} in Finder.", resolved.display())),
+                        LiveEvent::StatusFlash(format!(
+                            "Revealed {} in Finder.",
+                            resolved.display()
+                        )),
                     );
                 }
                 Err(err) => {
@@ -1828,11 +1859,15 @@ async fn handle_ui_command(
             let mut total_bytes = 0u64;
 
             for report in [
-                pruner.prune_flow(Some(0), Some(0), now_ms).unwrap_or_default(),
+                pruner
+                    .prune_flow(Some(0), Some(0), now_ms)
+                    .unwrap_or_default(),
                 pruner
                     .prune_check_proxy(Some(0), Some(0), now_ms)
                     .unwrap_or_default(),
-                pruner.prune_look(Some(0), Some(0), now_ms).unwrap_or_default(),
+                pruner
+                    .prune_look(Some(0), Some(0), now_ms)
+                    .unwrap_or_default(),
                 pruner.prune_posters(Some(0), now_ms).unwrap_or_default(),
                 pruner.prune_renders(&DraftRenderPruneOptions {
                     limit_bytes: 0,
@@ -2297,7 +2332,8 @@ async fn build_workspace_snapshot_inner(
         .await
         .unwrap_or_default();
 
-    let mut projects: Vec<ProjectMeta> = Vec::with_capacity(active_summaries.len() + trashed_summaries.len());
+    let mut projects: Vec<ProjectMeta> =
+        Vec::with_capacity(active_summaries.len() + trashed_summaries.len());
     for (idx, summary) in active_summaries.iter().enumerate() {
         let mut meta = ProjectMeta {
             id: summary.id.clone(),
@@ -2518,7 +2554,11 @@ async fn build_workspace_snapshot_inner(
     };
 
     let stop_enabled = |key: &str| {
-        dash_settings.approvals.get(key).copied().unwrap_or(ApprovalPolicy::Ask)
+        dash_settings
+            .approvals
+            .get(key)
+            .copied()
+            .unwrap_or(ApprovalPolicy::Ask)
             == ApprovalPolicy::Ask
     };
 
@@ -2631,14 +2671,8 @@ async fn run_readonly_checks(service: &AgentService, project_id: &str) -> Vec<Qu
                 "warn" | "warning" => CheckSeverity::Warning,
                 _ => CheckSeverity::Ok,
             };
-            let rule = f
-                .get("rule")
-                .and_then(Value::as_str)
-                .unwrap_or("check");
-            let message = f
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let rule = f.get("rule").and_then(Value::as_str).unwrap_or("check");
+            let message = f.get("message").and_then(Value::as_str).unwrap_or("");
             let at = f.get("at").and_then(Value::as_f64).unwrap_or(0.0);
             QualityCheck {
                 id: format!("chk-{idx}-{rule}"),
@@ -2753,10 +2787,7 @@ fn project_open_decision(
                 arr.iter()
                     .enumerate()
                     .map(|(idx, item)| {
-                        let letter_str = item
-                            .get("letter")
-                            .and_then(Value::as_str)
-                            .unwrap_or("A");
+                        let letter_str = item.get("letter").and_then(Value::as_str).unwrap_or("A");
                         let letter = letter_str.chars().next().unwrap_or('A');
                         let title = item
                             .get("name")
@@ -2883,10 +2914,7 @@ fn project_chat_messages(
             .and_then(Value::as_str)
             .unwrap_or("You")
             .to_string();
-        let created = note
-            .get("createdAt")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let created = note.get("createdAt").and_then(Value::as_str).unwrap_or("");
         let tagged = format!("[{}] {}", format_short_time(frame_time), text);
         if let Some(existing) = out.iter_mut().find(|m| m.text == tagged) {
             existing.frame_time_secs = Some(frame_time);
@@ -3214,8 +3242,16 @@ fn extract_plan_steps(state: &AgentState) -> Vec<String> {
         .filter_map(|step| {
             step.as_str()
                 .map(ToString::to_string)
-                .or_else(|| step.get("text").and_then(Value::as_str).map(ToString::to_string))
-                .or_else(|| step.get("title").and_then(Value::as_str).map(ToString::to_string))
+                .or_else(|| {
+                    step.get("text")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                })
+                .or_else(|| {
+                    step.get("title")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                })
         })
         .collect()
 }
@@ -3339,10 +3375,7 @@ fn project_viewer_comments(agent_state: &AgentState) -> Vec<ViewerComment> {
         .collect()
 }
 
-fn project_studio_references(
-    service: &AgentService,
-    project_id: &str,
-) -> Vec<StudioReferenceItem> {
+fn project_studio_references(service: &AgentService, project_id: &str) -> Vec<StudioReferenceItem> {
     let Ok(records) = service.media().read_all_records() else {
         return Vec::new();
     };
@@ -3517,7 +3550,12 @@ fn build_synced_settings(
     s.skip_sound_under = dash.limits.skip_sound_under as u32;
 
     let pol_str = |key: &str| -> String {
-        match dash.approvals.get(key).copied().unwrap_or(ApprovalPolicy::Ask) {
+        match dash
+            .approvals
+            .get(key)
+            .copied()
+            .unwrap_or(ApprovalPolicy::Ask)
+        {
             ApprovalPolicy::Allow => "allow",
             ApprovalPolicy::Deny => "deny",
             ApprovalPolicy::Ask => "ask",
@@ -3623,17 +3661,22 @@ fn apply_ui_settings_to_schema(ui: &SettingsState, dst: &mut kino_schema::Dashbo
     };
     dst.channels = ui.channels_enabled;
 
-    let set_stop = |map: &mut std::collections::BTreeMap<String, ApprovalPolicy>, key: &str, on: bool| {
-        map.insert(
-            key.to_string(),
-            if on {
-                ApprovalPolicy::Ask
-            } else {
-                ApprovalPolicy::Allow
-            },
-        );
-    };
-    set_stop(&mut dst.approvals, "checkpoint-board", ui.stop_on_storyboard);
+    let set_stop =
+        |map: &mut std::collections::BTreeMap<String, ApprovalPolicy>, key: &str, on: bool| {
+            map.insert(
+                key.to_string(),
+                if on {
+                    ApprovalPolicy::Ask
+                } else {
+                    ApprovalPolicy::Allow
+                },
+            );
+        };
+    set_stop(
+        &mut dst.approvals,
+        "checkpoint-board",
+        ui.stop_on_storyboard,
+    );
     set_stop(&mut dst.approvals, "checkpoint-rough", ui.stop_on_rough_cut);
     set_stop(&mut dst.approvals, "checkpoint-color", ui.stop_on_color);
     set_stop(&mut dst.approvals, "checkpoint-sound", ui.stop_on_sound);
@@ -3643,13 +3686,32 @@ fn apply_ui_settings_to_schema(ui: &SettingsState, dst: &mut kino_schema::Dashbo
         "deny" => ApprovalPolicy::Deny,
         _ => ApprovalPolicy::Ask,
     };
-    dst.approvals.insert("final-render".to_string(), parse_pol(&ui.approval_final_render));
-    dst.approvals.insert("large-import".to_string(), parse_pol(&ui.approval_large_import));
-    dst.approvals.insert("delete-scene".to_string(), parse_pol(&ui.approval_delete_scene));
-    dst.approvals.insert("delete-project".to_string(), parse_pol(&ui.approval_delete_project));
-    dst.approvals.insert("overwrite-export".to_string(), parse_pol(&ui.approval_overwrite_export));
-    dst.approvals.insert("share-link".to_string(), parse_pol(&ui.approval_share_link));
-    dst.approvals.insert("crew-budget".to_string(), parse_pol(&ui.approval_crew_budget));
+    dst.approvals.insert(
+        "final-render".to_string(),
+        parse_pol(&ui.approval_final_render),
+    );
+    dst.approvals.insert(
+        "large-import".to_string(),
+        parse_pol(&ui.approval_large_import),
+    );
+    dst.approvals.insert(
+        "delete-scene".to_string(),
+        parse_pol(&ui.approval_delete_scene),
+    );
+    dst.approvals.insert(
+        "delete-project".to_string(),
+        parse_pol(&ui.approval_delete_project),
+    );
+    dst.approvals.insert(
+        "overwrite-export".to_string(),
+        parse_pol(&ui.approval_overwrite_export),
+    );
+    dst.approvals
+        .insert("share-link".to_string(), parse_pol(&ui.approval_share_link));
+    dst.approvals.insert(
+        "crew-budget".to_string(),
+        parse_pol(&ui.approval_crew_budget),
+    );
 
     dst.limits.skip_board_under = u64::from(ui.skip_board_under).min(3600);
     dst.limits.skip_rough_under = u64::from(ui.skip_rough_under).min(3600);
@@ -3666,7 +3728,8 @@ fn apply_ui_settings_to_schema(ui: &SettingsState, dst: &mut kino_schema::Dashbo
     };
     dst.exports.aspect = ui.export_aspect.clone();
     dst.exports.resolution = ui.export_resolution.clone();
-    dst.exports.fps = FrameRate::from_f64(f64::from(ui.export_fps.max(1))).unwrap_or(FrameRate::FPS_30);
+    dst.exports.fps =
+        FrameRate::from_f64(f64::from(ui.export_fps.max(1))).unwrap_or(FrameRate::FPS_30);
     dst.exports.folder = ui.export_folder.clone();
     dst.exports.video_quality = match ui.export_quality.to_ascii_lowercase().as_str() {
         "small" | "smaller" => VideoQuality::Small,
@@ -3718,8 +3781,8 @@ fn install_stage_theme_from_folder(data_dir: &Path, src: &Path) -> Result<String
     let manifest_path = src.join("manifest.json");
     let raw = fs::read_to_string(&manifest_path)
         .map_err(|_| "That folder does not contain a manifest.json file.".to_string())?;
-    let val: Value = serde_json::from_str(&raw)
-        .map_err(|e| format!("Invalid manifest.json: {e}"))?;
+    let val: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid manifest.json: {e}"))?;
     let id = val
         .get("id")
         .and_then(Value::as_str)
@@ -3807,13 +3870,23 @@ fn clear_cache_target(data_dir: &Path, target: &str) -> (usize, u64) {
 
     match target {
         "preview" | "previews" => {
-            clear_dir_files(&data_dir.join("cache").join("segments"), &mut files, &mut bytes);
+            clear_dir_files(
+                &data_dir.join("cache").join("segments"),
+                &mut files,
+                &mut bytes,
+            );
         }
         "frame" | "frames" => {
             for report in [
-                pruner.prune_flow(Some(0), Some(0), now_ms).unwrap_or_default(),
-                pruner.prune_check_proxy(Some(0), Some(0), now_ms).unwrap_or_default(),
-                pruner.prune_look(Some(0), Some(0), now_ms).unwrap_or_default(),
+                pruner
+                    .prune_flow(Some(0), Some(0), now_ms)
+                    .unwrap_or_default(),
+                pruner
+                    .prune_check_proxy(Some(0), Some(0), now_ms)
+                    .unwrap_or_default(),
+                pruner
+                    .prune_look(Some(0), Some(0), now_ms)
+                    .unwrap_or_default(),
                 pruner.prune_posters(Some(0), now_ms).unwrap_or_default(),
             ] {
                 files = files.saturating_add(report.count);
@@ -3830,9 +3903,15 @@ fn clear_cache_target(data_dir: &Path, target: &str) -> (usize, u64) {
         }
         _ => {
             for report in [
-                pruner.prune_flow(Some(0), Some(0), now_ms).unwrap_or_default(),
-                pruner.prune_check_proxy(Some(0), Some(0), now_ms).unwrap_or_default(),
-                pruner.prune_look(Some(0), Some(0), now_ms).unwrap_or_default(),
+                pruner
+                    .prune_flow(Some(0), Some(0), now_ms)
+                    .unwrap_or_default(),
+                pruner
+                    .prune_check_proxy(Some(0), Some(0), now_ms)
+                    .unwrap_or_default(),
+                pruner
+                    .prune_look(Some(0), Some(0), now_ms)
+                    .unwrap_or_default(),
                 pruner.prune_posters(Some(0), now_ms).unwrap_or_default(),
                 pruner.prune_renders(&DraftRenderPruneOptions {
                     limit_bytes: 0,
@@ -3842,7 +3921,11 @@ fn clear_cache_target(data_dir: &Path, target: &str) -> (usize, u64) {
                 files = files.saturating_add(report.count);
                 bytes = bytes.saturating_add(report.bytes);
             }
-            clear_dir_files(&data_dir.join("cache").join("segments"), &mut files, &mut bytes);
+            clear_dir_files(
+                &data_dir.join("cache").join("segments"),
+                &mut files,
+                &mut bytes,
+            );
         }
     }
     (files, bytes)
@@ -4183,7 +4266,8 @@ mod tests {
         cfg.no_outside = true;
         let service = Arc::new(AgentService::open(cfg).expect("open AgentService"));
 
-        let bridge = LiveDesktopBridge::start(Arc::clone(&service), tokio::runtime::Handle::current());
+        let bridge =
+            LiveDesktopBridge::start(Arc::clone(&service), tokio::runtime::Handle::current());
         let mut wake = bridge.subscribe_wake();
 
         // 1. Create a real project from a prompt.
@@ -4276,14 +4360,20 @@ mod tests {
                 && p.scrim_pct == 34
         })
         .await;
-        assert_eq!(patch_appearance.persisted_theme_mode, Some(ThemeMode::Light));
+        assert_eq!(
+            patch_appearance.persisted_theme_mode,
+            Some(ThemeMode::Light)
+        );
 
         let reopened = AgentService::open(ServiceConfig::new(&temp.path)).expect("reopen");
         let persisted = reopened.dashboard_state().settings();
         assert_eq!(persisted.appearance.pinned_stage_id, "mist-pine");
         assert_eq!(persisted.appearance.dock_layout, DockLayoutId::SplitIslands);
         assert_eq!(persisted.appearance.scrim_opacity, 34);
-        assert_eq!(read_persisted_theme_mode(&temp.path), Some(ThemeMode::Light));
+        assert_eq!(
+            read_persisted_theme_mode(&temp.path),
+            Some(ThemeMode::Light)
+        );
 
         // 7. Create and revoke a real share link.
         bridge.send(UiCommand::CreateShare {
@@ -4333,24 +4423,35 @@ mod tests {
         bridge.send(UiCommand::TrashProject {
             project_id: pid.clone(),
         });
-        let (patch_trashed, doc_trashed) =
-            wait_for_sync_until(&bridge, &mut wake, |p, d| {
-                d.is_none() && p.projects.iter().any(|item| item.id == pid && item.trashed)
-            })
-            .await;
+        let (patch_trashed, doc_trashed) = wait_for_sync_until(&bridge, &mut wake, |p, d| {
+            d.is_none() && p.projects.iter().any(|item| item.id == pid && item.trashed)
+        })
+        .await;
         assert!(doc_trashed.is_none());
-        assert!(patch_trashed.projects.iter().any(|p| p.id == pid && p.trashed));
+        assert!(
+            patch_trashed
+                .projects
+                .iter()
+                .any(|p| p.id == pid && p.trashed)
+        );
 
         bridge.send(UiCommand::RestoreProject {
             project_id: pid.clone(),
         });
-        let (patch_restored, doc_restored) =
-            wait_for_sync_until(&bridge, &mut wake, |p, d| {
-                d.is_some() && p.projects.iter().any(|item| item.id == pid && !item.trashed)
-            })
-            .await;
+        let (patch_restored, doc_restored) = wait_for_sync_until(&bridge, &mut wake, |p, d| {
+            d.is_some()
+                && p.projects
+                    .iter()
+                    .any(|item| item.id == pid && !item.trashed)
+        })
+        .await;
         assert!(doc_restored.is_some());
-        assert!(patch_restored.projects.iter().any(|p| p.id == pid && !p.trashed));
+        assert!(
+            patch_restored
+                .projects
+                .iter()
+                .any(|p| p.id == pid && !p.trashed)
+        );
     }
 
     #[test]
@@ -4436,7 +4537,8 @@ mod tests {
         cfg.no_outside = true;
         let service = Arc::new(AgentService::open(cfg).expect("open AgentService"));
 
-        let bridge = LiveDesktopBridge::start(Arc::clone(&service), tokio::runtime::Handle::current());
+        let bridge =
+            LiveDesktopBridge::start(Arc::clone(&service), tokio::runtime::Handle::current());
         let mut wake = bridge.subscribe_wake();
 
         let settings = SettingsState {
@@ -4449,10 +4551,8 @@ mod tests {
         bridge.send(UiCommand::SaveSettings {
             settings: Box::new(settings),
         });
-        let (patch, _) = wait_for_sync_until(&bridge, &mut wake, |p, _| {
-            p.stage_theme_id == "mist-pine"
-        })
-        .await;
+        let (patch, _) =
+            wait_for_sync_until(&bridge, &mut wake, |p, _| p.stage_theme_id == "mist-pine").await;
         assert_eq!(patch.stage_theme_id, "mist-pine");
         assert_eq!(patch.synced_settings.stage_theme_id, "mist-pine");
         assert_eq!(patch.synced_settings.pinned_stage_id, "rain-glass");

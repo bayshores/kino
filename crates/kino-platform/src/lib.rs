@@ -49,9 +49,7 @@ pub use a11y::{
     DisplayAccessibilityMonitor, DisplayAccessibilityState, LiveRegionElement, PresenceAnnouncer,
     post_voiceover_announcement, read_display_accessibility, sync_gpui_reduce_motion,
 };
-pub use fonts::{
-    DashboardFonts, LoadedFontsReport, register_bundled_fonts, register_font_bytes,
-};
+pub use fonts::{DashboardFonts, LoadedFontsReport, register_bundled_fonts, register_font_bytes};
 pub use helpers::{
     CancellationToken, CutoutHelper, FramesHelper, FramesProcessRequest, HelperDiscovery,
     HelperKind, HelperStaleness, MeasureHelper, MeasureJobs, RecorderHelper, VoiceHelper,
@@ -62,10 +60,10 @@ pub use script_host::{
     ScriptHostConfig, WkWebViewScriptHost,
 };
 pub use shell::{
-    AgentAppKind, DesktopLink, InstanceLock, ProjectLink, WindowSurfaceMaterial,
-    desktop_link_url, format_dock_badge, is_allowed_external_url, is_outside_blocked,
-    launch_agent_sign_in, open_external_url, parse_desktop_link, resolve_window_material,
-    reveal_in_finder, set_dock_badge, supports_liquid_glass, write_agent_sign_in_script,
+    AgentAppKind, DesktopLink, InstanceLock, ProjectLink, WindowSurfaceMaterial, desktop_link_url,
+    format_dock_badge, is_allowed_external_url, is_outside_blocked, launch_agent_sign_in,
+    open_external_url, parse_desktop_link, resolve_window_material, reveal_in_finder,
+    set_dock_badge, supports_liquid_glass, write_agent_sign_in_script,
 };
 pub use updater::{
     AUTO_CHECK_SETTING_KEY, DEFAULT_STARTUP_DELAY_MS, SparkleFeedConfig, SparkleUpdater,

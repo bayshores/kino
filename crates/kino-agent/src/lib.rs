@@ -33,14 +33,14 @@ use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::Utc;
-use kino_quality::{check_scene, CheckContext, CheckOptions, CheckReport};
+use kino_quality::{CheckContext, CheckOptions, CheckReport, check_scene};
 use kino_schema::{Document, Scene};
 use kino_store::{
     AgentStateStore, CurrentProjectStore, DashboardStateStore, HouseMemory, MediaLibrary,
     PieceStore, ShareStore, Store, TasteLog,
 };
 use serde_json::Value;
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{RwLock, broadcast};
 
 pub use types::{AgentError, CallerContext, ServiceConfig, ToolResponse, ToolVerb};
 
@@ -337,7 +337,10 @@ impl AgentService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kino_schema::{create_document, Board, BoardCrop, BoardFollow, BoardInPoint, BoardPacing, BoardShot, BoardSound, BoardSubject, BoardText};
+    use kino_schema::{
+        Board, BoardCrop, BoardFollow, BoardInPoint, BoardPacing, BoardShot, BoardSound,
+        BoardSubject, BoardText, create_document,
+    };
     use kino_store::global_perf_counters;
     use serde_json::json;
     use std::path::PathBuf;
@@ -511,7 +514,12 @@ mod tests {
             .await
             .expect("history diff");
         assert!(h_diff.ok);
-        assert!(!h_diff.data["diff"]["layersAdded"].as_array().unwrap().is_empty());
+        assert!(
+            !h_diff.data["diff"]["layersAdded"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
 
         let h_undo = svc
             .call(
@@ -645,7 +653,13 @@ mod tests {
         let stop = svc
             .agent_state()
             .update(&pid, |draft| {
-                stops::ask_stop(draft, stops::StopKind::Board, "Approve storyboard?", 1, None)
+                stops::ask_stop(
+                    draft,
+                    stops::StopKind::Board,
+                    "Approve storyboard?",
+                    1,
+                    None,
+                )
             })
             .await
             .expect("ask stop");
@@ -665,7 +679,13 @@ mod tests {
         // Answering the stop unblocks edits.
         svc.agent_state()
             .update(&pid, |draft| {
-                stops::answer_stop(draft, Some("C1"), stops::StopDecision::Approve, Some("looks great"), "dashboard")
+                stops::answer_stop(
+                    draft,
+                    Some("C1"),
+                    stops::StopDecision::Approve,
+                    Some("looks great"),
+                    "dashboard",
+                )
             })
             .await
             .expect("answer stop")
@@ -881,7 +901,10 @@ mod tests {
             (ToolVerb::Status, json!({ "project": pid })),
             (ToolVerb::Inspect, json!({ "project": pid })),
             (ToolVerb::Check, json!({ "project": pid })),
-            (ToolVerb::History, json!({ "project": pid, "action": "list" })),
+            (
+                ToolVerb::History,
+                json!({ "project": pid, "action": "list" }),
+            ),
         ] {
             let before = global_perf_counters().snapshot();
             let resp = svc
@@ -892,7 +915,8 @@ mod tests {
             let after = global_perf_counters().snapshot();
             let delta = after.delta(&before);
             assert_eq!(
-                delta.store_writes, 0,
+                delta.store_writes,
+                0,
                 "{} must not write store.json",
                 verb.as_str()
             );
@@ -916,7 +940,10 @@ mod tests {
             .expect("edit");
         assert!(edit_resp.ok);
         let edit_delta = global_perf_counters().snapshot().delta(&before_edit);
-        assert_eq!(edit_delta.store_writes, 1, "edit must write store.json once");
+        assert_eq!(
+            edit_delta.store_writes, 1,
+            "edit must write store.json once"
+        );
         assert!(
             edit_delta.state_writes <= 2,
             "edit wrote agent state {} times (budget <= 2)",
@@ -930,7 +957,11 @@ mod tests {
         let resp = ToolResponse::ok(json!({}), huge);
         let bounded = service::enforce_token_budget(resp);
         assert!(bounded.text.len() <= service::MAX_RESPONSE_BYTES);
-        assert!(bounded.text.contains("truncated to stay within 8,000-token budget"));
+        assert!(
+            bounded
+                .text
+                .contains("truncated to stay within 8,000-token budget")
+        );
     }
 
     #[tokio::test]
@@ -957,15 +988,28 @@ mod tests {
             .expect("add cta");
         assert!(ed.ok, "{}", ed.text);
 
-        let entry = svc.store().get_project_readonly(&pid).await.unwrap().unwrap();
+        let entry = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap();
         let state = svc.agent_state().read(&pid).await.unwrap();
         let resolver = refs::RefResolver::new(&entry.document, &state.codes);
 
         // Short code s1, L1, A1 and layer.job ("cta.in") all resolve cleanly.
-        assert_eq!(resolver.resolve("s1", refs::RefKind::Scene).unwrap(), entry.document.scenes[0].id);
+        assert_eq!(
+            resolver.resolve("s1", refs::RefKind::Scene).unwrap(),
+            entry.document.scenes[0].id
+        );
         assert_eq!(resolver.resolve("L1", refs::RefKind::Layer).unwrap(), "cta");
-        let anim_id = resolver.resolve("cta.in", refs::RefKind::Animation).unwrap();
-        assert_eq!(resolver.resolve("A1", refs::RefKind::Animation).unwrap(), anim_id);
+        let anim_id = resolver
+            .resolve("cta.in", refs::RefKind::Animation)
+            .unwrap();
+        assert_eq!(
+            resolver.resolve("A1", refs::RefKind::Animation).unwrap(),
+            anim_id
+        );
 
         // Deleting L1 moves its short code into `gone` without reusing L1 for the next layer.
         let del = svc
@@ -984,9 +1028,17 @@ mod tests {
             .expect("delete and add");
         assert!(del.ok);
         let state2 = svc.agent_state().read(&pid).await.unwrap();
-        assert_eq!(state2.codes.by_id.get("card2").map(String::as_str), Some("L2"));
         assert_eq!(
-            state2.codes.gone.as_ref().and_then(|g| g.get("cta")).map(String::as_str),
+            state2.codes.by_id.get("card2").map(String::as_str),
+            Some("L2")
+        );
+        assert_eq!(
+            state2
+                .codes
+                .gone
+                .as_ref()
+                .and_then(|g| g.get("cta"))
+                .map(String::as_str),
             Some("L1")
         );
     }
@@ -1028,7 +1080,12 @@ mod tests {
         assert!(concurrent.ok);
         assert_eq!(concurrent.data["rev"], 3);
         assert_eq!(concurrent.data["merged"], true);
-        let final_doc = svc.store().get_project_readonly(&pid).await.unwrap().unwrap();
+        let final_doc = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap();
         let ids: Vec<&str> = final_doc.document.scenes[0]
             .layers
             .iter()
@@ -1109,16 +1166,61 @@ mod tests {
 
         let project = "perf-0";
         // Warmup once per verb.
-        assert!(svc.call(ToolVerb::Status, json!({ "project": project }), caller.clone()).await.unwrap().ok);
-        assert!(svc.call(ToolVerb::Inspect, json!({ "project": project, "targets": ["s1"] }), caller.clone()).await.unwrap().ok);
-        assert!(svc.call(ToolVerb::Check, json!({ "project": project, "pixels": false }), caller.clone()).await.unwrap().ok);
+        assert!(
+            svc.call(
+                ToolVerb::Status,
+                json!({ "project": project }),
+                caller.clone()
+            )
+            .await
+            .unwrap()
+            .ok
+        );
+        assert!(
+            svc.call(
+                ToolVerb::Inspect,
+                json!({ "project": project, "targets": ["s1"] }),
+                caller.clone()
+            )
+            .await
+            .unwrap()
+            .ok
+        );
+        assert!(
+            svc.call(
+                ToolVerb::Check,
+                json!({ "project": project, "pixels": false }),
+                caller.clone()
+            )
+            .await
+            .unwrap()
+            .ok
+        );
         assert!(svc.call(ToolVerb::Edit, json!({ "project": project, "ops": [{ "op": "update_layer", "layer": "layer 1", "properties": { "x": 299 } }] }), caller.clone()).await.unwrap().ok);
 
         // Verify store.json & state write counts against tests/perf-budget.json.
         for (verb, payload, exp_store_writes, exp_doc_texts, max_state_writes) in [
-            (ToolVerb::Status, json!({ "project": project }), 0u64, 0u64, 1u64),
-            (ToolVerb::Inspect, json!({ "project": project, "targets": ["s1"] }), 0, 0, 1),
-            (ToolVerb::Check, json!({ "project": project, "pixels": false }), 0, 0, 1),
+            (
+                ToolVerb::Status,
+                json!({ "project": project }),
+                0u64,
+                0u64,
+                1u64,
+            ),
+            (
+                ToolVerb::Inspect,
+                json!({ "project": project, "targets": ["s1"] }),
+                0,
+                0,
+                1,
+            ),
+            (
+                ToolVerb::Check,
+                json!({ "project": project, "pixels": false }),
+                0,
+                0,
+                1,
+            ),
             (
                 ToolVerb::Edit,
                 json!({ "project": project, "ops": [{ "op": "update_layer", "layer": "layer 1", "properties": { "x": 300 } }] }),
@@ -1141,10 +1243,31 @@ mod tests {
                 delta.font_registries_built
             );
             assert_eq!(delta.store_parses, 0, "{} storeParses", verb.as_str());
-            assert_eq!(delta.store_writes, exp_store_writes, "{} storeWrites", verb.as_str());
-            assert_eq!(delta.store_document_texts, exp_doc_texts, "{} storeDocumentTexts", verb.as_str());
-            assert!(delta.state_writes <= max_state_writes, "{} stateWrites={} > {}", verb.as_str(), delta.state_writes, max_state_writes);
-            assert_eq!(delta.font_registries_built, 0, "{} fontRegistriesBuilt", verb.as_str());
+            assert_eq!(
+                delta.store_writes,
+                exp_store_writes,
+                "{} storeWrites",
+                verb.as_str()
+            );
+            assert_eq!(
+                delta.store_document_texts,
+                exp_doc_texts,
+                "{} storeDocumentTexts",
+                verb.as_str()
+            );
+            assert!(
+                delta.state_writes <= max_state_writes,
+                "{} stateWrites={} > {}",
+                verb.as_str(),
+                delta.state_writes,
+                max_state_writes
+            );
+            assert_eq!(
+                delta.font_registries_built,
+                0,
+                "{} fontRegistriesBuilt",
+                verb.as_str()
+            );
         }
 
         fn median_ms(mut samples: Vec<f64>) -> f64 {
@@ -1161,17 +1284,44 @@ mod tests {
         // Sequential batches matching scripts/perf.mjs methodology (10 timed runs each after warmup).
         for _ in 0..iters {
             let t0 = std::time::Instant::now();
-            assert!(svc.call(ToolVerb::Status, json!({ "project": project }), caller.clone()).await.unwrap().ok);
+            assert!(
+                svc.call(
+                    ToolVerb::Status,
+                    json!({ "project": project }),
+                    caller.clone()
+                )
+                .await
+                .unwrap()
+                .ok
+            );
             status_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
         }
         for _ in 0..iters {
             let t0 = std::time::Instant::now();
-            assert!(svc.call(ToolVerb::Inspect, json!({ "project": project, "targets": ["s1"] }), caller.clone()).await.unwrap().ok);
+            assert!(
+                svc.call(
+                    ToolVerb::Inspect,
+                    json!({ "project": project, "targets": ["s1"] }),
+                    caller.clone()
+                )
+                .await
+                .unwrap()
+                .ok
+            );
             inspect_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
         }
         for _ in 0..iters {
             let t0 = std::time::Instant::now();
-            assert!(svc.call(ToolVerb::Check, json!({ "project": project, "pixels": false }), caller.clone()).await.unwrap().ok);
+            assert!(
+                svc.call(
+                    ToolVerb::Check,
+                    json!({ "project": project, "pixels": false }),
+                    caller.clone()
+                )
+                .await
+                .unwrap()
+                .ok
+            );
             check_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
         }
         for i in 0..iters {
@@ -1198,4 +1348,3 @@ mod tests {
         );
     }
 }
-

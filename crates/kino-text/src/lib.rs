@@ -398,8 +398,14 @@ mod tests {
     use flate2::write::GzEncoder;
     use std::io::Write;
 
-    const INTER_400: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-400.ttf");
-    const INTER_700: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-700.ttf");
+    const INTER_400: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/Inter-400.ttf"
+    );
+    const INTER_700: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/Inter-700.ttf"
+    );
 
     fn test_registry() -> FontRegistry {
         let mut reg = FontRegistry::new();
@@ -672,7 +678,11 @@ mod tests {
 
         // 2. Real vector outlines and tight ink box extraction
         for g in &shaped_kern.lines[0].glyphs {
-            assert!(!g.outline.svg_path.is_empty(), "glyph {} should have SVG path", g.glyph_id);
+            assert!(
+                !g.outline.svg_path.is_empty(),
+                "glyph {} should have SVG path",
+                g.glyph_id
+            );
             let ink = g.outline.ink_box.expect("glyph should have tight ink_box");
             assert!(ink.width > 0.0 && ink.height > 0.0);
         }
@@ -787,8 +797,16 @@ mod tests {
         assert_eq!(line.direction, TextDirection::Rtl);
         assert_eq!(line.base_level, 1);
         // Parentheses in RTL level 1 must be mirrored
-        assert!(line.parts.iter().any(|p| p.text == "(" && p.display == ")" && p.mirrored));
-        assert!(line.parts.iter().any(|p| p.text == ")" && p.display == "(" && p.mirrored));
+        assert!(
+            line.parts
+                .iter()
+                .any(|p| p.text == "(" && p.display == ")" && p.mirrored)
+        );
+        assert!(
+            line.parts
+                .iter()
+                .any(|p| p.text == ")" && p.display == "(" && p.mirrored)
+        );
 
         // Mixed Arabic + embedded LTR Latin + numbers
         let mixed = "مرحبا Hello 123";
@@ -958,7 +976,8 @@ mod tests {
             "Day-5",
             "Total: −42.00€",
         ] {
-            let fmt = parse_counter_text(sample).unwrap_or_else(|| panic!("failed to parse {sample}"));
+            let fmt =
+                parse_counter_text(sample).unwrap_or_else(|| panic!("failed to parse {sample}"));
             let formatted = format_counter_value(&fmt, fmt.value, None);
             assert_eq!(formatted, sample, "round-trip mismatch for {sample}");
         }
@@ -1079,14 +1098,22 @@ mod tests {
         let ops = vec![TextTimelineOp::ChangeText(op_overlap.clone())];
 
         // Before change (t = 0.5): only "Hello" is active at full opacity.
-        let before = text_drawings_at(&base_input, &ops, 0.5, TextUnitVisualState::default(), &reg).unwrap();
+        let before =
+            text_drawings_at(&base_input, &ops, 0.5, TextUnitVisualState::default(), &reg).unwrap();
         assert_eq!(before.len(), 1);
         assert_eq!(before[0].text, "Hello");
         assert!((before[0].units[0].state.opacity - 1.0).abs() < 1e-9);
         assert_eq!(shown_text_at(&base_input, &ops, 0.5, Some(&reg)), "Hello");
 
         // Mid-overlap (t = 1.25): BOTH "Hello" (outgoing, opacity 0.5) and "World" (incoming, y = +50) are active.
-        let mid = text_drawings_at(&base_input, &ops, 1.25, TextUnitVisualState::default(), &reg).unwrap();
+        let mid = text_drawings_at(
+            &base_input,
+            &ops,
+            1.25,
+            TextUnitVisualState::default(),
+            &reg,
+        )
+        .unwrap();
         assert_eq!(mid.len(), 2);
         assert_eq!(mid[0].text, "Hello");
         assert!(mid[0].is_outgoing);
@@ -1098,7 +1125,8 @@ mod tests {
         assert_eq!(shown_text_at(&base_input, &ops, 1.25, Some(&reg)), "World");
 
         // After transition (t = 2.0): only "World" remains settled at y = 0.
-        let after = text_drawings_at(&base_input, &ops, 2.0, TextUnitVisualState::default(), &reg).unwrap();
+        let after =
+            text_drawings_at(&base_input, &ops, 2.0, TextUnitVisualState::default(), &reg).unwrap();
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].text, "World");
         assert!((after[0].units[0].state.y).abs() < 1e-6);
@@ -1267,7 +1295,10 @@ mod tests {
         let sfnt_sbix = build_sfnt(vec![(b"maxp", maxp.clone()), (b"sbix", sbix)]);
         let parsed_sbix = ColorFontTables::parse(&sfnt_sbix).unwrap();
         assert_eq!(parsed_sbix.formats(), &[ColorFontFormat::Sbix]);
-        match parsed_sbix.glyph(2, 64.0, metrics).expect("sbix dupe glyph 2") {
+        match parsed_sbix
+            .glyph(2, 64.0, metrics)
+            .expect("sbix dupe glyph 2")
+        {
             ColorGlyphData::Bitmap {
                 pixel_width,
                 pixel_height,

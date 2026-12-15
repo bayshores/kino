@@ -13,8 +13,8 @@ use rubato::{
     Async, Fft, FixedAsync, FixedSync, Resampler, SincInterpolationParameters,
     SincInterpolationType, WindowFunction,
 };
-use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::codecs::CodecParameters;
+use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
@@ -249,7 +249,11 @@ pub fn decode_bytes(
     extension_hint: Option<&str>,
     target_sample_rate: Option<u32>,
 ) -> Result<StereoAudio, AudioError> {
-    decode_source(Box::new(Cursor::new(bytes)), extension_hint, target_sample_rate)
+    decode_source(
+        Box::new(Cursor::new(bytes)),
+        extension_hint,
+        target_sample_rate,
+    )
 }
 
 /// Decodes any `symphonia` `MediaSource` into planar stereo `f32`, optionally resampling to
@@ -318,7 +322,9 @@ pub fn decode_source(
                 break;
             }
             Err(e) => {
-                return Err(AudioError::Audio(format!("error reading audio packet: {e}")));
+                return Err(AudioError::Audio(format!(
+                    "error reading audio packet: {e}"
+                )));
             }
         };
 

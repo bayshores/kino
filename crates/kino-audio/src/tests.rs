@@ -3,28 +3,28 @@ use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use kino_schema::{create_layer, Animation, LayerType};
+use kino_schema::{Animation, LayerType, create_layer};
 use serde_json::json;
 
+use crate::OUTPUT_SAMPLE_RATE;
 use crate::analyze::{
-    analyze_loudness, extract_audio_bands, extract_waveform_peaks, extract_waveform_peaks_default,
-    plan_loudness_gain, AudioPeaksEnvelope, LoudnessTarget, AUDIO_LEVELS_VERSION,
-    AUDIO_PEAK_VERSION, LEVELS_PER_SECOND,
+    AUDIO_LEVELS_VERSION, AUDIO_PEAK_VERSION, AudioPeaksEnvelope, LEVELS_PER_SECOND,
+    LoudnessTarget, analyze_loudness, extract_audio_bands, extract_waveform_peaks,
+    extract_waveform_peaks_default, plan_loudness_gain,
 };
 use crate::decode::{
-    decode_bytes, probe_audio_source, resample_planar_stereo, ClipCacheKey, DecodedClipCache,
-    StereoAudio,
+    ClipCacheKey, DecodedClipCache, StereoAudio, decode_bytes, probe_audio_source,
+    resample_planar_stereo,
 };
 use crate::dsp::{
-    db_to_linear, linear_to_db, pan_gains, AudioMixer, BusCompressor, BusCompressorConfig,
-    LevelLine, MixerConfig, MixerTrack, SmoothedBiquad, TruePeakLimiter, VoiceCleanupChain,
+    AudioMixer, BusCompressor, BusCompressorConfig, LevelLine, MixerConfig, MixerTrack,
+    SmoothedBiquad, TruePeakLimiter, VoiceCleanupChain, db_to_linear, linear_to_db, pan_gains,
 };
 use crate::export::{
-    build_ffmpeg_pipe_args, encode_wav_bytes, stream_mixer_f32le, stream_mixer_to_wav,
-    write_wav_file, ExportAudioCodec, FfmpegAudioExportOptions, WavSampleFormat,
+    ExportAudioCodec, FfmpegAudioExportOptions, WavSampleFormat, build_ffmpeg_pipe_args,
+    encode_wav_bytes, stream_mixer_f32le, stream_mixer_to_wav, write_wav_file,
 };
 use crate::live::LiveAudioEngine;
-use crate::OUTPUT_SAMPLE_RATE;
 
 /// Generates a stereo sine wave buffer (`freq_l` Hz on L, `freq_r` Hz on R, peak `amp`).
 fn synth_stereo_sine(
@@ -106,11 +106,7 @@ fn wav_encode_symphonia_decode_and_rubato_resample_44k1_to_48k() {
     );
 
     // Verify channel separation: zero-crossings of 880 Hz R should be ~2x 440 Hz L
-    let zc = |s: &[f32]| -> usize {
-        s.windows(2)
-            .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
-            .count()
-    };
+    let zc = |s: &[f32]| -> usize { s.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() };
     let zc_l = zc(&resampled.left[mid_start..mid_end]);
     let zc_r = zc(&resampled.right[mid_start..mid_end]);
     let ratio = zc_r as f64 / zc_l.max(1) as f64;
@@ -194,10 +190,8 @@ fn lru_clip_cache_enforces_byte_budget_and_disk_keying() {
     assert_eq!(cache.stats().entries, 2);
 
     // Disk file test with temp file (cleaned up immediately)
-    let tmp_path = std::env::temp_dir().join(format!(
-        "kino-audio-cache-test-{}.wav",
-        std::process::id()
-    ));
+    let tmp_path =
+        std::env::temp_dir().join(format!("kino-audio-cache-test-{}.wav", std::process::id()));
     let disk_audio = synth_stereo_sine(44_100, 0.05, 440.0, 440.0, 0.25);
     write_wav_file(&tmp_path, &disk_audio, WavSampleFormat::Pcm16).expect("write temp wav");
 
@@ -236,7 +230,9 @@ fn ebur128_calibrated_minus_20_dbfs_sine_wave_accuracy() {
         "expected ~-20.0 dBTP true peak, got {tp:.3}"
     );
 
-    let lra = report.loudness_range_lu.expect("LRA present for >= 4s clip");
+    let lra = report
+        .loudness_range_lu
+        .expect("LRA present for >= 4s clip");
     assert!(lra <= 0.5, "steady sine LRA should be ~0 LU, got {lra}");
 
     assert_eq!(report.curve.len(), 50);
@@ -332,9 +328,20 @@ fn biquad_lowpass_and_highpass_attenuation_and_smooth_sweep() {
         duration: 0.5,
         remapped: false,
     };
-    let clip = Arc::new(synth_stereo_sine(OUTPUT_SAMPLE_RATE, 0.5, 2000.0, 2000.0, 0.5));
+    let clip = Arc::new(synth_stereo_sine(
+        OUTPUT_SAMPLE_RATE,
+        0.5,
+        2000.0,
+        2000.0,
+        0.5,
+    ));
     let mut mixer = AudioMixer::default_48k();
-    mixer.add_track(MixerTrack::from_layer(layer, range, clip, OUTPUT_SAMPLE_RATE));
+    mixer.add_track(MixerTrack::from_layer(
+        layer,
+        range,
+        clip,
+        OUTPUT_SAMPLE_RATE,
+    ));
     let rendered = mixer.render_all(0.5);
     assert!(rendered.left.iter().all(|s| s.is_finite()));
     // Early (cutoff ~200 Hz) should be much quieter than late (cutoff ~8000 Hz) for a 2 kHz tone!
@@ -403,8 +410,20 @@ fn brickwall_limiter_enforces_minus_1_dbtp_ceiling() {
 fn multitrack_equal_power_crossfade_panning_speed_reverse_and_voice_dsp() {
     // 1. Equal-power crossfade between two uncorrelated tones (440 Hz and 700 Hz)
     // RMS power = sqrt(sin^2 + cos^2) * tone_rms = constant!
-    let tone_a = Arc::new(synth_stereo_sine(OUTPUT_SAMPLE_RATE, 1.0, 440.0, 440.0, 0.4));
-    let tone_b = Arc::new(synth_stereo_sine(OUTPUT_SAMPLE_RATE, 1.0, 700.0, 700.0, 0.4));
+    let tone_a = Arc::new(synth_stereo_sine(
+        OUTPUT_SAMPLE_RATE,
+        1.0,
+        440.0,
+        440.0,
+        0.4,
+    ));
+    let tone_b = Arc::new(synth_stereo_sine(
+        OUTPUT_SAMPLE_RATE,
+        1.0,
+        700.0,
+        700.0,
+        0.4,
+    ));
     let mut mixer = AudioMixer::new(MixerConfig {
         limiter_enabled: false,
         ..MixerConfig::default()
@@ -483,16 +502,24 @@ fn multitrack_equal_power_crossfade_panning_speed_reverse_and_voice_dsp() {
     );
 
     // 6. Per-line voice leveling boosts only inside the specified time window
-    let voice = Arc::new(synth_stereo_sine(OUTPUT_SAMPLE_RATE, 0.4, 1000.0, 1000.0, 0.1));
+    let voice = Arc::new(synth_stereo_sine(
+        OUTPUT_SAMPLE_RATE,
+        0.4,
+        1000.0,
+        1000.0,
+        0.1,
+    ));
     let mut lvl_mixer = AudioMixer::new(MixerConfig {
         limiter_enabled: false,
         ..MixerConfig::default()
     });
-    lvl_mixer.add_track(MixerTrack::new("voice", voice).with_level_lines(vec![LevelLine {
-        from: 0.2,
-        to: 0.4,
-        gain_db: 6.0,
-    }]));
+    lvl_mixer.add_track(
+        MixerTrack::new("voice", voice).with_level_lines(vec![LevelLine {
+            from: 0.2,
+            to: 0.4,
+            gain_db: 6.0,
+        }]),
+    );
     let leveled = lvl_mixer.render_all(0.4);
     let first_half = rms(&leveled.left[1000..8000]);
     let second_half = rms(&leveled.left[11_000..18_000]);
@@ -549,7 +576,13 @@ fn waveform_peaks_and_multiband_energy_sidecars() {
         };
         *sample = (2.0 * PI * freq * t).sin() as f32 * 0.5;
     }
-    let multi = StereoAudio::new(left.clone(), left, OUTPUT_SAMPLE_RATE, OUTPUT_SAMPLE_RATE, 2);
+    let multi = StereoAudio::new(
+        left.clone(),
+        left,
+        OUTPUT_SAMPLE_RATE,
+        OUTPUT_SAMPLE_RATE,
+        2,
+    );
     let bands = extract_audio_bands(&multi, LEVELS_PER_SECOND);
     assert_eq!(bands.version, AUDIO_LEVELS_VERSION);
     assert_eq!(bands.rate, LEVELS_PER_SECOND);
@@ -570,7 +603,13 @@ fn waveform_peaks_and_multiband_energy_sidecars() {
 
 #[test]
 fn live_audio_engine_headless_clock_scrub_mute_loop_and_hotswap() {
-    let tone = Arc::new(synth_stereo_sine(OUTPUT_SAMPLE_RATE, 1.0, 440.0, 440.0, 0.5));
+    let tone = Arc::new(synth_stereo_sine(
+        OUTPUT_SAMPLE_RATE,
+        1.0,
+        440.0,
+        440.0,
+        0.5,
+    ));
     let mut mixer = AudioMixer::new(MixerConfig {
         limiter_enabled: false,
         ..MixerConfig::default()
@@ -623,7 +662,13 @@ fn live_audio_engine_headless_clock_scrub_mute_loop_and_hotswap() {
     assert!(engine.is_playing());
 
     // 6. Hot-swap mixer preserves transport position
-    let quiet = Arc::new(synth_stereo_sine(OUTPUT_SAMPLE_RATE, 1.0, 440.0, 440.0, 0.1));
+    let quiet = Arc::new(synth_stereo_sine(
+        OUTPUT_SAMPLE_RATE,
+        1.0,
+        440.0,
+        440.0,
+        0.1,
+    ));
     let mut new_mixer = AudioMixer::new(MixerConfig {
         limiter_enabled: false,
         ..MixerConfig::default()
@@ -650,7 +695,13 @@ fn live_audio_engine_headless_clock_scrub_mute_loop_and_hotswap() {
 
 #[test]
 fn streaming_wav_export_and_ffmpeg_pipe_args() {
-    let tone = Arc::new(synth_stereo_sine(OUTPUT_SAMPLE_RATE, 0.25, 660.0, 880.0, 0.4));
+    let tone = Arc::new(synth_stereo_sine(
+        OUTPUT_SAMPLE_RATE,
+        0.25,
+        660.0,
+        880.0,
+        0.4,
+    ));
     let mut mixer = AudioMixer::default_48k();
     mixer.add_track(MixerTrack::new("tone", tone));
 
@@ -669,8 +720,7 @@ fn streaming_wav_export_and_ffmpeg_pipe_args() {
 
     // Stream raw f32le PCM (same path used for ffmpeg stdin pipe)
     let mut raw_pcm = Vec::new();
-    let pcm_stats =
-        stream_mixer_f32le(&mut mixer, 0.25, 1024, &mut raw_pcm).expect("stream f32le");
+    let pcm_stats = stream_mixer_f32le(&mut mixer, 0.25, 1024, &mut raw_pcm).expect("stream f32le");
     assert_eq!(pcm_stats.frames_written, 12_000);
     assert_eq!(raw_pcm.len(), 12_000 * 8);
 
@@ -768,8 +818,20 @@ fn scene_mixer_evaluates_animated_volume_media_timing_and_scrub_reset() {
 
 #[test]
 fn realtime_256_frame_pull_blocks_respect_limiter_ceiling() {
-    let loud_a = Arc::new(synth_stereo_sine(OUTPUT_SAMPLE_RATE, 0.5, 440.0, 440.0, 1.5));
-    let loud_b = Arc::new(synth_stereo_sine(OUTPUT_SAMPLE_RATE, 0.5, 1320.0, 1320.0, 1.5));
+    let loud_a = Arc::new(synth_stereo_sine(
+        OUTPUT_SAMPLE_RATE,
+        0.5,
+        440.0,
+        440.0,
+        1.5,
+    ));
+    let loud_b = Arc::new(synth_stereo_sine(
+        OUTPUT_SAMPLE_RATE,
+        0.5,
+        1320.0,
+        1320.0,
+        1.5,
+    ));
     let mut mixer = AudioMixer::default_48k();
     mixer.add_track(MixerTrack::new("a", loud_a));
     mixer.add_track(MixerTrack::new("b", loud_b));

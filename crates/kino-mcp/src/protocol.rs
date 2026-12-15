@@ -334,10 +334,7 @@ impl ProtocolState {
         capabilities.insert("tools".to_string(), json!({ "listChanged": true }));
         capabilities.insert("resources".to_string(), json!({ "listChanged": false }));
         if self.options.channels {
-            capabilities.insert(
-                "experimental".to_string(),
-                json!({ "claude/channel": {} }),
-            );
+            capabilities.insert("experimental".to_string(), json!({ "claude/channel": {} }));
         }
 
         let instructions = if self.options.channels {
@@ -412,7 +409,11 @@ impl ProtocolState {
 
     async fn handle_tools_call(&mut self, id: Value, params: &Value) -> Vec<String> {
         let Some(name) = params.get("name").and_then(Value::as_str) else {
-            return vec![serialize_error(id, -32602, "Invalid params: missing tool name")];
+            return vec![serialize_error(
+                id,
+                -32602,
+                "Invalid params: missing tool name",
+            )];
         };
         let raw_args = params
             .get("arguments")
@@ -499,11 +500,8 @@ impl ProtocolState {
             }
         };
 
-        let prepared_input = with_home_folders(
-            name,
-            validated_input,
-            self.options.home_override.as_deref(),
-        );
+        let prepared_input =
+            with_home_folders(name, validated_input, self.options.home_override.as_deref());
         let caller = self.build_caller_context(&prepared_input);
 
         let mut result = match self.backend.call(verb, prepared_input, caller).await {
@@ -515,9 +513,7 @@ impl ProtocolState {
                     && let Some(meta) = self.previews.register_from_render_data(&response.data)
                     && let Some(obj) = mcp_result.as_object_mut()
                 {
-                    let meta_entry = obj
-                        .entry("_meta".to_string())
-                        .or_insert_with(|| json!({}));
+                    let meta_entry = obj.entry("_meta".to_string()).or_insert_with(|| json!({}));
                     if let Some(meta_obj) = meta_entry.as_object_mut() {
                         meta_obj.insert(
                             PREVIEW_META_KEY.to_string(),
@@ -743,7 +739,10 @@ impl ProtocolState {
     }
 }
 
-async fn write_json_line<W: AsyncWrite + Unpin>(writer: &mut W, line: &str) -> Result<(), McpError> {
+async fn write_json_line<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    line: &str,
+) -> Result<(), McpError> {
     writer.write_all(line.as_bytes()).await?;
     writer.write_all(b"\n").await?;
     writer.flush().await?;

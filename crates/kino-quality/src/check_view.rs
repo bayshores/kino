@@ -6,29 +6,29 @@
 use std::collections::{HashMap, HashSet};
 
 use kino_anim::{
+    AnimationTreeEntry, BACKGROUND_OWNER_ID, EffectKind, EvalContext, ExpandComponentsOptions,
     animation_tree_entries, background_layer, easing_at, effect_definition, effects_at,
     evaluate_layer, expand_components, is_animation_enabled, loops, mask_style, media_frame_state,
-    resolve_playback, total_unit_delay, unit_delay, visible_by_operations, AnimationTreeEntry,
-    EffectKind, EvalContext, ExpandComponentsOptions, BACKGROUND_OWNER_ID,
+    resolve_playback, total_unit_delay, unit_delay, visible_by_operations,
 };
-use kino_geom::{layer_matrix, parse_hex_color, Affine2D, LayerTransform};
+use kino_geom::{Affine2D, LayerTransform, layer_matrix, parse_hex_color};
 use kino_schema::{
     Animation, AnimationFillMode, ClipLink, Cue, CueKind, Document, EasingSpec, Layer, LayerRole,
     LayerType, Paint, Rhythm, Scene, SceneAssertion, SceneRest, SourceEntry, TextAlign, TextCase,
     TextResize, TextUnit, TimedAnimation, VideoType,
 };
 use kino_text::{
-    layout_text, resize_text_box, text_units, FontRegistry, FontSpec, TextAlign as KTextAlign,
-    TextCase as KTextCase, TextLayoutInput, TextResize as KTextResize, TextUnitMode,
-    VerticalAlign as KVerticalAlign,
+    FontRegistry, FontSpec, TextAlign as KTextAlign, TextCase as KTextCase, TextLayoutInput,
+    TextResize as KTextResize, TextUnitMode, VerticalAlign as KVerticalAlign, layout_text,
+    resize_text_box, text_units,
 };
 use rayon::prelude::*;
 use serde_json::Value;
 
 use crate::types::{
-    role_str, DoodleFrom, DrawnInfo, FontFacts, ItemSamples, ItemShadow, ItemSource, ItemStroke,
+    DoodleFrom, DrawnInfo, FontFacts, ItemSamples, ItemShadow, ItemSource, ItemStroke,
     QualityError, Rect, SampleRun, SubjectSamples, TextLineInfo, TweenSource, ViewBehavior,
-    ViewEffect, ViewMove, ViewRetime, ViewTween, WrapWidths,
+    ViewEffect, ViewMove, ViewRetime, ViewTween, WrapWidths, role_str,
 };
 
 /// Default sampling frame rate for CheckView (`checkView.js DEFAULT_FPS`).
@@ -232,11 +232,7 @@ struct LocalEval {
 
 #[inline]
 fn finite(v: f64, fallback: f64) -> f64 {
-    if v.is_finite() {
-        v
-    } else {
-        fallback
-    }
+    if v.is_finite() { v } else { fallback }
 }
 
 #[inline]
@@ -460,7 +456,11 @@ fn drawn_of(layer: &Layer) -> Option<DrawnInfo> {
         return None;
     }
     let pen_size = finite(
-        layer.extra.get("penSize").and_then(Value::as_f64).unwrap_or(0.0),
+        layer
+            .extra
+            .get("penSize")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0),
         0.0,
     );
     let roughen_size = finite(
@@ -477,7 +477,11 @@ fn drawn_of(layer: &Layer) -> Option<DrawnInfo> {
     Some(DrawnInfo {
         pen_size,
         pen_boil: finite(
-            layer.extra.get("penBoil").and_then(Value::as_f64).unwrap_or(0.0),
+            layer
+                .extra
+                .get("penBoil")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
             0.0,
         ),
         roughen_size,
@@ -691,7 +695,8 @@ fn shaped_text_lines(layer: &Layer, fonts: Option<&FontRegistry>) -> Vec<TextLin
             for (idx, line) in shaped.lines.iter().enumerate() {
                 let soft = if idx + 1 < shaped.lines.len() {
                     let next_start = shaped.lines[idx + 1].utf16_start;
-                    let between = &utf16[line.utf16_end.min(utf16.len())..next_start.min(utf16.len())];
+                    let between =
+                        &utf16[line.utf16_end.min(utf16.len())..next_start.min(utf16.len())];
                     !between.contains(&(b'\n' as u16))
                 } else {
                     false
@@ -801,7 +806,10 @@ fn format_counter_value(fmt: &CounterFmt, val: f64) -> String {
         None => (formatted.as_str(), None),
     };
     let padded = if int_raw.len() < fmt.min_int_digits {
-        format!("{}{int_raw}", "0".repeat(fmt.min_int_digits - int_raw.len()))
+        format!(
+            "{}{int_raw}",
+            "0".repeat(fmt.min_int_digits - int_raw.len())
+        )
     } else {
         int_raw.to_string()
     };
@@ -831,10 +839,7 @@ fn format_counter_value(fmt: &CounterFmt, val: f64) -> String {
     }
 }
 
-fn text_effect_total_len(
-    effect: Option<&kino_schema::TextEffect>,
-    text: &str,
-) -> f64 {
+fn text_effect_total_len(effect: Option<&kino_schema::TextEffect>, text: &str) -> f64 {
     let Some(ef) = effect else {
         return 0.0;
     };
@@ -1148,7 +1153,10 @@ fn change_windows(layer: &Layer, flat: &[AnimationTreeEntry]) -> Option<Vec<Chan
     }
     let effect_waits = |eff: Option<&kino_schema::TextEffect>| -> f64 {
         match eff {
-            Some(e) => finite(e.duration, 0.0).max(0.0) + finite(e.stagger, 0.0).max(0.0) * max_chars as f64,
+            Some(e) => {
+                finite(e.duration, 0.0).max(0.0)
+                    + finite(e.stagger, 0.0).max(0.0) * max_chars as f64
+            }
             None => 0.0,
         }
     };
@@ -1162,7 +1170,10 @@ fn change_windows(layer: &Layer, flat: &[AnimationTreeEntry]) -> Option<Vec<Chan
         let (length, waits) = match anim {
             Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
                 let spread = if let Some(delays) = &t.delays {
-                    delays.iter().copied().fold(0.0_f64, |acc, d| acc.max(finite(d, 0.0)))
+                    delays
+                        .iter()
+                        .copied()
+                        .fold(0.0_f64, |acc, d| acc.max(finite(d, 0.0)))
                 } else {
                     finite(t.stagger.unwrap_or(0.0), 0.0).max(0.0) * max_chars as f64
                 };
@@ -1176,8 +1187,14 @@ fn change_windows(layer: &Layer, flat: &[AnimationTreeEntry]) -> Option<Vec<Chan
             }
             Animation::Effect(e) => (e.duration, 0.0),
             Animation::Hide(_) | Animation::Show(_) => (0.0, 0.0),
-            Animation::ChangeText(ct) => (0.0, effect_waits(ct.out.as_ref()) + effect_waits(ct.in_effect.as_ref())),
-            Animation::Counter(c) => (c.duration, effect_waits(c.out.as_ref()) + effect_waits(c.in_effect.as_ref())),
+            Animation::ChangeText(ct) => (
+                0.0,
+                effect_waits(ct.out.as_ref()) + effect_waits(ct.in_effect.as_ref()),
+            ),
+            Animation::Counter(c) => (
+                c.duration,
+                effect_waits(c.out.as_ref()) + effect_waits(c.in_effect.as_ref()),
+            ),
             Animation::Composed(_) => return None,
         };
         if !start.is_finite() || !length.is_finite() {
@@ -1402,7 +1419,14 @@ fn eval_local_state(
         let lines = shaped_text_lines(&state, fonts);
         let key = lines
             .iter()
-            .map(|l| format!("{}|{}|{}", l.text, (l.width * 10.0).round() as i64, l.soft as u8))
+            .map(|l| {
+                format!(
+                    "{}|{}|{}",
+                    l.text,
+                    (l.width * 10.0).round() as i64,
+                    l.soft as u8
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n");
         if let Some(pos) = line_sets.iter().position(|(k, _)| k == &key) {
@@ -1423,7 +1447,12 @@ fn eval_local_state(
         .map(clamp01)
         .unwrap_or(1.0);
     let mut local_alpha = if shown {
-        clamp01(state.opacity) * if reveal_prog >= 0.999 { 1.0 } else { reveal_prog }
+        clamp01(state.opacity)
+            * if reveal_prog >= 0.999 {
+                1.0
+            } else {
+                reveal_prog
+            }
     } else {
         0.0
     };
@@ -1557,20 +1586,34 @@ fn eval_local_state(
     }
 
     let local_box = if layer.layer_type == LayerType::Text {
-        ink_box(&state, fonts)
-            .unwrap_or_else(|| Rect::new(0.0, 0.0, finite(state.width, 0.0), finite(state.height, 0.0)))
+        ink_box(&state, fonts).unwrap_or_else(|| {
+            Rect::new(
+                0.0,
+                0.0,
+                finite(state.width, 0.0),
+                finite(state.height, 0.0),
+            )
+        })
     } else {
-        Rect::new(0.0, 0.0, finite(state.width, 0.0), finite(state.height, 0.0))
+        Rect::new(
+            0.0,
+            0.0,
+            finite(state.width, 0.0),
+            finite(state.height, 0.0),
+        )
     };
 
-    let luma = if !matches!(layer.layer_type, LayerType::Image | LayerType::Video) && state.fill_enabled {
-        match &state.fill {
-            Paint::Solid(hex) => hex_rgba(hex).map_or(f32::NAN, |c| luminance([c[0], c[1], c[2]]) as f32),
-            Paint::Gradient(_) => f32::NAN,
-        }
-    } else {
-        f32::NAN
-    };
+    let luma =
+        if !matches!(layer.layer_type, LayerType::Image | LayerType::Video) && state.fill_enabled {
+            match &state.fill {
+                Paint::Solid(hex) => {
+                    hex_rgba(hex).map_or(f32::NAN, |c| luminance([c[0], c[1], c[2]]) as f32)
+                }
+                Paint::Gradient(_) => f32::NAN,
+            }
+        } else {
+            f32::NAN
+        };
 
     LocalEval {
         local_matrix: matrix,
@@ -1623,7 +1666,10 @@ fn source_of(layer: &Layer, by_id: &HashMap<&str, &Layer>, scene_id: &str) -> It
         .get("componentSourceSceneId")
         .and_then(Value::as_str)
         .map(String::from);
-    let mut parent = layer.parent_id.as_deref().and_then(|id| by_id.get(id).copied());
+    let mut parent = layer
+        .parent_id
+        .as_deref()
+        .and_then(|id| by_id.get(id).copied());
     while src_scene.is_none() {
         let Some(p) = parent else { break };
         src_scene = p
@@ -1702,7 +1748,13 @@ fn unit_spread(layer: &Layer, anim: &TimedAnimation, fonts: Option<&FontRegistry
         }
     }
     .max(1);
-    if has_delays || !matches!(anim.order, None | Some(kino_schema::TextUnitOrder::Forward) | Some(kino_schema::TextUnitOrder::Reverse)) {
+    if has_delays
+        || !matches!(
+            anim.order,
+            None | Some(kino_schema::TextUnitOrder::Forward)
+                | Some(kino_schema::TextUnitOrder::Reverse)
+        )
+    {
         return total_unit_delay(anim, count);
     }
     if count < 2 {
@@ -1745,13 +1797,12 @@ pub fn create_check_view(
         rate = 15.0;
     }
     let count = (duration * rate + 1e-6).floor() as usize + 1;
-    let times: Vec<f64> = (0..count).map(|i| (i as f64 / rate).min(duration)).collect();
-
-    let by_id_map: HashMap<&str, &Layer> = expanded
-        .layers
-        .iter()
-        .map(|l| (l.id.as_str(), l))
+    let times: Vec<f64> = (0..count)
+        .map(|i| (i as f64 / rate).min(duration))
         .collect();
+
+    let by_id_map: HashMap<&str, &Layer> =
+        expanded.layers.iter().map(|l| (l.id.as_str(), l)).collect();
 
     // Phase 1: Paint order (parents before children) and mask resolution.
     let mut children: HashMap<Option<&str>, Vec<&Layer>> = HashMap::new();
@@ -1768,7 +1819,8 @@ pub fn create_check_view(
     if expanded.background_enabled {
         let mut bg = background_layer(&expanded);
         bg.role = Some(LayerRole::Background);
-        bg.extra.insert("sceneBackground".to_string(), Value::Bool(true));
+        bg.extra
+            .insert("sceneBackground".to_string(), Value::Bool(true));
         owned_bg = Some(bg);
         order_indices.push(None); // Sentinel for background
     }
@@ -1823,24 +1875,23 @@ pub fn create_check_view(
             group_mask_of.insert(pid, siblings[gm].id.clone());
         }
         for (idx, layer) in siblings.iter().enumerate() {
-            if layer.is_mask && mask_style(layer, if group_mask.is_some() { parent } else { None }).0 {
+            if layer.is_mask
+                && mask_style(layer, if group_mask.is_some() { parent } else { None }).0
+            {
                 inverted_masks.insert(layer.id.as_str());
             }
             let mask_layer = if let Some(gm) = group_mask {
-                if idx > gm {
-                    Some(siblings[gm])
-                } else {
-                    None
-                }
+                if idx > gm { Some(siblings[gm]) } else { None }
             } else if idx > 0 && siblings[idx - 1].is_mask {
                 Some(siblings[idx - 1])
             } else {
                 None
             };
             if let Some(m) = mask_layer
-                && !inverted_masks.contains(m.id.as_str()) {
-                    mask_of.insert(layer.id.as_str(), m.id.clone());
-                }
+                && !inverted_masks.contains(m.id.as_str())
+            {
+                mask_of.insert(layer.id.as_str(), m.id.clone());
+            }
         }
     }
 
@@ -1948,7 +1999,11 @@ pub fn create_check_view(
         .collect();
     let parent_indices: Vec<Option<usize>> = ordered_layers
         .iter()
-        .map(|l| l.parent_id.as_deref().and_then(|pid| order_pos.get(pid).copied()))
+        .map(|l| {
+            l.parent_id
+                .as_deref()
+                .and_then(|pid| order_pos.get(pid).copied())
+        })
         .collect();
 
     // Phase 3: Parallelize world-transform & opacity propagation across timestamps using `rayon`.
@@ -2006,7 +2061,11 @@ pub fn create_check_view(
                 let blur = p_blur + local.local_blur + local.local_smear * scale;
                 blurs[z] = blur;
                 let turn = m[1].atan2(m[0]);
-                let drawn_opacity = if ordered_layers[z].is_mask { 0.0 } else { alpha };
+                let drawn_opacity = if ordered_layers[z].is_mask {
+                    0.0
+                } else {
+                    alpha
+                };
 
                 out.push(WorldSample {
                     x0: wb.x0 as f32,
@@ -2032,7 +2091,10 @@ pub fn create_check_view(
         let is_media = matches!(layer.layer_type, LayerType::Image | LayerType::Video);
 
         let mut clip_ids = Vec::new();
-        let mut cur_parent = layer.parent_id.as_deref().and_then(|pid| by_id_map.get(pid).copied());
+        let mut cur_parent = layer
+            .parent_id
+            .as_deref()
+            .and_then(|pid| by_id_map.get(pid).copied());
         while let Some(p) = cur_parent {
             if clip_ids.len() >= 64 {
                 break;
@@ -2040,7 +2102,10 @@ pub fn create_check_view(
             if p.clip_content && p.layer_type == LayerType::Group {
                 clip_ids.push(p.id.clone());
             }
-            cur_parent = p.parent_id.as_deref().and_then(|pid| by_id_map.get(pid).copied());
+            cur_parent = p
+                .parent_id
+                .as_deref()
+                .and_then(|pid| by_id_map.get(pid).copied());
         }
         if let Some(mid) = mask_of.get(layer.id.as_str()) {
             clip_ids.push(mid.clone());
@@ -2052,15 +2117,14 @@ pub fn create_check_view(
             None
         };
         let keyed = is_media
-            && flat
-                .iter()
-                .any(|e| matches!(&e.animation, Animation::Effect(ef) if ef.effect == "color-remover"));
+            && flat.iter().any(
+                |e| matches!(&e.animation, Animation::Effect(ef) if ef.effect == "color-remover"),
+            );
         let sw = stroke_weight(layer);
-        let painted = is_media
-            || fill.as_ref().is_some_and(|f| fill_alpha(f, false) > 0.05)
-            || sw > 0.0;
-        let opaque = (is_media && !keyed)
-            || fill.as_ref().is_some_and(|f| fill_alpha(f, true) >= 0.5);
+        let painted =
+            is_media || fill.as_ref().is_some_and(|f| fill_alpha(f, false) > 0.05) || sw > 0.0;
+        let opaque =
+            (is_media && !keyed) || fill.as_ref().is_some_and(|f| fill_alpha(f, true) >= 0.5);
         let paint_alpha = if !is_media {
             fill.as_ref().map(|f| fill_alpha(f, true))
         } else {
@@ -2183,20 +2247,18 @@ pub fn create_check_view(
             .get("sceneBackground")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let role = role_str(layer.role)
-            .map(String::from)
-            .or_else(|| {
-                if layer
-                    .extra
-                    .get("componentBackground")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-                {
-                    Some("background".to_string())
-                } else {
-                    None
-                }
-            });
+        let role = role_str(layer.role).map(String::from).or_else(|| {
+            if layer
+                .extra
+                .get("componentBackground")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                Some("background".to_string())
+            } else {
+                None
+            }
+        });
 
         items.push(ViewItem {
             id: layer.id.clone(),
@@ -2221,10 +2283,7 @@ pub fn create_check_view(
                 layer.blend_mode.clone()
             },
             move_id: layer.move_ref.as_ref().map(|m| m.instance.clone()),
-            overlay: layer
-                .move_ref
-                .as_ref()
-                .is_some_and(|m| m.part == "overlay"),
+            overlay: layer.move_ref.as_ref().is_some_and(|m| m.part == "overlay"),
             cutout_of,
             subject_box,
             z,
@@ -2380,11 +2439,8 @@ pub fn create_check_view(
         let item = &items[z];
         let flat = &per_layer_local[z].0;
 
-        let source_flat: Option<Vec<AnimationTreeEntry>> = item
-            .source
-            .component_path
-            .as_ref()
-            .and_then(|_| {
+        let source_flat: Option<Vec<AnimationTreeEntry>> =
+            item.source.component_path.as_ref().and_then(|_| {
                 document
                     .scenes
                     .iter()
@@ -2400,7 +2456,9 @@ pub fn create_check_view(
             }
             let start = finite(anim.start(), 0.0);
             let length = match anim {
-                Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => finite(t.duration, 0.0).max(0.0),
+                Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
+                    finite(t.duration, 0.0).max(0.0)
+                }
                 Animation::Effect(e) => finite(e.duration, 0.0).max(0.0),
                 Animation::Counter(c) => finite(c.duration, 0.0).max(0.0),
                 _ => 0.0,
@@ -2411,10 +2469,16 @@ pub fn create_check_view(
                 let kind = effect_definition(&e.effect).ok().map(|d| d.kind);
                 let hold = e.keep_still.unwrap_or(kino_schema::KeepStill::Both);
                 let hold_before = kind == Some(EffectKind::Ranged)
-                    && matches!(hold, kino_schema::KeepStill::Start | kino_schema::KeepStill::Both);
+                    && matches!(
+                        hold,
+                        kino_schema::KeepStill::Start | kino_schema::KeepStill::Both
+                    );
                 let hold_after = kind == Some(EffectKind::Value)
                     || (kind == Some(EffectKind::Ranged)
-                        && matches!(hold, kino_schema::KeepStill::End | kino_schema::KeepStill::Both));
+                        && matches!(
+                            hold,
+                            kino_schema::KeepStill::End | kino_schema::KeepStill::Both
+                        ));
                 effects.push(ViewEffect {
                     item_id: item.id.clone(),
                     animation_id: Some(e.id.clone()),
@@ -2469,15 +2533,16 @@ pub fn create_check_view(
             }
 
             if let Animation::In(t) | Animation::Out(t) | Animation::Custom(t) = anim
-                && let Some(to_speed) = t.to.get("speed").and_then(Value::as_f64) {
-                    retimes.push(ViewRetime {
-                        item_id: item.id.clone(),
-                        start,
-                        end,
-                        from: t.from.get("speed").and_then(Value::as_f64),
-                        to: to_speed,
-                    });
-                }
+                && let Some(to_speed) = t.to.get("speed").and_then(Value::as_f64)
+            {
+                retimes.push(ViewRetime {
+                    item_id: item.id.clone(),
+                    start,
+                    end,
+                    from: t.from.get("speed").and_then(Value::as_f64),
+                    to: to_speed,
+                });
+            }
 
             let keys = animation_keys(anim);
             if keys
@@ -2489,9 +2554,9 @@ pub fn create_check_view(
             if let Animation::Effect(e) = anim
                 && (BLUR_EFFECT_KEYS.contains(&e.effect.as_str())
                     || EDGE_EFFECT_KEYS.contains(&e.effect.as_str()))
-                {
-                    continue;
-                }
+            {
+                continue;
+            }
             if steady_effect(anim) {
                 continue;
             }
@@ -2691,10 +2756,18 @@ pub fn create_check_view(
                 if let Ok(active) = effects_at(layer, t) {
                     for ef in active {
                         if PARTICLE_EFFECT_KEYS.contains(&ef.effect.as_str()) {
-                            let op = ef.parameters.get("opacity").and_then(Value::as_f64).unwrap_or(1.0);
+                            let op = ef
+                                .parameters
+                                .get("opacity")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(1.0);
                             if op > 0.0 {
                                 moving[idx] = 1;
-                                let fl = ef.parameters.get("flicker").and_then(Value::as_f64).unwrap_or(0.0);
+                                let fl = ef
+                                    .parameters
+                                    .get("flicker")
+                                    .and_then(Value::as_f64)
+                                    .unwrap_or(0.0);
                                 if fl > 0.0 {
                                     flicker_hz[idx] = flicker_hz[idx].max(6.0);
                                     flicker[idx] = flicker[idx].max((fl * op) as f32);
@@ -2714,7 +2787,11 @@ pub fn create_check_view(
             let trims: Vec<&ViewTween> = item_tweens
                 .iter()
                 .copied()
-                .filter(|tw| tw.keys.iter().any(|k| TRIM_MOTION_KEYS.contains(&k.as_str())))
+                .filter(|tw| {
+                    tw.keys
+                        .iter()
+                        .any(|k| TRIM_MOTION_KEYS.contains(&k.as_str()))
+                })
                 .collect();
             if !trims.is_empty() {
                 let moving = item.samples.moving.get_or_insert_with(|| vec![0u8; count]);
@@ -2742,7 +2819,9 @@ pub fn create_check_view(
                     && morphs.iter().any(|a| {
                         let s = finite(a.start(), 0.0);
                         let d = match a {
-                            Animation::In(x) | Animation::Out(x) | Animation::Custom(x) => finite(x.duration, 0.0),
+                            Animation::In(x) | Animation::Out(x) | Animation::Custom(x) => {
+                                finite(x.duration, 0.0)
+                            }
                             _ => 0.0,
                         };
                         t > s && (loops(a) || t < s + d)
@@ -2756,7 +2835,9 @@ pub fn create_check_view(
         // Per-unit text reveals
         if layer.layer_type == LayerType::Text {
             let near_op = |t: f64| -> f32 {
-                let i = (t * rate).round().clamp(0.0, (count.saturating_sub(1)) as f64) as usize;
+                let i = (t * rate)
+                    .round()
+                    .clamp(0.0, (count.saturating_sub(1)) as f64) as usize;
                 item.samples.opacity[i]
             };
             let reveals: Vec<&ViewTween> = item_tweens
@@ -2792,7 +2873,9 @@ pub fn create_check_view(
             && item.source.component_path.is_none()
             && item.source.instance_id.is_none()
         {
-            direct_items.entry(item.source.layer_id.clone()).or_insert(idx);
+            direct_items
+                .entry(item.source.layer_id.clone())
+                .or_insert(idx);
         }
     }
     let layers_by_id: HashMap<String, usize> = source
@@ -2913,14 +2996,13 @@ pub fn runs<F: FnMut(usize) -> bool>(count: usize, mut test: F) -> Vec<SampleRun
         let on = idx < count && test(idx);
         if on && from.is_none() {
             from = Some(idx);
-        } else if !on
-            && let Some(start) = from.take() {
-                found.push(SampleRun {
-                    from: start,
-                    to: idx - 1,
-                    length: idx - start,
-                });
-            }
+        } else if !on && let Some(start) = from.take() {
+            found.push(SampleRun {
+                from: start,
+                to: idx - 1,
+                length: idx - start,
+            });
+        }
     }
     found
 }
@@ -2955,11 +3037,7 @@ pub fn is_decor(item: &ViewItem) -> bool {
 }
 
 pub fn max_opacity(item: &ViewItem) -> f64 {
-    item.samples
-        .opacity
-        .iter()
-        .copied()
-        .fold(0.0_f32, f32::max) as f64
+    item.samples.opacity.iter().copied().fold(0.0_f32, f32::max) as f64
 }
 
 pub fn never_shown(item: &ViewItem) -> bool {
@@ -3026,7 +3104,12 @@ pub fn has_key_number(text: &str) -> bool {
             if i > 0 && matches!(bytes[i - 1], b'$' | b'%') {
                 return true;
             }
-            if i + 1 < bytes.len() && matches!(bytes[i + 1], b'%' | b'$' | b'x' | b'X' | b'k' | b'K' | b'm' | b'M') {
+            if i + 1 < bytes.len()
+                && matches!(
+                    bytes[i + 1],
+                    b'%' | b'$' | b'x' | b'X' | b'k' | b'K' | b'm' | b'M'
+                )
+            {
                 return true;
             }
             let mut run = 0usize;
@@ -3048,7 +3131,9 @@ pub fn has_key_number(text: &str) -> bool {
 /// Clearcast recommended hold time for a text string, in seconds (`analysis.js`).
 pub fn recommended_hold(text: &str) -> f64 {
     let words = words_of(text).len() as f64;
-    0.2 * words + if words <= 9.0 { 2.0 } else { 3.0 } + if has_key_number(text) { 2.0 } else { 0.0 }
+    0.2 * words
+        + if words <= 9.0 { 2.0 } else { 3.0 }
+        + if has_key_number(text) { 2.0 } else { 0.0 }
 }
 
 pub fn is_link_text(item: &ViewItem) -> bool {
@@ -3056,7 +3141,11 @@ pub fn is_link_text(item: &ViewItem) -> bool {
     if s.is_empty() || s.contains(' ') {
         return false;
     }
-    if s.starts_with("http://") || s.starts_with("https://") || s.starts_with("www.") || s.starts_with('@') {
+    if s.starts_with("http://")
+        || s.starts_with("https://")
+        || s.starts_with("www.")
+        || s.starts_with('@')
+    {
         return true;
     }
     let lower = s.to_ascii_lowercase();
@@ -3121,9 +3210,10 @@ impl CheckView {
             return Some(&self.scene.layers[idx]);
         }
         if let Some(item) = self.item_by_id(item_or_id)
-            && let Some(&idx) = self.layers_by_id.get(&item.source.layer_id) {
-                return Some(&self.scene.layers[idx]);
-            }
+            && let Some(&idx) = self.layers_by_id.get(&item.source.layer_id)
+        {
+            return Some(&self.scene.layers[idx]);
+        }
         None
     }
 
@@ -3136,7 +3226,10 @@ impl CheckView {
 
     pub fn chain_of<'a>(&'a self, item: &'a ViewItem) -> Vec<&'a ViewItem> {
         let mut chain = vec![item];
-        let mut cur = item.parent_id.as_deref().and_then(|pid| self.item_by_id(pid));
+        let mut cur = item
+            .parent_id
+            .as_deref()
+            .and_then(|pid| self.item_by_id(pid));
         while let Some(p) = cur {
             if chain.len() >= 64 {
                 break;
@@ -3151,15 +3244,17 @@ impl CheckView {
         let mut rect = box_at(item, index);
         for cid in &item.clip_ids {
             if let Some(clip) = self.item_by_id(cid)
-                && !clip.mask_invert {
-                    rect = intersection(rect, box_at(clip, index));
-                }
+                && !clip.mask_invert
+            {
+                rect = intersection(rect, box_at(clip, index));
+            }
         }
         if let Some(mid) = &item.mask_id
             && let Some(clip) = self.item_by_id(mid)
-                && !clip.mask_invert {
-                    rect = intersection(rect, box_at(clip, index));
-                }
+            && !clip.mask_invert
+        {
+            rect = intersection(rect, box_at(clip, index));
+        }
         rect
     }
 
@@ -3329,7 +3424,8 @@ impl CheckView {
         }
         let a = index.saturating_sub(1);
         let b = (index + 1).min(self.times.len().saturating_sub(1));
-        if a != b && ((sc[b] as f64 - sc[a] as f64).abs() * self.fps) / (b - a) as f64 > 0.05 * cur {
+        if a != b && ((sc[b] as f64 - sc[a] as f64).abs() * self.fps) / (b - a) as f64 > 0.05 * cur
+        {
             return false;
         }
         let drawn = fs * cur;
@@ -3337,7 +3433,10 @@ impl CheckView {
         if drawn >= body {
             return true;
         }
-        let parent = item.parent_id.as_deref().and_then(|pid| self.item_by_id(pid));
+        let parent = item
+            .parent_id
+            .as_deref()
+            .and_then(|pid| self.item_by_id(pid));
         let own_at = |i: usize| -> f32 {
             let v = sc[i];
             if let Some(p) = parent {
@@ -3463,13 +3562,21 @@ impl CheckView {
             if item.role.as_deref() != Some("caption") {
                 continue;
             }
-            let Some(page) = item.parent_id.as_deref().and_then(|pid| self.item_by_id(pid)) else {
+            let Some(page) = item
+                .parent_id
+                .as_deref()
+                .and_then(|pid| self.item_by_id(pid))
+            else {
                 continue;
             };
             if page.kind != "group" {
                 continue;
             }
-            let Some(root) = page.parent_id.as_deref().and_then(|pid| self.item_by_id(pid)) else {
+            let Some(root) = page
+                .parent_id
+                .as_deref()
+                .and_then(|pid| self.item_by_id(pid))
+            else {
                 continue;
             };
             if root.kind != "group" {
@@ -3505,7 +3612,12 @@ impl CheckView {
             .collect()
     }
 
-    fn shown_set(&self, primary: &[&ViewItem], timed: &HashSet<String>, index: usize) -> HashSet<usize> {
+    fn shown_set(
+        &self,
+        primary: &[&ViewItem],
+        timed: &HashSet<String>,
+        index: usize,
+    ) -> HashSet<usize> {
         let mut set = HashSet::new();
         for item in primary {
             if item.samples.opacity[index] >= 0.5 && !timed.contains(&item.id) {
@@ -3531,7 +3643,9 @@ impl CheckView {
                 let gone = previous.iter().filter(|id| !current.contains(id)).count() as f64;
                 let sudden = previous
                     .iter()
-                    .filter(|&&z| !current.contains(&z) && self.items[z].samples.opacity[idx] < 0.05)
+                    .filter(|&&z| {
+                        !current.contains(&z) && self.items[z].samples.opacity[idx] < 0.05
+                    })
                     .count() as f64;
                 let last_t = self.times[*found.last().unwrap()];
                 if gone / prev_len >= 0.6
@@ -3598,9 +3712,7 @@ impl CheckView {
     }
 
     pub fn is_perpetual(&self, item: &ViewItem) -> bool {
-        self.chain_of(item)
-            .iter()
-            .any(|e| e.perpetual || e.loops)
+        self.chain_of(item).iter().any(|e| e.perpetual || e.loops)
     }
 
     pub fn motions(&self) -> Vec<MotionGroup> {

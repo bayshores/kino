@@ -73,10 +73,10 @@ pub use paint::{
 pub use path::{
     Contour, ContourLength, CubicSegment, MAX_CONTOURS, MAX_MOTION_PATH_POINTS, MAX_PATH_LENGTH,
     MAX_SEGMENTS, MotionCubic, MotionPath, MotionPathNode, MotionSample, StrokeTrim,
-    TrimDashResult, contour_bounds, contour_lengths, contours_to_kurbo, format_number, interpolate_path, line_segment,
-    map_motion_path, match_contour_sets, match_path_contours, motion_path_at,
-    motion_path_segments, parse_path, path_bounds, path_point_and_tangent_at, serialize_path,
-    stroke_trim, trim_dash, trim_intervals, validate_motion_path,
+    TrimDashResult, contour_bounds, contour_lengths, contours_to_kurbo, format_number,
+    interpolate_path, line_segment, map_motion_path, match_contour_sets, match_path_contours,
+    motion_path_at, motion_path_segments, parse_path, path_bounds, path_point_and_tangent_at,
+    serialize_path, stroke_trim, trim_dash, trim_intervals, validate_motion_path,
 };
 pub use prng::{
     KINO_DEFAULT_SEED, Mulberry32, behavior_hash, behavior_hash_step, behavior_hash_u32,

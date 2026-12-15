@@ -10,14 +10,14 @@ use std::sync::OnceLock;
 use kino_geom::expr::compile_expression;
 use kino_schema::{Animation, EffectAnimation, KeepStill, Layer, LayerType, MAX_TIME};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use crate::AnimError;
 use crate::behavior::behavior_offset;
 use crate::easing::easing_at_or_linear;
 use crate::effects_catalog::EFFECT_CATALOG_JSON;
 use crate::evaluate::enabled_animations;
 use crate::playback::resolve_playback;
-use crate::AnimError;
 
 /// The 7 effect catalog groups in UI order.
 pub const EFFECT_GROUPS: [&str; 7] = [
@@ -199,9 +199,10 @@ pub fn effect_initial_values(key: &str) -> Result<BTreeMap<String, Value>, AnimE
     let mut out = BTreeMap::new();
     for field in &def.parameters {
         if field.has_initial
-            && let Some(init) = &field.initial {
-                out.insert(field.name.clone(), init.clone());
-            }
+            && let Some(init) = &field.initial
+        {
+            out.insert(field.name.clone(), init.clone());
+        }
     }
     Ok(out)
 }
@@ -315,7 +316,10 @@ fn normalize_curve_value(value: &Value, path: &str) -> Result<Value, AnimError> 
         let y = pair[1].as_f64().ok_or_else(|| {
             AnimError::InvalidParameter(format!("{path}[{idx}][1] must be a finite number"))
         })?;
-        if !x.is_finite() || !y.is_finite() || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y)
+        if !x.is_finite()
+            || !y.is_finite()
+            || !(0.0..=1.0).contains(&x)
+            || !(0.0..=1.0).contains(&y)
         {
             return Err(AnimError::InvalidParameter(format!(
                 "{path}[{idx}] values must be in 0..=1"
@@ -431,9 +435,8 @@ pub fn normalize_effect_parameters(
                 })?;
                 if !(field.empty && s.trim().is_empty()) {
                     let inputs: Vec<&str> = field.inputs.iter().map(String::as_str).collect();
-                    compile_expression(s, &inputs, 0.0).map_err(|e| {
-                        AnimError::InvalidParameter(format!("{at}: {e}"))
-                    })?;
+                    compile_expression(s, &inputs, 0.0)
+                        .map_err(|e| AnimError::InvalidParameter(format!("{at}: {e}")))?;
                 }
                 output.insert(name, value);
             }
@@ -543,7 +546,10 @@ fn parameters_at(
             }
             EffectParamType::Color => {
                 if let (Some(sa), Some(sb)) = (a.as_str(), b.as_str()) {
-                    out.insert(field.name.clone(), Value::String(color_at(sa, sb, progress)));
+                    out.insert(
+                        field.name.clone(),
+                        Value::String(color_at(sa, sb, progress)),
+                    );
                 } else {
                     out.insert(
                         field.name.clone(),
@@ -552,23 +558,25 @@ fn parameters_at(
                 }
             }
             EffectParamType::Curve => {
-                if progress > 0.0 && progress < 1.0
+                if progress > 0.0
+                    && progress < 1.0
                     && let (Some(aa), Some(bb)) = (a.as_array(), b.as_array())
-                        && aa.len() == bb.len() {
-                            let mut pts = Vec::with_capacity(aa.len());
-                            for (pa, pb) in aa.iter().zip(bb.iter()) {
-                                let x0 = pa.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
-                                let y0 = pa.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0);
-                                let x1 = pb.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
-                                let y1 = pb.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0);
-                                pts.push(json!([
-                                    (x0 + (x1 - x0) * progress).clamp(0.0, 1.0),
-                                    (y0 + (y1 - y0) * progress).clamp(0.0, 1.0)
-                                ]));
-                            }
-                            out.insert(field.name.clone(), Value::Array(pts));
-                            continue;
-                        }
+                    && aa.len() == bb.len()
+                {
+                    let mut pts = Vec::with_capacity(aa.len());
+                    for (pa, pb) in aa.iter().zip(bb.iter()) {
+                        let x0 = pa.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let y0 = pa.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let x1 = pb.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let y1 = pb.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        pts.push(json!([
+                            (x0 + (x1 - x0) * progress).clamp(0.0, 1.0),
+                            (y0 + (y1 - y0) * progress).clamp(0.0, 1.0)
+                        ]));
+                    }
+                    out.insert(field.name.clone(), Value::Array(pts));
+                    continue;
+                }
                 out.insert(
                     field.name.clone(),
                     if progress < 0.5 { a.clone() } else { b.clone() },
@@ -766,7 +774,10 @@ pub fn create_effect_animation(
     let duration = if effect.kind == EffectKind::Ranged {
         scene_dur
     } else {
-        effect.duration.unwrap_or(0.8).min((scene_dur - at).max(0.001))
+        effect
+            .duration
+            .unwrap_or(0.8)
+            .min((scene_dur - at).max(0.001))
     };
     Ok(EffectAnimation {
         id: id.into(),
@@ -860,7 +871,12 @@ fn variant_field() -> EffectPresetField {
     )
 }
 
-fn choice_field(name: &str, label: &str, default: &str, options: &[(&str, &str)]) -> EffectPresetField {
+fn choice_field(
+    name: &str,
+    label: &str,
+    default: &str,
+    options: &[(&str, &str)],
+) -> EffectPresetField {
     EffectPresetField {
         name: name.to_string(),
         label: label.to_string(),
@@ -926,7 +942,16 @@ pub fn effect_presets() -> &'static [EffectPresetDefinition] {
                 "Pixel",
                 "linear",
                 vec![
-                    num_field("pixelSize", "Pixel Size", 40.0, 1.0, 256.0, 1.0, "px", false),
+                    num_field(
+                        "pixelSize",
+                        "Pixel Size",
+                        40.0,
+                        1.0,
+                        256.0,
+                        1.0,
+                        "px",
+                        false,
+                    ),
                     variant_field(),
                 ],
             ),
@@ -963,9 +988,27 @@ pub fn effect_presets() -> &'static [EffectPresetDefinition] {
                 "Glitch",
                 "ease-in",
                 vec![
-                    num_field("sliceSize", "Slice size", 30.0, 1.0, 256.0, 1.0, "px", false),
+                    num_field(
+                        "sliceSize",
+                        "Slice size",
+                        30.0,
+                        1.0,
+                        256.0,
+                        1.0,
+                        "px",
+                        false,
+                    ),
                     num_field("speed", "Speed", 65.0, 0.0, 100.0, 1.0, "%", false),
-                    num_field("colorShift", "Color shift", 40.0, 0.0, 100.0, 1.0, "%", false),
+                    num_field(
+                        "colorShift",
+                        "Color shift",
+                        40.0,
+                        0.0,
+                        100.0,
+                        1.0,
+                        "%",
+                        false,
+                    ),
                     variant_field(),
                 ],
             ),
@@ -990,7 +1033,16 @@ pub fn effect_presets() -> &'static [EffectPresetDefinition] {
                 vec![
                     choice_field("direction", "Direction", "up", directions),
                     num_field("copies", "Copies", 6.0, 1.0, 12.0, 1.0, "", true),
-                    num_field("motionBlur", "Motion Blur", 50.0, 0.0, 100.0, 1.0, "%", false),
+                    num_field(
+                        "motionBlur",
+                        "Motion Blur",
+                        50.0,
+                        0.0,
+                        100.0,
+                        1.0,
+                        "%",
+                        false,
+                    ),
                     num_field("stretch", "Stretch", 50.0, 0.0, 100.0, 1.0, "%", false),
                 ],
             ),
@@ -1070,10 +1122,16 @@ mod tests {
     #[test]
     fn effect_defaults_and_relative_settings() {
         let bulge_neutral = effect_defaults("bulge", true).unwrap();
-        assert_eq!(bulge_neutral.get("amount").and_then(|v| v.as_f64()), Some(0.0));
+        assert_eq!(
+            bulge_neutral.get("amount").and_then(|v| v.as_f64()),
+            Some(0.0)
+        );
 
         let mut given = BTreeMap::new();
-        given.insert("exposure".to_string(), Value::String("+0.5 stop".to_string()));
+        given.insert(
+            "exposure".to_string(),
+            Value::String("+0.5 stop".to_string()),
+        );
         let norm = normalize_effect_parameters("color-grade", &given, false).unwrap();
         assert_eq!(norm.get("stops").and_then(|v| v.as_f64()), Some(0.5));
     }

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use ort::environment::Environment;
-use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
+use ort::session::builder::GraphOptimizationLevel;
 
 use crate::MlError;
 
@@ -117,7 +117,11 @@ pub fn onnx_dylib_candidates(extra_roots: &[PathBuf]) -> Vec<PathBuf> {
             candidates.push(root.clone());
         } else {
             candidates.push(root.join(ORT_DYLIB_FILENAME));
-            candidates.push(root.join("Contents").join("Frameworks").join(ORT_DYLIB_FILENAME));
+            candidates.push(
+                root.join("Contents")
+                    .join("Frameworks")
+                    .join(ORT_DYLIB_FILENAME),
+            );
             candidates.push(root.join("Frameworks").join(ORT_DYLIB_FILENAME));
             candidates.push(root.join("lib").join(ORT_DYLIB_FILENAME));
         }
@@ -137,13 +141,10 @@ pub fn onnx_dylib_candidates(extra_roots: &[PathBuf]) -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         candidates.push(PathBuf::from("/opt/homebrew/lib").join(ORT_DYLIB_FILENAME));
-        candidates.push(
-            PathBuf::from("/opt/homebrew/opt/onnxruntime/lib").join(ORT_DYLIB_FILENAME),
-        );
+        candidates
+            .push(PathBuf::from("/opt/homebrew/opt/onnxruntime/lib").join(ORT_DYLIB_FILENAME));
         candidates.push(PathBuf::from("/usr/local/lib").join(ORT_DYLIB_FILENAME));
-        candidates.push(
-            PathBuf::from("/usr/local/opt/onnxruntime/lib").join(ORT_DYLIB_FILENAME),
-        );
+        candidates.push(PathBuf::from("/usr/local/opt/onnxruntime/lib").join(ORT_DYLIB_FILENAME));
     }
 
     #[cfg(target_os = "linux")]
@@ -153,11 +154,7 @@ pub fn onnx_dylib_candidates(extra_roots: &[PathBuf]) -> Vec<PathBuf> {
     }
 
     // 5. Existing node_modules ONNX Runtime shared libraries (when running inside a kino checkout).
-    let mut node_roots: Vec<PathBuf> = extra_roots
-        .iter()
-        .filter(|p| p.is_dir())
-        .cloned()
-        .collect();
+    let mut node_roots: Vec<PathBuf> = extra_roots.iter().filter(|p| p.is_dir()).cloned().collect();
     if let Ok(cwd) = std::env::current_dir() {
         node_roots.push(cwd);
     }
@@ -449,13 +446,19 @@ mod tests {
             OnnxSessionConfig::from_thread_str(Some("abc")).intra_threads,
             2
         );
-        assert_eq!(OnnxSessionConfig::from_thread_str(None).with_intra_threads(64).intra_threads, 8);
+        assert_eq!(
+            OnnxSessionConfig::from_thread_str(None)
+                .with_intra_threads(64)
+                .intra_threads,
+            8
+        );
     }
 
     #[test]
     fn missing_explicit_dylib_returns_honest_runtime_unavailable() {
-        let mgr = OnnxRuntimeManager::new()
-            .with_dylib_path(PathBuf::from("/nonexistent/kino-ml-missing-libonnxruntime.dylib"));
+        let mgr = OnnxRuntimeManager::new().with_dylib_path(PathBuf::from(
+            "/nonexistent/kino-ml-missing-libonnxruntime.dylib",
+        ));
         let err = mgr.resolve_dylib_path().unwrap_err();
         match err {
             MlError::RuntimeUnavailable(msg) => {

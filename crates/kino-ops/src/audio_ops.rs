@@ -2,21 +2,21 @@
 //! operation dispatch (`engine/audioCaptionOperations.js` + `engine/songMoves.js songPieceOperations`).
 
 use kino_audio_plan::{
-    apply_add_captions, apply_add_sequence, apply_cut_speech, apply_detect_beats, apply_duck_audio,
-    apply_fit_music, apply_keep_line, apply_place_broll, apply_place_sounds,
-    apply_placeholder_lyrics, apply_set_cues, apply_song_move_operation, apply_sync_clips,
-    is_move_layer, song_pieces, AddCaptionsOp, AddSequenceOp, AudioPlanError, CutSpeechOp,
-    DefaultTextMeasurer, DetectBeatsOp, DuckAudioOp, FitMusicOp, KeepLineOp, PlaceBrollOp,
-    PlaceSoundsOp, SetCuesOp, SongMoveOp, SyncClipsOp, TextMeasurer, TextMetrics,
+    AddCaptionsOp, AddSequenceOp, AudioPlanError, CutSpeechOp, DefaultTextMeasurer, DetectBeatsOp,
+    DuckAudioOp, FitMusicOp, KeepLineOp, PlaceBrollOp, PlaceSoundsOp, SetCuesOp, SongMoveOp,
+    SyncClipsOp, TextMeasurer, TextMetrics, apply_add_captions, apply_add_sequence,
+    apply_cut_speech, apply_detect_beats, apply_duck_audio, apply_fit_music, apply_keep_line,
+    apply_place_broll, apply_place_sounds, apply_placeholder_lyrics, apply_set_cues,
+    apply_song_move_operation, apply_sync_clips, is_move_layer, song_pieces,
 };
 use kino_schema::{Document, Layer, LayerType};
-use kino_text::{layout_text, FontRegistry};
-use serde::de::DeserializeOwned;
+use kino_text::{FontRegistry, layout_text};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::helpers::schema_to_text_input;
 use crate::OpsError;
+use crate::helpers::schema_to_text_input;
 
 /// All 12 audio/caption/sequence operation types (`AUDIO_CAPTION_OPERATIONS`).
 pub const AUDIO_CAPTION_OPERATIONS: &[&str] = &[
@@ -68,10 +68,8 @@ pub fn song_piece_operations(document: &Document, given: &Value) -> Vec<Value> {
     };
     if op_type == "update_layer" {
         let props = obj.get("properties").and_then(Value::as_object);
-        let all_piece_safe = props.is_none_or(|m| {
-            m.keys()
-                .all(|key| PIECE_PROPERTIES.contains(&key.as_str()))
-        });
+        let all_piece_safe =
+            props.is_none_or(|m| m.keys().all(|key| PIECE_PROPERTIES.contains(&key.as_str())));
         if !all_piece_safe {
             return vec![given.clone()];
         }
@@ -187,8 +185,8 @@ pub fn apply_audio_caption_operation(
         "add_captions" => {
             let parsed: AddCaptionsOp = parse_op(op_type, op)?;
             if parsed.replace.as_deref() == Some("placeholders") {
-                let receipt =
-                    apply_placeholder_lyrics(document, &parsed, &measurer).map_err(map_audio_error)?;
+                let receipt = apply_placeholder_lyrics(document, &parsed, &measurer)
+                    .map_err(map_audio_error)?;
                 to_report(&receipt)
             } else {
                 let fps = document.fps.map(|f| f.as_f64()).unwrap_or(30.0);
@@ -220,7 +218,10 @@ pub fn apply_audio_caption_operation(
         "duck_audio" => {
             let mut normalized = op.clone();
             if let Some(Value::String(single)) = normalized.get("under").cloned() {
-                normalized.insert("under".to_string(), Value::Array(vec![Value::String(single)]));
+                normalized.insert(
+                    "under".to_string(),
+                    Value::Array(vec![Value::String(single)]),
+                );
             }
             let parsed: DuckAudioOp = parse_op(op_type, &normalized)?;
             let receipt = apply_duck_audio(document, &parsed).map_err(map_audio_error)?;
@@ -243,8 +244,7 @@ pub fn apply_audio_caption_operation(
             {
                 parsed.duck_none = true;
             }
-            let receipt =
-                apply_keep_line(document, &parsed, &measurer).map_err(map_audio_error)?;
+            let receipt = apply_keep_line(document, &parsed, &measurer).map_err(map_audio_error)?;
             to_report(&receipt)
         }
         "place_sounds" => {
@@ -265,7 +265,10 @@ pub fn apply_audio_caption_operation(
                         entry.insert(key.to_string(), v.clone());
                     }
                 }
-                normalized.insert("moves".to_string(), Value::Array(vec![Value::Object(entry)]));
+                normalized.insert(
+                    "moves".to_string(),
+                    Value::Array(vec![Value::Object(entry)]),
+                );
             }
             if !normalized.contains_key("fps")
                 && let Some(fps) = document.fps

@@ -102,9 +102,15 @@ const ELASTIC_PERIODS: [f64; 3] = [0.63810572, 0.36260465, 0.17135067];
 const ELASTIC_DAMPING: f64 = 10.0;
 
 const OVERSHOOT_PARAMETERS: [[f64; 8]; 3] = [
-    [0.4491, 0.0502, 0.9011, 1.6952, 1.0387, 1.8669, 1.3147, 1.5638],
-    [0.2507, 0.2019, 0.8923, 1.7813, 1.0372, 1.6810, 1.3978, 1.5798],
-    [0.1645, 1.0096, 0.8609, 2.1073, 1.0259, 1.1163, 1.6777, 1.2529],
+    [
+        0.4491, 0.0502, 0.9011, 1.6952, 1.0387, 1.8669, 1.3147, 1.5638,
+    ],
+    [
+        0.2507, 0.2019, 0.8923, 1.7813, 1.0372, 1.6810, 1.3978, 1.5798,
+    ],
+    [
+        0.1645, 1.0096, 0.8609, 2.1073, 1.0259, 1.1163, 1.6777, 1.2529,
+    ],
 ];
 
 const IMPULSE_PARAMETERS: [[f64; 12]; 3] = [
@@ -158,7 +164,9 @@ const SWING_DEPTH: [f64; 3] = [0.1, 0.2, 1.0];
 const SWING_RISE: [[f64; 6]; 3] = [
     [1.439011, 2.686646, 1.031098, 4.150343, -4.489936, -0.342248],
     [0.466433, 2.395648, 4.47299, 15.539843, -17.493119, 5.808173],
-    [0.010022, 26.481129, 5.248207, -21.25424, 29.733771, -68.673419],
+    [
+        0.010022, 26.481129, 5.248207, -21.25424, 29.733771, -68.673419,
+    ],
 ];
 const SWING_TAIL: [[f64; 3]; 3] = [
     [2.470351, 2.362796, -2.054728],
@@ -333,9 +341,7 @@ fn logistic_segment(
     if progress >= 1.0 {
         return 1.0;
     }
-    let logit = shift
-        + rise * progress.ln()
-        - fall * (-progress).ln_1p()
+    let logit = shift + rise * progress.ln() - fall * (-progress).ln_1p()
         + linear * progress
         + quadratic * progress * progress;
     1.0 / (1.0 + (-logit).exp())
@@ -380,26 +386,48 @@ fn impulse_at(time: f64, intensity: f64) -> f64 {
 }
 
 fn swing_at(time: f64, intensity: f64) -> f64 {
-    let dip_time = interpolate_anchors(SWING_DIP_TIME[0], SWING_DIP_TIME[1], SWING_DIP_TIME[2], intensity);
-    let peak_time = interpolate_anchors(SWING_PEAK_TIME[0], SWING_PEAK_TIME[1], SWING_PEAK_TIME[2], intensity);
+    let dip_time = interpolate_anchors(
+        SWING_DIP_TIME[0],
+        SWING_DIP_TIME[1],
+        SWING_DIP_TIME[2],
+        intensity,
+    );
+    let peak_time = interpolate_anchors(
+        SWING_PEAK_TIME[0],
+        SWING_PEAK_TIME[1],
+        SWING_PEAK_TIME[2],
+        intensity,
+    );
     let depth = interpolate_anchors(SWING_DEPTH[0], SWING_DEPTH[1], SWING_DEPTH[2], intensity);
     if time <= dip_time {
         let t = time / dip_time;
         return -depth * t * t * (3.0 - 2.0 * t);
     }
     if time <= peak_time {
-        let r = |i: usize| interpolate_anchors(SWING_RISE[0][i], SWING_RISE[1][i], SWING_RISE[2][i], intensity);
+        let r = |i: usize| {
+            interpolate_anchors(
+                SWING_RISE[0][i],
+                SWING_RISE[1][i],
+                SWING_RISE[2][i],
+                intensity,
+            )
+        };
         let progress = (time - dip_time) / (peak_time - dip_time);
-        let logit = r(0) * progress.ln()
-            - r(1) * (-progress).ln_1p()
-            - r(2)
+        let logit = r(0) * progress.ln() - r(1) * (-progress).ln_1p() - r(2)
             + r(3) * progress
             + r(4) * progress * progress
             + r(5) * progress.powi(3);
         let normalized = 1.0 / (1.0 + (-logit).exp());
         return -depth + (1.0 + 1.5 * depth) * normalized;
     }
-    let tl = |i: usize| interpolate_anchors(SWING_TAIL[0][i], SWING_TAIL[1][i], SWING_TAIL[2][i], intensity);
+    let tl = |i: usize| {
+        interpolate_anchors(
+            SWING_TAIL[0][i],
+            SWING_TAIL[1][i],
+            SWING_TAIL[2][i],
+            intensity,
+        )
+    };
     let progress = (time - peak_time) / (1.0 - peak_time);
     1.0 + (depth / 2.0)
         * (1.0 - progress).powf(tl(0))
@@ -707,12 +735,7 @@ pub fn unit_delay(
 }
 
 /// Maximum delay before the last unit, mirroring `totalUnitDelay` in `textTiming.js`.
-pub fn total_unit_delay(
-    stagger: f64,
-    order: TextUnitOrder,
-    has_range: bool,
-    count: usize,
-) -> f64 {
+pub fn total_unit_delay(stagger: f64, order: TextUnitOrder, has_range: bool, count: usize) -> f64 {
     if has_range {
         return 0.0;
     }
@@ -796,14 +819,8 @@ pub fn text_range_progress(
                 sel.seed.unwrap_or(0),
             ) * amount
         } else {
-            let mut s = sel
-                .start
-                .unwrap_or(SweepValue::Fixed(0.0))
-                .at(progress);
-            let mut e = sel
-                .end
-                .unwrap_or(SweepValue::Fixed(1.0))
-                .at(progress);
+            let mut s = sel.start.unwrap_or(SweepValue::Fixed(0.0)).at(progress);
+            let mut e = sel.end.unwrap_or(SweepValue::Fixed(1.0)).at(progress);
             if s > e {
                 std::mem::swap(&mut s, &mut e);
             }
@@ -837,10 +854,7 @@ pub fn text_range_progress(
                             0.0
                         }
                     }
-                    RangeShape::RampDown
-                        if c < s => {
-                            1.0
-                        }
+                    RangeShape::RampDown if c < s => 1.0,
                     _ => 0.0,
                 }
             } else {

@@ -6,25 +6,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{header, Method, Request, StatusCode};
+use axum::http::{Method, Request, StatusCode, header};
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use kino_agent::{AgentService, ServiceConfig};
-use kino_store::{read_runtime_file, AccessRole};
-use serde_json::{json, Value};
+use kino_store::{AccessRole, read_runtime_file};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as TungMessage;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tower::ServiceExt;
 use zip::write::SimpleFileOptions;
 
-use crate::auth::{constant_time_eq, sanitize_json_secrets, HEADER_OWNER, HEADER_REVIEW, HEADER_SHARE};
+use crate::auth::{
+    HEADER_OWNER, HEADER_REVIEW, HEADER_SHARE, constant_time_eq, sanitize_json_secrets,
+};
 use crate::runtime::{generate_owner_token, read_runtime_record, runtime_file_path};
 use crate::ws::PRESENCE_COLORS;
-use crate::{build_router, build_router_with_state, spawn_server, ServerConfig, ServerOptions};
+use crate::{ServerConfig, ServerOptions, build_router, build_router_with_state, spawn_server};
 
 fn temp_service() -> (TempDir, Arc<AgentService>) {
     let dir = TempDir::new().expect("tempdir");
@@ -347,7 +349,8 @@ fn constant_time_eq_and_secret_sanitization_work() {
     assert!(!constant_time_eq("abc123", "abc124"));
     assert!(!constant_time_eq("short", "much-longer-secret"));
 
-    let fake_token = "11111111-2222-4333-8444-555555555555.ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk012345";
+    let fake_token =
+        "11111111-2222-4333-8444-555555555555.ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk012345";
     let payload = json!({
         "url": format!("http://127.0.0.1:4317/s/#share={fake_token}"),
         "raw": format!("token is {fake_token} here"),
@@ -387,7 +390,10 @@ async fn live_server_writes_0600_runtime_json_and_removes_it_on_shutdown() {
     let record = read_runtime_record(&rt_path).expect("read_runtime_record");
     assert_eq!(record.port, running.addr.port());
     assert_eq!(record.pid, std::process::id());
-    assert_eq!(record.url, format!("http://127.0.0.1:{}", running.addr.port()));
+    assert_eq!(
+        record.url,
+        format!("http://127.0.0.1:{}", running.addr.port())
+    );
     assert_eq!(record.owner_token.len(), 64);
 
     // Must also be readable by `kino_store::read_runtime_file`!
@@ -431,7 +437,12 @@ async fn projects_ops_history_settings_pieces_and_agent_bridge() {
     // Health & ready
     let h = app
         .clone()
-        .oneshot(Request::builder().uri("/api/health").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/api/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(h.status(), StatusCode::OK);
@@ -439,7 +450,12 @@ async fn projects_ops_history_settings_pieces_and_agent_bridge() {
 
     let r = app
         .clone()
-        .oneshot(Request::builder().uri("/api/ready").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/api/ready")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
@@ -585,11 +601,22 @@ async fn projects_ops_history_settings_pieces_and_agent_bridge() {
     // Pieces CRUD
     let pieces_list = app
         .clone()
-        .oneshot(Request::builder().uri("/api/pieces").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/api/pieces")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(pieces_list.status(), StatusCode::OK);
-    assert_eq!(read_json(pieces_list).await["pieces"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        read_json(pieces_list).await["pieces"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
 }
 
 #[tokio::test]
@@ -668,12 +695,20 @@ async fn render_and_seen_file_serving_enforces_workspace_containment() {
     let (dir, service) = temp_service();
     let project_doc = make_doc("RenderCheck");
     let project_id = project_doc.id.clone();
-    service.store().create_project(project_doc, None).await.unwrap();
+    service
+        .store()
+        .create_project(project_doc, None)
+        .await
+        .unwrap();
 
     // Put a valid look image in <data_dir>/agent/out/<project_id>/frame-000000000001.png
     let out_dir = dir.path().join("agent").join("out").join(&project_id);
     fs::create_dir_all(&out_dir).unwrap();
-    fs::write(out_dir.join("frame-000000000001.png"), b"\x89PNG\r\n\x1a\nfake").unwrap();
+    fs::write(
+        out_dir.join("frame-000000000001.png"),
+        b"\x89PNG\r\n\x1a\nfake",
+    )
+    .unwrap();
 
     // Put one render file inside workspace and one outside workspace
     let inside_render = dir.path().join("renders");
@@ -703,7 +738,9 @@ async fn render_and_seen_file_serving_enforces_workspace_containment() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/api/dashboard/seen/{project_id}/frame-000000000001.png"))
+                .uri(format!(
+                    "/api/dashboard/seen/{project_id}/frame-000000000001.png"
+                ))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1047,16 +1084,21 @@ async fn stage_themes_list_install_serve_security_guards_and_delete() {
         "image/svg+xml"
     );
     assert_eq!(
-        svg_res.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+        svg_res
+            .headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .unwrap(),
         "nosniff"
     );
-    assert!(svg_res
-        .headers()
-        .get(header::CONTENT_SECURITY_POLICY)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .contains("sandbox"));
+    assert!(
+        svg_res
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("sandbox")
+    );
 
     // Range request on poster.webp
     let range_res = app
@@ -1086,7 +1128,10 @@ async fn stage_themes_list_install_serve_security_guards_and_delete() {
             .await
             .unwrap();
         assert!(
-            matches!(resp.status(), StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND),
+            matches!(
+                resp.status(),
+                StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND
+            ),
             "expected 400 or 404 for {bad_uri}, got {}",
             resp.status()
         );
@@ -1131,8 +1176,11 @@ async fn stage_themes_list_install_serve_security_guards_and_delete() {
         serde_json::to_vec(&sample_stage_manifest("sym-pack", "Sym Pack")).unwrap(),
     )
     .unwrap();
-    std::os::unix::fs::symlink(src_dir.path().join("poster.webp"), sym_dir.path().join("poster.webp"))
-        .unwrap();
+    std::os::unix::fs::symlink(
+        src_dir.path().join("poster.webp"),
+        sym_dir.path().join("poster.webp"),
+    )
+    .unwrap();
     let sym_res = app
         .clone()
         .oneshot(
@@ -1325,7 +1373,10 @@ async fn sse_stream_live_events_keepalive_app_counter_and_replay() {
     drop(reader);
     tokio::time::sleep(Duration::from_millis(60)).await;
     // Publish a trigger so closed sink exits immediately if pending
-    running.state.sse.publish(json!({ "type": "note", "text": "after-close" }), true);
+    running
+        .state
+        .sse
+        .publish(json!({ "type": "note", "text": "after-close" }), true);
     tokio::time::sleep(Duration::from_millis(80)).await;
     assert_eq!(running.state.sse.active_app_streams(), 0);
 
@@ -1338,7 +1389,10 @@ async fn sse_stream_live_events_keepalive_app_counter_and_replay() {
     .await;
     let (_, id2, d2) = read_next_sse_frame(&mut r2).await;
     assert_eq!(id2.as_deref(), Some("2"));
-    assert_eq!(serde_json::from_str::<Value>(&d2).unwrap()["text"], "second");
+    assert_eq!(
+        serde_json::from_str::<Value>(&d2).unwrap()["text"],
+        "second"
+    );
 
     let (_, id3, _) = read_next_sse_frame(&mut r2).await;
     assert_eq!(id3.as_deref(), Some("3"));
@@ -1375,9 +1429,7 @@ async fn sse_stream_live_events_keepalive_app_counter_and_replay() {
 // ============================================================================
 
 async fn ws_next_json(
-    ws: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<TcpStream>,
-    >,
+    ws: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
 ) -> Value {
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(3), ws.next())
@@ -1476,9 +1528,11 @@ async fn websocket_presence_cursor_playhead_comments_and_stale_expiry() {
     assert_eq!(playhead_msg["playing"], true);
 
     // Ping -> Pong
-    ws1.send(TungMessage::Text(json!({ "type": "ping" }).to_string().into()))
-        .await
-        .unwrap();
+    ws1.send(TungMessage::Text(
+        json!({ "type": "ping" }).to_string().into(),
+    ))
+    .await
+    .unwrap();
     let pong = ws_next_json(&mut ws1).await;
     assert_eq!(pong["type"], "pong");
 
@@ -1587,7 +1641,10 @@ async fn dashboard_state_notes_and_chat_round_trip() {
         )
         .await
         .unwrap();
-    let review_key = read_json(key_res).await["key"].as_str().unwrap().to_string();
+    let review_key = read_json(key_res).await["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // Post note
     let note_res = app

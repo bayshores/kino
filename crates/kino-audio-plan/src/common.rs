@@ -4,19 +4,19 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kino_anim::{
-    effective_media_duration, enabled_animations, evaluate_layer, is_reversed,
-    media_playback_range, media_sound_time, volume_at, EvalContext, MediaPlaybackRange,
-    MIN_PLAY_SECONDS,
+    EvalContext, MIN_PLAY_SECONDS, MediaPlaybackRange, effective_media_duration,
+    enabled_animations, evaluate_layer, is_reversed, media_playback_range, media_sound_time,
+    volume_at,
 };
 use kino_schema::{
-    create_layer, AnimatedValues, Animation, Cue, CueKind, Document, EasingSpec, Layer, LayerType,
-    MediaFreeze, Scene, TimedAnimation, VisibilityAnimation,
+    AnimatedValues, Animation, Cue, CueKind, Document, EasingSpec, Layer, LayerType, MediaFreeze,
+    Scene, TimedAnimation, VisibilityAnimation, create_layer,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::sync::footage_cue_time;
 use crate::AudioPlanError;
+use crate::sync::footage_cue_time;
 
 pub const MIN_SOUND_SECONDS: f64 = 1e-3;
 pub const CHURN_TURNS: usize = 3;
@@ -52,11 +52,7 @@ pub fn round_places(value: f64, places: i32) -> f64 {
     }
     let scale = 10f64.powi(places);
     let r = (value * scale).round() / scale;
-    if r == 0.0 {
-        0.0
-    } else {
-        r
-    }
+    if r == 0.0 { 0.0 } else { r }
 }
 
 #[inline]
@@ -460,9 +456,10 @@ pub fn with_cues(existing: Option<&[Cue]>, add: Vec<Cue>, remove: &RemoveCuesFil
             }
             if kinds.contains(&cue.kind) {
                 if let Some(prefix) = &remove.prefix
-                    && !cue.name.starts_with(prefix.as_str()) {
-                        return true;
-                    }
+                    && !cue.name.starts_with(prefix.as_str())
+                {
+                    return true;
+                }
                 return false;
             }
             true
@@ -531,9 +528,7 @@ pub fn apply_set_cues(document: &mut Document, op: &SetCuesOp) -> Result<(), Aud
         let kind = cue.kind.unwrap_or(CueKind::Marker);
         if cue.layer.is_none() && cue.media.is_none() {
             let time = cue.time.ok_or_else(|| {
-                AudioPlanError::Plan(format!(
-                    "set_cues cues[{index}] must have a finite time."
-                ))
+                AudioPlanError::Plan(format!("set_cues cues[{index}] must have a finite time."))
             })?;
             added.push(make_cue(cue.name.clone(), time, kind));
         } else {
@@ -664,10 +659,11 @@ pub fn hidden_spans(layers: &[Layer], layer: &Layer, start: f64, end: f64) -> Ve
             continue;
         }
         if let Some(last) = spans.last_mut()
-            && (last.1 - from).abs() < 1e-12 {
-                last.1 = to;
-                continue;
-            }
+            && (last.1 - from).abs() < 1e-12
+        {
+            last.1 = to;
+            continue;
+        }
         spans.push((from, to));
     }
     spans
@@ -858,9 +854,10 @@ pub fn churn_run(layer: &Layer, scene: &Scene) -> Option<Vec<VolumeTurn>> {
             continue;
         }
         if let Some(span) = media_playback_range(other, scene.duration)
-            && span.end - span.start < BED_SECONDS {
-                effects.push(span);
-            }
+            && span.end - span.start < BED_SECONDS
+        {
+            effects.push(span);
+        }
     }
 
     let turns = volume_turns(steady, range.start, range.end, &effects);
@@ -879,7 +876,12 @@ pub fn churn_run(layer: &Layer, scene: &Scene) -> Option<Vec<VolumeTurn>> {
 }
 
 /// Whether `layer` is a music/bed layer in `scene` (`engine/quality/rules/sound.js isMusicLayer`).
-pub fn is_music_layer(layer: &Layer, scene: &Scene, is_music: Option<bool>, has_words: bool) -> bool {
+pub fn is_music_layer(
+    layer: &Layer,
+    scene: &Scene,
+    is_music: Option<bool>,
+    has_words: bool,
+) -> bool {
     if layer.layer_type != LayerType::Audio || layer.src.is_empty() || !layer_enabled(layer) {
         return false;
     }
@@ -998,13 +1000,12 @@ pub fn split_media_layer_in_place(
     if !reversed {
         second.media_offset = cut_source;
     }
-    second.media_duration = if !reversed
-        && (layer.media_duration.is_nan() || layer.media_duration <= 0.0)
-    {
-        0.0
-    } else {
-        round_places(rest_len, 6)
-    };
+    second.media_duration =
+        if !reversed && (layer.media_duration.is_nan() || layer.media_duration <= 0.0) {
+            0.0
+        } else {
+            round_places(rest_len, 6)
+        };
     for anim in &mut second.animations {
         set_anim_id(anim, new_id());
     }

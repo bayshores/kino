@@ -7,11 +7,11 @@ use std::sync::OnceLock;
 use regex_lite::Regex;
 use serde_json::{Map, Value};
 
+use crate::SchemaError;
 use crate::limits::{
     MAX_DOCUMENT_BYTES, MAX_GRADIENT_STOPS, MAX_NUMBER_ABS, MAX_OBJECT_KEYS, MAX_STRING_LENGTH,
     MAX_TREE_DEPTH, MAX_TREE_NODES, UNSAFE_KEYS,
 };
-use crate::SchemaError;
 
 pub fn id_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -55,7 +55,8 @@ pub fn is_valid_color(value: &str) -> bool {
 }
 
 pub fn is_valid_font_source(value: &str) -> bool {
-    value.is_empty() || (value.len() <= 512 && !value.contains("..") && font_source_regex().is_match(value))
+    value.is_empty()
+        || (value.len() <= 512 && !value.contains("..") && font_source_regex().is_match(value))
 }
 
 /// Enforce tree node, depth, string size, finite/bounded number, and unsafe-key limits BEFORE migration.
@@ -157,7 +158,10 @@ pub fn validate_json_tree(value: &Value) -> Result<(), SchemaError> {
     visit(value, "document", 0, &mut nodes, &mut string_units)
 }
 
-pub fn require_object<'a>(value: &'a Value, path: &str) -> Result<&'a Map<String, Value>, SchemaError> {
+pub fn require_object<'a>(
+    value: &'a Value,
+    path: &str,
+) -> Result<&'a Map<String, Value>, SchemaError> {
     value
         .as_object()
         .ok_or_else(|| SchemaError::validation(path, "must be an object"))
@@ -297,7 +301,12 @@ pub fn normalize_paint_value(value: &Value, path: &str) -> Result<Value, SchemaE
     let angle = if matches!(kind, "radial" | "conic") && !obj.contains_key("angle") {
         0.0
     } else {
-        require_number(obj.get("angle"), &format!("{path}.angle"), -36_000.0, 36_000.0)?
+        require_number(
+            obj.get("angle"),
+            &format!("{path}.angle"),
+            -36_000.0,
+            36_000.0,
+        )?
     };
     let raw_stops = require_array(
         obj.get("stops").unwrap_or(&Value::Null),
@@ -325,7 +334,12 @@ pub fn normalize_paint_value(value: &Value, path: &str) -> Result<Value, SchemaE
                 ));
             }
         }
-        let offset = require_number(stop_obj.get("offset"), &format!("{stop_path}.offset"), 0.0, 1.0)?;
+        let offset = require_number(
+            stop_obj.get("offset"),
+            &format!("{stop_path}.offset"),
+            0.0,
+            1.0,
+        )?;
         if offset < prior_offset {
             return Err(SchemaError::validation(
                 format!("{stop_path}.offset"),

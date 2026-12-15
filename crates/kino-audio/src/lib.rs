@@ -45,25 +45,24 @@ pub enum AudioError {
 
 // Primary crate re-exports.
 pub use analyze::{
-    analyze_loudness, band_edges, extract_audio_bands, extract_audio_bands_mono,
-    extract_waveform_peaks, extract_waveform_peaks_default, hits_of, plan_loudness_gain,
-    AudioBands, AudioPeaksEnvelope, AudioPeaksSidecar, BandHits, LoudnessGainPlan, LoudnessPoint,
-    LoudnessReport, LoudnessTarget, AUDIO_LEVELS_VERSION, AUDIO_PEAKS_PER_SECOND,
-    AUDIO_PEAK_VERSION, LEVELS_PER_SECOND, MAX_AUDIO_PEAKS,
+    AUDIO_LEVELS_VERSION, AUDIO_PEAK_VERSION, AUDIO_PEAKS_PER_SECOND, AudioBands,
+    AudioPeaksEnvelope, AudioPeaksSidecar, BandHits, LEVELS_PER_SECOND, LoudnessGainPlan,
+    LoudnessPoint, LoudnessReport, LoudnessTarget, MAX_AUDIO_PEAKS, analyze_loudness, band_edges,
+    extract_audio_bands, extract_audio_bands_mono, extract_waveform_peaks,
+    extract_waveform_peaks_default, hits_of, plan_loudness_gain,
 };
 pub use decode::{
-    decode_bytes, decode_file, decode_source, probe_audio_file, probe_audio_source,
-    resample_planar_stereo, AudioProbeInfo, ClipCacheKey, ClipCacheStats, DecodedClipCache,
-    StereoAudio,
+    AudioProbeInfo, ClipCacheKey, ClipCacheStats, DecodedClipCache, StereoAudio, decode_bytes,
+    decode_file, decode_source, probe_audio_file, probe_audio_source, resample_planar_stereo,
 };
 pub use dsp::{
-    db_to_linear, equal_power_fade_in, equal_power_fade_out, linear_to_db, pan_gains, AudioMixer,
-    BiquadCoeffs, BiquadMode, BusCompressor, BusCompressorConfig, LevelLine, MixerConfig,
-    MixerTrack, SmoothedBiquad, StereoBiquad, TruePeakLimiter, VoiceCleanupChain,
+    AudioMixer, BiquadCoeffs, BiquadMode, BusCompressor, BusCompressorConfig, LevelLine,
+    MixerConfig, MixerTrack, SmoothedBiquad, StereoBiquad, TruePeakLimiter, VoiceCleanupChain,
+    db_to_linear, equal_power_fade_in, equal_power_fade_out, linear_to_db, pan_gains,
 };
 pub use export::{
+    ExportAudioCodec, ExportStats, FfmpegAudioExportOptions, WavSampleFormat,
     build_ffmpeg_pipe_args, encode_wav_bytes, stream_export_to_ffmpeg, stream_mixer_f32le,
-    stream_mixer_to_wav, write_wav_file, write_wav_to_writer, ExportAudioCodec, ExportStats,
-    FfmpegAudioExportOptions, WavSampleFormat,
+    stream_mixer_to_wav, write_wav_file, write_wav_to_writer,
 };
 pub use live::{LiveAudioEngine, TransportSnapshot, TransportState};

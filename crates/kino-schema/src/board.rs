@@ -304,8 +304,9 @@ fn normalize_board_subject(value: &Value, path: &str) -> Result<Value, String> {
         .ok_or_else(|| format!("{path}.boxes must be a list of 1 to {BOARD_MAX_BOXES} boxes."))?;
     let mut boxes = Vec::with_capacity(raw_boxes.len());
     for (i, b) in raw_boxes.iter().enumerate() {
-        let parsed = parse_subject_box(b)
-            .ok_or_else(|| format!("{path}.boxes[{i}] must be [x, y, w, h] in % of the source frame."))?;
+        let parsed = parse_subject_box(b).ok_or_else(|| {
+            format!("{path}.boxes[{i}] must be [x, y, w, h] in % of the source frame.")
+        })?;
         boxes.push(serde_json::json!(parsed));
     }
     let mut out = Map::new();
@@ -323,9 +324,17 @@ fn normalize_board_subject(value: &Value, path: &str) -> Result<Value, String> {
     Ok(Value::Object(out))
 }
 
-fn normalize_board_line(obj: &Map<String, Value>, path: &str, hex_re: &Regex) -> Result<Map<String, Value>, String> {
+fn normalize_board_line(
+    obj: &Map<String, Value>,
+    path: &str,
+    hex_re: &Regex,
+) -> Result<Map<String, Value>, String> {
     let text = require_trimmed_text(obj.get("text"), &format!("{path}.text"), BOARD_MAX_TEXT)?;
-    let family = require_trimmed_text(obj.get("family"), &format!("{path}.family"), BOARD_MAX_FAMILY)?;
+    let family = require_trimmed_text(
+        obj.get("family"),
+        &format!("{path}.family"),
+        BOARD_MAX_FAMILY,
+    )?;
     let weight = obj
         .get("weight")
         .and_then(Value::as_u64)
@@ -340,7 +349,9 @@ fn normalize_board_line(obj: &Map<String, Value>, path: &str, hex_re: &Regex) ->
         .get("y")
         .and_then(Value::as_f64)
         .filter(|&n| n.is_finite() && (0.0..=100.0).contains(&n))
-        .ok_or_else(|| format!("{path}.y must be the text's center in % from the top (0 to 100)."))?;
+        .ok_or_else(|| {
+            format!("{path}.y must be the text's center in % from the top (0 to 100).")
+        })?;
     let fill = obj
         .get("fill")
         .and_then(Value::as_str)
@@ -356,22 +367,36 @@ fn normalize_board_line(obj: &Map<String, Value>, path: &str, hex_re: &Regex) ->
     Ok(out)
 }
 
-fn normalize_board_text(value: &Value, path: &str, id_re: &Regex, hex_re: &Regex) -> Result<Value, String> {
+fn normalize_board_text(
+    value: &Value,
+    path: &str,
+    id_re: &Regex,
+    hex_re: &Regex,
+) -> Result<Value, String> {
     if value.as_str() == Some(BOARD_NONE) {
         return Ok(Value::String(BOARD_NONE.to_string()));
     }
-    let obj = value
-        .as_object()
-        .ok_or_else(|| format!("{path} must be \"none\" or {{text, family, weight, size, y, fill, until?, more?}}."))?;
-    let allowed = ["text", "family", "weight", "size", "y", "fill", "until", "more"];
+    let obj = value.as_object().ok_or_else(|| {
+        format!(
+            "{path} must be \"none\" or {{text, family, weight, size, y, fill, until?, more?}}."
+        )
+    })?;
+    let allowed = [
+        "text", "family", "weight", "size", "y", "fill", "until", "more",
+    ];
     if obj.keys().any(|k| !allowed.contains(&k.as_str())) {
-        return Err(format!("{path} must be \"none\" or {{text, family, weight, size, y, fill, until?, more?}}."));
+        return Err(format!(
+            "{path} must be \"none\" or {{text, family, weight, size, y, fill, until?, more?}}."
+        ));
     }
     let mut out = normalize_board_line(obj, path, hex_re)?;
     if let Some(until) = obj.get("until") {
         if let Some(s) = until.as_str().filter(|s| id_re.is_match(s)) {
             out.insert("until".to_string(), Value::String(s.to_string()));
-        } else if let Some(n) = until.as_f64().filter(|&n| n.is_finite() && n > 0.0 && n <= MAX_TIME) {
+        } else if let Some(n) = until
+            .as_f64()
+            .filter(|&n| n.is_finite() && n > 0.0 && n <= MAX_TIME)
+        {
             out.insert("until".to_string(), serde_json::json!(round_places(n, 3)));
         } else {
             return Err(format!(
@@ -390,8 +415,14 @@ fn normalize_board_text(value: &Value, path: &str, id_re: &Regex, hex_re: &Regex
             let line = item
                 .as_object()
                 .filter(|m| m.keys().all(|k| more_keys.contains(&k.as_str())))
-                .ok_or_else(|| format!("{path}.more[{i}] must be {{text, family, weight, size, y, fill}}."))?;
-            normalized_more.push(Value::Object(normalize_board_line(line, &format!("{path}.more[{i}]"), hex_re)?));
+                .ok_or_else(|| {
+                    format!("{path}.more[{i}] must be {{text, family, weight, size, y, fill}}.")
+                })?;
+            normalized_more.push(Value::Object(normalize_board_line(
+                line,
+                &format!("{path}.more[{i}]"),
+                hex_re,
+            )?));
         }
         out.insert("more".to_string(), Value::Array(normalized_more));
     }
@@ -404,14 +435,23 @@ fn normalize_board_sound(value: &Value, path: &str) -> Result<Value, String> {
     }
     let obj = value
         .as_object()
-        .filter(|m| m.keys().all(|k| matches!(k.as_str(), "media" | "what" | "keep")))
+        .filter(|m| {
+            m.keys()
+                .all(|k| matches!(k.as_str(), "media" | "what" | "keep"))
+        })
         .ok_or_else(|| format!("{path} must be \"none\", {{media, what}} or {{keep}}."))?;
     let mut out = Map::new();
     let has_keep = obj.contains_key("keep");
     if let Some(keep) = obj.get("keep") {
         if keep.as_str() == Some(BOARD_KEEP_ALL) {
-            out.insert("keep".to_string(), Value::String(BOARD_KEEP_ALL.to_string()));
-        } else if let Some(s) = keep.as_str().filter(|s| !s.trim().is_empty() && s.len() <= 60) {
+            out.insert(
+                "keep".to_string(),
+                Value::String(BOARD_KEEP_ALL.to_string()),
+            );
+        } else if let Some(s) = keep
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.len() <= 60)
+        {
             out.insert("keep".to_string(), Value::String(s.trim().to_string()));
         } else if let Some(arr) = keep.as_array().filter(|a| a.len() == 2) {
             let a = arr[0].as_f64().filter(|&n| n.is_finite() && n >= 0.0);
@@ -423,13 +463,19 @@ fn normalize_board_sound(value: &Value, path: &str) -> Result<Value, String> {
                         serde_json::json!([round_places(from, 3), round_places(to, 3)]),
                     );
                 } else {
-                    return Err(format!("{path}.keep must be \"all\", [from, to] in file seconds, or a sound the clip readout lists (\"laughter\")."));
+                    return Err(format!(
+                        "{path}.keep must be \"all\", [from, to] in file seconds, or a sound the clip readout lists (\"laughter\")."
+                    ));
                 }
             } else {
-                return Err(format!("{path}.keep must be \"all\", [from, to] in file seconds, or a sound the clip readout lists (\"laughter\")."));
+                return Err(format!(
+                    "{path}.keep must be \"all\", [from, to] in file seconds, or a sound the clip readout lists (\"laughter\")."
+                ));
             }
         } else {
-            return Err(format!("{path}.keep must be \"all\", [from, to] in file seconds, or a sound the clip readout lists (\"laughter\")."));
+            return Err(format!(
+                "{path}.keep must be \"all\", [from, to] in file seconds, or a sound the clip readout lists (\"laughter\")."
+            ));
         }
     }
     if !has_keep || obj.contains_key("media") || obj.contains_key("what") {
@@ -454,7 +500,9 @@ fn normalize_board_move(value: &Value, path: &str, move_ref_re: &Regex) -> Resul
     }
     for key in obj.keys() {
         if !matches!(key.as_str(), "kind" | "name" | "ref" | "planned") {
-            return Err(format!("{path}.{key} is not a field of a move (kind, name, ref, planned)."));
+            return Err(format!(
+                "{path}.{key} is not a field of a move (kind, name, ref, planned)."
+            ));
         }
     }
     let kind = obj
@@ -522,7 +570,10 @@ fn normalize_media_fields(
         }
     }
     if let Some(subject) = src.get("subject") {
-        dst.insert("subject".to_string(), normalize_board_subject(subject, &format!("{path}.subject"))?);
+        dst.insert(
+            "subject".to_string(),
+            normalize_board_subject(subject, &format!("{path}.subject"))?,
+        );
     }
     Ok(())
 }
@@ -627,9 +678,14 @@ pub fn normalize_board_value(doc: &mut Map<String, Value>) -> Result<(), String>
             let speed = speed_val
                 .as_f64()
                 .filter(|&n| n.is_finite() && (0.05..=16.0).contains(&n))
-                .ok_or_else(|| format!("{path}.speed must be the clip's playback speed, 0.05 to 16."))?;
+                .ok_or_else(|| {
+                    format!("{path}.speed must be the clip's playback speed, 0.05 to 16.")
+                })?;
             if (speed - 1.0).abs() > f64::EPSILON {
-                result.insert("speed".to_string(), serde_json::json!(round_places(speed, 3)));
+                result.insert(
+                    "speed".to_string(),
+                    serde_json::json!(round_places(speed, 3)),
+                );
             }
         }
         if let Some(lift_val) = shot.get("lift") {
@@ -643,9 +699,7 @@ pub fn normalize_board_value(doc: &mut Map<String, Value>) -> Result<(), String>
             {
                 result.insert("lift".to_string(), serde_json::json!(n.round() as u64));
             } else {
-                return Err(format!(
-                    "{path}.lift must be true or a mean luma 1 to 255."
-                ));
+                return Err(format!("{path}.lift must be true or a mean luma 1 to 255."));
             }
         }
         if let Some(drop_val) = shot.get("drop") {
@@ -663,7 +717,12 @@ pub fn normalize_board_value(doc: &mut Map<String, Value>) -> Result<(), String>
         result.insert("follow".to_string(), Value::String(follow.to_string()));
         result.insert(
             "text".to_string(),
-            normalize_board_text(shot.get("text").unwrap(), &format!("{path}.text"), &id_re, &hex_re)?,
+            normalize_board_text(
+                shot.get("text").unwrap(),
+                &format!("{path}.text"),
+                &id_re,
+                &hex_re,
+            )?,
         );
         result.insert(
             "sound".to_string(),
@@ -688,13 +747,17 @@ pub fn normalize_board_value(doc: &mut Map<String, Value>) -> Result<(), String>
             let alts = alts_val
                 .as_array()
                 .filter(|a| a.len() <= BOARD_MAX_ALTS)
-                .ok_or_else(|| format!("{path}.alts must be a list of at most {BOARD_MAX_ALTS} options."))?;
+                .ok_or_else(|| {
+                    format!("{path}.alts must be a list of at most {BOARD_MAX_ALTS} options.")
+                })?;
             for (alt_idx, alt_val) in alts.iter().enumerate() {
                 let where_path = format!("{path}.alts[{alt_idx}]");
                 let alt_obj = alt_val
                     .as_object()
                     .filter(|m| m.keys().all(|k| alt_keys.contains(&k.as_str())))
-                    .ok_or_else(|| format!("{where_path} must be {{media?, in?, crop?, subject?, why}}."))?;
+                    .ok_or_else(|| {
+                        format!("{where_path} must be {{media?, in?, crop?, subject?, why}}.")
+                    })?;
                 let mut option = Map::new();
                 normalize_media_fields(alt_obj, &where_path, &mut option)?;
                 option.insert(
@@ -712,17 +775,23 @@ pub fn normalize_board_value(doc: &mut Map<String, Value>) -> Result<(), String>
         normalized_shots.push(Value::Object(result));
     }
 
-    let normalize_list = |key: &str, max_count: usize, max_len: usize| -> Result<Vec<Value>, String> {
+    let normalize_list = |key: &str,
+                          max_count: usize,
+                          max_len: usize|
+     -> Result<Vec<Value>, String> {
         let Some(val) = board.get(key) else {
             return Ok(Vec::new());
         };
         let arr = val
             .as_array()
             .filter(|a| a.len() <= max_count)
-            .ok_or_else(|| format!("document.board.{key} must be a list of at most {max_count}."))?;
+            .ok_or_else(|| {
+                format!("document.board.{key} must be a list of at most {max_count}.")
+            })?;
         let mut out = Vec::with_capacity(arr.len());
         for (i, item) in arr.iter().enumerate() {
-            let t = require_trimmed_text(Some(item), &format!("document.board.{key}[{i}]"), max_len)?;
+            let t =
+                require_trimmed_text(Some(item), &format!("document.board.{key}[{i}]"), max_len)?;
             out.push(Value::String(t));
         }
         Ok(out)

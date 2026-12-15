@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-use crate::atomic::{ensure_private_dir, file_stamp, write_atomic, FileStamp};
+use crate::atomic::{FileStamp, ensure_private_dir, file_stamp, write_atomic};
 use crate::error::{StoreError, StoreResult};
 use crate::lock::KeyedSerialQueue;
 use crate::perf::global_perf_counters;
@@ -339,14 +339,19 @@ impl SingleUseShareLinks {
         let mut guard = self.inner.lock().expect("share links lock poisoned");
         let removed = guard.map.remove(id);
         if removed.is_some()
-            && let Some(pos) = guard.order.iter().position(|k| k == id) {
-                guard.order.remove(pos);
-            }
+            && let Some(pos) = guard.order.iter().position(|k| k == id)
+        {
+            guard.order.remove(pos);
+        }
         removed
     }
 
     pub fn len(&self) -> usize {
-        self.inner.lock().expect("share links lock poisoned").map.len()
+        self.inner
+            .lock()
+            .expect("share links lock poisoned")
+            .map
+            .len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -403,9 +408,10 @@ impl ShareStore {
         {
             let guard = self.loaded.lock().expect("shares cache poisoned");
             if let Some(ref cached) = *guard
-                && cached.stamp == stamp {
-                    return Ok(cached.state.clone());
-                }
+                && cached.stamp == stamp
+            {
+                return Ok(cached.state.clone());
+            }
         }
 
         global_perf_counters().inc_share_parses();

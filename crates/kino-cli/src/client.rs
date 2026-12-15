@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use kino_agent::{AgentService, CallerContext, ServiceConfig, ToolResponse, ToolVerb};
 use kino_store::read_runtime_file;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::CliError;
@@ -47,8 +47,8 @@ pub fn default_runtime_file() -> PathBuf {
 
 /// Default workspace data directory when `--data-dir` and `KINO_DATA_DIR` are not passed.
 pub fn default_data_dir() -> PathBuf {
-    if let Ok(explicit) = std::env::var("KINO_DATA_DIR")
-        .or_else(|_| std::env::var("OPEN_MOTION_DATA_DIR"))
+    if let Ok(explicit) =
+        std::env::var("KINO_DATA_DIR").or_else(|_| std::env::var("OPEN_MOTION_DATA_DIR"))
         && !explicit.is_empty()
     {
         return PathBuf::from(explicit);
@@ -64,22 +64,20 @@ pub fn default_data_dir() -> PathBuf {
             .join("kino")
             .join("data")
     } else {
-        home.join(".local")
-            .join("share")
-            .join("kino")
-            .join("data")
+        home.join(".local").join("share").join("kino").join("data")
     }
 }
 
 /// Resolves a live server connection from `MOTION_API_URL` or `runtime.json`.
 /// Returns `Ok(None)` when neither is configured so the CLI can run standalone in-process.
-pub fn resolve_live_connection(data_dir: Option<&Path>) -> Result<Option<LiveConnection>, CliError> {
+pub fn resolve_live_connection(
+    data_dir: Option<&Path>,
+) -> Result<Option<LiveConnection>, CliError> {
     if let Ok(raw_url) = std::env::var("MOTION_API_URL")
         && !raw_url.trim().is_empty()
     {
-        let parsed = Url::parse(raw_url.trim()).map_err(|e| {
-            CliError::Usage(format!("Invalid MOTION_API_URL \"{raw_url}\": {e}"))
-        })?;
+        let parsed = Url::parse(raw_url.trim())
+            .map_err(|e| CliError::Usage(format!("Invalid MOTION_API_URL \"{raw_url}\": {e}")))?;
         if !matches!(parsed.scheme(), "http" | "https")
             || !parsed.username().is_empty()
             || parsed.password().is_some()
@@ -210,10 +208,7 @@ pub fn parse_http_tool_response(raw: Value) -> ToolResponse {
     if let Ok(typed) = serde_json::from_value::<ToolResponse>(raw.clone()) {
         return typed;
     }
-    let is_error = raw
-        .get("isError")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let is_error = raw.get("isError").and_then(Value::as_bool).unwrap_or(false);
     let ok = raw.get("ok").and_then(Value::as_bool).unwrap_or(!is_error);
     let text = raw
         .get("text")
@@ -221,10 +216,7 @@ pub fn parse_http_tool_response(raw: Value) -> ToolResponse {
         .unwrap_or("")
         .to_string();
     let data = raw.get("data").cloned().unwrap_or(Value::Null);
-    let next = raw
-        .get("next")
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let next = raw.get("next").and_then(Value::as_str).map(str::to_string);
     let error_code = raw
         .get("errorCode")
         .or_else(|| raw.get("error"))
@@ -248,7 +240,11 @@ pub fn parse_http_tool_response(raw: Value) -> ToolResponse {
 }
 
 /// Builds a `CallerContext` for a CLI verb invocation.
-pub fn build_caller_context(project: Option<String>, by_you: bool, session_id: String) -> CallerContext {
+pub fn build_caller_context(
+    project: Option<String>,
+    by_you: bool,
+    session_id: String,
+) -> CallerContext {
     let mut ctx = CallerContext::for_channel("cli");
     ctx.client = Some("cli".to_string());
     ctx.session_id = Some(session_id);

@@ -3,8 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::looks::seeded_rng;
 use crate::BlocksError;
+use crate::looks::seeded_rng;
 
 /// One creative technique card in the kino deck catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -123,7 +123,12 @@ pub const TECHNIQUES: [TechniqueCard; 16] = [
         group: "product",
         material: "ui",
         tags: &["clean", "minimal"],
-        moves: &["ui-plane", "window-punch-in", "lift-focus", "card-into-device"],
+        moves: &[
+            "ui-plane",
+            "window-punch-in",
+            "lift-focus",
+            "card-into-device",
+        ],
         summary: "Elevated UI windows and focused detail punches",
     },
     TechniqueCard {
@@ -265,7 +270,12 @@ pub fn deal_deck(opts: &DealOptions) -> DealtDeck {
 
     let mut pool: Vec<(f64, TechniqueCard)> = TECHNIQUES
         .iter()
-        .filter(|c| !opts.exclude_ids.iter().any(|ex| ex.eq_ignore_ascii_case(c.id)))
+        .filter(|c| {
+            !opts
+                .exclude_ids
+                .iter()
+                .any(|ex| ex.eq_ignore_ascii_case(c.id))
+        })
         .map(|c| {
             let mut bonus = 0.0;
             for pt in &opts.prefer_tags {
@@ -350,7 +360,11 @@ pub fn deck_use(deck: &DealtDeck, used_moves: &[String]) -> DeckUsage {
     } else {
         (used.len() as f64) / (deck.cards.len() as f64)
     };
-    DeckUsage { used, unused, share }
+    DeckUsage {
+        used,
+        unused,
+        share,
+    }
 }
 
 /// Check whether swapping `drop_id` for `take_id` violates deck rules (unknown card, duplicate, or material collision).

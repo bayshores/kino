@@ -87,8 +87,7 @@ impl ClosedFormSpring {
             let (s, c) = (omega_d * t).sin_cos();
             let pos = decay * (a * c + b * s);
             let vel = decay
-                * ((-zeta * omega0 * a + omega_d * b) * c
-                    + (-zeta * omega0 * b - omega_d * a) * s);
+                * ((-zeta * omega0 * a + omega_d * b) * c + (-zeta * omega0 * b - omega_d * a) * s);
             (pos, vel)
         } else if (zeta - 1.0).abs() <= 1e-5 {
             // Critically damped
@@ -202,7 +201,11 @@ struct AvVideoLoopPlayer {
     /// Maps each replica `AVPlayerItem` pointer address to its attached video output.
     /// Important AVFoundation gotcha: `AVPlayerLooper` does NOT copy
     /// `AVPlayerItemOutput` attachments from the template item to its replicas.
-    attached_outputs: Vec<(usize, Retained<AVPlayerItem>, Retained<AVPlayerItemVideoOutput>)>,
+    attached_outputs: Vec<(
+        usize,
+        Retained<AVPlayerItem>,
+        Retained<AVPlayerItemVideoOutput>,
+    )>,
     current_frame: Option<CFRetained<CVPixelBuffer>>,
     stats: DecodeStats,
     seen_pts_millis: HashSet<i64>,
@@ -249,7 +252,11 @@ impl AvVideoLoopPlayer {
 
     fn attach_output_for_item(&mut self, item: &AVPlayerItem) -> usize {
         let addr = item as *const AVPlayerItem as usize;
-        if let Some(idx) = self.attached_outputs.iter().position(|(a, _, _)| *a == addr) {
+        if let Some(idx) = self
+            .attached_outputs
+            .iter()
+            .position(|(a, _, _)| *a == addr)
+        {
             return idx;
         }
         let output = unsafe {
@@ -261,8 +268,9 @@ impl AvVideoLoopPlayer {
             item.addOutput(&output);
             output
         };
-        let retained_item = unsafe { Retained::retain(item as *const AVPlayerItem as *mut AVPlayerItem) }
-            .expect("AVPlayerItem retain failed");
+        let retained_item =
+            unsafe { Retained::retain(item as *const AVPlayerItem as *mut AVPlayerItem) }
+                .expect("AVPlayerItem retain failed");
         self.attached_outputs.push((addr, retained_item, output));
         self.attached_outputs.len() - 1
     }
@@ -386,7 +394,8 @@ impl AvVideoLoopPlayer {
         if display_time.timescale > 0 {
             let pts_secs = display_time.value as f64 / display_time.timescale as f64;
             self.stats.last_pts_secs = pts_secs;
-            self.seen_pts_millis.insert((pts_secs * 1000.0).round() as i64);
+            self.seen_pts_millis
+                .insert((pts_secs * 1000.0).round() as i64);
             self.stats.unique_pts_count = self.seen_pts_millis.len();
         }
 
@@ -574,10 +583,16 @@ impl SpikeVideoView {
         println!("mono_font={}", self.mono_font);
         println!("looper_status={:?}", self.player.looper_status());
         println!("loop_count={}", self.player.loop_count());
-        println!("replica_outputs_attached={}", self.player.attached_outputs.len());
+        println!(
+            "replica_outputs_attached={}",
+            self.player.attached_outputs.len()
+        );
         println!("frames_decoded={}", s.frames_decoded);
         println!("unique_pts_count={}", s.unique_pts_count);
-        println!("iosurface_backed={}/{}", s.iosurface_backed, s.frames_decoded);
+        println!(
+            "iosurface_backed={}/{}",
+            s.iosurface_backed, s.frames_decoded
+        );
         println!(
             "pixel_format={} (0x{:08x})",
             format_fourcc(s.last_pixel_format),
@@ -586,7 +601,11 @@ impl SpikeVideoView {
         println!("dimensions={}x{}", s.last_width, s.last_height);
         println!(
             "planes={} y={}x{} cbcr={}x{}",
-            s.last_plane_count, s.last_y_size.0, s.last_y_size.1, s.last_cbcr_size.0, s.last_cbcr_size.1
+            s.last_plane_count,
+            s.last_y_size.0,
+            s.last_y_size.1,
+            s.last_cbcr_size.0,
+            s.last_cbcr_size.1
         );
         println!(
             "copy_time_ms min={:.4} avg={:.4} max={:.4}",
@@ -594,7 +613,10 @@ impl SpikeVideoView {
             s.avg_copy_ms(),
             max_ms
         );
-        println!("gpui_renders={} surface_paints={}", self.render_count, self.surface_paint_count);
+        println!(
+            "gpui_renders={} surface_paints={}",
+            self.render_count, self.surface_paint_count
+        );
         println!(
             "visibility_hook_events={} initial_or_last_vis={:?}",
             self.visibility_events, self.last_visibility
@@ -740,7 +762,10 @@ fn register_custom_fonts(cx: &App) -> (SharedString, SharedString) {
         .cloned()
         .unwrap_or_else(|| "DM Mono".to_string());
 
-    (SharedString::from(display_font), SharedString::from(mono_font))
+    (
+        SharedString::from(display_font),
+        SharedString::from(mono_font),
+    )
 }
 
 fn main() {

@@ -123,8 +123,8 @@ pub fn wiggle_offset(wiggle: &WiggleBehavior, key: &str, local: f64, duration: f
     }
     let drift = soft_limit(sum / octave_spread());
     let edge = (1.0 / rate).min(duration / 2.0);
-    let taper = quintic_fade((time / edge).min(1.0))
-        * quintic_fade(((duration - time) / edge).min(1.0));
+    let taper =
+        quintic_fade((time / edge).min(1.0)) * quintic_fade(((duration - time) / edge).min(1.0));
     let dying = match wiggle.decay {
         Some(d) if d.is_finite() && d > 0.0 => (-d * time).exp(),
         _ => 1.0,
@@ -246,9 +246,10 @@ fn sampled(values: &[f64], index: f64) -> f64 {
 /// Follow offset: `scale` times the leader's baked sampled move (`track`) at `local`, plus `offset`.
 pub fn follow_offset(follow: &FollowBehavior, key: &str, local: f64, duration: f64) -> f64 {
     if let Some(AmountSpec::PerKey(map)) = follow.offset.as_ref()
-        && !map.contains_key(key) {
-            return 0.0;
-        }
+        && !map.contains_key(key)
+    {
+        return 0.0;
+    }
     let Some(track) = follow.track.as_ref().and_then(|v| v.as_object()) else {
         return 0.0;
     };
@@ -320,9 +321,7 @@ pub fn audio_offset(audio: &AudioBehavior, key: &str, local: f64, duration: f64)
     let level = audio_level_at(audio, time);
     match audio.shake {
         Some(shake) if shake > 0.0 => {
-            amount
-                * level
-                * noise1(0, key_number(key).wrapping_add(SHAKE_SALT), time * shake)
+            amount * level * noise1(0, key_number(key).wrapping_add(SHAKE_SALT), time * shake)
         }
         _ => amount * level,
     }
@@ -361,12 +360,7 @@ pub fn behavior_offset(
 }
 
 /// Damped spring overshoot `after` seconds past an animation's end, carrying its exit velocity.
-pub fn overshoot_offset(
-    overshoot: &OvershootBehavior,
-    after: f64,
-    change: f64,
-    speed: f64,
-) -> f64 {
+pub fn overshoot_offset(overshoot: &OvershootBehavior, after: f64, change: f64, speed: f64) -> f64 {
     let bounce = overshoot.bounce.unwrap_or(0.0);
     let settle = overshoot.settle.unwrap_or(0.0);
     if after.is_nan()
@@ -455,31 +449,34 @@ pub fn behavior_jumps(behavior: Option<&BehaviorSpec>, local: f64, duration: f64
     let time = local.clamp(0.0, duration);
     let mut marks = String::new();
     if let Some(rand) = &b.randomize
-        && rand.mode == Some(RandomizeMode::Stepped) {
-            let step = (time * rand.rate.unwrap_or(WIGGLE_RATE)).floor() as i64;
-            marks.push_str(&format!("r{step}"));
-        }
+        && rand.mode == Some(RandomizeMode::Stepped)
+    {
+        let step = (time * rand.rate.unwrap_or(WIGGLE_RATE)).floor() as i64;
+        marks.push_str(&format!("r{step}"));
+    }
     if let Some(osc) = &b.oscillate
-        && matches!(osc.wave, Some(WaveShape::Square) | Some(WaveShape::Saw)) {
-            let cycles = time / osc.period.unwrap_or(1.0) + osc.phase.unwrap_or(0.0);
-            let step = match osc.wave {
-                Some(WaveShape::Square) => (cycles * 2.0).floor() as i64,
-                _ => (cycles + 0.5).floor() as i64,
-            };
-            marks.push_str(&format!("o{step}"));
-        }
+        && matches!(osc.wave, Some(WaveShape::Square) | Some(WaveShape::Saw))
+    {
+        let cycles = time / osc.period.unwrap_or(1.0) + osc.phase.unwrap_or(0.0);
+        let step = match osc.wave {
+            Some(WaveShape::Square) => (cycles * 2.0).floor() as i64,
+            _ => (cycles + 0.5).floor() as i64,
+        };
+        marks.push_str(&format!("o{step}"));
+    }
     if let Some(ramp) = &b.ramp
-        && matches!(&ramp.ease, Some(kino_schema::EasingSpec::Named(s)) if s == "steps") {
-            let probe = RampBehavior {
-                to: AmountSpec::Scalar(1.0),
-                from: Some(AmountSpec::Scalar(0.0)),
-                start: ramp.start,
-                duration: ramp.duration,
-                ease: ramp.ease.clone(),
-            };
-            let v = ramp_offset(&probe, "", local, duration);
-            marks.push_str(&format!("s{v}"));
-        }
+        && matches!(&ramp.ease, Some(kino_schema::EasingSpec::Named(s)) if s == "steps")
+    {
+        let probe = RampBehavior {
+            to: AmountSpec::Scalar(1.0),
+            from: Some(AmountSpec::Scalar(0.0)),
+            start: ramp.start,
+            duration: ramp.duration,
+            ease: ramp.ease.clone(),
+        };
+        let v = ramp_offset(&probe, "", local, duration);
+        marks.push_str(&format!("s{v}"));
+    }
     marks
 }
 

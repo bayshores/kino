@@ -7,8 +7,8 @@ use kino_text::FontRegistry;
 use serde_json::Map;
 use serde_json::Value;
 
-use crate::grouping::{check_masks, group_layers, mask_of_group, mask_targets, ungroup_layers};
 use crate::OpsError;
+use crate::grouping::{check_masks, group_layers, mask_of_group, mask_targets, ungroup_layers};
 
 fn label(layer: &Layer) -> String {
     let name = if layer.name.is_empty() {
@@ -55,11 +55,12 @@ pub fn create_mask(
         ));
     }
     if let Some(mid) = mask_layer_id
-        && !unique.contains(mid) {
-            return Err(OpsError::Operation(format!(
-                "Can't create a mask: the mask {mid} must be one of the selected layers."
-            )));
-        }
+        && !unique.contains(mid)
+    {
+        return Err(OpsError::Operation(format!(
+            "Can't create a mask: the mask {mid} must be one of the selected layers."
+        )));
+    }
 
     let grouped = group_layers(
         document,
@@ -185,8 +186,8 @@ fn depth_of(layers: &[Layer], id: &str) -> usize {
 }
 
 fn turn_off_mask(layers: &[Layer], group_id: &str) -> Vec<Layer> {
-    let mask_id = mask_of_group(layers.iter().find(|l| l.id == group_id), layers)
-        .map(|m| m.id.clone());
+    let mask_id =
+        mask_of_group(layers.iter().find(|l| l.id == group_id), layers).map(|m| m.id.clone());
     layers
         .iter()
         .map(|layer| {
@@ -282,7 +283,10 @@ pub fn remove_masks(
     let notice = if names.is_empty() {
         String::new()
     } else if names.len() == 1 {
-        format!("Removed the mask. {} stays a group. {}", names[0], reasons[0])
+        format!(
+            "Removed the mask. {} stays a group. {}",
+            names[0], reasons[0]
+        )
     } else {
         let mut uniq_reasons = Vec::new();
         for r in &reasons {

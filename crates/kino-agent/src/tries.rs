@@ -8,10 +8,10 @@ use std::collections::HashSet;
 
 use chrono::Utc;
 use kino_store::AgentState;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::types::AgentError;
 use crate::AgentService;
+use crate::types::AgentError;
 
 /// Option letters assigned to try / sketch / question variants.
 pub const TRY_LETTERS: [&str; 4] = ["A", "B", "C", "D"];
@@ -92,7 +92,13 @@ pub fn create_try_round(state: &mut AgentState, input: &Value) -> Result<Value, 
     for (idx, item) in raw_options.iter().enumerate() {
         let letter = TRY_LETTERS[idx];
         let (name, detail, ops, clip, treatment) = if let Some(plain) = item.as_str() {
-            (clean_words(plain, MAX_NAME_LEN), String::new(), None, None, None)
+            (
+                clean_words(plain, MAX_NAME_LEN),
+                String::new(),
+                None,
+                None,
+                None,
+            )
         } else if let Some(obj) = item.as_object() {
             let name = obj
                 .get("name")
@@ -220,7 +226,11 @@ pub fn create_try_round(state: &mut AgentState, input: &Value) -> Result<Value, 
         if let Some(rec) = recommend {
             map.insert("recommend".to_string(), json!(rec));
         }
-        if let Some(at) = input.get("at").or_else(|| input.get("time")).and_then(Value::as_f64) {
+        if let Some(at) = input
+            .get("at")
+            .or_else(|| input.get("time"))
+            .and_then(Value::as_f64)
+        {
             map.insert("at".to_string(), json!(at));
         }
         if let Some(from) = input.get("from").and_then(Value::as_f64) {
@@ -242,8 +252,12 @@ pub fn create_try_round(state: &mut AgentState, input: &Value) -> Result<Value, 
         let drop_n = rounds.len() - ROUNDS_KEPT;
         rounds.drain(0..drop_n);
     }
-    state.extra.insert("tries".to_string(), Value::Array(rounds));
-    state.extra.insert("nextTry".to_string(), json!(next_num + 1));
+    state
+        .extra
+        .insert("tries".to_string(), Value::Array(rounds));
+    state
+        .extra
+        .insert("nextTry".to_string(), json!(next_num + 1));
 
     if let Some(later) = input.get("later").and_then(Value::as_array) {
         let trimmed: Vec<Value> = later
@@ -331,7 +345,11 @@ pub async fn pick_try_option(
                 "pick \"other\" requires words or a note explaining the choice.".to_string(),
             ));
         }
-        let st = if lower == "other" { "answered" } else { "yours" };
+        let st = if lower == "other" {
+            "answered"
+        } else {
+            "yours"
+        };
         (lower.clone(), st.to_string(), None)
     } else {
         let opt = rounds[idx]
@@ -370,7 +388,9 @@ pub async fn pick_try_option(
         }
     }
     let updated_round = rounds[idx].clone();
-    state.extra.insert("tries".to_string(), Value::Array(rounds));
+    state
+        .extra
+        .insert("tries".to_string(), Value::Array(rounds));
 
     // Record durable taste-log entry when the answer expresses a preference.
     let mut taste_recorded = false;

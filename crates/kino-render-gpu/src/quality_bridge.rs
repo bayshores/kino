@@ -6,9 +6,9 @@ use kino_quality::pixels::{FrameProvider, RenderFrameRequest, RgbaFrame};
 use kino_quality::types::QualityError;
 use kino_schema::Document;
 
+use crate::RenderError;
 use crate::compositor::{GpuCompositor, RenderFrameOptions};
 use crate::raster_cache::ExternalLayerSource;
-use crate::RenderError;
 
 /// Thread-safe `kino_quality::FrameProvider` backed by a `GpuCompositor`.
 ///

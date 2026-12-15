@@ -212,8 +212,11 @@ mod macos {
                 })
             };
             let y_pipeline = make("kino-nv12-y-pipe", "fs_luma", wgpu::TextureFormat::R8Unorm);
-            let cbcr_pipeline =
-                make("kino-nv12-cbcr-pipe", "fs_chroma", wgpu::TextureFormat::Rg8Unorm);
+            let cbcr_pipeline = make(
+                "kino-nv12-cbcr-pipe",
+                "fs_chroma",
+                wgpu::TextureFormat::Rg8Unorm,
+            );
             let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("kino-nv12-sampler"),
                 address_mode_u: wgpu::AddressMode::ClampToEdge,

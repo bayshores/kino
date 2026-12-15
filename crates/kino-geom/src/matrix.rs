@@ -528,11 +528,7 @@ pub fn resize_box(start: Size2D, opts: ResizeOptions) -> Result<Size2D, GeomErro
 
 /// Computes the `(x, y)` that keeps `fixed` stationary during a resize,
 /// matching `transformMath.js` `placeResized`.
-pub fn place_resized(
-    start: &LayerTransform,
-    next: &LayerTransform,
-    fixed: FixedPoint,
-) -> Point {
+pub fn place_resized(start: &LayerTransform, next: &LayerTransform, fixed: FixedPoint) -> Point {
     let before = layer_matrix(start).transform_point(fixed.u * start.width, fixed.v * start.height);
     let next_zero = LayerTransform {
         x: 0.0,
@@ -555,7 +551,13 @@ pub fn size_field_patch(
     min: f64,
     max: f64,
 ) -> SizeFieldPatch {
-    if !lock_aspect || !width.is_finite() || width <= 0.0 || !height.is_finite() || height <= 0.0 || !value.is_finite() {
+    if !lock_aspect
+        || !width.is_finite()
+        || width <= 0.0
+        || !height.is_finite()
+        || height <= 0.0
+        || !value.is_finite()
+    {
         return match key {
             SizeFieldKey::Width => SizeFieldPatch {
                 width: Some(value),
@@ -705,7 +707,15 @@ mod tests {
 
     #[test]
     fn size_field_patch_locks_aspect() {
-        let patch = size_field_patch(200.0, 100.0, true, SizeFieldKey::Width, 50.0, MIN_FIELD_SIZE, MAX_SIZE);
+        let patch = size_field_patch(
+            200.0,
+            100.0,
+            true,
+            SizeFieldKey::Width,
+            50.0,
+            MIN_FIELD_SIZE,
+            MAX_SIZE,
+        );
         assert_eq!(patch.width, Some(50.0));
         assert_eq!(patch.height, Some(25.0));
     }

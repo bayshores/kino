@@ -5,12 +5,12 @@ use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex as StdMutex};
 
+use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use kino_agent::AgentError;
-use kino_store::{hide_share_secrets, Access, StoreError};
-use serde_json::{json, Value};
+use kino_store::{Access, StoreError, hide_share_secrets};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use url::Url;
@@ -110,8 +110,8 @@ impl From<StoreError> for ApiError {
             )
             .with_extra(json!({ "current": *current })),
             other => {
-                let status =
-                    StatusCode::from_u16(other.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                let status = StatusCode::from_u16(other.status())
+                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
                 ApiError::new(status, other.code(), other.to_string())
             }
         }
@@ -298,10 +298,7 @@ pub fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 
 /// True for a same-origin browser request from the app window (`Sec-Fetch-Site: same-origin`).
 pub fn from_app_window(headers: &HeaderMap) -> bool {
-    headers
-        .get("sec-fetch-site")
-        .and_then(|v| v.to_str().ok())
-        == Some("same-origin")
+    headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) == Some("same-origin")
 }
 
 /// True when the request is a same-origin browser request that also sends an `Origin` header.
@@ -318,9 +315,7 @@ pub fn is_same_origin_browser(headers: &HeaderMap) -> bool {
 pub fn sanitize_json_secrets(value: Value) -> Value {
     match value {
         Value::String(s) => Value::String(hide_share_secrets(&s)),
-        Value::Array(items) => {
-            Value::Array(items.into_iter().map(sanitize_json_secrets).collect())
-        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sanitize_json_secrets).collect()),
         Value::Object(map) => Value::Object(
             map.into_iter()
                 .map(|(k, v)| (k, sanitize_json_secrets(v)))
@@ -366,7 +361,9 @@ pub async fn authorize_request(
     }
 
     // 4. Local loopback fallback when no owner token is configured and no proxy headers exist.
-    if owner_token.is_none() && is_local_mode(state.config.bind_addr, state.config.cors_origin.as_deref()) {
+    if owner_token.is_none()
+        && is_local_mode(state.config.bind_addr, state.config.cors_origin.as_deref())
+    {
         let has_proxy_header =
             headers.contains_key("x-forwarded-for") || headers.contains_key("forwarded");
         let host_ok = match headers.get("host").and_then(|v| v.to_str().ok()) {

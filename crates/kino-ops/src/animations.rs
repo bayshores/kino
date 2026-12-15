@@ -10,23 +10,23 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kino_anim::{
+    BACKGROUND_OWNER_ID, EffectKind, EvalContext, StaggerItem, StaggerOrder, StaggerPart,
     animation_playback_length, animation_tree_entries, background_layer, create_effect_animation,
-    effect_definition, flatten_animations, normalize_preset,
-    ordered_visibility_operations, preset_animation, preset_values, resizable_sides,
-    resolve_initial_animations, resolve_preset, stagger_plan, EffectKind, EvalContext,
-    StaggerItem, StaggerOrder, StaggerPart, BACKGROUND_OWNER_ID,
+    effect_definition, flatten_animations, normalize_preset, ordered_visibility_operations,
+    preset_animation, preset_values, resizable_sides, resolve_initial_animations, resolve_preset,
+    stagger_plan,
 };
 use kino_schema::{
-    is_valid_id, parse_document_value, Animation, ComposedAnimation, Document, EasingSpec,
-    KeepStill, Layer, LayerType, ResizeAnchor, Scene, SceneMove, VisibilityAnimation,
+    Animation, ComposedAnimation, Document, EasingSpec, KeepStill, Layer, LayerType, ResizeAnchor,
+    Scene, SceneMove, VisibilityAnimation, is_valid_id, parse_document_value,
 };
-use kino_text::{counter_text_problem, FontRegistry};
+use kino_text::{FontRegistry, counter_text_problem};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::grouping::unlocked_layer_ids;
-use crate::helpers::{draws_stroke, HAND_DRAWN_EASING};
 use crate::OpsError;
+use crate::grouping::unlocked_layer_ids;
+use crate::helpers::{HAND_DRAWN_EASING, draws_stroke};
 
 /// The four animation composition operation types (`engine/operationAnimations.js`).
 pub const ANIMATION_GROUP_OP_TYPES: &[&str] = &[
@@ -195,10 +195,7 @@ pub fn minimum_animation_scale(animation: &Animation) -> f64 {
                 0.0
             }
         }
-        Animation::Effect(e)
-            if e.duration > 0.0 => {
-                0.001 / e.duration
-            }
+        Animation::Effect(e) if e.duration > 0.0 => 0.001 / e.duration,
         _ => 0.0,
     }
 }
@@ -279,14 +276,12 @@ pub fn selected_animation_entries<'a>(
 // ---------------------------------------------------------------------------
 
 /// Check `enabled` value in `update_animation(s)` properties.
-pub fn enabled_value_problem(
-    properties: &Map<String, Value>,
-    op_type: &str,
-) -> Option<String> {
+pub fn enabled_value_problem(properties: &Map<String, Value>, op_type: &str) -> Option<String> {
     if let Some(val) = properties.get("enabled")
-        && !val.is_boolean() {
-            return Some(format!("{op_type} enabled must be true or false."));
-        }
+        && !val.is_boolean()
+    {
+        return Some(format!("{op_type} enabled must be true or false."));
+    }
     None
 }
 
@@ -368,9 +363,10 @@ pub fn animation_edit_problem(
             return Some("Counter can only be added to a text layer.".to_string());
         }
         if before.is_none()
-            && let Some(prob) = counter_text_problem(&layer.text) {
-                return Some(prob);
-            }
+            && let Some(prob) = counter_text_problem(&layer.text)
+        {
+            return Some(prob);
+        }
     }
     // 4. Fill / Resize checks on timed animations.
     if let Animation::In(t) | Animation::Out(t) | Animation::Custom(t) = after {
@@ -423,13 +419,15 @@ pub fn animation_list_problem(
     scene_duration: f64,
 ) -> Option<String> {
     let prev_flat = flatten_animations(previous, false).unwrap_or_default();
-    let before_map: HashMap<&str, &Animation> =
-        prev_flat.iter().map(|a| (a.id(), a)).collect();
+    let before_map: HashMap<&str, &Animation> = prev_flat.iter().map(|a| (a.id(), a)).collect();
     let cur_flat = flatten_animations(&layer.animations, false).unwrap_or_default();
     for anim in &cur_flat {
-        if let Some(prob) =
-            animation_edit_problem(layer, before_map.get(anim.id()).copied(), anim, scene_duration)
-        {
+        if let Some(prob) = animation_edit_problem(
+            layer,
+            before_map.get(anim.id()).copied(),
+            anim,
+            scene_duration,
+        ) {
             return Some(prob);
         }
     }
@@ -497,17 +495,18 @@ pub fn follow_entrance(
         return list.to_vec();
     }
     if let Some(a) = after
-        && (a.start() - bt.start).abs() < 1e-12 {
-            return list.to_vec();
-        }
-    let vis = ordered_visibility_operations(list);
-    if vis.len() != 1
-        || !vis[0].is_show
-        || (vis[0].start - bt.start).abs() > 1e-6
+        && (a.start() - bt.start).abs() < 1e-12
     {
         return list.to_vec();
     }
-    let Some(show_idx) = list.iter().position(|item| matches!(item, Animation::Show(_))) else {
+    let vis = ordered_visibility_operations(list);
+    if vis.len() != 1 || !vis[0].is_show || (vis[0].start - bt.start).abs() > 1e-6 {
+        return list.to_vec();
+    }
+    let Some(show_idx) = list
+        .iter()
+        .position(|item| matches!(item, Animation::Show(_)))
+    else {
         return list.to_vec();
     };
     let keep_start = after.map(Animation::start).filter(|&s| s > 0.0);
@@ -541,19 +540,20 @@ pub fn animation_partners(
     moves: Option<&[SceneMove]>,
 ) -> Vec<Animation> {
     let id = animation.id();
-    let prefix: Option<String> = if layer.move_ref.is_some() && id.starts_with(&format!("{}.", layer.id)) {
-        Some(format!("{}.", layer.id))
-    } else if let Some((inst, rest)) = id.split_once('.') {
-        let recorded = moves.is_some_and(|ms| ms.iter().any(|m| m.id == inst));
-        if recorded {
-            rest.split_once('-')
-                .map(|(role, _)| format!("{inst}.{role}-"))
+    let prefix: Option<String> =
+        if layer.move_ref.is_some() && id.starts_with(&format!("{}.", layer.id)) {
+            Some(format!("{}.", layer.id))
+        } else if let Some((inst, rest)) = id.split_once('.') {
+            let recorded = moves.is_some_and(|ms| ms.iter().any(|m| m.id == inst));
+            if recorded {
+                rest.split_once('-')
+                    .map(|(role, _)| format!("{inst}.{role}-"))
+            } else {
+                None
+            }
         } else {
             None
-        }
-    } else {
-        None
-    };
+        };
     let Some(pref) = prefix else {
         return Vec::new();
     };
@@ -575,20 +575,76 @@ struct ActionFamily {
 }
 
 const ACTION_FAMILIES: &[ActionFamily] = &[
-    ActionFamily { name: "Opacity", keys: &["opacity"], metadata: &["discrete"] },
-    ActionFamily { name: "Layer Blur", keys: &["blur"], metadata: &[] },
-    ActionFamily { name: "Move", keys: &["x", "y"], metadata: &["motionPath"] },
-    ActionFamily { name: "Scale", keys: &["scaleX", "scaleY"], metadata: &[] },
-    ActionFamily { name: "Rotate", keys: &["rotation"], metadata: &[] },
-    ActionFamily { name: "Fill", keys: &["fill"], metadata: &[] },
-    ActionFamily { name: "Shadow", keys: &["shadow"], metadata: &["shadowChannels"] },
-    ActionFamily { name: "Resize", keys: &["width", "height"], metadata: &["anchor"] },
-    ActionFamily { name: "Stroke", keys: &["stroke", "strokeWidth"], metadata: &[] },
-    ActionFamily { name: "Reveal", keys: &["reveal"], metadata: &[] },
-    ActionFamily { name: "Morph", keys: &["path"], metadata: &[] },
-    ActionFamily { name: "Corner Radius", keys: &["radius", "cornerRadii"], metadata: &[] },
-    ActionFamily { name: "Arc", keys: &["donut", "sweep", "startAngle"], metadata: &[] },
-    ActionFamily { name: "Star", keys: &["spikes", "starThickness"], metadata: &[] },
+    ActionFamily {
+        name: "Opacity",
+        keys: &["opacity"],
+        metadata: &["discrete"],
+    },
+    ActionFamily {
+        name: "Layer Blur",
+        keys: &["blur"],
+        metadata: &[],
+    },
+    ActionFamily {
+        name: "Move",
+        keys: &["x", "y"],
+        metadata: &["motionPath"],
+    },
+    ActionFamily {
+        name: "Scale",
+        keys: &["scaleX", "scaleY"],
+        metadata: &[],
+    },
+    ActionFamily {
+        name: "Rotate",
+        keys: &["rotation"],
+        metadata: &[],
+    },
+    ActionFamily {
+        name: "Fill",
+        keys: &["fill"],
+        metadata: &[],
+    },
+    ActionFamily {
+        name: "Shadow",
+        keys: &["shadow"],
+        metadata: &["shadowChannels"],
+    },
+    ActionFamily {
+        name: "Resize",
+        keys: &["width", "height"],
+        metadata: &["anchor"],
+    },
+    ActionFamily {
+        name: "Stroke",
+        keys: &["stroke", "strokeWidth"],
+        metadata: &[],
+    },
+    ActionFamily {
+        name: "Reveal",
+        keys: &["reveal"],
+        metadata: &[],
+    },
+    ActionFamily {
+        name: "Morph",
+        keys: &["path"],
+        metadata: &[],
+    },
+    ActionFamily {
+        name: "Corner Radius",
+        keys: &["radius", "cornerRadii"],
+        metadata: &[],
+    },
+    ActionFamily {
+        name: "Arc",
+        keys: &["donut", "sweep", "startAngle"],
+        metadata: &[],
+    },
+    ActionFamily {
+        name: "Star",
+        keys: &["spikes", "starThickness"],
+        metadata: &[],
+    },
 ];
 
 /// Split a stored non-text preset animation into independent action animations (`presetActions.js`).
@@ -618,8 +674,7 @@ pub fn preset_actions(layer: &Layer, animation: &Animation) -> Result<Vec<Animat
             "Only preset animations can be converted to actions.".to_string(),
         ));
     };
-    let preset =
-        normalize_preset(raw_preset).map_err(|e| OpsError::Operation(e.to_string()))?;
+    let preset = normalize_preset(raw_preset).map_err(|e| OpsError::Operation(e.to_string()))?;
     if preset.text == Some(true) || preset.id == "custom-text" {
         return Err(OpsError::Operation(
             "Text animation presets cannot be converted to actions.".to_string(),
@@ -726,7 +781,11 @@ fn animation_list_of<'a>(scene: &'a Scene, owner_id: &str) -> &'a [Animation] {
         .unwrap_or(&[])
 }
 
-fn set_animation_list(scene: &mut Scene, owner_id: &str, list: Vec<Animation>) -> Result<(), OpsError> {
+fn set_animation_list(
+    scene: &mut Scene,
+    owner_id: &str,
+    list: Vec<Animation>,
+) -> Result<(), OpsError> {
     if owner_id == BACKGROUND_OWNER_ID {
         scene.background_animations = list;
         return Ok(());
@@ -805,9 +864,9 @@ fn finish_composition(
     animation_ids: Vec<String>,
 ) -> Result<(Document, Vec<String>), OpsError> {
     let prev = document.scenes.iter().find(|s| s.id == scene.id);
-    if let Some(prob) = background_animation_problem(&scene)
-        .or_else(|| scene_animation_problem(&scene, prev.map(|s| s.layers.as_slice()).unwrap_or(&[])))
-    {
+    if let Some(prob) = background_animation_problem(&scene).or_else(|| {
+        scene_animation_problem(&scene, prev.map(|s| s.layers.as_slice()).unwrap_or(&[]))
+    }) {
         return Err(OpsError::Operation(prob));
     }
     let mut next = document.clone();
@@ -1131,8 +1190,8 @@ fn apply_patch_to_animation(
             })?;
             working = resize_composed_animation(owner, &working, dur, fonts)?;
         }
-        let mut val = serde_json::to_value(&working)
-            .map_err(|e| OpsError::Operation(e.to_string()))?;
+        let mut val =
+            serde_json::to_value(&working).map_err(|e| OpsError::Operation(e.to_string()))?;
         if let Some(obj) = val.as_object_mut() {
             for (k, v) in rest {
                 if v.is_null() {
@@ -1148,24 +1207,23 @@ fn apply_patch_to_animation(
     // Patch preset parameters if present.
     let mut patch_map = patch.clone();
     if let Some(params_val) = patch_map.remove("parameters")
-        && let (
-            Animation::In(t) | Animation::Out(t) | Animation::Custom(t),
-            Some(params_obj),
-        ) = (&mut working, params_val.as_object())
-            && let Some(ref mut preset) = t.preset {
-                for (k, v) in params_obj {
-                    preset.parameters.insert(k.clone(), v.clone());
-                }
-                if let Ok(norm) = normalize_preset(preset)
-                    && let Ok(generated) = preset_values(&norm, owner) {
-                        t.from = generated.from;
-                        t.to = generated.to;
-                        *preset = norm;
-                    }
-            }
+        && let (Animation::In(t) | Animation::Out(t) | Animation::Custom(t), Some(params_obj)) =
+            (&mut working, params_val.as_object())
+        && let Some(ref mut preset) = t.preset
+    {
+        for (k, v) in params_obj {
+            preset.parameters.insert(k.clone(), v.clone());
+        }
+        if let Ok(norm) = normalize_preset(preset)
+            && let Ok(generated) = preset_values(&norm, owner)
+        {
+            t.from = generated.from;
+            t.to = generated.to;
+            *preset = norm;
+        }
+    }
 
-    let mut val = serde_json::to_value(&working)
-        .map_err(|e| OpsError::Operation(e.to_string()))?;
+    let mut val = serde_json::to_value(&working).map_err(|e| OpsError::Operation(e.to_string()))?;
     if let Some(obj) = val.as_object_mut() {
         for (k, v) in patch_map {
             if k == "id" {
@@ -1304,7 +1362,10 @@ fn parse_resize_anchor(id: &str) -> Option<ResizeAnchor> {
     }
 }
 
-fn operation_animation_ids(op: &Map<String, Value>, op_type: &str) -> Result<Vec<String>, OpsError> {
+fn operation_animation_ids(
+    op: &Map<String, Value>,
+    op_type: &str,
+) -> Result<Vec<String>, OpsError> {
     let arr = op
         .get("animationIds")
         .and_then(Value::as_array)
@@ -1336,7 +1397,11 @@ fn operation_animation_ids(op: &Map<String, Value>, op_type: &str) -> Result<Vec
     Ok(ids)
 }
 
-fn assert_scene_animation_ids(scene: &Scene, ids: &[String], op_type: &str) -> Result<(), OpsError> {
+fn assert_scene_animation_ids(
+    scene: &Scene,
+    ids: &[String],
+    op_type: &str,
+) -> Result<(), OpsError> {
     let mut available = HashSet::new();
     for (_, owner) in scene_animation_owners(scene) {
         if let Ok(entries) = animation_tree_entries(&owner.animations, false, true) {
@@ -1380,7 +1445,9 @@ fn assert_no_ancestor_animation_selection(
 
 fn operation_animation_name(val: Option<&Value>, op_type: &str) -> Result<String, OpsError> {
     let s = val.and_then(Value::as_str).ok_or_else(|| {
-        OpsError::Operation(format!("{op_type} name must be text of 1 to 256 characters."))
+        OpsError::Operation(format!(
+            "{op_type} name must be text of 1 to 256 characters."
+        ))
     })?;
     if s.trim().is_empty() || s.chars().count() > 256 {
         return Err(OpsError::Operation(format!(
@@ -1440,7 +1507,8 @@ pub fn rename_scene_animation(
         Some(v) => {
             let s = v.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
                 OpsError::Operation(
-                    "rename_animation layerId must be the owner layer ID when provided.".to_string(),
+                    "rename_animation layerId must be the owner layer ID when provided."
+                        .to_string(),
                 )
             })?;
             Some(s)
@@ -1451,7 +1519,9 @@ pub fn rename_scene_animation(
         .and_then(Value::as_str)
         .filter(|s| is_valid_id(s))
         .ok_or_else(|| {
-            OpsError::Operation("rename_animation needs animationId: a valid animation ID.".to_string())
+            OpsError::Operation(
+                "rename_animation needs animationId: a valid animation ID.".to_string(),
+            )
         })?;
     let name = operation_animation_name(op.get("name"), "rename_animation")?;
     let scene = document
@@ -1550,10 +1620,7 @@ pub fn update_scene_animations(
     for layer in &scene.layers {
         if let Ok(entries) = animation_tree_entries(&layer.animations, false, true) {
             for e in entries {
-                owners.insert(
-                    e.animation.id().to_string(),
-                    (layer.id.clone(), e.parents),
-                );
+                owners.insert(e.animation.id().to_string(), (layer.id.clone(), e.parents));
             }
         }
     }
@@ -1592,11 +1659,12 @@ pub fn update_scene_animations(
             return Err(OpsError::Operation(msg));
         };
         if let Some(lid) = pair_layer
-            && found_layer != lid {
-                return Err(OpsError::Operation(format!(
-                    "Animation {aid} was not found on layer {lid}."
-                )));
-            }
+            && found_layer != lid
+        {
+            return Err(OpsError::Operation(format!(
+                "Animation {aid} was not found on layer {lid}."
+            )));
+        }
         if !seen.insert(aid.to_string()) {
             return Err(OpsError::Operation(
                 "update_animations lists an animation more than once.".to_string(),
@@ -1658,10 +1726,9 @@ pub fn stagger_scene_animations(
             "stagger_animations seed is only used with order \"random\".".to_string(),
         ));
     }
-    let delay = op
-        .get("delay")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| OpsError::Operation("stagger_animations needs a numeric delay.".to_string()))?;
+    let delay = op.get("delay").and_then(Value::as_f64).ok_or_else(|| {
+        OpsError::Operation("stagger_animations needs a numeric delay.".to_string())
+    })?;
     let seed = op.get("seed").and_then(Value::as_u64).unwrap_or(1) as u32;
     let raw_items = op
         .get("items")
@@ -1683,7 +1750,10 @@ pub fn stagger_scene_animations(
     for layer in &scene.layers {
         if let Ok(entries) = animation_tree_entries(&layer.animations, false, true) {
             for e in entries {
-                anim_index.insert(e.animation.id().to_string(), (layer.id.clone(), e.animation));
+                anim_index.insert(
+                    e.animation.id().to_string(),
+                    (layer.id.clone(), e.animation),
+                );
             }
         }
     }
@@ -1700,9 +1770,10 @@ pub fn stagger_scene_animations(
                 if let Some(s) = elem.as_str() {
                     item_ids.push(s.to_string());
                 } else if let Some(obj) = elem.as_object()
-                    && let Some(aid) = obj.get("animationId").and_then(Value::as_str) {
-                        item_ids.push(aid.to_string());
-                    }
+                    && let Some(aid) = obj.get("animationId").and_then(Value::as_str)
+                {
+                    item_ids.push(aid.to_string());
+                }
             }
         } else if let Some(obj) = item.as_object() {
             if let Some(aid) = obj.get("animationId").and_then(Value::as_str) {
@@ -1788,12 +1859,11 @@ fn fill_left_out_from(anim: &mut Animation, layer: &Layer) {
     if t.from_current == Some(true) || t.preset.is_some() || layer.animations.is_empty() {
         return;
     }
-    let missing: Vec<String> = t
-        .to
-        .keys()
-        .filter(|k| !t.from.contains_key(*k))
-        .cloned()
-        .collect();
+    let missing: Vec<String> =
+        t.to.keys()
+            .filter(|k| !t.from.contains_key(*k))
+            .cloned()
+            .collect();
     if missing.is_empty() {
         return;
     }
@@ -1809,9 +1879,10 @@ fn fill_left_out_from(anim: &mut Animation, layer: &Layer) {
         l.animations.push(probe_anim.clone());
         let ctx = EvalContext::default();
         if let Ok(resolved) = resolve_initial_animations(&l, &ctx)
-            && let Some(Animation::Custom(last)) = resolved.last() {
-                return last.from.clone();
-            }
+            && let Some(Animation::Custom(last)) = resolved.last()
+        {
+            return last.from.clone();
+        }
         BTreeMap::new()
     };
 
@@ -1819,9 +1890,10 @@ fn fill_left_out_from(anim: &mut Animation, layer: &Layer) {
     let own = sample(&[]);
     for key in missing {
         if let Some(dv) = drawn.get(&key)
-            && own.get(&key) != Some(dv) {
-                t.from.insert(key, dv.clone());
-            }
+            && own.get(&key) != Some(dv)
+        {
+            t.from.insert(key, dv.clone());
+        }
     }
 }
 
@@ -1867,7 +1939,11 @@ fn with_animation_defaults(raw: &Value) -> Value {
                 .map(|m| m.keys().collect::<Vec<_>>())
                 .unwrap_or_default();
             let total = from_keys.len() + to_keys.len();
-            total > 0 && from_keys.iter().chain(to_keys.iter()).all(|k| *k == "opacity")
+            total > 0
+                && from_keys
+                    .iter()
+                    .chain(to_keys.iter())
+                    .all(|k| *k == "opacity")
         };
         out.insert(
             "easing".to_string(),
@@ -1917,15 +1993,9 @@ pub fn add_layer_animation(
             .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default();
         let dur_opt = op.get("duration").and_then(Value::as_f64);
-        let mut eff = create_effect_animation(
-            effect_key,
-            layer,
-            start,
-            scene.duration,
-            anim_id,
-            &params,
-        )
-        .map_err(|e| OpsError::Operation(e.to_string()))?;
+        let mut eff =
+            create_effect_animation(effect_key, layer, start, scene.duration, anim_id, &params)
+                .map_err(|e| OpsError::Operation(e.to_string()))?;
         if let Some(d) = dur_opt {
             eff.duration = d;
         }
@@ -1964,10 +2034,12 @@ pub fn add_layer_animation(
                         if let Animation::Out(t) | Animation::Custom(t) = base {
                             base = Animation::In(t);
                         }
-                    } else if generated.kind == "out" && !matches!(base, Animation::Out(_))
-                        && let Animation::In(t) | Animation::Custom(t) = base {
-                            base = Animation::Out(t);
-                        }
+                    } else if generated.kind == "out"
+                        && !matches!(base, Animation::Out(_))
+                        && let Animation::In(t) | Animation::Custom(t) = base
+                    {
+                        base = Animation::Out(t);
+                    }
                 }
                 base
             } else {
@@ -2005,17 +2077,29 @@ pub fn add_layer_animation(
             obj.insert("intensity".to_string(), intensity.clone());
         }
         if raw_anim_opt.is_none()
-            && let Some(name) = op.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                obj.insert("name".to_string(), Value::String(name.to_string()));
-            }
+            && let Some(name) = op
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        {
+            obj.insert("name".to_string(), Value::String(name.to_string()));
+        }
         let unit_present: Vec<&str> = UNIT_FIELDS
             .iter()
             .copied()
             .filter(|f| op.contains_key(*f))
             .collect();
         if !unit_present.is_empty() && layer.layer_type != LayerType::Text {
-            let verb = if unit_present.len() == 1 { "spaces" } else { "space" };
-            let pron = if unit_present.len() == 1 { "it" } else { "them" };
+            let verb = if unit_present.len() == 1 {
+                "spaces"
+            } else {
+                "space"
+            };
+            let pron = if unit_present.len() == 1 {
+                "it"
+            } else {
+                "them"
+            };
             let lname = if layer.name.is_empty() {
                 &layer.id
             } else {
@@ -2045,9 +2129,10 @@ pub fn add_layer_animation(
             obj.insert("hold".to_string(), hold_val.clone());
         }
         if let Some(from_val) = op.get("from")
-            && matches!(added, Animation::Effect(_)) {
-                obj.insert("from".to_string(), from_val.clone());
-            }
+            && matches!(added, Animation::Effect(_))
+        {
+            obj.insert("from".to_string(), from_val.clone());
+        }
     }
     added = serde_json::from_value(anim_val)
         .map_err(|e| OpsError::Operation(format!("Invalid animation fields: {e}")))?;
@@ -2055,12 +2140,9 @@ pub fn add_layer_animation(
     // Anchor handling: Resize keeps its own anchor; rotate/scale/skew sets layer.anchor pivot.
     if let Some(anchor_val) = op.get("anchor") {
         let keys: Vec<String> = match &added {
-            Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => t
-                .from
-                .keys()
-                .chain(t.to.keys())
-                .cloned()
-                .collect(),
+            Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
+                t.from.keys().chain(t.to.keys()).cloned().collect()
+            }
             _ => Vec::new(),
         };
         let has_size = keys.iter().any(|k| k == "width" || k == "height");
@@ -2118,8 +2200,12 @@ pub fn add_layer_animation(
                         layer.name
                     )));
                 }
-                let x = arr[0].as_f64().filter(|n| n.is_finite() && n.abs() <= 1000.0);
-                let y = arr[1].as_f64().filter(|n| n.is_finite() && n.abs() <= 1000.0);
+                let x = arr[0]
+                    .as_f64()
+                    .filter(|n| n.is_finite() && n.abs() <= 1000.0);
+                let y = arr[1]
+                    .as_f64()
+                    .filter(|n| n.is_finite() && n.abs() <= 1000.0);
                 match (x, y) {
                     (Some(ax), Some(ay)) => layer.anchor = Some([ax, ay]),
                     _ => {
@@ -2146,15 +2232,17 @@ pub fn add_layer_animation(
         if is_ranged {
             let full = raw_anim_opt;
             if full.is_none()
-                && let Some(st) = op.get("start").and_then(Value::as_f64) {
-                    eff.start = st.min((scene.duration - 0.001).max(0.0));
-                    if !op.contains_key("duration") {
-                        eff.duration = (scene.duration - eff.start).max(0.001);
-                    }
+                && let Some(st) = op.get("start").and_then(Value::as_f64)
+            {
+                eff.start = st.min((scene.duration - 0.001).max(0.0));
+                if !op.contains_key("duration") {
+                    eff.duration = (scene.duration - eff.start).max(0.001);
                 }
-            let windowed = full.is_some() || op.contains_key("start") || op.contains_key("duration");
-            let keep_still_chosen = op.contains_key("keepStill")
-                || full.and_then(|v| v.get("keepStill")).is_some();
+            }
+            let windowed =
+                full.is_some() || op.contains_key("start") || op.contains_key("duration");
+            let keep_still_chosen =
+                op.contains_key("keepStill") || full.and_then(|v| v.get("keepStill")).is_some();
             if windowed && !keep_still_chosen {
                 eff.keep_still = Some(KeepStill::Off);
             }
@@ -2197,7 +2285,9 @@ pub fn update_layer_animation(
         .get("properties")
         .and_then(Value::as_object)
         .ok_or_else(|| {
-            OpsError::Operation("update_animation needs properties: an object of fields.".to_string())
+            OpsError::Operation(
+                "update_animation needs properties: an object of fields.".to_string(),
+            )
         })?;
     if let Some(prob) = enabled_value_problem(props, "update_animation") {
         return Err(OpsError::Operation(prob));

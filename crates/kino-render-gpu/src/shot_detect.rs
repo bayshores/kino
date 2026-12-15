@@ -183,7 +183,8 @@ pub fn rgba_to_gray_thumbnail(rgba: &[u8], width: u32, height: u32) -> [u8; THUM
                     count += 1;
                 }
             }
-            out[ty * THUMBNAIL_WIDTH + tx] = (sum / count.max(1) as f64).round().clamp(0.0, 255.0) as u8;
+            out[ty * THUMBNAIL_WIDTH + tx] =
+                (sum / count.max(1) as f64).round().clamp(0.0, 255.0) as u8;
         }
     }
     out
@@ -337,14 +338,7 @@ pub fn find_shots_ffmpeg(
     );
 
     let mut child = Command::new(&config.ffmpeg_path)
-        .args([
-            "-hide_banner",
-            "-nostdin",
-            "-nostats",
-            "-v",
-            "info",
-            "-i",
-        ])
+        .args(["-hide_banner", "-nostdin", "-nostats", "-v", "info", "-i"])
         .arg(file_path)
         .args([
             "-map",
@@ -364,7 +358,9 @@ pub fn find_shots_ffmpeg(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| RenderError::Render(format!("failed to spawn ffmpeg for shot detection: {e}")))?;
+        .map_err(|e| {
+            RenderError::Render(format!("failed to spawn ffmpeg for shot detection: {e}"))
+        })?;
 
     let mut stdout = child
         .stdout
@@ -602,7 +598,11 @@ pub fn cuts_from_scores(
 
         let score = scores.get(frame).copied().unwrap_or(0.0);
         let jump = mad(frame - 1, frame);
-        let prev_step = if frame > 1 { mad(frame - 2, frame - 1) } else { 0.0 };
+        let prev_step = if frame > 1 {
+            mad(frame - 2, frame - 1)
+        } else {
+            0.0
+        };
         let next_step = if frame + 1 < frames {
             mad(frame, frame + 1)
         } else {
@@ -853,9 +853,7 @@ fn compute_picture_changes(
                     continue;
                 }
                 if let Some(prev) = last {
-                    let same_res = residual_fn
-                        .as_ref()
-                        .is_none_or(|f| f(prev, frame));
+                    let same_res = residual_fn.as_ref().is_none_or(|f| f(prev, frame));
                     if !(alike(prev, frame) && same_res) && mad(prev, frame) >= SPIKE * usual {
                         changes.push(frame);
                     }
@@ -987,7 +985,9 @@ pub fn shots_from_run(
 ) -> Result<ShotDetectionResult, RenderError> {
     let frames = run.frame_count();
     if frames == 0 {
-        return Err(RenderError::Render("no frames for shot detection".to_string()));
+        return Err(RenderError::Render(
+            "no frames for shot detection".to_string(),
+        ));
     }
 
     let (clock, usual_step) = frame_clock(&run.times, frames, options.duration);
@@ -996,23 +996,19 @@ pub fn shots_from_run(
     } else {
         30.0
     };
-    let length = options
-        .duration
-        .filter(|&d| d > 0.0)
-        .unwrap_or_else(|| {
-            run.times
-                .last()
-                .map(|&t| t + usual_step)
-                .unwrap_or(frames as f64 / fps)
-        });
+    let length = options.duration.filter(|&d| d > 0.0).unwrap_or_else(|| {
+        run.times
+            .last()
+            .map(|&t| t + usual_step)
+            .unwrap_or(frames as f64 / fps)
+    });
 
     let stats = compute_frame_stats(&run.thumbnails, frames);
     let mad = |a: usize, b: usize| mean_difference(&run.thumbnails, a, b);
     let flat = |f: usize| stats.spread[f] <= FLAT;
     let alike = |a: usize, b: usize| frame_correlation(&run.thumbnails, &stats, a, b) >= ALIKE;
-    let flash_like = |f: usize, before: usize, after: usize| {
-        flat(f) || alike(f, before) || alike(f, after)
-    };
+    let flash_like =
+        |f: usize, before: usize, after: usize| flat(f) || alike(f, before) || alike(f, after);
 
     // Initial hold check to decide if footage is drawn (on 2s/3s/4s).
     let initial_holds = compute_hold_pattern(frames, &mad, &run.times, length, &[0]);
@@ -1028,13 +1024,26 @@ pub fn shots_from_run(
         &alike,
         drawn,
     );
-    let (starts, flash_frame_spans) =
-        shots_from_cuts(&cuts, frames, &mad, &clock, &flash_like, options.min_shot_frames);
+    let (starts, flash_frame_spans) = shots_from_cuts(
+        &cuts,
+        frames,
+        &mad,
+        &clock,
+        &flash_like,
+        options.min_shot_frames,
+    );
 
     let apart = |f: usize, body: usize| !alike(f, body);
     let edges = compute_shot_edges(&cuts, &starts, frames, &clock, &flash_frame_spans, &apart);
-    let changes =
-        compute_picture_changes(&starts, frames, &run.thumbnails, &stats, &mad, &flat, &alike);
+    let changes = compute_picture_changes(
+        &starts,
+        frames,
+        &run.thumbnails,
+        &stats,
+        &mad,
+        &flat,
+        &alike,
+    );
     let holds = compute_hold_pattern(frames, &mad, &run.times, length, &starts);
 
     let time_of = |f: usize| -> f64 {
@@ -1101,7 +1110,7 @@ mod tests {
                 let v = match mode {
                     0 => ((x * 7 + y * 3 + seed as usize) % 200 + 30) as u8, // shot A diagonal stripes
                     1 => ((y * 13 + (THUMBNAIL_WIDTH - x) * 5 + seed as usize) % 220 + 20) as u8, // shot B
-                    2 => 250u8, // white flash
+                    2 => 250u8,                                             // white flash
                     _ => (((x ^ y) * 11 + seed as usize) % 210 + 25) as u8, // shot C checkerboard
                 };
                 out[y * THUMBNAIL_WIDTH + x] = v;

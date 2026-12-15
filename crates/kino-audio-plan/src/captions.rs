@@ -13,21 +13,22 @@ use kino_anim::{
 use kino_geom::paint::contrast_ratio;
 use kino_schema::limits::MAX_CUES;
 use kino_schema::{
-    create_layer, Animation, Cue, CueKind, Document, EasingSpec, Layer, LayerRole, LayerType,
-    Paint, Scene, Shadow, TextAlign, TextCase, TextResize, TextUnit, TextUnitOrder,
+    Animation, Cue, CueKind, Document, EasingSpec, Layer, LayerRole, LayerType, Paint, Scene,
+    Shadow, TextAlign, TextCase, TextResize, TextUnit, TextUnitOrder, create_layer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::AudioPlanError;
 use crate::common::{
-    cue_slug, layer_enabled, make_cue, make_timed_animation, make_visibility_anim, new_id, round1,
-    round3, safe_rect, set_anim_start, type_limits_headline, with_cues, RemoveCuesFilter,
+    RemoveCuesFilter, cue_slug, layer_enabled, make_cue, make_timed_animation,
+    make_visibility_anim, new_id, round1, round3, safe_rect, set_anim_start, type_limits_headline,
+    with_cues,
 };
 use crate::speech::{
-    caption_words_from_speech, check_speech_layer, check_transcript, speech_words, CaptionWord,
-    Transcript, TranscriptWord,
+    CaptionWord, Transcript, TranscriptWord, caption_words_from_speech, check_speech_layer,
+    check_transcript, speech_words,
 };
-use crate::AudioPlanError;
 
 // ---------------------------------------------------------------- Text measurement interface
 
@@ -55,15 +56,13 @@ impl DefaultTextMeasurer {
         let mut width = 0.0_f64;
         let mut count = 0usize;
         for ch in text.chars() {
-            let c = if upper {
-                ch.to_ascii_uppercase()
-            } else {
-                ch
-            };
+            let c = if upper { ch.to_ascii_uppercase() } else { ch };
             let factor = if c.is_whitespace() {
                 0.28
-            } else if matches!(c, 'i' | 'l' | 'I' | '1' | '.' | ',' | ':' | ';' | '!' | '\'' | '|')
-            {
+            } else if matches!(
+                c,
+                'i' | 'l' | 'I' | '1' | '.' | ',' | ':' | ';' | '!' | '\'' | '|'
+            ) {
                 0.30
             } else if matches!(c, 'f' | 'j' | 'r' | 't' | '(' | ')' | '[' | ']' | '-') {
                 0.38
@@ -157,7 +156,11 @@ impl TextMeasurer for DefaultTextMeasurer {
         let count = total_lines.max(1);
         let natural = count as f64 * line_px;
         TextMetrics {
-            width: if box_w.is_finite() { box_w } else { max_w.ceil() },
+            width: if box_w.is_finite() {
+                box_w
+            } else {
+                max_w.ceil()
+            },
             height: natural.ceil(),
             natural_height: natural,
             line_count: count,
@@ -375,11 +378,7 @@ fn inline_vtt_words(raw: &str, start: f64, end: f64) -> Option<Vec<CaptionWord>>
             end
         };
     }
-    if words.is_empty() {
-        None
-    } else {
-        Some(words)
-    }
+    if words.is_empty() { None } else { Some(words) }
 }
 
 fn subtitle_lines(text: &str) -> Result<Vec<String>, AudioPlanError> {
@@ -408,7 +407,11 @@ fn finish_subtitles(
             "No timed lines found in the {format} file."
         )));
     }
-    events.sort_by(|a, b| a.start.total_cmp(&b.start).then_with(|| a.end.total_cmp(&b.end)));
+    events.sort_by(|a, b| {
+        a.start
+            .total_cmp(&b.start)
+            .then_with(|| a.end.total_cmp(&b.end))
+    });
     Ok(events)
 }
 
@@ -419,17 +422,18 @@ pub fn parse_srt(text: &str) -> Result<Vec<SubtitleEvent>, AudioPlanError> {
     let mut block: Vec<String> = Vec::new();
     let mut flush = |blk: &mut Vec<String>| {
         if let Some(idx) = blk.iter().position(|l| parse_timing_line(l).is_some())
-            && let Some((start, end)) = parse_timing_line(&blk[idx]) {
-                let body = plain_subtitle_text(&blk[idx + 1..].join("\n"));
-                if !body.is_empty() && end > start {
-                    events.push(SubtitleEvent {
-                        start,
-                        end,
-                        text: body,
-                        words: None,
-                    });
-                }
+            && let Some((start, end)) = parse_timing_line(&blk[idx])
+        {
+            let body = plain_subtitle_text(&blk[idx + 1..].join("\n"));
+            if !body.is_empty() && end > start {
+                events.push(SubtitleEvent {
+                    start,
+                    end,
+                    text: body,
+                    words: None,
+                });
             }
+        }
         blk.clear();
     };
     for line in all {
@@ -464,20 +468,21 @@ pub fn parse_vtt(text: &str) -> Result<Vec<SubtitleEvent>, AudioPlanError> {
             });
             if !ignored
                 && let Some(idx) = blk.iter().position(|l| l.contains("-->"))
-                    && let Some((start, end)) = parse_timing_line(&blk[idx])
-                        && end > start {
-                            let raw = blk[idx + 1..].join("\n");
-                            let body = plain_subtitle_text(&raw);
-                            let words = inline_vtt_words(&raw, start, end);
-                            if !body.is_empty() {
-                                events.push(SubtitleEvent {
-                                    start,
-                                    end,
-                                    text: body,
-                                    words,
-                                });
-                            }
-                        }
+                && let Some((start, end)) = parse_timing_line(&blk[idx])
+                && end > start
+            {
+                let raw = blk[idx + 1..].join("\n");
+                let body = plain_subtitle_text(&raw);
+                let words = inline_vtt_words(&raw, start, end);
+                if !body.is_empty() {
+                    events.push(SubtitleEvent {
+                        start,
+                        end,
+                        text: body,
+                        words,
+                    });
+                }
+            }
         }
         blk.clear();
     };
@@ -509,11 +514,13 @@ pub fn subtitle_format(text: &str) -> SubtitleFormat {
         if parse_timing_line(f).is_some() {
             return SubtitleFormat::Srt;
         }
-        if !f.is_empty() && f.chars().all(|c| c.is_ascii_digit())
+        if !f.is_empty()
+            && f.chars().all(|c| c.is_ascii_digit())
             && let Some(second) = lines_iter.next()
-                && parse_timing_line(second).is_some() {
-                    return SubtitleFormat::Srt;
-                }
+            && parse_timing_line(second).is_some()
+        {
+            return SubtitleFormat::Srt;
+        }
     }
     SubtitleFormat::Text
 }
@@ -775,9 +782,8 @@ where
                 cut -= 1;
             }
         }
-        let lines = wrap_caption(&words[from..to], limits, &mut fits).unwrap_or_else(|| {
-            vec![words[from..to].join(" ")]
-        });
+        let lines = wrap_caption(&words[from..to], limits, &mut fits)
+            .unwrap_or_else(|| vec![words[from..to].join(" ")]);
         pages.push(lines.join("\n"));
         from = to;
     }
@@ -838,10 +844,12 @@ fn time_pages(
                 changes.lengthened += 1;
             }
             if let Some(ns) = next_start
-                && ns - page.end > gap + 1e-9 && ns - page.end < limits.close_gaps_under_seconds {
-                    page.end = latest;
-                    changes.closed += 1;
-                }
+                && ns - page.end > gap + 1e-9
+                && ns - page.end < limits.close_gaps_under_seconds
+            {
+                page.end = latest;
+                changes.closed += 1;
+            }
             if page.end - page.start > limits.max_seconds {
                 page.end = page.start + limits.max_seconds;
             }
@@ -908,14 +916,15 @@ pub fn page_problems(pages: &[CaptionPage], fps: f64, limits: SubtitleLimits) ->
             });
         }
         if let Some(next) = pages.get(idx + 1)
-            && next.start - page.end < gap - 0.001 {
-                found.gap.push(PageProblemItem {
-                    page: idx + 1,
-                    at: page.end,
-                    cps: None,
-                    seconds: None,
-                });
-            }
+            && next.start - page.end < gap - 0.001
+        {
+            found.gap.push(PageProblemItem {
+                page: idx + 1,
+                at: page.end,
+                cps: None,
+                seconds: None,
+            });
+        }
     }
     found
 }
@@ -949,10 +958,7 @@ where
             });
             continue;
         }
-        let counts: Vec<usize> = texts
-            .iter()
-            .map(|t| t.split_whitespace().count())
-            .collect();
+        let counts: Vec<usize> = texts.iter().map(|t| t.split_whitespace().count()).collect();
         let total: usize = texts.iter().map(|t| caption_characters(t)).sum();
         let mut cursor = event.start;
         let mut word_idx = 0usize;
@@ -1570,9 +1576,10 @@ where
 /// Words with estimated per-word times for a page that lacks word timestamps (`wordsOfPage`).
 pub fn words_of_page(page: &CaptionPage) -> Vec<CaptionWord> {
     if let Some(ws) = &page.words
-        && !ws.is_empty() {
-            return ws.clone();
-        }
+        && !ws.is_empty()
+    {
+        return ws.clone();
+    }
     let texts: Vec<&str> = page.text.split_whitespace().collect();
     let total: usize = texts.iter().map(|t| t.chars().count() + 1).sum();
     if total == 0 {
@@ -1963,11 +1970,21 @@ pub fn caption_style(scene: &Scene, op: &AddCaptionsOp) -> Result<CaptionStyle, 
     };
     let font_weight = match op.font_weight {
         Some(v) if v.is_finite() && (100.0..=900.0).contains(&v) => v,
-        Some(_) => return Err(fail_captions("fontWeight must be a number from 100 to 900.")),
+        Some(_) => {
+            return Err(fail_captions(
+                "fontWeight must be a number from 100 to 900.",
+            ));
+        }
         None => look.map_or(600.0, |l| l.font_weight),
     };
     let raw_pos = op.position.as_deref().or_else(|| {
-        look.map(|l| if l.position == "lower" { "bottom" } else { l.position })
+        look.map(|l| {
+            if l.position == "lower" {
+                "bottom"
+            } else {
+                l.position
+            }
+        })
     });
     let position = match raw_pos {
         None => "bottom".to_string(),
@@ -1980,10 +1997,7 @@ pub fn caption_style(scene: &Scene, op: &AddCaptionsOp) -> Result<CaptionStyle, 
             )));
         }
     };
-    let raw_appear = op
-        .appear
-        .as_deref()
-        .or_else(|| look.and_then(|l| l.appear));
+    let raw_appear = op.appear.as_deref().or_else(|| look.and_then(|l| l.appear));
     let appear = match raw_appear {
         None => "cut".to_string(),
         Some(a) if CAPTION_APPEARS.contains(&a) => a.to_string(),
@@ -2134,11 +2148,12 @@ fn layout_phrase(
         let mut lines: Vec<LineRow> = Vec::new();
         for (idx, layer) in words.iter().enumerate() {
             if let Some(last) = lines.last_mut()
-                && last.width + space + layer.width <= room {
-                    last.items.push(idx);
-                    last.width += space + layer.width;
-                    continue;
-                }
+                && last.width + space + layer.width <= room
+            {
+                last.items.push(idx);
+                last.width += space + layer.width;
+                continue;
+            }
             lines.push(LineRow {
                 items: vec![idx],
                 width: layer.width,
@@ -2342,7 +2357,12 @@ pub struct CaptionPlan {
     pub report: CaptionsReport,
 }
 
-type PhraseCaptionsOutput = (Vec<Layer>, Vec<CaptionPage>, Option<usize>, Option<HookReport>);
+type PhraseCaptionsOutput = (
+    Vec<Layer>,
+    Vec<CaptionPage>,
+    Option<usize>,
+    Option<HookReport>,
+);
 
 #[allow(clippy::too_many_arguments)]
 fn build_phrase_captions(
@@ -2364,9 +2384,7 @@ fn build_phrase_captions(
     };
     let accent = op.accent.as_deref().unwrap_or(default_accent);
     if !is_hex_color(accent, false) {
-        return Err(fail_captions(
-            "accent must be a hex color such as #FFD84D.",
-        ));
+        return Err(fail_captions("accent must be a hex color such as #FFD84D."));
     }
     let keywords: Option<HashSet<String>> = op
         .keywords
@@ -2411,16 +2429,7 @@ fn build_phrase_captions(
                         .max(start + read_seconds(&text)),
                 );
                 if let Some(layer) = build_hook_layer(
-                    &text,
-                    scene,
-                    style,
-                    look.upper,
-                    name,
-                    parent_id,
-                    start,
-                    end,
-                    reduced,
-                    measurer,
+                    &text, scene, style, look.upper, name, parent_id, start, end, reduced, measurer,
                 ) {
                     rest = words[first.len()..].to_vec();
                     placed_hook = Some((layer, text, start, end));
@@ -2450,16 +2459,7 @@ fn build_phrase_captions(
             let start = bounds.0;
             let end = bounds.1.min(start + HOOK_SECONDS);
             let layer = build_hook_layer(
-                text,
-                scene,
-                style,
-                look.upper,
-                name,
-                parent_id,
-                start,
-                end,
-                reduced,
-                measurer,
+                text, scene, style, look.upper, name, parent_id, start, end, reduced, measurer,
             )
             .ok_or_else(|| {
                 fail_captions("hook is too long to show in 3 lines at a readable size; shorten it.")
@@ -2509,9 +2509,7 @@ fn build_phrase_captions(
 
     for (idx, phrase) in phrases.iter().enumerate() {
         let start = phrase[0].start.max(free);
-        let next = phrases
-            .get(idx + 1)
-            .map_or(bounds.1 + gap, |p| p[0].start);
+        let next = phrases.get(idx + 1).map_or(bounds.1 + gap, |p| p[0].start);
         let spoken = phrase.last().unwrap().end;
         let silent = next - spoken >= SILENCE;
         let mut end = if silent {
@@ -2629,7 +2627,9 @@ fn build_phrase_captions(
             child.y = pw.y + pad_y;
             child.animations.clear();
             if look.reveal_word && reveal > start {
-                child.animations.push(make_visibility_anim(true, round3(reveal)));
+                child
+                    .animations
+                    .push(make_visibility_anim(true, round3(reveal)));
                 if !reduced {
                     child.animations.push(make_fade_in(
                         reveal,
@@ -2714,9 +2714,8 @@ fn build_page_layers(
         anims.push(make_visibility_anim(true, page.start));
     }
     if style.appear == "fade" {
-        let spare = page.end
-            - page.start
-            - (caption_characters(&page.text) as f64 / 20.0).max(20.0 / 30.0);
+        let spare =
+            page.end - page.start - (caption_characters(&page.text) as f64 / 20.0).max(20.0 / 30.0);
         let fade_in = round3(FADE_IN_SECONDS.min(spare / (1.0 + FADE_OUT_SHARE)));
         if fade_in >= 0.1 {
             let fade_out = round3(fade_in * FADE_OUT_SHARE);
@@ -2729,12 +2728,12 @@ fn build_page_layers(
             if page.end < scene.duration
                 && let Ok(mut fo) =
                     preset_animation("fade-out", &group, round3(page.end - fade_out), new_id())
-                {
-                    if let Animation::Out(ref mut t) = fo {
-                        t.duration = fade_out;
-                    }
-                    anims.push(fo);
+            {
+                if let Animation::Out(ref mut t) = fo {
+                    t.duration = fade_out;
                 }
+                anims.push(fo);
+            }
         }
     }
     if page.end < scene.duration {
@@ -2782,11 +2781,12 @@ pub fn plan_captions(
         }
         for (label, val) in [("from", op.from), ("to", op.to)] {
             if let Some(v) = val
-                && (!v.is_finite() || v < 0.0) {
-                    return Err(fail_captions(format!(
-                        "{label} must be a number of seconds, 0 or more."
-                    )));
-                }
+                && (!v.is_finite() || v < 0.0)
+            {
+                return Err(fail_captions(format!(
+                    "{label} must be a number of seconds, 0 or more."
+                )));
+            }
         }
         let words: Vec<CaptionWord> = found
             .words
@@ -2858,17 +2858,18 @@ pub fn plan_captions(
             ));
         }
         if let Some(ref t) = op.text
-            && op.format.unwrap_or_else(|| subtitle_format(t)) == SubtitleFormat::Text {
-                return Err(fail_captions(
-                    "layerId places the times of a caption file or a transcript (words); plain text uses start and end on the scene's clock.",
-                ));
-            }
-        let layer = scene
-            .layers
-            .iter()
-            .find(|l| l.id == *lid)
-            .ok_or_else(|| fail_captions(format!("layer {lid} was not found in this scene.")))?;
-        if !matches!(layer.layer_type, LayerType::Video | LayerType::Audio) || layer.src.is_empty() {
+            && op.format.unwrap_or_else(|| subtitle_format(t)) == SubtitleFormat::Text
+        {
+            return Err(fail_captions(
+                "layerId places the times of a caption file or a transcript (words); plain text uses start and end on the scene's clock.",
+            ));
+        }
+        let layer =
+            scene.layers.iter().find(|l| l.id == *lid).ok_or_else(|| {
+                fail_captions(format!("layer {lid} was not found in this scene."))
+            })?;
+        if !matches!(layer.layer_type, LayerType::Video | LayerType::Audio) || layer.src.is_empty()
+        {
             return Err(fail_captions(format!(
                 "\"{}\" is a {} layer; layerId must be a video or audio layer that plays a file.",
                 layer.name,
@@ -2882,10 +2883,14 @@ pub fn plan_captions(
             )));
         }
         let range = media_playback_range(layer, scene.duration).ok_or_else(|| {
-            fail_captions(format!("\"{}\" does not play inside this scene.", layer.name))
+            fail_captions(format!(
+                "\"{}\" does not play inside this scene.",
+                layer.name
+            ))
         })?;
         let from = media_sound_time(layer, range.start);
-        let to = layer.media_offset.max(0.0) + file_seconds_played(layer, range.end - layer.media_start);
+        let to =
+            layer.media_offset.max(0.0) + file_seconds_played(layer, range.end - layer.media_start);
         Some(ClipMap {
             layer,
             bounds: (range.start, range.end),
@@ -3158,9 +3163,8 @@ pub fn plan_captions(
         trimmed: (paged.changes.trimmed > 0).then_some(paged.changes.trimmed),
         closed: (paged.changes.closed > 0).then_some(paged.changes.closed),
         cues: cues.len(),
-        note: (!word_cues.is_empty() && !keep_words).then(|| {
-            format!("Word cues left out: the document can hold {MAX_CUES} cues.")
-        }),
+        note: (!word_cues.is_empty() && !keep_words)
+            .then(|| format!("Word cues left out: the document can hold {MAX_CUES} cues.")),
         speech: speech_meta,
         look: op.look.clone(),
         phrases: phrases_count,
@@ -3200,10 +3204,12 @@ fn remove_caption_group(scene: &mut Scene, name: &str) -> bool {
         grew = false;
         for layer in &scene.layers {
             if let Some(ref pid) = layer.parent_id
-                && removed.contains(pid) && !removed.contains(&layer.id) {
-                    removed.insert(layer.id.clone());
-                    grew = true;
-                }
+                && removed.contains(pid)
+                && !removed.contains(&layer.id)
+            {
+                removed.insert(layer.id.clone());
+                grew = true;
+            }
         }
     }
     scene.layers.retain(|l| !removed.contains(&l.id));
@@ -3372,15 +3378,16 @@ pub fn placeholder_text(text: &str) -> Option<&'static str> {
     if value.starts_with('[') && value.ends_with(']') && value.len() >= 3 {
         let inner = &value[1..value.len() - 1];
         let iparts: Vec<&str> = inner.split(' ').collect();
-        let last_num = iparts
-            .last()
-            .is_some_and(|t| !t.is_empty() && t.len() <= 3 && t.chars().all(|c| c.is_ascii_digit()));
+        let last_num = iparts.last().is_some_and(|t| {
+            !t.is_empty() && t.len() <= 3 && t.chars().all(|c| c.is_ascii_digit())
+        });
         let core = if last_num && iparts.len() >= 2 {
             &iparts[..iparts.len() - 1]
         } else {
             &iparts[..]
         };
-        if core.len() == 1 && (is_stand_in_word(core[0]) || matches!(core[0], "name" | "placeholder"))
+        if core.len() == 1
+            && (is_stand_in_word(core[0]) || matches!(core[0], "name" | "placeholder"))
         {
             return Some("a bracketed stand-in");
         }
@@ -3442,7 +3449,10 @@ pub fn placeholders_in(texts: &[(String, String)]) -> Vec<PlaceholderMatch> {
     let mut stems: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for (id, text) in texts {
         if let Some(st) = numbered_stem(text) {
-            stems.entry(st).or_default().push((id.clone(), text.clone()));
+            stems
+                .entry(st)
+                .or_default()
+                .push((id.clone(), text.clone()));
         }
     }
     for (st, entries) in stems {
@@ -3497,19 +3507,18 @@ fn tidy_lyric(text: &str) -> String {
         if i >= 1
             && chars[i - 1].is_ascii_lowercase()
             && matches!(chars[i], '.' | '?' | '!')
-            && let Some(&next) = chars.get(i + 1) {
-                let next_is_upper = next.is_ascii_uppercase()
-                    || (matches!(next, '\'' | '"' | '\u{201C}' | '\u{2018}')
-                        && chars.get(i + 2).is_some_and(|c| c.is_ascii_uppercase()));
-                if next_is_upper {
-                    unglued.push(' ');
-                }
+            && let Some(&next) = chars.get(i + 1)
+        {
+            let next_is_upper = next.is_ascii_uppercase()
+                || (matches!(next, '\'' | '"' | '\u{201C}' | '\u{2018}')
+                    && chars.get(i + 2).is_some_and(|c| c.is_ascii_uppercase()));
+            if next_is_upper {
+                unglued.push(' ');
             }
+        }
     }
     let collapsed = unglued.split_whitespace().collect::<Vec<_>>().join(" ");
-    collapsed
-        .trim_end_matches(['.', ',', ';', ':'])
-        .to_string()
+    collapsed.trim_end_matches(['.', ',', ';', ':']).to_string()
 }
 
 fn lyric_ends_sentence(text: &str) -> bool {
@@ -3540,7 +3549,10 @@ pub fn sung_lines(words: &[CaptionWord]) -> Vec<SungLine> {
         let joined_len = if cur_words.is_empty() {
             word.text.chars().count()
         } else {
-            cur_words.iter().map(|w| w.chars().count() + 1).sum::<usize>()
+            cur_words
+                .iter()
+                .map(|w| w.chars().count() + 1)
+                .sum::<usize>()
                 + word.text.chars().count()
         };
         if !cur_words.is_empty()
@@ -3611,14 +3623,15 @@ pub fn parse_synced_lyrics(lrc: &str) -> Vec<SyncedLyricLine> {
                     continue;
                 }
             } else if chars[i] == '<'
-                && let Some(close_rel) = chars[i + 1..].iter().position(|&c| c == '>') {
-                    let close = i + 1 + close_rel;
-                    let inside: String = chars[i + 1..close].iter().collect();
-                    if parse_lrc_stamp(&inside).is_some() {
-                        i = close + 1;
-                        continue;
-                    }
+                && let Some(close_rel) = chars[i + 1..].iter().position(|&c| c == '>')
+            {
+                let close = i + 1 + close_rel;
+                let inside: String = chars[i + 1..close].iter().collect();
+                if parse_lrc_stamp(&inside).is_some() {
+                    i = close + 1;
+                    continue;
                 }
+            }
             clean.push(chars[i]);
             i += 1;
         }
@@ -3880,9 +3893,7 @@ pub fn apply_placeholder_lyrics(
         return Err(fail_captions("replace must be \"placeholders\"."));
     }
     let speech_id = op.speech_id.as_deref().ok_or_else(|| {
-        fail_captions(
-            "replace needs the sound that has the words: song (its layer) or speech.",
-        )
+        fail_captions("replace needs the sound that has the words: song (its layer) or speech.")
     })?;
     if op.text.is_some() || op.words.is_some() || op.layer_id.is_some() || op.file.is_some() {
         return Err(fail_captions(
@@ -3918,7 +3929,12 @@ pub fn apply_placeholder_lyrics(
             scene.layers.iter().find(|l| l.id == speech_id),
             "add_captions",
         )?;
-        (windows, pieces[0].name.clone(), scene.duration, scene.id.clone())
+        (
+            windows,
+            pieces[0].name.clone(),
+            scene.duration,
+            scene.id.clone(),
+        )
     };
 
     if let Some(ref synced) = op.lyrics {
@@ -4075,7 +4091,10 @@ pub fn apply_placeholder_lyrics(
             scene.layers.iter().find(|l| l.id == speech_id),
             "add_captions",
         )?;
-        caption_words_from_speech(&speech_words(scene, &pieces, &repaired_tx), &BTreeMap::new())?
+        caption_words_from_speech(
+            &speech_words(scene, &pieces, &repaired_tx),
+            &BTreeMap::new(),
+        )?
     };
     let from = op.from.unwrap_or_else(|| {
         stand_in_windows
@@ -4109,7 +4128,8 @@ pub fn apply_placeholder_lyrics(
             round3(to)
         )));
     }
-    let overlap = |s: f64, e: f64, l: &SungLine| -> f64 { (e.min(l.end) - s.max(l.start)).max(0.0) };
+    let overlap =
+        |s: f64, e: f64, l: &SungLine| -> f64 { (e.min(l.end) - s.max(l.start)).max(0.0) };
 
     let mut replaced = Vec::new();
     let mut unfilled = Vec::new();

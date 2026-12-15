@@ -14,9 +14,8 @@
 
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, Context, Element, ElementId, FocusHandle,
-    GlobalElementId, InspectorElementId, LayoutId, Orientation, Pixels, Render, Role,
-    SharedString, Toggled, Window, WindowBounds, WindowOptions, accesskit, div, prelude::*, px,
-    rgb, size, text,
+    GlobalElementId, InspectorElementId, LayoutId, Orientation, Pixels, Render, Role, SharedString,
+    Toggled, Window, WindowBounds, WindowOptions, accesskit, div, prelude::*, px, rgb, size, text,
 };
 
 /// Snapshot of macOS System Settings -> Accessibility -> Display flags.
@@ -70,9 +69,8 @@ pub mod macos_a11y {
     /// (`NSAppearanceNameAccessibilityHighContrastDarkAqua` / `...VibrantDark`), which
     /// `gpui_platform_macos 0.3.0`'s `window_appearance_from_native` currently misses.
     pub fn is_dark_appearance(appearance: &NSAppearance) -> bool {
-        let candidates = unsafe {
-            NSArray::from_slice(&[NSAppearanceNameAqua, NSAppearanceNameDarkAqua])
-        };
+        let candidates =
+            unsafe { NSArray::from_slice(&[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) };
         appearance
             .bestMatchFromAppearancesWithNames(&candidates)
             .is_some_and(|matched| &*matched == unsafe { NSAppearanceNameDarkAqua })
@@ -83,11 +81,7 @@ pub mod macos_a11y {
     /// Use this in `kino-platform` for `PresenceAnnouncer` when an announcement must fire
     /// immediately or repeat identical wording (since `accesskit_macos` suppresses live-region
     /// updates whose `node.value()` equals the previous frame's value).
-    pub fn post_voiceover_announcement(
-        mtm: MainThreadMarker,
-        message: &str,
-        assertive: bool,
-    ) {
+    pub fn post_voiceover_announcement(mtm: MainThreadMarker, message: &str, assertive: bool) {
         if message.is_empty() {
             return;
         }
@@ -138,7 +132,10 @@ impl LiveRegionElement {
         value: impl Into<SharedString>,
     ) -> Self {
         let value = value.into();
-        let child = div().text_xs().child(text!(value.clone())).into_any_element();
+        let child = div()
+            .text_xs()
+            .child(text!(value.clone()))
+            .into_any_element();
         Self {
             id: id.into(),
             label: label.into(),
@@ -416,7 +413,10 @@ impl Render for KinoA11yAuditView {
                     })
                     .h(px(24.0))
                     .bg(rgb(0x18181b))
-                    .child(text!(format!("{:.1}s / {:.1}s", self.playhead_seconds, self.duration_seconds))),
+                    .child(text!(format!(
+                        "{:.1}s / {:.1}s",
+                        self.playhead_seconds, self.duration_seconds
+                    ))),
             )
             // 3. Timeline rows with container focus + aria_active_descendant on selected row
             .child(
@@ -432,11 +432,14 @@ impl Render for KinoA11yAuditView {
                     .gap_1()
                     .children(self.rows.iter().enumerate().map(|(index, row)| {
                         let is_selected = index == self.selected_row;
-                        
+
                         div()
                             .id(row.id)
                             .role(Role::ListItem)
-                            .accessibility_id(SharedString::from(format!("kino.timeline.{}", row.id)))
+                            .accessibility_id(SharedString::from(format!(
+                                "kino.timeline.{}",
+                                row.id
+                            )))
                             .aria_label(row.name)
                             .aria_description(row.span_summary)
                             .aria_selected(is_selected)
@@ -447,7 +450,9 @@ impl Render for KinoA11yAuditView {
                             .flex()
                             .items_center()
                             .px_2()
-                            .when(is_selected, |el| el.bg(rgb(0x27272a)).aria_active_descendant())
+                            .when(is_selected, |el| {
+                                el.bg(rgb(0x27272a)).aria_active_descendant()
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.selected_row = index;
                                 cx.notify();
@@ -483,9 +488,15 @@ fn main() {
         let prefs = macos_a11y::read_display_accessibility();
         println!("spike-a11y macOS NSWorkspace display accessibility:");
         println!("  reduce_motion:               {}", prefs.reduce_motion);
-        println!("  reduce_transparency:         {}", prefs.reduce_transparency);
+        println!(
+            "  reduce_transparency:         {}",
+            prefs.reduce_transparency
+        );
         println!("  increase_contrast:           {}", prefs.increase_contrast);
-        println!("  differentiate_without_color: {}", prefs.differentiate_without_color);
+        println!(
+            "  differentiate_without_color: {}",
+            prefs.differentiate_without_color
+        );
         println!("  invert_colors:               {}", prefs.invert_colors);
         println!("  voiceover_enabled:           {}", prefs.voiceover_enabled);
         println!(

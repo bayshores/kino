@@ -13,8 +13,7 @@ pub const NTSC_DEN: u32 = 1_001;
 /// Tolerance for rounded NTSC decimal spellings such as `23.976`, `29.97`, and `59.94`.
 pub const NTSC_TOLERANCE: f64 = 0.0005;
 
-pub const FPS_HELP: &str =
-    "fps is a whole number from 1 to 120, or 23.976, 29.97 or 59.94 (also \"30000/1001\" or {num:30000, den:1001})";
+pub const FPS_HELP: &str = "fps is a whole number from 1 to 120, or 23.976, 29.97 or 59.94 (also \"30000/1001\" or {num:30000, den:1001})";
 
 /// Exact rational frame rate (`num / den` frames per second).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -200,21 +199,13 @@ impl FromStr for FrameRate {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let text = s.trim();
         if let Some((lhs, rhs)) = text.split_once('/') {
-            let num: u32 = lhs
-                .trim()
-                .parse()
-                .map_err(|_| FPS_HELP.to_string())?;
-            let den: u32 = rhs
-                .trim()
-                .parse()
-                .map_err(|_| FPS_HELP.to_string())?;
+            let num: u32 = lhs.trim().parse().map_err(|_| FPS_HELP.to_string())?;
+            let den: u32 = rhs.trim().parse().map_err(|_| FPS_HELP.to_string())?;
             return Self::from_fraction(num, den).ok_or_else(|| FPS_HELP.to_string());
         }
         // Only plain unsigned decimal strings are accepted (matching /^\d+(\.\d+)?$/).
         if text.is_empty()
-            || !text
-                .bytes()
-                .all(|b| b.is_ascii_digit() || b == b'.')
+            || !text.bytes().all(|b| b.is_ascii_digit() || b == b'.')
             || text.starts_with('.')
             || text.ends_with('.')
             || text.bytes().filter(|&b| b == b'.').count() > 1

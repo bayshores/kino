@@ -10,14 +10,14 @@ use chrono::Utc;
 use kino_store::{ensure_private_dir, write_atomic};
 use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::watch;
 use uuid::Uuid;
 
+use crate::AgentService;
 use crate::crew::fallback_agent_name;
 use crate::providers::{ChatStreamEvent, ProviderKind};
 use crate::types::AgentError;
-use crate::AgentService;
 
 /// Maximum messages persisted per chat thread.
 pub const MAX_MESSAGES_KEPT: usize = 200;
@@ -785,7 +785,14 @@ impl ChatManager {
                     kind,
                     &format!("Agent requested {tool_name} ({kind})"),
                 )?;
-                self.resolve_permission(svc, chat_id, &rec.id, *allowed, false, Some("auto-policy"))?;
+                self.resolve_permission(
+                    svc,
+                    chat_id,
+                    &rec.id,
+                    *allowed,
+                    false,
+                    Some("auto-policy"),
+                )?;
             }
             ChatStreamEvent::Problem { text } => {
                 let mut thread = self.require_thread(chat_id)?;
@@ -845,10 +852,9 @@ impl ChatManager {
             && !text.trim().is_empty()
         {
             thread.last_reply = Some(truncate_utf8(text, MAX_MESSAGE_BYTES));
-            let same_as_last = thread
-                .messages
-                .last()
-                .is_some_and(|m| m.role == ChatRole::Agent && m.text == truncate_utf8(text, MAX_MESSAGE_BYTES));
+            let same_as_last = thread.messages.last().is_some_and(|m| {
+                m.role == ChatRole::Agent && m.text == truncate_utf8(text, MAX_MESSAGE_BYTES)
+            });
             if !same_as_last {
                 let msg = ChatMessage {
                     id: format!("m{}", thread.next_message),
@@ -903,8 +909,9 @@ impl ChatManager {
     }
 
     fn require_thread(&self, chat_id: &str) -> Result<ChatThread, AgentError> {
-        self.load_thread(chat_id)?
-            .ok_or_else(|| AgentError::NotFound(format!("Chat thread \"{chat_id}\" was not found.")))
+        self.load_thread(chat_id)?.ok_or_else(|| {
+            AgentError::NotFound(format!("Chat thread \"{chat_id}\" was not found."))
+        })
     }
 
     fn save_thread(&self, thread: &ChatThread) -> Result<(), AgentError> {
@@ -1054,7 +1061,13 @@ mod tests {
         assert_eq!(words_ev["words"], "Building intro");
 
         let perm = mgr
-            .request_permission(&svc, &thread.id, "mcp__kino__render", "render", "Export MP4")
+            .request_permission(
+                &svc,
+                &thread.id,
+                "mcp__kino__render",
+                "render",
+                "Export MP4",
+            )
             .expect("request perm");
         assert_eq!(perm.status, PermissionStatus::Pending);
         let _ = events.try_recv().unwrap();

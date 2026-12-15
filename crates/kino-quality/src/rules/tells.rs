@@ -4,8 +4,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::check_view::{area, box_at, intersection, longest_run, runs, CheckView, ViewItem};
-use crate::types::{quote_text, CheckContext, Finding, FixSpec, Rect, SampleRun, Severity};
+use crate::check_view::{CheckView, ViewItem, area, box_at, intersection, longest_run, runs};
+use crate::types::{CheckContext, Finding, FixSpec, Rect, SampleRun, Severity, quote_text};
 
 const STOCK_PHRASES: &[&str] = &[
     "the future of",
@@ -113,7 +113,9 @@ pub fn check_own_words(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
                 )
                 .with_item(item.id.clone())
                 .with_time(start)
-                .with_fix(FixSpec::hint("Draw on-screen copy from the user's saved sources.")),
+                .with_fix(FixSpec::hint(
+                    "Draw on-screen copy from the user's saved sources.",
+                )),
             );
         }
     }
@@ -160,7 +162,9 @@ pub fn check_stock_copy(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
                 )
                 .with_item(item.id.clone())
                 .with_time(start)
-                .with_fix(FixSpec::hint("Replace generic promo phrasing with concrete copy.")),
+                .with_fix(FixSpec::hint(
+                    "Replace generic promo phrasing with concrete copy.",
+                )),
             );
         }
     }
@@ -201,17 +205,19 @@ pub fn check_same_entrance(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
             .map(|s| s.backed.iter().any(|t| t == &preset))
             .unwrap_or(false);
         if !wanted {
-            return vec![Finding::new(
-                "same_entrance",
-                Severity::Warn,
-                format!(
-                    "All {} text layers enter with the same preset \"{}\".",
-                    ids.len(),
-                    preset
-                ),
-            )
-            .with_items(ids)
-            .with_fix(FixSpec::hint("Vary text entrances by hierarchy role."))];
+            return vec![
+                Finding::new(
+                    "same_entrance",
+                    Severity::Warn,
+                    format!(
+                        "All {} text layers enter with the same preset \"{}\".",
+                        ids.len(),
+                        preset
+                    ),
+                )
+                .with_items(ids)
+                .with_fix(FixSpec::hint("Vary text entrances by hierarchy role.")),
+            ];
         }
     }
     Vec::new()
@@ -273,9 +279,10 @@ pub fn check_soft_cuts(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding
                     && tw.start <= bt + 0.15
                     && tw.end >= bt - 0.15
             });
-            let has_blur = view.effects.iter().any(|ef| {
-                ef.effect == "blur" && ef.start <= bt + 0.15 && ef.end >= bt - 0.15
-            });
+            let has_blur = view
+                .effects
+                .iter()
+                .any(|ef| ef.effect == "blur" && ef.start <= bt + 0.15 && ef.end >= bt - 0.15);
             has_fade || has_blur
         })
         .count();
@@ -336,18 +343,20 @@ pub fn check_blurred_backdrop(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<
         }
     }
     if beats >= 3 {
-        return vec![Finding::new(
-            "blurred_backdrop",
-            Severity::Warn,
-            format!(
-                "Centered text sits over blurred full-frame footage on {} beats.",
-                beats
-            ),
-        )
-        .with_time(first_t.unwrap_or(0.0))
-        .with_fix(FixSpec::hint(
-            "Keep footage sharp and place text in negative space or vary the composition.",
-        ))];
+        return vec![
+            Finding::new(
+                "blurred_backdrop",
+                Severity::Warn,
+                format!(
+                    "Centered text sits over blurred full-frame footage on {} beats.",
+                    beats
+                ),
+            )
+            .with_time(first_t.unwrap_or(0.0))
+            .with_fix(FixSpec::hint(
+                "Keep footage sharp and place text in negative space or vary the composition.",
+            )),
+        ];
     }
     Vec::new()
 }
@@ -373,7 +382,10 @@ pub fn check_text_glow(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
                 )
                 .with_item(item.id.clone())
                 .with_time(start)
-                .with_measured(format!("glow {} px", sh.blur.round() as i32), "no glow on text")
+                .with_measured(
+                    format!("glow {} px", sh.blur.round() as i32),
+                    "no glow on text",
+                )
                 .with_fix(FixSpec::hint(
                     "Remove glow from text and use crisp contrast or a subtle drop shadow instead.",
                 )),
@@ -459,9 +471,8 @@ pub fn check_fade_only_entrances(view: &CheckView, _ctx: &CheckContext<'_>) -> V
     ];
 
     let step = 1.0 / view.fps + 1e-6;
-    let first_shown = |it: &ViewItem| -> Option<usize> {
-        it.samples.opacity.iter().position(|&v| v > 0.05)
-    };
+    let first_shown =
+        |it: &ViewItem| -> Option<usize> { it.samples.opacity.iter().position(|&v| v > 0.05) };
 
     let mut list: Vec<(&ViewItem, f64, &'static str)> = Vec::new();
     for item in &view.items {
@@ -495,9 +506,9 @@ pub fn check_fade_only_entrances(view: &CheckView, _ctx: &CheckContext<'_>) -> V
         let chain = view.chain_of(item);
         let parents = &chain[1..];
         if own.is_empty()
-            && parents.iter().any(|p| {
-                first_shown(p).is_some_and(|pf| (pf as isize - first as isize).abs() <= 1)
-            })
+            && parents
+                .iter()
+                .any(|p| first_shown(p).is_some_and(|pf| (pf as isize - first as isize).abs() <= 1))
         {
             continue;
         }
@@ -538,22 +549,24 @@ pub fn check_fade_only_entrances(view: &CheckView, _ctx: &CheckContext<'_>) -> V
         .collect();
     let share = fades.len() as f64 / list.len() as f64;
     if share > 0.60 {
-        return vec![Finding::new(
-            "fade_only_entrances",
-            Severity::Warn,
-            format!(
-                "{} of {} entrances ({:.0}%) only fade or blur in (limit 60%).",
-                fades.len(),
-                list.len(),
-                share * 100.0
-            ),
-        )
-        .with_item(fades[0].0.id.clone())
-        .with_time(crate::check_view::sec(fades[0].1))
-        .with_measured(format!("{:.0}%", share * 100.0), "<= 60%")
-        .with_fix(FixSpec::hint(
-            "Give key entrances purposeful motion, mask reveals, or clean cuts.",
-        ))];
+        return vec![
+            Finding::new(
+                "fade_only_entrances",
+                Severity::Warn,
+                format!(
+                    "{} of {} entrances ({:.0}%) only fade or blur in (limit 60%).",
+                    fades.len(),
+                    list.len(),
+                    share * 100.0
+                ),
+            )
+            .with_item(fades[0].0.id.clone())
+            .with_time(crate::check_view::sec(fades[0].1))
+            .with_measured(format!("{:.0}%", share * 100.0), "<= 60%")
+            .with_fix(FixSpec::hint(
+                "Give key entrances purposeful motion, mask reveals, or clean cuts.",
+            )),
+        ];
     }
     Vec::new()
 }
@@ -652,25 +665,28 @@ pub fn check_even_shot_lengths(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
         })
         .collect();
     if ref_cvs.len() >= 2
-        && let Some(min_cv) = ref_cvs.into_iter().reduce(f64::min) {
-            ref_floor = ref_floor.min(min_cv);
-        }
+        && let Some(min_cv) = ref_cvs.into_iter().reduce(f64::min)
+    {
+        ref_floor = ref_floor.min(min_cv);
+    }
 
     if cv < ref_floor {
-        return vec![Finding::new(
-            "even_shot_lengths",
-            Severity::Warn,
-            format!(
-                "{} shots have uniform lengths (stdev/mean {:.2}, target >= {:.2}).",
-                lens.len(),
-                cv,
-                ref_floor
-            ),
-        )
-        .with_measured(format!("{:.2}", cv), format!(">= {:.2}", ref_floor))
-        .with_fix(FixSpec::hint(
-            "Contrast short rhythmic cuts with longer breathing holds.",
-        ))];
+        return vec![
+            Finding::new(
+                "even_shot_lengths",
+                Severity::Warn,
+                format!(
+                    "{} shots have uniform lengths (stdev/mean {:.2}, target >= {:.2}).",
+                    lens.len(),
+                    cv,
+                    ref_floor
+                ),
+            )
+            .with_measured(format!("{:.2}", cv), format!(">= {:.2}", ref_floor))
+            .with_fix(FixSpec::hint(
+                "Contrast short rhythmic cuts with longer breathing holds.",
+            )),
+        ];
     }
     Vec::new()
 }
@@ -759,7 +775,9 @@ pub fn check_page_chrome(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
                     )
                     .with_item(item.id.clone())
                     .with_span(start, end)
-                    .with_fix(FixSpec::hint("Remove persistent webpage chrome or limit its duration.")),
+                    .with_fix(FixSpec::hint(
+                        "Remove persistent webpage chrome or limit its duration.",
+                    )),
                 );
             }
         }
@@ -788,7 +806,9 @@ pub fn check_pen_too_thin(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
                 )
                 .with_item(item.id.clone())
                 .with_measured(format!("{:.1}px", min_stroke), ">= 2px")
-                .with_fix(FixSpec::hint("Increase stroke width to at least 2px for crisp rendering.")),
+                .with_fix(FixSpec::hint(
+                    "Increase stroke width to at least 2px for crisp rendering.",
+                )),
             );
         }
     }
@@ -804,19 +824,21 @@ pub fn check_boil_too_fast(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
         };
         let boil = drawn.pen_boil.max(drawn.roughen_boil);
         if boil > 15.0 {
-                out.push(
-                    Finding::new(
-                        "boil_too_fast",
-                        Severity::Info,
-                        format!(
-                            "Drawn layer {} boils at {:.1}/s (recommend <= 15/s, ideal 8 to 12/s).",
-                            ctx.format_item_name(Some(&item.name)),
-                            boil
-                        ),
-                    )
-                    .with_item(item.id.clone())
+            out.push(
+                Finding::new(
+                    "boil_too_fast",
+                    Severity::Info,
+                    format!(
+                        "Drawn layer {} boils at {:.1}/s (recommend <= 15/s, ideal 8 to 12/s).",
+                        ctx.format_item_name(Some(&item.name)),
+                        boil
+                    ),
+                )
+                .with_item(item.id.clone())
                 .with_measured(format!("{:.1}/s", boil), "<= 15/s")
-                .with_fix(FixSpec::hint("Lower boil rate to 8 to 12 frames per second.")),
+                .with_fix(FixSpec::hint(
+                    "Lower boil rate to 8 to 12 frames per second.",
+                )),
             );
         }
     }
@@ -836,20 +858,22 @@ pub fn check_doodle_clutter(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Fi
             .map(|d| d.id.clone())
             .collect();
         if shown.len() > 2 {
-            return vec![Finding::new(
-                "doodle_clutter",
-                Severity::Info,
-                format!(
-                    "{} doodles appear simultaneously at {:.2}s (recommend <= 2).",
-                    shown.len(),
-                    t
-                ),
-            )
-            .with_items(shown)
-            .with_time(t)
-            .with_fix(FixSpec::hint(
-                "Stagger hand-drawn accents so at most two share the screen.",
-            ))];
+            return vec![
+                Finding::new(
+                    "doodle_clutter",
+                    Severity::Info,
+                    format!(
+                        "{} doodles appear simultaneously at {:.2}s (recommend <= 2).",
+                        shown.len(),
+                        t
+                    ),
+                )
+                .with_items(shown)
+                .with_time(t)
+                .with_fix(FixSpec::hint(
+                    "Stagger hand-drawn accents so at most two share the screen.",
+                )),
+            ];
         }
     }
     Vec::new()

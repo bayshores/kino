@@ -9,13 +9,15 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use kino_store::{current_uid, ensure_private_dir, write_atomic, RUNTIME_FILE_MAX_BYTES, RUNTIME_VERSION};
+use kino_store::{
+    RUNTIME_FILE_MAX_BYTES, RUNTIME_VERSION, current_uid, ensure_private_dir, write_atomic,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::auth::constant_time_eq;
 use crate::ServerError;
+use crate::auth::constant_time_eq;
 
 /// Persisted local server runtime discovery record (`<data_dir>/runtime.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

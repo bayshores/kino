@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use kino_anim::BACKGROUND_OWNER_ID;
 use kino_schema::CheckWaiver;
 
-use crate::catalog::{rule_of, RuleSpec};
+use crate::catalog::{RuleSpec, rule_of};
 use crate::check_view::CheckView;
 use crate::types::Finding;
 
@@ -52,7 +52,8 @@ pub fn range_row_of(finding: &Finding) -> Option<&'static str> {
         finding.message
     )
     .to_ascii_lowercase();
-    if text.contains("brightness") || text.contains("darker than") || text.contains("brighter than") {
+    if text.contains("brightness") || text.contains("darker than") || text.contains("brighter than")
+    {
         Some("brightness")
     } else if text.contains("contrast") {
         Some("contrast")
@@ -69,7 +70,11 @@ pub fn range_row_of(finding: &Finding) -> Option<&'static str> {
 pub fn range_rows_of(reason: &str) -> Vec<&'static str> {
     let lower = reason.to_ascii_lowercase();
     let mut rows = Vec::new();
-    if lower.contains("bright") || lower.contains("dark") || lower.contains("luma") || lower.contains("exposure") {
+    if lower.contains("bright")
+        || lower.contains("dark")
+        || lower.contains("luma")
+        || lower.contains("exposure")
+    {
         rows.push("brightness");
     }
     if lower.contains("contrast") {
@@ -78,7 +83,11 @@ pub fn range_rows_of(reason: &str) -> Vec<&'static str> {
     if lower.contains("text") || lower.contains("title") || lower.contains("caption") {
         rows.push("text");
     }
-    if lower.contains("voice") || lower.contains("speech") || lower.contains("music") || lower.contains("silent") {
+    if lower.contains("voice")
+        || lower.contains("speech")
+        || lower.contains("music")
+        || lower.contains("silent")
+    {
         rows.push("voice");
     }
     if rows.is_empty() {
@@ -152,7 +161,10 @@ pub fn waivers_for<'a>(
 
     let mut used = Vec::new();
     for w in each.iter().flatten() {
-        if !used.iter().any(|existing: &&CheckWaiver| std::ptr::eq(*existing, *w)) {
+        if !used
+            .iter()
+            .any(|existing: &&CheckWaiver| std::ptr::eq(*existing, *w))
+        {
             used.push(*w);
         }
     }

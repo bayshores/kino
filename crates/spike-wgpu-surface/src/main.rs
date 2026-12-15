@@ -35,10 +35,8 @@ const LUT_SIZE: u32 = 17;
 const BENCH_WARMUP_FRAMES: u32 = 3;
 const BENCH_FRAMES: u32 = 30;
 
-const WGPU_PNG_PATH: &str =
-    "/Users/seane/.gemini/antigravity-cli/brain/ce529e0d-ffe8-4a2c-9575-b0a5c961a970/scratch/spike-b-wgpu.png";
-const GPUI_PNG_PATH: &str =
-    "/Users/seane/.gemini/antigravity-cli/brain/ce529e0d-ffe8-4a2c-9575-b0a5c961a970/scratch/spike-b-gpui.png";
+const WGPU_PNG_PATH: &str = "/Users/seane/.gemini/antigravity-cli/brain/ce529e0d-ffe8-4a2c-9575-b0a5c961a970/scratch/spike-b-wgpu.png";
+const GPUI_PNG_PATH: &str = "/Users/seane/.gemini/antigravity-cli/brain/ce529e0d-ffe8-4a2c-9575-b0a5c961a970/scratch/spike-b-gpui.png";
 
 const SHADER_WGSL: &str = r#"
 struct Uniforms {
@@ -233,7 +231,10 @@ struct Uniforms {
 
 fn uniforms_as_bytes(u: &Uniforms) -> &[u8] {
     unsafe {
-        std::slice::from_raw_parts((u as *const Uniforms).cast::<u8>(), std::mem::size_of::<Uniforms>())
+        std::slice::from_raw_parts(
+            (u as *const Uniforms).cast::<u8>(),
+            std::mem::size_of::<Uniforms>(),
+        )
     }
 }
 
@@ -241,10 +242,8 @@ fn mat4_mul(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
     let mut out = [[0.0f32; 4]; 4];
     for c in 0..4 {
         for r in 0..4 {
-            out[c][r] = a[0][r] * b[c][0]
-                + a[1][r] * b[c][1]
-                + a[2][r] * b[c][2]
-                + a[3][r] * b[c][3];
+            out[c][r] =
+                a[0][r] * b[c][0] + a[1][r] * b[c][1] + a[2][r] * b[c][2] + a[3][r] * b[c][3];
         }
     }
     out
@@ -291,7 +290,12 @@ fn mat4_rot_x(rad: f32) -> [[f32; 4]; 4] {
 }
 
 fn build_mvp(yaw_rad: f32, pitch_rad: f32) -> [[f32; 4]; 4] {
-    let proj = mat4_perspective(40.0_f32.to_radians(), WGPU_WIDTH as f32 / WGPU_HEIGHT as f32, 0.1, 20.0);
+    let proj = mat4_perspective(
+        40.0_f32.to_radians(),
+        WGPU_WIDTH as f32 / WGPU_HEIGHT as f32,
+        0.1,
+        20.0,
+    );
     let view = mat4_translate(0.0, 0.0, -2.55);
     let model = mat4_mul(mat4_rot_y(yaw_rad), mat4_rot_x(pitch_rad));
     mat4_mul(proj, mat4_mul(view, model))
@@ -378,7 +382,11 @@ fn rasterize_resvg_overlay(width: u32, height: u32) -> Vec<u8> {
     let options = usvg::Options::default();
     let tree = usvg::Tree::from_str(svg_markup, &options).expect("valid SVG markup");
     let mut pixmap = tiny_skia::Pixmap::new(width, height).expect("allocate pixmap");
-    resvg::render(&tree, tiny_skia::Transform::identity(), &mut pixmap.as_mut());
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::identity(),
+        &mut pixmap.as_mut(),
+    );
     pixmap.take()
 }
 
@@ -405,7 +413,10 @@ fn create_iosurface_nv12_pixel_buffer(width: usize, height: usize) -> CFRetained
             ptr::NonNull::from(&mut raw_buf),
         )
     };
-    assert_eq!(status, kCVReturnSuccess, "CVPixelBufferCreate NV12 failed: {status}");
+    assert_eq!(
+        status, kCVReturnSuccess,
+        "CVPixelBufferCreate NV12 failed: {status}"
+    );
     let non_null = ptr::NonNull::new(raw_buf).expect("non-null CVPixelBuffer");
     unsafe { CFRetained::from_raw(non_null) }
 }
@@ -470,7 +481,8 @@ fn wrap_iosurface_plane_in_wgpu(
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu_format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             },
@@ -752,7 +764,8 @@ fn run_wgpu_proof() -> WgpuProofResult {
     let color_view = color_target.create_view(&wgpu::TextureViewDescriptor::default());
 
     // 5. Zero-copy IOSurface-backed NV12 CVPixelBuffer wrapped directly as wgpu Metal textures.
-    let pixel_buffer = create_iosurface_nv12_pixel_buffer(WGPU_WIDTH as usize, WGPU_HEIGHT as usize);
+    let pixel_buffer =
+        create_iosurface_nv12_pixel_buffer(WGPU_WIDTH as usize, WGPU_HEIGHT as usize);
     let mtl_device = unsafe {
         device
             .as_hal::<wgpu::hal::api::Metal>()
@@ -860,8 +873,11 @@ fn run_wgpu_proof() -> WgpuProofResult {
 
     let nv12_y_pipeline =
         make_nv12_pipeline("nv12-y-pipeline", "fs_y", wgpu::TextureFormat::R8Unorm);
-    let nv12_cbcr_pipeline =
-        make_nv12_pipeline("nv12-cbcr-pipeline", "fs_cbcr", wgpu::TextureFormat::Rg8Unorm);
+    let nv12_cbcr_pipeline = make_nv12_pipeline(
+        "nv12-cbcr-pipeline",
+        "fs_cbcr",
+        wgpu::TextureFormat::Rg8Unorm,
+    );
 
     let encode_and_submit = |frame_idx: u32, encode_nv12: bool| {
         let frac = frame_idx as f32 / (BENCH_FRAMES.saturating_sub(1).max(1)) as f32;
@@ -1149,12 +1165,7 @@ impl Render for SpikeStageView {
                             .flex_row()
                             .items_center()
                             .gap(px(10.0))
-                            .child(
-                                div()
-                                    .size(px(14.0))
-                                    .rounded(px(3.0))
-                                    .bg(rgb(0xf7d417)),
-                            )
+                            .child(div().size(px(14.0)).rounded(px(3.0)).bg(rgb(0xf7d417)))
                             .child(
                                 div()
                                     .text_size(px(15.0))
@@ -1252,12 +1263,9 @@ impl Render for SpikeStageView {
                                     .text_color(rgb(0xf7d417))
                                     .child("00:00:01:00 / 00:00:05:00"),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(0x71717a))
-                                    .child("30 fps  |  IOSurface NV12 -> GPUI surface()  |  Headless Metal"),
-                            ),
+                            .child(div().text_size(px(11.0)).text_color(rgb(0x71717a)).child(
+                                "30 fps  |  IOSurface NV12 -> GPUI surface()  |  Headless Metal",
+                            )),
                     )
                     .child(
                         div()

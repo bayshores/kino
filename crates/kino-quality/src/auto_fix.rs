@@ -3,10 +3,10 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use kino_anim::{evaluate_layer, shift_animation, EvalContext};
+use kino_anim::{EvalContext, evaluate_layer, shift_animation};
 use kino_geom::move_layer_by_world_delta;
 use kino_schema::{Animation, Document, Layer, Scene};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::check_view::{CheckView, ViewItem};
 use crate::techniques::judder_blur_id;
@@ -22,10 +22,10 @@ fn round3(v: f64) -> f64 {
 pub fn is_laid_out_piece(view: &CheckView, item: &ViewItem) -> bool {
     let is_piece = |entry: &ViewItem| {
         entry.kind == "group"
-            && view
-                .items
-                .iter()
-                .any(|c| c.parent_id.as_deref() == Some(entry.id.as_str()) && c.id == format!("{}-px", entry.id))
+            && view.items.iter().any(|c| {
+                c.parent_id.as_deref() == Some(entry.id.as_str())
+                    && c.id == format!("{}-px", entry.id)
+            })
     };
     view.chain_of(item).into_iter().any(|link| {
         is_piece(link)
@@ -39,7 +39,9 @@ pub fn is_laid_out_piece(view: &CheckView, item: &ViewItem) -> bool {
 
 fn placing_item_ids(fix: &FixSpec) -> Vec<&str> {
     match fix {
-        FixSpec::Move { item_id, .. } | FixSpec::Transform { item_id, .. } => vec![item_id.as_str()],
+        FixSpec::Move { item_id, .. } | FixSpec::Transform { item_id, .. } => {
+            vec![item_id.as_str()]
+        }
         FixSpec::Group { changes, .. } => changes.iter().flat_map(placing_item_ids).collect(),
         _ => Vec::new(),
     }
@@ -586,11 +588,7 @@ fn translate_fix(
 
         FixSpec::DeleteItem { item_id, auto } => {
             let Some((scene, layer)) = find_editable_layer(item_id, view, doc) else {
-                return (
-                    Vec::new(),
-                    false,
-                    Some(format!("Delete layer {item_id}.")),
-                );
+                return (Vec::new(), false, Some(format!("Delete layer {item_id}.")));
             };
             let mut op = json!({
                 "op": "delete_layer",
@@ -828,7 +826,8 @@ fn translate_fix(
                     .fold(*start_t, f64::min);
                 let delay = start_t - earliest;
                 for anim in &layer.animations {
-                    if matches!(anim, Animation::In(_) | Animation::Show(_)) && anim.start() < *start_t
+                    if matches!(anim, Animation::In(_) | Animation::Show(_))
+                        && anim.start() < *start_t
                     {
                         ops.push(json!({
                             "op": "update_animation",

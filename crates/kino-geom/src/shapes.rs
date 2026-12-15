@@ -135,7 +135,12 @@ pub fn resolved_corner_radii(spec: &RectangleSpec) -> Result<[f64; 4], GeomError
                 "Corner radii must contain four finite values.".to_string(),
             ));
         }
-        [cr[0].max(0.0), cr[1].max(0.0), cr[2].max(0.0), cr[3].max(0.0)]
+        [
+            cr[0].max(0.0),
+            cr[1].max(0.0),
+            cr[2].max(0.0),
+            cr[3].max(0.0),
+        ]
     } else {
         if !spec.radius.is_finite() {
             return Err(GeomError::InvalidShape(

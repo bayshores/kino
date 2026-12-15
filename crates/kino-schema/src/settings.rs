@@ -449,7 +449,9 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                                 settings.approvals.insert(kind.clone(), ApprovalPolicy::Ask);
                             }
                             "allow" => {
-                                settings.approvals.insert(kind.clone(), ApprovalPolicy::Allow);
+                                settings
+                                    .approvals
+                                    .insert(kind.clone(), ApprovalPolicy::Allow);
                             }
                             _ => dropped.push(format!("approvals.{kind}: A stop is ask or allow")),
                         }
@@ -459,17 +461,23 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                                 settings.approvals.insert(kind.clone(), ApprovalPolicy::Ask);
                             }
                             "allow" => {
-                                settings.approvals.insert(kind.clone(), ApprovalPolicy::Allow);
+                                settings
+                                    .approvals
+                                    .insert(kind.clone(), ApprovalPolicy::Allow);
                             }
                             "deny" => {
-                                settings.approvals.insert(kind.clone(), ApprovalPolicy::Deny);
+                                settings
+                                    .approvals
+                                    .insert(kind.clone(), ApprovalPolicy::Deny);
                             }
                             _ => dropped.push(format!(
                                 "approvals.{kind}: An approval rule is ask, allow or deny"
                             )),
                         }
                     } else {
-                        dropped.push(format!("approvals.{kind}: Unknown approval kind \"{kind}\""));
+                        dropped.push(format!(
+                            "approvals.{kind}: Unknown approval kind \"{kind}\""
+                        ));
                     }
                 }
             }
@@ -538,23 +546,32 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                 };
                 for (field, field_val) in map {
                     match field.as_str() {
-                        "format" => match serde_json::from_value::<ExportFormat>(field_val.clone()) {
-                            Ok(fmt) => settings.exports.format = fmt,
-                            Err(_) => dropped.push("exports.format: invalid export format".to_string()),
-                        },
-                        "fps" => match FrameRate::from_value(field_val).filter(|r| r.is_standard()) {
+                        "format" => {
+                            match serde_json::from_value::<ExportFormat>(field_val.clone()) {
+                                Ok(fmt) => settings.exports.format = fmt,
+                                Err(_) => dropped
+                                    .push("exports.format: invalid export format".to_string()),
+                            }
+                        }
+                        "fps" => match FrameRate::from_value(field_val).filter(|r| r.is_standard())
+                        {
                             Some(rate) => settings.exports.fps = rate,
-                            None => dropped.push("exports.fps: unsupported export frame rate".to_string()),
+                            None => dropped
+                                .push("exports.fps: unsupported export frame rate".to_string()),
                         },
-                        "aspect" => match field_val.as_str().filter(|a| EXPORT_ASPECTS.contains(a)) {
-                            Some(a) => settings.exports.aspect = a.to_string(),
-                            None => dropped.push("exports.aspect: unsupported aspect ratio".to_string()),
-                        },
+                        "aspect" => {
+                            match field_val.as_str().filter(|a| EXPORT_ASPECTS.contains(a)) {
+                                Some(a) => settings.exports.aspect = a.to_string(),
+                                None => dropped
+                                    .push("exports.aspect: unsupported aspect ratio".to_string()),
+                            }
+                        }
                         "resolution" => {
                             let res = field_val.as_str().map(|s| s.trim().to_ascii_lowercase());
                             match res.filter(|r| EXPORT_RESOLUTIONS.contains(&r.as_str())) {
                                 Some(r) => settings.exports.resolution = r,
-                                None => dropped.push("exports.resolution: unsupported resolution".to_string()),
+                                None => dropped
+                                    .push("exports.resolution: unsupported resolution".to_string()),
                             }
                         }
                         "folder" => {
@@ -565,17 +582,24 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                             });
                             match ok {
                                 Some(f) => settings.exports.folder = f.to_string(),
-                                None => dropped.push("exports.folder: invalid output folder".to_string()),
+                                None => dropped
+                                    .push("exports.folder: invalid output folder".to_string()),
                             }
                         }
-                        "videoEncoder" => match serde_json::from_value::<VideoEncoder>(field_val.clone()) {
-                            Ok(enc) => settings.exports.video_encoder = enc,
-                            Err(_) => dropped.push("exports.videoEncoder: invalid encoder".to_string()),
-                        },
-                        "videoQuality" => match serde_json::from_value::<VideoQuality>(field_val.clone()) {
-                            Ok(q) => settings.exports.video_quality = q,
-                            Err(_) => dropped.push("exports.videoQuality: invalid quality".to_string()),
-                        },
+                        "videoEncoder" => {
+                            match serde_json::from_value::<VideoEncoder>(field_val.clone()) {
+                                Ok(enc) => settings.exports.video_encoder = enc,
+                                Err(_) => dropped
+                                    .push("exports.videoEncoder: invalid encoder".to_string()),
+                            }
+                        }
+                        "videoQuality" => {
+                            match serde_json::from_value::<VideoQuality>(field_val.clone()) {
+                                Ok(q) => settings.exports.video_quality = q,
+                                Err(_) => dropped
+                                    .push("exports.videoQuality: invalid quality".to_string()),
+                            }
+                        }
                         _ => dropped.push(format!(
                             "exports.{field}: not a setting this version of kino knows"
                         )),
@@ -595,13 +619,18 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                             .filter(|w| DRAFT_WIDTHS.contains(w))
                         {
                             Some(w) => settings.compute.draft_width = w,
-                            None => dropped.push("compute.draftWidth: invalid draft width".to_string()),
+                            None => {
+                                dropped.push("compute.draftWidth: invalid draft width".to_string())
+                            }
                         },
                         "frameCacheMegabytes" => match field_val.as_u64().filter(|&n| {
-                            (SettingsBounds::CACHE_MEGABYTES.min..=SettingsBounds::CACHE_MEGABYTES.max).contains(&n)
+                            (SettingsBounds::CACHE_MEGABYTES.min
+                                ..=SettingsBounds::CACHE_MEGABYTES.max)
+                                .contains(&n)
                         }) {
                             Some(n) => settings.compute.frame_cache_megabytes = n,
-                            None => dropped.push("compute.frameCacheMegabytes: out of bounds".to_string()),
+                            None => dropped
+                                .push("compute.frameCacheMegabytes: out of bounds".to_string()),
                         },
                         "graphics" => {
                             let ok = field_val.as_str().filter(|s| {
@@ -611,14 +640,18 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                             });
                             match ok {
                                 Some(g) => settings.compute.graphics = g.to_string(),
-                                None => dropped.push("compute.graphics: invalid graphics setting".to_string()),
+                                None => dropped
+                                    .push("compute.graphics: invalid graphics setting".to_string()),
                             }
                         }
                         "framesAtOnce" => {
                             if field_val.as_str() == Some("auto") {
-                                settings.compute.frames_at_once = FramesAtOnce::Auto(FramesAtOnceAuto::Auto);
+                                settings.compute.frames_at_once =
+                                    FramesAtOnce::Auto(FramesAtOnceAuto::Auto);
                             } else if let Some(n) = field_val.as_u64().filter(|&n| {
-                                (SettingsBounds::FRAMES_AT_ONCE.min..=SettingsBounds::FRAMES_AT_ONCE.max).contains(&n)
+                                (SettingsBounds::FRAMES_AT_ONCE.min
+                                    ..=SettingsBounds::FRAMES_AT_ONCE.max)
+                                    .contains(&n)
                             }) {
                                 settings.compute.frames_at_once = FramesAtOnce::Count(n as u32);
                             } else {
@@ -626,26 +659,37 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                             }
                         }
                         "keepFreePercent" => match field_val.as_u64().filter(|&n| {
-                            (SettingsBounds::KEEP_FREE_PERCENT.min..=SettingsBounds::KEEP_FREE_PERCENT.max).contains(&n)
+                            (SettingsBounds::KEEP_FREE_PERCENT.min
+                                ..=SettingsBounds::KEEP_FREE_PERCENT.max)
+                                .contains(&n)
                         }) {
                             Some(n) => settings.compute.keep_free_percent = n,
-                            None => dropped.push("compute.keepFreePercent: out of bounds".to_string()),
+                            None => {
+                                dropped.push("compute.keepFreePercent: out of bounds".to_string())
+                            }
                         },
                         "renderCacheMegabytes" => match field_val.as_u64().filter(|&n| {
-                            (SettingsBounds::CACHE_MEGABYTES.min..=SettingsBounds::CACHE_MEGABYTES.max).contains(&n)
+                            (SettingsBounds::CACHE_MEGABYTES.min
+                                ..=SettingsBounds::CACHE_MEGABYTES.max)
+                                .contains(&n)
                         }) {
                             Some(n) => settings.compute.render_cache_megabytes = n,
-                            None => dropped.push("compute.renderCacheMegabytes: out of bounds".to_string()),
+                            None => dropped
+                                .push("compute.renderCacheMegabytes: out of bounds".to_string()),
                         },
                         "previewCache" => match field_val.as_bool() {
                             Some(b) => settings.compute.preview_cache = b,
-                            None => dropped.push("compute.previewCache: must be true or false".to_string()),
+                            None => dropped
+                                .push("compute.previewCache: must be true or false".to_string()),
                         },
                         "previewCacheMegabytes" => match field_val.as_u64().filter(|&n| {
-                            (SettingsBounds::CACHE_MEGABYTES.min..=SettingsBounds::CACHE_MEGABYTES.max).contains(&n)
+                            (SettingsBounds::CACHE_MEGABYTES.min
+                                ..=SettingsBounds::CACHE_MEGABYTES.max)
+                                .contains(&n)
                         }) {
                             Some(n) => settings.compute.preview_cache_megabytes = n,
-                            None => dropped.push("compute.previewCacheMegabytes: out of bounds".to_string()),
+                            None => dropped
+                                .push("compute.previewCacheMegabytes: out of bounds".to_string()),
                         },
                         _ => dropped.push(format!(
                             "compute.{field}: not a setting this version of kino knows"
@@ -680,7 +724,9 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                     match field.as_str() {
                         "search" => match field_val.as_bool() {
                             Some(b) => settings.sounds.search = b,
-                            None => dropped.push("sounds.search: must be true or false".to_string()),
+                            None => {
+                                dropped.push("sounds.search: must be true or false".to_string())
+                            }
                         },
                         "freesoundKey" => {
                             let ok = field_val.as_str().filter(|s| {
@@ -691,7 +737,9 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                             match ok {
                                 Some("") => settings.sounds.freesound_key = None,
                                 Some(k) => settings.sounds.freesound_key = Some(k.to_string()),
-                                None => dropped.push("sounds.freesoundKey: invalid API key".to_string()),
+                                None => {
+                                    dropped.push("sounds.freesoundKey: invalid API key".to_string())
+                                }
                             }
                         }
                         _ => dropped.push(format!(
@@ -716,7 +764,9 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                         },
                         "tools" => match serde_json::from_value::<AgentTools>(field_val.clone()) {
                             Ok(t) => settings.agents.tools = t,
-                            Err(_) => dropped.push("agents.tools: must be kino or read".to_string()),
+                            Err(_) => {
+                                dropped.push("agents.tools: must be kino or read".to_string())
+                            }
                         },
                         _ => dropped.push(format!(
                             "agents.{field}: not a setting this version of kino knows"
@@ -734,24 +784,23 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                         "dockLayout" => {
                             match field_val.as_str().and_then(DockLayoutId::from_str_id) {
                                 Some(layout) => settings.appearance.dock_layout = layout,
-                                None => dropped.push(
-                                    "appearance.dockLayout: invalid dock layout".to_string(),
-                                ),
+                                None => dropped
+                                    .push("appearance.dockLayout: invalid dock layout".to_string()),
                             }
                         }
                         "stageMode" => {
                             match serde_json::from_value::<StageMode>(field_val.clone()) {
                                 Ok(mode) => settings.appearance.stage_mode = mode,
-                                Err(_) => dropped.push(
-                                    "appearance.stageMode: invalid stage mode".to_string(),
-                                ),
+                                Err(_) => dropped
+                                    .push("appearance.stageMode: invalid stage mode".to_string()),
                             }
                         }
                         "pinnedStageId" => {
                             match field_val.as_str().filter(|s| is_valid_stage_id(s)) {
                                 Some(id) => settings.appearance.pinned_stage_id = id.to_string(),
                                 None => dropped.push(
-                                    "appearance.pinnedStageId: must be a stage theme id".to_string(),
+                                    "appearance.pinnedStageId: must be a stage theme id"
+                                        .to_string(),
                                 ),
                             }
                         }
@@ -778,18 +827,21 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                         }
                         "easterEggs" => match field_val.as_bool() {
                             Some(b) => settings.appearance.easter_eggs = b,
-                            None => dropped.push(
-                                "appearance.easterEggs: must be true or false".to_string(),
-                            ),
+                            None => dropped
+                                .push("appearance.easterEggs: must be true or false".to_string()),
                         },
-                        "unlockedStages" => match parse_stage_id_list(field_val, "unlockedStages") {
-                            Ok(list) => settings.appearance.unlocked_stages = list,
-                            Err(msg) => dropped.push(msg),
-                        },
-                        "disabledStages" => match parse_stage_id_list(field_val, "disabledStages") {
-                            Ok(list) => settings.appearance.disabled_stages = list,
-                            Err(msg) => dropped.push(msg),
-                        },
+                        "unlockedStages" => {
+                            match parse_stage_id_list(field_val, "unlockedStages") {
+                                Ok(list) => settings.appearance.unlocked_stages = list,
+                                Err(msg) => dropped.push(msg),
+                            }
+                        }
+                        "disabledStages" => {
+                            match parse_stage_id_list(field_val, "disabledStages") {
+                                Ok(list) => settings.appearance.disabled_stages = list,
+                                Err(msg) => dropped.push(msg),
+                            }
+                        }
                         _ => dropped.push(format!(
                             "appearance.{field}: not a setting this version of kino knows"
                         )),

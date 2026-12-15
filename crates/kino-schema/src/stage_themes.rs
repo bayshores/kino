@@ -505,7 +505,9 @@ fn kino_word_re() -> &'static Regex {
 
 fn safe_video_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)^[a-z0-9][a-z0-9._-]{0,63}\.(mp4|webm)$").expect("valid regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^[a-z0-9][a-z0-9._-]{0,63}\.(mp4|webm)$").expect("valid regex")
+    })
 }
 
 fn safe_poster_re() -> &'static Regex {
@@ -748,51 +750,55 @@ pub fn validate_stage_theme_manifest(raw: &Value) -> Result<StageThemeManifest, 
 
     let mut backdrop = None;
     if let Some(bd_val) = obj.get("backdrop")
-        && !bd_val.is_null() {
-            if let Some(bd) = bd_val.as_object() {
-                let base = match bd.get("base").and_then(Value::as_str) {
-                    Some(s) if hex6_re().is_match(s) => s.to_ascii_lowercase(),
-                    _ => {
-                        errors.push("backdrop.base must be a 6-digit hex color.".to_string());
-                        "#090c11".to_string()
-                    }
-                };
-                let mid = match bd.get("mid") {
-                    None => None,
-                    Some(Value::String(s)) if hex6_re().is_match(s) => Some(s.to_ascii_lowercase()),
-                    Some(_) => {
-                        errors.push("backdrop.mid must be a 6-digit hex color.".to_string());
+        && !bd_val.is_null()
+    {
+        if let Some(bd) = bd_val.as_object() {
+            let base = match bd.get("base").and_then(Value::as_str) {
+                Some(s) if hex6_re().is_match(s) => s.to_ascii_lowercase(),
+                _ => {
+                    errors.push("backdrop.base must be a 6-digit hex color.".to_string());
+                    "#090c11".to_string()
+                }
+            };
+            let mid = match bd.get("mid") {
+                None => None,
+                Some(Value::String(s)) if hex6_re().is_match(s) => Some(s.to_ascii_lowercase()),
+                Some(_) => {
+                    errors.push("backdrop.mid must be a 6-digit hex color.".to_string());
+                    None
+                }
+            };
+            let glow = match bd.get("glow") {
+                None => None,
+                Some(Value::String(s)) if hex6_re().is_match(s) => Some(s.to_ascii_lowercase()),
+                Some(_) => {
+                    errors.push("backdrop.glow must be a 6-digit hex color.".to_string());
+                    None
+                }
+            };
+            let angle = match bd.get("angle") {
+                None => None,
+                Some(v) => match v
+                    .as_f64()
+                    .filter(|&n| n.is_finite() && (0.0..=360.0).contains(&n))
+                {
+                    Some(a) => Some(a),
+                    None => {
+                        errors.push("backdrop.angle must be a number from 0 to 360.".to_string());
                         None
                     }
-                };
-                let glow = match bd.get("glow") {
-                    None => None,
-                    Some(Value::String(s)) if hex6_re().is_match(s) => Some(s.to_ascii_lowercase()),
-                    Some(_) => {
-                        errors.push("backdrop.glow must be a 6-digit hex color.".to_string());
-                        None
-                    }
-                };
-                let angle = match bd.get("angle") {
-                    None => None,
-                    Some(v) => match v.as_f64().filter(|&n| n.is_finite() && (0.0..=360.0).contains(&n)) {
-                        Some(a) => Some(a),
-                        None => {
-                            errors.push("backdrop.angle must be a number from 0 to 360.".to_string());
-                            None
-                        }
-                    },
-                };
-                backdrop = Some(StageBackdrop {
-                    base,
-                    mid,
-                    glow,
-                    angle,
-                });
-            } else {
-                errors.push("backdrop must be an object when provided.".to_string());
-            }
+                },
+            };
+            backdrop = Some(StageBackdrop {
+                base,
+                mid,
+                glow,
+                angle,
+            });
+        } else {
+            errors.push("backdrop must be an object when provided.".to_string());
         }
+    }
 
     if !errors.is_empty() {
         return Err(errors);
@@ -1187,14 +1193,16 @@ pub const EASTER_EGG_PHRASES: [(&str, &str); 8] = [
 pub fn strip_banned_cta_glyphs(raw: &str, fallback: &str) -> String {
     let cleaned: String = raw
         .chars()
-        .filter(|&ch| !matches!(
-            ch,
-            '\u{2190}'..='\u{21FF}'
-                | '\u{25B2}'..='\u{25C5}'
-                | '\u{2726}'..='\u{2728}'
-                | '\u{2794}'..='\u{27BE}'
-                | '\u{2014}'
-        ))
+        .filter(|&ch| {
+            !matches!(
+                ch,
+                '\u{2190}'..='\u{21FF}'
+                    | '\u{25B2}'..='\u{25C5}'
+                    | '\u{2726}'..='\u{2728}'
+                    | '\u{2794}'..='\u{27BE}'
+                    | '\u{2014}'
+            )
+        })
         .collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
@@ -1214,9 +1222,7 @@ pub fn eligible_stage_editions(
     let mut out: Vec<StageThemeManifest> = all_themes
         .iter()
         .filter(|t| !disabled_stages.iter().any(|d| d == &t.id))
-        .filter(|t| {
-            !t.easter_egg || (easter_eggs && unlocked_stages.iter().any(|u| u == &t.id))
-        })
+        .filter(|t| !t.easter_egg || (easter_eggs && unlocked_stages.iter().any(|u| u == &t.id)))
         .cloned()
         .collect();
     if out.is_empty() {
@@ -1288,8 +1294,7 @@ pub fn pick_stage_edition(
     }
     let candidates: Vec<&StageThemeManifest> = match last_id {
         Some(prev) => {
-            let filtered: Vec<&StageThemeManifest> =
-                pool.iter().filter(|t| t.id != prev).collect();
+            let filtered: Vec<&StageThemeManifest> = pool.iter().filter(|t| t.id != prev).collect();
             if filtered.is_empty() {
                 pool.iter().collect()
             } else {

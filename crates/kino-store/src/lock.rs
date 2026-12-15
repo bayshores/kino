@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use crate::atomic::{ensure_private_dir, FILE_MODE};
+use crate::atomic::{FILE_MODE, ensure_private_dir};
 
 tokio::task_local! {
     static HELD_LOCKS: RefCell<HashSet<String>>;
@@ -44,9 +44,10 @@ impl KeyedMutexPool {
     pub fn prune_if_idle(&self, key: &str) {
         let mut guard = self.map.lock().expect("lock pool poisoned");
         if let Some(mutex) = guard.get(key)
-            && Arc::strong_count(mutex) == 1 {
-                guard.remove(key);
-            }
+            && Arc::strong_count(mutex) == 1
+        {
+            guard.remove(key);
+        }
     }
 }
 

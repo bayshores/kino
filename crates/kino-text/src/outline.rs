@@ -109,7 +109,10 @@ impl OutlinePen for RecordingPen {
         let end = [f64::from(x), f64::from(y)];
         let p0 = self.current_pos;
         if let Some(c) = self.contours.last_mut() {
-            let c1 = [p0[0] + (end[0] - p0[0]) / 3.0, p0[1] + (end[1] - p0[1]) / 3.0];
+            let c1 = [
+                p0[0] + (end[0] - p0[0]) / 3.0,
+                p0[1] + (end[1] - p0[1]) / 3.0,
+            ];
             let c2 = [
                 p0[0] + 2.0 * (end[0] - p0[0]) / 3.0,
                 p0[1] + 2.0 * (end[1] - p0[1]) / 3.0,
@@ -170,7 +173,10 @@ impl OutlinePen for RecordingPen {
             let end = self.current_start;
             let p0 = self.current_pos;
             if (p0[0] - end[0]).abs() > 1e-9 || (p0[1] - end[1]).abs() > 1e-9 {
-                let c1 = [p0[0] + (end[0] - p0[0]) / 3.0, p0[1] + (end[1] - p0[1]) / 3.0];
+                let c1 = [
+                    p0[0] + (end[0] - p0[0]) / 3.0,
+                    p0[1] + (end[1] - p0[1]) / 3.0,
+                ];
                 let c2 = [
                     p0[0] + 2.0 * (end[0] - p0[0]) / 3.0,
                     p0[1] + 2.0 * (end[1] - p0[1]) / 3.0,
@@ -216,7 +222,8 @@ pub fn place_glyph_outline(glyph: &ShapedGlyph) -> GlyphOutline {
     let sy = glyph.stretch_y;
     let scale = glyph.scale;
 
-    let flat = |p: [f64; 2]| -> [f64; 2] { [glyph.x + p[0] * scale, glyph.y - lift - p[1] * scale] };
+    let flat =
+        |p: [f64; 2]| -> [f64; 2] { [glyph.x + p[0] * scale, glyph.y - lift - p[1] * scale] };
 
     let has_transform = turn != 0.0 || (sx - 1.0).abs() > 1e-12 || (sy - 1.0).abs() > 1e-12;
     let cx = glyph.x + glyph.bounds.x + glyph.bounds.width / 2.0;
@@ -405,13 +412,14 @@ pub fn outline_glyphs(glyphs: &[ShapedGlyph]) -> Option<OutlinedShape> {
         }
         let placed = place_glyph_outline(glyph);
         if let Some(b) = placed.ink_box
-            && (b.width > 0.0 || b.height > 0.0) {
-                left = left.min(b.x);
-                top = top.min(b.y);
-                right = right.max(b.x + b.width);
-                bottom = bottom.max(b.y + b.height);
-                placed_contours.extend(placed.contours);
-            }
+            && (b.width > 0.0 || b.height > 0.0)
+        {
+            left = left.min(b.x);
+            top = top.min(b.y);
+            right = right.max(b.x + b.width);
+            bottom = bottom.max(b.y + b.height);
+            placed_contours.extend(placed.contours);
+        }
     }
 
     if !left.is_finite() || placed_contours.is_empty() {
@@ -493,7 +501,10 @@ pub fn missing_glyph_outline() -> GlyphOutline {
 
 fn line_seg(p0: [f64; 2], end: [f64; 2]) -> CubicSegment {
     CubicSegment {
-        c1: [p0[0] + (end[0] - p0[0]) / 3.0, p0[1] + (end[1] - p0[1]) / 3.0],
+        c1: [
+            p0[0] + (end[0] - p0[0]) / 3.0,
+            p0[1] + (end[1] - p0[1]) / 3.0,
+        ],
         c2: [
             p0[0] + 2.0 * (end[0] - p0[0]) / 3.0,
             p0[1] + 2.0 * (end[1] - p0[1]) / 3.0,

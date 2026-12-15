@@ -20,9 +20,7 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
 
     #[error("The project changed since it was loaded.")]
-    Conflict {
-        current: Box<ProjectEntry>,
-    },
+    Conflict { current: Box<ProjectEntry> },
 
     #[error("{message}")]
     Coded {

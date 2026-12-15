@@ -66,14 +66,11 @@ pub fn validate_recording_value(value: &Value, path: &str) -> Result<(), String>
         return Err(format!("{path}.version: must be {RECORDING_VERSION}"));
     }
 
-    let frame = obj
-        .get("frame")
-        .and_then(Value::as_array)
-        .filter(|a| {
-            a.len() == 2
-                && a.iter()
-                    .all(|v| v.as_f64().is_some_and(|n| n.is_finite() && n > 0.0))
-        });
+    let frame = obj.get("frame").and_then(Value::as_array).filter(|a| {
+        a.len() == 2
+            && a.iter()
+                .all(|v| v.as_f64().is_some_and(|n| n.is_finite() && n > 0.0))
+    });
     if frame.is_none() {
         return Err(format!("{path}.frame: must be [width, height] in points"));
     }
@@ -100,55 +97,83 @@ pub fn validate_recording_value(value: &Value, path: &str) -> Result<(), String>
         .filter(|a| {
             !a.is_empty()
                 && a.len() <= 64
-                && a.iter()
-                    .all(|v| v.as_str().is_some_and(|s| s.len() <= 32))
+                && a.iter().all(|v| v.as_str().is_some_and(|s| s.len() <= 32))
         })
         .ok_or_else(|| format!("{path}.shapes: must be a list of cursor shape names"))?;
     let shape_count = shapes.len();
 
-    check_tuples(obj.get("moves"), &format!("{path}.moves"), MAX_RECORDING_MOVES, |entry| {
-        entry.len() == 4
-            && entry[0].as_f64().is_some_and(f64::is_finite)
-            && entry[1].as_f64().is_some_and(f64::is_finite)
-            && entry[2].as_f64().is_some_and(f64::is_finite)
-            && entry[3]
-                .as_u64()
-                .is_some_and(|idx| (idx as usize) < shape_count)
-    })?;
+    check_tuples(
+        obj.get("moves"),
+        &format!("{path}.moves"),
+        MAX_RECORDING_MOVES,
+        |entry| {
+            entry.len() == 4
+                && entry[0].as_f64().is_some_and(f64::is_finite)
+                && entry[1].as_f64().is_some_and(f64::is_finite)
+                && entry[2].as_f64().is_some_and(f64::is_finite)
+                && entry[3]
+                    .as_u64()
+                    .is_some_and(|idx| (idx as usize) < shape_count)
+        },
+    )?;
 
-    check_tuples(obj.get("clicks"), &format!("{path}.clicks"), MAX_RECORDING_ITEMS, |entry| {
-        entry.len() == 5
-            && entry[0].as_f64().is_some_and(f64::is_finite)
-            && entry[1].as_f64().is_some_and(f64::is_finite)
-            && entry[2].as_f64().is_some_and(f64::is_finite)
-            && matches!(entry[3].as_str(), Some("left" | "right" | "other"))
-            && matches!(entry[4].as_str(), Some("agent" | "person" | "unknown"))
-    })?;
+    check_tuples(
+        obj.get("clicks"),
+        &format!("{path}.clicks"),
+        MAX_RECORDING_ITEMS,
+        |entry| {
+            entry.len() == 5
+                && entry[0].as_f64().is_some_and(f64::is_finite)
+                && entry[1].as_f64().is_some_and(f64::is_finite)
+                && entry[2].as_f64().is_some_and(f64::is_finite)
+                && matches!(entry[3].as_str(), Some("left" | "right" | "other"))
+                && matches!(entry[4].as_str(), Some("agent" | "person" | "unknown"))
+        },
+    )?;
 
-    check_tuples(obj.get("drags"), &format!("{path}.drags"), MAX_RECORDING_ITEMS, |entry| {
-        entry.len() == 2 && entry.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
-    })?;
+    check_tuples(
+        obj.get("drags"),
+        &format!("{path}.drags"),
+        MAX_RECORDING_ITEMS,
+        |entry| entry.len() == 2 && entry.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)),
+    )?;
 
-    check_tuples(obj.get("keys"), &format!("{path}.keys"), MAX_RECORDING_ITEMS, |entry| {
-        entry.len() == 3
-            && entry[0].as_f64().is_some_and(f64::is_finite)
-            && entry[1].as_str().is_some_and(|s| s.len() <= 32)
-            && matches!(entry[2].as_u64(), Some(0 | 1))
-    })?;
+    check_tuples(
+        obj.get("keys"),
+        &format!("{path}.keys"),
+        MAX_RECORDING_ITEMS,
+        |entry| {
+            entry.len() == 3
+                && entry[0].as_f64().is_some_and(f64::is_finite)
+                && entry[1].as_str().is_some_and(|s| s.len() <= 32)
+                && matches!(entry[2].as_u64(), Some(0 | 1))
+        },
+    )?;
 
-    check_tuples(obj.get("marks"), &format!("{path}.marks"), MAX_RECORDING_ITEMS, |entry| {
-        entry.len() == 2
-            && entry[0].as_f64().is_some_and(f64::is_finite)
-            && entry[1].as_str().is_some_and(|s| s.len() <= 120)
-    })?;
+    check_tuples(
+        obj.get("marks"),
+        &format!("{path}.marks"),
+        MAX_RECORDING_ITEMS,
+        |entry| {
+            entry.len() == 2
+                && entry[0].as_f64().is_some_and(f64::is_finite)
+                && entry[1].as_str().is_some_and(|s| s.len() <= 120)
+        },
+    )?;
 
-    check_tuples(obj.get("carets"), &format!("{path}.carets"), MAX_RECORDING_ITEMS, |entry| {
-        entry.len() == 5 && entry.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
-    })?;
+    check_tuples(
+        obj.get("carets"),
+        &format!("{path}.carets"),
+        MAX_RECORDING_ITEMS,
+        |entry| entry.len() == 5 && entry.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)),
+    )?;
 
-    check_tuples(obj.get("scrolls"), &format!("{path}.scrolls"), MAX_RECORDING_ITEMS, |entry| {
-        entry.len() == 3 && entry.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
-    })?;
+    check_tuples(
+        obj.get("scrolls"),
+        &format!("{path}.scrolls"),
+        MAX_RECORDING_ITEMS,
+        |entry| entry.len() == 3 && entry.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)),
+    )?;
 
     Ok(())
 }

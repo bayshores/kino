@@ -303,17 +303,14 @@ impl JsonNode {
     }
 }
 
-fn order_keys<'a>(entries: &'a [(String, JsonNode)], order: &[&str]) -> Vec<&'a (String, JsonNode)> {
+fn order_keys<'a>(
+    entries: &'a [(String, JsonNode)],
+    order: &[&str],
+) -> Vec<&'a (String, JsonNode)> {
     let mut sorted: Vec<&(String, JsonNode)> = entries.iter().collect();
     sorted.sort_by(|(a, _), (b, _)| {
-        let ra = order
-            .iter()
-            .position(|&k| k == a)
-            .unwrap_or(order.len());
-        let rb = order
-            .iter()
-            .position(|&k| k == b)
-            .unwrap_or(order.len());
+        let ra = order.iter().position(|&k| k == a).unwrap_or(order.len());
+        let rb = order.iter().position(|&k| k == b).unwrap_or(order.len());
         ra.cmp(&rb).then_with(|| a.cmp(b))
     });
     sorted
@@ -495,13 +492,18 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             ("title", JsonNode::s("Read the project")),
             (
                 "description",
-                JsonNode::s("Read the open motion project as an outline: one line per layer: name, code (L1), type, position, size, look, animations (A1 in fade 0.2–0.8); layers already read are only counted. Also: direction, step and deck (trust them over memory), the plan, check counts, the person's notes (inbox). No project open: lists projects."),
+                JsonNode::s(
+                    "Read the open motion project as an outline: one line per layer: name, code (L1), type, position, size, look, animations (A1 in fade 0.2–0.8); layers already read are only counted. Also: direction, step and deck (trust them over memory), the plan, check counts, the person's notes (inbox). No project open: lists projects.",
+                ),
             ),
             (
                 "inputSchema",
                 obj_schema(
                     vec![
-                        ("project", str_prop_desc("Id or name; default: the open one")),
+                        (
+                            "project",
+                            str_prop_desc("Id or name; default: the open one"),
+                        ),
                         ("scene", str_prop()),
                         ("page", int_min(1)),
                         ("full", bool_prop_desc("Repeat unchanged layers")),
@@ -538,18 +540,26 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                                 ("type", JsonNode::s("array")),
                                 (
                                     "description",
-                                    JsonNode::s("add_layer may hold animations:[{preset, start, duration}]. compose {format, look, duration, beats:[{recipe, text}]} builds a scene, format {name, slots} a whole video; recipe, move, place/align/stack/fit, set_brand, set_cue, variants, templates, retime: library blocks. at: seconds, \"after:x\", \"with:x+0.1\", \"cue:x\", \"auto\"."),
+                                    JsonNode::s(
+                                        "add_layer may hold animations:[{preset, start, duration}]. compose {format, look, duration, beats:[{recipe, text}]} builds a scene, format {name, slots} a whole video; recipe, move, place/align/stack/fit, set_brand, set_cue, variants, templates, retime: library blocks. at: seconds, \"after:x\", \"with:x+0.1\", \"cue:x\", \"auto\".",
+                                    ),
                                 ),
                                 ("minItems", JsonNode::Int(1)),
                                 ("maxItems", JsonNode::Int(200)),
-                                ("items", JsonNode::obj(vec![("type", JsonNode::s("object"))])),
+                                (
+                                    "items",
+                                    JsonNode::obj(vec![("type", JsonNode::s("object"))]),
+                                ),
                             ]),
                         ),
                         (
                             "retry",
                             JsonNode::obj(vec![
                                 ("type", JsonNode::s("string")),
-                                ("description", JsonNode::s("A refused edit's code: send its ops again")),
+                                (
+                                    "description",
+                                    JsonNode::s("A refused edit's code: send its ops again"),
+                                ),
                                 ("maxLength", JsonNode::Int(16)),
                             ]),
                         ),
@@ -559,7 +569,9 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                                 ("type", JsonNode::s("object")),
                                 (
                                     "description",
-                                    JsonNode::s("With retry: op number → fields to change (null removes one), a whole op, or null to drop it"),
+                                    JsonNode::s(
+                                        "With retry: op number → fields to change (null removes one), a whole op, or null to drop it",
+                                    ),
                                 ),
                             ]),
                         ),
@@ -569,18 +581,26 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                                 ("type", JsonNode::s("integer")),
                                 (
                                     "description",
-                                    JsonNode::s("The rev you read: rebased, or refused if it no longer applies"),
+                                    JsonNode::s(
+                                        "The rev you read: rebased, or refused if it no longer applies",
+                                    ),
                                 ),
                                 ("minimum", JsonNode::Int(1)),
                             ]),
                         ),
                         ("project", str_prop()),
-                        ("dry_run", bool_prop_desc("Plan: the receipt, nothing saved")),
+                        (
+                            "dry_run",
+                            bool_prop_desc("Plan: the receipt, nothing saved"),
+                        ),
                         (
                             "request_id",
                             JsonNode::obj(vec![
                                 ("type", JsonNode::s("string")),
-                                ("description", JsonNode::s("Repeat-safe: the same id is saved once")),
+                                (
+                                    "description",
+                                    JsonNode::s("Repeat-safe: the same id is saved once"),
+                                ),
                                 ("maxLength", JsonNode::Int(128)),
                             ]),
                         ),
@@ -642,7 +662,10 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                             "fps",
                             JsonNode::obj(vec![
                                 ("type", JsonNode::s("number")),
-                                ("description", JsonNode::s("Frame rate to judge judder at (default 30)")),
+                                (
+                                    "description",
+                                    JsonNode::s("Frame rate to judge judder at (default 30)"),
+                                ),
                                 ("minimum", JsonNode::Int(1)),
                                 ("maximum", JsonNode::Int(120)),
                             ]),
@@ -729,7 +752,9 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             ("title", JsonNode::s("Inspect layers")),
             (
                 "description",
-                JsonNode::s("Exact properties of up to 10 layers or animations: non-default fields, every animation. Targets: names, codes or selectors like text, text[fontSize>40], *[name~=title], animation[kind=in], s2 rectangle. fields: only those keys. cues (or cues[kind=beat]) lists named moments and rhythm; speech:<layer> a voice's words; cuts the cut list."),
+                JsonNode::s(
+                    "Exact properties of up to 10 layers or animations: non-default fields, every animation. Targets: names, codes or selectors like text, text[fontSize>40], *[name~=title], animation[kind=in], s2 rectangle. fields: only those keys. cues (or cues[kind=beat]) lists named moments and rhythm; speech:<layer> a voice's words; cuts the cut list.",
+                ),
             ),
             (
                 "inputSchema",
@@ -765,7 +790,9 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             ("title", JsonNode::s("Render video")),
             (
                 "description",
-                JsonNode::s("Export: start, wait (checked, 55s), status, queue, cancel. draft: half size/30fps; preview:fast: 640px/15fps. from/to: draft excerpt. final: full size, gated. awaiting_approval: wait {job:id}. More: library rules render."),
+                JsonNode::s(
+                    "Export: start, wait (checked, 55s), status, queue, cancel. draft: half size/30fps; preview:fast: 640px/15fps. from/to: draft excerpt. final: full size, gated. awaiting_approval: wait {job:id}. More: library rules render.",
+                ),
             ),
             (
                 "inputSchema",
@@ -834,7 +861,10 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                             ]),
                         ),
                         ("dither", bool_prop()),
-                        ("options", JsonNode::obj(vec![("type", JsonNode::s("object"))])),
+                        (
+                            "options",
+                            JsonNode::obj(vec![("type", JsonNode::s("object"))]),
+                        ),
                         ("scene", str_prop()),
                         (
                             "fps",
@@ -867,7 +897,9 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             ("title", JsonNode::s("Look up docs")),
             (
                 "description",
-                JsonNode::s("How kino works: op {name} (fields), rules {name} (captions, beats, cues…), search {search}, fonts {search}, media {page}, sounds|music {search}, blocks (recipes, looks), inspire {search|name|ideas} (YouTube edits), techniques."),
+                JsonNode::s(
+                    "How kino works: op {name} (fields), rules {name} (captions, beats, cues…), search {search}, fonts {search}, media {page}, sounds|music {search}, blocks (recipes, looks), inspire {search|name|ideas} (YouTube edits), techniques.",
+                ),
             ),
             (
                 "inputSchema",
@@ -896,7 +928,10 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                         ),
                         ("search", str_prop()),
                         ("full", bool_prop()),
-                        ("ideas", JsonNode::obj(vec![("type", JsonNode::s("object"))])),
+                        (
+                            "ideas",
+                            JsonNode::obj(vec![("type", JsonNode::s("object"))]),
+                        ),
                         ("explore", JsonNode::obj(vec![])),
                         ("page", int_min(1)),
                         (
@@ -919,7 +954,9 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             ("title", JsonNode::s("Undo and versions")),
             (
                 "description",
-                JsonNode::s("Undo turns (groups of edits) or saved revisions. list; revert {turn} undoes one turn, keeping later ones; restore {rev} brings one back."),
+                JsonNode::s(
+                    "Undo turns (groups of edits) or saved revisions. list; revert {turn} undoes one turn, keeping later ones; restore {rev} brings one back.",
+                ),
             ),
             (
                 "inputSchema",
@@ -947,7 +984,9 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             ("title", JsonNode::s("Plan and notes")),
             (
                 "description",
-                JsonNode::s("Plan, notes. set_plan {steps}, {done:[2]}; reply {id, text}; resolve {id}; add {text}; keep {id, layers}; brief {fields?, log?, no_playback?}; deck {reroll|swap}; checkpoint {id} asks a stop; answer {id, rev, words, read_as, rejected?}; ask {question, options}; radio {apply?}; helper {text}; release; judge {refs|videos:[[a,b]]}. intents {beats:[{from,to,intent}]}; viewer {rev, report, matches, bugs}; critique {rev, lines, +matches, bugs}; verdict {of, rev, words, best}: theirs, best = bar; needs {items:[{what,why,ask,options}]} or {id, answer|status}: material. publish {where}."),
+                JsonNode::s(
+                    "Plan, notes. set_plan {steps}, {done:[2]}; reply {id, text}; resolve {id}; add {text}; keep {id, layers}; brief {fields?, log?, no_playback?}; deck {reroll|swap}; checkpoint {id} asks a stop; answer {id, rev, words, read_as, rejected?}; ask {question, options}; radio {apply?}; helper {text}; release; judge {refs|videos:[[a,b]]}. intents {beats:[{from,to,intent}]}; viewer {rev, report, matches, bugs}; critique {rev, lines, +matches, bugs}; verdict {of, rev, words, best}: theirs, best = bar; needs {items:[{what,why,ask,options}]} or {id, answer|status}: material. publish {where}.",
+                ),
             ),
             (
                 "inputSchema",
@@ -1020,7 +1059,10 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                             ]),
                         ),
                         ("t", num_min(0)),
-                        ("fields", JsonNode::obj(vec![("type", JsonNode::s("object"))])),
+                        (
+                            "fields",
+                            JsonNode::obj(vec![("type", JsonNode::s("object"))]),
+                        ),
                         (
                             "log",
                             JsonNode::obj(vec![
@@ -1061,7 +1103,9 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             ("title", JsonNode::s("Manage projects")),
             (
                 "description",
-                JsonNode::s("list; create {id, name, width, height, duration}; open, archive to Trash {id}; duplicate {id, name}; import {file} (absolute path or openverse:<id>); share {id, role} (person approves); record {options:{step}} the screen (library guide recording); manage {options} (library rules workspace)."),
+                JsonNode::s(
+                    "list; create {id, name, width, height, duration}; open, archive to Trash {id}; duplicate {id, name}; import {file} (absolute path or openverse:<id>); share {id, role} (person approves); record {options:{step}} the screen (library guide recording); manage {options} (library rules workspace).",
+                ),
             ),
             (
                 "inputSchema",
@@ -1094,7 +1138,10 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                                 ("enum", JsonNode::str_array(&["view", "comment", "edit"])),
                             ]),
                         ),
-                        ("options", JsonNode::obj(vec![("type", JsonNode::s("object"))])),
+                        (
+                            "options",
+                            JsonNode::obj(vec![("type", JsonNode::s("object"))]),
+                        ),
                         ("id", str_prop()),
                         (
                             "name",
@@ -1300,11 +1347,12 @@ pub enum SchemaValidationError {
 impl SchemaValidationError {
     pub fn reason(&self) -> String {
         match self {
-            SchemaValidationError::BadChoice {
-                field, choices, ..
-            } => {
+            SchemaValidationError::BadChoice { field, choices, .. } => {
                 let quoted: Vec<String> = choices.iter().map(|c| format!("\"{c}\"")).collect();
-                format!("Invalid option: expected one of {} at {field}", quoted.join("|"))
+                format!(
+                    "Invalid option: expected one of {} at {field}",
+                    quoted.join("|")
+                )
             }
             SchemaValidationError::MissingRequired { field } => {
                 format!("Required field missing at {field}")
@@ -1349,7 +1397,9 @@ pub fn validate_tool_input(
         let allowed: HashSet<&str> = schema
             .get("properties")
             .and_then(|p| match p {
-                JsonNode::Object(entries) => Some(entries.iter().map(|(k, _)| k.as_str()).collect()),
+                JsonNode::Object(entries) => {
+                    Some(entries.iter().map(|(k, _)| k.as_str()).collect())
+                }
                 _ => None,
             })
             .unwrap_or_default();
@@ -1415,10 +1465,12 @@ fn validate_node_value(
                 Err(e) => last_err = Some(e),
             }
         }
-        return Err(last_err.unwrap_or_else(|| SchemaValidationError::InvalidField {
-            field: path.to_string(),
-            message: "Invalid input".to_string(),
-        }));
+        return Err(
+            last_err.unwrap_or_else(|| SchemaValidationError::InvalidField {
+                field: path.to_string(),
+                message: "Invalid input".to_string(),
+            }),
+        );
     }
 
     if let Some(const_node) = schema.get("const") {
@@ -1648,8 +1700,8 @@ pub fn schema_refusal(tool_name: &str, input: &Value, err: &SchemaValidationErro
             {
                 let mut next_input = input.as_object().cloned().unwrap_or_default();
                 next_input.insert(field.clone(), json!(best_choice));
-                let encoded =
-                    serde_json::to_string(&Value::Object(next_input)).unwrap_or_else(|_| "{}".to_string());
+                let encoded = serde_json::to_string(&Value::Object(next_input))
+                    .unwrap_or_else(|_| "{}".to_string());
                 reply.insert("next".to_string(), json!(format!("{tool_name} {encoded}")));
             }
         }
@@ -1668,7 +1720,9 @@ pub fn schema_refusal(tool_name: &str, input: &Value, err: &SchemaValidationErro
             {
                 reply.insert(
                     "next".to_string(),
-                    json!("library {\"topic\":\"op\",\"name\":\"<the op's name, such as add_layer>\"}"),
+                    json!(
+                        "library {\"topic\":\"op\",\"name\":\"<the op's name, such as add_layer>\"}"
+                    ),
                 );
             }
         }
@@ -1797,10 +1851,9 @@ fn missing_field_call(tool: &str, input: &Value) -> Option<String> {
         )],
         "library.op" => vec![("name", json!("<the op's name, such as add_layer>"))],
         "library.search" => vec![("search", json!("<a word, such as move>"))],
-        _ if tool == "inspect" => vec![(
-            "targets",
-            json!(["<a layer's name or code, such as L1>"]),
-        )],
+        _ if tool == "inspect" => {
+            vec![("targets", json!(["<a layer's name or code, such as L1>"]))]
+        }
         _ => return None,
     };
 
@@ -1973,7 +2026,10 @@ mod tests {
     #[test]
     fn compact_schema_strips_redundant_keywords_and_orders_deterministically() {
         let noisy = JsonNode::obj(vec![
-            ("$schema", JsonNode::s("https://json-schema.org/draft/2020-12/schema")),
+            (
+                "$schema",
+                JsonNode::s("https://json-schema.org/draft/2020-12/schema"),
+            ),
             ("additionalProperties", JsonNode::obj(vec![])),
             (
                 "propertyNames",
@@ -1983,10 +2039,7 @@ mod tests {
             ("minimum", JsonNode::Int(MIN_SAFE_INTEGER)),
             (
                 "properties",
-                JsonNode::obj(vec![
-                    ("z_first", str_prop()),
-                    ("a_second", int_min(1)),
-                ]),
+                JsonNode::obj(vec![("z_first", str_prop()), ("a_second", int_min(1))]),
             ),
             ("type", JsonNode::s("object")),
         ]);
@@ -2005,9 +2058,15 @@ mod tests {
         let err = validate_tool_input("look", look_schema, &bad_look).unwrap_err();
         let refusal = schema_refusal("look", &bad_look, &err);
         assert_eq!(refusal["isError"], true);
-        let parsed: Value = serde_json::from_str(refusal["content"][0]["text"].as_str().unwrap()).unwrap();
+        let parsed: Value =
+            serde_json::from_str(refusal["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(parsed["error"], "bad_input");
-        assert!(parsed["reason"].as_str().unwrap().contains("Did you mean sheet?"));
+        assert!(
+            parsed["reason"]
+                .as_str()
+                .unwrap()
+                .contains("Did you mean sheet?")
+        );
         assert_eq!(parsed["next"], r#"look {"mode":"sheet","t":2}"#);
 
         // notes action:"plan" -> set_plan via underscore part match
@@ -2015,22 +2074,28 @@ mod tests {
         let bad_notes = json!({"action": "plan", "steps": ["a"]});
         let err = validate_tool_input("notes", notes_schema, &bad_notes).unwrap_err();
         let refusal = schema_refusal("notes", &bad_notes, &err);
-        let parsed: Value = serde_json::from_str(refusal["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(parsed["next"], r#"notes {"action":"set_plan","steps":["a"]}"#);
+        let parsed: Value =
+            serde_json::from_str(refusal["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            parsed["next"],
+            r#"notes {"action":"set_plan","steps":["a"]}"#
+        );
 
         // library topic:"recipes" -> blocks via CHOICE_WORDS
         let library_schema = tools[6].get("inputSchema").unwrap();
         let bad_lib = json!({"topic": "recipes"});
         let err = validate_tool_input("library", library_schema, &bad_lib).unwrap_err();
         let refusal = schema_refusal("library", &bad_lib, &err);
-        let parsed: Value = serde_json::from_str(refusal["content"][0]["text"].as_str().unwrap()).unwrap();
+        let parsed: Value =
+            serde_json::from_str(refusal["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(parsed["next"], r#"library {"topic":"blocks"}"#);
 
         // inspect {} -> fills targets placeholder
         let inspect_schema = tools[4].get("inputSchema").unwrap();
         let err = validate_tool_input("inspect", inspect_schema, &json!({})).unwrap_err();
         let refusal = schema_refusal("inspect", &json!({}), &err);
-        let parsed: Value = serde_json::from_str(refusal["content"][0]["text"].as_str().unwrap()).unwrap();
+        let parsed: Value =
+            serde_json::from_str(refusal["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(
             parsed["next"],
             r#"inspect {"targets":["<a layer's name or code, such as L1>"]}"#
@@ -2040,8 +2105,14 @@ mod tests {
         let edit_schema = tools[1].get("inputSchema").unwrap();
         let err = validate_tool_input("edit", edit_schema, &json!({"ops": []})).unwrap_err();
         let refusal = schema_refusal("edit", &json!({"ops": []}), &err);
-        let parsed: Value = serde_json::from_str(refusal["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert!(parsed["next"].as_str().unwrap().starts_with(r#"library {"topic":"op""#));
+        let parsed: Value =
+            serde_json::from_str(refusal["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(
+            parsed["next"]
+                .as_str()
+                .unwrap()
+                .starts_with(r#"library {"topic":"op""#)
+        );
     }
 
     #[test]

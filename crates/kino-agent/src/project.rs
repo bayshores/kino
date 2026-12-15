@@ -7,13 +7,13 @@ use std::path::PathBuf;
 
 use kino_blocks::dimensions_for_format;
 use kino_schema::{
-    builtin_stage_themes, create_document, is_valid_stage_id, load_settings, parse_document_value,
-    FrameRate, Paint,
+    FrameRate, Paint, builtin_stage_themes, create_document, is_valid_stage_id, load_settings,
+    parse_document_value,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::types::{AgentError, CallerContext, ToolResponse};
 use crate::AgentService;
+use crate::types::{AgentError, CallerContext, ToolResponse};
 
 const PROJECT_ACTIONS: [&str; 9] = [
     "list",
@@ -142,11 +142,9 @@ async fn action_list(svc: &AgentService, input: &Value) -> Result<ToolResponse, 
 
 async fn action_new(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {
     let settings = svc.dashboard_state().settings();
-    let default_dims = dimensions_for_format(
-        &settings.exports.aspect,
-        &settings.exports.resolution,
-    )
-    .unwrap_or((1920, 1080));
+    let default_dims =
+        dimensions_for_format(&settings.exports.aspect, &settings.exports.resolution)
+            .unwrap_or((1920, 1080));
 
     let width = input
         .get("width")
@@ -187,7 +185,10 @@ async fn action_new(svc: &AgentService, input: &Value) -> Result<ToolResponse, A
 
     if let Some(fps_val) = input.get("fps").or_else(|| input.get("frameRate")) {
         let rate = FrameRate::from_value(fps_val).ok_or_else(|| {
-            AgentError::InvalidInput(format!("Invalid fps value: {fps_val}. {}", kino_schema::FPS_HELP))
+            AgentError::InvalidInput(format!(
+                "Invalid fps value: {fps_val}. {}",
+                kino_schema::FPS_HELP
+            ))
         })?;
         doc.fps = Some(rate);
     }
@@ -210,7 +211,8 @@ async fn action_new(svc: &AgentService, input: &Value) -> Result<ToolResponse, A
 
     let folder_id = input.get("folderId").and_then(Value::as_str);
     let created = svc.store().create_project(doc, folder_id).await?;
-    svc.current_project().set(Some(created.document.id.clone()))?;
+    svc.current_project()
+        .set(Some(created.document.id.clone()))?;
 
     let event = json!({
         "type": "project_created",
@@ -298,9 +300,7 @@ async fn action_rename(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            AgentError::InvalidInput("rename requires a non-empty name.".to_string())
-        })?;
+        .ok_or_else(|| AgentError::InvalidInput("rename requires a non-empty name.".to_string()))?;
 
     let updated = svc.store().rename_project(&project_id, new_name).await?;
     let event = json!({
@@ -317,7 +317,10 @@ async fn action_rename(
             "name": updated.document.name,
             "revision": updated.revision,
         }),
-        format!("Renamed {} to \"{}\".", updated.document.id, updated.document.name),
+        format!(
+            "Renamed {} to \"{}\".",
+            updated.document.id, updated.document.name
+        ),
     )
     .with_events(vec![event]))
 }
@@ -333,7 +336,10 @@ async fn action_duplicate(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let copy = svc.store().duplicate_project(&project_id, custom_name).await?;
+    let copy = svc
+        .store()
+        .duplicate_project(&project_id, custom_name)
+        .await?;
     if input.get("open").and_then(Value::as_bool).unwrap_or(true) {
         svc.current_project().set(Some(copy.document.id.clone()))?;
     }
@@ -463,7 +469,10 @@ async fn action_export(
 
     Ok(ToolResponse::ok(
         payload,
-        format!("Exported {} rev {} JSON.", entry.document.id, entry.revision),
+        format!(
+            "Exported {} rev {} JSON.",
+            entry.document.id, entry.revision
+        ),
     ))
 }
 
@@ -501,7 +510,8 @@ async fn action_import(svc: &AgentService, input: &Value) -> Result<ToolResponse
 
     let folder_id = input.get("folderId").and_then(Value::as_str);
     let created = svc.store().create_project(doc, folder_id).await?;
-    svc.current_project().set(Some(created.document.id.clone()))?;
+    svc.current_project()
+        .set(Some(created.document.id.clone()))?;
 
     let event = json!({
         "type": "project_imported",
@@ -582,7 +592,10 @@ async fn action_settings(svc: &AgentService, input: &Value) -> Result<ToolRespon
     }
 
     let (next_settings, warnings) = load_settings(&merged);
-    let saved = svc.dashboard_state().replace_settings(next_settings).await?;
+    let saved = svc
+        .dashboard_state()
+        .replace_settings(next_settings)
+        .await?;
 
     let event = json!({
         "type": "settings_updated",

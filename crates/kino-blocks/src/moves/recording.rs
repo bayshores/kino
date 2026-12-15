@@ -8,14 +8,14 @@ use std::collections::BTreeMap;
 
 use kino_schema::{Cue, CueKind};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::formats::RectBox;
 use crate::looks::{
     bool_param, custom_anim, entrance_anim, f64_param, kv_map, path_layer_val, round_n,
     shape_layer_val, str_param, video_layer_val,
 };
-use crate::moves::kit::{finalize_move, MoveContext, MoveInfo, MoveResult};
+use crate::moves::kit::{MoveContext, MoveInfo, MoveResult, finalize_move};
 
 /// Default click zoom factor on screen recordings (`1.9x`).
 pub const DEFAULT_CLICK_ZOOM: f64 = 1.9;
@@ -87,7 +87,10 @@ pub fn spring_ease(stiffness: f64, damping: f64) -> [f64; 4] {
     } else {
         round_n(1.0 + (1.0 - zeta).min(0.35) * 0.22, 3)
     };
-    let x1 = round_n((0.18 + (1.0 - (k - 40.0) / 560.0) * 0.12).clamp(0.12, 0.35), 3);
+    let x1 = round_n(
+        (0.18 + (1.0 - (k - 40.0) / 560.0) * 0.12).clamp(0.12, 0.35),
+        3,
+    );
     let x2 = round_n((0.22 + zeta.min(1.4) * 0.14).clamp(0.18, 0.45), 3);
     [x1, 0.85, x2, y2]
 }
@@ -273,7 +276,9 @@ pub fn auto_zooms(
 /// SVG path for a crisp vector cursor pointer (`arrow`, `hand`, `dot`, `ring`).
 pub fn pointer_path(style: &str) -> &'static str {
     match style {
-        "hand" => "M12 2C13.1 2 14 2.9 14 4V11H15.5C16.6 11 17.5 11.9 17.5 13V18.5C17.5 21 15.5 23 13 23H9C6.8 23 5 21.2 5 19V13.5C5 12.4 5.9 11.5 7 11.5H10V4C10 2.9 10.9 2 12 2Z",
+        "hand" => {
+            "M12 2C13.1 2 14 2.9 14 4V11H15.5C16.6 11 17.5 11.9 17.5 13V18.5C17.5 21 15.5 23 13 23H9C6.8 23 5 21.2 5 19V13.5C5 12.4 5.9 11.5 7 11.5H10V4C10 2.9 10.9 2 12 2Z"
+        }
         "dot" => "M16 4A12 12 0 1 1 15.99 4Z",
         "ring" => "M16 3A13 13 0 1 1 15.99 3Z",
         _ => "M3 2L22 14L13.5 15.8L17.2 24.5L13.6 26L9.8 17.4L3 23Z",
@@ -281,12 +286,7 @@ pub fn pointer_path(style: &str) -> &'static str {
 }
 
 /// Clamp zoomed `(x, y)` translation so the recording frame never exposes empty canvas edges.
-pub fn clamp_zoom_offset(
-    box_rect: RectBox,
-    focus_nx: f64,
-    focus_ny: f64,
-    zoom: f64,
-) -> (f64, f64) {
+pub fn clamp_zoom_offset(box_rect: RectBox, focus_nx: f64, focus_ny: f64, zoom: f64) -> (f64, f64) {
     let max_dx = box_rect.width * (zoom - 1.0) * 0.5;
     let max_dy = box_rect.height * (zoom - 1.0) * 0.5;
     let raw_dx = (0.5 - focus_nx.clamp(0.0, 1.0)) * box_rect.width * (zoom - 1.0);
@@ -297,7 +297,10 @@ pub fn clamp_zoom_offset(
     )
 }
 
-fn parse_recording_from_params(params: &BTreeMap<String, Value>, default_dur: f64) -> RecordingData {
+fn parse_recording_from_params(
+    params: &BTreeMap<String, Value>,
+    default_dur: f64,
+) -> RecordingData {
     if let Some(rec_val) = params.get("recording")
         && let Ok(rec) = serde_json::from_value::<RecordingData>(rec_val.clone())
     {
@@ -309,10 +312,26 @@ fn parse_recording_from_params(params: &BTreeMap<String, Value>, default_dur: f6
         height: Some(1080.0),
         duration: Some(default_dur),
         cursor: vec![
-            CursorSample { t: 0.0, x: 0.25, y: 0.35 },
-            CursorSample { t: default_dur * 0.3, x: 0.62, y: 0.44 },
-            CursorSample { t: default_dur * 0.65, x: 0.48, y: 0.64 },
-            CursorSample { t: default_dur, x: 0.72, y: 0.52 },
+            CursorSample {
+                t: 0.0,
+                x: 0.25,
+                y: 0.35,
+            },
+            CursorSample {
+                t: default_dur * 0.3,
+                x: 0.62,
+                y: 0.44,
+            },
+            CursorSample {
+                t: default_dur * 0.65,
+                x: 0.48,
+                y: 0.64,
+            },
+            CursorSample {
+                t: default_dur,
+                x: 0.72,
+                y: 0.52,
+            },
         ],
         clicks: vec![
             ClickEvent {
@@ -484,8 +503,16 @@ pub fn run_screen_recording(
                     ct,
                     0.34,
                     "expo-out",
-                    kv_map(&[("opacity", json!(0.85)), ("scaleX", json!(0.35)), ("scaleY", json!(0.35))]),
-                    kv_map(&[("opacity", json!(0.0)), ("scaleX", json!(1.9)), ("scaleY", json!(1.9))]),
+                    kv_map(&[
+                        ("opacity", json!(0.85)),
+                        ("scaleX", json!(0.35)),
+                        ("scaleY", json!(0.35)),
+                    ]),
+                    kv_map(&[
+                        ("opacity", json!(0.0)),
+                        ("scaleX", json!(1.9)),
+                        ("scaleY", json!(1.9)),
+                    ]),
                 )],
             ));
         }
@@ -527,7 +554,18 @@ pub fn run_screen_recording(
         ));
     }
 
-    finalize_move(info, resolved_from, params, ctx, seed, t0, dur, layers, Vec::new(), cues)
+    finalize_move(
+        info,
+        resolved_from,
+        params,
+        ctx,
+        seed,
+        t0,
+        dur,
+        layers,
+        Vec::new(),
+        cues,
+    )
 }
 
 /// Execute the standalone `cursor` move (animated pointer glide + click ring pulse).
@@ -582,8 +620,14 @@ pub fn run_cursor(
                 t0,
                 move_dur,
                 "in-out",
-                kv_map(&[("x", json!(round_n(from_x, 1))), ("y", json!(round_n(from_y, 1)))]),
-                kv_map(&[("x", json!(round_n(to_x, 1))), ("y", json!(round_n(to_y, 1)))]),
+                kv_map(&[
+                    ("x", json!(round_n(from_x, 1))),
+                    ("y", json!(round_n(from_y, 1))),
+                ]),
+                kv_map(&[
+                    ("x", json!(round_n(to_x, 1))),
+                    ("y", json!(round_n(to_y, 1))),
+                ]),
             ),
         ],
     ));
@@ -604,11 +648,30 @@ pub fn run_cursor(
                 round_n(t0 + move_dur, 3),
                 0.36,
                 "expo-out",
-                kv_map(&[("opacity", json!(0.85)), ("scaleX", json!(0.3)), ("scaleY", json!(0.3))]),
-                kv_map(&[("opacity", json!(0.0)), ("scaleX", json!(1.85)), ("scaleY", json!(1.85))]),
+                kv_map(&[
+                    ("opacity", json!(0.85)),
+                    ("scaleX", json!(0.3)),
+                    ("scaleY", json!(0.3)),
+                ]),
+                kv_map(&[
+                    ("opacity", json!(0.0)),
+                    ("scaleX", json!(1.85)),
+                    ("scaleY", json!(1.85)),
+                ]),
             )],
         ));
     }
 
-    finalize_move(info, resolved_from, params, ctx, seed, t0, dur, layers, Vec::new(), Vec::new())
+    finalize_move(
+        info,
+        resolved_from,
+        params,
+        ctx,
+        seed,
+        t0,
+        dur,
+        layers,
+        Vec::new(),
+        Vec::new(),
+    )
 }

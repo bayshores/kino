@@ -11,7 +11,7 @@ use std::time::Duration;
 use kino_store::{ensure_private_dir, write_atomic};
 use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::watch;
@@ -265,10 +265,9 @@ pub fn failure_words(kind: ProviderKind, output: &str, exit_code: Option<i32>) -
     if old_re.is_match(output) {
         return format!("Your {label} is too old for kino. Update it, then try again.");
     }
-    let missing_chat_re = Regex::new(
-        r"(?i)no conversation found|(session|thread|conversation).{0,40}not found",
-    )
-    .expect("valid regex");
+    let missing_chat_re =
+        Regex::new(r"(?i)no conversation found|(session|thread|conversation).{0,40}not found")
+            .expect("valid regex");
     if missing_chat_re.is_match(output) {
         return format!("{label} could not find this chat.");
     }
@@ -350,7 +349,13 @@ pub fn build_claude_args(config: &ProviderConfig, prompt: &str) -> Vec<String> {
         args.push(session.clone());
     }
     args.push("--mcp-config".to_string());
-    args.push(config.folder.join("mcp.json").to_string_lossy().into_owned());
+    args.push(
+        config
+            .folder
+            .join("mcp.json")
+            .to_string_lossy()
+            .into_owned(),
+    );
     args.push("--strict-mcp-config".to_string());
     args.push("--tools".to_string());
     args.push(if read_mode {
@@ -480,7 +485,10 @@ fn toml_string(value: &str) -> String {
 pub fn build_codex_args(config: &ProviderConfig, prompt: &str) -> Vec<String> {
     let args_toml: Vec<String> = config.mcp.args.iter().map(|a| toml_string(a)).collect();
     let mut settings = vec![
-        format!("mcp_servers.kino.command={}", toml_string(&config.mcp.command)),
+        format!(
+            "mcp_servers.kino.command={}",
+            toml_string(&config.mcp.command)
+        ),
         format!("mcp_servers.kino.args=[{}]", args_toml.join(",")),
     ];
     if !config.mcp.env.is_empty() {
@@ -498,7 +506,11 @@ pub fn build_codex_args(config: &ProviderConfig, prompt: &str) -> Vec<String> {
     let mut options = vec![
         "--skip-git-repo-check".to_string(),
         "-o".to_string(),
-        config.folder.join("last.txt").to_string_lossy().into_owned(),
+        config
+            .folder
+            .join("last.txt")
+            .to_string_lossy()
+            .into_owned(),
     ];
     for setting in settings {
         options.push("-c".to_string());
@@ -689,9 +701,7 @@ impl TurnStreamParser {
         } else {
             Some(format!("exit code {}", exit_code.unwrap_or(1)))
         };
-        let signed_out = fallback_err
-            .as_deref()
-            .is_some_and(is_signed_out_text);
+        let signed_out = fallback_err.as_deref().is_some_and(is_signed_out_text);
         let end_event = ChatStreamEvent::End {
             ok,
             text: self.last_said.clone(),
@@ -1567,7 +1577,10 @@ mod tests {
         assert!(mcp_path.exists());
         let saved: Value =
             serde_json::from_str(&std::fs::read_to_string(&mcp_path).unwrap()).unwrap();
-        assert_eq!(saved["mcpServers"]["kino"]["command"], "/usr/local/bin/kino");
+        assert_eq!(
+            saved["mcpServers"]["kino"]["command"],
+            "/usr/local/bin/kino"
+        );
 
         let args = build_claude_args(&cfg, "Make a title card");
         assert!(args.contains(&"--resume".to_string()));
@@ -1582,10 +1595,14 @@ mod tests {
     fn parse_claude_stream_events() {
         let mut parser = TurnStreamParser::new(ProviderKind::ClaudeCode);
         let chunk = concat!(
-            r#"{"type":"system","subtype":"init","session_id":"s-42"}"#, "\n",
-            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello "}}}"#, "\n",
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello world"},{"type":"tool_use","name":"mcp__kino__status"}]}}"#, "\n",
-            r#"{"type":"result","subtype":"success","is_error":false,"result":"Hello world"}"#, "\n"
+            r#"{"type":"system","subtype":"init","session_id":"s-42"}"#,
+            "\n",
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello "}}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello world"},{"type":"tool_use","name":"mcp__kino__status"}]}}"#,
+            "\n",
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"Hello world"}"#,
+            "\n"
         );
         let events = parser.push(chunk);
         assert_eq!(
@@ -1626,10 +1643,14 @@ mod tests {
 
         let mut parser = TurnStreamParser::new(ProviderKind::Codex);
         let stream = concat!(
-            r#"{"type":"thread.started","thread_id":"th-99"}"#, "\n",
-            r#"{"type":"item.started","item":{"type":"mcp_tool_call","server":"kino","tool":"edit"}}"#, "\n",
-            r#"{"type":"item.completed","item":{"type":"agent_message","text":"Done editing."}}"#, "\n",
-            r#"{"type":"turn.completed"}"#, "\n"
+            r#"{"type":"thread.started","thread_id":"th-99"}"#,
+            "\n",
+            r#"{"type":"item.started","item":{"type":"mcp_tool_call","server":"kino","tool":"edit"}}"#,
+            "\n",
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"Done editing."}}"#,
+            "\n",
+            r#"{"type":"turn.completed"}"#,
+            "\n"
         );
         let events = parser.push(stream);
         assert_eq!(events.len(), 4);
@@ -1658,16 +1679,38 @@ mod tests {
 
     #[test]
     fn acp_permission_allowlist_is_strict() {
-        let kino_tool = json!({ "kind": "other", "name": "mcp_kino_app_edit", "title": "Edit scene" });
-        assert!(may_run_acp_tool(&kino_tool, ProviderToolsMode::KinoOnly, ACP_SERVER_NAME));
+        let kino_tool =
+            json!({ "kind": "other", "name": "mcp_kino_app_edit", "title": "Edit scene" });
+        assert!(may_run_acp_tool(
+            &kino_tool,
+            ProviderToolsMode::KinoOnly,
+            ACP_SERVER_NAME
+        ));
 
-        let shell_spoof = json!({ "kind": "execute", "name": "bash", "title": "mcp_kino_app_edit" });
-        assert!(!may_run_acp_tool(&shell_spoof, ProviderToolsMode::KinoOnly, ACP_SERVER_NAME));
-        assert!(!may_run_acp_tool(&shell_spoof, ProviderToolsMode::Read, ACP_SERVER_NAME));
+        let shell_spoof =
+            json!({ "kind": "execute", "name": "bash", "title": "mcp_kino_app_edit" });
+        assert!(!may_run_acp_tool(
+            &shell_spoof,
+            ProviderToolsMode::KinoOnly,
+            ACP_SERVER_NAME
+        ));
+        assert!(!may_run_acp_tool(
+            &shell_spoof,
+            ProviderToolsMode::Read,
+            ACP_SERVER_NAME
+        ));
 
         let read_tool = json!({ "kind": "read", "name": "read_file", "title": "Read file" });
-        assert!(!may_run_acp_tool(&read_tool, ProviderToolsMode::KinoOnly, ACP_SERVER_NAME));
-        assert!(may_run_acp_tool(&read_tool, ProviderToolsMode::Read, ACP_SERVER_NAME));
+        assert!(!may_run_acp_tool(
+            &read_tool,
+            ProviderToolsMode::KinoOnly,
+            ACP_SERVER_NAME
+        ));
+        assert!(may_run_acp_tool(
+            &read_tool,
+            ProviderToolsMode::Read,
+            ACP_SERVER_NAME
+        ));
     }
 
     #[tokio::test]
@@ -1849,7 +1892,11 @@ mod tests {
         assert!(res.ok);
         assert_eq!(res.session.as_deref(), Some("stub-s1"));
         assert_eq!(res.text, "Hi!");
-        assert!(events.iter().any(|e| matches!(e, ChatStreamEvent::Words { text } if text == "Hi!")));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ChatStreamEvent::Words { text } if text == "Hi!"))
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

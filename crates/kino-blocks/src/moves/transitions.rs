@@ -4,15 +4,15 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::draw::{splatter_path, SplatterOptions};
-use crate::formats::{split_columns, split_rows, RectBox};
+use crate::draw::{SplatterOptions, splatter_path};
+use crate::formats::{RectBox, split_columns, split_rows};
 use crate::looks::{
     custom_anim, entrance_anim, exit_anim, f64_param, kv_map, path_layer_val, round_n, seeded_rng,
     shape_layer_val, str_param, text_layer_val, video_layer_val,
 };
-use crate::moves::kit::{finalize_move, MoveContext, MoveInfo, MoveResult};
+use crate::moves::kit::{MoveContext, MoveInfo, MoveResult, finalize_move};
 
 /// Dispatch any of the 34 transition/camera/accent/impact/playback/effect moves.
 pub fn run_transition_or_effect_move(
@@ -47,7 +47,12 @@ pub fn run_transition_or_effect_move(
                 &format!("{pfx}-ring"),
                 "ellipse",
                 "Zoom Portal",
-                RectBox::new(ctx.width * 0.35, ctx.height * 0.35, ctx.width * 0.3, ctx.height * 0.3),
+                RectBox::new(
+                    ctx.width * 0.35,
+                    ctx.height * 0.35,
+                    ctx.width * 0.3,
+                    ctx.height * 0.3,
+                ),
                 color,
                 None,
                 "decor",
@@ -57,8 +62,16 @@ pub fn run_transition_or_effect_move(
                     t0,
                     dur,
                     "expo-out",
-                    kv_map(&[("scaleX", json!(0.2)), ("scaleY", json!(0.2)), ("opacity", json!(0.9))]),
-                    kv_map(&[("scaleX", json!(4.8)), ("scaleY", json!(4.8)), ("opacity", json!(0.0))]),
+                    kv_map(&[
+                        ("scaleX", json!(0.2)),
+                        ("scaleY", json!(0.2)),
+                        ("opacity", json!(0.9)),
+                    ]),
+                    kv_map(&[
+                        ("scaleX", json!(4.8)),
+                        ("scaleY", json!(4.8)),
+                        ("opacity", json!(0.0)),
+                    ]),
                 )],
             ));
         }
@@ -107,8 +120,16 @@ pub fn run_transition_or_effect_move(
                     t0,
                     dur,
                     "expo-out",
-                    kv_map(&[("scaleX", json!(0.6)), ("scaleY", json!(0.6)), ("opacity", json!(0.0))]),
-                    kv_map(&[("scaleX", json!(3.6)), ("scaleY", json!(3.6)), ("opacity", json!(0.0))]),
+                    kv_map(&[
+                        ("scaleX", json!(0.6)),
+                        ("scaleY", json!(0.6)),
+                        ("opacity", json!(0.0)),
+                    ]),
+                    kv_map(&[
+                        ("scaleX", json!(3.6)),
+                        ("scaleY", json!(3.6)),
+                        ("opacity", json!(0.0)),
+                    ]),
                 )],
             ));
         }
@@ -122,7 +143,12 @@ pub fn run_transition_or_effect_move(
                 &format!("{pfx}-mask"),
                 shape_type,
                 "Shape Portal",
-                RectBox::new(ctx.width * 0.25, ctx.height * 0.25, ctx.width * 0.5, ctx.height * 0.5),
+                RectBox::new(
+                    ctx.width * 0.25,
+                    ctx.height * 0.25,
+                    ctx.width * 0.5,
+                    ctx.height * 0.5,
+                ),
                 color,
                 Some(s.spacing.radius),
                 "decor",
@@ -132,8 +158,16 @@ pub fn run_transition_or_effect_move(
                     t0,
                     dur,
                     "in-out",
-                    kv_map(&[("scaleX", json!(0.15)), ("scaleY", json!(0.15)), ("opacity", json!(0.95))]),
-                    kv_map(&[("scaleX", json!(3.4)), ("scaleY", json!(3.4)), ("opacity", json!(0.0))]),
+                    kv_map(&[
+                        ("scaleX", json!(0.15)),
+                        ("scaleY", json!(0.15)),
+                        ("opacity", json!(0.95)),
+                    ]),
+                    kv_map(&[
+                        ("scaleX", json!(3.4)),
+                        ("scaleY", json!(3.4)),
+                        ("opacity", json!(0.0)),
+                    ]),
                 )],
             ));
         }
@@ -152,8 +186,18 @@ pub fn run_transition_or_effect_move(
                     t0,
                     dur,
                     "expo-out",
-                    kv_map(&[("scaleX", json!(1.0)), ("scaleY", json!(1.0)), ("opacity", json!(0.55)), ("blur", json!(24.0))]),
-                    kv_map(&[("scaleX", json!(1.32)), ("scaleY", json!(1.32)), ("opacity", json!(0.0)), ("blur", json!(0.0))]),
+                    kv_map(&[
+                        ("scaleX", json!(1.0)),
+                        ("scaleY", json!(1.0)),
+                        ("opacity", json!(0.55)),
+                        ("blur", json!(24.0)),
+                    ]),
+                    kv_map(&[
+                        ("scaleX", json!(1.32)),
+                        ("scaleY", json!(1.32)),
+                        ("opacity", json!(0.0)),
+                        ("blur", json!(0.0)),
+                    ]),
                 )],
             ));
         }
@@ -195,7 +239,12 @@ pub fn run_transition_or_effect_move(
                 &format!("{pfx}-leak"),
                 "ellipse",
                 "Light Leak Wash",
-                RectBox::new(-ctx.width * 0.3, -ctx.height * 0.2, ctx.width * 1.1, ctx.height * 1.4),
+                RectBox::new(
+                    -ctx.width * 0.3,
+                    -ctx.height * 0.2,
+                    ctx.width * 1.1,
+                    ctx.height * 1.4,
+                ),
                 leak_col,
                 None,
                 "decor",
@@ -205,8 +254,16 @@ pub fn run_transition_or_effect_move(
                     t0,
                     dur,
                     "smooth",
-                    kv_map(&[("x", json!(-ctx.width * 0.5)), ("opacity", json!(0.0)), ("blur", json!(48.0))]),
-                    kv_map(&[("x", json!(ctx.width * 0.65)), ("opacity", json!(0.55)), ("blur", json!(48.0))]),
+                    kv_map(&[
+                        ("x", json!(-ctx.width * 0.5)),
+                        ("opacity", json!(0.0)),
+                        ("blur", json!(48.0)),
+                    ]),
+                    kv_map(&[
+                        ("x", json!(ctx.width * 0.65)),
+                        ("opacity", json!(0.55)),
+                        ("blur", json!(48.0)),
+                    ]),
                 )],
             ));
         }
@@ -220,7 +277,11 @@ pub fn run_transition_or_effect_move(
                     "rectangle",
                     &format!("Slice Band {}", i + 1),
                     *r,
-                    if i % 2 == 0 { &s.palette.accent } else { &s.palette.surface },
+                    if i % 2 == 0 {
+                        &s.palette.accent
+                    } else {
+                        &s.palette.surface
+                    },
                     None,
                     "decor",
                     vec![custom_anim(
@@ -311,13 +372,25 @@ pub fn run_transition_or_effect_move(
                     t0,
                     dur,
                     "in-out",
-                    kv_map(&[("rotation", json!(-12.0)), ("scaleX", json!(0.92)), ("opacity", json!(0.9))]),
-                    kv_map(&[("rotation", json!(0.0)), ("scaleX", json!(1.0)), ("opacity", json!(1.0))]),
+                    kv_map(&[
+                        ("rotation", json!(-12.0)),
+                        ("scaleX", json!(0.92)),
+                        ("opacity", json!(0.9)),
+                    ]),
+                    kv_map(&[
+                        ("rotation", json!(0.0)),
+                        ("scaleX", json!(1.0)),
+                        ("opacity", json!(1.0)),
+                    ]),
                 )],
             ));
         }
         "shape-wipe" => {
-            let sx = if direction == "right" { -ctx.width } else { ctx.width };
+            let sx = if direction == "right" {
+                -ctx.width
+            } else {
+                ctx.width
+            };
             layers.push(shape_layer_val(
                 &format!("{pfx}-wipe"),
                 "rectangle",
@@ -384,8 +457,16 @@ pub fn run_transition_or_effect_move(
                     t0,
                     dur,
                     "expo-out",
-                    kv_map(&[("scaleX", json!(0.4)), ("scaleY", json!(0.4)), ("opacity", json!(1.0))]),
-                    kv_map(&[("scaleX", json!(1.35)), ("scaleY", json!(1.35)), ("opacity", json!(0.0))]),
+                    kv_map(&[
+                        ("scaleX", json!(0.4)),
+                        ("scaleY", json!(0.4)),
+                        ("opacity", json!(1.0)),
+                    ]),
+                    kv_map(&[
+                        ("scaleX", json!(1.35)),
+                        ("scaleY", json!(1.35)),
+                        ("opacity", json!(0.0)),
+                    ]),
                 )],
             ));
         }
@@ -405,8 +486,16 @@ pub fn run_transition_or_effect_move(
                     t0,
                     dur,
                     "smooth",
-                    kv_map(&[("x", json!(-beam_w)), ("rotation", json!(14.0)), ("opacity", json!(0.28))]),
-                    kv_map(&[("x", json!(ctx.width + beam_w)), ("rotation", json!(14.0)), ("opacity", json!(0.0))]),
+                    kv_map(&[
+                        ("x", json!(-beam_w)),
+                        ("rotation", json!(14.0)),
+                        ("opacity", json!(0.28)),
+                    ]),
+                    kv_map(&[
+                        ("x", json!(ctx.width + beam_w)),
+                        ("rotation", json!(14.0)),
+                        ("opacity", json!(0.0)),
+                    ]),
                 )],
             ));
         }
@@ -507,8 +596,16 @@ pub fn run_transition_or_effect_move(
                     t0,
                     dur,
                     "expo-out",
-                    kv_map(&[("scaleX", json!(2.4)), ("opacity", json!(0.65)), ("blur", json!(18.0))]),
-                    kv_map(&[("scaleX", json!(1.0)), ("opacity", json!(0.0)), ("blur", json!(0.0))]),
+                    kv_map(&[
+                        ("scaleX", json!(2.4)),
+                        ("opacity", json!(0.65)),
+                        ("blur", json!(18.0)),
+                    ]),
+                    kv_map(&[
+                        ("scaleX", json!(1.0)),
+                        ("opacity", json!(0.0)),
+                        ("blur", json!(0.0)),
+                    ]),
                 )],
             ));
         }
@@ -535,8 +632,18 @@ pub fn run_transition_or_effect_move(
                         t0,
                         dur,
                         "expo-out",
-                        kv_map(&[("x", json!(px)), ("y", json!(py)), ("rotation", json!(0.0)), ("opacity", json!(0.95))]),
-                        kv_map(&[("x", json!(px + dx)), ("y", json!(py + dy)), ("rotation", json!(rot)), ("opacity", json!(0.0))]),
+                        kv_map(&[
+                            ("x", json!(px)),
+                            ("y", json!(py)),
+                            ("rotation", json!(0.0)),
+                            ("opacity", json!(0.95)),
+                        ]),
+                        kv_map(&[
+                            ("x", json!(px + dx)),
+                            ("y", json!(py + dy)),
+                            ("rotation", json!(rot)),
+                            ("opacity", json!(0.0)),
+                        ]),
                     )],
                 ));
             }
@@ -584,8 +691,16 @@ pub fn run_transition_or_effect_move(
                     t0,
                     dur,
                     "expo-out",
-                    kv_map(&[("scaleX", json!(0.75)), ("scaleY", json!(0.75)), ("opacity", json!(0.72))]),
-                    kv_map(&[("scaleX", json!(1.22)), ("scaleY", json!(1.22)), ("opacity", json!(0.0))]),
+                    kv_map(&[
+                        ("scaleX", json!(0.75)),
+                        ("scaleY", json!(0.75)),
+                        ("opacity", json!(0.72)),
+                    ]),
+                    kv_map(&[
+                        ("scaleX", json!(1.22)),
+                        ("scaleY", json!(1.22)),
+                        ("opacity", json!(0.0)),
+                    ]),
                 )],
             ));
         }
@@ -594,7 +709,12 @@ pub fn run_transition_or_effect_move(
                 &format!("{pfx}-lshape"),
                 "ellipse",
                 "Light Shape",
-                RectBox::new(box_rect.x + box_rect.width * 0.15, box_rect.y + box_rect.height * 0.15, box_rect.width * 0.7, box_rect.height * 0.7),
+                RectBox::new(
+                    box_rect.x + box_rect.width * 0.15,
+                    box_rect.y + box_rect.height * 0.15,
+                    box_rect.width * 0.7,
+                    box_rect.height * 0.7,
+                ),
                 color,
                 None,
                 "decor",
@@ -621,7 +741,11 @@ pub fn run_transition_or_effect_move(
                         "rectangle",
                         &format!("Mosaic Tile {}", idx + 1),
                         *cell,
-                        if idx % 2 == 0 { &s.palette.surface } else { color },
+                        if idx % 2 == 0 {
+                            &s.palette.surface
+                        } else {
+                            color
+                        },
                         Some(4.0),
                         "decor",
                         vec![entrance_anim(
@@ -630,8 +754,16 @@ pub fn run_transition_or_effect_move(
                             st,
                             (dur * 0.55).max(0.18),
                             "expo-out",
-                            kv_map(&[("opacity", json!(0.0)), ("scaleX", json!(0.75)), ("scaleY", json!(0.75))]),
-                            kv_map(&[("opacity", json!(0.92)), ("scaleX", json!(1.0)), ("scaleY", json!(1.0))]),
+                            kv_map(&[
+                                ("opacity", json!(0.0)),
+                                ("scaleX", json!(0.75)),
+                                ("scaleY", json!(0.75)),
+                            ]),
+                            kv_map(&[
+                                ("opacity", json!(0.92)),
+                                ("scaleX", json!(1.0)),
+                                ("scaleY", json!(1.0)),
+                            ]),
                         )],
                     ));
                 }
@@ -656,7 +788,12 @@ pub fn run_transition_or_effect_move(
                     kv_map(&[("opacity", json!(0.0))]),
                 )],
             ));
-            let sil = RectBox::new(box_rect.x + box_rect.width * 0.25, box_rect.y + box_rect.height * 0.1, box_rect.width * 0.5, box_rect.height * 0.8);
+            let sil = RectBox::new(
+                box_rect.x + box_rect.width * 0.25,
+                box_rect.y + box_rect.height * 0.1,
+                box_rect.width * 0.5,
+                box_rect.height * 0.8,
+            );
             layers.push(shape_layer_val(
                 &format!("{pfx}-sil"),
                 "rectangle",
@@ -671,8 +808,16 @@ pub fn run_transition_or_effect_move(
                     t0,
                     dur,
                     "expo-out",
-                    kv_map(&[("scaleX", json!(1.12)), ("scaleY", json!(1.12)), ("opacity", json!(1.0))]),
-                    kv_map(&[("scaleX", json!(1.0)), ("scaleY", json!(1.0)), ("opacity", json!(0.0))]),
+                    kv_map(&[
+                        ("scaleX", json!(1.12)),
+                        ("scaleY", json!(1.12)),
+                        ("opacity", json!(1.0)),
+                    ]),
+                    kv_map(&[
+                        ("scaleX", json!(1.0)),
+                        ("scaleY", json!(1.0)),
+                        ("opacity", json!(0.0)),
+                    ]),
                 )],
             ));
         }
@@ -698,7 +843,11 @@ pub fn run_transition_or_effect_move(
         }
         "speed-ramp" | "beat-repeat" | "velocity" => {
             let src = str_param(params, "src", str_param(params, "media", "clip.mp4"));
-            let peak_speed = f64_param(params, "speed", if info.name == "velocity" { 2.4 } else { 1.8 });
+            let peak_speed = f64_param(
+                params,
+                "speed",
+                if info.name == "velocity" { 2.4 } else { 1.8 },
+            );
             layers.push(video_layer_val(
                 &format!("{pfx}-clip"),
                 &format!("{} Clip", info.name),
@@ -715,7 +864,10 @@ pub fn run_transition_or_effect_move(
                     dur,
                     "in-out",
                     kv_map(&[("scaleX", json!(1.0)), ("scaleY", json!(1.0))]),
-                    kv_map(&[("scaleX", json!(round_n(1.0 + (peak_speed - 1.0) * 0.06, 3))), ("scaleY", json!(round_n(1.0 + (peak_speed - 1.0) * 0.06, 3)))]),
+                    kv_map(&[
+                        ("scaleX", json!(round_n(1.0 + (peak_speed - 1.0) * 0.06, 3))),
+                        ("scaleY", json!(round_n(1.0 + (peak_speed - 1.0) * 0.06, 3))),
+                    ]),
                 )],
             ));
         }
@@ -831,8 +983,16 @@ pub fn run_transition_or_effect_move(
                     t0 + 0.12,
                     0.32,
                     "back-out",
-                    kv_map(&[("scaleX", json!(0.78)), ("scaleY", json!(0.78)), ("opacity", json!(0.0))]),
-                    kv_map(&[("scaleX", json!(1.0)), ("scaleY", json!(1.0)), ("opacity", json!(1.0))]),
+                    kv_map(&[
+                        ("scaleX", json!(0.78)),
+                        ("scaleY", json!(0.78)),
+                        ("opacity", json!(0.0)),
+                    ]),
+                    kv_map(&[
+                        ("scaleX", json!(1.0)),
+                        ("scaleY", json!(1.0)),
+                        ("opacity", json!(1.0)),
+                    ]),
                 )],
             ));
         }

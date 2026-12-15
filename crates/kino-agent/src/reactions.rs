@@ -12,12 +12,11 @@ use kino_anim::visible_by_operations;
 use kino_schema::{Document, LayerType, Scene};
 use kino_store::AgentState;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Supported passive viewing and bookmark reaction kinds.
-pub const REACTION_KINDS: [&str; 7] = [
-    "played", "again", "skip", "pause", "through", "good", "bad",
-];
+pub const REACTION_KINDS: [&str; 7] =
+    ["played", "again", "skip", "pause", "through", "good", "bad"];
 
 /// Maximum reaction entries kept per project in the ring buffer.
 pub const MAX_REACTIONS: usize = 300;
@@ -139,10 +138,7 @@ fn clean_entry(raw: &Value, doc: &Document, rev: u64) -> Option<Value> {
 
     let dur = scene.duration.max(0.0);
     let clamp_t = |v: f64| round_tenth(v.clamp(0.0, dur));
-    let entry_rev = raw
-        .get("rev")
-        .and_then(Value::as_u64)
-        .unwrap_or(rev);
+    let entry_rev = raw.get("rev").and_then(Value::as_u64).unwrap_or(rev);
 
     let mut obj = serde_json::Map::new();
     obj.insert("kind".to_string(), json!(kind));

@@ -271,9 +271,7 @@ pub fn parse_css_color(input: &str) -> Option<Rgba> {
         if parts.len() != 3 && parts.len() != 4 {
             return None;
         }
-        let h_raw = parts[0]
-            .strip_suffix("deg")
-            .unwrap_or(parts[0]);
+        let h_raw = parts[0].strip_suffix("deg").unwrap_or(parts[0]);
         let h: f64 = h_raw.parse().ok()?;
         let s: f64 = parts[1].strip_suffix('%')?.parse().ok()?;
         let l: f64 = parts[2].strip_suffix('%')?.parse().ok()?;
@@ -545,10 +543,11 @@ pub fn union_offsets(first: &[f64], second: &[f64]) -> Vec<f64> {
         let mut result: Vec<(f64, usize)> = Vec::new();
         for offset in sorted {
             if let Some(last) = result.last_mut()
-                && (last.0 - offset).abs() <= SAME_OFFSET {
-                    last.1 += 1;
-                    continue;
-                }
+                && (last.0 - offset).abs() <= SAME_OFFSET
+            {
+                last.1 += 1;
+                continue;
+            }
             result.push((offset, 1));
         }
         result
@@ -560,10 +559,11 @@ pub fn union_offsets(first: &[f64], second: &[f64]) -> Vec<f64> {
     let mut union: Vec<(f64, usize)> = Vec::new();
     for (offset, count) in merged {
         if let Some(last) = union.last_mut()
-            && (last.0 - offset).abs() <= SAME_OFFSET {
-                last.1 = last.1.max(count);
-                continue;
-            }
+            && (last.0 - offset).abs() <= SAME_OFFSET
+        {
+            last.1 = last.1.max(count);
+            continue;
+        }
         union.push((offset, count));
     }
     let mut out = Vec::new();
@@ -581,7 +581,9 @@ fn resample_stops(stops: &[NumericStop], offsets: &[f64]) -> Vec<NumericStop> {
     while index < offsets.len() {
         let offset = offsets[index];
         let mut copies = 1;
-        while index + copies < offsets.len() && (offsets[index + copies] - offset).abs() <= SAME_OFFSET {
+        while index + copies < offsets.len()
+            && (offsets[index + copies] - offset).abs() <= SAME_OFFSET
+        {
             copies += 1;
         }
         let here: Vec<&NumericStop> = stops
@@ -634,7 +636,10 @@ fn resample_stops(stops: &[NumericStop], offsets: &[f64]) -> Vec<NumericStop> {
 }
 
 /// Resamples a gradient at `offsets`, matching `paintInterpolation.js` `resampleGradient`.
-pub fn resample_gradient(gradient: &GradientPaint, offsets: &[f64]) -> Result<GradientPaint, GeomError> {
+pub fn resample_gradient(
+    gradient: &GradientPaint,
+    offsets: &[f64],
+) -> Result<GradientPaint, GeomError> {
     if !gradient.is_valid() {
         return Err(GeomError::InvalidColor(
             "resample_gradient needs a valid linear or radial gradient.".to_string(),
@@ -657,7 +662,10 @@ pub fn resample_gradient(gradient: &GradientPaint, offsets: &[f64]) -> Result<Gr
 
 /// Promotes a solid hex color into a gradient matching `geometry`'s type, angle, and stop offsets,
 /// matching `paintInterpolation.js` `solidAsGradient`.
-pub fn solid_as_gradient(color: &str, geometry: &GradientPaint) -> Result<GradientPaint, GeomError> {
+pub fn solid_as_gradient(
+    color: &str,
+    geometry: &GradientPaint,
+) -> Result<GradientPaint, GeomError> {
     if !is_solid_paint(color) || !geometry.is_valid() {
         return Err(GeomError::InvalidColor(
             "solid_as_gradient needs a hex color and a valid gradient.".to_string(),
@@ -698,7 +706,10 @@ fn mix_gradients(from: &GradientPaint, to: &GradientPaint, progress: f64) -> Gra
             previous = previous.max(mix_number(a.offset, b.offset, progress).clamp(0.0, 1.0));
             GradientStop {
                 offset: previous,
-                color: format_hex_color(mix_rgba(a.rgba, b.rgba, progress), a.has_alpha || b.has_alpha),
+                color: format_hex_color(
+                    mix_rgba(a.rgba, b.rgba, progress),
+                    a.has_alpha || b.has_alpha,
+                ),
             }
         })
         .collect();
@@ -740,7 +751,11 @@ pub fn interpolate_paint(from: &Paint, to: &Paint, progress: f64) -> Paint {
         }
         (Paint::Gradient(a), Paint::Gradient(b)) => {
             if !a.is_valid() || !b.is_valid() {
-                return if progress >= 1.0 { to.clone() } else { from.clone() };
+                return if progress >= 1.0 {
+                    to.clone()
+                } else {
+                    from.clone()
+                };
             }
             if progress == 0.0 {
                 return from.clone();
@@ -752,7 +767,11 @@ pub fn interpolate_paint(from: &Paint, to: &Paint, progress: f64) -> Paint {
         }
         (Paint::Solid(a), Paint::Gradient(b)) => {
             if !is_solid_paint(a) || !b.is_valid() {
-                return if progress >= 1.0 { to.clone() } else { from.clone() };
+                return if progress >= 1.0 {
+                    to.clone()
+                } else {
+                    from.clone()
+                };
             }
             if progress == 0.0 {
                 return from.clone();
@@ -765,7 +784,11 @@ pub fn interpolate_paint(from: &Paint, to: &Paint, progress: f64) -> Paint {
         }
         (Paint::Gradient(a), Paint::Solid(b)) => {
             if !a.is_valid() || !is_solid_paint(b) {
-                return if progress >= 1.0 { to.clone() } else { from.clone() };
+                return if progress >= 1.0 {
+                    to.clone()
+                } else {
+                    from.clone()
+                };
             }
             if progress == 0.0 {
                 return from.clone();
@@ -838,7 +861,11 @@ pub fn contrasting_color(color: &str) -> String {
             candidate
         }
     };
-    let visible_alpha = if alpha < MIN_VISIBLE_ALPHA { 255.0 } else { alpha };
+    let visible_alpha = if alpha < MIN_VISIBLE_ALPHA {
+        255.0
+    } else {
+        alpha
+    };
     format_hex_color(
         [next[0], next[1], next[2], visible_alpha],
         parsed.has_alpha && visible_alpha == alpha,
@@ -1125,17 +1152,32 @@ mod tests {
             kind: GradientKind::Linear,
             angle: 0.0,
             stops: vec![
-                GradientStop { offset: 0.0, color: "#ff0000".to_string() },
-                GradientStop { offset: 1.0, color: "#0000ff".to_string() },
+                GradientStop {
+                    offset: 0.0,
+                    color: "#ff0000".to_string(),
+                },
+                GradientStop {
+                    offset: 1.0,
+                    color: "#0000ff".to_string(),
+                },
             ],
         });
         let to = Paint::Gradient(GradientPaint {
             kind: GradientKind::Radial,
             angle: 90.0,
             stops: vec![
-                GradientStop { offset: 0.0, color: "#00ff00".to_string() },
-                GradientStop { offset: 0.4, color: "#ffff00".to_string() },
-                GradientStop { offset: 1.0, color: "#ffffff".to_string() },
+                GradientStop {
+                    offset: 0.0,
+                    color: "#00ff00".to_string(),
+                },
+                GradientStop {
+                    offset: 0.4,
+                    color: "#ffff00".to_string(),
+                },
+                GradientStop {
+                    offset: 1.0,
+                    color: "#ffffff".to_string(),
+                },
             ],
         });
         let mixed = interpolate_paint(&from, &to, 0.4);
@@ -1152,8 +1194,18 @@ mod tests {
         }
 
         let sh = interpolate_shadow(
-            Some(&Shadow { color: "#11223380".to_string(), x: 2.0, y: 4.0, blur: 6.0 }),
-            Some(&Shadow { color: "#445566ff".to_string(), x: 10.0, y: 20.0, blur: 14.0 }),
+            Some(&Shadow {
+                color: "#11223380".to_string(),
+                x: 2.0,
+                y: 4.0,
+                blur: 6.0,
+            }),
+            Some(&Shadow {
+                color: "#445566ff".to_string(),
+                x: 10.0,
+                y: 20.0,
+                blur: 14.0,
+            }),
             0.25,
         )
         .unwrap();

@@ -181,8 +181,7 @@ console.log(JSON.stringify({
         "noise1": rust_noise1,
     });
 
-    assert_json_approx_eq(&node, &rust, 1e-12, "prng")
-        .expect("PRNG and hash parity failed");
+    assert_json_approx_eq(&node, &rust, 1e-12, "prng").expect("PRNG and hash parity failed");
 }
 
 #[test]
@@ -379,13 +378,50 @@ console.log(JSON.stringify({ shapeResults, modResults }));
     let node = eval_node_json(script).expect("Node shapes/modifiers script should succeed");
 
     let rust_shapes = [
-        ParametricShape::Rectangle(RectangleSpec { width: 200.0, height: 120.0, radius: 0.0, corner_radii: None }),
-        ParametricShape::Rectangle(RectangleSpec { width: 200.0, height: 120.0, radius: 24.0, corner_radii: None }),
-        ParametricShape::Rectangle(RectangleSpec { width: 200.0, height: 120.0, radius: 0.0, corner_radii: Some([10.0, 40.0, 20.0, 80.0]) }),
-        ParametricShape::Ellipse(EllipseSpec { width: 160.0, height: 100.0, donut: 0.0, sweep: 1.0, start_angle: 0.0 }),
-        ParametricShape::Ellipse(EllipseSpec { width: 160.0, height: 160.0, donut: 0.4, sweep: 0.75, start_angle: 30.0 }),
-        ParametricShape::Star(StarSpec { width: 200.0, height: 200.0, spikes: 5.0, star_thickness: 0.382 }),
-        ParametricShape::Star(StarSpec { width: 180.0, height: 140.0, spikes: 7.0, star_thickness: 0.5 }),
+        ParametricShape::Rectangle(RectangleSpec {
+            width: 200.0,
+            height: 120.0,
+            radius: 0.0,
+            corner_radii: None,
+        }),
+        ParametricShape::Rectangle(RectangleSpec {
+            width: 200.0,
+            height: 120.0,
+            radius: 24.0,
+            corner_radii: None,
+        }),
+        ParametricShape::Rectangle(RectangleSpec {
+            width: 200.0,
+            height: 120.0,
+            radius: 0.0,
+            corner_radii: Some([10.0, 40.0, 20.0, 80.0]),
+        }),
+        ParametricShape::Ellipse(EllipseSpec {
+            width: 160.0,
+            height: 100.0,
+            donut: 0.0,
+            sweep: 1.0,
+            start_angle: 0.0,
+        }),
+        ParametricShape::Ellipse(EllipseSpec {
+            width: 160.0,
+            height: 160.0,
+            donut: 0.4,
+            sweep: 0.75,
+            start_angle: 30.0,
+        }),
+        ParametricShape::Star(StarSpec {
+            width: 200.0,
+            height: 200.0,
+            spikes: 5.0,
+            star_thickness: 0.382,
+        }),
+        ParametricShape::Star(StarSpec {
+            width: 180.0,
+            height: 140.0,
+            spikes: 7.0,
+            star_thickness: 0.5,
+        }),
     ];
 
     let mut failures = Vec::new();
@@ -422,20 +458,126 @@ console.log(JSON.stringify({ shapeResults, modResults }));
     }
 
     let rect_contours = shape_contours(&rust_shapes[0]).unwrap();
-    let base_cfg = ShapeModifierConfig { width: 200.0, height: 120.0, ..Default::default() };
+    let base_cfg = ShapeModifierConfig {
+        width: 200.0,
+        height: 120.0,
+        ..Default::default()
+    };
     let rust_mods: Vec<(&str, ShapeModifierConfig, f64)> = vec![
-        ("round_corners", ShapeModifierConfig { round_corners: 18.0, ..base_cfg }, 0.0),
-        ("bloat_pos", ShapeModifierConfig { bloat_amount: 0.35, ..base_cfg }, 0.0),
-        ("bloat_neg", ShapeModifierConfig { bloat_amount: -0.4, ..base_cfg }, 0.0),
-        ("twist", ShapeModifierConfig { twist_angle: 90.0, twist_x: 10.0, twist_y: -15.0, ..base_cfg }, 0.0),
-        ("zig_zag_corner", ShapeModifierConfig { zigzag_size: 12.0, zigzag_count: 4.0, zigzag_points: ZigZagPoints::Corner, ..base_cfg }, 0.0),
-        ("zig_zag_smooth", ShapeModifierConfig { zigzag_size: 10.0, zigzag_count: 3.0, zigzag_points: ZigZagPoints::Smooth, ..base_cfg }, 0.0),
-        ("offset_miter", ShapeModifierConfig { offset_amount: 14.0, offset_join: OffsetJoin::Miter, ..base_cfg }, 0.0),
-        ("offset_round", ShapeModifierConfig { offset_amount: 14.0, offset_join: OffsetJoin::Round, ..base_cfg }, 0.0),
-        ("offset_bevel", ShapeModifierConfig { offset_amount: 14.0, offset_join: OffsetJoin::Bevel, ..base_cfg }, 0.0),
-        ("offset_shrink", ShapeModifierConfig { offset_amount: -12.0, offset_join: OffsetJoin::Miter, ..base_cfg }, 0.0),
-        ("roughen_teeth", ShapeModifierConfig { roughen_size: 8.0, roughen_detail: 0.5, roughen_seed: 42.0, roughen_boil: 0.0, roughen_style: RoughenStyle::Teeth, ..base_cfg }, 0.5),
-        ("combined", ShapeModifierConfig { round_corners: 10.0, bloat_amount: 0.2, twist_angle: 45.0, offset_amount: 6.0, offset_join: OffsetJoin::Round, ..base_cfg }, 0.0),
+        (
+            "round_corners",
+            ShapeModifierConfig {
+                round_corners: 18.0,
+                ..base_cfg
+            },
+            0.0,
+        ),
+        (
+            "bloat_pos",
+            ShapeModifierConfig {
+                bloat_amount: 0.35,
+                ..base_cfg
+            },
+            0.0,
+        ),
+        (
+            "bloat_neg",
+            ShapeModifierConfig {
+                bloat_amount: -0.4,
+                ..base_cfg
+            },
+            0.0,
+        ),
+        (
+            "twist",
+            ShapeModifierConfig {
+                twist_angle: 90.0,
+                twist_x: 10.0,
+                twist_y: -15.0,
+                ..base_cfg
+            },
+            0.0,
+        ),
+        (
+            "zig_zag_corner",
+            ShapeModifierConfig {
+                zigzag_size: 12.0,
+                zigzag_count: 4.0,
+                zigzag_points: ZigZagPoints::Corner,
+                ..base_cfg
+            },
+            0.0,
+        ),
+        (
+            "zig_zag_smooth",
+            ShapeModifierConfig {
+                zigzag_size: 10.0,
+                zigzag_count: 3.0,
+                zigzag_points: ZigZagPoints::Smooth,
+                ..base_cfg
+            },
+            0.0,
+        ),
+        (
+            "offset_miter",
+            ShapeModifierConfig {
+                offset_amount: 14.0,
+                offset_join: OffsetJoin::Miter,
+                ..base_cfg
+            },
+            0.0,
+        ),
+        (
+            "offset_round",
+            ShapeModifierConfig {
+                offset_amount: 14.0,
+                offset_join: OffsetJoin::Round,
+                ..base_cfg
+            },
+            0.0,
+        ),
+        (
+            "offset_bevel",
+            ShapeModifierConfig {
+                offset_amount: 14.0,
+                offset_join: OffsetJoin::Bevel,
+                ..base_cfg
+            },
+            0.0,
+        ),
+        (
+            "offset_shrink",
+            ShapeModifierConfig {
+                offset_amount: -12.0,
+                offset_join: OffsetJoin::Miter,
+                ..base_cfg
+            },
+            0.0,
+        ),
+        (
+            "roughen_teeth",
+            ShapeModifierConfig {
+                roughen_size: 8.0,
+                roughen_detail: 0.5,
+                roughen_seed: 42.0,
+                roughen_boil: 0.0,
+                roughen_style: RoughenStyle::Teeth,
+                ..base_cfg
+            },
+            0.5,
+        ),
+        (
+            "combined",
+            ShapeModifierConfig {
+                round_corners: 10.0,
+                bloat_amount: 0.2,
+                twist_angle: 45.0,
+                offset_amount: 6.0,
+                offset_join: OffsetJoin::Round,
+                ..base_cfg
+            },
+            0.0,
+        ),
     ];
 
     for (i, (name, cfg, time)) in rust_mods.iter().enumerate() {
@@ -513,12 +655,35 @@ console.log(JSON.stringify({ out, tri }));
     let node = eval_node_json(script).expect("Node tilt script should succeed");
 
     let cases = [
-        TiltState { rotate_x: 25.0, rotate_y: -35.0, perspective: 1200.0 },
-        TiltState { rotate_x: -45.0, rotate_y: 60.0, perspective: 800.0 },
-        TiltState { rotate_x: 0.0, rotate_y: 75.0, perspective: 1600.0 },
+        TiltState {
+            rotate_x: 25.0,
+            rotate_y: -35.0,
+            perspective: 1200.0,
+        },
+        TiltState {
+            rotate_x: -45.0,
+            rotate_y: 60.0,
+            perspective: 800.0,
+        },
+        TiltState {
+            rotate_x: 0.0,
+            rotate_y: 75.0,
+            perspective: 1600.0,
+        },
     ];
-    let bbox = BoundingBox { x: -100.0, y: -60.0, width: 200.0, height: 120.0 };
-    let pts = [(-100.0, -60.0), (100.0, -60.0), (100.0, 60.0), (-100.0, 60.0), (25.0, -10.0)];
+    let bbox = BoundingBox {
+        x: -100.0,
+        y: -60.0,
+        width: 200.0,
+        height: 120.0,
+    };
+    let pts = [
+        (-100.0, -60.0),
+        (100.0, -60.0),
+        (100.0, 60.0),
+        (-100.0, 60.0),
+        (25.0, -10.0),
+    ];
     let screen = [
         Point { x: -50.0, y: -50.0 },
         Point { x: 80.0, y: -50.0 },
@@ -620,25 +785,46 @@ console.log(JSON.stringify({
         kind: GradientKind::Linear,
         angle: 30.0,
         stops: vec![
-            GradientStop { offset: 0.0, color: "#ff0000".into() },
-            GradientStop { offset: 1.0, color: "#0000ff".into() },
+            GradientStop {
+                offset: 0.0,
+                color: "#ff0000".into(),
+            },
+            GradientStop {
+                offset: 1.0,
+                color: "#0000ff".into(),
+            },
         ],
     };
     let lin_b = GradientPaint {
         kind: GradientKind::Linear,
         angle: 150.0,
         stops: vec![
-            GradientStop { offset: 0.0, color: "#00ff00".into() },
-            GradientStop { offset: 0.5, color: "#ffff00".into() },
-            GradientStop { offset: 1.0, color: "#ff00ff".into() },
+            GradientStop {
+                offset: 0.0,
+                color: "#00ff00".into(),
+            },
+            GradientStop {
+                offset: 0.5,
+                color: "#ffff00".into(),
+            },
+            GradientStop {
+                offset: 1.0,
+                color: "#ff00ff".into(),
+            },
         ],
     };
     let rad_a = GradientPaint {
         kind: GradientKind::Radial,
         angle: 0.0,
         stops: vec![
-            GradientStop { offset: 0.0, color: "#112233".into() },
-            GradientStop { offset: 1.0, color: "#44556680".into() },
+            GradientStop {
+                offset: 0.0,
+                color: "#112233".into(),
+            },
+            GradientStop {
+                offset: 1.0,
+                color: "#44556680".into(),
+            },
         ],
     };
 
@@ -652,8 +838,12 @@ console.log(JSON.stringify({
                     .map(|st| json!({ "offset": st.offset, "color": st.color }))
                     .collect();
                 match g.kind {
-                    GradientKind::Linear => json!({ "type": "linear", "angle": g.angle, "stops": stops }),
-                    GradientKind::Radial => json!({ "type": "radial", "angle": g.angle, "stops": stops }),
+                    GradientKind::Linear => {
+                        json!({ "type": "linear", "angle": g.angle, "stops": stops })
+                    }
+                    GradientKind::Radial => {
+                        json!({ "type": "radial", "angle": g.angle, "stops": stops })
+                    }
                 }
             }
         }
@@ -726,8 +916,24 @@ console.log(JSON.stringify({
         .iter()
         .map(|c| contrasting_color(c))
         .collect();
-    let gc_lin = gradient_coordinates(&lin_a, BoundingBox { x: 0.0, y: 0.0, width: 200.0, height: 100.0 });
-    let gc_rad = gradient_coordinates(&rad_a, BoundingBox { x: 10.0, y: 20.0, width: 200.0, height: 100.0 });
+    let gc_lin = gradient_coordinates(
+        &lin_a,
+        BoundingBox {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        },
+    );
+    let gc_rad = gradient_coordinates(
+        &rad_a,
+        BoundingBox {
+            x: 10.0,
+            y: 20.0,
+            width: 200.0,
+            height: 100.0,
+        },
+    );
     let grad_coords = json!([
         { "start": [gc_lin.start.x, gc_lin.start.y], "end": [gc_lin.end.x, gc_lin.end.y] },
         { "start": [gc_rad.start.x, gc_rad.start.y], "end": [gc_rad.end.x, gc_rad.end.y] },
@@ -760,10 +966,19 @@ fn geom_expression_parity() {
         ("smoothstep(0.1, 0.9, t) + step(0.5, t)", 0.0),
         ("(-1.25 % 1) + fract(-1.25) + floor(-1.2) + ceil(1.2)", 0.0),
         ("(t > 0.5) * (x * 2) + (t <= 0.5) * (x / 2 + 1)", 0.0),
-        ("min(x, y, t) + max(x, y, t) + length(x, y) + atan2(y, x)", 0.0),
-        ("sqrt(abs(x)) + pow(abs(y) + 1, 1.5) + exp(t) + log(abs(x) + 1)", 0.0),
+        (
+            "min(x, y, t) + max(x, y, t) + length(x, y) + atan2(y, x)",
+            0.0,
+        ),
+        (
+            "sqrt(abs(x)) + pow(abs(y) + 1, 1.5) + exp(t) + log(abs(x) + 1)",
+            0.0,
+        ),
         ("hash(x) + hash(x, y) * 2 + hash(x, y, t) * 3", 42.0),
-        ("noise(t * 3.1, 0.5) + noise(x * 0.1, y * 0.1) + noise(x * 0.1, y * 0.1, t)", 1337.0),
+        (
+            "noise(t * 3.1, 0.5) + noise(x * 0.1, y * 0.1) + noise(x * 0.1, y * 0.1, t)",
+            1337.0,
+        ),
         ("noise(t * 2, x * 0.5) + noise(t, x, y)", 7.0),
     ];
 

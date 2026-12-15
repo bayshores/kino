@@ -8,7 +8,7 @@ use kino_schema::{Cue, Paint};
 use serde::{Deserialize, Serialize};
 
 use crate::check_view::{
-    area, box_at, hex_rgba, is_decor, is_gradient, is_text, overlap_area, sec, CheckView, ViewItem,
+    CheckView, ViewItem, area, box_at, hex_rgba, is_decor, is_gradient, is_text, overlap_area, sec,
 };
 use crate::techniques::techniques_used;
 use crate::types::ReferenceFingerprint;
@@ -75,10 +75,11 @@ fn words_bucket(text: &str) -> u8 {
 fn shown_text(item: &ViewItem, index: usize) -> &str {
     if let (Some(texts), Some(idxs)) = (&item.texts, &item.samples.text_index)
         && let Some(&ti) = idxs.get(index)
-            && ti >= 0
-                && let Some(s) = texts.get(ti as usize) {
-                    return s.as_str();
-                }
+        && ti >= 0
+        && let Some(s) = texts.get(ti as usize)
+    {
+        return s.as_str();
+    }
     item.text.as_deref().unwrap_or("")
 }
 
@@ -187,7 +188,8 @@ pub fn layout_signature(
             "i"
         };
         let d = u8::from(
-            is_logo || (is_txt && designed.contains(item.id.as_str()) && !captions.contains(&item.id)),
+            is_logo
+                || (is_txt && designed.contains(item.id.as_str()) && !captions.contains(&item.id)),
         );
         let mut entry = LayoutSigItem {
             k: k.to_string(),
@@ -213,13 +215,17 @@ pub fn layout_signature(
                 .or(item.font_family.as_deref())
                 .or_else(|| item.font.as_ref().map(|f| f.family.as_str()))
                 .unwrap_or("");
-            entry.a = Some(item.text_align.clone().unwrap_or_else(|| "left".to_string()));
+            entry.a = Some(
+                item.text_align
+                    .clone()
+                    .unwrap_or_else(|| "left".to_string()),
+            );
             entry.c = Some(case_of(value).to_string());
             entry.m = Some(u8::from(is_mono_family(fam)));
             entry.n = Some(words_bucket(value));
-            let under_cutout = cutouts
-                .iter()
-                .any(|cut| cut.z > item.z && overlap_area(view.visible_box_at(cut, idx), rect) > 0.0);
+            let under_cutout = cutouts.iter().any(|cut| {
+                cut.z > item.z && overlap_area(view.visible_box_at(cut, idx), rect) > 0.0
+            });
             if under_cutout {
                 entry.o = Some(1);
             }
@@ -354,11 +360,12 @@ pub fn shape_of(sig: &LayoutSignature) -> Option<LayoutShape> {
     let mut rows: Vec<Row<'_>> = Vec::new();
     for item in &items {
         if let Some(last) = rows.last_mut()
-            && item.y - last.y <= ROW_GAP {
-                last.items.push(item);
-                last.y = last.items.iter().map(|e| e.y).sum::<f64>() / last.items.len() as f64;
-                continue;
-            }
+            && item.y - last.y <= ROW_GAP
+        {
+            last.items.push(item);
+            last.y = last.items.iter().map(|e| e.y).sum::<f64>() / last.items.len() as f64;
+            continue;
+        }
         rows.push(Row {
             y: item.y,
             items: vec![item],
@@ -400,10 +407,7 @@ pub fn shape_of(sig: &LayoutSignature) -> Option<LayoutShape> {
         })
         .count();
     let centered = centered_count as f64 / rows.len() as f64;
-    let first_type = texts
-        .iter()
-        .map(|i| i.y)
-        .fold(1.0_f64, f64::min);
+    let first_type = texts.iter().map(|i| i.y).fold(1.0_f64, f64::min);
     let kinds: Vec<char> = rows
         .iter()
         .map(|row| {
@@ -680,7 +684,9 @@ fn shot_changes(view: &CheckView) -> Vec<f64> {
     let media: Vec<&ViewItem> = view
         .items
         .iter()
-        .filter(|i| matches!(i.kind.as_str(), "video" | "image") && !i.is_mask && view.covers_frame(i))
+        .filter(|i| {
+            matches!(i.kind.as_str(), "video" | "image") && !i.is_mask && view.covers_frame(i)
+        })
         .collect();
     let mut found = Vec::new();
     let mut prev: Option<&str> = None;
@@ -691,9 +697,10 @@ fn shot_changes(view: &CheckView) -> Vec<f64> {
             .filter(|i| i.samples.opacity[idx] >= 0.9)
             .max_by_key(|i| i.z);
         if let (Some(cur), Some(p)) = (top, prev)
-            && cur.id != p {
-                found.push(view.times[idx]);
-            }
+            && cur.id != p
+        {
+            found.push(view.times[idx]);
+        }
         if let Some(cur) = top {
             prev = Some(cur.id.as_str());
         }
@@ -850,9 +857,7 @@ pub fn structure_signature(
         .iter()
         .enumerate()
         .map(|(i, (kind, from))| {
-            let end = raw_sections
-                .get(i + 1)
-                .map_or(view.duration, |(_, t)| *t);
+            let end = raw_sections.get(i + 1).map_or(view.duration, |(_, t)| *t);
             StructureSection {
                 kind: kind.clone(),
                 from: share_of(*from),
@@ -870,11 +875,11 @@ pub fn structure_signature(
         .any(|i| i.samples.opacity[last_idx] >= 0.5)
     {
         "text"
-    } else if view
-        .items
-        .iter()
-        .any(|i| matches!(i.kind.as_str(), "video" | "image") && !i.is_mask && i.samples.opacity[last_idx] >= 0.5)
-    {
+    } else if view.items.iter().any(|i| {
+        matches!(i.kind.as_str(), "video" | "image")
+            && !i.is_mask
+            && i.samples.opacity[last_idx] >= 0.5
+    }) {
         "picture"
     } else {
         "black"
@@ -1095,8 +1100,8 @@ pub fn structure_alike(a: &StructureSignature, b: &StructureSignature) -> Struct
 
 /// True when two edits read as the same structure (`sameStructure`).
 pub fn same_structure(cmp: &StructureComparison) -> bool {
-    let pace_ok = cmp.alike.iter().any(|p| p == "pace")
-        || !cmp.compared.iter().any(|p| p == "pace");
+    let pace_ok =
+        cmp.alike.iter().any(|p| p == "pace") || !cmp.compared.iter().any(|p| p == "pace");
     pace_ok && cmp.compared.len() >= 4 && cmp.alike.len() as f64 / cmp.compared.len() as f64 >= 0.75
 }
 

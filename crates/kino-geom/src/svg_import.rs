@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use crate::GeomError;
 use crate::bounds::BoundingBox;
 use crate::matrix::{Affine2D, Point, transform_properties};
-use crate::paint::{GradientKind, GradientPaint, GradientStop, Paint, named_color, parse_css_color};
+use crate::paint::{
+    GradientKind, GradientPaint, GradientStop, Paint, named_color, parse_css_color,
+};
 use crate::path::{Contour, CubicSegment, contour_bounds, parse_path, serialize_path};
 
 pub const SVG_NS: &str = "http://www.w3.org/2000/svg";
@@ -336,10 +338,11 @@ fn is_supported_blend_mode(mode: &str) -> bool {
 }
 
 fn finite_number(raw: &str, label: &str, min: f64, max: f64) -> Result<f64, GeomError> {
-    let number: f64 = raw
-        .trim()
-        .parse()
-        .map_err(|_| fail(format!("{label} must be a finite number from {min} to {max}.")))?;
+    let number: f64 = raw.trim().parse().map_err(|_| {
+        fail(format!(
+            "{label} must be a finite number from {min} to {max}."
+        ))
+    })?;
     if !number.is_finite() || number < min || number > max {
         return Err(fail(format!(
             "{label} must be a finite number from {min} to {max}."
@@ -355,7 +358,9 @@ fn parse_number_list(value: &str, label: &str) -> Result<Vec<f64>, GeomError> {
         return Err(fail(format!("{label} contains invalid numbers.")));
     }
     if tokens.len() > 20_000 {
-        return Err(fail(format!("{label} contains too many coordinate values.")));
+        return Err(fail(format!(
+            "{label} contains too many coordinate values."
+        )));
     }
     let mut out = Vec::with_capacity(tokens.len());
     for tok in tokens {
@@ -493,7 +498,11 @@ pub fn parse_svg_transform(value: Option<&str>) -> Result<Affine2D, GeomError> {
     if !parsed_any {
         return Err(fail("transform contains unsupported syntax."));
     }
-    if matrix.0.iter().any(|v| !v.is_finite() || v.abs() > 1_000_000.0) {
+    if matrix
+        .0
+        .iter()
+        .any(|v| !v.is_finite() || v.abs() > 1_000_000.0)
+    {
         return Err(fail("transform exceeds the supported range."));
     }
     Ok(matrix)
@@ -528,10 +537,7 @@ fn with_opacity(color_value: &str, opacity: f64, label: &str) -> Result<String, 
 }
 
 fn parse_opacity(style: &HashMap<String, String>, property: &str) -> Result<f64, GeomError> {
-    let raw = style
-        .get(property)
-        .map(|s| s.trim())
-        .unwrap_or("1");
+    let raw = style.get(property).map(|s| s.trim()).unwrap_or("1");
     if let Some(pct) = raw.strip_suffix('%') {
         Ok(finite_number(pct, property, 0.0, 100.0)? / 100.0)
     } else {
@@ -539,7 +545,10 @@ fn parse_opacity(style: &HashMap<String, String>, property: &str) -> Result<f64,
     }
 }
 
-fn parse_style_attribute(node: Node<'_, '_>, warnings: &mut Vec<String>) -> HashMap<String, String> {
+fn parse_style_attribute(
+    node: Node<'_, '_>,
+    warnings: &mut Vec<String>,
+) -> HashMap<String, String> {
     let mut result = HashMap::new();
     let Some(raw) = node.attribute("style") else {
         return result;
@@ -626,9 +635,10 @@ fn style_for(
     let keys: Vec<String> = style.keys().cloned().collect();
     for k in keys {
         if style.get(&k).map(|v| v.as_str()) == Some("inherit")
-            && let Some(parent_val) = inherited.get(&k) {
-                style.insert(k, parent_val.clone());
-            }
+            && let Some(parent_val) = inherited.get(&k)
+        {
+            style.insert(k, parent_val.clone());
+        }
     }
     let fill_rule = style
         .get("fill-rule")
@@ -654,7 +664,9 @@ fn style_for(
     style.insert("fill-rule".to_string(), resolved_fill_rule);
 
     for (k, fallback) in default_style_entries() {
-        style.entry(k.to_string()).or_insert_with(|| fallback.to_string());
+        style
+            .entry(k.to_string())
+            .or_insert_with(|| fallback.to_string());
     }
     style
 }
@@ -739,15 +751,22 @@ fn parse_gradient(
             return Err(fail("Gradient references (href) are unsupported."));
         }
     }
-    if node.attribute("gradientUnits").unwrap_or("objectBoundingBox") != "objectBoundingBox" {
-        return Err(fail("userSpaceOnUse gradients cannot be represented faithfully."));
+    if node
+        .attribute("gradientUnits")
+        .unwrap_or("objectBoundingBox")
+        != "objectBoundingBox"
+    {
+        return Err(fail(
+            "userSpaceOnUse gradients cannot be represented faithfully.",
+        ));
     }
     if let Some(tr) = node.attribute("gradientTransform")
-        && !is_identity_gradient_transform(tr) {
-            return Err(fail(
-                "gradientTransform cannot be represented by this layer model.",
-            ));
-        }
+        && !is_identity_gradient_transform(tr)
+    {
+        return Err(fail(
+            "gradientTransform cannot be represented by this layer model.",
+        ));
+    }
     if node.attribute("spreadMethod").unwrap_or("pad") != "pad" {
         return Err(fail("Only pad-spread gradients are supported."));
     }
@@ -755,7 +774,9 @@ fn parse_gradient(
     let mut stops: Vec<GradientStop> = Vec::new();
     for child in node.children().filter(|c| c.is_element()) {
         if child.tag_name().name() != "stop" {
-            return Err(fail("Gradient children other than color stops are unsupported."));
+            return Err(fail(
+                "Gradient children other than color stops are unsupported.",
+            ));
         }
         validate_attributes(child, warnings)?;
         let mut stop_style = HashMap::new();
@@ -784,9 +805,10 @@ fn parse_gradient(
         let opacity = parse_opacity(&op_map, "opacity")?;
         let color = with_opacity(color_val, opacity, "gradient stop color")?;
         if let Some(last) = stops.last()
-            && offset < last.offset {
-                return Err(fail("Gradient stop offsets must be ordered."));
-            }
+            && offset < last.offset
+        {
+            return Err(fail("Gradient stop offsets must be ordered."));
+        }
         stops.push(GradientStop { offset, color });
     }
     if stops.len() < 2 {
@@ -914,9 +936,11 @@ fn gradient_paint(
                 "Gradient strokes are not represented by the current layer model.",
             ));
         }
-        let grad = gradients
-            .get(id)
-            .ok_or_else(|| fail(format!("{property} references an unknown or unsupported paint server.")))?;
+        let grad = gradients.get(id).ok_or_else(|| {
+            fail(format!(
+                "{property} references an unknown or unsupported paint server."
+            ))
+        })?;
         if opacity == 1.0 {
             return Ok(Paint::Gradient(grad.clone()));
         }
@@ -965,25 +989,37 @@ fn unsupported_stroke_and_text_style(
     tag: &str,
 ) -> Result<(), GeomError> {
     if style.get("stroke-linecap").map(|s| s.as_str()) != Some("butt") {
-        push_warning(warnings, format!("{tag} stroke line caps are not represented."));
+        push_warning(
+            warnings,
+            format!("{tag} stroke line caps are not represented."),
+        );
     }
     if style.get("stroke-linejoin").map(|s| s.as_str()) != Some("miter") {
         push_warning(warnings, format!("{tag} stroke joins are not represented."));
     }
     if style.get("stroke-miterlimit").map(|s| s.as_str()) != Some("4") {
-        push_warning(warnings, format!("{tag} stroke miter limits are not represented."));
+        push_warning(
+            warnings,
+            format!("{tag} stroke miter limits are not represented."),
+        );
     }
     if style.get("stroke-dasharray").map(|s| s.as_str()) != Some("none")
         || style.get("stroke-dashoffset").map(|s| s.as_str()) != Some("0")
     {
-        push_warning(warnings, format!("{tag} dashed strokes are not represented."));
+        push_warning(
+            warnings,
+            format!("{tag} dashed strokes are not represented."),
+        );
     }
     let bm = style
         .get("mix-blend-mode")
         .map(|s| s.as_str())
         .unwrap_or("normal");
     if !is_supported_blend_mode(bm) {
-        push_warning(warnings, format!("{tag} blend mode \"{bm}\" may not render the same."));
+        push_warning(
+            warnings,
+            format!("{tag} blend mode \"{bm}\" may not render the same."),
+        );
     }
     if tag == "text" {
         let fs = style.get("font-size").map(|s| s.trim()).unwrap_or("16");
@@ -1051,18 +1087,30 @@ fn parse_text_style(
             "Percentage font-size needs ancestor font metrics that this importer does not have.",
         ));
     }
-    let font_size = parse_length(Some(raw_fs), 16.0, viewport.1, &format!("{label} font-size"), true)?;
+    let font_size = parse_length(
+        Some(raw_fs),
+        16.0,
+        viewport.1,
+        &format!("{label} font-size"),
+        true,
+    )?;
     if font_size.is_nan() || font_size <= 0.0 || font_size > 10_000.0 {
         return Err(fail(format!(
             "{label} font-size must be from 0 to 10,000 pixels."
         )));
     }
-    let ls_px = svg_letter_spacing_pixels(style.get("letter-spacing").map(|s| s.as_str()), font_size)?;
+    let ls_px =
+        svg_letter_spacing_pixels(style.get("letter-spacing").map(|s| s.as_str()), font_size)?;
     let ls_pct = letter_spacing_percent(ls_px, font_size);
     if !ls_pct.is_finite() || ls_pct.abs() > LETTER_SPACING_LIMIT {
-        return Err(fail(format!("{label} letter-spacing exceeds the model limit.")));
+        return Err(fail(format!(
+            "{label} letter-spacing exceeds the model limit."
+        )));
     }
-    let weight_raw = style.get("font-weight").map(|s| s.as_str()).unwrap_or("400");
+    let weight_raw = style
+        .get("font-weight")
+        .map(|s| s.as_str())
+        .unwrap_or("400");
     let weight_val = match weight_raw {
         "normal" => "400",
         "bold" => "700",
@@ -1093,7 +1141,10 @@ fn parse_text_style(
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_else(|| "normal".to_string());
     let font_style = if raw_style == "oblique" {
-        push_warning(warnings, format!("{label} oblique text is imported as italic."));
+        push_warning(
+            warnings,
+            format!("{label} oblique text is imported as italic."),
+        );
         "italic".to_string()
     } else if raw_style == "normal" || raw_style == "italic" {
         raw_style
@@ -1235,7 +1286,15 @@ fn collect_text_runs(
             }
             validate_attributes(child, warnings)?;
             let child_style = style_for(child, inherited, warnings);
-            collect_text_runs(child, &child_style, viewport, gradients, warnings, offset, runs)?;
+            collect_text_runs(
+                child,
+                &child_style,
+                viewport,
+                gradients,
+                warnings,
+                offset,
+                runs,
+            )?;
         }
     }
     Ok(())
@@ -1264,10 +1323,20 @@ fn parse_text(
     let base = parse_text_style(style, viewport, gradients, warnings, "text")?;
     let mut runs = Vec::new();
     let mut offset = 0;
-    collect_text_runs(node, style, viewport, gradients, warnings, &mut offset, &mut runs)?;
+    collect_text_runs(
+        node,
+        style,
+        viewport,
+        gradients,
+        warnings,
+        &mut offset,
+        &mut runs,
+    )?;
     let text: String = runs.iter().map(|r| r.text.as_str()).collect();
     if text.len() > 2_000_000 {
-        return Err(fail("text content exceeds the model's 2 MB layer text limit."));
+        return Err(fail(
+            "text content exceeds the model's 2 MB layer text limit.",
+        ));
     }
     if text.is_empty() {
         return Ok(None);
@@ -1278,10 +1347,12 @@ fn parse_text(
         let delta = text_style_delta(&run.style, &base);
         if !delta.is_empty() {
             if let Some(last) = text_style_ranges.last_mut()
-                && last.end == run.start && last.style == delta {
-                    last.end = run.end;
-                    continue;
-                }
+                && last.end == run.start
+                && last.style == delta
+            {
+                last.end = run.end;
+                continue;
+            }
             text_style_ranges.push(TextStyleRange {
                 start: run.start,
                 end: run.end,
@@ -1308,7 +1379,10 @@ fn parse_text(
         for ch in run.text.chars() {
             let factor = if ch.is_whitespace() {
                 0.32
-            } else if matches!(ch, 'i' | 'l' | 'I' | '.' | ',' | '\'' | '!' | ':' | ';' | '|') {
+            } else if matches!(
+                ch,
+                'i' | 'l' | 'I' | '.' | ',' | '\'' | '!' | ':' | ';' | '|'
+            ) {
                 0.28
             } else if matches!(ch, 'M' | 'W' | '@' | '#' | '%' | '&') {
                 0.82
@@ -1324,29 +1398,33 @@ fn parse_text(
 
     let mut line_height = 1.2;
     if let Some(raw_lh) = style.get("line-height")
-        && raw_lh != "normal" {
-            if let Ok(parsed_lh) = raw_lh.trim().parse::<f64>() {
-                if parsed_lh.is_finite() && parsed_lh > 0.0 && parsed_lh <= 100.0 {
-                    line_height = parsed_lh;
-                } else {
-                    push_warning(
-                        warnings,
-                        "Text line-height units are not represented; standard spacing is used.",
-                    );
-                }
+        && raw_lh != "normal"
+    {
+        if let Ok(parsed_lh) = raw_lh.trim().parse::<f64>() {
+            if parsed_lh.is_finite() && parsed_lh > 0.0 && parsed_lh <= 100.0 {
+                line_height = parsed_lh;
             } else {
                 push_warning(
                     warnings,
                     "Text line-height units are not represented; standard spacing is used.",
                 );
             }
+        } else {
+            push_warning(
+                warnings,
+                "Text line-height units are not represented; standard spacing is used.",
+            );
         }
+    }
     let max_fs = runs
         .iter()
         .map(|r| r.style.font_size)
         .fold(base.font_size, f64::max);
     let height = max_fs * line_height;
-    let anchor = style.get("text-anchor").map(|s| s.as_str()).unwrap_or("start");
+    let anchor = style
+        .get("text-anchor")
+        .map(|s| s.as_str())
+        .unwrap_or("start");
     let text_align = match anchor {
         "middle" => TextAlign::Center,
         "end" => TextAlign::Right,
@@ -1400,9 +1478,10 @@ fn inspect_tree(root: Node<'_, '_>) -> Result<(), GeomError> {
         }
         let tag = node.tag_name().name();
         if let Some(ns) = node.tag_name().namespace()
-            && ns != SVG_NS {
-                return Err(fail("elements from non-SVG namespaces are unsupported."));
-            }
+            && ns != SVG_NS
+        {
+            return Err(fail("elements from non-SVG namespaces are unsupported."));
+        }
         if is_blocked_tag(tag) {
             return Err(fail(format!(
                 "<{tag}> elements are executable, linked, animated, or unsupported."
@@ -1448,7 +1527,12 @@ fn parse_view_box(value: Option<&str>) -> Result<Option<BoundingBox>, GeomError>
         return Ok(None);
     }
     let vals = parse_number_list(raw, "viewBox")?;
-    if vals.len() != 4 || vals[2] <= 0.0 || vals[3] <= 0.0 || vals[2] > 65_536.0 || vals[3] > 65_536.0 {
+    if vals.len() != 4
+        || vals[2] <= 0.0
+        || vals[3] <= 0.0
+        || vals[2] > 65_536.0
+        || vals[3] > 65_536.0
+    {
         return Err(fail(
             "viewBox must contain x, y, width, and height, with positive dimensions.",
         ));
@@ -1466,7 +1550,11 @@ fn root_dimensions(
     let raw_w = root.attribute("width");
     let raw_h = root.attribute("height");
 
-    let mut root_len = |raw: Option<&str>, fallback: f64, axis: f64, label: &str| -> Result<f64, GeomError> {
+    let mut root_len = |raw: Option<&str>,
+                        fallback: f64,
+                        axis: f64,
+                        label: &str|
+     -> Result<f64, GeomError> {
         match raw {
             None => Ok(fallback),
             Some(s) if s.trim().ends_with('%') => {
@@ -1487,14 +1575,18 @@ fn root_dimensions(
     if width < 1.0 || height < 1.0 {
         return Err(fail("root width and height must be at least one pixel."));
     }
-    if raw_w.is_none() && raw_h.is_some()
-        && let Some(vb) = view_box {
-            width = height * (vb.width / vb.height);
-        }
-    if raw_h.is_none() && raw_w.is_some()
-        && let Some(vb) = view_box {
-            height = width * (vb.height / vb.width);
-        }
+    if raw_w.is_none()
+        && raw_h.is_some()
+        && let Some(vb) = view_box
+    {
+        width = height * (vb.width / vb.height);
+    }
+    if raw_h.is_none()
+        && raw_w.is_some()
+        && let Some(vb) = view_box
+    {
+        height = width * (vb.height / vb.width);
+    }
     if width > 65_536.0 || height > 65_536.0 {
         return Err(fail(
             "root width and height must fit within the 65,536-pixel project limit.",
@@ -1518,7 +1610,9 @@ fn root_view_box_matrix(
         .unwrap_or("xMidYMid meet");
     let parts: Vec<&str> = raw.split_whitespace().collect();
     if parts.is_empty() {
-        return Err(fail("preserveAspectRatio has an unsupported alignment value."));
+        return Err(fail(
+            "preserveAspectRatio has an unsupported alignment value.",
+        ));
     }
     let align = if parts[0] == "defer" {
         parts.get(1).copied().unwrap_or("")
@@ -1544,7 +1638,9 @@ fn root_view_box_matrix(
                 | "xMaxYMax"
         );
     if !valid_align {
-        return Err(fail("preserveAspectRatio has an unsupported alignment value."));
+        return Err(fail(
+            "preserveAspectRatio has an unsupported alignment value.",
+        ));
     }
     let mut sx = width / vb.width;
     let mut sy = height / vb.height;
@@ -1763,7 +1859,13 @@ fn parse_element(
             let x = parse_length(node.attribute("x"), 0.0, viewport.0, "rect x", true)?;
             let y = parse_length(node.attribute("y"), 0.0, viewport.1, "rect y", true)?;
             let w = parse_length(node.attribute("width"), 0.0, viewport.0, "rect width", true)?;
-            let h = parse_length(node.attribute("height"), 0.0, viewport.1, "rect height", true)?;
+            let h = parse_length(
+                node.attribute("height"),
+                0.0,
+                viewport.1,
+                "rect height",
+                true,
+            )?;
             if w < 0.0 || h < 0.0 {
                 return Err(fail("rect width and height cannot be negative."));
             }
@@ -1789,8 +1891,20 @@ fn parse_element(
             )
         }
         "circle" | "ellipse" => {
-            let cx = parse_length(node.attribute("cx"), 0.0, viewport.0, &format!("{tag} cx"), true)?;
-            let cy = parse_length(node.attribute("cy"), 0.0, viewport.1, &format!("{tag} cy"), true)?;
+            let cx = parse_length(
+                node.attribute("cx"),
+                0.0,
+                viewport.0,
+                &format!("{tag} cx"),
+                true,
+            )?;
+            let cy = parse_length(
+                node.attribute("cy"),
+                0.0,
+                viewport.1,
+                &format!("{tag} cy"),
+                true,
+            )?;
             let (rx, ry) = if tag == "circle" {
                 let r = parse_length(node.attribute("r"), 0.0, diag, "circle r", true)?;
                 (r, r)
@@ -1816,13 +1930,7 @@ fn parse_element(
             let b = BoundingBox::new(x1.min(x2), y1.min(y2), (x2 - x1).abs(), (y2 - y1).abs());
             let w = b.width.max(1.0);
             let h = b.height.max(1.0);
-            let d = format!(
-                "M {} {} L {} {}",
-                x1 - b.x,
-                y1 - b.y,
-                x2 - b.x,
-                y2 - b.y
-            );
+            let d = format!("M {} {} L {} {}", x1 - b.x, y1 - b.y, x2 - b.x, y2 - b.y);
             let fill_rule = style
                 .get("fill-rule")
                 .cloned()
@@ -1974,7 +2082,10 @@ fn parse_element(
         )));
     }
     let opacity = parse_opacity(&style, "opacity")?;
-    let vis = style.get("visibility").map(|s| s.as_str()).unwrap_or("visible");
+    let vis = style
+        .get("visibility")
+        .map(|s| s.as_str())
+        .unwrap_or("visible");
     let visible = vis != "hidden" && vis != "collapse";
     let blend_mode = resolve_blend_mode(&style, warnings);
     let transform = parse_svg_transform(node.attribute("transform"))?;
@@ -2227,9 +2338,10 @@ pub fn import_svg(
         return Err(fail("the document root must be <svg>."));
     }
     if let Some(ns) = root.tag_name().namespace()
-        && ns != SVG_NS {
-            return Err(fail("the root element must use the SVG namespace."));
-        }
+        && ns != SVG_NS
+    {
+        return Err(fail("the root element must use the SVG namespace."));
+    }
 
     inspect_tree(root)?;
 
@@ -2295,41 +2407,42 @@ pub fn import_svg(
     }
 
     if let Some(ref name) = options.name
-        && !name.is_empty() {
-            let root_indices: Vec<usize> = items
-                .iter()
-                .enumerate()
-                .filter(|(_, it)| it.parent_id.is_none())
-                .map(|(i, _)| i)
-                .collect();
-            if options.explicit_name {
-                for (order, idx) in root_indices.into_iter().enumerate() {
-                    let label = if order == 0 {
-                        name.clone()
-                    } else {
-                        format!("{name} {}", order + 1)
-                    };
-                    items[idx].name = label.chars().take(256).collect();
-                }
-            } else if root.attribute("id").is_none() && root_indices.len() == 1 {
-                let first = &mut items[root_indices[0]];
-                if matches!(
-                    first.name.as_str(),
-                    "Group"
-                        | "rect"
-                        | "circle"
-                        | "ellipse"
-                        | "line"
-                        | "polygon"
-                        | "polyline"
-                        | "path"
-                        | "text"
-                        | "a"
-                ) {
-                    first.name = name.chars().take(256).collect();
-                }
+        && !name.is_empty()
+    {
+        let root_indices: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| it.parent_id.is_none())
+            .map(|(i, _)| i)
+            .collect();
+        if options.explicit_name {
+            for (order, idx) in root_indices.into_iter().enumerate() {
+                let label = if order == 0 {
+                    name.clone()
+                } else {
+                    format!("{name} {}", order + 1)
+                };
+                items[idx].name = label.chars().take(256).collect();
+            }
+        } else if root.attribute("id").is_none() && root_indices.len() == 1 {
+            let first = &mut items[root_indices[0]];
+            if matches!(
+                first.name.as_str(),
+                "Group"
+                    | "rect"
+                    | "circle"
+                    | "ellipse"
+                    | "line"
+                    | "polygon"
+                    | "polyline"
+                    | "path"
+                    | "text"
+                    | "a"
+            ) {
+                first.name = name.chars().take(256).collect();
             }
         }
+    }
 
     Ok(ImportedSvgDocument {
         width,
@@ -2417,7 +2530,10 @@ mod tests {
             r#"<svg><rect width="10" height="10" onclick="alert(1)"/></svg>"#,
         ];
         for svg in blocked_cases {
-            assert!(import_svg(svg, &SvgImportOptions::default()).is_err(), "should reject: {svg}");
+            assert!(
+                import_svg(svg, &SvgImportOptions::default()).is_err(),
+                "should reject: {svg}"
+            );
         }
     }
 }

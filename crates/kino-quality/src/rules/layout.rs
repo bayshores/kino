@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::check_view::{
-    area, at_full_opacity, box_at, intersection, longest_run, overlap_area, round_box, runs, sec,
-    CheckView, ViewItem,
+    CheckView, ViewItem, area, at_full_opacity, box_at, intersection, longest_run, overlap_area,
+    round_box, runs, sec,
 };
 use crate::techniques::covered_at;
 use crate::types::{CheckContext, FadeChange, Finding, FixSpec, Rect, SampleRun, Severity};
@@ -25,7 +25,12 @@ pub fn safe_rect(view: &CheckView) -> (Rect, &'static str) {
         let inset_x = 0.05 * view.width;
         let inset_y = 0.05 * view.height;
         (
-            Rect::new(inset_x, inset_y, view.width - inset_x, view.height - inset_y),
+            Rect::new(
+                inset_x,
+                inset_y,
+                view.width - inset_x,
+                view.height - inset_y,
+            ),
             "EBU R95 graphics-safe area, 5% each side",
         )
     }
@@ -79,12 +84,12 @@ fn unfaded_cause(view: &CheckView, item: &ViewItem, run: SampleRun) -> Option<Fa
     let from = view.times[run.from];
     let to = view.times[run.to];
     let tweens = view.tweens_of(&item.id);
-    let hides = |tw: &&crate::types::ViewTween| {
-        tw.keys.iter().any(|k| k == "opacity" || k == "reveal")
-    };
+    let hides =
+        |tw: &&crate::types::ViewTween| tw.keys.iter().any(|k| k == "opacity" || k == "reveal");
     if let Some(exit) = tweens
         .iter()
-        .copied().rfind(|tw| tw.kind == "out" && tw.end <= from + 1e-6)
+        .copied()
+        .rfind(|tw| tw.kind == "out" && tw.end <= from + 1e-6)
     {
         let other_hides = tweens.iter().any(|tw| {
             tw.id != exit.id && hides(tw) && tw.end <= from + 1e-6 && tw.start >= exit.start - 1e-6
@@ -126,7 +131,12 @@ fn unfaded_cause(view: &CheckView, item: &ViewItem, run: SampleRun) -> Option<Fa
     None
 }
 
-fn stack_fix(view: &CheckView, lower: &ViewItem, upper: &ViewItem, run: SampleRun) -> Option<FixSpec> {
+fn stack_fix(
+    view: &CheckView,
+    lower: &ViewItem,
+    upper: &ViewItem,
+    run: SampleRun,
+) -> Option<FixSpec> {
     let one = view.visible_box_at(lower, run.to);
     let two = view.visible_box_at(upper, run.to);
     let height = one.height().min(two.height());
@@ -237,7 +247,10 @@ pub fn overlap(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 .with_other(&lower.id)
                 .with_span(sec(view.times[run.from]), sec(view.times[run.to]))
                 .with_bbox(round_box(inter))
-                .with_measured(format!("{}s overlapping", sec(run.length as f64 / view.fps)), "no overlap")
+                .with_measured(
+                    format!("{}s overlapping", sec(run.length as f64 / view.fps)),
+                    "no overlap",
+                )
                 .with_fix(fix),
             );
         }
@@ -248,11 +261,16 @@ pub fn overlap(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let covers: Vec<&ViewItem> = view
         .items
         .iter()
-        .filter(|i| i.painted && i.opaque && !i.is_mask && !i.allow_overlap && !view.covers_frame(i))
+        .filter(|i| {
+            i.painted && i.opaque && !i.is_mask && !i.allow_overlap && !view.covers_frame(i)
+        })
         .collect();
     for &target in &guarded {
         for &cover in &covers {
-            if cover.z <= target.z || cover.id == target.id || guarded_ids.contains(cover.id.as_str()) {
+            if cover.z <= target.z
+                || cover.id == target.id
+                || guarded_ids.contains(cover.id.as_str())
+            {
                 continue;
             }
             let run = longest_run(&runs(count, |idx| {
@@ -284,7 +302,10 @@ pub fn overlap(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 .with_other(&cover.id)
                 .with_span(sec(view.times[run.from]), sec(view.times[run.to]))
                 .with_bbox(round_box(inter))
-                .with_measured(format!("{}s hidden", sec(run.length as f64 / view.fps)), "not hidden")
+                .with_measured(
+                    format!("{}s hidden", sec(run.length as f64 / view.fps)),
+                    "not hidden",
+                )
                 .with_fix(FixSpec::hint(format!(
                     "Move {} below {} in the layer order, move it aside, or set allowOverlap.",
                     ctx.format_item_name(Some(&cover.name)),
@@ -329,7 +350,9 @@ pub fn overlap(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
             format!("{}% cut off", ((1.0 - share) * 100.0).round() as i32),
             "fully shown at rest",
         )
-        .with_fix(FixSpec::hint("Make the group or mask larger, or move the layer inside it."));
+        .with_fix(FixSpec::hint(
+            "Make the group or mask larger, or move the layer inside it.",
+        ));
         if let Some(cid) = clip_id {
             f = f.with_other(cid);
         }
@@ -407,9 +430,10 @@ pub fn safe_zone(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         } else {
             0.0
         };
-        let placed = view.tweens_of(&item.id).iter().any(|tw| {
-            tw.kind == "custom" && tw.keys.iter().any(|k| k == "x" || k == "y")
-        });
+        let placed = view
+            .tweens_of(&item.id)
+            .iter()
+            .any(|tw| tw.kind == "custom" && tw.keys.iter().any(|k| k == "x" || k == "y"));
 
         let fix = if !fits {
             FixSpec::hint(format!(
@@ -499,20 +523,25 @@ pub fn centered_run(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     }
     let start = sec(longest[0].start);
     let end = sec(longest.last().unwrap().end);
-    vec![Finding::new(
-        "centered_run",
-        Severity::Warn,
-        format!(
-            "Everything is centered in {} sections in a row ({start}s to {end}s) in \"{}\".",
-            longest.len(),
-            view.scene_name
-        ),
-    )
-    .with_span(start, end)
-    .with_measured(format!("{} sections centered", longest.len()), "at most 2 in a row")
-    .with_fix(FixSpec::hint(
-        "Left-align or offset one section's text to give the layout a direction.",
-    ))]
+    vec![
+        Finding::new(
+            "centered_run",
+            Severity::Warn,
+            format!(
+                "Everything is centered in {} sections in a row ({start}s to {end}s) in \"{}\".",
+                longest.len(),
+                view.scene_name
+            ),
+        )
+        .with_span(start, end)
+        .with_measured(
+            format!("{} sections centered", longest.len()),
+            "at most 2 in a row",
+        )
+        .with_fix(FixSpec::hint(
+            "Left-align or offset one section's text to give the layout a direction.",
+        )),
+    ]
 }
 
 fn is_card_shape(item: &ViewItem) -> bool {
@@ -674,9 +703,9 @@ pub fn glow_blob_pill(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
     let s = view.scale_of();
     let frame_a = view.frame_area();
     let glow = view.items.iter().find(|i| {
-        i.shadow.as_ref().is_some_and(|sh| {
-            sh.blur >= 16.0 * s && sh.x.abs() <= 4.0 * s && sh.y.abs() <= 4.0 * s
-        })
+        i.shadow
+            .as_ref()
+            .is_some_and(|sh| sh.blur >= 16.0 * s && sh.x.abs() <= 4.0 * s && sh.y.abs() <= 4.0 * s)
     });
     let blob = view.items.iter().find(|i| {
         if i.is_mask {
@@ -792,7 +821,9 @@ pub fn covered_layer(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         let mut peak = 0.0_f32;
         for idx in 0..view.times.len() {
             let op = target.samples.opacity[idx];
-            if op >= 0.05 && intersection(view.visible_box_at(target, idx), view.frame_rect()).area() > 4.0 {
+            if op >= 0.05
+                && intersection(view.visible_box_at(target, idx), view.frame_rect()).area() > 4.0
+            {
                 seen.push(idx);
                 if op > peak {
                     peak = op;
@@ -839,11 +870,16 @@ pub fn covered_layer(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         let top = &view.items[top_z];
         let from = view.times[seen[0]];
         let to = view.times[*seen.last().unwrap()];
-        let is_overlay = matches!(target.kind.as_str(), "rectangle" | "ellipse" | "path" | "star")
-            && view.covers_frame(target)
+        let is_overlay = matches!(
+            target.kind.as_str(),
+            "rectangle" | "ellipse" | "path" | "star"
+        ) && view.covers_frame(target)
             && (target.blend_mode != "normal"
                 || target.paint_alpha.unwrap_or(1.0) < SOLID
-                || (view.tweens_of(&target.id).iter().any(|tw| tw.keys.iter().any(|k| k == "opacity"))
+                || (view
+                    .tweens_of(&target.id)
+                    .iter()
+                    .any(|tw| tw.keys.iter().any(|k| k == "opacity"))
                     && seen.len() as f64 / view.fps <= 2.0));
         findings.push(
             Finding::new(
@@ -1022,7 +1058,10 @@ pub fn cut_off_at_rest(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
 
     for item in important {
         let problem_at = |idx: usize| -> Option<(f64, &'static str, f64, f64, Rect)> {
-            if !picture_shown(item, idx) || !at_full_opacity(item, idx) || covered_at(view, item, idx) {
+            if !picture_shown(item, idx)
+                || !at_full_opacity(item, idx)
+                || covered_at(view, item, idx)
+            {
                 return None;
             }
             let b = view.visible_box_at(item, idx);

@@ -360,9 +360,10 @@ impl ColorFontTables {
     /// Returns true if `glyph_id` is only defined in `COLR` v1 (not supported).
     pub fn is_unsupported_colr_v1(&self, glyph_id: u16) -> bool {
         if let Some(n) = self.num_glyphs
-            && glyph_id >= n {
-                return false;
-            }
+            && glyph_id >= n
+        {
+            return false;
+        }
         let Some(ref colr) = self.colr else {
             return false;
         };
@@ -381,32 +382,34 @@ impl ColorFontTables {
             return None;
         }
         if let Some(n) = self.num_glyphs
-            && glyph_id >= n {
-                return None;
-            }
+            && glyph_id >= n
+        {
+            return None;
+        }
         let clamped_ppem = ppem.clamp(1.0, f64::from(MAX_PNG_AXIS)).ceil();
         let mut last_error: Option<String> = None;
 
         if let Some(ref svg) = self.svg
-            && let Some(rec) = find_svg_record(svg, glyph_id) {
-                let raw_doc = &svg.bytes[rec.doc_at..rec.doc_at + rec.doc_len];
-                let doc_id = format!("{}:{}", rec.doc_at, rec.doc_len);
-                match decompress_svg_if_gzip(raw_doc)
-                    .and_then(|src| sanitize_color_glyph_svg(&src, glyph_id, metrics))
-                {
-                    Ok(sanitized) => {
-                        return Some(ColorGlyphData::Svg {
-                            document_id: doc_id,
-                            svg: sanitized.svg,
-                            x: sanitized.x,
-                            y: sanitized.y,
-                            width: sanitized.width,
-                            height: sanitized.height,
-                        });
-                    }
-                    Err(e) => last_error = Some(e.to_string()),
+            && let Some(rec) = find_svg_record(svg, glyph_id)
+        {
+            let raw_doc = &svg.bytes[rec.doc_at..rec.doc_at + rec.doc_len];
+            let doc_id = format!("{}:{}", rec.doc_at, rec.doc_len);
+            match decompress_svg_if_gzip(raw_doc)
+                .and_then(|src| sanitize_color_glyph_svg(&src, glyph_id, metrics))
+            {
+                Ok(sanitized) => {
+                    return Some(ColorGlyphData::Svg {
+                        document_id: doc_id,
+                        svg: sanitized.svg,
+                        x: sanitized.x,
+                        y: sanitized.y,
+                        width: sanitized.width,
+                        height: sanitized.height,
+                    });
                 }
+                Err(e) => last_error = Some(e.to_string()),
             }
+        }
 
         if let Some(ref cbdt) = self.cbdt {
             match cbdt_glyph(cbdt, glyph_id, metrics.units_per_em, clamped_ppem) {
@@ -425,9 +428,10 @@ impl ColorFontTables {
         }
 
         if let Some(ref colr) = self.colr
-            && let Some(layers) = colr_v0_glyph(colr, glyph_id) {
-                return Some(ColorGlyphData::Layers { layers });
-            }
+            && let Some(layers) = colr_v0_glyph(colr, glyph_id)
+        {
+            return Some(ColorGlyphData::Layers { layers });
+        }
 
         if self.is_unsupported_colr_v1(glyph_id) {
             return Some(ColorGlyphData::Unsupported {
@@ -580,9 +584,10 @@ fn parse_colr(
         let glyph_id = r.u16(at)?;
         let palette_index = r.u16(at + 2)?;
         if let Some(n) = num_glyphs
-            && glyph_id >= n {
-                return Err(fail_table("COLR layer glyph exceeds maxp"));
-            }
+            && glyph_id >= n
+        {
+            return Err(fail_table("COLR layer glyph exceeds maxp"));
+        }
         if palette_index != 0xffff && usize::from(palette_index) >= palette_len {
             return Err(fail_table("COLR palette index is out of range"));
         }
@@ -599,9 +604,7 @@ fn parse_colr(
         let glyph_id = r.u16(at)?;
         let first_layer = r.u16(at + 2)?;
         let count = r.u16(at + 4)?;
-        if i32::from(glyph_id) <= prev_glyph
-            || num_glyphs.is_some_and(|n| glyph_id >= n)
-        {
+        if i32::from(glyph_id) <= prev_glyph || num_glyphs.is_some_and(|n| glyph_id >= n) {
             return Err(fail_table("COLR base glyph records are invalid"));
         }
         if usize::from(first_layer) + usize::from(count) > layer_count {
@@ -635,7 +638,9 @@ fn parse_colr(
         if base_list_off != 0 {
             let count = r.u32(base_list_off)? as usize;
             if count > 65_536 {
-                return Err(fail_table("COLR version 1 has too many base glyph paint records"));
+                return Err(fail_table(
+                    "COLR version 1 has too many base glyph paint records",
+                ));
             }
             let records_at = base_list_off + 4;
             r.check(records_at, count * 6)?;
@@ -644,9 +649,7 @@ fn parse_colr(
                 let at = records_at + i * 6;
                 let glyph_id = r.u16(at)?;
                 let paint_off = r.u32(at + 2)? as usize;
-                if i32::from(glyph_id) <= prior_glyph
-                    || num_glyphs.is_some_and(|n| glyph_id >= n)
-                {
+                if i32::from(glyph_id) <= prior_glyph || num_glyphs.is_some_and(|n| glyph_id >= n) {
                     return Err(fail_table("COLR version 1 base glyph IDs are invalid"));
                 }
                 if paint_off < 4 + count * 6 {
@@ -788,7 +791,9 @@ fn parse_cbdt(
                 || last > end_glyph
                 || i32::from(first) <= prev_end
             {
-                return Err(fail_table("CBLC index subtable ranges overlap or exceed strike"));
+                return Err(fail_table(
+                    "CBLC index subtable ranges overlap or exceed strike",
+                ));
             }
             let sub_at = array_offset
                 .checked_add(additional)
@@ -797,9 +802,10 @@ fn parse_cbdt(
                 return Err(fail_table("CBLC index subtable offset is invalid"));
             }
             if let Some(&(_, _, prev_sub_at)) = index_records.last()
-                && sub_at <= prev_sub_at {
-                    return Err(fail_table("CBLC index subtable offsets are not increasing"));
-                }
+                && sub_at <= prev_sub_at
+            {
+                return Err(fail_table("CBLC index subtable offsets are not increasing"));
+            }
             index_records.push((first, last, sub_at));
             prev_end = i32::from(last);
         }
@@ -873,9 +879,7 @@ fn parse_cbdt(
                             return Err(fail_table("CBLC sparse glyph pairs are not monotonic"));
                         }
                         if i < count
-                            && (gid < first
-                                || gid > last
-                                || num_glyphs.is_some_and(|n| gid >= n))
+                            && (gid < first || gid > last || num_glyphs.is_some_and(|n| gid >= n))
                         {
                             return Err(fail_table("CBLC sparse glyph ID is out of range"));
                         }
@@ -918,7 +922,9 @@ fn parse_cbdt(
 
             let supported_image = matches!(image_format, 17..=19);
             if image_format == 19 && shared_metrics.is_none() {
-                return Err(fail_table("CBDT image format 19 requires shared CBLC metrics"));
+                return Err(fail_table(
+                    "CBDT image format 19 requires shared CBLC metrics",
+                ));
             }
 
             let mut entries = Vec::with_capacity(raw_entries.len());
@@ -1076,9 +1082,8 @@ fn parse_sbix(bytes: &[u8], num_glyphs: Option<u16>) -> Result<SbixTableData, Te
         return Err(fail_table("invalid sbix strike count"));
     }
     r.check(8, strike_count * 4)?;
-    let num_glyphs = usize::from(
-        num_glyphs.ok_or_else(|| fail_table("sbix requires maxp glyph count"))?,
-    );
+    let num_glyphs =
+        usize::from(num_glyphs.ok_or_else(|| fail_table("sbix requires maxp glyph count"))?);
 
     let mut offsets = Vec::with_capacity(strike_count);
     let mut previous = 8 + strike_count * 4 - 1;
@@ -1226,7 +1231,9 @@ pub fn decompress_svg_if_gzip(bytes: &[u8]) -> Result<String, TextError> {
             bytes[bytes.len() - 1],
         ]) as usize;
         if trailer_size > MAX_SVG_BYTES {
-            return Err(fail_svg("compressed color glyph exceeds decompression limit"));
+            return Err(fail_svg(
+                "compressed color glyph exceeds decompression limit",
+            ));
         }
         let mut decoder = GzDecoder::new(bytes);
         let mut out = Vec::with_capacity(trailer_size.min(64 * 1024));
@@ -1345,24 +1352,36 @@ fn is_presentation_attr(key: &str) -> bool {
 
 fn is_allowed_element_attr(elem: &str, key: &str) -> bool {
     match elem {
-        "svg" => is_presentation_attr(key) || matches!(key, "id" | "transform" | "overflow" | "version"),
+        "svg" => {
+            is_presentation_attr(key) || matches!(key, "id" | "transform" | "overflow" | "version")
+        }
         "defs" => key == "id",
         "g" => is_presentation_attr(key) || matches!(key, "id" | "transform"),
         "use" => {
             is_presentation_attr(key)
-                || matches!(key, "id" | "transform" | "x" | "y" | "width" | "height" | "href" | "xlink:href")
+                || matches!(
+                    key,
+                    "id" | "transform" | "x" | "y" | "width" | "height" | "href" | "xlink:href"
+                )
         }
         "path" => is_presentation_attr(key) || matches!(key, "id" | "transform" | "d"),
         "rect" => {
             is_presentation_attr(key)
-                || matches!(key, "id" | "transform" | "x" | "y" | "width" | "height" | "rx" | "ry")
+                || matches!(
+                    key,
+                    "id" | "transform" | "x" | "y" | "width" | "height" | "rx" | "ry"
+                )
         }
-        "circle" => is_presentation_attr(key) || matches!(key, "id" | "transform" | "cx" | "cy" | "r"),
+        "circle" => {
+            is_presentation_attr(key) || matches!(key, "id" | "transform" | "cx" | "cy" | "r")
+        }
         "ellipse" => {
-            is_presentation_attr(key) || matches!(key, "id" | "transform" | "cx" | "cy" | "rx" | "ry")
+            is_presentation_attr(key)
+                || matches!(key, "id" | "transform" | "cx" | "cy" | "rx" | "ry")
         }
         "line" => {
-            is_presentation_attr(key) || matches!(key, "id" | "transform" | "x1" | "y1" | "x2" | "y2")
+            is_presentation_attr(key)
+                || matches!(key, "id" | "transform" | "x1" | "y1" | "x2" | "y2")
         }
         "polyline" | "polygon" => {
             is_presentation_attr(key) || matches!(key, "id" | "transform" | "points")
@@ -1420,7 +1439,9 @@ fn is_glyph_id_name(id: &str) -> bool {
 fn parse_svg_number(value: &str, path: &str) -> Result<f64, TextError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err(fail_svg(format!("{path} must use plain SVG design-unit numbers")));
+        return Err(fail_svg(format!(
+            "{path} must use plain SVG design-unit numbers"
+        )));
     }
     let n: f64 = trimmed
         .parse()
@@ -1582,7 +1603,9 @@ fn extract_url_references(value: &str, attr: &str, path: &str) -> Result<Vec<Svg
             )));
         };
         if !is_safe_id(id) {
-            return Err(fail_svg(format!("{path} contains an invalid URL target ID")));
+            return Err(fail_svg(format!(
+                "{path} contains an invalid URL target ID"
+            )));
         }
         refs.push(SvgRef {
             id: id.to_string(),
@@ -1663,7 +1686,9 @@ fn validate_attr_value(elem: &str, name: &str, value: &str, path: &str) -> Resul
             if trimmed != "none" {
                 let refs = extract_url_references(trimmed, name, path)?;
                 if refs.len() != 1 {
-                    return Err(fail_svg(format!("{path} must be none or a local clip path")));
+                    return Err(fail_svg(format!(
+                        "{path} must be none or a local clip path"
+                    )));
                 }
             }
         }
@@ -1686,7 +1711,9 @@ fn validate_attr_value(elem: &str, name: &str, value: &str, path: &str) -> Resul
             };
             let n: f64 = num_str.parse().unwrap_or(f64::NAN);
             if !(0.0..=max_v).contains(&n) {
-                return Err(fail_svg(format!("{path} must be from 0 to 1 or 0% to 100%")));
+                return Err(fail_svg(format!(
+                    "{path} must be from 0 to 1 or 0% to 100%"
+                )));
             }
         }
         "x" | "y" | "width" | "height" | "rx" | "ry" | "cx" | "cy" | "r" | "x1" | "y1" | "x2"
@@ -1699,13 +1726,17 @@ fn validate_attr_value(elem: &str, name: &str, value: &str, path: &str) -> Resul
                 );
             validate_number_list(value, path, grad_coord, 1)?;
             if let Ok(n) = value.trim().parse::<f64>() {
-                if matches!(name, "opacity" | "fill-opacity" | "stroke-opacity" | "stop-opacity")
-                    && !(0.0..=1.0).contains(&n)
+                if matches!(
+                    name,
+                    "opacity" | "fill-opacity" | "stroke-opacity" | "stop-opacity"
+                ) && !(0.0..=1.0).contains(&n)
                 {
                     return Err(fail_svg(format!("{path} must be from 0 to 1")));
                 }
-                if matches!(name, "width" | "height" | "rx" | "ry" | "r" | "fr" | "stroke-width")
-                    && n < 0.0
+                if matches!(
+                    name,
+                    "width" | "height" | "rx" | "ry" | "r" | "fr" | "stroke-width"
+                ) && n < 0.0
                 {
                     return Err(fail_svg(format!("{path} cannot be negative")));
                 }
@@ -1738,12 +1769,16 @@ fn validate_attr_value(elem: &str, name: &str, value: &str, path: &str) -> Resul
         }
         "visibility" => {
             if !matches!(value, "visible" | "hidden" | "collapse") {
-                return Err(fail_svg(format!("{path} has an unsupported visibility value")));
+                return Err(fail_svg(format!(
+                    "{path} has an unsupported visibility value"
+                )));
             }
         }
         "overflow" => {
             if !matches!(value, "visible" | "hidden") {
-                return Err(fail_svg(format!("{path} has an unsupported overflow value")));
+                return Err(fail_svg(format!(
+                    "{path} has an unsupported overflow value"
+                )));
             }
         }
         "vector-effect" => {
@@ -1756,7 +1791,9 @@ fn validate_attr_value(elem: &str, name: &str, value: &str, path: &str) -> Resul
                 .chars()
                 .all(|c| c.is_ascii_alphabetic() || c == ' ' || c == '-')
             {
-                return Err(fail_svg(format!("{path} has an unsupported presentation value")));
+                return Err(fail_svg(format!(
+                    "{path} has an unsupported presentation value"
+                )));
             }
         }
         "href" | "xlink:href" => {
@@ -1768,10 +1805,9 @@ fn validate_attr_value(elem: &str, name: &str, value: &str, path: &str) -> Resul
             }
         }
         "color" => validate_color(value, path, false)?,
-        "version"
-            if !matches!(value, "1.1" | "1.2") => {
-                return Err(fail_svg(format!("{path} must be 1.1 or 1.2")));
-            }
+        "version" if !matches!(value, "1.1" | "1.2") => {
+            return Err(fail_svg(format!("{path} must be 1.1 or 1.2")));
+        }
         _ => {}
     }
     Ok(())
@@ -1788,7 +1824,9 @@ pub fn sanitize_color_glyph_svg(
         return Err(fail_svg("source exceeds 8 MB limit"));
     }
     let lower = source.to_ascii_lowercase();
-    if lower.contains("<!doctype") || lower.contains("<!entity") || lower.contains("<?xml-stylesheet")
+    if lower.contains("<!doctype")
+        || lower.contains("<!entity")
+        || lower.contains("<?xml-stylesheet")
     {
         return Err(fail_svg(
             "DOCTYPE, entities, and XML stylesheets are not allowed",
@@ -1882,10 +1920,9 @@ pub fn sanitize_color_glyph_svg(
                 let mut found = extract_url_references(attr.value(), &key, &path)?;
                 node_refs.append(&mut found);
             }
-            if key == "id"
-                && ids.insert(attr.value().to_string(), node.id()).is_some() {
-                    return Err(fail_svg(format!("duplicate ID {}", attr.value())));
-                }
+            if key == "id" && ids.insert(attr.value().to_string(), node.id()).is_some() {
+                return Err(fail_svg(format!("duplicate ID {}", attr.value())));
+            }
             attrs.push((key, attr.value().to_string()));
         }
         attrs_map.insert(node.id(), attrs);
@@ -1895,7 +1932,15 @@ pub fn sanitize_color_glyph_svg(
 
         for child in node.children() {
             if child.is_element() {
-                visit(child, root_id, depth + 1, elem_count, ids, attrs_map, refs_map)?;
+                visit(
+                    child,
+                    root_id,
+                    depth + 1,
+                    elem_count,
+                    ids,
+                    attrs_map,
+                    refs_map,
+                )?;
             } else if child.is_text() {
                 if child.text().is_some_and(|t| !t.trim().is_empty()) {
                     return Err(fail_svg(format!("<{name}> contains text content")));
@@ -1903,7 +1948,9 @@ pub fn sanitize_color_glyph_svg(
             } else if child.is_comment() {
                 // Comments are inert and omitted.
             } else {
-                return Err(fail_svg(format!("<{name}> contains unsupported XML content")));
+                return Err(fail_svg(format!(
+                    "<{name}> contains unsupported XML content"
+                )));
             }
         }
         Ok(())
@@ -1947,7 +1994,9 @@ pub fn sanitize_color_glyph_svg(
             && anc.id() != root.id()
             && anc.attribute("id").is_some_and(is_glyph_id_name)
         {
-            return Err(fail_svg("selected glyph is nested inside a different glyph"));
+            return Err(fail_svg(
+                "selected glyph is nested inside a different glyph",
+            ));
         }
     }
     let mut glyph_elements = Vec::new();
@@ -2039,9 +2088,9 @@ pub fn sanitize_color_glyph_svg(
                 let elem = doc.get_node(nid).unwrap();
                 if let Some(nested_refs) = refs_map.get(&nid) {
                     for nr in nested_refs {
-                        let tgt_id = *ids
-                            .get(&nr.id)
-                            .ok_or_else(|| fail_svg(format!("reference #{} does not exist", nr.id)))?;
+                        let tgt_id = *ids.get(&nr.id).ok_or_else(|| {
+                            fail_svg(format!("reference #{} does not exist", nr.id))
+                        })?;
                         let tgt = doc.get_node(tgt_id).unwrap();
                         if is_glyph_id_name(&nr.id) {
                             return Err(fail_svg("glyphs cannot be dependencies"));
@@ -2181,16 +2230,27 @@ fn validate_ref_target(src: &str, r: &SvgRef, tgt: &str) -> Result<(), TextError
             "use" => {
                 if !matches!(
                     tgt,
-                    "g" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "use"
+                    "g" | "path"
+                        | "rect"
+                        | "circle"
+                        | "ellipse"
+                        | "line"
+                        | "polyline"
+                        | "polygon"
+                        | "use"
                 ) {
                     return Err(fail_svg(format!("use references unsupported <{tgt}>")));
                 }
             }
             "linearGradient" if tgt != "linearGradient" => {
-                return Err(fail_svg("gradient href must reference the same gradient type"));
+                return Err(fail_svg(
+                    "gradient href must reference the same gradient type",
+                ));
             }
             "radialGradient" if tgt != "radialGradient" => {
-                return Err(fail_svg("gradient href must reference the same gradient type"));
+                return Err(fail_svg(
+                    "gradient href must reference the same gradient type",
+                ));
             }
             "linearGradient" | "radialGradient" => {}
             _ => return Err(fail_svg(format!("href is unsupported on <{src}>"))),
@@ -2220,7 +2280,9 @@ fn collect_subtree_ids<'a>(node: Node<'a, 'a>, omit_defs: bool, out: &mut Vec<ro
 }
 
 fn has_strict_ancestor(node: Node<'_, '_>, possible_ancestor: Node<'_, '_>) -> bool {
-    node.ancestors().skip(1).any(|a| a.id() == possible_ancestor.id())
+    node.ancestors()
+        .skip(1)
+        .any(|a| a.id() == possible_ancestor.id())
 }
 
 fn is_descendant_or_self(node: Node<'_, '_>, ancestor: Node<'_, '_>) -> bool {
@@ -2276,7 +2338,8 @@ fn open_tag(out: &mut String, name: &str, attrs: Option<&Vec<(String, String)>>)
     out.push('<');
     out.push_str(name);
     if let Some(list) = attrs {
-        let ordered: BTreeMap<&str, &str> = list.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let ordered: BTreeMap<&str, &str> =
+            list.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         for (k, v) in ordered {
             out.push(' ');
             out.push_str(k);
@@ -2302,8 +2365,8 @@ fn serialize_subtree<'a>(
     }
     let attrs = attrs_map.get(&node.id());
     if name == "use" {
-        let has_href = attrs
-            .is_some_and(|a| a.iter().any(|(k, _)| k == "href" || k == "xlink:href"));
+        let has_href =
+            attrs.is_some_and(|a| a.iter().any(|(k, _)| k == "href" || k == "xlink:href"));
         if !has_href {
             return Err(fail_svg("use elements must have a local href"));
         }
@@ -2313,8 +2376,8 @@ fn serialize_subtree<'a>(
         if !has_id {
             return Err(fail_svg(format!("{name} elements need an ID")));
         }
-        let has_href = attrs
-            .is_some_and(|a| a.iter().any(|(k, _)| k == "href" || k == "xlink:href"));
+        let has_href =
+            attrs.is_some_and(|a| a.iter().any(|(k, _)| k == "href" || k == "xlink:href"));
         let stop_count = node
             .children()
             .filter(|c| c.is_element() && c.tag_name().name() == "stop")

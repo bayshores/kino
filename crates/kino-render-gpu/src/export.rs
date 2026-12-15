@@ -17,20 +17,19 @@ use kino_schema::{Document, VideoEncoder, VideoQuality};
 use kino_text::FontRegistry;
 use serde::{Deserialize, Serialize};
 
-use crate::{FfmpegPipeConfig, RenderError};
 use crate::ffmpeg_pipe::{
-    AUDIT_THUMB_BYTES, AuditExpectation, AudioMuxInput, FfmpegPipeEncoder, FrameRenderer,
+    AUDIT_THUMB_BYTES, AudioMuxInput, AuditExpectation, FfmpegPipeEncoder, FrameRenderer,
     Mp4CodecChoice, OutputAuditReport, PipeEncodeSpec, PipeQuality, PipeVideoFormat,
     PreviewFastSpec, RenderCredit, RgbaFrameBuffer, SegmentCache, concat_segments,
     export_segment_plan, extract_caption_events, frame_reference, inspect_rendered_output,
-    seconds_left, segments_apply, write_caption_sidecars, write_credits_sidecar,
-    write_still_image,
+    seconds_left, segments_apply, write_caption_sidecars, write_credits_sidecar, write_still_image,
 };
 use crate::gif_codec::{GifEncodeOptions, encode_gif_streaming};
 use crate::lottie::{LottieExportOptions, LottieImageDpi, write_lottie_file};
 use crate::zip_export::{
     ZipFileEntry, archive_files, export_png_sequence_dir, export_png_sequence_zip,
 };
+use crate::{FfmpegPipeConfig, RenderError};
 
 /// Active render progress snapshots are emitted at most 4x/sec (every 250ms).
 pub const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(250);
@@ -272,7 +271,12 @@ impl ExportProgressTracker {
         };
         st.snapshot.elapsed_ms = st.started_at.elapsed().as_millis() as u64;
         st.snapshot.eta_seconds = st.drawing_started_at.and_then(|ds| {
-            seconds_left(now.duration_since(ds), st.drawing_from_frame, completed, total)
+            seconds_left(
+                now.duration_since(ds),
+                st.drawing_from_frame,
+                completed,
+                total,
+            )
         });
         st.last_emit = Some(now);
         st.emit_count += 1;
@@ -539,11 +543,7 @@ pub fn resolve_export_geometry(
 }
 
 /// Compute exact frame timestamps for a scene export (`exportFrameTimes`).
-pub fn compute_frame_times(
-    scene_duration: f64,
-    fps: f64,
-    options: &ExportOptions,
-) -> Vec<f64> {
+pub fn compute_frame_times(scene_duration: f64, fps: f64, options: &ExportOptions) -> Vec<f64> {
     if options.format.is_still() {
         let t = options
             .still_time
@@ -728,9 +728,7 @@ where
                     job.options.playback_direction != PlaybackDirection::Normal,
                 );
 
-            if use_segments
-                && let Some(cache_dir) = &job.options.segment_cache_dir
-            {
+            if use_segments && let Some(cache_dir) = &job.options.segment_cache_dir {
                 let cache = SegmentCache::new(cache_dir, job.options.segment_cache_max_bytes);
                 let plan = export_segment_plan(total_frames, fps);
                 total_segments = plan.len();
@@ -797,12 +795,8 @@ where
                     seg_paths.push(committed);
                 }
 
-                job.progress.update_progress(
-                    ExportStage::Encode,
-                    total_frames,
-                    total_frames,
-                    true,
-                );
+                job.progress
+                    .update_progress(ExportStage::Encode, total_frames, total_frames, true);
                 concat_segments(
                     &runtime.ffmpeg,
                     &seg_paths,
@@ -812,7 +806,8 @@ where
             } else {
                 let mut spec = match pipe_fmt {
                     PipeVideoFormat::Mp4 => {
-                        let mut s = PipeEncodeSpec::mp4(width, height, fps, &job.options.output_path);
+                        let mut s =
+                            PipeEncodeSpec::mp4(width, height, fps, &job.options.output_path);
                         s.mp4_codec = Mp4CodecChoice::from_video_encoder(
                             job.options.video_encoder,
                             runtime.ffmpeg.prefer_videotoolbox,
@@ -880,12 +875,8 @@ where
                     job.progress
                         .update_progress(ExportStage::Render, i + 1, total_frames, false);
                 }
-                job.progress.update_progress(
-                    ExportStage::Encode,
-                    total_frames,
-                    total_frames,
-                    true,
-                );
+                job.progress
+                    .update_progress(ExportStage::Encode, total_frames, total_frames, true);
                 let stats = enc.finish()?;
 
                 if want_audit {
@@ -908,7 +899,10 @@ where
                         },
                     )?;
                     if !report.ok {
-                        warnings.push("post-export output audit reported one or more failed checks".to_string());
+                        warnings.push(
+                            "post-export output audit reported one or more failed checks"
+                                .to_string(),
+                        );
                     }
                     audit_report = Some(report);
                 }
@@ -932,12 +926,8 @@ where
     // Write optional `.credits.json` and `.srt` / `.vtt` sidecars.
     let mut sidecars = Vec::new();
     if !job.options.credits.is_empty() || job.options.write_captions {
-        job.progress.update_progress(
-            ExportStage::Sidecars,
-            total_frames,
-            total_frames,
-            true,
-        );
+        job.progress
+            .update_progress(ExportStage::Sidecars, total_frames, total_frames, true);
     }
     if !job.options.credits.is_empty()
         && let Some(cpath) = write_credits_sidecar(
@@ -986,8 +976,7 @@ fn spawn_pipe_with_fallback(
     match FfmpegPipeEncoder::spawn(config, spec) {
         Ok(enc) => Ok(enc),
         Err(err)
-            if spec.format == PipeVideoFormat::Mp4
-                && spec.mp4_codec != Mp4CodecChoice::Libx264 =>
+            if spec.format == PipeVideoFormat::Mp4 && spec.mp4_codec != Mp4CodecChoice::Libx264 =>
         {
             let mut sw = spec.clone();
             sw.mp4_codec = Mp4CodecChoice::Libx264;
@@ -997,7 +986,12 @@ fn spawn_pipe_with_fallback(
     }
 }
 
-fn stable_scene_fingerprint(scene: &kino_schema::Scene, width: u32, height: u32, fps: f64) -> String {
+fn stable_scene_fingerprint(
+    scene: &kino_schema::Scene,
+    width: u32,
+    height: u32,
+    fps: f64,
+) -> String {
     let serialized = serde_json::to_string(scene).unwrap_or_default();
     let mut hash: u64 = 0xcbf29ce484222325;
     for b in serialized.as_bytes() {
@@ -1115,13 +1109,18 @@ impl ExportBatch {
                             .output_path
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| format!("{}.{}", job.id, artifact.format.extension()));
+                            .unwrap_or_else(|| {
+                                format!("{}.{}", job.id, artifact.format.extension())
+                            });
                         bundle_entries.push(ZipFileEntry {
                             name,
                             path: artifact.output_path.clone(),
                         });
                     }
-                    outcomes.insert(job.id.clone(), BatchJobOutcome::Completed(Box::new(artifact)));
+                    outcomes.insert(
+                        job.id.clone(),
+                        BatchJobOutcome::Completed(Box::new(artifact)),
+                    );
                 }
                 Err(e) => {
                     if job.cancellation.is_cancelled() || self.cancellation.is_cancelled() {
@@ -1137,7 +1136,11 @@ impl ExportBatch {
             && !bundle_entries.is_empty()
             && !self.cancellation.is_cancelled()
         {
-            let stats = archive_files(&bundle_entries, zip_path, Some(self.cancellation.as_atomic()))?;
+            let stats = archive_files(
+                &bundle_entries,
+                zip_path,
+                Some(self.cancellation.as_atomic()),
+            )?;
             Some(stats.output_path)
         } else {
             None
@@ -1240,8 +1243,7 @@ mod tests {
         let (doc, sid) = sample_doc();
         let runtime = ExportRuntime::default();
 
-        let mut batch = ExportBatch::new("batch-1")
-            .with_bundle_zip(guard.0.join("bundle.zip"));
+        let mut batch = ExportBatch::new("batch-1").with_bundle_zip(guard.0.join("bundle.zip"));
 
         let mut png_opts = ExportOptions::mp4(guard.0.join("still.png"));
         png_opts.format = ExportOutputFormat::Png;
@@ -1265,7 +1267,12 @@ mod tests {
         let mut lottie_opts = ExportOptions::mp4(guard.0.join("scene.json"));
         lottie_opts.format = ExportOutputFormat::Lottie;
         lottie_opts.fps = Some(12.0);
-        batch.push_job(ExportJob::new("j-lottie", Arc::clone(&doc), &sid, lottie_opts));
+        batch.push_job(ExportJob::new(
+            "j-lottie",
+            Arc::clone(&doc),
+            &sid,
+            lottie_opts,
+        ));
 
         let res = batch
             .run_all(&runtime, |_job| {

@@ -10,7 +10,7 @@ use kino_platform::{HelperDiscovery, HelperKind};
 use kino_store::read_runtime_file;
 use serde::{Deserialize, Serialize};
 
-use crate::setup::{is_kino_skill_dir, SingleClient};
+use crate::setup::{SingleClient, is_kino_skill_dir};
 
 const MIN_NODE_MAJOR: u64 = 22;
 
@@ -556,9 +556,7 @@ fn client_has_kino_mcp(client: SingleClient, home: &Path) -> bool {
                 })
                 .unwrap_or(false)
         }
-        SingleClient::Codex => text
-            .lines()
-            .any(|line| line.trim() == "[mcp_servers.kino]"),
+        SingleClient::Codex => text.lines().any(|line| line.trim() == "[mcp_servers.kino]"),
     }
 }
 

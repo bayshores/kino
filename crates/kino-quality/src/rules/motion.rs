@@ -11,9 +11,8 @@ use kino_schema::VideoType;
 use serde_json::json;
 
 use crate::check_view::{
-    area, at_full_opacity, box_at, fill_colors_at, hex_rgba, longest_run, luminance,
-    never_shown, paint_colors, recommended_hold, runs, sec, CheckView, MotionGroup, ViewItem,
-    FADE_KEYS,
+    CheckView, FADE_KEYS, MotionGroup, ViewItem, area, at_full_opacity, box_at, fill_colors_at,
+    hex_rgba, longest_run, luminance, never_shown, paint_colors, recommended_hold, runs, sec,
 };
 use crate::types::{
     CheckContext, Finding, FixSpec, Rect, SampleRun, Severity, TweenChange, ViewTween,
@@ -54,7 +53,8 @@ pub fn is_slow_push(view: &CheckView, item: &ViewItem, tw: &ViewTween) -> bool {
     let first = view.frame_at(tw.start);
     let last = view.frame_at(tw.end);
     let frame_a = view.frame_area();
-    let covers = |i: usize| on_screen(view, box_at(item, i)).area() / frame_a >= SLOW_PUSH_COVER - 1e-9;
+    let covers =
+        |i: usize| on_screen(view, box_at(item, i)).area() / frame_a >= SLOW_PUSH_COVER - 1e-9;
     if item.role.as_deref() != Some("background") && !(covers(first) && covers(last)) {
         return false;
     }
@@ -269,7 +269,9 @@ pub fn spring_on_fade(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
                 why: None,
             }
         } else {
-            FixSpec::hint("Split it: keep the spring on the move or scale, and fade with Smooth easing separately.")
+            FixSpec::hint(
+                "Split it: keep the spring on the move or scale, and fade with Smooth easing separately.",
+            )
         };
         findings.push(
             Finding::new(
@@ -278,7 +280,11 @@ pub fn spring_on_fade(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
                 format!(
                     "{} {}: \"{}\" uses {} easing on {}.",
                     ctx.format_item_name(Some(&item.name)),
-                    if fades { "flickers" } else { "shoots past its color" },
+                    if fades {
+                        "flickers"
+                    } else {
+                        "shoots past its color"
+                    },
                     tw.name,
                     tw.easing,
                     if fades { "opacity" } else { "color" }
@@ -342,7 +348,9 @@ pub fn easing_repeat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         };
         if item.kind == "text"
             || item.move_id.is_some()
-            || m.tween_indices.iter().all(|&i| view.tweens[i].move_id.is_some())
+            || m.tween_indices
+                .iter()
+                .all(|&i| view.tweens[i].move_id.is_some())
         {
             continue;
         }
@@ -401,11 +409,15 @@ pub fn easing_repeat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
 pub fn bouncy_layers(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut ids = Vec::new();
     for tw in &view.tweens {
-        if (matches!(tw.easing.as_str(), "bounce" | "elastic") || tw.wobbles) && moves_place(tw)
+        if (matches!(tw.easing.as_str(), "bounce" | "elastic") || tw.wobbles)
+            && moves_place(tw)
             && let Some(item) = view.item_by_id(&tw.item_id)
-                && !never_shown(item) && !view.is_perpetual(item) && !ids.contains(&item.id) {
-                    ids.push(item.id.clone());
-                }
+            && !never_shown(item)
+            && !view.is_perpetual(item)
+            && !ids.contains(&item.id)
+        {
+            ids.push(item.id.clone());
+        }
     }
     if ids.len() <= 1 {
         return Vec::new();
@@ -413,7 +425,10 @@ pub fn bouncy_layers(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let names = ids
         .iter()
         .take(4)
-        .filter_map(|id| view.item_by_id(id).map(|i| ctx.format_item_name(Some(&i.name))))
+        .filter_map(|id| {
+            view.item_by_id(id)
+                .map(|i| ctx.format_item_name(Some(&i.name)))
+        })
         .collect::<Vec<_>>()
         .join(", ");
     vec![Finding::new(
@@ -447,7 +462,10 @@ fn band_of(view: &CheckView, item: &ViewItem, m: &MotionGroup) -> (&'static str,
     if item.role.as_deref() == Some("logo") {
         return ("logo", 0.3, 2.0);
     }
-    if matches!(item.role.as_deref(), Some("hero" | "background" | "headline")) {
+    if matches!(
+        item.role.as_deref(),
+        Some("hero" | "background" | "headline")
+    ) {
         return ("hero", 0.5, 2.0);
     }
     if item.text.is_some() {
@@ -482,7 +500,9 @@ pub fn duration_band(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         if m.duration > 3.0
             || m.duration <= tol
             || m.tween_indices.iter().any(|&i| view.tweens[i].counter)
-            || m.tween_indices.iter().all(|&i| view.tweens[i].move_id.is_some())
+            || m.tween_indices
+                .iter()
+                .all(|&i| view.tweens[i].move_id.is_some())
             || m.tween_indices
                 .iter()
                 .all(|&i| view.tweens[i].preset.as_deref() == Some("whip"))
@@ -522,11 +542,13 @@ pub fn duration_band(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
             .iter()
             .map(|&i| &view.tweens[i])
             .filter(|tw| tw.duration > tol)
-            .all(|tw| !tw.keys.is_empty() && tw.keys.iter().all(|k| FADE_KEYS.contains(&k.as_str())));
+            .all(|tw| {
+                !tw.keys.is_empty() && tw.keys.iter().all(|k| FADE_KEYS.contains(&k.as_str()))
+            });
         let ends_on_cut = m.kind == "out"
-            && cut_times
-                .iter()
-                .any(|&ct| ct > 0.0 && (ct - (m.start + m.duration)).abs() <= 1.0 / view.fps + 1e-6);
+            && cut_times.iter().any(|&ct| {
+                ct > 0.0 && (ct - (m.start + m.duration)).abs() <= 1.0 / view.fps + 1e-6
+            });
         if m.duration < min_d && (fade_only || ends_on_cut) {
             continue;
         }
@@ -558,7 +580,11 @@ pub fn duration_band(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                     } else {
                         "move"
                     },
-                    if m.duration < min_d { "too quick" } else { "slow" }
+                    if m.duration < min_d {
+                        "too quick"
+                    } else {
+                        "slow"
+                    }
                 ),
             )
             .with_item(&item.id)
@@ -647,13 +673,11 @@ fn layer_staggers(view: &CheckView) -> Vec<Vec<MotionGroup>> {
             } else {
                 gap
             };
-            if gap <= 1e-6
-                || gap > 0.4 + 1e-6
-                || (gap - step).abs() > 1.0 / view.fps + 1e-6
-            {
+            if gap <= 1e-6 || gap > 0.4 + 1e-6 || (gap - step).abs() > 1.0 / view.fps + 1e-6 {
                 continue;
             }
-            if candidate.easing != last.easing || (candidate.duration - last.duration).abs() > 1e-6 {
+            if candidate.easing != last.easing || (candidate.duration - last.duration).abs() > 1e-6
+            {
                 continue;
             }
             group.push(candidate.clone());
@@ -731,17 +755,20 @@ pub fn stagger_long(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         let names = ids
             .iter()
             .take(4)
-            .filter_map(|id| view.item_by_id(id).map(|i| ctx.format_item_name(Some(&i.name))))
+            .filter_map(|id| {
+                view.item_by_id(id)
+                    .map(|i| ctx.format_item_name(Some(&i.name)))
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let mut changes = Vec::new();
         for (idx, motion) in group.iter().enumerate() {
             for &ti in &motion.tween_indices {
                 let tw = &view.tweens[ti];
-                let new_start =
-                    ((group[0].start + idx as f64 * gap + (tw.start - motion.start)) * 1000.0)
-                        .round()
-                        / 1000.0;
+                let new_start = ((group[0].start + idx as f64 * gap + (tw.start - motion.start))
+                    * 1000.0)
+                    .round()
+                    / 1000.0;
                 let mut props = BTreeMap::new();
                 props.insert("start".to_string(), json!(new_start));
                 changes.push(TweenChange {
@@ -793,7 +820,10 @@ pub fn stagger_order(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         if pair[1].start - pair[0].start > 0.5 || (pair[1].start - pair[0].start).abs() < 1e-4 {
             continue;
         }
-        let (Some(a), Some(b)) = (view.item_by_id(&pair[0].item_id), view.item_by_id(&pair[1].item_id)) else {
+        let (Some(a), Some(b)) = (
+            view.item_by_id(&pair[0].item_id),
+            view.item_by_id(&pair[1].item_id),
+        ) else {
             continue;
         };
         let (Some(ra), Some(rb)) = (rank_of(a.role.as_deref()), rank_of(b.role.as_deref())) else {
@@ -815,8 +845,13 @@ pub fn stagger_order(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 .with_item(&a.id)
                 .with_other(&b.id)
                 .with_time(sec(pair[0].start))
-                .with_measured("lower-priority role enters first", "entrances in role order")
-                .with_fix(FixSpec::hint("Bring the headline in before its subhead, body, or CTA.")),
+                .with_measured(
+                    "lower-priority role enters first",
+                    "entrances in role order",
+                )
+                .with_fix(FixSpec::hint(
+                    "Bring the headline in before its subhead, body, or CTA.",
+                )),
             );
             break;
         }
@@ -845,7 +880,10 @@ pub fn first_entrance(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
             continue;
         }
         if !first.tween_indices.is_empty()
-            && first.tween_indices.iter().all(|&ti| view.tweens[ti].move_id.is_some())
+            && first
+                .tween_indices
+                .iter()
+                .all(|&ti| view.tweens[ti].move_id.is_some())
         {
             continue;
         }
@@ -986,7 +1024,9 @@ fn parts_velocity(
 fn tween_travel(view: &CheckView, item: &ViewItem, tw: &ViewTween, radius: f64) -> [f64; 3] {
     let mut path = [0.0_f64; 3]; // place, size, turn
     let start_f = view.frame_at(tw.start);
-    let end_f = view.frame_at(tw.end).min(view.times.len().saturating_sub(1));
+    let end_f = view
+        .frame_at(tw.end)
+        .min(view.times.len().saturating_sub(1));
     for idx in start_f..end_f {
         let ch = parts_change(item, idx, idx + 1, radius);
         path[0] += ch[0].hypot(ch[1]);
@@ -1037,7 +1077,9 @@ pub fn speed_jump(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 .filter(|tw| {
                     touches(tw)
                         && !instant.contains(tw.id.as_str())
-                        && travel.get(tw.id.as_str()).is_some_and(|p| p[group_idx] > 1.0)
+                        && travel
+                            .get(tw.id.as_str())
+                            .is_some_and(|p| p[group_idx] > 1.0)
                 })
                 .collect();
             moves.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -1145,7 +1187,10 @@ pub fn judder(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         }
         let has_blur = view.effects.iter().any(|ef| {
             ef.item_id == item.id
-                && matches!(ef.effect.as_str(), "directional-blur" | "zoom-blur" | "spin-blur")
+                && matches!(
+                    ef.effect.as_str(),
+                    "directional-blur" | "zoom-blur" | "spin-blur"
+                )
         });
         if has_blur {
             continue;
@@ -1223,7 +1268,11 @@ pub fn held_static(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
                 .max((b.y0 - a.y0).abs())
                 .max((b.x1 - a.x1).abs())
                 .max((b.y1 - a.y1).abs());
-            let bar = if view.frame_share(b) >= 0.3 { 0.004 } else { 0.01 };
+            let bar = if view.frame_share(b) >= 0.3 {
+                0.004
+            } else {
+                0.01
+            };
             if moved * view.fps >= bar * diag {
                 return true;
             }
@@ -1243,8 +1292,8 @@ pub fn held_static(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
 
     let mut findings = Vec::new();
     let last_run = *still.last().unwrap();
-    let is_end_card = last_run.to == view.times.len() - 1
-        && (view.duration - view.times[last_run.from]) > 3.0;
+    let is_end_card =
+        last_run.to == view.times.len() - 1 && (view.duration - view.times[last_run.from]) > 3.0;
     if is_end_card {
         let from = view.times[last_run.from];
         let len = view.duration - from;
@@ -1257,12 +1306,20 @@ pub fn held_static(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
         findings.push(
             Finding::new(
                 "held_static",
-                if dead || frozen { Severity::Error } else { Severity::Warn },
+                if dead || frozen {
+                    Severity::Error
+                } else {
+                    Severity::Warn
+                },
                 format!(
                     "Nothing moves from {}s to the end ({}s){}: the video stalls on a frozen card.",
                     sec(from),
                     sec(len),
-                    if has_sound { "" } else { " and nothing is heard" }
+                    if has_sound {
+                        ""
+                    } else {
+                        " and nothing is heard"
+                    }
                 ),
             )
             .with_span(sec(from), sec(view.duration))
@@ -1294,10 +1351,16 @@ pub fn held_static(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
             )
             .with_span(sec(view.times[longest.from]), sec(view.times[longest.to]))
             .with_measured(
-                format!("{} still hold(s), longest {}s", rest.len(), sec(longest.length as f64 / view.fps)),
+                format!(
+                    "{} still hold(s), longest {}s",
+                    rest.len(),
+                    sec(longest.length as f64 / view.fps)
+                ),
                 "motion at least every 1.5s",
             )
-            .with_fix(FixSpec::hint("Add a subtle slow push, drift, or cut the hold shorter.")),
+            .with_fix(FixSpec::hint(
+                "Add a subtle slow push, drift, or cut the hold shorter.",
+            )),
         );
     }
     findings
@@ -1414,18 +1477,20 @@ pub fn no_rhythm(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     if !view.audio || view.rhythm.is_some() {
         return Vec::new();
     }
-    vec![Finding::new(
-        "no_rhythm",
-        Severity::Warn,
-        format!(
-            "\"{}\" has sound but no rhythm, so motion cannot be checked against the beat.",
-            view.scene_name
-        ),
-    )
-    .with_measured("none", "a declared beat")
-    .with_fix(FixSpec::hint(
-        "Set the project's rhythm {bpm, offset} to the music's tempo and first beat.",
-    ))]
+    vec![
+        Finding::new(
+            "no_rhythm",
+            Severity::Warn,
+            format!(
+                "\"{}\" has sound but no rhythm, so motion cannot be checked against the beat.",
+                view.scene_name
+            ),
+        )
+        .with_measured("none", "a declared beat")
+        .with_fix(FixSpec::hint(
+            "Set the project's rhythm {bpm, offset} to the music's tempo and first beat.",
+        )),
+    ]
 }
 
 /// `transitions_dense`: at most 2 large transitions per 6 beats (`rules/pacing.js`).
@@ -1443,7 +1508,10 @@ pub fn transitions_dense(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
             if view.is_perpetual(item) || m.duration <= 0.5 / view.fps {
                 return false;
             }
-            if m.tween_indices.iter().all(|&i| is_hold_drift(view, item, &view.tweens[i])) {
+            if m.tween_indices
+                .iter()
+                .all(|&i| is_hold_drift(view, item, &view.tweens[i]))
+            {
                 return false;
             }
             let largest = (0..view.times.len())
@@ -1458,7 +1526,10 @@ pub fn transitions_dense(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
     let mut seen_moves: HashSet<String> = HashSet::new();
     let mut starts: Vec<(f64, String)> = Vec::new();
     for m in big {
-        if m.tween_indices.iter().all(|&i| view.tweens[i].move_id.is_some()) {
+        if m.tween_indices
+            .iter()
+            .all(|&i| view.tweens[i].move_id.is_some())
+        {
             let mid = view.tweens[m.tween_indices[0]].move_id.clone().unwrap();
             if !seen_moves.insert(mid) {
                 continue;
@@ -1477,19 +1548,26 @@ pub fn transitions_dense(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
             .filter(|&&(t, _)| t >= from - 1e-6 && t < from + win - 1e-6)
             .collect();
         if inside.len() > 2 {
-            return vec![Finding::new(
-                "transitions_dense",
-                Severity::Warn,
-                format!(
-                    "{} large transitions start within 6 beats ({}s from {}s); it feels busy.",
-                    inside.len(),
-                    sec(win),
-                    sec(from)
-                ),
-            )
-            .with_span(sec(from), sec(from + win))
-            .with_measured(format!("{} in 6 beats", inside.len()), "at most 2 in 6 beats")
-            .with_fix(FixSpec::hint("Replace some with simple cuts, or spread them out."))];
+            return vec![
+                Finding::new(
+                    "transitions_dense",
+                    Severity::Warn,
+                    format!(
+                        "{} large transitions start within 6 beats ({}s from {}s); it feels busy.",
+                        inside.len(),
+                        sec(win),
+                        sec(from)
+                    ),
+                )
+                .with_span(sec(from), sec(from + win))
+                .with_measured(
+                    format!("{} in 6 beats", inside.len()),
+                    "at most 2 in 6 beats",
+                )
+                .with_fix(FixSpec::hint(
+                    "Replace some with simple cuts, or spread them out.",
+                )),
+            ];
         }
     }
     Vec::new()
@@ -1513,7 +1591,11 @@ pub fn off_beat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         .filter(|&(_, _, delay)| view.good_entrance_delay(delay))
         .map(|(_, m, _)| (m.start * 1000.0).round() as i64)
         .collect();
-    let primary_ids: HashSet<&str> = view.primary_items().into_iter().map(|i| i.id.as_str()).collect();
+    let primary_ids: HashSet<&str> = view
+        .primary_items()
+        .into_iter()
+        .map(|i| i.id.as_str())
+        .collect();
 
     let mut accents: Vec<(f64, Option<MotionGroup>)> = view
         .cuts()
@@ -1525,7 +1607,10 @@ pub fn off_beat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         let item_has_move = view
             .item_by_id(&m.item_id)
             .is_some_and(|i| i.move_id.is_some());
-        let all_move = m.tween_indices.iter().all(|&i| view.tweens[i].move_id.is_some());
+        let all_move = m
+            .tween_indices
+            .iter()
+            .all(|&i| view.tweens[i].move_id.is_some());
         if item_has_move
             || all_move
             || delayed_starts.contains(&((m.start * 1000.0).round() as i64))
@@ -1551,9 +1636,11 @@ pub fn off_beat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
             continue;
         }
         if let Some(m) = &motion
-            && m.duration <= 0.2 + 1e-6 && ((m.start + m.duration) - nearest).abs() <= frame + 1e-6 {
-                continue;
-            }
+            && m.duration <= 0.2 + 1e-6
+            && ((m.start + m.duration) - nearest).abs() <= frame + 1e-6
+        {
+            continue;
+        }
         let item = motion.as_ref().and_then(|m| view.item_by_id(&m.item_id));
         let fix = if let Some(m) = &motion {
             FixSpec::Tweens {
@@ -1581,7 +1668,8 @@ pub fn off_beat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
             Severity::Warn,
             format!(
                 "{} at {}s is {}ms {} the beat at {}s: a near miss.",
-                item.map_or("The cut".to_string(), |i| ctx.format_item_name(Some(&i.name))),
+                item.map_or("The cut".to_string(), |i| ctx
+                    .format_item_name(Some(&i.name))),
                 sec(time),
                 (off.abs() * 1000.0).round() as i32,
                 if off > 0.0 { "after" } else { "before" },
@@ -1656,7 +1744,11 @@ fn ends_on_black(view: &CheckView) -> bool {
     let seen: Vec<&ViewItem> = view
         .items
         .iter()
-        .filter(|i| !i.is_mask && !matches!(i.kind.as_str(), "group" | "audio") && i.samples.opacity[last] >= 0.05)
+        .filter(|i| {
+            !i.is_mask
+                && !matches!(i.kind.as_str(), "group" | "audio")
+                && i.samples.opacity[last] >= 0.05
+        })
         .collect();
     for item in &seen {
         if item.samples.opacity[last] >= 0.95
@@ -1699,7 +1791,10 @@ pub fn promo_basics(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if logos.is_empty() {
         add_part(
             "logo by 5 s",
-            format!("No layer in \"{}\" is marked role logo, so the brand cannot be checked", view.scene_name),
+            format!(
+                "No layer in \"{}\" is marked role logo, so the brand cannot be checked",
+                view.scene_name
+            ),
             "Set role logo on the logo or brand name layer.",
         );
     } else if !logos
@@ -1741,7 +1836,11 @@ pub fn promo_basics(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     {
         add_part(
             "message by 5 s",
-            format!("No headline message is readable by {}s in \"{}\"", sec(by), view.scene_name),
+            format!(
+                "No headline message is readable by {}s in \"{}\"",
+                sec(by),
+                view.scene_name
+            ),
             "Bring the main message in and hold it still within the first 5 seconds; set role headline on it.",
         );
     }
@@ -1788,8 +1887,7 @@ pub fn promo_basics(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     // 4. CTA in last 20% (or ends on logo mark or black)
     let tail = view.duration * 0.8;
     let ends_mark = (0..view.times.len()).any(|idx| {
-        view.times[idx] >= tail - 1e-6
-            && logos.iter().any(|logo| fully_shown(view, logo, idx))
+        view.times[idx] >= tail - 1e-6 && logos.iter().any(|logo| fully_shown(view, logo, idx))
     });
     if ends_mark || ends_on_black(view) {
         return findings;
@@ -1800,8 +1898,25 @@ pub fn promo_basics(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         .filter(|i| i.role.as_deref() == Some("cta"))
         .collect();
     let cta_words = [
-        "shop", "buy", "order", "get", "try", "start", "sign up", "join", "download", "learn more",
-        "book", "visit", "subscribe", "call", "apply", "discover", "explore", "install", "watch",
+        "shop",
+        "buy",
+        "order",
+        "get",
+        "try",
+        "start",
+        "sign up",
+        "join",
+        "download",
+        "learn more",
+        "book",
+        "visit",
+        "subscribe",
+        "call",
+        "apply",
+        "discover",
+        "explore",
+        "install",
+        "watch",
     ];
     let candidates = if !ctas.is_empty() {
         ctas
@@ -1817,12 +1932,14 @@ pub fn promo_basics(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if candidates.is_empty() {
         add_part(
             "CTA in last 20%",
-            format!("\"{}\" has no call to action (role cta or CTA text)", view.scene_name),
+            format!(
+                "\"{}\" has no call to action (role cta or CTA text)",
+                view.scene_name
+            ),
             "End with a call to action (role cta), a logo mark in the last 20%, or a dip to black.",
         );
     } else if !candidates.iter().any(|c| {
-        (0..view.times.len())
-            .any(|idx| view.times[idx] >= tail - 1e-6 && fully_shown(view, c, idx))
+        (0..view.times.len()).any(|idx| view.times[idx] >= tail - 1e-6 && fully_shown(view, c, idx))
     }) {
         add_part(
             "CTA in last 20%",
@@ -1859,7 +1976,9 @@ pub fn assertions(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                     ),
                 )
                 .with_measured("failed", &a.assertion_type)
-                .with_fix(FixSpec::hint("Fix the scene or remove the stale assertion.")),
+                .with_fix(FixSpec::hint(
+                    "Fix the scene or remove the stale assertion.",
+                )),
             );
             continue;
         };
@@ -1892,7 +2011,11 @@ pub fn assertions(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                         Finding::new(
                             "assertions",
                             Severity::Error,
-                            format!("Assertion {} names layer {other_id}, which is not in \"{}\"{note}", pos + 1, view.scene_name),
+                            format!(
+                                "Assertion {} names layer {other_id}, which is not in \"{}\"{note}",
+                                pos + 1,
+                                view.scene_name
+                            ),
                         )
                         .with_measured("failed", "before"),
                     );
@@ -1949,24 +2072,28 @@ pub fn assertions(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     }
 
     if let Some(len) = &ctx.length
-        && (len.video - len.seconds).abs() > len.tolerance + 1e-6 {
-            findings.push(
-                Finding::new(
-                    "assertions",
-                    Severity::Error,
-                    format!(
-                        "The video is {} s, but the brief asks for {} s (within {} s).",
-                        sec(len.video),
-                        len.seconds,
-                        len.tolerance
-                    ),
-                )
-                .with_measured(
-                    format!("{} s", sec(len.video)),
-                    format!("{} s (within {} s)", len.seconds, len.tolerance),
-                )
-                .with_fix(FixSpec::hint(format!("Retime the scene to {} s.", len.seconds))),
-            );
-        }
+        && (len.video - len.seconds).abs() > len.tolerance + 1e-6
+    {
+        findings.push(
+            Finding::new(
+                "assertions",
+                Severity::Error,
+                format!(
+                    "The video is {} s, but the brief asks for {} s (within {} s).",
+                    sec(len.video),
+                    len.seconds,
+                    len.tolerance
+                ),
+            )
+            .with_measured(
+                format!("{} s", sec(len.video)),
+                format!("{} s (within {} s)", len.seconds, len.tolerance),
+            )
+            .with_fix(FixSpec::hint(format!(
+                "Retime the scene to {} s.",
+                len.seconds
+            ))),
+        );
+    }
     findings
 }

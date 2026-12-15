@@ -3,7 +3,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use kino_audio_plan::speech::Transcript;
-use kino_schema::{BoardShot, CheckWaiver, ClipLink, Cue, Layer, LayerRole, Paint, Rhythm, Scene, SourceEntry, VideoType};
+use kino_schema::{
+    BoardShot, CheckWaiver, ClipLink, Cue, Layer, LayerRole, Paint, Rhythm, Scene, SourceEntry,
+    VideoType,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -702,7 +705,11 @@ impl Finding {
         self
     }
 
-    pub fn with_measured(mut self, measured: impl Into<String>, required: impl Into<String>) -> Self {
+    pub fn with_measured(
+        mut self,
+        measured: impl Into<String>,
+        required: impl Into<String>,
+    ) -> Self {
         self.measured = Some(measured.into());
         self.required = Some(required.into());
         self

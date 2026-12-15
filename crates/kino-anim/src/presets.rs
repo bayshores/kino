@@ -6,24 +6,24 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use kino_geom::paint::{
-    contrasting_paint, GradientKind as GeomGradKind, GradientPaint as GeomGradPaint,
-    GradientStop as GeomGradStop, Paint as GeomPaint, Shadow as GeomShadow, shadow_preset_values,
+    GradientKind as GeomGradKind, GradientPaint as GeomGradPaint, GradientStop as GeomGradStop,
+    Paint as GeomPaint, Shadow as GeomShadow, contrasting_paint, shadow_preset_values,
 };
 use kino_geom::tilt::DEFAULT_PERSPECTIVE;
 use kino_schema::{
     Animation, DiscreteSpec, EasingSpec, Layer, LayerType, Paint, PresetMetadata, ResizeAnchor,
     TextUnit, TextUnitOrder, TimedAnimation, VisibilityAnimation,
 };
-use kino_text::{line_height_pixels, line_height_preset_to, LETTER_SPACING_LIMIT};
+use kino_text::{LETTER_SPACING_LIMIT, line_height_pixels, line_height_preset_to};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use crate::AnimError;
 use crate::effects::{
     effect_preset_definition, effect_presets, is_effect_preset, normalize_effect_preset_parameters,
 };
 use crate::evaluate::{effective_box_style, resizable_sides};
 use crate::playback::MAX_MEDIA_SPEED;
-use crate::AnimError;
 
 /// All 35 built-in animation presets `(id, name, kind)` from `engine/animationPresets.js`.
 pub const PRESETS: [(&str, &str, &str); 35] = [
@@ -259,9 +259,8 @@ pub fn shown_opacity(layer: &Layer) -> f64 {
 
 /// Validates and fills defaults for a `PresetMetadata` record (`engine/presetCatalog.js normalizePreset`).
 pub fn normalize_preset(preset: &PresetMetadata) -> Result<PresetMetadata, AnimError> {
-    let def = preset_definition(&preset.id).ok_or_else(|| {
-        AnimError::InvalidParameter(format!("Unknown preset id {}", preset.id))
-    })?;
+    let def = preset_definition(&preset.id)
+        .ok_or_else(|| AnimError::InvalidParameter(format!("Unknown preset id {}", preset.id)))?;
     let mode = if preset.mode.is_empty() {
         "in".to_string()
     } else {
@@ -313,7 +312,10 @@ pub struct GeneratedPresetValues {
 }
 
 /// Computes `from`/`to` endpoints for a catalog preset against `source` layer (`engine/presetCatalog.js`).
-pub fn preset_values(preset: &PresetMetadata, source: &Layer) -> Result<GeneratedPresetValues, AnimError> {
+pub fn preset_values(
+    preset: &PresetMetadata,
+    source: &Layer,
+) -> Result<GeneratedPresetValues, AnimError> {
     let preset = normalize_preset(preset)?;
     if source.layer_type == LayerType::Audio && preset.id == "fade" {
         let level = BTreeMap::from([("volume".to_string(), json!(source.volume))]);
@@ -333,7 +335,8 @@ pub fn preset_values(preset: &PresetMetadata, source: &Layer) -> Result<Generate
     let layer = effective_box_style(source);
     if layer.layer_type == LayerType::Audio {
         return Err(AnimError::InvalidParameter(
-            "Presets need a layer that is drawn; on a sound layer only preset-fade works".to_string(),
+            "Presets need a layer that is drawn; on a sound layer only preset-fade works"
+                .to_string(),
         ));
     }
     if preset.text == Some(true) && layer.layer_type != LayerType::Text {
@@ -344,7 +347,8 @@ pub fn preset_values(preset: &PresetMetadata, source: &Layer) -> Result<Generate
     let id = preset.id.as_str();
     let p = &preset.parameters;
     let num_param = |k: &str, fb: f64| p.get(k).and_then(|v| v.as_f64()).unwrap_or(fb);
-    let str_param = |k: &str, fb: &'static str| -> &str { p.get(k).and_then(|v| v.as_str()).unwrap_or(fb) };
+    let str_param =
+        |k: &str, fb: &'static str| -> &str { p.get(k).and_then(|v| v.as_str()).unwrap_or(fb) };
     let line = line_height_pixels(
         Some(layer.line_height),
         if layer.font_size.is_finite() {
@@ -478,7 +482,10 @@ pub fn preset_values(preset: &PresetMetadata, source: &Layer) -> Result<Generate
         );
     } else {
         let mut reveal = serde_json::Map::new();
-        reveal.insert("direction".to_string(), json!(str_param("direction", "right")));
+        reveal.insert(
+            "direction".to_string(),
+            json!(str_param("direction", "right")),
+        );
         reveal.insert(
             "softness".to_string(),
             json!(if id == "wipe" {
@@ -574,10 +581,7 @@ pub fn preset_animation_name(preset: &PresetMetadata) -> String {
         .map(|d| d.name.as_str())
         .unwrap_or(preset.id.as_str());
     let mode_label = if preset.mode == "in" { "In" } else { "Out" };
-    let given = preset
-        .parameters
-        .get("direction")
-        .and_then(|v| v.as_str());
+    let given = preset.parameters.get("direction").and_then(|v| v.as_str());
     let way = match (preset.mode.as_str(), given) {
         ("in", d) => d,
         (_, Some("up")) => Some("down"),
@@ -692,7 +696,9 @@ pub fn preset_animation(
     }
     let anim_id = id.into();
     let is_text = layer.layer_type == LayerType::Text;
-    if let Some(preset) = resolve_preset(preset_id, None, &BTreeMap::new(), is_text.then_some(true))? {
+    if let Some(preset) =
+        resolve_preset(preset_id, None, &BTreeMap::new(), is_text.then_some(true))?
+    {
         let generated = preset_values(&preset, &layer)?;
         let custom_text = preset.id == "custom-text";
         let mask_text = is_text && preset.id == "mask";
@@ -809,7 +815,8 @@ pub fn preset_animation(
             to.insert("blur".into(), json!(layer.blur));
         }
         "color" => {
-            let contrast = geom_paint_to_schema(&contrasting_paint(&schema_paint_to_geom(&layer.fill)));
+            let contrast =
+                geom_paint_to_schema(&contrasting_paint(&schema_paint_to_geom(&layer.fill)));
             from.insert("fill".into(), serde_json::to_value(&layer.fill)?);
             to.insert("fill".into(), serde_json::to_value(&contrast)?);
         }

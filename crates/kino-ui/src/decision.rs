@@ -105,17 +105,15 @@ pub fn render_decision_with_focus(
         DecisionKind::Stop | DecisionKind::Approval => {
             render_stop_or_approval(state, decision, note_focused, theme, fonts, on_event)
         }
-        DecisionKind::Judge | DecisionKind::Pick => {
-            render_blind_compare(
-                decision,
-                content_w,
-                stage_h,
-                video_image,
-                theme,
-                fonts,
-                on_event,
-            )
-        }
+        DecisionKind::Judge | DecisionKind::Pick => render_blind_compare(
+            decision,
+            content_w,
+            stage_h,
+            video_image,
+            theme,
+            fonts,
+            on_event,
+        ),
     };
 
     let mut column = div()

@@ -19,27 +19,29 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use kino_agent::{AgentService, ServiceConfig, ToolResponse, ToolVerb};
 use kino_cli::client::{
-    build_caller_context, call_live_server, dispatch_in_process, dispatch_verb,
-    parse_http_tool_response, resolve_live_connection, LiveConnection,
+    LiveConnection, build_caller_context, call_live_server, dispatch_in_process, dispatch_verb,
+    parse_http_tool_response, resolve_live_connection,
 };
-use kino_cli::doctor::{format_doctor_report, run_doctor, CheckStatus, DoctorConfig};
+use kino_cli::doctor::{CheckStatus, DoctorConfig, format_doctor_report, run_doctor};
 use kino_cli::format::{
-    cli_text, exit_code_for, final_next_line, format_tool_response, outputs_differ_with,
-    FormatOptions,
-};
-use kino_cli::setup::{
-    execute_setup, plan_setup, SetupClient, SetupOptions, SingleClient, StepKind, StepStatus,
-};
-use kino_cli::verb_parser::{
-    guess_note, is_kino_import_id, parse_command, parse_command_with_stdin, UsageError,
-};
-use kino_cli::watch::{
-    batch_line, check_pending_notes, format_activity_line, note_text, parse_sse_buffer,
-    tail_events_jsonl, NoteBatcher, WatchOptions,
+    FormatOptions, cli_text, exit_code_for, final_next_line, format_tool_response,
+    outputs_differ_with,
 };
 use kino_cli::run_argv;
-use kino_store::{write_runtime_file, AgentStateStore, CurrentProjectStore, RuntimeInfo, RUNTIME_VERSION};
-use serde_json::{json, Value};
+use kino_cli::setup::{
+    SetupClient, SetupOptions, SingleClient, StepKind, StepStatus, execute_setup, plan_setup,
+};
+use kino_cli::verb_parser::{
+    UsageError, guess_note, is_kino_import_id, parse_command, parse_command_with_stdin,
+};
+use kino_cli::watch::{
+    NoteBatcher, WatchOptions, batch_line, check_pending_notes, format_activity_line, note_text,
+    parse_sse_buffer, tail_events_jsonl,
+};
+use kino_store::{
+    AgentStateStore, CurrentProjectStore, RUNTIME_VERSION, RuntimeInfo, write_runtime_file,
+};
+use serde_json::{Value, json};
 use tokio::sync::watch;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -159,13 +161,8 @@ fn verb_parser_basic_key_value_positionals_and_json() {
     let parsed = parse_command(&s(&["history", "restore", "4"])).unwrap();
     assert_eq!(parsed.input, json!({ "action": "restore", "rev": 4 }));
 
-    let parsed = parse_command(&s(&[
-        "notes",
-        "add",
-        "Make the logo bigger",
-        "layer=logo",
-    ]))
-    .unwrap();
+    let parsed =
+        parse_command(&s(&["notes", "add", "Make the logo bigger", "layer=logo"])).unwrap();
     assert_eq!(
         parsed.input,
         json!({ "action": "add", "text": "Make the logo bigger", "layer": "logo" })
@@ -285,11 +282,9 @@ fn verb_parser_dot_nested_keys_at_file_and_stdin() {
     );
 
     // @- stdin object for non-edit verbs.
-    let from_at_stdin = parse_command_with_stdin(
-        &s(&["look", "@-"]),
-        Some(r#"{"mode":"frame","t":3.25}"#),
-    )
-    .unwrap();
+    let from_at_stdin =
+        parse_command_with_stdin(&s(&["look", "@-"]), Some(r#"{"mode":"frame","t":3.25}"#))
+            .unwrap();
     assert_eq!(from_at_stdin.input, json!({ "mode": "frame", "t": 3.25 }));
 }
 
@@ -469,8 +464,14 @@ fn verb_parser_flag_refusals_and_exact_rewrite_hints() {
     ];
 
     for (argv, expected_msg) in exact_cases {
-        let err = parse_command(&s(argv)).expect_err(&format!("expected UsageError for {:?}", argv));
-        assert_eq!(err, UsageError((*expected_msg).to_string()), "argv={:?}", argv);
+        let err =
+            parse_command(&s(argv)).expect_err(&format!("expected UsageError for {:?}", argv));
+        assert_eq!(
+            err,
+            UsageError((*expected_msg).to_string()),
+            "argv={:?}",
+            argv
+        );
     }
 
     // Dash words inside note text are preserved, not refused.
@@ -491,27 +492,31 @@ fn verb_parser_flag_refusals_and_exact_rewrite_hints() {
 #[test]
 fn verb_parser_inspect_comma_list_and_guesses() {
     let parsed = parse_command(&s(&["inspect", "fields=x,", "tagline"])).unwrap();
-    assert_eq!(parsed.input, json!({ "targets": ["tagline"], "fields": "x" }));
+    assert_eq!(
+        parsed.input,
+        json!({ "targets": ["tagline"], "fields": "x" })
+    );
 
     let parsed = parse_command(&s(&["inspect", "fields=x,", "shadow"])).unwrap();
-    assert_eq!(parsed.input, json!({ "targets": ["shadow"], "fields": "x" }));
+    assert_eq!(
+        parsed.input,
+        json!({ "targets": ["shadow"], "fields": "x" })
+    );
     assert_eq!(parsed.guesses.len(), 1);
     assert!(parsed.guesses[0].target);
 
     let parsed = parse_command(&s(&["inspect", "box", "fields=x,", "widht"])).unwrap();
-    assert_eq!(parsed.input, json!({ "targets": ["box", "widht"], "fields": "x" }));
+    assert_eq!(
+        parsed.input,
+        json!({ "targets": ["box", "widht"], "fields": "x" })
+    );
     let note = guess_note(&parsed.guesses);
     assert!(note.contains("\"widht\""), "note={note}");
     assert!(note.contains("width is one"), "note={note}");
 
     // Repeated list fields merge cleanly.
-    let parsed = parse_command(&s(&[
-        "inspect",
-        "tag",
-        "fields=name",
-        "fields=width,name",
-    ]))
-    .unwrap();
+    let parsed =
+        parse_command(&s(&["inspect", "tag", "fields=name", "fields=width,name"])).unwrap();
     assert_eq!(
         parsed.input,
         json!({ "targets": ["tag"], "fields": ["name", "width"] })
@@ -621,7 +626,10 @@ fn format_cli_text_next_line_and_stderr_duplication() {
     );
     let held = ToolResponse::ok(json!({ "held": true }), "held");
     assert_eq!(exit_code_for(ToolVerb::Edit, &json!({}), &held), 1);
-    let waiting_stop = ToolResponse::ok(json!({ "waiting": "C1", "next": "notes answer" }), "waiting");
+    let waiting_stop = ToolResponse::ok(
+        json!({ "waiting": "C1", "next": "notes answer" }),
+        "waiting",
+    );
     assert_eq!(exit_code_for(ToolVerb::Edit, &json!({}), &waiting_stop), 1);
 }
 
@@ -690,22 +698,43 @@ fn setup_dry_run_real_write_preserve_keys_idempotent_and_uninstall() {
     // 1. Dry-run plans all 6 steps (3 clients * 2 kinds) and changes NOTHING on disk.
     let dry_report = plan_setup(&base_opts);
     assert_eq!(dry_report.steps.len(), 6);
-    assert!(dry_report.steps.iter().all(|s| s.status == StepStatus::Planned));
+    assert!(
+        dry_report
+            .steps
+            .iter()
+            .all(|s| s.status == StepStatus::Planned)
+    );
     assert!(!SingleClient::Claude.skill_dir_path(&fake_home).exists());
-    assert!(dry_report.format_human().contains("--dry-run: nothing changed"));
+    assert!(
+        dry_report
+            .format_human()
+            .contains("--dry-run: nothing changed")
+    );
 
     // 2. Real apply writes all 6 steps inside fake_home while preserving unrelated keys.
     let mut apply_opts = base_opts.clone();
     apply_opts.dry_run = false;
     let applied = execute_setup(&apply_opts).unwrap();
     assert_eq!(applied.steps.len(), 6);
-    assert!(applied.steps.iter().all(|s| s.status == StepStatus::Applied));
+    assert!(
+        applied
+            .steps
+            .iter()
+            .all(|s| s.status == StepStatus::Applied)
+    );
 
     // Verify Claude config kept theme + other server and added kino + .bak backup.
-    let claude_val: Value = serde_json::from_str(&fs::read_to_string(&claude_cfg).unwrap()).unwrap();
+    let claude_val: Value =
+        serde_json::from_str(&fs::read_to_string(&claude_cfg).unwrap()).unwrap();
     assert_eq!(claude_val["theme"], "dark");
-    assert_eq!(claude_val["mcpServers"]["other"]["command"], "/usr/local/bin/other");
-    assert_eq!(claude_val["mcpServers"]["kino"]["command"], fake_bin.to_string_lossy().as_ref());
+    assert_eq!(
+        claude_val["mcpServers"]["other"]["command"],
+        "/usr/local/bin/other"
+    );
+    assert_eq!(
+        claude_val["mcpServers"]["kino"]["command"],
+        fake_bin.to_string_lossy().as_ref()
+    );
     assert_eq!(claude_val["mcpServers"]["kino"]["args"], json!(["mcp"]));
     assert!(fake_home.join(".claude.json.bak").exists());
 
@@ -731,15 +760,26 @@ fn setup_dry_run_real_write_preserve_keys_idempotent_and_uninstall() {
 
     // 3. Idempotent re-run reports AlreadyDone for all 6 steps.
     let rerun = execute_setup(&apply_opts).unwrap();
-    assert!(rerun.steps.iter().all(|s| s.status == StepStatus::AlreadyDone));
+    assert!(
+        rerun
+            .steps
+            .iter()
+            .all(|s| s.status == StepStatus::AlreadyDone)
+    );
 
     // 4. Uninstall removes ONLY kino entries & skills, keeping all unrelated config keys.
     let mut uninstall_opts = apply_opts.clone();
     uninstall_opts.uninstall = true;
     let uninstalled = execute_setup(&uninstall_opts).unwrap();
-    assert!(uninstalled.steps.iter().all(|s| s.status == StepStatus::Applied));
+    assert!(
+        uninstalled
+            .steps
+            .iter()
+            .all(|s| s.status == StepStatus::Applied)
+    );
 
-    let claude_after: Value = serde_json::from_str(&fs::read_to_string(&claude_cfg).unwrap()).unwrap();
+    let claude_after: Value =
+        serde_json::from_str(&fs::read_to_string(&claude_cfg).unwrap()).unwrap();
     assert_eq!(claude_after["theme"], "dark");
     assert!(claude_after["mcpServers"].get("other").is_some());
     assert!(claude_after["mcpServers"].get("kino").is_none());
@@ -898,25 +938,41 @@ fn doctor_reports_pass_and_fail_tables_with_actionable_fixes() {
         workspace_root: Some(tmp.path().to_path_buf()),
         path_override: Some(bad_bin.to_string_lossy().into_owned()),
         ffmpeg_cmd: bad_bin.join("ffmpeg").to_string_lossy().into_owned(),
-        ffprobe_cmd: bad_bin.join("missing-ffprobe").to_string_lossy().into_owned(),
-        gifski_cmd: bad_bin.join("missing-gifski").to_string_lossy().into_owned(),
-        whisper_cmd: bad_bin.join("missing-whisper").to_string_lossy().into_owned(),
+        ffprobe_cmd: bad_bin
+            .join("missing-ffprobe")
+            .to_string_lossy()
+            .into_owned(),
+        gifski_cmd: bad_bin
+            .join("missing-gifski")
+            .to_string_lossy()
+            .into_owned(),
+        whisper_cmd: bad_bin
+            .join("missing-whisper")
+            .to_string_lossy()
+            .into_owned(),
         node_cmd: bad_bin.join("missing-node").to_string_lossy().into_owned(),
         rustc_cmd: bad_bin.join("missing-rustc").to_string_lossy().into_owned(),
     };
     let bad_report = run_doctor(&bad_cfg);
     assert!(!bad_report.ok);
-    assert!(bad_report
-        .checks
-        .iter()
-        .any(|c| c.name == "FFmpeg" && c.status == CheckStatus::Fail));
-    assert!(bad_report
-        .checks
-        .iter()
-        .any(|c| c.name == "ffprobe" && c.status == CheckStatus::Fail));
+    assert!(
+        bad_report
+            .checks
+            .iter()
+            .any(|c| c.name == "FFmpeg" && c.status == CheckStatus::Fail)
+    );
+    assert!(
+        bad_report
+            .checks
+            .iter()
+            .any(|c| c.name == "ffprobe" && c.status == CheckStatus::Fail)
+    );
     let bad_table = format_doctor_report(&bad_report);
     assert!(bad_table.contains("[FAIL] FFmpeg"));
-    assert!(bad_table.contains("fix: brew upgrade ffmpeg") || bad_table.contains("upgrade to FFmpeg 5.1+"));
+    assert!(
+        bad_table.contains("fix: brew upgrade ffmpeg")
+            || bad_table.contains("upgrade to FFmpeg 5.1+")
+    );
     assert!(bad_table.contains("fix: kino setup"));
     assert!(bad_table.contains("Action needed:"));
 }
@@ -928,7 +984,9 @@ fn doctor_reports_pass_and_fail_tables_with_actionable_fixes() {
 #[tokio::test]
 async fn watch_sse_parser_batcher_tailing_and_pending() {
     // SSE incremental parsing (including split chunk and CRLF).
-    let mut buf = String::from("data: {\"type\":\"edit\",\"projectId\":\"demo\",\"rev\":2}\r\n\r\ndata: {\"type\":\"check\"");
+    let mut buf = String::from(
+        "data: {\"type\":\"edit\",\"projectId\":\"demo\",\"rev\":2}\r\n\r\ndata: {\"type\":\"check\"",
+    );
     let first = parse_sse_buffer(&mut buf);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0]["type"], "edit");
@@ -940,7 +998,8 @@ async fn watch_sse_parser_batcher_tailing_and_pending() {
 
     // Note formatting and batcher deduplication.
     let n1 = json!({ "id": "N1", "text": "Slower", "status": "new" });
-    let n2 = json!({ "id": "N2", "text": "Bigger logo", "time": 1.24, "urgent": true, "status": "new" });
+    let n2 =
+        json!({ "id": "N2", "text": "Bigger logo", "time": 1.24, "urgent": true, "status": "new" });
     assert_eq!(note_text(&n1), "N1 \"Slower\"");
     assert_eq!(note_text(&n2), "N2 (urgent) @1.2s \"Bigger logo\"");
     let line = batch_line("demo", &[n1.clone(), n2.clone()]);
@@ -1056,7 +1115,8 @@ async fn e2e_standalone_agent_service_and_top_level_cli_dispatch() {
         "duration=2",
     ]))
     .unwrap();
-    let created = dispatch_in_process(&service, create_cmd.verb, create_cmd.input, caller.clone()).await;
+    let created =
+        dispatch_in_process(&service, create_cmd.verb, create_cmd.input, caller.clone()).await;
     assert!(created.ok, "project create failed: {:?}", created);
 
     let edit_cmd = parse_command(&s(&[

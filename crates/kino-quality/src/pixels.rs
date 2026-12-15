@@ -8,11 +8,11 @@ use std::sync::Mutex;
 
 use kino_anim::media_frame_state;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::check_view::{
-    area, box_at, contrast_of, fill_colors_at, hex_rgba, intersection, luminance,
-    overlap_area, paint_colors, round_box, runs, sec, CheckView, ViewItem,
+    CheckView, ViewItem, area, box_at, contrast_of, fill_colors_at, hex_rgba, intersection,
+    luminance, overlap_area, paint_colors, round_box, runs, sec,
 };
 use crate::techniques::{covered_at, techniques_used, text_entrances, transitions};
 use crate::types::{CheckContext, Finding, FixSpec, QualityError, Rect, ScriptIssue, Severity};
@@ -140,9 +140,10 @@ impl<'a> CachedFrameProvider<'a> {
             time
         );
         if let Ok(guard) = self.cache.lock()
-            && let Some(frame) = guard.get(&key) {
-                return Ok(frame.clone());
-            }
+            && let Some(frame) = guard.get(&key)
+        {
+            return Ok(frame.clone());
+        }
         let frame = self.inner.render_rgba_with_options(scene_id, time, req)?;
         if let Ok(mut guard) = self.cache.lock() {
             guard.insert(key, frame.clone());
@@ -231,10 +232,14 @@ pub fn frame_contrast(frame: &RgbaFrame) -> f64 {
     let mut means = Vec::with_capacity((COLS * ROWS) as usize);
     for row in 0..ROWS {
         let y0 = (row * frame.height) / ROWS;
-        let y1 = (((row + 1) * frame.height) / ROWS).max(y0 + 1).min(frame.height);
+        let y1 = (((row + 1) * frame.height) / ROWS)
+            .max(y0 + 1)
+            .min(frame.height);
         for col in 0..COLS {
             let x0 = (col * frame.width) / COLS;
-            let x1 = (((col + 1) * frame.width) / COLS).max(x0 + 1).min(frame.width);
+            let x1 = (((col + 1) * frame.width) / COLS)
+                .max(x0 + 1)
+                .min(frame.width);
             let b = brightness(
                 frame,
                 Some(Rect::new(x0 as f64, y0 as f64, x1 as f64, y1 as f64)),
@@ -373,7 +378,10 @@ fn halo_of(item: &ViewItem, size: f64) -> Option<([f64; 3], f64)> {
     if alpha < 0.6 || sh.x.hypot(sh.y) > 0.08 * size || sh.blur < 0.1 * size {
         return None;
     }
-    Some(([rgba[0] as f64, rgba[1] as f64, rgba[2] as f64], alpha * HALO_COVER))
+    Some((
+        [rgba[0] as f64, rgba[1] as f64, rgba[2] as f64],
+        alpha * HALO_COVER,
+    ))
 }
 
 fn pixels_behind(frame: &RgbaFrame, box_rect: Rect, model_width: f64) -> Vec<[u8; 3]> {
@@ -501,7 +509,8 @@ pub fn check_contrast(
         sorted.sort_by_key(|r| std::cmp::Reverse(r.length));
         let mut picks = Vec::new();
         if let Some(longest) = sorted.first() {
-            let at = |s: f64| longest.from + ((longest.to - longest.from) as f64 * s).round() as usize;
+            let at =
+                |s: f64| longest.from + ((longest.to - longest.from) as f64 * s).round() as usize;
             for p in [at(0.5), longest.from, longest.to, at(0.25), at(0.75)] {
                 if !picks.contains(&p) {
                     picks.push(p);
@@ -523,10 +532,11 @@ pub fn check_contrast(
     for r in 0..max_rounds {
         for picks in wanted.values() {
             if let Some(&idx) = picks.get(r)
-                && (chosen.len() < CONTRAST_FRAMES || chosen.contains(&idx)) && !chosen.contains(&idx)
-                {
-                    chosen.push(idx);
-                }
+                && (chosen.len() < CONTRAST_FRAMES || chosen.contains(&idx))
+                && !chosen.contains(&idx)
+            {
+                chosen.push(idx);
+            }
         }
     }
     if chosen.is_empty() {
@@ -538,7 +548,12 @@ pub fn check_contrast(
     let hide: Vec<String> = texts
         .iter()
         .map(|i| i.id.clone())
-        .chain(view.items.iter().filter(|i| i.overlay).map(|i| i.id.clone()))
+        .chain(
+            view.items
+                .iter()
+                .filter(|i| i.overlay)
+                .map(|i| i.id.clone()),
+        )
         .collect();
     let req = RenderFrameRequest {
         width: w,
@@ -585,9 +600,10 @@ pub fn check_contrast(
             let mut worst: Option<(f64, String)> = None;
             for col in fill_colors_at(item, idx) {
                 if let Some(m) = contrast_over(&col, item.samples.opacity[idx] as f64, &behind)
-                    && worst.as_ref().is_none_or(|w| m < w.0) {
-                        worst = Some((m, col));
-                    }
+                    && worst.as_ref().is_none_or(|w| m < w.0)
+                {
+                    worst = Some((m, col));
+                }
             }
             if let Some((m, col)) = worst {
                 measured_list.push((idx, m, col, behind));
@@ -632,7 +648,8 @@ pub fn check_contrast(
                 })
             })
             .collect();
-        passing_all.sort_by(|a, b| color_distance(a, &worst.2).total_cmp(&color_distance(b, &worst.2)));
+        passing_all
+            .sort_by(|a, b| color_distance(a, &worst.2).total_cmp(&color_distance(b, &worst.2)));
 
         let fix = if let Some(&best_color) = passing_all.first() {
             let mut props = BTreeMap::new();
@@ -641,7 +658,9 @@ pub fn check_contrast(
                 item_id: item.id.clone(),
                 properties: props,
                 auto: true,
-                why: Some(format!("{best_color} is the nearest color in the scene that passes")),
+                why: Some(format!(
+                    "{best_color} is the nearest color in the scene that passes"
+                )),
             }
         } else {
             FixSpec::hint(format!(
@@ -760,7 +779,13 @@ pub fn check_flashing(
         }
         if !matches!(item.kind.as_str(), "video" | "image") {
             let masked_op: Vec<f64> = (0..view.times.len())
-                .map(|i| if big(i) { item.samples.opacity[i] as f64 } else { 0.0 })
+                .map(|i| {
+                    if big(i) {
+                        item.samples.opacity[i] as f64
+                    } else {
+                        0.0
+                    }
+                })
                 .collect();
             for idx in luminance_transitions(&masked_op) {
                 merged.entry(idx).or_insert_with(|| item.id.clone());
@@ -838,7 +863,11 @@ pub fn check_flashing(
     };
     let frames: Vec<RgbaFrame> = indexes
         .iter()
-        .filter_map(|&idx| provider.render_with_options(&view.scene_id, view.times[idx], &req).ok())
+        .filter_map(|&idx| {
+            provider
+                .render_with_options(&view.scene_id, view.times[idx], &req)
+                .ok()
+        })
         .collect();
     if frames.len() < 2 {
         return Vec::new();
@@ -954,8 +983,10 @@ pub fn check_luma_jump(
             if (op[idx] - op[before]).abs() < POP_CHANGE as f32 {
                 continue;
             }
-            let shown_big = (op[idx] >= 0.3 && view.frame_share(view.visible_box_at(item, idx)) >= LARGE_SHARE)
-                || (op[before] >= 0.3 && view.frame_share(view.visible_box_at(item, before)) >= LARGE_SHARE);
+            let shown_big = (op[idx] >= 0.3
+                && view.frame_share(view.visible_box_at(item, idx)) >= LARGE_SHARE)
+                || (op[before] >= 0.3
+                    && view.frame_share(view.visible_box_at(item, before)) >= LARGE_SHARE);
             if !shown_big {
                 continue;
             }
@@ -973,7 +1004,10 @@ pub fn check_luma_jump(
             }
             let from = (t - 0.1).max(0.0);
             let to = (t + 0.1).min(view.duration);
-            if !windows.iter().any(|w| (w.0 - from).abs() < 0.1 && (w.1 - to).abs() < 0.1) {
+            if !windows
+                .iter()
+                .any(|w| (w.0 - from).abs() < 0.1 && (w.1 - to).abs() < 0.1)
+            {
                 windows.push((from, to, None, Some(item.id.clone())));
             }
         }
@@ -1008,7 +1042,10 @@ pub fn check_luma_jump(
                     .iter()
                     .find(|p| (p.1 - if over >= under { high } else { low }).abs() < 1e-6)
                     .unwrap();
-                if !flagged.iter().any(|&(a, b)| from <= b + 0.1 && to >= a - 0.1) {
+                if !flagged
+                    .iter()
+                    .any(|&(a, b)| from <= b + 0.1 && to >= a - 0.1)
+                {
                     flagged.push((from, to));
                     let mut f = Finding::new(
                         "luma_jump",
@@ -1492,10 +1529,7 @@ pub fn check_source_jump(
             if diffs.len() < 3 {
                 continue;
             }
-            let &(top_idx, top_diff) = diffs
-                .iter()
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-                .unwrap();
+            let &(top_idx, top_diff) = diffs.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
             let mut others: Vec<f64> = diffs
                 .iter()
                 .filter(|&&(idx, _)| idx != top_idx)
@@ -1579,7 +1613,8 @@ pub fn check_dark_under_title(
         }
         let mut picks = Vec::with_capacity(TITLE_SAMPLES);
         for s in 0..TITLE_SAMPLES {
-            let pos = (((s as f64 + 0.5) / TITLE_SAMPLES as f64) * shown.len() as f64).floor() as usize;
+            let pos =
+                (((s as f64 + 0.5) / TITLE_SAMPLES as f64) * shown.len() as f64).floor() as usize;
             picks.push(shown[pos.min(shown.len() - 1)]);
         }
 
@@ -1734,7 +1769,11 @@ pub fn check_text_on_busy(
             None => around,
         };
         let share = edge_share(&frame, measure_box, view.width);
-        let limit = if inset.is_some() { INSET_SHARE } else { BUSY_SHARE };
+        let limit = if inset.is_some() {
+            INSET_SHARE
+        } else {
+            BUSY_SHARE
+        };
         if share < limit {
             continue;
         }
@@ -1801,8 +1840,15 @@ pub fn check_small_on_empty(
             })
             .collect();
         let has_video = shown.iter().any(|i| i.kind == "video");
-        let images: Vec<&ViewItem> = shown.iter().copied().filter(|i| i.kind == "image").collect();
-        let img_share: f64 = images.iter().map(|i| view.frame_share(box_at(i, idx))).sum();
+        let images: Vec<&ViewItem> = shown
+            .iter()
+            .copied()
+            .filter(|i| i.kind == "image")
+            .collect();
+        let img_share: f64 = images
+            .iter()
+            .map(|i| view.frame_share(box_at(i, idx)))
+            .sum();
         if has_video || images.len() >= 3 || img_share >= 0.05 {
             shown
         } else {
@@ -1820,22 +1866,23 @@ pub fn check_small_on_empty(
                 .map(|p| view.shown_share(p, idx) * area(box_at(p, idx)) / view.frame_area())
                 .fold(0.0_f64, f64::max);
             if largest_share < 0.5
-                && let Ok(frame) = provider.render_with_options(&view.scene_id, view.times[idx], &req)
-                {
-                    let share = content_share(&frame);
-                    let limit = if pics.iter().any(|p| p.kind == "video") {
-                        EMPTY_FOOTAGE
-                    } else {
-                        EMPTY_CONTENT
-                    };
-                    if share < limit {
-                        let biggest = pics
-                            .iter()
-                            .max_by(|a, b| area(box_at(a, idx)).total_cmp(&area(box_at(b, idx))))
-                            .map(|p| p.id.clone());
-                        empty_samples.push((idx, share, limit, biggest));
-                    }
+                && let Ok(frame) =
+                    provider.render_with_options(&view.scene_id, view.times[idx], &req)
+            {
+                let share = content_share(&frame);
+                let limit = if pics.iter().any(|p| p.kind == "video") {
+                    EMPTY_FOOTAGE
+                } else {
+                    EMPTY_CONTENT
+                };
+                if share < limit {
+                    let biggest = pics
+                        .iter()
+                        .max_by(|a, b| area(box_at(a, idx)).total_cmp(&area(box_at(b, idx))))
+                        .map(|p| p.id.clone());
+                    empty_samples.push((idx, share, limit, biggest));
                 }
+            }
         }
         idx += step;
     }
@@ -1843,13 +1890,15 @@ pub fn check_small_on_empty(
     let mut stretches: Vec<(usize, usize, f64, f64, Option<String>)> = Vec::new();
     for (i, share, limit, holder) in empty_samples {
         if let Some(last) = stretches.last_mut()
-            && i <= last.1 + step && last.4 == holder {
-                last.1 = i;
-                if share < last.2 {
-                    last.2 = share;
-                }
-                continue;
+            && i <= last.1 + step
+            && last.4 == holder
+        {
+            last.1 = i;
+            if share < last.2 {
+                last.2 = share;
             }
+            continue;
+        }
         stretches.push((i, i, share, limit, holder));
     }
 
@@ -1908,7 +1957,11 @@ pub fn check_render_artifact(
     let splits: Vec<&crate::types::ViewEffect> = view
         .effects
         .iter()
-        .filter(|e| e.effect == "rgb-shift" && e.end - e.start >= 0.3 && view.item_by_id(&e.item_id).is_some())
+        .filter(|e| {
+            e.effect == "rgb-shift"
+                && e.end - e.start >= 0.3
+                && view.item_by_id(&e.item_id).is_some()
+        })
         .take(8)
         .collect();
     if splits.is_empty() {
@@ -1975,7 +2028,10 @@ pub fn check_render_artifact(
             .with_item(&item.id)
             .with_span(sec(worst.1), sec(ef.end))
             .with_measured(
-                format!("{}% of the frame in flat saturated slabs", (worst.0 * 100.0).round() as i32),
+                format!(
+                    "{}% of the frame in flat saturated slabs",
+                    (worst.0 * 100.0).round() as i32
+                ),
                 format!("under {}%", (ARTIFACT_SHARE * 100.0).round() as i32),
             )
             .with_fix(fix),
@@ -2196,9 +2252,13 @@ pub fn check_reference_range(
         cvals.sort_by(f64::total_cmp);
         let ours = cvals[cvals.len() / 2];
         let c_low = ref_contrasts.iter().copied().fold(f64::INFINITY, f64::min);
-        let c_high = ref_contrasts.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let c_high = ref_contrasts
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
         let less = ours < c_low && c_low - ours >= CONTRAST_GAP && c_low >= ours * CONTRAST_RATIO;
-        let more = ours > c_high && ours - c_high >= CONTRAST_GAP && ours >= c_high * CONTRAST_RATIO;
+        let more =
+            ours > c_high && ours - c_high >= CONTRAST_GAP && ours >= c_high * CONTRAST_RATIO;
         if less || more {
             findings.push(
                 Finding::new(
@@ -2228,7 +2288,10 @@ pub fn check_reference_range(
     if ref_text_rates.len() >= RANGE_REFS {
         let our_rate = (text_entrances(view).len() as f64 / view.duration) * 10.0;
         let r_low = ref_text_rates.iter().copied().fold(f64::INFINITY, f64::min);
-        let r_high = ref_text_rates.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let r_high = ref_text_rates
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
         if our_rate > r_high + 1.0 || (r_low > 1.0 && our_rate < r_low - 1.0) {
             findings.push(
                 Finding::new(

@@ -162,7 +162,10 @@ impl GifDecoder {
     }
 
     /// Decode and composite the RGBA frame at `target_index`, hitting the LRU ring when cached.
-    pub fn decode_frame(&mut self, target_index: usize) -> Result<Arc<RgbaFrameBuffer>, RenderError> {
+    pub fn decode_frame(
+        &mut self,
+        target_index: usize,
+    ) -> Result<Arc<RgbaFrameBuffer>, RenderError> {
         if self.info.frame_count == 0 {
             return Err(RenderError::Render("GIF contains no frames".to_string()));
         }
@@ -415,9 +418,7 @@ impl ProgressReporter for AtomicProgressReporter<'_> {
         if let Some(cb) = self.on_frame.as_deref_mut() {
             cb(self.done_frames);
         }
-        !self
-            .cancel
-            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        !self.cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
     }
 
     fn done(&mut self, _msg: &str) {}
@@ -597,9 +598,8 @@ where
                     let pts = idx as f64 / fps;
                     let img = rgba_buffer_to_imgvec(&frame);
                     if let Err(e) = collector.add_frame_rgba(idx, img, pts) {
-                        render_err = Some(RenderError::Render(format!(
-                            "gifski add_frame error: {e}"
-                        )));
+                        render_err =
+                            Some(RenderError::Render(format!("gifski add_frame error: {e}")));
                         break;
                     }
                     on_progress(idx + 1, total);

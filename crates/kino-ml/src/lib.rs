@@ -58,33 +58,33 @@ pub enum MlError {
 
 pub use catalogs::{
     AssetCatalogs, FontFace, FontFamily, FontLicense, FoundryFontsCatalog, FoundryInfo,
-    MoveBankCatalog, MoveEntry, MoveRef, MusicTrackEntry, ScoredMatch, SoundEffectEntry,
-    SoundLibraryCatalog, SoundSource, VectorEntry, VectorIndex, MUSIC_LANES,
+    MUSIC_LANES, MoveBankCatalog, MoveEntry, MoveRef, MusicTrackEntry, ScoredMatch,
+    SoundEffectEntry, SoundLibraryCatalog, SoundSource, VectorEntry, VectorIndex,
 };
 pub use embeddings::{
-    centered_cosine, clap_log_mel_spectrogram, cosine_similarity, decode_vector, dot,
-    encode_vector, f16_bits_to_f32, f32_to_f16_bits, l2_normalize, mean_vector,
-    preprocess_siglip_image, preprocess_siglip_image_file, resample_linear, same_frames,
-    shot_middles, song_windows, ClapEmbedder, ClapModelPaths, SiglipEmbedder, SiglipModelPaths,
-    StoredEmbedding, CLAP_DIM, CLAP_MODEL, SIGLIP_DIM, SIGLIP_MODEL,
+    CLAP_DIM, CLAP_MODEL, ClapEmbedder, ClapModelPaths, SIGLIP_DIM, SIGLIP_MODEL, SiglipEmbedder,
+    SiglipModelPaths, StoredEmbedding, centered_cosine, clap_log_mel_spectrogram,
+    cosine_similarity, decode_vector, dot, encode_vector, f16_bits_to_f32, f32_to_f16_bits,
+    l2_normalize, mean_vector, preprocess_siglip_image, preprocess_siglip_image_file,
+    resample_linear, same_frames, shot_middles, song_windows,
 };
 pub use onnx::{
-    discover_onnx_dylib, onnx_dylib_candidates, OnnxRuntimeManager, OnnxSessionConfig,
-    DEFAULT_INTRA_THREADS,
+    DEFAULT_INTRA_THREADS, OnnxRuntimeManager, OnnxSessionConfig, discover_onnx_dylib,
+    onnx_dylib_candidates,
 };
 pub use transcribe::{
-    better_readings, chunks, dtw_model_name, energy_frames, mark_loops, merge_passes, names_in,
-    onsets, pcm16_wav_bytes, said_to_end, segments_from_whisper_json, silence_level, silences,
-    snap_words, unsure_sentences, whisper_prompt, with_cuts, with_unclear, without_slips,
-    words_from_whisper_json, ChunkConfig, RawWhisperWord, SnappedWord, SoundEnvelope, TimeSpan,
-    TranscribeFuture, TranscribeRequest, Transcriber, TranscriptResult, TranscriptWord,
-    WhisperCliConfig, WhisperCliTranscriber, WhisperSegment, COARSE_CHUNKS, FINE_CHUNKS,
-    SPEECH_SAMPLE_RATE,
+    COARSE_CHUNKS, ChunkConfig, FINE_CHUNKS, RawWhisperWord, SPEECH_SAMPLE_RATE, SnappedWord,
+    SoundEnvelope, TimeSpan, TranscribeFuture, TranscribeRequest, Transcriber, TranscriptResult,
+    TranscriptWord, WhisperCliConfig, WhisperCliTranscriber, WhisperSegment, better_readings,
+    chunks, dtw_model_name, energy_frames, mark_loops, merge_passes, names_in, onsets,
+    pcm16_wav_bytes, said_to_end, segments_from_whisper_json, silence_level, silences, snap_words,
+    unsure_sentences, whisper_prompt, with_cuts, with_unclear, without_slips,
+    words_from_whisper_json,
 };
 pub use voice::{
-    default_dpdfnet_model_path, isolate_rnnoise, loudest_window, measure_lag, mix_stems,
-    run_chunked_crossfade, AppleVoiceIsolator, ChunkCrossfadeConfig, DpdfnetIsolator,
-    DpdfnetModelSpec, EngineAvailability, LagMeasurement, RnnoiseOutput, StemKind,
-    VoiceIsolationEngine, VoiceIsolationOptions, VoiceIsolationResult, VoiceIsolator,
-    DPDFNET_MODEL, RNNOISE_FRAME_SIZE, VOICE_SAMPLE_RATE,
+    AppleVoiceIsolator, ChunkCrossfadeConfig, DPDFNET_MODEL, DpdfnetIsolator, DpdfnetModelSpec,
+    EngineAvailability, LagMeasurement, RNNOISE_FRAME_SIZE, RnnoiseOutput, StemKind,
+    VOICE_SAMPLE_RATE, VoiceIsolationEngine, VoiceIsolationOptions, VoiceIsolationResult,
+    VoiceIsolator, default_dpdfnet_model_path, isolate_rnnoise, loudest_window, measure_lag,
+    mix_stems, run_chunked_crossfade,
 };

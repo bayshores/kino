@@ -13,21 +13,21 @@ use kino_anim::{
     media_playback_range, volume_at,
 };
 use kino_schema::{
-    create_layer_with_id, Animation, Cue, CueKind, Document, EasingSpec, Layer, LayerType, Rhythm,
-    Scene,
+    Animation, Cue, CueKind, Document, EasingSpec, Layer, LayerType, Rhythm, Scene,
+    create_layer_with_id,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::beats::{bar_grid, bar_index_at, bar_of, BeatAnalysis, SongSection, CONFIDENT};
-use crate::common::{
-    anim_duration, anim_touches_volume, churn_run, fit_music_head, is_music_layer, layer_enabled,
-    make_cue, make_lowpass_anim, make_speed_anim, make_volume_anim, median_f64, new_id, round1,
-    round2, round3, set_anim_id, set_fit_music_head, split_media_layer_in_place, with_cues,
-    RemoveCuesFilter,
-};
-use crate::mix::{kept_lines_of, BarLineMark, FIT_NAME_IN, FIT_NAME_OUT};
 use crate::AudioPlanError;
+use crate::beats::{BeatAnalysis, CONFIDENT, SongSection, bar_grid, bar_index_at, bar_of};
+use crate::common::{
+    RemoveCuesFilter, anim_duration, anim_touches_volume, churn_run, fit_music_head,
+    is_music_layer, layer_enabled, make_cue, make_lowpass_anim, make_speed_anim, make_volume_anim,
+    median_f64, new_id, round1, round2, round3, set_anim_id, set_fit_music_head,
+    split_media_layer_in_place, with_cues,
+};
+use crate::mix::{BarLineMark, FIT_NAME_IN, FIT_NAME_OUT, kept_lines_of};
 
 // ---------------------------------------------------------------- fitMusic.js constants
 
@@ -527,9 +527,9 @@ fn stretch_drop_internal(
     }
     let run_up = |drop: &SectionPart, from: f64| -> bool {
         let lo = from.max(drop.at - RUN_UP_BARS as f64 * bar) - EPS;
-        parts.iter().any(|p| {
-            (p.kind == "break" || p.kind == "build") && p.at < drop.at - EPS && p.at >= lo
-        })
+        parts
+            .iter()
+            .any(|p| (p.kind == "break" || p.kind == "build") && p.at < drop.at - EPS && p.at >= lo)
     };
     let change_near = |drop: &SectionPart, time: f64| -> Option<f64> {
         parts
@@ -586,8 +586,9 @@ pub fn stretch_drop(
     turn: Option<f64>,
     end: f64,
 ) -> Option<SongSection> {
-    let (drop, _) =
-        stretch_drop_internal(sections, seconds, whole, bar, beat, downbeat, payoff, turn, end);
+    let (drop, _) = stretch_drop_internal(
+        sections, seconds, whole, bar, beat, downbeat, payoff, turn, end,
+    );
     drop.map(|d| SongSection {
         kind: d.kind,
         at: d.heard,
@@ -609,12 +610,7 @@ pub fn song_payoff(
     turn: Option<f64>,
 ) -> PayoffPlan {
     let first = payoff_plan(length, bar, None);
-    if bar.is_nan()
-        || bar <= 0.0
-        || sections.is_empty()
-        || seconds.is_nan()
-        || seconds <= 0.0
-    {
+    if bar.is_nan() || bar <= 0.0 || sections.is_empty() || seconds.is_nan() || seconds <= 0.0 {
         return first;
     }
     let (drop, _) = stretch_drop_internal(
@@ -689,9 +685,8 @@ pub fn song_ending_plan(
         frames: frames(at - end),
         blocked: false,
     });
-    let close = nearest.is_some_and(|n| {
-        n <= end + EPS && end - n <= TAKE_PHRASE + EPS && n - payoff >= bar - EPS
-    });
+    let close = nearest
+        .is_some_and(|n| n <= end + EPS && end - n <= TAKE_PHRASE + EPS && n - payoff >= bar - EPS);
     if close {
         let n = nearest.unwrap();
         if n > floor + EPS {
@@ -773,7 +768,13 @@ fn enter_delta(lines: &[f64], bars: &SongBars, lead: f64, index: usize) -> f64 {
     round3(hit - JOIN_LEAD - lines[index])
 }
 
-fn ending_of(lines: &[f64], bars: &SongBars, last_bar: usize, seconds: f64, bar: f64) -> (f64, f64, f64) {
+fn ending_of(
+    lines: &[f64],
+    bars: &SongBars,
+    last_bar: usize,
+    seconds: f64,
+    bar: f64,
+) -> (f64, f64, f64) {
     let song_end = bars
         .last
         .as_ref()
@@ -870,10 +871,13 @@ fn plan_stretch(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanErro
     let mut notes = Vec::new();
     let mut drop = found_drop.clone();
 
-    let drop_time = input
-        .drop
-        .filter(|v| v.is_finite())
-        .or_else(|| if input.pinned { found_drop.as_ref().map(|d| d.heard) } else { None });
+    let drop_time = input.drop.filter(|v| v.is_finite()).or_else(|| {
+        if input.pinned {
+            found_drop.as_ref().map(|d| d.heard)
+        } else {
+            None
+        }
+    });
     if let Some(dt) = drop_time {
         let how = if input.drop.is_some() {
             "as given"
@@ -963,29 +967,29 @@ fn plan_stretch(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanErro
     let song_end = input.seconds + offset;
     let mut end = input.end;
 
-    let mut close = if input.free
-        && !(input.whole && song_end <= end + CUT_SLACK)
-        && end - input.payoff >= 1.0
-    {
-        let mut c = song_ending_plan(
-            input.payoff,
-            input.bar,
-            input.beat,
-            end,
-            start,
-            song_end,
-            input.floor,
-            input.fps,
-        );
-        c.song_offset = offset;
-        Some(c)
-    } else {
-        None
-    };
+    let mut close =
+        if input.free && !(input.whole && song_end <= end + CUT_SLACK) && end - input.payoff >= 1.0
+        {
+            let mut c = song_ending_plan(
+                input.payoff,
+                input.bar,
+                input.beat,
+                end,
+                start,
+                song_end,
+                input.floor,
+                input.fps,
+            );
+            c.song_offset = offset;
+            Some(c)
+        } else {
+            None
+        };
     if let Some(ref c) = close
-        && c.taken {
-            end = c.end;
-        }
+        && c.taken
+    {
+        end = c.end;
+    }
 
     let own = input.whole && song_end <= end + CUT_SLACK;
     let stop = end.min(song_end);
@@ -996,11 +1000,9 @@ fn plan_stretch(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanErro
             round3(drop.at)
         ));
     }
-    let fade_in = if from > CUT_SLACK
-        && !parts.iter().any(|p| (p.at - from).abs() <= CUT_SLACK)
-    {
-        let line =
-            input.downbeat + ((from + input.beat - EPS - input.downbeat) / input.bar).ceil() * input.bar;
+    let fade_in = if from > CUT_SLACK && !parts.iter().any(|p| (p.at - from).abs() <= CUT_SLACK) {
+        let line = input.downbeat
+            + ((from + input.beat - EPS - input.downbeat) / input.bar).ceil() * input.bar;
         round3(line - from)
     } else {
         0.0
@@ -1067,13 +1069,15 @@ fn plan_stretch(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanErro
     };
     if !own
         && let Some(r) = roomy
-            && heard < GROUP_BARS as f64 * input.bar - input.beat && r < input.payoff - input.beat {
-                notes.push(format!(
+        && heard < GROUP_BARS as f64 * input.bar - input.beat
+        && r < input.payoff - input.beat
+    {
+        notes.push(format!(
                     "the drop plays {} s before the {}, under 4 bars: payoff {r} s gives it {gives} to fade",
                     round3(heard),
                     if ring.is_some() { "ring" } else { "fade" }
                 ));
-            }
+    }
     if !own && close.is_none() {
         let phrase = 4.0 * input.bar;
         let line = input.payoff + ((end - input.payoff) / phrase).round() * phrase;
@@ -1161,7 +1165,9 @@ fn plan_stretch(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanErro
 
 fn plan_stop(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError> {
     let bars = input.bars.as_ref().ok_or_else(|| {
-        fit_fail("the song has no measured bars, so plan \"stop\" cannot be used; use plan \"stretch\".")
+        fit_fail(
+            "the song has no measured bars, so plan \"stop\" cannot be used; use plan \"stretch\".",
+        )
     })?;
     let lines = &bars.lines;
     if lines.len() < 2 {
@@ -1231,7 +1237,12 @@ fn plan_stop(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError> 
     }
     let stops_before = |drop_bar: usize| -> Vec<StopCandidate> {
         let mut found = Vec::new();
-        for (s, &line_s) in lines.iter().enumerate().take(drop_bar.min(last_bar + 1)).skip(1) {
+        for (s, &line_s) in lines
+            .iter()
+            .enumerate()
+            .take(drop_bar.min(last_bar + 1))
+            .skip(1)
+        {
             if !out.contains(&(s - 1)) {
                 continue;
             }
@@ -1304,11 +1315,7 @@ fn plan_stop(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError> 
     }
 
     let own = input.whole
-        && bars
-            .last
-            .as_ref()
-            .and_then(|l| l.ends.as_deref())
-            == Some("own")
+        && bars.last.as_ref().and_then(|l| l.ends.as_deref()) == Some("own")
         && last_bar > d_bar;
     let (song_end, end_fade, tail) = if own {
         ending_of(lines, bars, last_bar, input.seconds, input.bar)
@@ -1415,9 +1422,13 @@ fn plan_stop(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError> 
 
     if own
         && let Some(ea) = end_at
-            && (ea - input.end).abs() > input.beat {
-                notes.push(format!("the song ends at {} s: end the video there", round3(ea)));
-            }
+        && (ea - input.end).abs() > input.beat
+    {
+        notes.push(format!(
+            "the song ends at {} s: end the video there",
+            round3(ea)
+        ));
+    }
 
     let drop_full = pieces[1].from + pieces[1].fade_in;
     let mut parts: Vec<SectionPart> = input
@@ -1506,10 +1517,7 @@ fn plan_stop(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError> 
 }
 
 fn plan_recut(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError> {
-    let measured = input
-        .bars
-        .as_ref()
-        .is_some_and(|b| b.lines.len() >= 2);
+    let measured = input.bars.as_ref().is_some_and(|b| b.lines.len() >= 2);
     let shape = if measured {
         input.bars.clone().unwrap()
     } else {
@@ -1532,7 +1540,10 @@ fn plan_recut(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError>
     let mut kinds: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for p in &input.sections {
         if p.at.is_finite() {
-            kinds.entry(bar_of_part(p)).or_default().push(p.kind.clone());
+            kinds
+                .entry(bar_of_part(p))
+                .or_default()
+                .push(p.kind.clone());
         }
     }
     let section_bars: Vec<usize> = kinds.keys().copied().collect();
@@ -1669,8 +1680,16 @@ fn plan_recut(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError>
             }
         }
         found.sort_by(|a, b| {
-            let ma = if !(e - a.1).is_multiple_of(GROUP_BARS) { 1 } else { 0 };
-            let mb = if !(e - b.1).is_multiple_of(GROUP_BARS) { 1 } else { 0 };
+            let ma = if !(e - a.1).is_multiple_of(GROUP_BARS) {
+                1
+            } else {
+                0
+            };
+            let mb = if !(e - b.1).is_multiple_of(GROUP_BARS) {
+                1
+            } else {
+                0
+            };
             ma.cmp(&mb).then_with(|| a.0.total_cmp(&b.0))
         });
         if let Some(&(f0, x)) = found.first() {
@@ -1698,12 +1717,7 @@ fn plan_recut(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError>
         }
     };
 
-    let own_end = input.whole
-        && shape
-            .last
-            .as_ref()
-            .and_then(|l| l.ends.as_deref())
-            == Some("own");
+    let own_end = input.whole && shape.last.as_ref().and_then(|l| l.ends.as_deref()) == Some("own");
     let closing = own_end.then(|| ending_of(lines, &shape, last_bar, input.seconds, input.bar));
 
     #[derive(Clone)]
@@ -1720,7 +1734,10 @@ fn plan_recut(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError>
         let own = closing.is_some() && last_bar > d;
         if own {
             let (_, _, tail) = closing.unwrap();
-            let lo = (d + GROUP_BARS).saturating_sub(e).div_ceil(GROUP_BARS).max(1);
+            let lo = (d + GROUP_BARS)
+                .saturating_sub(e)
+                .div_ceil(GROUP_BARS)
+                .max(1);
             let hi = last_bar.saturating_sub(e) / GROUP_BARS;
             let mut g = 0usize;
             for k in lo..=hi {
@@ -1804,7 +1821,11 @@ fn plan_recut(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError>
             if t >= d || !enterable(t) {
                 continue;
             }
-            let candidates = if extra { extra_entries(t) } else { entries_of(t) };
+            let candidates = if extra {
+                extra_entries(t)
+            } else {
+                entries_of(t)
+            };
             for et in candidates {
                 let start_g = (t + GROUP_BARS).saturating_sub(et).div_ceil(GROUP_BARS);
                 let mut x = et + GROUP_BARS * start_g;
@@ -1822,7 +1843,11 @@ fn plan_recut(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError>
                     }
                     let c = 4.0_f64.min((lands - turn).abs() / input.bar)
                         + weight_cost(early) / 4.0
-                        + if et == t && run_up(t).is_some() { 1.5 } else { 0.0 }
+                        + if et == t && run_up(t).is_some() {
+                            1.5
+                        } else {
+                            0.0
+                        }
                         + if extra { 1.0 } else { 0.0 };
                     found.push(TurnOption {
                         e: et,
@@ -1853,11 +1878,7 @@ fn plan_recut(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError>
         };
         let ca = closes(a);
         let cb = closes(b);
-        if ca != cb {
-            ca
-        } else {
-            a.cost < b.cost - EPS
-        }
+        if ca != cb { ca } else { a.cost < b.cost - EPS }
     };
 
     type RecutBest = ((usize, f64, Option<f64>), usize, Option<usize>, RecutChoice);
@@ -1888,9 +1909,8 @@ fn plan_recut(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError>
             if tail_plain.x != free.x {
                 *blocked = true;
             }
-            let base_cost = own_cost(&tail_plain)
-                + plain.cost
-                + if input.turn.is_some() { 4.0 } else { 0.0 };
+            let base_cost =
+                own_cost(&tail_plain) + plain.cost + if input.turn.is_some() { 4.0 } else { 0.0 };
             let mut choice = RecutChoice {
                 head: plain,
                 tail: tail_plain,
@@ -1920,10 +1940,7 @@ fn plan_recut(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError>
                     }
                 }
             }
-            if best
-                .as_ref()
-                .is_none_or(|b| preferred(&choice, &b.3))
-            {
+            if best.as_ref().is_none_or(|b| preferred(&choice, &b.3)) {
                 best = Some((*drop, e, run, choice));
             }
         };
@@ -1949,7 +1966,9 @@ fn plan_recut(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError>
         if !turn_room {
             notes.push("the turn is less than 4 bars before the payoff: an earlier drop cannot play 4 bars up to it, so the turn has no drop of its own".to_string());
         } else if usable.iter().any(|o| o.0 < drop.0) {
-            notes.push("no earlier drop can land on the turn and play whole 4-bar groups".to_string());
+            notes.push(
+                "no earlier drop can land on the turn and play whole 4-bar groups".to_string(),
+            );
         } else {
             notes.push("no earlier drop for the turn".to_string());
         }
@@ -2031,13 +2050,14 @@ fn plan_recut(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError>
     let mut joined: Vec<ChainSeg> = Vec::new();
     for seg in chain {
         if let Some(prev) = joined.last_mut()
-            && prev.x == Some(seg.e) {
-                prev.x = seg.x;
-                prev.ending = seg.ending;
-                prev.fade_at = seg.fade_at;
-                prev.fade_bars = seg.fade_bars;
-                continue;
-            }
+            && prev.x == Some(seg.e)
+        {
+            prev.x = seg.x;
+            prev.ending = seg.ending;
+            prev.fade_at = seg.fade_at;
+            prev.fade_bars = seg.fade_bars;
+            continue;
+        }
         joined.push(seg);
     }
 
@@ -2120,15 +2140,16 @@ fn plan_recut(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError>
     let turn_lands = choice.turn.as_ref().map(|t| t.lands);
     let mut placed = place_sections(&parts, &input.seams, &pieces, input.payoff, turn_lands);
     if let (Some(t), Some(tl)) = (input.turn, turn_lands)
-        && (tl - t).abs() > 0.01 {
-            let d = round3(tl - t);
-            notes.push(format!(
-                "the turn's drop lands at {} s ({}{} s): move the turn there for a hit",
-                round3(tl),
-                if d > 0.0 { "+" } else { "" },
-                d
-            ));
-        }
+        && (tl - t).abs() > 0.01
+    {
+        let d = round3(tl - t);
+        notes.push(format!(
+            "the turn's drop lands at {} s ({}{} s): move the turn there for a hit",
+            round3(tl),
+            if d > 0.0 { "+" } else { "" },
+            d
+        ));
+    }
     let last = pieces.last().unwrap();
     if let Some(ea) = end_at {
         placed.push(PlacedSection {
@@ -2151,7 +2172,9 @@ fn plan_recut(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError>
             label: None,
         });
         if !input.whole {
-            notes.push("the measured song stops before its end: it fades out on a bar line".to_string());
+            notes.push(
+                "the measured song stops before its end: it fades out on a bar line".to_string(),
+            );
         }
     }
     placed.sort_by(|a, b| a.at.total_cmp(&b.at));
@@ -2274,11 +2297,12 @@ pub fn apply_fit_music(
 
     for (field, value) in [("payoff", op.payoff), ("turn", op.turn), ("end", op.end)] {
         if let Some(v) = value
-            && !(v.is_finite() && v >= 0.0 && v <= scene_duration + EPS) {
-                return Err(fit_fail(format!(
-                    "{field} is a time in seconds within the scene (0 to {scene_duration})."
-                )));
-            }
+            && !(v.is_finite() && v >= 0.0 && v <= scene_duration + EPS)
+        {
+            return Err(fit_fail(format!(
+                "{field} is a time in seconds within the scene (0 to {scene_duration})."
+            )));
+        }
     }
     let end = op.end.unwrap_or(scene_duration);
     let grid = bar_grid(&op.analysis, &op.shape.sections).ok_or_else(|| {
@@ -2309,17 +2333,13 @@ pub fn apply_fit_music(
         FitMusicPlanKind::Stretch
     });
     if let Some(d) = op.drop
-        && !(d.is_finite() && d >= 0.0) {
-            return Err(fit_fail(
-                "drop is a time in the song in seconds (0 or more): the drop that lands on the payoff.",
-            ));
-        }
-    if which == FitMusicPlanKind::Stop
-        && op
-            .shape
-            .bars
-            .as_ref()
-            .is_none_or(|b| b.lines.is_empty())
+        && !(d.is_finite() && d >= 0.0)
+    {
+        return Err(fit_fail(
+            "drop is a time in the song in seconds (0 or more): the drop that lands on the payoff.",
+        ));
+    }
+    if which == FitMusicPlanKind::Stop && op.shape.bars.as_ref().is_none_or(|b| b.lines.is_empty())
     {
         return Err(fit_fail(
             "the song has no measured bars, so plan \"stop\" cannot be used; use plan \"stretch\".",
@@ -2370,7 +2390,12 @@ pub fn apply_fit_music(
     };
     let plan = plan_fit_music(&plan_input)?;
     if plan.close.as_ref().is_some_and(|c| c.taken) {
-        trim_scene_end(document, scene_idx, &old_ids, plan.close.as_ref().unwrap().end);
+        trim_scene_end(
+            document,
+            scene_idx,
+            &old_ids,
+            plan.close.as_ref().unwrap().end,
+        );
     }
 
     let head = old
@@ -2381,9 +2406,9 @@ pub fn apply_fit_music(
     let base = head.name.clone();
     let volume = head.volume;
     let dropped_vol_anims = old.iter().any(|l| {
-        l.animations.iter().any(|a| {
-            anim_touches_volume(a) && a.name() != FIT_NAME_IN && a.name() != FIT_NAME_OUT
-        })
+        l.animations
+            .iter()
+            .any(|a| anim_touches_volume(a) && a.name() != FIT_NAME_IN && a.name() != FIT_NAME_OUT)
     });
     let non_head_old: Vec<&Layer> = old.iter().filter(|l| l.id != head.id).collect();
     let total_pieces = plan.pieces.len();
@@ -3037,17 +3062,13 @@ pub fn build_music_map(shape: &SongShape, name: &str) -> Option<MusicMap> {
         }
     };
 
-    let mut energy_slice: Vec<f64> = energy
-        .iter()
-        .take(total)
-        .map(|&e| e as f64)
-        .collect();
+    let mut energy_slice: Vec<f64> = energy.iter().take(total).map(|&e| e as f64).collect();
     energy_slice.sort_by(|a, b| a.total_cmp(b));
     let loud = if energy_slice.is_empty() {
         0.0
     } else {
-        let idx = ((0.75 * (energy_slice.len() - 1) as f64).floor() as usize)
-            .min(energy_slice.len() - 1);
+        let idx =
+            ((0.75 * (energy_slice.len() - 1) as f64).floor() as usize).min(energy_slice.len() - 1);
         energy_slice[idx]
     };
     let has_drop = kept.iter().any(|e| e.kind.as_deref() == Some("drop"));
@@ -3062,14 +3083,16 @@ pub fn build_music_map(shape: &SongShape, name: &str) -> Option<MusicMap> {
             covered += (b.min(to) - a.max(from)).max(0.0);
         }
         let share = covered / (to - from).max(0.001);
-        Some(if share >= VOCAL_SHARE {
-            "vocals"
-        } else if share >= SOME_VOCAL_SHARE {
-            "some vocals"
-        } else {
-            "no vocals"
-        }
-        .to_string())
+        Some(
+            if share >= VOCAL_SHARE {
+                "vocals"
+            } else if share >= SOME_VOCAL_SHARE {
+                "some vocals"
+            } else {
+                "no vocals"
+            }
+            .to_string(),
+        )
     };
 
     let sections: Vec<MusicMapSection> = kept
@@ -3306,7 +3329,11 @@ pub fn side_facts(map: &MusicMap, t: f64, is_left: bool) -> JoinSideFacts {
             .voice
             .iter()
             .any(|&[from, to]| t > from + 0.3 && t < to - 0.3);
-    let edge = if starts_bar { edge_of(map.phrase, bar) } else { 0 };
+    let edge = if starts_bar {
+        edge_of(map.phrase, bar)
+    } else {
+        0
+    };
     let energy = if !map.energy.is_empty() {
         Some(map.energy[here.min(map.energy.len() - 1)])
     } else {
@@ -3480,15 +3507,17 @@ pub fn song_joins(scene: &Scene, maps: &HashMap<String, MusicMap>) -> Vec<SongJo
         };
         let mut advice = Vec::new();
         if right.edge == 0
-            && let Some(ref nr) = right.nearest {
-                advice.push(format!(
+            && let Some(ref nr) = right.nearest
+        {
+            advice.push(format!(
                     "enter on the phrase edge: {{\"op\":\"update_layer\",\"layer\":\"{}\",\"properties\":{{\"mediaOffset\":{}}}}}",
                     b.layer.name, nr.t
                 ));
-            }
+        }
         if left.edge == 0
-            && let Some(ref nl) = left.nearest {
-                advice.push(format!(
+            && let Some(ref nl) = left.nearest
+        {
+            advice.push(format!(
                     "end {} on the phrase edge at song {} s (bar {}): its mediaDuration {} becomes {} (the join moves {} s; move its fade out and the next piece with it)",
                     a.layer.name,
                     nl.t,
@@ -3497,7 +3526,7 @@ pub fn song_joins(scene: &Scene, maps: &HashMap<String, MusicMap>) -> Vec<SongJo
                     round3((a.end - a.start) + nl.t - a.to),
                     round2(nl.t - a.to)
                 ));
-            }
+        }
         SongJoin {
             at: round2(at),
             kind: kind.to_string(),
@@ -3516,22 +3545,23 @@ pub fn song_joins(scene: &Scene, maps: &HashMap<String, MusicMap>) -> Vec<SongJo
 
     let mut joins = Vec::new();
     if let Some(first) = pieces.first()
-        && first.from > 0.3 {
-            let right = side_facts(&maps[&first.layer.src], first.from, false);
-            let flags = if right.edge > 0 {
-                Vec::new()
-            } else {
-                vec![format!(
-                    "starts {}",
-                    if right.on.is_some() {
-                        "off the phrase"
-                    } else {
-                        "mid-bar"
-                    }
-                )]
-            };
-            let advice = if right.edge == 0 {
-                right
+        && first.from > 0.3
+    {
+        let right = side_facts(&maps[&first.layer.src], first.from, false);
+        let flags = if right.edge > 0 {
+            Vec::new()
+        } else {
+            vec![format!(
+                "starts {}",
+                if right.on.is_some() {
+                    "off the phrase"
+                } else {
+                    "mid-bar"
+                }
+            )]
+        };
+        let advice = if right.edge == 0 {
+            right
                     .nearest
                     .as_ref()
                     .map(|n| {
@@ -3541,35 +3571,38 @@ pub fn song_joins(scene: &Scene, maps: &HashMap<String, MusicMap>) -> Vec<SongJo
                         )]
                     })
                     .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            let click = if first.fade_in >= FADE_OK {
-                ClickRisk {
-                    risk: "none".to_string(),
-                    text: format!("no click (fade in {} ms)", (first.fade_in * 1000.0).round() as i64),
-                }
-            } else {
-                ClickRisk {
-                    risk: "high".to_string(),
-                    text: "click risk high: no fade in".to_string(),
-                }
-            };
-            joins.push(SongJoin {
-                at: round2(first.start),
-                kind: "in".to_string(),
-                gap: 0.0,
-                left: None,
-                right: Some(right),
-                step: None,
-                key_distance: None,
-                chroma: None,
-                click,
-                flags,
-                advice,
-                layers: vec![first.layer.name.clone()],
-            });
-        }
+        } else {
+            Vec::new()
+        };
+        let click = if first.fade_in >= FADE_OK {
+            ClickRisk {
+                risk: "none".to_string(),
+                text: format!(
+                    "no click (fade in {} ms)",
+                    (first.fade_in * 1000.0).round() as i64
+                ),
+            }
+        } else {
+            ClickRisk {
+                risk: "high".to_string(),
+                text: "click risk high: no fade in".to_string(),
+            }
+        };
+        joins.push(SongJoin {
+            at: round2(first.start),
+            kind: "in".to_string(),
+            gap: 0.0,
+            left: None,
+            right: Some(right),
+            step: None,
+            key_distance: None,
+            chroma: None,
+            click,
+            flags,
+            advice,
+            layers: vec![first.layer.name.clone()],
+        });
+    }
 
     for pair in pieces.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
@@ -3697,7 +3730,13 @@ pub fn joins_text(joins: &[SongJoin], limit: usize) -> String {
             let head = format!("  {:.1} s {}", join.at, join.kind);
             let sides = match (&join.left, &join.right) {
                 (Some(l), Some(r)) => {
-                    format!(": left song {} s {} | right song {} s {}", l.t, side_str(l), r.t, side_str(r))
+                    format!(
+                        ": left song {} s {} | right song {} s {}",
+                        l.t,
+                        side_str(l),
+                        r.t,
+                        side_str(r)
+                    )
                 }
                 (None, Some(r)) => format!(": from song {} s {}", r.t, side_str(r)),
                 (Some(l), None) => format!(": to song {} s {}", l.t, side_str(l)),
@@ -3787,12 +3826,7 @@ fn line_at_grid(grid: &SongEventGrid, at: f64) -> Option<String> {
 }
 
 /// Strong onsets within `HIT_SPAN` s of `end` (`songEvents.js hitsAround`).
-pub fn hits_around(
-    grid: &SongEventGrid,
-    end: f64,
-    plays_to: f64,
-    count: usize,
-) -> Vec<HitAround> {
+pub fn hits_around(grid: &SongEventGrid, end: f64, plays_to: f64, count: usize) -> Vec<HitAround> {
     let near: Vec<&SongEventOnset> = grid
         .onsets
         .iter()
@@ -3835,7 +3869,11 @@ pub fn hits_around(
 }
 
 /// Returns the hit in `hits` that `song` already rings from to `duration` (`ringingHit`).
-pub fn ringing_hit<'a>(song: &Layer, hits: &'a [HitAround], duration: f64) -> Option<&'a HitAround> {
+pub fn ringing_hit<'a>(
+    song: &Layer,
+    hits: &'a [HitAround],
+    duration: f64,
+) -> Option<&'a HitAround> {
     hits.iter().find(|hit| {
         song.animations.iter().any(|a| {
             a.name() == "Ring"
@@ -3895,9 +3933,7 @@ pub fn cuts_in(scene: &Scene, from: f64, to: f64) -> Vec<f64> {
     let pictures: Vec<&Layer> = scene
         .layers
         .iter()
-        .filter(|l| {
-            matches!(l.layer_type, LayerType::Video | LayerType::Image) && layer_enabled(l)
-        })
+        .filter(|l| matches!(l.layer_type, LayerType::Video | LayerType::Image) && layer_enabled(l))
         .collect();
     let mut times: Vec<f64> = Vec::new();
     for layer in &pictures {
@@ -4060,22 +4096,23 @@ pub fn move_cuts_to_events(
                 && let Some(line) = kept
                     .iter()
                     .find(|k| k.name == layer.id && k.end > target + EDGE_TOL && k.start < at)
-                {
-                    block_reason = Some(format!(
-                        "it would cut the kept line on {} ({}-{} s)",
-                        layer.name,
-                        round2(line.start),
-                        round2(line.end)
-                    ));
-                    break;
-                }
+            {
+                block_reason = Some(format!(
+                    "it would cut the kept line on {} ({}-{} s)",
+                    layer.name,
+                    round2(line.start),
+                    round2(line.end)
+                ));
+                break;
+            }
             if layer.layer_type == LayerType::Video && by > 0.0 && !animates_speed(layer) {
                 let file_end = if layer.media_source_duration > 0.0 {
                     layer.media_source_duration
                 } else {
                     f64::INFINITY
                 };
-                let needs = layer.media_offset + (layer.media_duration + by) * constant_speed(layer);
+                let needs =
+                    layer.media_offset + (layer.media_duration + by) * constant_speed(layer);
                 if needs > file_end + 0.034 {
                     block_reason = Some(format!(
                         "{} would play past its file's end ({} s)",
@@ -4093,23 +4130,25 @@ pub fn move_cuts_to_events(
                     && let Some(line) = kept
                         .iter()
                         .find(|k| k.name == layer.id && k.start < target - EDGE_TOL && k.end > at)
-                    {
-                        block_reason = Some(format!(
-                            "it would cut the kept line on {} ({}-{} s)",
-                            layer.name,
-                            round2(line.start),
-                            round2(line.end)
-                        ));
-                        break;
-                    }
-                if layer.layer_type == LayerType::Video && !animates_speed(layer)
-                    && layer.media_offset + by * constant_speed(layer) < -0.001 {
-                        block_reason = Some(format!(
-                            "{} would start before its file's start",
-                            layer.name
-                        ));
-                        break;
-                    }
+                {
+                    block_reason = Some(format!(
+                        "it would cut the kept line on {} ({}-{} s)",
+                        layer.name,
+                        round2(line.start),
+                        round2(line.end)
+                    ));
+                    break;
+                }
+                if layer.layer_type == LayerType::Video
+                    && !animates_speed(layer)
+                    && layer.media_offset + by * constant_speed(layer) < -0.001
+                {
+                    block_reason = Some(format!(
+                        "{} would start before its file's start",
+                        layer.name
+                    ));
+                    break;
+                }
             }
         }
         if let Some(why) = block_reason {
@@ -4129,9 +4168,10 @@ pub fn move_cuts_to_events(
             }
             for anim in &mut layer.animations {
                 if let Animation::Hide(v) = anim
-                    && (v.start - at).abs() <= EDGE_TOL {
-                        v.start = round3(at + by);
-                    }
+                    && (v.start - at).abs() <= EDGE_TOL
+                {
+                    v.start = round3(at + by);
+                }
             }
         }
         for &li in &starting_ids {
@@ -4336,20 +4376,17 @@ pub fn is_move_layer(layer: &Layer) -> bool {
         "song-echo-",
     ] {
         if let Some(rest) = id.strip_prefix(prefix)
-            && rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-                return true;
-            }
+            && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+        {
+            return true;
+        }
     }
     false
 }
 
 /// Extract the song's rhythm, beats, bars, and onset/accent hits from `document` (`songGrid`).
 pub fn song_grid(document: &Document) -> SongGrid {
-    let bpm = document
-        .rhythm
-        .as_ref()
-        .map(|r| r.bpm)
-        .filter(|&b| b > 0.0);
+    let bpm = document.rhythm.as_ref().map(|r| r.bpm).filter(|&b| b > 0.0);
     let cues = document.cues.as_deref().unwrap_or(&[]);
     let mut beats: Vec<(f64, bool)> = cues
         .iter()
@@ -4360,13 +4397,7 @@ pub fn song_grid(document: &Document) -> SongGrid {
     let mut hits: Vec<(f64, Option<f64>, String)> = cues
         .iter()
         .filter(|c| matches!(c.kind, CueKind::Onset | CueKind::Accent) && c.time.is_finite())
-        .map(|c| {
-            (
-                c.time,
-                c.weight.filter(|v| v.is_finite()),
-                c.name.clone(),
-            )
-        })
+        .map(|c| (c.time, c.weight.filter(|v| v.is_finite()), c.name.clone()))
         .collect();
     hits.sort_by(|a, b| a.0.total_cmp(&b.0));
     let bars: Vec<f64> = beats.iter().filter(|b| b.1).map(|b| b.0).collect();
@@ -4635,7 +4666,10 @@ fn take_out(
         .cloned()
         .ok_or_else(|| AudioPlanError::Plan(format!("Layer {song_id} was not found.")))?;
     let range = media_playback_range(&song, scene.duration).ok_or_else(|| {
-        AudioPlanError::Plan(format!("song_move: {} does not play in this scene.", song.name))
+        AudioPlanError::Plan(format!(
+            "song_move: {} does not play in this scene.",
+            song.name
+        ))
     })?;
     let level_before = volume_at(&song, from - MOVE_FADE);
     let level_after = volume_at(&song, to + MOVE_FADE);
@@ -4661,13 +4695,15 @@ fn take_out(
         )));
     }
     scene.layers.retain(|l| l.id != middle);
-    if before.is_none() && middle == song_id
-        && let Some(ref after_id) = after {
-            if let Some(l) = scene.layers.iter_mut().find(|l| &l.id == after_id) {
-                l.id = song_id.to_string();
-            }
-            after = Some(song_id.to_string());
+    if before.is_none()
+        && middle == song_id
+        && let Some(ref after_id) = after
+    {
+        if let Some(l) = scene.layers.iter_mut().find(|l| &l.id == after_id) {
+            l.id = song_id.to_string();
         }
+        after = Some(song_id.to_string());
+    }
     let head = fit_music_head(&song)
         .map(str::to_string)
         .unwrap_or_else(|| song_id.to_string());
@@ -4682,28 +4718,30 @@ fn take_out(
     }
     if let Some(ref bid) = before
         && level_before > 0.0
-            && let Some(l) = scene.layers.iter_mut().find(|l| &l.id == bid) {
-                l.animations.push(make_volume_anim(
-                    FIT_NAME_OUT,
-                    from - MOVE_FADE,
-                    MOVE_FADE,
-                    "linear",
-                    round3(level_before),
-                    0.0,
-                ));
-            }
+        && let Some(l) = scene.layers.iter_mut().find(|l| &l.id == bid)
+    {
+        l.animations.push(make_volume_anim(
+            FIT_NAME_OUT,
+            from - MOVE_FADE,
+            MOVE_FADE,
+            "linear",
+            round3(level_before),
+            0.0,
+        ));
+    }
     if let Some(ref aid) = after
         && level_after > 0.0
-            && let Some(l) = scene.layers.iter_mut().find(|l| &l.id == aid) {
-                l.animations.push(make_volume_anim(
-                    FIT_NAME_IN,
-                    to,
-                    MOVE_FADE,
-                    "linear",
-                    0.0,
-                    round3(level_after),
-                ));
-            }
+        && let Some(l) = scene.layers.iter_mut().find(|l| &l.id == aid)
+    {
+        l.animations.push(make_volume_anim(
+            FIT_NAME_IN,
+            to,
+            MOVE_FADE,
+            "linear",
+            0.0,
+            round3(level_after),
+        ));
+    }
     let level = if level_before > 0.0 {
         level_before
     } else {
@@ -4714,9 +4752,11 @@ fn take_out(
 
 fn strip_part_suffix(id: &str) -> &str {
     if let Some(pos) = id.rfind("-part-")
-        && id[pos + 6..].chars().all(|c| c.is_ascii_digit()) && !id[pos + 6..].is_empty() {
-            return &id[..pos];
-        }
+        && id[pos + 6..].chars().all(|c| c.is_ascii_digit())
+        && !id[pos + 6..].is_empty()
+    {
+        return &id[..pos];
+    }
     id
 }
 
@@ -4775,8 +4815,12 @@ pub fn apply_song_moves(
         } else {
             at
         };
-        let song = song_layer_for(&document.scenes[scene_idx], op.layer_id.as_deref(), lookup_at)?
-            .clone();
+        let song = song_layer_for(
+            &document.scenes[scene_idx],
+            op.layer_id.as_deref(),
+            lookup_at,
+        )?
+        .clone();
         if is_remapped(&song) {
             return Err(AudioPlanError::Plan(format!(
                 "song_move needs a song that plays forward at speed 1; {} has a speed, Speed animations or plays backwards.",
@@ -4784,7 +4828,10 @@ pub fn apply_song_moves(
             )));
         }
         let range = media_playback_range(&song, scene_dur).ok_or_else(|| {
-            AudioPlanError::Plan(format!("song_move: {} does not play in this scene.", song.name))
+            AudioPlanError::Plan(format!(
+                "song_move: {} does not play in this scene.",
+                song.name
+            ))
         })?;
         if from < range.start - 1e-6 {
             return Err(AudioPlanError::Plan(format!(
@@ -4833,7 +4880,7 @@ pub fn apply_song_moves(
         };
 
         let scene = &mut document.scenes[scene_idx];
-        
+
         let what: String = match entry.r#move {
             SongMoveKind::Muffle => {
                 for piece in &mut scene.layers {
@@ -4845,25 +4892,27 @@ pub fn apply_song_moves(
                         continue;
                     }
                     if let Some(own) = media_playback_range(piece, scene_dur)
-                        && own.start < to && own.end > from {
-                            piece.animations.push(make_lowpass_anim(
-                                "Muffle",
-                                from,
-                                MUFFLE_CLOSE,
-                                "ease-out",
-                                20000.0,
-                                MUFFLE_HZ,
-                            ));
-                            piece.animations.push(make_lowpass_anim(
-                                "Muffle open",
-                                to - MUFFLE_OPEN,
-                                MUFFLE_OPEN,
-                                "ease-in",
-                                MUFFLE_HZ,
-                                20000.0,
-                            ));
-                            layers_touched.push(piece.id.clone());
-                        }
+                        && own.start < to
+                        && own.end > from
+                    {
+                        piece.animations.push(make_lowpass_anim(
+                            "Muffle",
+                            from,
+                            MUFFLE_CLOSE,
+                            "ease-out",
+                            20000.0,
+                            MUFFLE_HZ,
+                        ));
+                        piece.animations.push(make_lowpass_anim(
+                            "Muffle open",
+                            to - MUFFLE_OPEN,
+                            MUFFLE_OPEN,
+                            "ease-in",
+                            MUFFLE_HZ,
+                            20000.0,
+                        ));
+                        layers_touched.push(piece.id.clone());
+                    }
                 }
                 format!(
                     "{} low-passed to {MUFFLE_HZ} Hz from {} s and open again at {} s ({})",
@@ -4893,8 +4942,9 @@ pub fn apply_song_moves(
             }
             SongMoveKind::Stutter => {
                 let slice_name = entry.slice.as_deref().unwrap_or("1/8");
-                let slice = slice_beats(slice_name)
-                    .ok_or_else(|| AudioPlanError::Plan("song_move slice is 1/4, 1/8, 1/16.".to_string()))?;
+                let slice = slice_beats(slice_name).ok_or_else(|| {
+                    AudioPlanError::Plan("song_move slice is 1/4, 1/8, 1/16.".to_string())
+                })?;
                 let each = slice * grid.beat;
                 let count = ((seconds / each).round() as usize).clamp(2, MAX_SLICES);
                 let start = to - count as f64 * each;
@@ -5170,10 +5220,7 @@ pub fn plan_song_moves(
     if pieces.is_empty() {
         return (Vec::new(), vec!["no song playback range".to_string()]);
     }
-    let start = pieces
-        .iter()
-        .map(|r| r.start)
-        .fold(f64::INFINITY, f64::min);
+    let start = pieces.iter().map(|r| r.start).fold(f64::INFINITY, f64::min);
     let end = pieces
         .iter()
         .map(|r| r.end)
@@ -5237,7 +5284,10 @@ pub fn plan_song_moves(
     candidate_drops.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.total_cmp(&b.0)));
     let mut drops: Vec<(f64, f64, String)> = Vec::new();
     for cand in candidate_drops {
-        if drops.iter().all(|o| (o.0 - cand.0).abs() >= 4.0 * bar - 1e-6) {
+        if drops
+            .iter()
+            .all(|o| (o.0 - cand.0).abs() >= 4.0 * bar - 1e-6)
+        {
             drops.push(cand);
             if drops.len() == 2 {
                 break;
@@ -5350,35 +5400,30 @@ pub fn plan_song_moves(
     }
 
     // Echo out if song ends before scene end
-    let last_end = pieces
-        .iter()
-        .map(|r| r.end)
-        .fold(0.0_f64, f64::max);
+    let last_end = pieces.iter().map(|r| r.end).fold(0.0_f64, f64::max);
     if last_end < scene.duration - 0.5
-        && let Some((ht, _, hname)) = grid
-            .hits
-            .iter()
-            .rev()
-            .find(|h| h.0 + beat / 2.0 <= last_end - 2.0 * MIN_PIECE && h.0 >= last_end - beat * 2.0)
-        {
-            let b = (((scene.duration - *ht) / beat) * 2.0).floor() / 2.0;
-            add(
-                SongMoveSpec {
-                    r#move: SongMoveKind::EchoOut,
-                    at: *ht,
-                    beats: Some(b.clamp(0.5, 4.0)),
-                    slice: None,
-                    snap: None,
-                    why: Some(format!(
-                        "the song stops at {} s on {hname} and the picture runs on to {} s",
-                        round2(last_end),
-                        round2(scene.duration)
-                    )),
-                },
-                *ht,
-                scene.duration,
-            );
-        }
+        && let Some((ht, _, hname)) = grid.hits.iter().rev().find(|h| {
+            h.0 + beat / 2.0 <= last_end - 2.0 * MIN_PIECE && h.0 >= last_end - beat * 2.0
+        })
+    {
+        let b = (((scene.duration - *ht) / beat) * 2.0).floor() / 2.0;
+        add(
+            SongMoveSpec {
+                r#move: SongMoveKind::EchoOut,
+                at: *ht,
+                beats: Some(b.clamp(0.5, 4.0)),
+                slice: None,
+                snap: None,
+                why: Some(format!(
+                    "the song stops at {} s on {hname} and the picture runs on to {} s",
+                    round2(last_end),
+                    round2(scene.duration)
+                )),
+            },
+            *ht,
+            scene.duration,
+        );
+    }
 
     planned.sort_by(|a, b| a.0.at.total_cmp(&b.0.at));
     (planned.into_iter().map(|p| p.0).collect(), skipped)
@@ -5606,7 +5651,10 @@ pub fn follow_dip(
         let next = knots[idx + 1];
         let a = round3(target(from));
         let b = round3(target(next));
-        let from_idx = knots.iter().position(|&k| (k - from).abs() < 1e-9).unwrap_or(0);
+        let from_idx = knots
+            .iter()
+            .position(|&k| (k - from).abs() < 1e-9)
+            .unwrap_or(0);
         let fits = knots[from_idx + 1..=idx + 1].iter().all(|&tk| {
             let tg = target(tk);
             (piece_at(a, b, (tk - from) / (next - from)) - tg).abs() <= 0.001 + 0.02 * tg
@@ -5813,9 +5861,7 @@ pub fn peak_trims(scene: &Scene, places: &[PeakPlace]) -> PeakTrimsResult {
             if factor.is_nan() || factor >= 1.0 {
                 continue;
             }
-            let layer = layers
-                .entry(id.clone())
-                .or_insert_with(|| original.clone());
+            let layer = layers.entry(id.clone()).or_insert_with(|| original.clone());
             let spans = if layer.layer_type == LayerType::Video {
                 crate::common::audible_ranges(&scene.layers, layer, scene.duration)
             } else {
@@ -5909,20 +5955,18 @@ pub fn peak_trims(scene: &Scene, places: &[PeakPlace]) -> PeakTrimsResult {
         }));
     }
     for (id, anims) in &added {
-        if let (Some(orig), Some(mod_l)) = (
-            scene.layers.iter().find(|l| &l.id == id),
-            layers.get(id),
-        )
+        if let (Some(orig), Some(mod_l)) =
+            (scene.layers.iter().find(|l| &l.id == id), layers.get(id))
             && is_music_layer(orig, scene, None, false)
-                && churn_run(orig, scene).is_none()
-                && churn_run(mod_l, scene).is_some()
-            {
-                dropped.push(format!(
-                    "mix {}: dips would cause volume_churn; keep level or lower whole",
-                    orig.name
-                ));
-                continue;
-            }
+            && churn_run(orig, scene).is_none()
+            && churn_run(mod_l, scene).is_some()
+        {
+            dropped.push(format!(
+                "mix {}: dips would cause volume_churn; keep level or lower whole",
+                orig.name
+            ));
+            continue;
+        }
         for anim in anims {
             if let Ok(mut v) = serde_json::to_value(anim) {
                 if let Some(obj) = v.as_object_mut() {

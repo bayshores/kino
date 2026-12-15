@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 
 use kino_schema::{Cue, Rhythm, SceneMove};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::formats::{safe_area, slot_box, RectBox};
-use crate::looks::{
-    hash_seed, layers_to_add_ops, round_n, style_for, ResolvedStyle, TimingContext,
-};
 use crate::BlocksError;
+use crate::formats::{RectBox, safe_area, slot_box};
+use crate::looks::{
+    ResolvedStyle, TimingContext, hash_seed, layers_to_add_ops, round_n, style_for,
+};
 
 /// Metadata for one registered move in the catalog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -198,7 +198,8 @@ pub fn finalize_move(
         }));
     }
 
-    let record = build_scene_move_record(&id, info.name, params, seed, start, end, info.tags, &cues);
+    let record =
+        build_scene_move_record(&id, info.name, params, seed, start, end, info.tags, &cues);
 
     MoveResult {
         id,

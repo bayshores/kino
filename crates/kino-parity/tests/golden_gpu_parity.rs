@@ -255,7 +255,11 @@ fn register_golden_fonts(reg: &mut FontRegistry) {
     }
 
     for (file, family, weight) in [
-        ("BricolageGrotesque-Variable.ttf", "Bricolage Grotesque", 600.0),
+        (
+            "BricolageGrotesque-Variable.ttf",
+            "Bricolage Grotesque",
+            600.0,
+        ),
         ("DMMono-Regular.ttf", "DM Mono", 400.0),
         ("DMMono-Medium.ttf", "DM Mono", 500.0),
         ("JetBrainsMono-Regular.ttf", "JetBrains Mono", 400.0),
@@ -451,7 +455,10 @@ fn golden_scenes_full_metal_gpu_parity() {
         fixtures.len()
     );
 
-    let frames_dir = js_reference_root().join("tests").join("golden").join("frames");
+    let frames_dir = js_reference_root()
+        .join("tests")
+        .join("golden")
+        .join("frames");
     let media = Arc::new(GoldenMediaSource::new());
 
     // Single reused GpuCompositor on Metal across all golden scenes + quality checks.
@@ -504,9 +511,7 @@ fn golden_scenes_full_metal_gpu_parity() {
                 };
                 let rgba = comp
                     .render_frame_rgba(&doc, scene_id, time, &opts, Some(media.as_ref()))
-                    .unwrap_or_else(|e| {
-                        panic!("GPU render failed for `{name}`@{time_label}: {e}")
-                    });
+                    .unwrap_or_else(|e| panic!("GPU render failed for `{name}`@{time_label}: {e}"));
                 total_frames_rendered += 1;
 
                 let integrity = inspect_frame(&rgba, out_w, out_h);

@@ -358,17 +358,17 @@ struct AnimInfo {
 /// reference an object created earlier by ID, name, or promised short code), and batch-removed
 /// entities.
 pub struct RefResolver {
-    scenes: HashMap<String, String>,                  // id -> name
-    layers: HashMap<String, (String, String)>,        // id -> (scene_id, name)
-    animations: HashMap<String, AnimInfo>,            // id -> info
-    assets: HashMap<String, String>,                  // id -> name/src
-    notes: HashMap<String, String>,                   // id -> text
-    tracks: HashMap<String, (String, String)>,        // id -> (scene_id, name)
-    by_code: HashMap<String, (RefKind, String)>,      // lowercase code -> (kind, id)
-    codes_by_id: HashMap<String, String>,             // id -> code
-    next_counters: BTreeMap<String, u64>,             // prefix -> next counter
-    reserved: BTreeMap<String, String>,               // newly promised id -> code
-    removed: HashMap<RefKind, HashSet<String>>,       // removed IDs in current batch
+    scenes: HashMap<String, String>,             // id -> name
+    layers: HashMap<String, (String, String)>,   // id -> (scene_id, name)
+    animations: HashMap<String, AnimInfo>,       // id -> info
+    assets: HashMap<String, String>,             // id -> name/src
+    notes: HashMap<String, String>,              // id -> text
+    tracks: HashMap<String, (String, String)>,   // id -> (scene_id, name)
+    by_code: HashMap<String, (RefKind, String)>, // lowercase code -> (kind, id)
+    codes_by_id: HashMap<String, String>,        // id -> code
+    next_counters: BTreeMap<String, u64>,        // prefix -> next counter
+    reserved: BTreeMap<String, String>,          // newly promised id -> code
+    removed: HashMap<RefKind, HashSet<String>>,  // removed IDs in current batch
     scene_order: Vec<String>,
     layer_order: Vec<String>,
 }
@@ -453,7 +453,12 @@ impl RefResolver {
     }
 
     /// Register media/asset entries so `A<n>` / `M<n>` or filename lookups work.
-    pub fn register_asset(&mut self, id: impl Into<String>, label: impl Into<String>, code: Option<String>) {
+    pub fn register_asset(
+        &mut self,
+        id: impl Into<String>,
+        label: impl Into<String>,
+        code: Option<String>,
+    ) {
         let id = id.into();
         self.assets.insert(id.clone(), label.into());
         if let Some(c) = code {
@@ -464,7 +469,12 @@ impl RefResolver {
     }
 
     /// Register note entries so `N<n>` lookups work.
-    pub fn register_note(&mut self, id: impl Into<String>, text: impl Into<String>, code: Option<String>) {
+    pub fn register_note(
+        &mut self,
+        id: impl Into<String>,
+        text: impl Into<String>,
+        code: Option<String>,
+    ) {
         let id = id.into();
         self.notes.insert(id.clone(), text.into());
         if let Some(c) = code {
@@ -647,10 +657,8 @@ impl RefResolver {
                     return Ok(matches[0].id.clone());
                 }
                 if matches.len() > 1 {
-                    let codes: Vec<String> = matches
-                        .iter()
-                        .map(|a| self.display_id(&a.id))
-                        .collect();
+                    let codes: Vec<String> =
+                        matches.iter().map(|a| self.display_id(&a.id)).collect();
                     return Err(RefError {
                         message: format!(
                             "\"{trimmed}\" matches {} animations ({}). Use its short code instead.",
@@ -667,7 +675,10 @@ impl RefResolver {
         }
 
         // 4. Case-insensitive ID match.
-        let id_ci = self.all_ids(kind).into_iter().find(|id| id.eq_ignore_ascii_case(trimmed));
+        let id_ci = self
+            .all_ids(kind)
+            .into_iter()
+            .find(|id| id.eq_ignore_ascii_case(trimmed));
         if let Some(id) = id_ci {
             return Ok(id);
         }
@@ -701,9 +712,7 @@ impl RefResolver {
     }
 
     fn is_removed(&self, kind: RefKind, id: &str) -> bool {
-        self.removed
-            .get(&kind)
-            .is_some_and(|set| set.contains(id))
+        self.removed.get(&kind).is_some_and(|set| set.contains(id))
     }
 
     fn reserve_code(&mut self, kind: RefKind, id: &str) -> String {
@@ -750,7 +759,10 @@ impl RefResolver {
             RefKind::Scene => {
                 for id in &self.scene_order {
                     if !self.is_removed(kind, id)
-                        && self.scenes.get(id).is_some_and(|n| n.to_ascii_lowercase() == lower)
+                        && self
+                            .scenes
+                            .get(id)
+                            .is_some_and(|n| n.to_ascii_lowercase() == lower)
                     {
                         out.push(id.clone());
                     }
@@ -770,9 +782,7 @@ impl RefResolver {
             }
             RefKind::Animation => {
                 for info in self.animations.values() {
-                    if !self.is_removed(kind, &info.id)
-                        && info.name.to_ascii_lowercase() == lower
-                    {
+                    if !self.is_removed(kind, &info.id) && info.name.to_ascii_lowercase() == lower {
                         out.push(info.id.clone());
                     }
                 }

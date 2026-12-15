@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 
 use kino_geom::prng::Mulberry32;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::formats::RectBox;
 use crate::looks::{round_n, seeded_rng};
@@ -80,7 +80,13 @@ fn jitter_point(p: DrawPoint, amount: f64, rng: &mut Mulberry32) -> DrawPoint {
     )
 }
 
-fn subdivide_wobble(a: DrawPoint, b: DrawPoint, step: f64, wobble: f64, rng: &mut Mulberry32) -> Vec<DrawPoint> {
+fn subdivide_wobble(
+    a: DrawPoint,
+    b: DrawPoint,
+    step: f64,
+    wobble: f64,
+    rng: &mut Mulberry32,
+) -> Vec<DrawPoint> {
     let dx = b.x - a.x;
     let dy = b.y - a.y;
     let dist = dx.hypot(dy);
@@ -89,7 +95,11 @@ fn subdivide_wobble(a: DrawPoint, b: DrawPoint, step: f64, wobble: f64, rng: &mu
     for i in 0..=segs {
         let t = (i as f64) / (segs as f64);
         let base = DrawPoint::new(a.x + dx * t, a.y + dy * t);
-        let amp = if i == 0 || i == segs { wobble * 0.25 } else { wobble };
+        let amp = if i == 0 || i == segs {
+            wobble * 0.25
+        } else {
+            wobble
+        };
         pts.push(jitter_point(base, amp, rng));
     }
     pts
@@ -153,7 +163,13 @@ pub fn doodle_path(opts: &DoodleOptions) -> String {
         let seg = match opts.kind.to_ascii_lowercase().as_str() {
             "line" | "underline" => {
                 let y = h * 0.55 + off;
-                let pts = subdivide_wobble(DrawPoint::new(0.0, y), DrawPoint::new(w, y), 24.0, wobble, &mut rng);
+                let pts = subdivide_wobble(
+                    DrawPoint::new(0.0, y),
+                    DrawPoint::new(w, y),
+                    24.0,
+                    wobble,
+                    &mut rng,
+                );
                 smooth_to_svg(&pts, false)
             }
             "circle" => {
@@ -168,7 +184,10 @@ pub fn doodle_path(opts: &DoodleOptions) -> String {
                     let t = (i as f64) / (n as f64);
                     let ang = start_ang + t * PI * 2.04;
                     let rj = 1.0 + (rng.next_f64() - 0.5) * 0.08 * opts.roughness;
-                    pts.push(DrawPoint::new(cx + ang.cos() * rx * rj, cy + ang.sin() * ry * rj));
+                    pts.push(DrawPoint::new(
+                        cx + ang.cos() * rx * rj,
+                        cy + ang.sin() * ry * rj,
+                    ));
                 }
                 smooth_to_svg(&pts, false)
             }
@@ -193,7 +212,13 @@ pub fn doodle_path(opts: &DoodleOptions) -> String {
             }
             "arrow" => {
                 let y = h * 0.5 + off;
-                let shaft = subdivide_wobble(DrawPoint::new(0.0, y), DrawPoint::new(w * 0.94, y), 22.0, wobble, &mut rng);
+                let shaft = subdivide_wobble(
+                    DrawPoint::new(0.0, y),
+                    DrawPoint::new(w * 0.94, y),
+                    22.0,
+                    wobble,
+                    &mut rng,
+                );
                 let head_len = (w * 0.18).min(h * 0.45).max(10.0);
                 let tip = DrawPoint::new(w * 0.96, y);
                 let up = DrawPoint::new(w * 0.96 - head_len, y - head_len * 0.65);
@@ -214,7 +239,11 @@ pub fn doodle_path(opts: &DoodleOptions) -> String {
                     let t = (i as f64) / (n as f64);
                     let x = t * w;
                     let y = h * 0.8 - (t * PI).sin() * h * 0.65;
-                    pts.push(jitter_point(DrawPoint::new(x, y + off), wobble * 0.6, &mut rng));
+                    pts.push(jitter_point(
+                        DrawPoint::new(x, y + off),
+                        wobble * 0.6,
+                        &mut rng,
+                    ));
                 }
                 smooth_to_svg(&pts, false)
             }
@@ -238,9 +267,25 @@ pub fn doodle_path(opts: &DoodleOptions) -> String {
                 smooth_to_svg(&p1, false)
             }
             "cross" => {
-                let p1 = subdivide_wobble(DrawPoint::new(w * 0.12, h * 0.12), DrawPoint::new(w * 0.88, h * 0.88), 20.0, wobble * 0.6, &mut rng);
-                let p2 = subdivide_wobble(DrawPoint::new(w * 0.88, h * 0.12), DrawPoint::new(w * 0.12, h * 0.88), 20.0, wobble * 0.6, &mut rng);
-                format!("{} {}", smooth_to_svg(&p1, false), smooth_to_svg(&p2, false))
+                let p1 = subdivide_wobble(
+                    DrawPoint::new(w * 0.12, h * 0.12),
+                    DrawPoint::new(w * 0.88, h * 0.88),
+                    20.0,
+                    wobble * 0.6,
+                    &mut rng,
+                );
+                let p2 = subdivide_wobble(
+                    DrawPoint::new(w * 0.88, h * 0.12),
+                    DrawPoint::new(w * 0.12, h * 0.88),
+                    20.0,
+                    wobble * 0.6,
+                    &mut rng,
+                );
+                format!(
+                    "{} {}",
+                    smooth_to_svg(&p1, false),
+                    smooth_to_svg(&p2, false)
+                )
             }
             "star" => {
                 let cx = w * 0.5;
@@ -282,7 +327,10 @@ pub fn doodle_path(opts: &DoodleOptions) -> String {
                 for i in 0..n {
                     let ang = (i as f64) / (n as f64) * PI * 2.0;
                     let wave = 0.82 + 0.28 * rng.next_f64();
-                    pts.push(DrawPoint::new(cx + ang.cos() * rx * wave, cy + ang.sin() * ry * wave));
+                    pts.push(DrawPoint::new(
+                        cx + ang.cos() * rx * wave,
+                        cy + ang.sin() * ry * wave,
+                    ));
                 }
                 smooth_to_svg(&pts, true)
             }
@@ -396,7 +444,8 @@ pub fn stroke_points(samples: &[PenSample], opts: &PenOptions) -> Vec<PenSample>
         let x = prev.x + (cur.x - prev.x) * (1.0 - smooth * 0.6);
         let y = prev.y + (cur.y - prev.y) * (1.0 - smooth * 0.6);
         let dist = (x - prev.x).hypot(y - prev.y);
-        let speed_factor = (1.0 - (dist / 80.0).min(0.75) * opts.thinning.clamp(0.0, 1.0)).clamp(0.2, 1.0);
+        let speed_factor =
+            (1.0 - (dist / 80.0).min(0.75) * opts.thinning.clamp(0.0, 1.0)).clamp(0.2, 1.0);
         let pressure = (cur.pressure.clamp(0.05, 1.0) * 0.7 + speed_factor * 0.3).clamp(0.1, 1.0);
         out.push(PenSample { x, y, pressure });
     }
@@ -576,7 +625,12 @@ pub fn edge_map(gray: &[u8], width: usize, height: usize) -> EdgeMap {
     let mut mag = vec![0.0f32; width * height];
     let mut dir = vec![0u8; width * height];
     if width < 3 || height < 3 || gray.len() < width * height {
-        return EdgeMap { width, height, mag, dir };
+        return EdgeMap {
+            width,
+            height,
+            mag,
+            dir,
+        };
     }
     for y in 1..height - 1 {
         for x in 1..width - 1 {
@@ -603,7 +657,12 @@ pub fn edge_map(gray: &[u8], width: usize, height: usize) -> EdgeMap {
             };
         }
     }
-    EdgeMap { width, height, mag, dir }
+    EdgeMap {
+        width,
+        height,
+        mag,
+        dir,
+    }
 }
 
 /// Non-maximum suppression thinning on a Sobel `EdgeMap`.
@@ -622,9 +681,15 @@ pub fn thin_edges(map: &EdgeMap, threshold: f32) -> Vec<u8> {
             }
             let (n1, n2) = match map.dir[idx] {
                 0 => (map.mag[idx - 1], map.mag[idx + 1]),
-                1 => (map.mag[(y - 1) * w + (x + 1)], map.mag[(y + 1) * w + (x - 1)]),
+                1 => (
+                    map.mag[(y - 1) * w + (x + 1)],
+                    map.mag[(y + 1) * w + (x - 1)],
+                ),
                 2 => (map.mag[(y - 1) * w + x], map.mag[(y + 1) * w + x]),
-                _ => (map.mag[(y - 1) * w + (x - 1)], map.mag[(y + 1) * w + (x + 1)]),
+                _ => (
+                    map.mag[(y - 1) * w + (x - 1)],
+                    map.mag[(y + 1) * w + (x + 1)],
+                ),
             };
             if m >= n1 && m >= n2 {
                 out[idx] = 1;
@@ -635,7 +700,12 @@ pub fn thin_edges(map: &EdgeMap, threshold: f32) -> Vec<u8> {
 }
 
 /// Trace connected 8-neighbor edge pixel chains from a thinned binary edge map.
-pub fn edge_chains(thinned: &[u8], width: usize, height: usize, min_len: usize) -> Vec<Vec<DrawPoint>> {
+pub fn edge_chains(
+    thinned: &[u8],
+    width: usize,
+    height: usize,
+    min_len: usize,
+) -> Vec<Vec<DrawPoint>> {
     let mut visited = vec![false; width * height];
     let mut chains = Vec::new();
     let dirs: [(isize, isize); 8] = [
@@ -802,11 +872,24 @@ pub fn quantize(rgba: &[u8], width: usize, height: usize, colors: usize) -> Quan
     }
     let mut buckets: Vec<(usize, [u8; 3])> = counts
         .into_values()
-        .map(|(c, sr, sg, sb)| (c, [(sr / c as u64) as u8, (sg / c as u64) as u8, (sb / c as u64) as u8]))
+        .map(|(c, sr, sg, sb)| {
+            (
+                c,
+                [
+                    (sr / c as u64) as u8,
+                    (sg / c as u64) as u8,
+                    (sb / c as u64) as u8,
+                ],
+            )
+        })
         .collect();
     buckets.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let palette: Vec<[u8; 3]> = buckets.into_iter().take(k).map(|(_, rgb)| rgb).collect();
-    let palette = if palette.is_empty() { vec![[0, 0, 0]] } else { palette };
+    let palette = if palette.is_empty() {
+        vec![[0, 0, 0]]
+    } else {
+        palette
+    };
 
     let mut indices = Vec::with_capacity(n);
     for i in 0..n {

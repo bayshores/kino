@@ -2,7 +2,7 @@
 
 use axum::body::Body;
 use axum::extract::Path as AxumPath;
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use rust_embed::RustEmbed;
 

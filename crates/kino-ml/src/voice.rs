@@ -10,16 +10,16 @@
 //! - `Apple`: trait hook (`AppleVoiceIsolator`) that `kino-platform` (`kino-voice`) plugs into.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use nnnoiseless::DenoiseState;
 use ort::session::Session;
 use ort::value::TensorRef;
 use serde::{Deserialize, Serialize};
 
-use crate::onnx::{OnnxRuntimeManager, OnnxSessionConfig};
 use crate::MlError;
+use crate::onnx::{OnnxRuntimeManager, OnnxSessionConfig};
 
 /// Canonical voice isolation sample rate (48 kHz mono float).
 pub const VOICE_SAMPLE_RATE: u32 = 48_000;
@@ -145,11 +145,8 @@ pub trait AppleVoiceIsolator: Send + Sync {
     }
 
     /// Isolate voice from 48 kHz mono `f32` samples in `[-1.0, 1.0]`.
-    fn isolate_48khz_mono(
-        &self,
-        samples: &[f32],
-        cancel: &AtomicBool,
-    ) -> Result<Vec<f32>, MlError>;
+    fn isolate_48khz_mono(&self, samples: &[f32], cancel: &AtomicBool)
+    -> Result<Vec<f32>, MlError>;
 }
 
 /// Resolve the default path for `dpdfnet2_48khz_hr.onnx` (checking `KINO_VOICE_MODEL` first).
@@ -166,7 +163,11 @@ pub fn default_dpdfnet_model_path(model_dir: Option<&Path>) -> Option<PathBuf> {
     if let Ok(data_dir) = std::env::var("MOTION_DATA_DIR") {
         let trimmed = data_dir.trim();
         if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed).join("models").join(DPDFNET_MODEL.file));
+            return Some(
+                PathBuf::from(trimmed)
+                    .join("models")
+                    .join(DPDFNET_MODEL.file),
+            );
         }
     }
     None
@@ -776,7 +777,9 @@ impl VoiceIsolator {
         for &engine in candidates {
             let attempt = match engine {
                 VoiceIsolationEngine::Rnnoise => {
-                    let cb = on_progress.as_mut().map(|f| &mut **f as &mut dyn FnMut(f32));
+                    let cb = on_progress
+                        .as_mut()
+                        .map(|f| &mut **f as &mut dyn FnMut(f32));
                     isolate_rnnoise(samples, cancel, cb)
                         .map(|out| (out.samples, Some(out.vad_mean), MAX_LAG_RNNOISE))
                 }
@@ -892,7 +895,9 @@ mod tests {
                 0.0
             };
 
-            lcg = lcg.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            lcg = lcg
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let white = ((lcg >> 33) as f32 / (u32::MAX as f32 / 2.0)) - 1.0;
             let noise = white * 0.08;
 
@@ -971,14 +976,11 @@ mod tests {
             last_progress = p;
         };
 
-        let output = run_chunked_crossfade(
-            &input,
-            cfg,
-            &cancel,
-            Some(&mut on_progress),
-            |window| Ok(window.to_vec()),
-        )
-        .unwrap();
+        let output =
+            run_chunked_crossfade(&input, cfg, &cancel, Some(&mut on_progress), |window| {
+                Ok(window.to_vec())
+            })
+            .unwrap();
 
         assert_eq!(output.len(), input.len());
         assert!((last_progress - 1.0).abs() < 1e-6);
@@ -987,7 +989,10 @@ mod tests {
             .zip(output.iter())
             .map(|(a, b)| (a - b).abs())
             .fold(0.0_f32, f32::max);
-        assert!(max_diff < 1e-6, "identity chunk crossfade drifted by {max_diff}");
+        assert!(
+            max_diff < 1e-6,
+            "identity chunk crossfade drifted by {max_diff}"
+        );
     }
 
     #[test]

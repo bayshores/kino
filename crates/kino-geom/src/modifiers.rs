@@ -406,7 +406,11 @@ fn split_cubic(p0: [f64; 2], s: CubicSegment, t: f64) -> (CubicSegment, CubicSeg
     let e = lerp(b, c);
     let f = lerp(d, e);
     (
-        CubicSegment { c1: a, c2: d, end: f },
+        CubicSegment {
+            c1: a,
+            c2: d,
+            end: f,
+        },
         CubicSegment {
             c1: e,
             c2: c,
@@ -452,8 +456,11 @@ pub fn round_corners(contour: &Contour, radius: f64) -> Contour {
             }
             let before = &parts[(j + n - 1) % n];
             let part = &parts[j];
-            let cos_a = dot(tangent_at(before.0, before.1, 1.0), tangent_at(part.0, part.1, 0.0))
-                .clamp(-1.0, 1.0);
+            let cos_a = dot(
+                tangent_at(before.0, before.1, 1.0),
+                tangent_at(part.0, part.1, 0.0),
+            )
+            .clamp(-1.0, 1.0);
             let turn = cos_a.acos();
             if turn < std::f64::consts::PI / 360.0 || turn > std::f64::consts::PI * 0.995 {
                 return 0.0;
@@ -568,7 +575,12 @@ fn twist_internal(
         .map(|c| {
             segments_of(c)
                 .into_iter()
-                .map(|(from, seg)| length_table(from, seg, 16).last().map(|x| x.1).unwrap_or(0.0))
+                .map(|(from, seg)| {
+                    length_table(from, seg, 16)
+                        .last()
+                        .map(|x| x.1)
+                        .unwrap_or(0.0)
+                })
                 .sum::<f64>()
         })
         .sum();
@@ -580,7 +592,10 @@ fn twist_internal(
         let mut points = Vec::new();
         let mut spans = Vec::new();
         for (from, seg) in segments_of(contour) {
-            let seg_len = length_table(from, seg, 16).last().map(|x| x.1).unwrap_or(0.0);
+            let seg_len = length_table(from, seg, 16)
+                .last()
+                .map(|x| x.1)
+                .unwrap_or(0.0);
             let pieces = ((seg_len / step).ceil() as usize).max(1);
             for j in 0..pieces {
                 let pt = cubic_at(from, seg, (j as f64) / (pieces as f64));
@@ -882,7 +897,12 @@ pub fn wiggle_paths(
         .map(|c| {
             segments_of(c)
                 .into_iter()
-                .map(|(from, seg)| length_table(from, seg, 16).last().map(|x| x.1).unwrap_or(0.0))
+                .map(|(from, seg)| {
+                    length_table(from, seg, 16)
+                        .last()
+                        .map(|x| x.1)
+                        .unwrap_or(0.0)
+                })
                 .sum::<f64>()
         })
         .sum();
@@ -1239,9 +1259,10 @@ fn within_limit(contours: Vec<Contour>) -> Vec<Contour> {
                 .collect();
             if contour.closed
                 && let Some(&last) = ends.last()
-                    && len(sub(last, contour.start)) < 1e-9 {
-                        ends.pop();
-                    }
+                && len(sub(last, contour.start)) < 1e-9
+            {
+                ends.pop();
+            }
             let mut pts = Vec::with_capacity(ends.len() + 1);
             pts.push(contour.start);
             pts.extend(ends);
@@ -1252,7 +1273,11 @@ fn within_limit(contours: Vec<Contour>) -> Vec<Contour> {
 
 /// Applies all active shape modifiers to `contours` in kino's canonical pipeline order:
 /// round corners -> bloat/pucker -> twist -> zig zag -> roughen -> offset path.
-pub fn modify_contours(contours: &[Contour], config: &ShapeModifierConfig, time: f64) -> Vec<Contour> {
+pub fn modify_contours(
+    contours: &[Contour],
+    config: &ShapeModifierConfig,
+    time: f64,
+) -> Vec<Contour> {
     if !config.has_any() {
         return contours.to_vec();
     }
@@ -1262,11 +1287,13 @@ pub fn modify_contours(contours: &[Contour], config: &ShapeModifierConfig, time:
     let twist_x = ShapeModifierConfig::finite_clamp(config.twist_x, 0.0, -10_000.0, 10_000.0);
     let twist_y = ShapeModifierConfig::finite_clamp(config.twist_y, 0.0, -10_000.0, 10_000.0);
     let zz_size = ShapeModifierConfig::finite_clamp(config.zigzag_size, 0.0, -1000.0, 1000.0);
-    let zz_count = ShapeModifierConfig::finite_clamp(config.zigzag_count, 5.0, 1.0, 100.0).round() as usize;
+    let zz_count =
+        ShapeModifierConfig::finite_clamp(config.zigzag_count, 5.0, 1.0, 100.0).round() as usize;
     let offset_amt = ShapeModifierConfig::finite_clamp(config.offset_amount, 0.0, -1000.0, 1000.0);
     let rough_size = ShapeModifierConfig::finite_clamp(config.roughen_size, 0.0, 0.0, 500.0);
     let rough_detail = ShapeModifierConfig::finite_clamp(config.roughen_detail, 0.5, 0.0, 1.0);
-    let rough_seed = ShapeModifierConfig::finite_clamp(config.roughen_seed, 0.0, 0.0, 9999.0).round() as i32;
+    let rough_seed =
+        ShapeModifierConfig::finite_clamp(config.roughen_seed, 0.0, 0.0, 9999.0).round() as i32;
     let rough_boil = ShapeModifierConfig::finite_clamp(config.roughen_boil, 0.0, 0.0, 30.0);
     let rough_angle =
         ShapeModifierConfig::finite_clamp(config.roughen_angle, 0.0, -360.0, 360.0).to_radians();

@@ -18,30 +18,29 @@ mod tests;
 
 pub use auto_fix::{fix_ops_for, is_laid_out_piece, keep_layouts};
 pub use catalog::{
-    blocks_final, check_document, check_scene, rule_of, run_data_quality, run_quality,
-    taste_notes, DataRuleFn, PixelRuleFn, RuleEvaluator, RuleSpec, FINAL_GATES, RULES,
-    SILENCED_BY, TASTE_RULES, TASTE_WARNINGS,
+    DataRuleFn, FINAL_GATES, PixelRuleFn, RULES, RuleEvaluator, RuleSpec, SILENCED_BY, TASTE_RULES,
+    TASTE_WARNINGS, blocks_final, check_document, check_scene, rule_of, run_data_quality,
+    run_quality, taste_notes,
 };
 pub use check_view::{
-    create_check_view, CheckView, CheckViewOptions, DEFAULT_FPS, MAX_EVALUATIONS,
+    CheckView, CheckViewOptions, DEFAULT_FPS, MAX_EVALUATIONS, create_check_view,
 };
 pub use pixels::{
-    brightness, content_share, contrast_over, edge_share, frame_contrast, frame_diff,
-    luma_spread, luminance_transitions, slab_share, CachedFrameProvider, FrameProvider,
-    RenderFrameRequest, RgbaFrame,
+    CachedFrameProvider, FrameProvider, RenderFrameRequest, RgbaFrame, brightness, content_share,
+    contrast_over, edge_share, frame_contrast, frame_diff, luma_spread, luminance_transitions,
+    slab_share,
 };
 pub use signatures::{
-    case_of, has_designed, item_cost, layout_distance, layout_moments, layout_signature,
-    part_words, reference_signature, same_structure, same_type, shape_distance, shape_of,
-    signature_distance, structure_alike, structure_signature, type_alike, type_signature,
-    without_under, LayoutMoment, LayoutShape, LayoutSignature, StructureComparison,
-    StructureSignature, TypeSignature, MIN_SHOTS, SIGNATURE_VERSION, STRUCTURE_VERSION,
-    TYPE_PARTS, TYPE_VERSION,
+    LayoutMoment, LayoutShape, LayoutSignature, MIN_SHOTS, SIGNATURE_VERSION, STRUCTURE_VERSION,
+    StructureComparison, StructureSignature, TYPE_PARTS, TYPE_VERSION, TypeSignature, case_of,
+    has_designed, item_cost, layout_distance, layout_moments, layout_signature, part_words,
+    reference_signature, same_structure, same_type, shape_distance, shape_of, signature_distance,
+    structure_alike, structure_signature, type_alike, type_signature, without_under,
 };
 pub use techniques::{
-    all_plate_changes, background_luma, covered_at, flat_joins, judder_blur_id, plate_changes,
-    plates, pulses, technique_counts, techniques_line, techniques_used, text_entrances,
-    transitions, TechniqueSpec, TECHNIQUES,
+    TECHNIQUES, TechniqueSpec, all_plate_changes, background_luma, covered_at, flat_joins,
+    judder_blur_id, plate_changes, plates, pulses, technique_counts, techniques_line,
+    techniques_used, text_entrances, transitions,
 };
 pub use types::{
     AskItem, AudioLevelsData, AudioLoudnessData, AutoFixSuggestion, BurnedTextData, CheckContext,
@@ -52,10 +51,10 @@ pub use types::{
     SeenRefMoment, Severity, SeverityCounts, SignatureRange, SongBandHits, SongChange,
     SourceShotSpan, SpeechEntry, StyleAccentSpec, StyleContext, StyleLine, StyleLogoSpec,
     StyleMoment, StyleSignatureSpec, StyleSpineBeat, SubjectSamples, TextLineInfo, TweenChange,
-    TweenSource, ViewBehavior, ViewEffect, ViewMove, ViewRetime, ViewTween, WrapWidths,
-    quote_text, role_str,
+    TweenSource, ViewBehavior, ViewEffect, ViewMove, ViewRetime, ViewTween, WrapWidths, quote_text,
+    role_str,
 };
 pub use waivers::{
-    is_drawn_hold_waiver, range_row_of, range_rows_of, stale_waivers, waiver_for, waiver_targets,
-    waivers_for, DRAWN_HOLD_SECONDS, EITHER_LAYER_WAIVERS,
+    DRAWN_HOLD_SECONDS, EITHER_LAYER_WAIVERS, is_drawn_hold_waiver, range_row_of, range_rows_of,
+    stale_waivers, waiver_for, waiver_targets, waivers_for,
 };

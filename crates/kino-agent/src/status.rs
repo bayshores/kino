@@ -5,14 +5,14 @@
 //! `agent_state` writes (coalesced into the single turn update in `service.rs`).
 
 use kino_schema::{Document, Scene};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use crate::AgentService;
 use crate::board::board_pace_summary;
 use crate::brief::brief_checklist;
-use crate::refs::{assign_codes, code_of, ref_name, RefKind, RefResolver};
+use crate::refs::{RefKind, RefResolver, assign_codes, code_of, ref_name};
 use crate::stops::{stops_summary, waiting_stop};
 use crate::types::{AgentError, CallerContext, ToolResponse};
-use crate::AgentService;
 
 const LAYERS_PER_PAGE: usize = 30;
 
@@ -157,9 +157,7 @@ pub async fn handle_status(
     let brief_check = brief_checklist(&state);
     let board_pace = board_pace_summary(doc);
 
-    let focus_code = code_of(&focus.id, &codes)
-        .unwrap_or(&focus.id)
-        .to_string();
+    let focus_code = code_of(&focus.id, &codes).unwrap_or(&focus.id).to_string();
     let fps_display = doc
         .fps
         .map(|f| format!("{:.2}", f.as_f64()))
@@ -188,7 +186,9 @@ pub async fn handle_status(
     ));
 
     if hold.on {
-        lines.push("HOLD: agent writes are paused by the person; read-only verbs still work.".to_string());
+        lines.push(
+            "HOLD: agent writes are paused by the person; read-only verbs still work.".to_string(),
+        );
     }
     if let Some(sl) = &stop_line {
         lines.push(sl.clone());
@@ -265,7 +265,11 @@ pub async fn handle_status(
     let next = if hold.on {
         "Wait for the person to release hold, or run `inspect` / `check`.".to_string()
     } else if let Some(stop) = &waiting {
-        format!("Waiting on stop {} ({}). Wait for approval or answer it.", stop.id, stop.kind.as_str())
+        format!(
+            "Waiting on stop {} ({}). Wait for approval or answer it.",
+            stop.id,
+            stop.kind.as_str()
+        )
     } else if focus.layers.is_empty() {
         "edit {ops:[{op:\"recipe\", name:\"headline-reveal\", title:\"Hello\"}]}".to_string()
     } else if err_count > 0 {
@@ -308,17 +312,19 @@ async fn list_projects_summary(svc: &AgentService) -> Result<ToolResponse, Agent
     if projects.is_empty() {
         let text = "No projects yet. Create one with project {action:\"new\", name:\"My Video\"}."
             .to_string();
-        return Ok(
-            ToolResponse::ok(json!({ "projects": [] }), text)
-                .with_next("project {action:\"new\", name:\"My Video\"}"),
-        );
+        return Ok(ToolResponse::ok(json!({ "projects": [] }), text)
+            .with_next("project {action:\"new\", name:\"My Video\"}"));
     }
     let mut lines = vec![format!(
         "{} (none open; pass project=\"<id>\" or run project {{action:\"open\", id}})",
         plural(projects.len(), "project")
     )];
     for p in projects.iter().take(30) {
-        let updated = p.updated_at.get(..16).unwrap_or(&p.updated_at).replace('T', " ");
+        let updated = p
+            .updated_at
+            .get(..16)
+            .unwrap_or(&p.updated_at)
+            .replace('T', " ");
         lines.push(format!(
             "  {} '{}' ({}, rev {}, updated {})",
             p.id,
@@ -344,6 +350,8 @@ async fn list_projects_summary(svc: &AgentService) -> Result<ToolResponse, Agent
         })
         .collect();
 
-    Ok(ToolResponse::ok(json!({ "projects": summary }), lines.join("\n"))
-        .with_next(format!("status {{project:\"{}\"}}", projects[0].id)))
+    Ok(
+        ToolResponse::ok(json!({ "projects": summary }), lines.join("\n"))
+            .with_next(format!("status {{project:\"{}\"}}", projects[0].id)),
+    )
 }

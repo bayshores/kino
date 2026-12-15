@@ -129,7 +129,10 @@ fn build_shapes_gradients_doc(width: f64, height: f64) -> Document {
     scene.width = width;
     scene.height = height;
     scene.duration = 4.0;
-    scene.background = linear_grad(135.0, &[("#0b1020", 0.0), ("#1e293b", 0.5), ("#312e81", 1.0)]);
+    scene.background = linear_grad(
+        135.0,
+        &[("#0b1020", 0.0), ("#1e293b", 0.5), ("#312e81", 1.0)],
+    );
 
     let sx = width / 960.0;
     let sy = height / 540.0;
@@ -140,7 +143,10 @@ fn build_shapes_gradients_doc(width: f64, height: f64) -> Document {
     card.width = 360.0 * sx;
     card.height = 360.0 * sy;
     card.radius = 36.0 * sx;
-    card.fill = linear_grad(45.0, &[("#f97316", 0.0), ("#ec4899", 0.55), ("#6366f1", 1.0)]);
+    card.fill = linear_grad(
+        45.0,
+        &[("#f97316", 0.0), ("#ec4899", 0.55), ("#6366f1", 1.0)],
+    );
     card.stroke = Paint::solid("#f8fafc");
     card.stroke_width = 4.0 * sx;
     card.shadow = Some(Shadow {
@@ -158,7 +164,10 @@ fn build_shapes_gradients_doc(width: f64, height: f64) -> Document {
     star.height = 300.0 * sy;
     star.spikes = 6.0;
     star.star_thickness = 0.48;
-    star.fill = linear_grad(90.0, &[("#38bdf8", 0.0), ("#22d3ee", 0.5), ("#10b981", 1.0)]);
+    star.fill = linear_grad(
+        90.0,
+        &[("#38bdf8", 0.0), ("#22d3ee", 0.5), ("#10b981", 1.0)],
+    );
     star.stroke = Paint::solid("#e0f2fe");
     star.stroke_width = 3.0 * sx;
 
@@ -189,7 +198,10 @@ fn build_text_tilt_glow_doc(width: f64, height: f64, font_family: &str) -> Docum
     scene.width = width;
     scene.height = height;
     scene.duration = 4.0;
-    scene.background = linear_grad(160.0, &[("#050814", 0.0), ("#0f172a", 0.6), ("#172554", 1.0)]);
+    scene.background = linear_grad(
+        160.0,
+        &[("#050814", 0.0), ("#0f172a", 0.6), ("#172554", 1.0)],
+    );
 
     let sx = width / 960.0;
     let sy = height / 540.0;
@@ -212,7 +224,10 @@ fn build_text_tilt_glow_doc(width: f64, height: f64, font_family: &str) -> Docum
     tilted.rotate_x = Some(16.0);
     tilted.rotate_y = Some(-20.0);
     tilted.perspective = Some(800.0 * sx);
-    tilted.fill = linear_grad(35.0, &[("#1e293b", 0.0), ("#0ea5e9", 0.55), ("#6366f1", 1.0)]);
+    tilted.fill = linear_grad(
+        35.0,
+        &[("#1e293b", 0.0), ("#0ea5e9", 0.55), ("#6366f1", 1.0)],
+    );
     tilted.stroke = Paint::solid("#7dd3fc");
     tilted.stroke_width = 4.0 * sx;
     tilted.animations.push(make_effect(
@@ -336,15 +351,18 @@ fn assert_non_degenerate_frame(rgba: &[u8], width: u32, height: u32) {
     let mut max_luma = 0u8;
     let mut opaque_count = 0usize;
     for px in rgba.as_chunks::<4>().0 {
-        let luma = ((u16::from(px[0]) * 54 + u16::from(px[1]) * 183 + u16::from(px[2]) * 19) >> 8)
-            as u8;
+        let luma =
+            ((u16::from(px[0]) * 54 + u16::from(px[1]) * 183 + u16::from(px[2]) * 19) >> 8) as u8;
         min_luma = min_luma.min(luma);
         max_luma = max_luma.max(luma);
         if px[3] > 200 {
             opaque_count += 1;
         }
     }
-    assert!(opaque_count > (width * height) as usize / 2, "frame mostly transparent");
+    assert!(
+        opaque_count > (width * height) as usize / 2,
+        "frame mostly transparent"
+    );
     assert!(
         max_luma.saturating_sub(min_luma) >= 40,
         "frame has flat contrast (min={min_luma}, max={max_luma})"
@@ -369,7 +387,10 @@ fn test_gpu_shapes_gradients_and_blending() {
     let star_px = pixel_at(&rgba, 960, 620, 220);
     assert_ne!(bg_px, card_px, "card should differ from background");
     assert_ne!(bg_px, star_px, "star should differ from background");
-    assert!(card_px[0] > 100, "sunset gradient card should have warm red channel: {card_px:?}");
+    assert!(
+        card_px[0] > 100,
+        "sunset gradient card should have warm red channel: {card_px:?}"
+    );
 
     let out = save_rgba_png("shapes_gradients.png", 960, 540, &rgba);
     assert!(out.exists());
@@ -468,10 +489,7 @@ fn test_gpu_frame_provider_quality_integration() {
     };
     let report = check_scene(&doc, &doc.scenes[0], &opts, &ctx).expect("kino-quality check_scene");
     assert_eq!(report.scene_id, "scene-shapes");
-    assert!(
-        report.ms < 60_000,
-        "quality pixel pass completed cleanly"
-    );
+    assert!(report.ms < 60_000, "quality pixel pass completed cleanly");
 }
 
 #[test]
@@ -481,7 +499,9 @@ fn test_nv12_zero_copy_surface_on_macos() {
     }
     let mut comp = GpuCompositor::new().expect("init GPU compositor");
     let doc = build_shapes_gradients_doc(640.0, 360.0);
-    let surface = comp.create_nv12_surface(640, 360).expect("create IOSurface NV12");
+    let surface = comp
+        .create_nv12_surface(640, 360)
+        .expect("create IOSurface NV12");
     comp.render_frame_nv12_surface(
         &doc,
         "scene-shapes",

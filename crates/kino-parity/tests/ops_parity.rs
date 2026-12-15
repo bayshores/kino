@@ -3,11 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kino_ops::{apply_operations, merge_documents, OperationContext, ENGINE_OPERATION_TYPES};
-use kino_parity::{assert_json_approx_eq, eval_node_json, eval_node_json_with_stdin, js_reference_root};
-use kino_schema::{parse_document_value, Document};
+use kino_ops::{ENGINE_OPERATION_TYPES, OperationContext, apply_operations, merge_documents};
+use kino_parity::{
+    assert_json_approx_eq, eval_node_json, eval_node_json_with_stdin, js_reference_root,
+};
+use kino_schema::{Document, parse_document_value};
 use kino_text::{FontRegistrationMetadata, FontRegistry, FontStyle};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn inter_registry() -> FontRegistry {
     let fonts_dir = js_reference_root().join("assets").join("fonts");
@@ -628,7 +630,8 @@ console.log(JSON.stringify(res));
     let ours_doc: Document = parse_document_value(ours).expect("parse ours");
     let theirs_doc: Document = parse_document_value(theirs).expect("parse theirs");
 
-    let rust_res = merge_documents(&base_doc, &ours_doc, &theirs_doc).expect("Rust merge_documents");
+    let rust_res =
+        merge_documents(&base_doc, &ours_doc, &theirs_doc).expect("Rust merge_documents");
     let rust_val = json!({
         "document": serde_json::to_value(&rust_res.document).expect("serialize merged doc"),
         "conflicts": rust_res.conflicts,

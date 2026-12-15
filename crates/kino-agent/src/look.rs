@@ -14,25 +14,25 @@ use chrono::Utc;
 use kino_anim::evaluate_scene;
 use kino_audio::{decode_file, extract_waveform_peaks_default};
 use kino_blocks::safe_area;
-use kino_render_gpu::ffmpeg_pipe::{write_still_image, FrameRenderer, RgbaFrameBuffer};
+use kino_render_gpu::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer, write_still_image};
 use kino_render_gpu::look::{
-    build_review_thumb, changed_pixels, compose_board_image, compose_review_pages, compose_sheet,
-    compose_strip, compose_zoom, even_times, middle_times, render_single_frame, sheet_times,
-    tile_size, BoardRowInput, CheckProxyManager, ComparisonPair, CropRect, LookCanvas, LookTile,
-    PosterGenerator, ReviewEntry, ZoomGridSpec, POSTER_CACHE_BYTES, POSTER_SAMPLES, SHEET_FRAMES,
-    STRIP_TILES, TILE_LONG_EDGE, VERSUS_EDGE, ZOOM_EDGE,
+    BoardRowInput, CheckProxyManager, ComparisonPair, CropRect, LookCanvas, LookTile,
+    POSTER_CACHE_BYTES, POSTER_SAMPLES, PosterGenerator, ReviewEntry, SHEET_FRAMES, STRIP_TILES,
+    TILE_LONG_EDGE, VERSUS_EDGE, ZOOM_EDGE, ZoomGridSpec, build_review_thumb, changed_pixels,
+    compose_board_image, compose_review_pages, compose_sheet, compose_strip, compose_zoom,
+    even_times, middle_times, render_single_frame, sheet_times, tile_size,
 };
 use kino_render_gpu::shot_detect::{ShotDetectionOptions, StreamingShotDetector};
 use kino_render_gpu::{
     CompositorFrameRenderer, FfmpegPipeConfig, GpuCompositor, RenderError, RenderFrameOptions,
 };
 use kino_schema::{Document, LayerType, Paint, Scene};
-use kino_store::{CachePruner, CHECK_PROXY_LIMIT_BYTES};
-use serde_json::{json, Value};
+use kino_store::{CHECK_PROXY_LIMIT_BYTES, CachePruner};
+use serde_json::{Value, json};
 
+use crate::AgentService;
 use crate::reactions::reactions_at_time;
 use crate::types::{AgentError, CallerContext, ToolResponse};
-use crate::AgentService;
 
 /// All 18 canonical `look` modes.
 pub const LOOK_MODES: [&str; 18] = [
@@ -99,7 +99,9 @@ fn select_scene<'a>(doc: &'a Document, input: &Value) -> Result<&'a Scene, Agent
         {
             return Ok(&doc.scenes[idx - 1]);
         }
-        return Err(AgentError::NotFound(format!("Scene \"{wanted}\" not found.")));
+        return Err(AgentError::NotFound(format!(
+            "Scene \"{wanted}\" not found."
+        )));
     }
     doc.scenes
         .first()
@@ -137,8 +139,15 @@ impl FrameRenderer for SoftwareFallbackRenderer {
         height: u32,
     ) -> Result<RgbaFrameBuffer, RenderError> {
         let mut canvas = LookCanvas::new(width.max(2), height.max(2), self.bg)?;
-        let bar_w = ((width as f64 * (time_secs.fract().max(0.05))) as f32).clamp(4.0, width as f32);
-        canvas.fill_rect(0.0, height.saturating_sub(4) as f32, bar_w, 4.0, [0x2e, 0xc4, 0xb6, 0xff]);
+        let bar_w =
+            ((width as f64 * (time_secs.fract().max(0.05))) as f32).clamp(4.0, width as f32);
+        canvas.fill_rect(
+            0.0,
+            height.saturating_sub(4) as f32,
+            bar_w,
+            4.0,
+            [0x2e, 0xc4, 0xb6, 0xff],
+        );
         let label = format!("t={:.2}s ({} layers)", time_secs, self.layer_count);
         canvas.draw_text(&label, 8, 8, 1, [0xff, 0xff, 0xff, 0xff]);
         Ok(canvas.into_rgba())
@@ -161,7 +170,8 @@ fn render_times(
     };
 
     if let Ok(mut comp) = GpuCompositor::new() {
-        let mut renderer = CompositorFrameRenderer::new(&mut comp, doc, scene.id.clone(), opts, None);
+        let mut renderer =
+            CompositorFrameRenderer::new(&mut comp, doc, scene.id.clone(), opts, None);
         let mut frames = Vec::with_capacity(times.len());
         for &t in times {
             frames.push(render_single_frame(
@@ -404,10 +414,26 @@ fn run_visual_look(
                     height: frame.height,
                 }
             } else {
-                let cx = input.get("x").and_then(Value::as_f64).unwrap_or(0.25).clamp(0.0, 0.95);
-                let cy = input.get("y").and_then(Value::as_f64).unwrap_or(0.25).clamp(0.0, 0.95);
-                let cw = input.get("w").and_then(Value::as_f64).unwrap_or(0.5).clamp(0.05, 1.0 - cx);
-                let ch = input.get("h").and_then(Value::as_f64).unwrap_or(0.5).clamp(0.05, 1.0 - cy);
+                let cx = input
+                    .get("x")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.25)
+                    .clamp(0.0, 0.95);
+                let cy = input
+                    .get("y")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.25)
+                    .clamp(0.0, 0.95);
+                let cw = input
+                    .get("w")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.5)
+                    .clamp(0.05, 1.0 - cx);
+                let ch = input
+                    .get("h")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.5)
+                    .clamp(0.05, 1.0 - cy);
                 CropRect {
                     x: (cx * frame.width as f64).round() as u32,
                     y: (cy * frame.height as f64).round() as u32,
@@ -415,8 +441,8 @@ fn run_visual_look(
                     height: ((ch * frame.height as f64).round() as u32).max(2),
                 }
             };
-            let show_grid = mode == "grid"
-                || input.get("grid").and_then(Value::as_bool).unwrap_or(false);
+            let show_grid =
+                mode == "grid" || input.get("grid").and_then(Value::as_bool).unwrap_or(false);
             let grid = show_grid.then_some(ZoomGridSpec {
                 columns: input.get("columns").and_then(Value::as_u64).unwrap_or(6) as usize,
                 rows: input.get("rows").and_then(Value::as_u64).unwrap_or(6) as usize,
@@ -451,8 +477,16 @@ fn run_visual_look(
                 .map(|c| c as usize)
                 .unwrap_or(default_n)
                 .clamp(2, 16);
-            let from = input.get("from").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, dur);
-            let to = input.get("to").and_then(Value::as_f64).unwrap_or(dur).clamp(from, dur);
+            let from = input
+                .get("from")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .clamp(0.0, dur);
+            let to = input
+                .get("to")
+                .and_then(Value::as_f64)
+                .unwrap_or(dur)
+                .clamp(from, dur);
             let times = even_times(from, to, count);
             let (frames, w, h, gpu) = render_times(doc, scene, &times, TILE_LONG_EDGE, false)?;
             let tiles: Vec<LookTile> = frames
@@ -487,8 +521,18 @@ fn run_visual_look(
             ))
         }
         "compare" => {
-            let t_a = input.get("from").or_else(|| input.get("a")).and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, dur);
-            let t_b = input.get("to").or_else(|| input.get("b")).and_then(Value::as_f64).unwrap_or((dur * 0.5).max(t_a)).clamp(0.0, dur);
+            let t_a = input
+                .get("from")
+                .or_else(|| input.get("a"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .clamp(0.0, dur);
+            let t_b = input
+                .get("to")
+                .or_else(|| input.get("b"))
+                .and_then(Value::as_f64)
+                .unwrap_or((dur * 0.5).max(t_a))
+                .clamp(0.0, dur);
             let (frames, w, h, gpu) = render_times(doc, scene, &[t_a, t_b], VERSUS_EDGE, false)?;
             let left = frames[0].clone();
             let right = if is_diff {
@@ -500,7 +544,11 @@ fn run_visual_look(
                 left,
                 right,
                 left_label: format!("{t_a:.2}s"),
-                right_label: if is_diff { format!("diff {t_b:.2}s") } else { format!("{t_b:.2}s") },
+                right_label: if is_diff {
+                    format!("diff {t_b:.2}s")
+                } else {
+                    format!("{t_b:.2}s")
+                },
             };
             let res = kino_render_gpu::look::compose_side_by_side(&[pair], w, h)?;
             let changed = changed_pixels(&frames[0], &frames[1]);
@@ -547,7 +595,13 @@ fn run_visual_look(
                     eyes: None,
                     covered: None,
                     lines: vec![
-                        (format!("Scene: {} ({:.0}x{:.0})", scene.name, scene.width, scene.height), "line".to_string()),
+                        (
+                            format!(
+                                "Scene: {} ({:.0}x{:.0})",
+                                scene.name, scene.width, scene.height
+                            ),
+                            "line".to_string(),
+                        ),
                         (format!("Layers: {}", scene.layers.len()), "why".to_string()),
                     ],
                 })
@@ -564,7 +618,11 @@ fn run_visual_look(
                     "height": img.height,
                     "gpu": gpu,
                 }),
-                format!("Storyboard ({} rows) saved to {}", rows.len(), path.display()),
+                format!(
+                    "Storyboard ({} rows) saved to {}",
+                    rows.len(),
+                    path.display()
+                ),
             ))
         }
         "review" => {
@@ -594,7 +652,13 @@ fn run_visual_look(
             let pages = compose_review_pages(&entries, scene.width, scene.height, 640, 2)?;
             let mut paths = Vec::with_capacity(pages.len());
             for (idx, page) in pages.iter().enumerate() {
-                paths.push(cache_png(data_dir, project_id, &format!("review-p{}", idx + 1), rev, page)?);
+                paths.push(cache_png(
+                    data_dir,
+                    project_id,
+                    &format!("review-p{}", idx + 1),
+                    rev,
+                    page,
+                )?);
             }
             Ok(ToolResponse::ok(
                 json!({
@@ -648,7 +712,11 @@ fn run_visual_look(
                     "path": path,
                     "gpu": gpu,
                 }),
-                format!("Motion strip ({} samples) saved to {}", times.len(), path.display()),
+                format!(
+                    "Motion strip ({} samples) saved to {}",
+                    times.len(),
+                    path.display()
+                ),
             ))
         }
         "safe" => {
@@ -686,7 +754,11 @@ fn run_visual_look(
                     "path": path,
                     "gpu": gpu,
                 }),
-                format!("Safe-area overlay at {:.2}s saved to {}", at, path.display()),
+                format!(
+                    "Safe-area overlay at {:.2}s saved to {}",
+                    at,
+                    path.display()
+                ),
             ))
         }
         "alpha" => {
@@ -746,7 +818,13 @@ fn run_visual_look(
                 let h = (layer.height as f32 * layer.scale_y as f32).abs() * sy;
                 canvas.stroke_rect(x, y, w.max(2.0), h.max(2.0), 1.5, [0xff, 0xd2, 0x3f, 0xff]);
                 let tag = format!("L{}", idx + 1);
-                canvas.draw_text(&tag, x.max(2.0) as i32 + 2, y.max(2.0) as i32 + 2, 1, [0xff, 0xd2, 0x3f, 0xff]);
+                canvas.draw_text(
+                    &tag,
+                    x.max(2.0) as i32 + 2,
+                    y.max(2.0) as i32 + 2,
+                    1,
+                    [0xff, 0xd2, 0x3f, 0xff],
+                );
                 boxes.push(json!({
                     "id": layer.id,
                     "name": layer.name,
@@ -783,9 +861,21 @@ fn run_visual_look(
             let mut canvas = LookCanvas::dark(total_w, sw_h)?;
             for (i, (hex, rgb, share)) in swatches.iter().enumerate() {
                 let x = i as u32 * sw_w;
-                canvas.fill_rect(x as f32, 0.0, sw_w as f32, 56.0, [rgb[0], rgb[1], rgb[2], 255]);
+                canvas.fill_rect(
+                    x as f32,
+                    0.0,
+                    sw_w as f32,
+                    56.0,
+                    [rgb[0], rgb[1], rgb[2], 255],
+                );
                 canvas.draw_text(hex, x as i32 + 6, 60, 1, [0xff, 0xff, 0xff, 0xff]);
-                canvas.draw_text(&format!("{:.0}%", share * 100.0), x as i32 + 6, 72, 1, [0xb8, 0xbc, 0xc4, 0xff]);
+                canvas.draw_text(
+                    &format!("{:.0}%", share * 100.0),
+                    x as i32 + 6,
+                    72,
+                    1,
+                    [0xb8, 0xbc, 0xc4, 0xff],
+                );
             }
             let img = canvas.into_rgba();
             let path = cache_png(data_dir, project_id, "palette", rev, &img)?;
@@ -801,7 +891,12 @@ fn run_visual_look(
                     "path": path,
                     "gpu": gpu,
                 }),
-                format!("Extracted {} palette color(s) at {:.2}s -> {}", colors.len(), at, path.display()),
+                format!(
+                    "Extracted {} palette color(s) at {:.2}s -> {}",
+                    colors.len(),
+                    at,
+                    path.display()
+                ),
             ))
         }
         "shots" => {
@@ -858,7 +953,11 @@ fn run_visual_look(
                     "path": path,
                     "gpu": gpu,
                 }),
-                format!("Detected {} shot(s); overview saved to {}", result.shots.len(), path.display()),
+                format!(
+                    "Detected {} shot(s); overview saved to {}",
+                    result.shots.len(),
+                    path.display()
+                ),
             ))
         }
         "poster" => {
@@ -883,7 +982,9 @@ fn run_visual_look(
                 },
             ))
         }
-        _ => Err(AgentError::InvalidInput(format!("Unsupported look mode \"{mode}\"."))),
+        _ => Err(AgentError::InvalidInput(format!(
+            "Unsupported look mode \"{mode}\"."
+        ))),
     }
 }
 
@@ -933,7 +1034,13 @@ fn extract_palette(frame: &RgbaFrameBuffer, count: usize) -> Vec<(String, [u8; 3
     sorted
         .into_iter()
         .take(count)
-        .map(|((r, g, b), n)| (format!("#{r:02x}{g:02x}{b:02x}"), [r, g, b], n as f64 / denom))
+        .map(|((r, g, b), n)| {
+            (
+                format!("#{r:02x}{g:02x}{b:02x}"),
+                [r, g, b],
+                n as f64 / denom,
+            )
+        })
         .collect()
 }
 
@@ -947,7 +1054,9 @@ async fn mode_audio(
     let audio_layers: Vec<&kino_schema::Layer> = scene
         .layers
         .iter()
-        .filter(|l| matches!(l.layer_type, LayerType::Audio | LayerType::Video) && !l.src.is_empty())
+        .filter(|l| {
+            matches!(l.layer_type, LayerType::Audio | LayerType::Video) && !l.src.is_empty()
+        })
         .collect();
 
     let mut peaks: Vec<f32> = Vec::new();
@@ -976,7 +1085,15 @@ async fn mode_audio(
             let amp = peaks[idx].clamp(0.0, 1.0);
             let half = (amp * (mid - 16.0)).max(1.0);
             let px = (x + 8) as f32;
-            canvas.stroke_line(px, mid - half, px, mid + half, 1.0, [0x2e, 0xc4, 0xb6, 0xff], None);
+            canvas.stroke_line(
+                px,
+                mid - half,
+                px,
+                mid + half,
+                1.0,
+                [0x2e, 0xc4, 0xb6, 0xff],
+                None,
+            );
         }
     }
     canvas.draw_text(

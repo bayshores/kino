@@ -70,9 +70,11 @@ pub fn render_stem(file: &Path) -> String {
     };
 
     if let Some((stem, ext)) = without_side.rsplit_once('.')
-        && !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return stem.to_string();
-        }
+        && !ext.is_empty()
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return stem.to_string();
+    }
     without_side.to_string()
 }
 
@@ -81,9 +83,7 @@ pub fn render_stem(file: &Path) -> String {
 fn parse_render_stem(stem: &str) -> Option<(&str, String)> {
     // Optional trailing `-<digits>` scene index.
     let core = match stem.rsplit_once('-') {
-        Some((prefix, tail))
-            if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) =>
-        {
+        Some((prefix, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => {
             prefix
         }
         _ => stem,
@@ -282,9 +282,10 @@ impl RenderPruneThrottle {
         {
             let mut last = self.last_prune_ms.lock().expect("throttle lock poisoned");
             if let Some(prev) = *last
-                && now_ms.saturating_sub(prev) < self.min_interval_ms {
-                    return None;
-                }
+                && now_ms.saturating_sub(prev) < self.min_interval_ms
+            {
+                return None;
+            }
             *last = Some(now_ms);
         }
         Some(prune_draft_renders(root, opts))
@@ -351,13 +352,14 @@ pub fn trim_lru_cache_dir(dir: &Path, opts: &LruTrimOptions) -> StoreResult<Prun
                         continue;
                     }
                     if let Ok(meta) = fs::metadata(&child_path)
-                        && meta.is_file() {
-                            files.push(EntryInfo {
-                                path: child_path,
-                                mtime: mtime_ms(&meta),
-                                size: meta.len(),
-                            });
-                        }
+                        && meta.is_file()
+                    {
+                        files.push(EntryInfo {
+                            path: child_path,
+                            mtime: mtime_ms(&meta),
+                            size: meta.len(),
+                        });
+                    }
                 }
             }
             continue;
@@ -369,13 +371,14 @@ pub fn trim_lru_cache_dir(dir: &Path, opts: &LruTrimOptions) -> StoreResult<Prun
             continue;
         }
         if let Ok(meta) = fs::metadata(&path)
-            && meta.is_file() {
-                files.push(EntryInfo {
-                    path,
-                    mtime: mtime_ms(&meta),
-                    size: meta.len(),
-                });
-            }
+            && meta.is_file()
+        {
+            files.push(EntryInfo {
+                path,
+                mtime: mtime_ms(&meta),
+                size: meta.len(),
+            });
+        }
     }
 
     files.sort_by_key(|f| f.mtime);
@@ -385,9 +388,7 @@ pub fn trim_lru_cache_dir(dir: &Path, opts: &LruTrimOptions) -> StoreResult<Prun
 
     for file in files {
         let over_bytes = total_bytes > opts.max_bytes;
-        let over_count = opts
-            .max_files
-            .is_some_and(|max| remaining_files > max);
+        let over_count = opts.max_files.is_some_and(|max| remaining_files > max);
         if !over_bytes && !over_count {
             break;
         }
@@ -456,7 +457,12 @@ impl CachePruner {
     }
 
     /// Prune `cache/flow` (4 GB cap, `.mkv`, 60 min grace period).
-    pub fn prune_flow(&self, max_bytes: Option<u64>, keep_ms: Option<u64>, now_ms: u64) -> StoreResult<PruneReport> {
+    pub fn prune_flow(
+        &self,
+        max_bytes: Option<u64>,
+        keep_ms: Option<u64>,
+        now_ms: u64,
+    ) -> StoreResult<PruneReport> {
         let mut opts = LruTrimOptions::new(max_bytes.unwrap_or(FLOW_CACHE_LIMIT_BYTES));
         opts.extension = Some(".mkv".to_string());
         opts.keep_ms = keep_ms.unwrap_or(60 * 60 * 1000);
@@ -465,7 +471,12 @@ impl CachePruner {
     }
 
     /// Prune `cache/check-proxy` (1 GB cap, `.mp4`, 10 min grace period).
-    pub fn prune_check_proxy(&self, max_bytes: Option<u64>, keep_ms: Option<u64>, now_ms: u64) -> StoreResult<PruneReport> {
+    pub fn prune_check_proxy(
+        &self,
+        max_bytes: Option<u64>,
+        keep_ms: Option<u64>,
+        now_ms: u64,
+    ) -> StoreResult<PruneReport> {
         let mut opts = LruTrimOptions::new(max_bytes.unwrap_or(CHECK_PROXY_LIMIT_BYTES));
         opts.extension = Some(".mp4".to_string());
         opts.keep_ms = keep_ms.unwrap_or(10 * 60 * 1000);
@@ -475,7 +486,12 @@ impl CachePruner {
 
     /// Prune `cache/look` (512 MB cap, `.png`, 10 min grace period; handles both flat and
     /// one-level `<project>/*.png` layouts).
-    pub fn prune_look(&self, max_bytes: Option<u64>, keep_ms: Option<u64>, now_ms: u64) -> StoreResult<PruneReport> {
+    pub fn prune_look(
+        &self,
+        max_bytes: Option<u64>,
+        keep_ms: Option<u64>,
+        now_ms: u64,
+    ) -> StoreResult<PruneReport> {
         let mut opts = LruTrimOptions::new(max_bytes.unwrap_or(LOOK_CACHE_LIMIT_BYTES));
         opts.extension = Some(".png".to_string());
         opts.keep_ms = keep_ms.unwrap_or(10 * 60 * 1000);

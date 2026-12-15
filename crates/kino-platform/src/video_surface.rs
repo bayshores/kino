@@ -330,7 +330,11 @@ mod macos {
         pixel_buffer_attrs: Retained<NSDictionary<NSString, AnyObject>>,
         /// Maps each active replica `AVPlayerItem` pointer address to its attached video output.
         /// `AVPlayerLooper` does not clone `AVPlayerItemOutput` attachments onto replicas.
-        attached_outputs: Vec<(usize, Retained<AVPlayerItem>, Retained<AVPlayerItemVideoOutput>)>,
+        attached_outputs: Vec<(
+            usize,
+            Retained<AVPlayerItem>,
+            Retained<AVPlayerItemVideoOutput>,
+        )>,
         current_frame: Option<CFRetained<CVPixelBuffer>>,
         stats: DecodeStats,
         seen_pts_millis: HashSet<i64>,
@@ -373,7 +377,11 @@ mod macos {
 
         fn attach_output_for_item(&mut self, item: &AVPlayerItem) -> usize {
             let addr = item as *const AVPlayerItem as usize;
-            if let Some(idx) = self.attached_outputs.iter().position(|(a, _, _)| *a == addr) {
+            if let Some(idx) = self
+                .attached_outputs
+                .iter()
+                .position(|(a, _, _)| *a == addr)
+            {
                 return idx;
             }
             let output = unsafe {
@@ -385,10 +393,9 @@ mod macos {
                 item.addOutput(&output);
                 output
             };
-            let retained_item = unsafe {
-                Retained::retain(item as *const AVPlayerItem as *mut AVPlayerItem)
-            }
-            .expect("AVPlayerItem retain failed");
+            let retained_item =
+                unsafe { Retained::retain(item as *const AVPlayerItem as *mut AVPlayerItem) }
+                    .expect("AVPlayerItem retain failed");
             self.attached_outputs.push((addr, retained_item, output));
             self.attached_outputs.len() - 1
         }
@@ -501,9 +508,12 @@ mod macos {
             let item_time = unsafe { current_item.currentTime() };
             let output = &self.attached_outputs[output_idx].2;
 
-            if let Some(cf_buf) =
-                poll_output_frame(output, item_time, &mut self.stats, &mut self.seen_pts_millis)
-            {
+            if let Some(cf_buf) = poll_output_frame(
+                output,
+                item_time,
+                &mut self.stats,
+                &mut self.seen_pts_millis,
+            ) {
                 self.current_frame = Some(cf_buf);
                 true
             } else {
@@ -810,10 +820,10 @@ mod fallback {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub use macos::{AmbientLoopPlayer, ClipVideoPlayer};
 #[cfg(not(target_os = "macos"))]
 pub use fallback::{AmbientLoopPlayer, ClipVideoPlayer};
+#[cfg(target_os = "macos")]
+pub use macos::{AmbientLoopPlayer, ClipVideoPlayer};
 
 #[cfg(test)]
 mod tests {

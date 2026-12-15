@@ -6,32 +6,32 @@
 
 use std::collections::{HashMap, HashSet};
 
-use kino_geom::bounds::{box_around, sized_box, union_box, BoundingBox, RectEdges};
-use kino_geom::matrix::{layer_matrix, Affine2D, LayerTransform, Point};
+use kino_geom::bounds::{BoundingBox, RectEdges, box_around, sized_box, union_box};
+use kino_geom::matrix::{Affine2D, LayerTransform, Point, layer_matrix};
 use kino_geom::tilt::{
-    has_tilt, tilt_matrix4_around_pivot, tilt_pivot, tilted_bounds, Mat4, TiltState,
-    DEFAULT_PERSPECTIVE,
+    DEFAULT_PERSPECTIVE, Mat4, TiltState, has_tilt, tilt_matrix4_around_pivot, tilt_pivot,
+    tilted_bounds,
 };
 use kino_schema::{
     BackgroundBlur, Document, FillRule, Glass, Layer, LayerType, MaskMode, Paint, Scene,
     SceneFinish, Shadow, StackedShadow, StrokeAlign, StrokeSpec, TextStyleRange,
 };
-use kino_text::{layout_text, FontRegistry, ShapedText};
+use kino_text::{FontRegistry, ShapedText, layout_text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::components::{expand_components, ExpandComponentsOptions};
-use crate::effects::{effects_at, EvaluatedEffect};
+use crate::AnimError;
+use crate::components::{ExpandComponentsOptions, expand_components};
+use crate::effects::{EvaluatedEffect, effects_at};
 use crate::evaluate::{
-    background_paint_at, evaluate_layer, highpass_at, letterbox_bar, lowpass_at, mask_style,
-    mask_switched_off, normalize_reveal_value, speed_at, volume_at, wipe_edges, wipe_field,
-    with_scene_finish, EvalContext, RevealState, WipeEdges, WipeField,
+    EvalContext, RevealState, WipeEdges, WipeField, background_paint_at, evaluate_layer,
+    highpass_at, letterbox_bar, lowpass_at, mask_style, mask_switched_off, normalize_reveal_value,
+    speed_at, volume_at, wipe_edges, wipe_field, with_scene_finish,
 };
 use crate::playback::{
-    has_media_play, layer_to_text_style, media_design_time, media_frame_state, media_sound_time,
-    resolve_playback, MediaFrameState,
+    MediaFrameState, has_media_play, layer_to_text_style, media_design_time, media_frame_state,
+    media_sound_time, resolve_playback,
 };
-use crate::AnimError;
 
 /// Options controlling `build_render_tree`.
 #[derive(Default)]
@@ -550,15 +550,16 @@ fn build_node(
     let media = evaluate_media_for(layer, time, opts.design);
 
     if let Some(ref m) = media
-        && matches!(layer.layer_type, LayerType::Audio | LayerType::Video) {
-            audio_tracks.push(RenderAudioTrack {
-                layer_id: state.id.clone(),
-                name: state.name.clone(),
-                layer_type: state.layer_type,
-                media: m.clone(),
-                visible: state.visible,
-            });
-        }
+        && matches!(layer.layer_type, LayerType::Audio | LayerType::Video)
+    {
+        audio_tracks.push(RenderAudioTrack {
+            layer_id: state.id.clone(),
+            name: state.name.clone(),
+            layer_type: state.layer_type,
+            media: m.clone(),
+            visible: state.visible,
+        });
+    }
 
     let children = if !items[idx].children.is_empty() {
         let mask_group = if state.is_mask_group {
@@ -697,119 +698,104 @@ fn build_siblings(
     audio_tracks: &mut Vec<RenderAudioTrack>,
 ) -> Result<Vec<RenderNode>, AnimError> {
     if let Some(group_layer) = mask_group
-        && let Some(pos) = indices.iter().position(|&i| items[i].layer.is_mask) {
-            let mask_idx = indices[pos];
-            let mask_layer = items[mask_idx].layer;
-            if mask_layer.visible {
-                if mask_switched_off(mask_layer, time, opts.design) {
-                    let rest: Vec<usize> = indices
-                        .iter()
-                        .enumerate()
-                        .filter(|&(i, _)| i != pos)
-                        .map(|(_, &idx)| idx)
-                        .collect();
-                    return build_siblings(
-                        &rest,
-                        items,
-                        parent_world,
-                        time,
-                        opts,
-                        None,
-                        audio_tracks,
-                    );
-                }
-                let mut below = build_siblings(
-                    &indices[..pos],
-                    items,
-                    parent_world,
-                    time,
-                    opts,
-                    None,
-                    audio_tracks,
-                )?;
-                let above_indices = &indices[pos + 1..];
-                if !above_indices.iter().any(|&i| items[i].layer.visible) {
-                    return Ok(below);
-                }
-                let (invert, mode) = mask_style(mask_layer, Some(group_layer));
-                let mask_node =
-                    build_node(mask_idx, items, parent_world, time, opts, audio_tracks)?;
-                let masked_children = build_siblings(
-                    above_indices,
-                    items,
-                    parent_world,
-                    time,
-                    opts,
-                    None,
-                    audio_tracks,
-                )?;
-                let group_bounds = compute_world_bounds(
-                    0.0,
-                    0.0,
-                    parent_world,
-                    None,
-                    0.0,
-                    0.0,
-                    &masked_children,
-                );
-                let wrapper = RenderNode {
-                    id: format!("{}-masked", mask_layer.id),
-                    name: format!("{} (Masked)", mask_layer.name),
-                    layer_type: LayerType::Group,
-                    visible: true,
-                    opacity: 1.0,
-                    blend_mode: "normal".to_string(),
-                    transform: RenderTransform {
-                        x: 0.0,
-                        y: 0.0,
-                        width: 0.0,
-                        height: 0.0,
-                        rotation: 0.0,
-                        scale_x: 1.0,
-                        scale_y: 1.0,
-                        skew_x: 0.0,
-                        skew_y: 0.0,
-                        anchor: None,
-                        local_matrix: Affine2D::IDENTITY,
-                        world_matrix: parent_world,
-                        has_tilt: false,
-                        tilt_state: None,
-                        tilt_matrix: None,
-                    },
-                    fill: Paint::Solid("#000000".to_string()),
-                    fill_enabled: false,
-                    stroke: Paint::Solid("#000000".to_string()),
-                    stroke_width: 0.0,
-                    stroke_align: StrokeAlign::Center,
-                    strokes: Vec::new(),
-                    shadow: None,
-                    shadows: Vec::new(),
-                    blur: 0.0,
-                    background_blur: None,
-                    glass: None,
-                    reveal: None,
-                    effects: Vec::new(),
-                    effect_preset: None,
-                    media: None,
-                    mask: Some(RenderMask {
-                        mask_node: Box::new(mask_node),
-                        mode,
-                        invert,
-                    }),
-                    kind: RenderNodeKind::Group {
-                        radius: 0.0,
-                        corner_radii: None,
-                        clip_content: false,
-                        is_mask_group: false,
-                    },
-                    children: masked_children,
-                    world_bounds: group_bounds,
-                    extra: Value::Null,
-                };
-                below.push(wrapper);
+        && let Some(pos) = indices.iter().position(|&i| items[i].layer.is_mask)
+    {
+        let mask_idx = indices[pos];
+        let mask_layer = items[mask_idx].layer;
+        if mask_layer.visible {
+            if mask_switched_off(mask_layer, time, opts.design) {
+                let rest: Vec<usize> = indices
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| i != pos)
+                    .map(|(_, &idx)| idx)
+                    .collect();
+                return build_siblings(&rest, items, parent_world, time, opts, None, audio_tracks);
+            }
+            let mut below = build_siblings(
+                &indices[..pos],
+                items,
+                parent_world,
+                time,
+                opts,
+                None,
+                audio_tracks,
+            )?;
+            let above_indices = &indices[pos + 1..];
+            if !above_indices.iter().any(|&i| items[i].layer.visible) {
                 return Ok(below);
             }
+            let (invert, mode) = mask_style(mask_layer, Some(group_layer));
+            let mask_node = build_node(mask_idx, items, parent_world, time, opts, audio_tracks)?;
+            let masked_children = build_siblings(
+                above_indices,
+                items,
+                parent_world,
+                time,
+                opts,
+                None,
+                audio_tracks,
+            )?;
+            let group_bounds =
+                compute_world_bounds(0.0, 0.0, parent_world, None, 0.0, 0.0, &masked_children);
+            let wrapper = RenderNode {
+                id: format!("{}-masked", mask_layer.id),
+                name: format!("{} (Masked)", mask_layer.name),
+                layer_type: LayerType::Group,
+                visible: true,
+                opacity: 1.0,
+                blend_mode: "normal".to_string(),
+                transform: RenderTransform {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 0.0,
+                    height: 0.0,
+                    rotation: 0.0,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    skew_x: 0.0,
+                    skew_y: 0.0,
+                    anchor: None,
+                    local_matrix: Affine2D::IDENTITY,
+                    world_matrix: parent_world,
+                    has_tilt: false,
+                    tilt_state: None,
+                    tilt_matrix: None,
+                },
+                fill: Paint::Solid("#000000".to_string()),
+                fill_enabled: false,
+                stroke: Paint::Solid("#000000".to_string()),
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Center,
+                strokes: Vec::new(),
+                shadow: None,
+                shadows: Vec::new(),
+                blur: 0.0,
+                background_blur: None,
+                glass: None,
+                reveal: None,
+                effects: Vec::new(),
+                effect_preset: None,
+                media: None,
+                mask: Some(RenderMask {
+                    mask_node: Box::new(mask_node),
+                    mode,
+                    invert,
+                }),
+                kind: RenderNodeKind::Group {
+                    radius: 0.0,
+                    corner_radii: None,
+                    clip_content: false,
+                    is_mask_group: false,
+                },
+                children: masked_children,
+                world_bounds: group_bounds,
+                extra: Value::Null,
+            };
+            below.push(wrapper);
+            return Ok(below);
         }
+    }
 
     let visible_indices: Vec<usize> = indices
         .iter()
@@ -844,7 +830,14 @@ fn build_siblings(
             output.push(target_node);
             continue;
         }
-        output.push(build_node(idx, items, parent_world, time, opts, audio_tracks)?);
+        output.push(build_node(
+            idx,
+            items,
+            parent_world,
+            time,
+            opts,
+            audio_tracks,
+        )?);
         i += 1;
     }
     Ok(output)

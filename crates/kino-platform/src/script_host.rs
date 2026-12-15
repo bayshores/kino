@@ -155,11 +155,15 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Cross-platform trait for isolated script & `.riv` frame hosts.
 pub trait ScriptHost: Send + Sync {
-    fn mount(&self, request: MountScriptRequest)
-    -> BoxFuture<'_, Result<MountScriptResult, PlatformError>>;
+    fn mount(
+        &self,
+        request: MountScriptRequest,
+    ) -> BoxFuture<'_, Result<MountScriptResult, PlatformError>>;
 
-    fn draw(&self, request: DrawFrameRequest)
-    -> BoxFuture<'_, Result<DrawFrameResult, PlatformError>>;
+    fn draw(
+        &self,
+        request: DrawFrameRequest,
+    ) -> BoxFuture<'_, Result<DrawFrameResult, PlatformError>>;
 
     fn shutdown(&self) -> BoxFuture<'_, Result<(), PlatformError>>;
 }
@@ -378,10 +382,9 @@ impl HostProcess {
             .stdin
             .take()
             .ok_or_else(|| PlatformError::Platform("failed to capture script-host stdin".into()))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| PlatformError::Platform("failed to capture script-host stdout".into()))?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            PlatformError::Platform("failed to capture script-host stdout".into())
+        })?;
         let mut reader = BufReader::new(stdout);
 
         let startup_timeout = Duration::from_millis(config.startup_ms);
@@ -524,7 +527,10 @@ impl WkWebViewScriptHost {
         if let Ok(exe) = std::env::current_exe()
             && let Some(contents) = exe.parent().and_then(|p| p.parent())
         {
-            let bundled = contents.join("Resources").join("bin").join("kino-script-host");
+            let bundled = contents
+                .join("Resources")
+                .join("bin")
+                .join("kino-script-host");
             if bundled.exists() {
                 return Some(bundled);
             }
@@ -616,7 +622,10 @@ impl ScriptHost for WkWebViewScriptHost {
 
             let mut guard = self.state.lock().await;
             let proc = Self::ensure_running(&self.config, &mut guard).await?;
-            let reply = match proc.send_and_recv(payload, parent_timeout, "script mount").await {
+            let reply = match proc
+                .send_and_recv(payload, parent_timeout, "script mount")
+                .await
+            {
                 Ok(val) => val,
                 Err(err) => {
                     Self::kill_and_respawn(&self.config, &mut guard).await;
@@ -630,7 +639,10 @@ impl ScriptHost for WkWebViewScriptHost {
                     .and_then(Value::as_str)
                     .unwrap_or("script mount failed")
                     .to_string();
-                let too_long = reply.get("tooLong").and_then(Value::as_bool).unwrap_or(false);
+                let too_long = reply
+                    .get("tooLong")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 if too_long {
                     return Err(PlatformError::Timeout {
                         timeout_ms: setup_ms,
@@ -680,7 +692,10 @@ impl ScriptHost for WkWebViewScriptHost {
 
             let mut guard = self.state.lock().await;
             let proc = Self::ensure_running(&self.config, &mut guard).await?;
-            let reply = match proc.send_and_recv(payload, parent_timeout, "script draw").await {
+            let reply = match proc
+                .send_and_recv(payload, parent_timeout, "script draw")
+                .await
+            {
                 Ok(val) => val,
                 Err(err) => {
                     Self::kill_and_respawn(&self.config, &mut guard).await;
@@ -694,7 +709,10 @@ impl ScriptHost for WkWebViewScriptHost {
                     .and_then(Value::as_str)
                     .unwrap_or("script draw failed")
                     .to_string();
-                let too_long = reply.get("tooLong").and_then(Value::as_bool).unwrap_or(false);
+                let too_long = reply
+                    .get("tooLong")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 if too_long {
                     return Err(PlatformError::Timeout {
                         timeout_ms: draw_ms,
@@ -827,7 +845,11 @@ mod tests {
         unsafe {
             shm_unlink(c_name.as_ptr());
             let fd = shm_open(c_name.as_ptr(), O_CREAT | O_RDWR, 0o600 as std::ffi::c_uint);
-            assert!(fd >= 0, "shm_open failed: {}", std::io::Error::last_os_error());
+            assert!(
+                fd >= 0,
+                "shm_open failed: {}",
+                std::io::Error::last_os_error()
+            );
             assert_eq!(ftruncate(fd, alloc_len as i64), 0);
             let ptr = mmap(
                 std::ptr::null_mut(),
@@ -894,13 +916,19 @@ done
 
         // 1. Trigger hang -> parent enforces timeout, kills hung child, and respawns.
         let hang_req = MountScriptRequest::new("HANG", 64, 64);
-        let err = host.mount(hang_req).await.expect_err("hung script must time out");
+        let err = host
+            .mount(hang_req)
+            .await
+            .expect_err("hung script must time out");
         assert!(matches!(err, PlatformError::Timeout { .. }), "got {err:?}");
         assert_eq!(host.respawn_count().await, 1);
 
         // 2. Subsequent normal mount succeeds on the freshly respawned host.
         let ok_req = MountScriptRequest::new("export default function() {}", 64, 64);
-        let res = host.mount(ok_req).await.expect("respawned host should succeed");
+        let res = host
+            .mount(ok_req)
+            .await
+            .expect("respawned host should succeed");
         assert_eq!(res.context, "2d");
 
         host.shutdown().await.expect("clean shutdown");

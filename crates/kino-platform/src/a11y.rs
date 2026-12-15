@@ -33,7 +33,10 @@ pub struct DisplayAccessibilityState {
 
 impl DisplayAccessibilityState {
     /// Returns the window backdrop appearance honoring `reduce_transparency`.
-    pub fn window_background_appearance(&self, prefers_translucency: bool) -> WindowBackgroundAppearance {
+    pub fn window_background_appearance(
+        &self,
+        prefers_translucency: bool,
+    ) -> WindowBackgroundAppearance {
         if self.reduce_transparency || !prefers_translucency {
             WindowBackgroundAppearance::Opaque
         } else {
@@ -106,7 +109,10 @@ impl LiveRegionElement {
         value: impl Into<SharedString>,
     ) -> Self {
         let value = value.into();
-        let child = div().text_xs().child(text!(value.clone())).into_any_element();
+        let child = div()
+            .text_xs()
+            .child(text!(value.clone()))
+            .into_any_element();
         Self {
             id: id.into(),
             label: label.into(),
@@ -239,7 +245,11 @@ impl PresenceAnnouncer {
     }
 
     /// Builds a `LiveRegionElement` reflecting the latest announcement.
-    pub fn live_region(&self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> LiveRegionElement {
+    pub fn live_region(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+    ) -> LiveRegionElement {
         if self.last_assertive {
             LiveRegionElement::assertive(id, label, self.last_message.clone())
         } else {
@@ -273,7 +283,8 @@ impl DisplayAccessibilityMonitor {
         let observer = {
             let state_ref = Arc::clone(&state);
             let dirty_ref = Arc::clone(&dirty);
-            let callback: Arc<dyn Fn(DisplayAccessibilityState) + Send + Sync> = Arc::new(on_change);
+            let callback: Arc<dyn Fn(DisplayAccessibilityState) + Send + Sync> =
+                Arc::new(on_change);
             macos::install_display_options_observer(move || {
                 let latest = read_display_accessibility();
                 if let Ok(mut guard) = state_ref.lock() {
@@ -555,10 +566,9 @@ mod tests {
             .expect("Aqua appearance exists");
         assert!(!is_dark_appearance(&light));
 
-        let hc_light = unsafe {
-            NSAppearance::appearanceNamed(NSAppearanceNameAccessibilityHighContrastAqua)
-        }
-        .expect("HighContrastAqua appearance exists");
+        let hc_light =
+            unsafe { NSAppearance::appearanceNamed(NSAppearanceNameAccessibilityHighContrastAqua) }
+                .expect("HighContrastAqua appearance exists");
         assert!(!is_dark_appearance(&hc_light));
     }
 
@@ -599,7 +609,10 @@ mod tests {
 
         announcer.announce("Agent added title layer", false, false);
         assert_eq!(announcer.sequence(), 1);
-        assert_eq!(announcer.current_message().as_ref(), "Agent added title layer");
+        assert_eq!(
+            announcer.current_message().as_ref(),
+            "Agent added title layer"
+        );
 
         let region = announcer.live_region("presence", "Agent activity");
         let mut node = accesskit::Node::new(accesskit::Role::Status);

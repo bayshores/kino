@@ -167,7 +167,10 @@ fn tokenize_path(d: &str) -> Result<Vec<PathToken<'_>>, GeomError> {
     Ok(tokens)
 }
 
-fn read_arc_group(tokens: &[PathToken<'_>], start_index: usize) -> Result<([f64; 7], usize), GeomError> {
+fn read_arc_group(
+    tokens: &[PathToken<'_>],
+    start_index: usize,
+) -> Result<([f64; 7], usize), GeomError> {
     let mut index = start_index;
     let read_number = |idx: &mut usize| -> Result<(f64, &str), GeomError> {
         match tokens.get(*idx) {
@@ -283,7 +286,14 @@ fn cubic_from_quadratic(from: [f64; 2], control: [f64; 2], end: [f64; 2]) -> Cub
 }
 
 #[inline]
-fn ellipse_point(center: [f64; 2], rx: f64, ry: f64, cos_phi: f64, sin_phi: f64, angle: f64) -> [f64; 2] {
+fn ellipse_point(
+    center: [f64; 2],
+    rx: f64,
+    ry: f64,
+    cos_phi: f64,
+    sin_phi: f64,
+    angle: f64,
+) -> [f64; 2] {
     let cos_a = angle.cos();
     let sin_a = angle.sin();
     [
@@ -380,8 +390,14 @@ fn arc_segments(
         let p0 = ellipse_point(center, rx, ry, cos_phi, sin_phi, a0);
         let p1 = ellipse_point(center, rx, ry, cos_phi, sin_phi, a1);
         let seg = CubicSegment {
-            c1: add2(p0, scale2(ellipse_derivative(rx, ry, cos_phi, sin_phi, a0), alpha)),
-            c2: sub2(p1, scale2(ellipse_derivative(rx, ry, cos_phi, sin_phi, a1), alpha)),
+            c1: add2(
+                p0,
+                scale2(ellipse_derivative(rx, ry, cos_phi, sin_phi, a0), alpha),
+            ),
+            c2: sub2(
+                p1,
+                scale2(ellipse_derivative(rx, ry, cos_phi, sin_phi, a1), alpha),
+            ),
             end: if i == count - 1 { to } else { p1 },
         };
         if !seg.c1[0].is_finite()
@@ -491,22 +507,20 @@ pub fn parse_path(d: &str) -> Result<Vec<Contour>, GeomError> {
             continue;
         }
 
-        let argument_count = arg_count(upper).ok_or_else(|| {
-            GeomError::InvalidPath(format!("Unsupported path command: {cmd}."))
-        })?;
+        let argument_count = arg_count(upper)
+            .ok_or_else(|| GeomError::InvalidPath(format!("Unsupported path command: {cmd}.")))?;
         let mut groups: usize = 0;
         let mut repeated_command = cmd;
 
-        while token_index < tokens.len() && matches!(tokens[token_index], PathToken::Number { .. }) {
+        while token_index < tokens.len() && matches!(tokens[token_index], PathToken::Number { .. })
+        {
             let values: [f64; 7] = if upper == 'A' {
                 let (vals, next_idx) = read_arc_group(&tokens, token_index)?;
                 token_index = next_idx;
                 vals
             } else {
                 if token_index + argument_count > tokens.len() {
-                    return Err(GeomError::InvalidPath(format!(
-                        "Incomplete {cmd} command."
-                    )));
+                    return Err(GeomError::InvalidPath(format!("Incomplete {cmd} command.")));
                 }
                 let mut vals = [0.0_f64; 7];
                 for slot in vals.iter_mut().take(argument_count) {
@@ -591,23 +605,55 @@ pub fn parse_path(d: &str) -> Result<Vec<Contour>, GeomError> {
                 'L' => {
                     let end = absolute_point(values[0], values[1], current)?;
                     let seg = line_segment(current, end);
-                    append_segment(&mut contours, active_contour_idx, &mut current, &mut segment_count, seg)?;
+                    append_segment(
+                        &mut contours,
+                        active_contour_idx,
+                        &mut current,
+                        &mut segment_count,
+                        seg,
+                    )?;
                     previous_cubic_control = None;
                     previous_quadratic_control = None;
                     previous_command = Some('L');
                 }
                 'H' => {
-                    let end = [if relative { current[0] + values[0] } else { values[0] }, current[1]];
+                    let end = [
+                        if relative {
+                            current[0] + values[0]
+                        } else {
+                            values[0]
+                        },
+                        current[1],
+                    ];
                     let seg = line_segment(current, end);
-                    append_segment(&mut contours, active_contour_idx, &mut current, &mut segment_count, seg)?;
+                    append_segment(
+                        &mut contours,
+                        active_contour_idx,
+                        &mut current,
+                        &mut segment_count,
+                        seg,
+                    )?;
                     previous_cubic_control = None;
                     previous_quadratic_control = None;
                     previous_command = Some('H');
                 }
                 'V' => {
-                    let end = [current[0], if relative { current[1] + values[0] } else { values[0] }];
+                    let end = [
+                        current[0],
+                        if relative {
+                            current[1] + values[0]
+                        } else {
+                            values[0]
+                        },
+                    ];
                     let seg = line_segment(current, end);
-                    append_segment(&mut contours, active_contour_idx, &mut current, &mut segment_count, seg)?;
+                    append_segment(
+                        &mut contours,
+                        active_contour_idx,
+                        &mut current,
+                        &mut segment_count,
+                        seg,
+                    )?;
                     previous_cubic_control = None;
                     previous_quadratic_control = None;
                     previous_command = Some('V');
@@ -651,7 +697,13 @@ pub fn parse_path(d: &str) -> Result<Vec<Contour>, GeomError> {
                     let control = absolute_point(values[0], values[1], current)?;
                     let end = absolute_point(values[2], values[3], current)?;
                     let seg = cubic_from_quadratic(current, control, end);
-                    append_segment(&mut contours, active_contour_idx, &mut current, &mut segment_count, seg)?;
+                    append_segment(
+                        &mut contours,
+                        active_contour_idx,
+                        &mut current,
+                        &mut segment_count,
+                        seg,
+                    )?;
                     previous_cubic_control = None;
                     previous_quadratic_control = Some(control);
                     previous_command = Some('Q');
@@ -665,7 +717,13 @@ pub fn parse_path(d: &str) -> Result<Vec<Contour>, GeomError> {
                     };
                     let end = absolute_point(values[0], values[1], current)?;
                     let seg = cubic_from_quadratic(current, control, end);
-                    append_segment(&mut contours, active_contour_idx, &mut current, &mut segment_count, seg)?;
+                    append_segment(
+                        &mut contours,
+                        active_contour_idx,
+                        &mut current,
+                        &mut segment_count,
+                        seg,
+                    )?;
                     previous_cubic_control = None;
                     previous_quadratic_control = Some(control);
                     previous_command = Some('T');
@@ -783,10 +841,7 @@ pub fn serialize_path(contours: &[Contour]) -> Result<String, GeomError> {
 #[inline]
 pub(crate) fn cubic_value(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
     let inv = 1.0 - t;
-    inv * inv * inv * p0
-        + 3.0 * inv * inv * t * p1
-        + 3.0 * inv * t * t * p2
-        + t * t * t * p3
+    inv * inv * inv * p0 + 3.0 * inv * inv * t * p1 + 3.0 * inv * t * t * p2 + t * t * t * p3
 }
 
 fn cubic_extrema(p0: f64, p1: f64, p2: f64, p3: f64) -> ([f64; 2], usize) {
@@ -1447,7 +1502,11 @@ fn split_cubic_at_t(p0: [f64; 2], seg: CubicSegment, t: f64) -> (CubicSegment, C
     let e = lerp_pt2(b, c, t);
     let f = lerp_pt2(d, e, t);
     (
-        CubicSegment { c1: a, c2: d, end: f },
+        CubicSegment {
+            c1: a,
+            c2: d,
+            end: f,
+        },
         CubicSegment {
             c1: e,
             c2: c,
@@ -1556,13 +1615,14 @@ pub fn stroke_trim(contours: &[Contour], start: f64, end: f64, offset: f64) -> V
                 acc = seg_end;
             }
             if let Some(st) = piece_start
-                && !piece_segs.is_empty() {
-                    out.push(Contour {
-                        start: st,
-                        segments: piece_segs,
-                        closed: false,
-                    });
-                }
+                && !piece_segs.is_empty()
+            {
+                out.push(Contour {
+                    start: st,
+                    segments: piece_segs,
+                    closed: false,
+                });
+            }
         }
     }
     out
@@ -1638,12 +1698,36 @@ pub fn validate_motion_path(path: &MotionPath) -> Result<(), GeomError> {
         )));
     }
     for (i, pt) in path.points.iter().enumerate() {
-        check_coord(pt.x, &format!("motionPath.points[{i}].x"), MAX_STORED_COORDINATE)?;
-        check_coord(pt.y, &format!("motionPath.points[{i}].y"), MAX_STORED_COORDINATE)?;
-        check_coord(pt.handle_in.x, &format!("motionPath.points[{i}].in.x"), MAX_STORED_COORDINATE)?;
-        check_coord(pt.handle_in.y, &format!("motionPath.points[{i}].in.y"), MAX_STORED_COORDINATE)?;
-        check_coord(pt.handle_out.x, &format!("motionPath.points[{i}].out.x"), MAX_STORED_COORDINATE)?;
-        check_coord(pt.handle_out.y, &format!("motionPath.points[{i}].out.y"), MAX_STORED_COORDINATE)?;
+        check_coord(
+            pt.x,
+            &format!("motionPath.points[{i}].x"),
+            MAX_STORED_COORDINATE,
+        )?;
+        check_coord(
+            pt.y,
+            &format!("motionPath.points[{i}].y"),
+            MAX_STORED_COORDINATE,
+        )?;
+        check_coord(
+            pt.handle_in.x,
+            &format!("motionPath.points[{i}].in.x"),
+            MAX_STORED_COORDINATE,
+        )?;
+        check_coord(
+            pt.handle_in.y,
+            &format!("motionPath.points[{i}].in.y"),
+            MAX_STORED_COORDINATE,
+        )?;
+        check_coord(
+            pt.handle_out.x,
+            &format!("motionPath.points[{i}].out.x"),
+            MAX_STORED_COORDINATE,
+        )?;
+        check_coord(
+            pt.handle_out.y,
+            &format!("motionPath.points[{i}].out.y"),
+            MAX_STORED_COORDINATE,
+        )?;
     }
     if let Some(offset) = path.alignment_offset {
         check_coord(offset, "motionPath.alignmentOffset", 360_000.0)?;
@@ -1771,8 +1855,8 @@ struct FlatSample {
 fn flatten_motion_segment(seg: MotionCubic) -> Vec<FlatSample> {
     let initial_poly =
         seg.start.distance(seg.c1) + seg.c1.distance(seg.c2) + seg.c2.distance(seg.end);
-    let tolerance = 0.01_f64
-        .min(FLATTEN_ABSOLUTE_TOLERANCE.max(initial_poly * FLATTEN_RELATIVE_TOLERANCE));
+    let tolerance =
+        0.01_f64.min(FLATTEN_ABSOLUTE_TOLERANCE.max(initial_poly * FLATTEN_RELATIVE_TOLERANCE));
     let mut samples = vec![FlatSample {
         t: 0.0,
         point: seg.start,
@@ -1841,8 +1925,11 @@ struct MotionMeasure {
 }
 
 fn build_motion_measure(segments: Vec<MotionCubic>) -> Result<MotionMeasure, GeomError> {
-    let segment_samples: Vec<Vec<FlatSample>> =
-        segments.iter().copied().map(flatten_motion_segment).collect();
+    let segment_samples: Vec<Vec<FlatSample>> = segments
+        .iter()
+        .copied()
+        .map(flatten_motion_segment)
+        .collect();
     let mut raw_samples: Vec<(usize, f64, Point, f64, Option<f64>)> = Vec::new();
     let mut length = 0.0;
     for (seg_idx, local) in segment_samples.iter().enumerate() {
@@ -1938,7 +2025,11 @@ fn evaluate_measure(measure: &MotionMeasure, progress: f64) -> MotionSample {
         };
     }
     let start_angle = measure.samples.first().map(|s| s.angle).unwrap_or(0.0);
-    let end_angle = measure.samples.last().map(|s| s.angle).unwrap_or(start_angle);
+    let end_angle = measure
+        .samples
+        .last()
+        .map(|s| s.angle)
+        .unwrap_or(start_angle);
     if progress == 0.0 {
         return MotionSample {
             x: measure.start.x,
@@ -2070,7 +2161,10 @@ pub fn contours_to_kurbo(contours: &[Contour]) -> kurbo::BezPath {
 }
 
 /// Evaluates point and tangent angle (degrees) at arc-length fraction `t` along parsed SVG contours.
-pub fn path_point_and_tangent_at(contours: &[Contour], t: f64) -> Result<Option<MotionSample>, GeomError> {
+pub fn path_point_and_tangent_at(
+    contours: &[Contour],
+    t: f64,
+) -> Result<Option<MotionSample>, GeomError> {
     check_coord(t, "path progress", f64::INFINITY)?;
     let mut segments = Vec::new();
     for contour in contours {
@@ -2190,7 +2284,13 @@ mod tests {
             align_to_path: true,
             alignment_offset: None,
         };
-        let sample = motion_path_at(Point::new(0.0, 0.0), Point::new(200.0, 100.0), Some(&mp), 0.35).unwrap();
+        let sample = motion_path_at(
+            Point::new(0.0, 0.0),
+            Point::new(200.0, 100.0),
+            Some(&mp),
+            0.35,
+        )
+        .unwrap();
         assert!((sample.x - 90.96430217927876).abs() < 1e-9);
         assert!((sample.y - (-49.080243459626494)).abs() < 1e-9);
         assert!((sample.angle - (-11.010037758780738)).abs() < 1e-9);

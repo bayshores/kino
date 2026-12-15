@@ -10,8 +10,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use kino_anim::{
-    animates_highpass, animates_lowpass, animates_volume, constant_speed, highpass_at, is_reversed,
-    lowpass_at, media_playback_range, media_sound_time, volume_at, MediaPlaybackRange, MAX_VOLUME,
+    MAX_VOLUME, MediaPlaybackRange, animates_highpass, animates_lowpass, animates_volume,
+    constant_speed, highpass_at, is_reversed, lowpass_at, media_playback_range, media_sound_time,
+    volume_at,
 };
 use kino_audio_plan::audible_ranges;
 use kino_schema::{Layer, LayerType, Scene};
@@ -316,13 +317,8 @@ impl SmoothedBiquad {
         } else {
             self.open_hz
         };
-        let target_coeffs = BiquadCoeffs::design(
-            self.mode,
-            self.sample_rate,
-            effective_hz,
-            self.q,
-            0.0,
-        );
+        let target_coeffs =
+            BiquadCoeffs::design(self.mode, self.sample_rate, effective_hz, self.q, 0.0);
 
         if !self.initialized {
             self.current_coeffs = target_coeffs;
@@ -451,7 +447,9 @@ impl VoiceCleanupChain {
         let len = left.len().min(right.len());
         for i in 0..len {
             // 1. 90 Hz rumble cut
-            let (mut l, mut r) = self.rumble_hp.process_sample(left[i] as f64, right[i] as f64);
+            let (mut l, mut r) = self
+                .rumble_hp
+                .process_sample(left[i] as f64, right[i] as f64);
 
             // 2. 6 kHz dynamic de-esser (attenuates only the sibilant bandpass component)
             let (sib_l, sib_r) = self.deess_detect.process_sample(l, r);

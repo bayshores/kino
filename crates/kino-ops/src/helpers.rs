@@ -6,53 +6,45 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kino_anim::{
-    animation_tree_entries, effect_defaults, evaluate_layer, is_animation_compatible,
-    media_frame_state, media_playback_range, media_scene_time, media_sound_time,
-    ordered_visibility_operations, EvalContext, MAX_TRACK_VALUES,
+    EvalContext, MAX_TRACK_VALUES, animation_tree_entries, effect_defaults, evaluate_layer,
+    is_animation_compatible, media_frame_state, media_playback_range, media_scene_time,
+    media_sound_time, ordered_visibility_operations,
 };
 use kino_geom::shapes::{
-    can_convert_to_shape, convert_to_shape_path, EllipseSpec, ParametricShape, RectangleSpec,
-    StarSpec,
+    EllipseSpec, ParametricShape, RectangleSpec, StarSpec, can_convert_to_shape,
+    convert_to_shape_path,
 };
-use kino_geom::{interpolate_path, parse_path, serialize_path, Contour, CubicSegment};
+use kino_geom::{Contour, CubicSegment, interpolate_path, parse_path, serialize_path};
 use kino_schema::{
-    create_layer_with_id, Animation, AnimationKey, BehaviorSpec, CheckWaiver, Document, EasingSpec,
-    FrameRate, Layer, LayerType, LoopBehavior, LoopMode, Paint, PathBounds, PlaybackWindow,
-    Rhythm, Scene, SceneFinish, Shadow, TextAlign, TextCase, TextRangeStyle, TextResize,
-    TextStyleRange, TimedAnimation, VerticalAlign, VideoType, LETTERBOX_MAX, LETTERBOX_MIN,
-    MAX_WAIVERS,
+    Animation, AnimationKey, BehaviorSpec, CheckWaiver, Document, EasingSpec, FrameRate,
+    LETTERBOX_MAX, LETTERBOX_MIN, Layer, LayerType, LoopBehavior, LoopMode, MAX_WAIVERS, Paint,
+    PathBounds, PlaybackWindow, Rhythm, Scene, SceneFinish, Shadow, TextAlign, TextCase,
+    TextRangeStyle, TextResize, TextStyleRange, TimedAnimation, VerticalAlign, VideoType,
+    create_layer_with_id,
 };
 use kino_text::{
-    apply_text_style_range, layout_text, outline_glyphs, text_units, FontRegistry, FontSpec,
-    TextLayoutInput, TextStyleOverrides, TextStyleRange as TextRangeKt, TextUnitMode,
+    FontRegistry, FontSpec, TextLayoutInput, TextStyleOverrides, TextStyleRange as TextRangeKt,
+    TextUnitMode, apply_text_style_range, layout_text, outline_glyphs, text_units,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::OpsError;
 use crate::animations::fresh_animation_ids;
 use crate::merge::same_json_value;
-use crate::OpsError;
 
 /// Default cubic-bezier easing for a doodle's hand-drawn stroke (`engine/doodle.js`).
 pub const HAND_DRAWN_EASING: [f64; 4] = [0.22, 0.08, 0.85, 0.92];
 
 fn round3(value: f64) -> f64 {
     let v = (value * 1000.0).round() / 1000.0;
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
+    if v == 0.0 { 0.0 } else { v }
 }
 
 fn round4(value: f64) -> f64 {
     let v = (value * 10000.0).round() / 10000.0;
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
+    if v == 0.0 { 0.0 } else { v }
 }
 
 // ---------------------------------------------------------------------------
@@ -64,8 +56,7 @@ pub fn apply_json_patch_to_layer(
     layer: &Layer,
     patch: &Map<String, Value>,
 ) -> Result<Layer, OpsError> {
-    let mut val =
-        serde_json::to_value(layer).map_err(|e| OpsError::Operation(e.to_string()))?;
+    let mut val = serde_json::to_value(layer).map_err(|e| OpsError::Operation(e.to_string()))?;
     if let Some(obj) = val.as_object_mut() {
         for (k, v) in patch {
             if k == "id" || k == "type" {
@@ -240,11 +231,7 @@ pub fn fit_new_text(
         return layer;
     };
     let portrait = scene.height > scene.width;
-    let (left_frac, right_frac) = if portrait {
-        (0.05, 0.12)
-    } else {
-        (0.05, 0.05)
-    };
+    let (left_frac, right_frac) = if portrait { (0.05, 0.12) } else { (0.05, 0.05) };
     let safe_left = left_frac * scene.width;
     let safe_right = scene.width * (1.0 - right_frac);
 
@@ -288,12 +275,13 @@ pub fn patch_text_layer(layer: &Layer, patch: &Map<String, Value>) -> Result<Lay
     }
     let mut next = layer.clone();
     if let Some(new_text) = patch.get("text").and_then(Value::as_str)
-        && new_text != layer.text {
-            next.text = new_text.to_string();
-            if !patch.contains_key("textStyleRanges") && layer.text_style_ranges.is_some() {
-                next.text_style_ranges = Some(Vec::new());
-            }
+        && new_text != layer.text
+    {
+        next.text = new_text.to_string();
+        if !patch.contains_key("textStyleRanges") && layer.text_style_ranges.is_some() {
+            next.text_style_ranges = Some(Vec::new());
         }
+    }
     if !patch.contains_key("textStyleRanges") {
         let cleared_keys: Vec<&str> = patch
             .keys()
@@ -301,38 +289,39 @@ pub fn patch_text_layer(layer: &Layer, patch: &Map<String, Value>) -> Result<Lay
             .map(String::as_str)
             .collect();
         if !cleared_keys.is_empty()
-            && let Some(ref mut ranges) = next.text_style_ranges {
-                for r in ranges.iter_mut() {
-                    for &k in &cleared_keys {
-                        match k {
-                            "fontFamily" => r.style.font_family = None,
-                            "fontSource" => r.style.font_source = None,
-                            "fontWeight" => r.style.font_weight = None,
-                            "fontStyle" => r.style.font_style = None,
-                            "fontSize" => r.style.font_size = None,
-                            "fill" => r.style.fill = None,
-                            "letterSpacing" => r.style.letter_spacing = None,
-                            _ => {}
-                        }
+            && let Some(ref mut ranges) = next.text_style_ranges
+        {
+            for r in ranges.iter_mut() {
+                for &k in &cleared_keys {
+                    match k {
+                        "fontFamily" => r.style.font_family = None,
+                        "fontSource" => r.style.font_source = None,
+                        "fontWeight" => r.style.font_weight = None,
+                        "fontStyle" => r.style.font_style = None,
+                        "fontSize" => r.style.font_size = None,
+                        "fill" => r.style.fill = None,
+                        "letterSpacing" => r.style.letter_spacing = None,
+                        _ => {}
                     }
                 }
-                ranges.retain(|r| {
-                    r.style.font_family.is_some()
-                        || r.style.font_source.is_some()
-                        || r.style.font_weight.is_some()
-                        || r.style.font_style.is_some()
-                        || r.style.font_size.is_some()
-                        || r.style.fill.is_some()
-                        || r.style.letter_spacing.is_some()
-                        || r.style.rotation.is_some()
-                        || r.style.baseline_shift.is_some()
-                        || r.style.scale_x.is_some()
-                        || r.style.scale_y.is_some()
-                });
-                if ranges.is_empty() {
-                    next.text_style_ranges = None;
-                }
             }
+            ranges.retain(|r| {
+                r.style.font_family.is_some()
+                    || r.style.font_source.is_some()
+                    || r.style.font_weight.is_some()
+                    || r.style.font_style.is_some()
+                    || r.style.font_size.is_some()
+                    || r.style.fill.is_some()
+                    || r.style.letter_spacing.is_some()
+                    || r.style.rotation.is_some()
+                    || r.style.baseline_shift.is_some()
+                    || r.style.scale_x.is_some()
+                    || r.style.scale_y.is_some()
+            });
+            if ranges.is_empty() {
+                next.text_style_ranges = None;
+            }
+        }
     }
     apply_json_patch_to_layer(&next, patch)
 }
@@ -345,9 +334,9 @@ pub fn apply_style_text_range(
     style_val: &Value,
     fonts: Option<&FontRegistry>,
 ) -> Result<Layer, OpsError> {
-    let style_obj = style_val.as_object().ok_or_else(|| {
-        OpsError::Operation("style_text_range needs a style object.".to_string())
-    })?;
+    let style_obj = style_val
+        .as_object()
+        .ok_or_else(|| OpsError::Operation("style_text_range needs a style object.".to_string()))?;
     let mut patch = TextStyleOverrides::default();
     if let Some(v) = style_obj.get("fontFamily").and_then(Value::as_str) {
         patch.font_family = Some(v.to_string());
@@ -586,14 +575,15 @@ pub fn outline_text_layers(
         if let Animation::In(ref mut t) | Animation::Out(ref mut t) | Animation::Custom(ref mut t) =
             copy
             && t.unit.unwrap_or(kino_schema::TextUnit::Layer) == kino_schema::TextUnit::Layer
-                && t.text_clip.is_none()
+            && t.text_clip.is_none()
+        {
+            t.text_anchor = None;
+            if let Some(ref mut p) = t.preset
+                && p.text == Some(true)
             {
-                t.text_anchor = None;
-                if let Some(ref mut p) = t.preset
-                    && p.text == Some(true) {
-                        p.text = Some(false);
-                    }
+                p.text = Some(false);
             }
+        }
         adjusted_anims.push(copy);
     }
 
@@ -620,7 +610,10 @@ pub fn outline_text_layers(
 
     let paints_only = |anim: &Animation| -> bool {
         let keys = animation_property_keys(anim);
-        !keys.is_empty() && keys.iter().all(|k| OUTLINE_PAINT_KEYS.contains(&k.as_str()))
+        !keys.is_empty()
+            && keys
+                .iter()
+                .all(|k| OUTLINE_PAINT_KEYS.contains(&k.as_str()))
     };
 
     group.animations = adjusted_anims
@@ -874,7 +867,9 @@ pub fn apply_project_update(
                     document.fps = None;
                 } else {
                     let fps = FrameRate::from_value(value).ok_or_else(|| {
-                        OpsError::Operation("update_project fps is not a supported frame rate.".to_string())
+                        OpsError::Operation(
+                            "update_project fps is not a supported frame rate.".to_string(),
+                        )
                     })?;
                     document.fps = Some(fps);
                 }
@@ -951,7 +946,13 @@ pub fn with_waiver(
     let slot: Option<String> = op
         .get("detail")
         .and_then(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase().chars().take(80).collect::<String>())
+        .map(|s| {
+            s.trim()
+                .to_ascii_lowercase()
+                .chars()
+                .take(80)
+                .collect::<String>()
+        })
         .filter(|s| !s.is_empty());
 
     let target_set: HashSet<&str> = targets.iter().map(String::as_str).collect();
@@ -961,7 +962,9 @@ pub fn with_waiver(
         .filter(|w| {
             w.code != code
                 || !target_set.contains(w.target.as_str())
-                || slot.as_ref().is_some_and(|s| w.detail.as_deref().unwrap_or("") != s)
+                || slot
+                    .as_ref()
+                    .is_some_and(|s| w.detail.as_deref().unwrap_or("") != s)
         })
         .cloned()
         .collect();
@@ -1123,7 +1126,8 @@ fn spans_scene(anim: &Animation, length: f64, frame: f64) -> bool {
 pub fn follow_scene_length(scene: &mut Scene, was: f64, fps: f64) -> Vec<Value> {
     let now = scene.duration;
     let frame = 1.0 / if fps > 0.0 { fps } else { 30.0 };
-    if !was.is_finite() || was <= 0.0 || !now.is_finite() || now <= 0.0 || (now - was).abs() < 1e-6 {
+    if !was.is_finite() || was <= 0.0 || !now.is_finite() || now <= 0.0 || (now - was).abs() < 1e-6
+    {
         return Vec::new();
     }
     let mut moved = Vec::new();
@@ -1174,10 +1178,12 @@ fn board_end_of(document: &Document) -> Option<(String, f64, Option<String>)> {
         .iter()
         .find(|s| !s.is_component)
         .or_else(|| document.scenes.first())?;
-    let music = document
-        .board
-        .as_ref()
-        .and_then(|b| b.extra.get("music").and_then(Value::as_str).map(String::from));
+    let music = document.board.as_ref().and_then(|b| {
+        b.extra
+            .get("music")
+            .and_then(Value::as_str)
+            .map(String::from)
+    });
     let end = if let Some(ref m_id) = music {
         main.layers
             .iter()
@@ -1260,7 +1266,8 @@ pub fn follow_board_length(
 pub fn follow_last_layers(scene: &mut Scene, was: f64, fps: f64) -> Option<Value> {
     let now = scene.duration;
     let frame = 1.0 / if fps > 0.0 { fps } else { 30.0 };
-    if !was.is_finite() || was <= 0.0 || !now.is_finite() || now <= 0.0 || (now - was).abs() < 1e-6 {
+    if !was.is_finite() || was <= 0.0 || !now.is_finite() || now <= 0.0 || (now - was).abs() < 1e-6
+    {
         return None;
     }
     let too_long = now - was > BOARD_FOLLOW_SECONDS + 1e-6;
@@ -1273,9 +1280,10 @@ pub fn follow_last_layers(scene: &mut Scene, was: f64, fps: f64) -> Option<Value
         if layer.layer_type == LayerType::Audio {
             continue;
         }
-        let hide_idx = layer.animations.iter().position(|a| {
-            matches!(a, Animation::Hide(v) if (v.start - was).abs() <= 1.5 * frame)
-        });
+        let hide_idx = layer
+            .animations
+            .iter()
+            .position(|a| matches!(a, Animation::Hide(v) if (v.start - was).abs() <= 1.5 * frame));
         let Some(hi) = hide_idx else {
             continue;
         };
@@ -1390,7 +1398,8 @@ pub fn refresh_behavior_links(
     for scene in &mut document.scenes {
         let mut linked_layer_indices = Vec::new();
         for (idx, layer) in scene.layers.iter().enumerate() {
-            let entries = animation_tree_entries(&layer.animations, false, true).unwrap_or_default();
+            let entries =
+                animation_tree_entries(&layer.animations, false, true).unwrap_or_default();
             let has_link = entries.iter().any(|e| match &e.stored {
                 Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => t
                     .behavior
@@ -1583,7 +1592,14 @@ pub fn refresh_behavior_links(
 
         let linked_set: HashSet<usize> = linked_layer_indices.iter().copied().collect();
         for idx in linked_layer_indices {
-            refresh_idx(scene, idx, &linked_set, &mut done, &mut visiting, sound_levels)?;
+            refresh_idx(
+                scene,
+                idx,
+                &linked_set,
+                &mut done,
+                &mut visiting,
+                sound_levels,
+            )?;
         }
     }
     Ok(())
@@ -1598,11 +1614,17 @@ const FILTER_PREFIX: &str = "Filter ";
 fn color_filter_recipe(name: &str) -> Option<Vec<(&'static str, Value)>> {
     match name {
         "warm" => Some(vec![
-            ("white-balance", serde_json::json!({ "temperature": 22.0, "tint": 3.0 })),
+            (
+                "white-balance",
+                serde_json::json!({ "temperature": 22.0, "tint": 3.0 }),
+            ),
             ("hue-saturation", serde_json::json!({ "saturation": 1.08 })),
         ]),
         "cool" => Some(vec![
-            ("white-balance", serde_json::json!({ "temperature": -20.0, "tint": -2.0 })),
+            (
+                "white-balance",
+                serde_json::json!({ "temperature": -20.0, "tint": -2.0 }),
+            ),
             ("hue-saturation", serde_json::json!({ "saturation": 0.95 })),
         ]),
         "film" => Some(vec![
@@ -1620,20 +1642,32 @@ fn color_filter_recipe(name: &str) -> Option<Vec<(&'static str, Value)>> {
             ("hue-saturation", serde_json::json!({ "saturation": 1.15 })),
         ]),
         "faded" => Some(vec![
-            ("color-wheels", serde_json::json!({ "lift": 0.07, "gain": 0.94 })),
+            (
+                "color-wheels",
+                serde_json::json!({ "lift": 0.07, "gain": 0.94 }),
+            ),
             ("hue-saturation", serde_json::json!({ "saturation": 0.75 })),
         ]),
         "vivid" => Some(vec![
             ("hue-saturation", serde_json::json!({ "saturation": 1.3 })),
-            ("curves", serde_json::json!({ "master": [[0.0, 0.0], [0.25, 0.21], [0.75, 0.8], [1.0, 1.0]] })),
+            (
+                "curves",
+                serde_json::json!({ "master": [[0.0, 0.0], [0.25, 0.21], [0.75, 0.8], [1.0, 1.0]] }),
+            ),
         ]),
         "mono" => Some(vec![
             ("hue-saturation", serde_json::json!({ "saturation": 0.0 })),
-            ("curves", serde_json::json!({ "master": [[0.0, 0.0], [0.25, 0.19], [0.75, 0.83], [1.0, 1.0]] })),
+            (
+                "curves",
+                serde_json::json!({ "master": [[0.0, 0.0], [0.25, 0.19], [0.75, 0.83], [1.0, 1.0]] }),
+            ),
         ]),
         "bleach-bypass" => Some(vec![
             ("hue-saturation", serde_json::json!({ "saturation": 0.45 })),
-            ("curves", serde_json::json!({ "master": [[0.0, 0.0], [0.25, 0.16], [0.75, 0.87], [1.0, 1.0]] })),
+            (
+                "curves",
+                serde_json::json!({ "master": [[0.0, 0.0], [0.25, 0.16], [0.75, 0.87], [1.0, 1.0]] }),
+            ),
         ]),
         "none" => Some(Vec::new()),
         _ => None,
@@ -1655,18 +1689,22 @@ fn scale_filter_params(effect: &str, params: &Value, strength: f64) -> Value {
                 .iter()
                 .map(|pt| {
                     if let Some(pair) = pt.as_array()
-                        && pair.len() == 2 {
-                            let inp = pair[0].as_f64().unwrap_or(0.0);
-                            let outp = pair[1].as_f64().unwrap_or(inp);
-                            return serde_json::json!([inp, round4(inp + (outp - inp) * strength)]);
-                        }
+                        && pair.len() == 2
+                    {
+                        let inp = pair[0].as_f64().unwrap_or(0.0);
+                        let outp = pair[1].as_f64().unwrap_or(inp);
+                        return serde_json::json!([inp, round4(inp + (outp - inp) * strength)]);
+                    }
                     pt.clone()
                 })
                 .collect();
             out.insert(k.clone(), Value::Array(scaled_pts));
         } else if let Some(num) = v.as_f64() {
             let base = neutral.get(k).and_then(Value::as_f64).unwrap_or(0.0);
-            out.insert(k.clone(), Value::from(round4(base + (num - base) * strength)));
+            out.insert(
+                k.clone(),
+                Value::from(round4(base + (num - base) * strength)),
+            );
         } else {
             out.insert(k.clone(), v.clone());
         }
@@ -1706,15 +1744,17 @@ pub fn color_filter_steps(
     if let Some(arr) = op.get("layerIds").and_then(Value::as_array) {
         for v in arr {
             if let Some(s) = v.as_str()
-                && seen.insert(s.to_string()) {
-                    ids.push(s.to_string());
-                }
+                && seen.insert(s.to_string())
+            {
+                ids.push(s.to_string());
+            }
         }
     }
     if let Some(lid) = op.get("layerId").and_then(Value::as_str)
-        && seen.insert(lid.to_string()) {
-            ids.push(lid.to_string());
-        }
+        && seen.insert(lid.to_string())
+    {
+        ids.push(lid.to_string());
+    }
     if ids.is_empty() {
         return Err(OpsError::Operation(
             "color_filter: give layer or layers: the footage, picture or group to filter."
@@ -1852,69 +1892,70 @@ pub fn follow_clip_timing(scene: &mut Scene, before: &Layer, after: &Layer) {
                     continue;
                 }
                 if let Animation::Custom(t) = anim
-                    && t.from.get("path").and_then(Value::as_str).is_some() {
-                        let times_and_paths: Vec<(f64, String)> = if let Some(ref keys) = t.keys {
-                            keys.iter()
-                                .filter_map(|k| {
-                                    k.value
-                                        .get("path")
-                                        .and_then(Value::as_str)
-                                        .map(|p| (t.start + k.t * t.duration, p.to_string()))
-                                })
-                                .collect()
-                        } else {
-                            let mut v = Vec::new();
-                            if let Some(p) = t.from.get("path").and_then(Value::as_str) {
-                                v.push((t.start, p.to_string()));
-                            }
-                            if let Some(p) = t.to.get("path").and_then(Value::as_str) {
-                                v.push((t.start + t.duration, p.to_string()));
-                            }
-                            v
-                        };
-                        let mut moved: Vec<(f64, String)> = Vec::new();
-                        for (time, path) in times_and_paths {
-                            if let Some(nt) = media_scene_time(after, media_sound_time(before, time))
-                            {
-                                let r = round3(nt);
-                                if moved.last().is_none_or(|(prev, _)| r > *prev) {
-                                    moved.push((r, path));
-                                }
+                    && t.from.get("path").and_then(Value::as_str).is_some()
+                {
+                    let times_and_paths: Vec<(f64, String)> = if let Some(ref keys) = t.keys {
+                        keys.iter()
+                            .filter_map(|k| {
+                                k.value
+                                    .get("path")
+                                    .and_then(Value::as_str)
+                                    .map(|p| (t.start + k.t * t.duration, p.to_string()))
+                            })
+                            .collect()
+                    } else {
+                        let mut v = Vec::new();
+                        if let Some(p) = t.from.get("path").and_then(Value::as_str) {
+                            v.push((t.start, p.to_string()));
+                        }
+                        if let Some(p) = t.to.get("path").and_then(Value::as_str) {
+                            v.push((t.start + t.duration, p.to_string()));
+                        }
+                        v
+                    };
+                    let mut moved: Vec<(f64, String)> = Vec::new();
+                    for (time, path) in times_and_paths {
+                        if let Some(nt) = media_scene_time(after, media_sound_time(before, time)) {
+                            let r = round3(nt);
+                            if moved.last().is_none_or(|(prev, _)| r > *prev) {
+                                moved.push((r, path));
                             }
                         }
-                        if !moved.is_empty() {
-                            let start = moved[0].0;
-                            let duration = (moved.last().unwrap().0 - start).max(0.001);
-                            let mut nt = t.clone();
-                            nt.start = start;
-                            nt.duration = duration;
-                            nt.from.insert("path".to_string(), Value::String(moved[0].1.clone()));
-                            nt.to.insert(
-                                "path".to_string(),
-                                Value::String(moved.last().unwrap().1.clone()),
-                            );
-                            nt.keys = if moved.len() > 2 {
-                                Some(
-                                    moved
-                                        .iter()
-                                        .map(|(tm, p)| {
-                                            let mut m = BTreeMap::new();
-                                            m.insert("path".to_string(), Value::String(p.clone()));
-                                            AnimationKey {
-                                                t: ((tm - start) / duration).min(1.0),
-                                                value: m,
-                                                ease: None,
-                                            }
-                                        })
-                                        .collect(),
-                                )
-                            } else {
-                                None
-                            };
-                            next_anims.push(Animation::Custom(nt));
-                        }
-                        continue;
                     }
+                    if !moved.is_empty() {
+                        let start = moved[0].0;
+                        let duration = (moved.last().unwrap().0 - start).max(0.001);
+                        let mut nt = t.clone();
+                        nt.start = start;
+                        nt.duration = duration;
+                        nt.from
+                            .insert("path".to_string(), Value::String(moved[0].1.clone()));
+                        nt.to.insert(
+                            "path".to_string(),
+                            Value::String(moved.last().unwrap().1.clone()),
+                        );
+                        nt.keys = if moved.len() > 2 {
+                            Some(
+                                moved
+                                    .iter()
+                                    .map(|(tm, p)| {
+                                        let mut m = BTreeMap::new();
+                                        m.insert("path".to_string(), Value::String(p.clone()));
+                                        AnimationKey {
+                                            t: ((tm - start) / duration).min(1.0),
+                                            value: m,
+                                            ease: None,
+                                        }
+                                    })
+                                    .collect(),
+                            )
+                        } else {
+                            None
+                        };
+                        next_anims.push(Animation::Custom(nt));
+                    }
+                    continue;
+                }
                 next_anims.push(anim.clone());
             }
             layer.animations = next_anims;
@@ -1976,10 +2017,9 @@ pub fn settle_deleted_moves(scene: &mut Scene, gone: &[Layer]) {
             .layers
             .iter()
             .any(|l| l.animations.iter().any(|a| a.id().starts_with(&prefix)));
-        if !still_has_anims
-            && let Some(ref mut moves) = scene.moves {
-                moves.retain(|m| m.id != id);
-            }
+        if !still_has_anims && let Some(ref mut moves) = scene.moves {
+            moves.retain(|m| m.id != id);
+        }
     }
 }
 
@@ -2064,16 +2104,12 @@ pub fn apply_poses(layer: &mut Layer, given: &Value) -> Result<(), OpsError> {
         })?;
     let mut paths: Vec<String> = Vec::with_capacity(paths_arr.len());
     for (idx, p) in paths_arr.iter().enumerate() {
-        let s = p
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                OpsError::Operation(format!(
-                    "poses paths is a list of 2 to {MAX_POSES} path data strings, one a pose."
-                ))
-            })?;
-        parse_path(s)
-            .map_err(|e| OpsError::Operation(format!("poses paths[{idx}]: {e}")))?;
+        let s = p.as_str().filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+            OpsError::Operation(format!(
+                "poses paths is a list of 2 to {MAX_POSES} path data strings, one a pose."
+            ))
+        })?;
+        parse_path(s).map_err(|e| OpsError::Operation(format!("poses paths[{idx}]: {e}")))?;
         if idx > 0 {
             interpolate_path(&paths[idx - 1], s, 0.5).map_err(|e| {
                 OpsError::Operation(format!(
@@ -2092,10 +2128,7 @@ pub fn apply_poses(layer: &mut Layer, given: &Value) -> Result<(), OpsError> {
         })?;
     }
 
-    let rate = layer
-        .frame_rate
-        .filter(|r| *r > 0.0)
-        .unwrap_or(POSE_RATE);
+    let rate = layer.frame_rate.filter(|r| *r > 0.0).unwrap_or(POSE_RATE);
     let step = ((every * rate).round().max(1.0)) / rate;
     let begin = (start * rate).round() / rate;
     let mut order = paths.clone();
@@ -2469,8 +2502,8 @@ pub fn frame_shot(
     let frame_shape = shape_of(scene.width, scene.height);
     let clip_shape = shape_of(src_width, src_height);
     let screen = layer.recording.is_some();
-    let same_shape =
-        clip_shape == frame_shape || (clip_shape == "square" && frame_shape != "portrait" && !screen);
+    let same_shape = clip_shape == frame_shape
+        || (clip_shape == "square" && frame_shape != "portrait" && !screen);
 
     if same_shape {
         let (x, y, w, h) = cover_box(src_width, src_height, scene.width, scene.height, None, 1.0);

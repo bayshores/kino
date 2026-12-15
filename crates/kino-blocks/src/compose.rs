@@ -6,14 +6,14 @@ use std::collections::BTreeMap;
 
 use kino_schema::{Brand, SceneFinish};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::formats::{parse_format, FrameFormat};
-use crate::looks::{
-    backdrop_layers, hash_seed, layers_to_add_ops, round_n, style_for, ResolvedStyle,
-};
-use crate::recipes::{apply_transition, run_recipe, RecipeContext};
 use crate::BlocksError;
+use crate::formats::{FrameFormat, parse_format};
+use crate::looks::{
+    ResolvedStyle, backdrop_layers, hash_seed, layers_to_add_ops, round_n, style_for,
+};
+use crate::recipes::{RecipeContext, apply_transition, run_recipe};
 
 /// One beat inside a motion-graphics composition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103,7 +103,13 @@ pub const VIDEO_FORMATS: [VideoFormatBlueprint; 5] = [
         name: "product-launch",
         default_frame: "1920x1080",
         default_look: "crisp",
-        recipes: &["logo-sting", "headline-reveal", "device-slide", "feature-callout", "cta-end"],
+        recipes: &[
+            "logo-sting",
+            "headline-reveal",
+            "device-slide",
+            "feature-callout",
+            "cta-end",
+        ],
         default_transition: "cut-on-motion",
     },
     VideoFormatBlueprint {
@@ -160,7 +166,11 @@ pub fn expand_video_format(
             params.insert("label".to_string(), json!(c));
         }
         // Normalize logo-settle (move) to logo-sting (recipe) for blueprint compatibility
-        let rcp = if recipe == "logo-settle" { "logo-sting" } else { recipe };
+        let rcp = if recipe == "logo-settle" {
+            "logo-sting"
+        } else {
+            recipe
+        };
         beats.push(BeatInput {
             recipe: rcp.to_string(),
             slot: None,
@@ -193,11 +203,7 @@ pub fn read_composition(input: &CompositionInput) -> Result<CompositionInput, Bl
     if out.beats.is_empty()
         && let Some(vf) = &out.video_format
     {
-        let expanded = expand_video_format(
-            vf,
-            out.name.as_deref().unwrap_or("Kino Launch"),
-            None,
-        )?;
+        let expanded = expand_video_format(vf, out.name.as_deref().unwrap_or("Kino Launch"), None)?;
         out.beats = expanded.beats;
         if out.format.is_none() {
             out.format = expanded.format;
@@ -313,10 +319,7 @@ pub fn compose(input: &CompositionInput) -> Result<CompositionResult, BlocksErro
     }
 
     let total_duration = round_n(
-        beat_summaries
-            .iter()
-            .map(|b| b.end)
-            .fold(2.0f64, f64::max),
+        beat_summaries.iter().map(|b| b.end).fold(2.0f64, f64::max),
         3,
     );
 

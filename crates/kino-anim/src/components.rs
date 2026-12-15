@@ -7,18 +7,18 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kino_geom::prng::stable_hash_with_salt;
 use kino_schema::{
-    create_layer_with_id, is_valid_id, Animation, ComponentVisibility, Document, Layer, LayerType,
-    PlaybackWindow, Scene, MAX_TIME,
+    Animation, ComponentVisibility, Document, Layer, LayerType, MAX_TIME, PlaybackWindow, Scene,
+    create_layer_with_id, is_valid_id,
 };
 use kino_text::FontRegistry;
 use serde_json::{Map, Value};
 
+use crate::AnimError;
 use crate::evaluate::{
     animation_tree_entries, box_style_patch, effective_box_style, is_legacy_style_override,
     legacy_box_styles,
 };
 use crate::playback::get_scene_playback_duration;
-use crate::AnimError;
 
 /// Maximum nested component expansion depth (`engine/linkedComponents.js`).
 pub const MAX_COMPONENT_DEPTH: usize = 16;
@@ -388,9 +388,10 @@ pub fn resolve_component_path(
     for position in (0..chain_layers.len()).rev() {
         let rest = segments[position + 1..].join("/");
         if let Some(overrides) = chain_layers[position].component_overrides.as_ref()
-            && let Some(entry) = overrides.get(&rest) {
-                inherited = apply_component_override(&inherited, entry);
-            }
+            && let Some(entry) = overrides.get(&rest)
+        {
+            inherited = apply_component_override(&inherited, entry);
+        }
     }
 
     Some(ResolvedComponentPath {
@@ -482,10 +483,12 @@ pub fn normalize_component_overrides(
                 kept.insert((*k).to_string(), v.clone());
             }
         }
-        if kept.contains_key("src") && applicable.contains(&"mediaSourceDuration")
-            && let Some(dur) = checked_val.get("mediaSourceDuration") {
-                kept.insert("mediaSourceDuration".to_string(), dur.clone());
-            }
+        if kept.contains_key("src")
+            && applicable.contains(&"mediaSourceDuration")
+            && let Some(dur) = checked_val.get("mediaSourceDuration")
+        {
+            kept.insert("mediaSourceDuration".to_string(), dur.clone());
+        }
         if !kept.contains_key("src") {
             kept.remove("mediaSourceDuration");
         }
@@ -577,13 +580,18 @@ fn create_deterministic_id(used_ids: &mut HashSet<String>, key: &str) -> Result<
         used_ids.insert(id.clone());
         return Ok(id);
     }
-    Err(fail_component("could not allocate a unique materialized ID."))
+    Err(fail_component(
+        "could not allocate a unique materialized ID.",
+    ))
 }
 
 fn create_fresh_id(used_ids: &mut HashSet<String>, counter: &mut u64) -> Result<String, AnimError> {
     for _ in 0..1_000 {
         *counter += 1;
-        let id = format!("detached-{}", stable_hash_with_salt(&counter.to_string(), *counter as u32));
+        let id = format!(
+            "detached-{}",
+            stable_hash_with_salt(&counter.to_string(), *counter as u32)
+        );
         if used_ids.contains(&id) {
             continue;
         }
@@ -864,7 +872,11 @@ fn materialize_instance(
         ))
     })?;
     assert_source_scene(source_scene)?;
-    if frame.reference_stack.iter().any(|id| id == &source_scene.id) {
+    if frame
+        .reference_stack
+        .iter()
+        .any(|id| id == &source_scene.id)
+    {
         let mut cycle = frame.reference_stack.clone();
         cycle.push(source_scene.id.clone());
         return Err(fail_component(format!(
@@ -1013,10 +1025,8 @@ fn materialize_instance(
 
     let original_layers = &source_scene.layers;
     let source_layers = apply_component_overrides(original_layers, frame.overrides.as_ref());
-    let source_by_id: HashMap<&str, &Layer> = source_layers
-        .iter()
-        .map(|l| (l.id.as_str(), l))
-        .collect();
+    let source_by_id: HashMap<&str, &Layer> =
+        source_layers.iter().map(|l| (l.id.as_str(), l)).collect();
 
     let overridden_by_owner = |index: usize| -> bool {
         let Some(ref own) = frame.own_overrides else {
@@ -1064,8 +1074,7 @@ fn materialize_instance(
             }
         };
         let visible = effective_visibility(source_layer, &source_by_id, wrapper_visible)?;
-        let windows =
-            inherited_windows(source_layer, &source_by_id, &child_windows, child_offset)?;
+        let windows = inherited_windows(source_layer, &source_by_id, &child_windows, child_offset)?;
 
         if source_layer.layer_type == LayerType::Component {
             let nested_wrapper_id = layer_ids[&source_layer.id].clone();
@@ -1094,7 +1103,11 @@ fn materialize_instance(
                     wrapper_id: Some(nested_wrapper_id),
                     wrapper_path: Some(path),
                     preserve_root_animations: false,
-                    overrides: if merged.is_empty() { None } else { Some(merged) },
+                    overrides: if merged.is_empty() {
+                        None
+                    } else {
+                        Some(merged)
+                    },
                     own_overrides: if under_own.is_empty() {
                         None
                     } else {
@@ -1131,10 +1144,9 @@ fn materialize_instance(
                 "componentOwnerId".to_string(),
                 Value::String(frame.owner_id.to_string()),
             );
-            copied.extra.insert(
-                "componentPath".to_string(),
-                Value::String(component_path),
-            );
+            copied
+                .extra
+                .insert("componentPath".to_string(), Value::String(component_path));
             copied.extra.insert(
                 "componentOverridden".to_string(),
                 Value::Bool(overridden_by_owner(index)),

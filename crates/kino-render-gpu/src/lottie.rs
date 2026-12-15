@@ -293,10 +293,7 @@ fn static_transform(x: f64, y: f64) -> Value {
     })
 }
 
-fn sampled_transform(
-    nodes: &[&RenderNode],
-    label: &str,
-) -> Result<Value, RenderError> {
+fn sampled_transform(nodes: &[&RenderNode], label: &str) -> Result<Value, RenderError> {
     let mut anchors = Vec::with_capacity(nodes.len());
     let mut positions = Vec::with_capacity(nodes.len());
     let mut scales = Vec::with_capacity(nodes.len());
@@ -435,7 +432,9 @@ fn split_offsets(offsets: &[f64], count: usize) -> Vec<f64> {
     res
 }
 
-fn lottie_gradient_tracks(paints: &[Option<&Paint>]) -> Result<Option<Vec<GradientTrack>>, RenderError> {
+fn lottie_gradient_tracks(
+    paints: &[Option<&Paint>],
+) -> Result<Option<Vec<GradientTrack>>, RenderError> {
     let mut parsed: Vec<Option<GradientPaint>> = Vec::with_capacity(paints.len());
     let mut max_stops = 0usize;
     for p in paints {
@@ -452,7 +451,11 @@ fn lottie_gradient_tracks(paints: &[Option<&Paint>]) -> Result<Option<Vec<Gradie
     }
 
     let is_grad = |i: usize| parsed[i].is_some();
-    let is_full = |i: usize| parsed[i].as_ref().is_some_and(|g| g.stops.len() == max_stops);
+    let is_full = |i: usize| {
+        parsed[i]
+            .as_ref()
+            .is_some_and(|g| g.stops.len() == max_stops)
+    };
     let offsets_of = |i: usize| -> Vec<f64> {
         parsed[i]
             .as_ref()
@@ -489,7 +492,9 @@ fn lottie_gradient_tracks(paints: &[Option<&Paint>]) -> Result<Option<Vec<Gradie
             let geom = parsed[geom_idx].as_ref().unwrap();
             let offs = offsets_of(full_idx);
             let color = match paint {
-                Some(Paint::Solid(c)) if !c.trim().is_empty() && !c.trim().eq_ignore_ascii_case("none") => {
+                Some(Paint::Solid(c))
+                    if !c.trim().is_empty() && !c.trim().eq_ignore_ascii_case("none") =>
+                {
                     c.clone()
                 }
                 _ => "#00000000".to_string(),
@@ -703,11 +708,17 @@ fn dash_items_from_nodes(nodes: &[&RenderNode]) -> Vec<Value> {
             (even, offset)
         })
         .collect();
-    let count = dashes.iter().find(|(d, _)| !d.is_empty()).map(|(d, _)| d.len());
+    let count = dashes
+        .iter()
+        .find(|(d, _)| !d.is_empty())
+        .map(|(d, _)| d.len());
     let Some(count) = count else {
         return Vec::new();
     };
-    if dashes.iter().any(|(d, _)| !d.is_empty() && d.len() != count) {
+    if dashes
+        .iter()
+        .any(|(d, _)| !d.is_empty() && d.len() != count)
+    {
         return Vec::new();
     }
     let mut out = Vec::with_capacity(count + 1);
@@ -1081,11 +1092,7 @@ fn shape_keyframes_property(shapes: &[Value]) -> Value {
 }
 
 fn contours_to_shape_items(per_frame_contours: &[Vec<Contour>]) -> Vec<Value> {
-    let max_contours = per_frame_contours
-        .iter()
-        .map(Vec::len)
-        .max()
-        .unwrap_or(0);
+    let max_contours = per_frame_contours.iter().map(Vec::len).max().unwrap_or(0);
     let empty_bezier = json!({ "c": false, "v": [], "i": [], "o": [] });
     let mut items = Vec::with_capacity(max_contours);
     for c_idx in 0..max_contours {
@@ -1339,7 +1346,9 @@ fn node_local_bounds(node: &RenderNode) -> BoundingBox {
     let w = finite(node.transform.width, 0.0).max(0.0);
     let h = finite(node.transform.height, 0.0).max(0.0);
     match &node.kind {
-        RenderNodeKind::Path { d, .. } => path_bounds(d).unwrap_or(BoundingBox::new(0.0, 0.0, w, h)),
+        RenderNodeKind::Path { d, .. } => {
+            path_bounds(d).unwrap_or(BoundingBox::new(0.0, 0.0, w, h))
+        }
         _ => BoundingBox::new(0.0, 0.0, w, h),
     }
 }
@@ -1426,7 +1435,10 @@ fn blend_mode_code(mode: &str, warnings: &mut Vec<LottieWarning>) -> u8 {
         "color" => 14,
         "luminosity" => 15,
         other => {
-            if !warnings.iter().any(|w| w.code == "lottie-blend-mode-normalized") {
+            if !warnings
+                .iter()
+                .any(|w| w.code == "lottie-blend-mode-normalized")
+            {
                 warnings.push(LottieWarning {
                     code: "lottie-blend-mode-normalized".to_string(),
                     message: format!("Blend mode \"{other}\" was normalized to normal for Lottie."),
@@ -1474,7 +1486,8 @@ pub fn validate_lottie_features(
         if !layer.visible {
             continue;
         }
-        if layer.rotate_x.unwrap_or(0.0).abs() > 1e-6 || layer.rotate_y.unwrap_or(0.0).abs() > 1e-6 {
+        if layer.rotate_x.unwrap_or(0.0).abs() > 1e-6 || layer.rotate_y.unwrap_or(0.0).abs() > 1e-6
+        {
             return Err(RenderError::Render(format!(
                 "Lottie export cannot yet render 3D tilt on layer \"{}\".",
                 layer.name
@@ -1506,7 +1519,8 @@ pub fn validate_lottie_features(
                 layer.name
             )));
         }
-        if !omit_unsupported_media && matches!(layer.layer_type, LayerType::Audio | LayerType::Video)
+        if !omit_unsupported_media
+            && matches!(layer.layer_type, LayerType::Audio | LayerType::Video)
         {
             return Err(RenderError::Render(format!(
                 "Lottie export does not support {:?} layer \"{}\".",
@@ -1602,7 +1616,8 @@ pub fn export_lottie_scene(
         let bg_solid_or_grad: Vec<Option<&Paint>> =
             trees.iter().map(|t| t.background.as_ref()).collect();
         if !bg_solid_or_grad.iter().all(|p| p.is_none_or(is_paint_none)) {
-            let bg_bounds = vec![BoundingBox::new(0.0, 0.0, width as f64, height as f64); trees.len()];
+            let bg_bounds =
+                vec![BoundingBox::new(0.0, 0.0, width as f64, height as f64); trees.len()];
             let bg_fill = if let Some(tracks) = lottie_gradient_tracks(&bg_solid_or_grad)? {
                 let ops = vec![1.0; trees.len()];
                 gradient_fill_items(&tracks, &ops, &bg_bounds, 1)?
@@ -1738,7 +1753,12 @@ impl<'a, 'b> SerializeCtx<'a, 'b> {
         cur
     }
 
-    fn ensure_image_asset(&mut self, src: &str, target_w: f64, target_h: f64) -> Result<Option<String>, RenderError> {
+    fn ensure_image_asset(
+        &mut self,
+        src: &str,
+        target_w: f64,
+        target_h: f64,
+    ) -> Result<Option<String>, RenderError> {
         if let Some(id) = self.image_asset_ids.get(src) {
             return Ok(Some(id.clone()));
         }
@@ -1755,12 +1775,8 @@ impl<'a, 'b> SerializeCtx<'a, 'b> {
                 let nw = ((orig.width as f64 * scale).round() as u32).max(1);
                 let nh = ((orig.height as f64 * scale).round() as u32).max(1);
                 let img = orig.to_rgba_image()?;
-                let resized = image::imageops::resize(
-                    &img,
-                    nw,
-                    nh,
-                    image::imageops::FilterType::Lanczos3,
-                );
+                let resized =
+                    image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Lanczos3);
                 RgbaFrameBuffer::from_rgba_image(resized)
             } else {
                 orig.clone()
@@ -1772,7 +1788,8 @@ impl<'a, 'b> SerializeCtx<'a, 'b> {
         let asset_id = format!("image_{}", self.image_asset_ids.len());
         let asset = make_embedded_image_asset(&asset_id, &frame)?;
         self.assets.push(asset);
-        self.image_asset_ids.insert(src.to_string(), asset_id.clone());
+        self.image_asset_ids
+            .insert(src.to_string(), asset_id.clone());
         Ok(Some(asset_id))
     }
 
@@ -1968,7 +1985,8 @@ impl<'a, 'b> SerializeCtx<'a, 'b> {
                             .filter_map(|n| n.children.iter().find(|c| &c.id == cid))
                             .collect();
                         if !c_track.is_empty() {
-                            emitted.append(&mut self.serialize_node_track(&c_track, Some(group_ind))?);
+                            emitted
+                                .append(&mut self.serialize_node_track(&c_track, Some(group_ind))?);
                         }
                     }
                 }
@@ -1981,11 +1999,7 @@ impl<'a, 'b> SerializeCtx<'a, 'b> {
                 radius,
                 corner_radii,
             } => {
-                let src = first
-                    .media
-                    .as_ref()
-                    .map(|m| m.src.as_str())
-                    .unwrap_or("");
+                let src = first.media.as_ref().map(|m| m.src.as_str()).unwrap_or("");
                 if let Some(asset_id) =
                     self.ensure_image_asset(src, first.transform.width, first.transform.height)?
                 {
@@ -2015,7 +2029,10 @@ impl<'a, 'b> SerializeCtx<'a, 'b> {
                         && let Some(obj) = layer.as_object_mut()
                     {
                         obj.insert("hasMask".to_string(), json!(true));
-                        obj.insert("masksProperties".to_string(), Value::Array(masks_properties));
+                        obj.insert(
+                            "masksProperties".to_string(),
+                            Value::Array(masks_properties),
+                        );
                     }
                     attach_common_fields(&mut layer, parent_ind, tt_code, &ef);
                     emitted.push(layer);
@@ -2059,7 +2076,10 @@ impl<'a, 'b> SerializeCtx<'a, 'b> {
                     && let Some(obj) = layer.as_object_mut()
                 {
                     obj.insert("hasMask".to_string(), json!(true));
-                    obj.insert("masksProperties".to_string(), Value::Array(masks_properties));
+                    obj.insert(
+                        "masksProperties".to_string(),
+                        Value::Array(masks_properties),
+                    );
                 }
                 attach_common_fields(&mut layer, parent_ind, tt_code, &ef);
                 emitted.push(layer);
@@ -2202,7 +2222,12 @@ mod tests {
         assert_eq!(res.animation["v"], "5.12.2");
         let assets = res.animation["assets"].as_array().unwrap();
         assert_eq!(assets.len(), 1);
-        assert!(assets[0]["p"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        assert!(
+            assets[0]["p"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
         let layers = res.animation["layers"].as_array().unwrap();
         assert_eq!(layers.len(), 3); // Background, Card, Badge
         let card = layers.iter().find(|l| l["nm"] == "Card").unwrap();
@@ -2227,7 +2252,10 @@ mod tests {
 
     #[test]
     fn outlines_real_text_with_font_registry_when_available() {
-        let font_path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-400.ttf"));
+        let font_path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/Inter-400.ttf"
+        ));
         if !font_path.exists() {
             return;
         }
@@ -2266,6 +2294,9 @@ mod tests {
             .unwrap();
         let items = title["shapes"][0]["it"].as_array().unwrap();
         let sh_count = items.iter().filter(|i| i["ty"] == "sh").count();
-        assert!(sh_count >= 2, "expected glyph contours for HI, got {sh_count}");
+        assert!(
+            sh_count >= 2,
+            "expected glyph contours for HI, got {sh_count}"
+        );
     }
 }

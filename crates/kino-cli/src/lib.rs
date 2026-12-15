@@ -17,15 +17,15 @@ use clap::{Args, Parser, Subcommand};
 use kino_agent::{AgentService, ServiceConfig, ToolResponse, ToolVerb};
 use kino_mcp::McpServerConfig;
 use kino_server::ServerConfig;
-use kino_store::{write_runtime_file, RuntimeInfo, RUNTIME_VERSION};
+use kino_store::{RUNTIME_VERSION, RuntimeInfo, write_runtime_file};
 use thiserror::Error;
 
 use crate::client::{default_data_dir, default_runtime_file, dispatch_verb};
-use crate::doctor::{format_doctor_report, run_doctor, DoctorConfig};
-use crate::format::{format_tool_response, outputs_differ, stdout_is_tty, FormatOptions};
-use crate::setup::{execute_setup, SetupClient, SetupOptions};
-use crate::verb_parser::{closest_choices, parse_command, split_options, UsageError};
-use crate::watch::{run_watch, WatchOptions};
+use crate::doctor::{DoctorConfig, format_doctor_report, run_doctor};
+use crate::format::{FormatOptions, format_tool_response, outputs_differ, stdout_is_tty};
+use crate::setup::{SetupClient, SetupOptions, execute_setup};
+use crate::verb_parser::{UsageError, closest_choices, parse_command, split_options};
+use crate::watch::{WatchOptions, run_watch};
 
 /// All recognized command names (the 10 verbs plus top-level subcommands) for typo suggestions.
 pub const ALL_COMMANDS: &[&str] = &[
@@ -392,12 +392,16 @@ async fn run_top_subcommand(argv: &[String]) -> i32 {
                     match val.parse::<f64>() {
                         Ok(n) if n.is_finite() && n >= 0.0 => settle_secs = n,
                         _ => {
-                            eprintln!("Invalid settle value \"{val}\": expected a non-negative number of seconds.");
+                            eprintln!(
+                                "Invalid settle value \"{val}\": expected a non-negative number of seconds."
+                            );
                             return 2;
                         }
                     }
                 } else {
-                    eprintln!("Unknown watch argument \"{word}\". Usage: kino watch [pending] [settle=<seconds>] [--project <id>]");
+                    eprintln!(
+                        "Unknown watch argument \"{word}\". Usage: kino watch [pending] [settle=<seconds>] [--project <id>]"
+                    );
                     return 2;
                 }
             }

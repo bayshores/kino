@@ -108,28 +108,27 @@ impl PreviewRegistry {
             .get("files")
             .and_then(Value::as_array)
             .and_then(|files| files.first());
-        let file_str = data
-            .get("path")
-            .and_then(Value::as_str)
-            .or_else(|| first_file.and_then(|f| f.get("path")).and_then(Value::as_str))?;
+        let file_str = data.get("path").and_then(Value::as_str).or_else(|| {
+            first_file
+                .and_then(|f| f.get("path"))
+                .and_then(Value::as_str)
+        })?;
 
         let path = PathBuf::from(file_str);
         if !is_video_extension(&path) {
             return None;
         }
 
-        let explicit_duration = data
-            .get("duration")
-            .and_then(Value::as_f64)
-            .or_else(|| first_file.and_then(|f| f.get("duration")).and_then(Value::as_f64));
-        let explicit_has_audio = data
-            .get("hasAudio")
-            .and_then(Value::as_bool)
-            .or_else(|| {
-                first_file
-                    .and_then(|f| f.get("hasAudio"))
-                    .and_then(Value::as_bool)
-            });
+        let explicit_duration = data.get("duration").and_then(Value::as_f64).or_else(|| {
+            first_file
+                .and_then(|f| f.get("duration"))
+                .and_then(Value::as_f64)
+        });
+        let explicit_has_audio = data.get("hasAudio").and_then(Value::as_bool).or_else(|| {
+            first_file
+                .and_then(|f| f.get("hasAudio"))
+                .and_then(Value::as_bool)
+        });
 
         let (duration, has_audio) = match explicit_duration {
             Some(d) if d > 0.0 => (d, explicit_has_audio.unwrap_or(false)),
@@ -138,14 +137,21 @@ impl PreviewRegistry {
                 if !probed.has_video || !probed.duration.is_finite() || probed.duration <= 0.0 {
                     return None;
                 }
-                (probed.duration, explicit_has_audio.unwrap_or(probed.has_audio))
+                (
+                    probed.duration,
+                    explicit_has_audio.unwrap_or(probed.has_audio),
+                )
             }
         };
 
         let bytes = data
             .get("size")
             .and_then(Value::as_u64)
-            .or_else(|| first_file.and_then(|f| f.get("size")).and_then(Value::as_u64))
+            .or_else(|| {
+                first_file
+                    .and_then(|f| f.get("size"))
+                    .and_then(Value::as_u64)
+            })
             .or_else(|| std::fs::metadata(&path).ok().map(|m| m.len()))?;
 
         let name = path
@@ -202,8 +208,13 @@ impl PreviewRegistry {
         if let Some(cached) = &entry.cached_data_uri {
             return Ok(cached.clone());
         }
-        let encoded = encode_preview_bytes(&entry.file, entry.duration, entry.has_audio, VIDEO_MAX_BYTES)
-            .map_err(|_| "The preview copy could not be made.".to_string())?;
+        let encoded = encode_preview_bytes(
+            &entry.file,
+            entry.duration,
+            entry.has_audio,
+            VIDEO_MAX_BYTES,
+        )
+        .map_err(|_| "The preview copy could not be made.".to_string())?;
         if encoded.len() > VIDEO_MAX_BYTES {
             return Err("The preview copy could not be made.".to_string());
         }
@@ -313,14 +324,12 @@ fn encode_preview_bytes(
 
     for _ in 0..3 {
         let mut cmd = Command::new("ffmpeg");
-        cmd.args([
-            "-v",
-            "error",
-            "-y",
-            "-i",
-        ])
-        .arg(file)
-        .args(["-t", &format!("{seconds:.2}"), "-map", "0:v:0"]);
+        cmd.args(["-v", "error", "-y", "-i"]).arg(file).args([
+            "-t",
+            &format!("{seconds:.2}"),
+            "-map",
+            "0:v:0",
+        ]);
 
         if has_audio {
             cmd.args([

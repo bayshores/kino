@@ -2,12 +2,12 @@
 
 use kino_geom::paint::{GradientKind as GeomGradientKind, Paint as GeomPaint};
 use kino_geom::svg_import::{
-    import_svg, ImportedSvgDocument, ImportedSvgItem, ImportedSvgKind, SvgImportOptions,
-    TextAlign as GeomTextAlign, TextStyleRange as GeomTextStyleRange,
+    ImportedSvgDocument, ImportedSvgItem, ImportedSvgKind, SvgImportOptions,
+    TextAlign as GeomTextAlign, TextStyleRange as GeomTextStyleRange, import_svg,
 };
 use kino_schema::{
-    create_layer_with_id, FillRule, FontStyle, Gradient, GradientStop, GradientType, Layer,
-    LayerType, Paint, PathBounds, TextAlign, TextRangeStyle, TextResize, TextStyleRange,
+    FillRule, FontStyle, Gradient, GradientStop, GradientType, Layer, LayerType, Paint, PathBounds,
+    TextAlign, TextRangeStyle, TextResize, TextStyleRange, create_layer_with_id,
 };
 
 use crate::OpsError;
@@ -67,11 +67,7 @@ fn geom_text_ranges_to_schema(ranges: &[GeomTextStyleRange]) -> Option<Vec<TextS
                     font_family: r.style.font_family.clone(),
                     font_source: None,
                     font_weight: r.style.font_weight,
-                    font_style: r
-                        .style
-                        .font_style
-                        .as_deref()
-                        .map(geom_font_style_to_schema),
+                    font_style: r.style.font_style.as_deref().map(geom_font_style_to_schema),
                     font_size: r.style.font_size,
                     fill: r.style.fill.as_ref().map(geom_paint_to_schema),
                     letter_spacing: r.style.letter_spacing,
@@ -192,8 +188,8 @@ pub fn import_svg_to_layers(
     svg_source: &str,
     options: &SvgImportOptions,
 ) -> Result<ImportedSvgLayers, OpsError> {
-    let imported = import_svg(svg_source, options)
-        .map_err(|e| OpsError::Operation(e.to_string()))?;
+    let imported =
+        import_svg(svg_source, options).map_err(|e| OpsError::Operation(e.to_string()))?;
     let layers = svg_document_to_layers(&imported);
     Ok(ImportedSvgLayers {
         width: imported.width,

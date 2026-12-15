@@ -3,22 +3,22 @@
 //! `media`, `pieces`, `templates`, `formats`, `stage_themes`, `music`, `sfx`, `stickers`,
 //! `luts`, `techniques`, `rules`, and `inspire` (plus `footage` search delegation).
 
-use kino_anim::{effect_presets, effects, preset_definitions, EASINGS, EFFECT_GROUPS, PRESETS};
-use kino_ops::ENGINE_OPERATION_TYPES;
+use kino_anim::{EASINGS, EFFECT_GROUPS, PRESETS, effect_presets, effects, preset_definitions};
 use kino_blocks::{
-    list_moves, list_recipes, look_of, move_info, recipe_info, DOODLE_KINDS, FORMATS, LOOK_NAMES,
-    NAMED_SLOTS, TECHNIQUES as DECK_TECHNIQUES, TRANSITION_NAMES, VIDEO_ASPECTS, VIDEO_FORMATS,
-    VIDEO_RESOLUTIONS,
+    DOODLE_KINDS, FORMATS, LOOK_NAMES, NAMED_SLOTS, TECHNIQUES as DECK_TECHNIQUES,
+    TRANSITION_NAMES, VIDEO_ASPECTS, VIDEO_FORMATS, VIDEO_RESOLUTIONS, list_moves, list_recipes,
+    look_of, move_info, recipe_info,
 };
 use kino_ml::{AssetCatalogs, MUSIC_LANES};
+use kino_ops::ENGINE_OPERATION_TYPES;
 use kino_quality::{RULES, TECHNIQUES};
-use kino_schema::{builtin_stage_themes, DOCK_LAYOUTS};
-use serde_json::{json, Value};
+use kino_schema::{DOCK_LAYOUTS, builtin_stage_themes};
+use serde_json::{Value, json};
 
+use crate::AgentService;
 use crate::blocks_bridge::BLOCK_OP_TYPES;
 use crate::inspire::{handle_footage_search, handle_inspire};
 use crate::types::{AgentError, CallerContext, ToolResponse};
-use crate::AgentService;
 
 /// All 20 canonical `library` topics.
 pub const LIBRARY_TOPICS: [&str; 20] = [
@@ -45,7 +45,10 @@ pub const LIBRARY_TOPICS: [&str; 20] = [
 ];
 
 const BUILTIN_LUTS: [(&str, &str); 10] = [
-    ("apple-log-to-rec709", "Apple Log to Rec.709 / sRGB display conversion"),
+    (
+        "apple-log-to-rec709",
+        "Apple Log to Rec.709 / sRGB display conversion",
+    ),
     ("identity", "Neutral 1:1 identity 3D LUT"),
     ("matte", "Lifted blacks and gentle matte film rolloff"),
     ("ember", "Warm amber highlights and rich shadow contrast"),
@@ -324,7 +327,10 @@ fn topic_moves(
                         "defaultLength": info.default_length,
                     }
                 }),
-                format!("Move {} [{}]: {}", info.name, info.category, info.description),
+                format!(
+                    "Move {} [{}]: {}",
+                    info.name, info.category, info.description
+                ),
             ));
         }
         return Err(AgentError::NotFound(format!("Unknown move \"{wanted}\".")));
@@ -414,11 +420,17 @@ fn topic_recipes(name: Option<&str>, search: &str) -> Result<ToolResponse, Agent
                 }),
                 format!(
                     "Recipe {} [{}]: {} (slot {}, {}s)",
-                    info.name, info.category, info.description, info.default_slot, info.default_duration
+                    info.name,
+                    info.category,
+                    info.description,
+                    info.default_slot,
+                    info.default_duration
                 ),
             ));
         }
-        return Err(AgentError::NotFound(format!("Unknown recipe \"{wanted}\".")));
+        return Err(AgentError::NotFound(format!(
+            "Unknown recipe \"{wanted}\"."
+        )));
     }
 
     let q = search.to_ascii_lowercase();
@@ -483,7 +495,9 @@ fn topic_effects(name: Option<&str>, search: &str) -> Result<ToolResponse, Agent
                 format!("Effect {} ({}) [{}]", def.key, def.label, def.group),
             ));
         }
-        return Err(AgentError::NotFound(format!("Unknown effect \"{wanted}\".")));
+        return Err(AgentError::NotFound(format!(
+            "Unknown effect \"{wanted}\"."
+        )));
     }
 
     let q = search.to_ascii_lowercase();
@@ -609,11 +623,7 @@ fn topic_media(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentEr
         })
         .take(60)
         .map(|r| {
-            let probe = r
-                .name
-                .as_deref()
-                .or(r.mime.as_deref())
-                .unwrap_or(&r.id);
+            let probe = r.name.as_deref().or(r.mime.as_deref()).unwrap_or(&r.id);
             json!({
                 "id": r.id,
                 "name": r.name,
@@ -830,7 +840,9 @@ fn topic_music(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentEr
                         || m.title.to_ascii_lowercase().contains(&q)
                         || m.genre.to_ascii_lowercase().contains(&q)
                         || m.energy.to_ascii_lowercase().contains(&q)
-                        || m.moods.iter().any(|md| md.to_ascii_lowercase().contains(&q))
+                        || m.moods
+                            .iter()
+                            .any(|md| md.to_ascii_lowercase().contains(&q))
                 })
                 .take(40)
                 .map(|m| {
@@ -919,11 +931,7 @@ fn topic_stickers(svc: &AgentService, search: &str) -> Result<ToolResponse, Agen
         })
         .take(30)
         .map(|r| {
-            let probe = r
-                .name
-                .as_deref()
-                .or(r.mime.as_deref())
-                .unwrap_or(&r.id);
+            let probe = r.name.as_deref().or(r.mime.as_deref()).unwrap_or(&r.id);
             json!({
                 "id": r.id,
                 "name": r.name,
@@ -965,7 +973,10 @@ fn topic_luts(search: &str) -> Result<ToolResponse, AgentError> {
 
 fn topic_techniques(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
     if let Some(wanted) = name {
-        if let Some(t) = TECHNIQUES.iter().find(|t| t.tag.eq_ignore_ascii_case(wanted)) {
+        if let Some(t) = TECHNIQUES
+            .iter()
+            .find(|t| t.tag.eq_ignore_ascii_case(wanted))
+        {
             return Ok(ToolResponse::ok(
                 json!({
                     "topic": "techniques",
@@ -978,7 +989,10 @@ fn topic_techniques(name: Option<&str>, search: &str) -> Result<ToolResponse, Ag
                         "deal": t.deal,
                     }
                 }),
-                format!("Technique {} [{}]: {} (fits: {})", t.tag, t.group, t.line, t.fits),
+                format!(
+                    "Technique {} [{}]: {} (fits: {})",
+                    t.tag, t.group, t.line, t.fits
+                ),
             ));
         }
         return Err(AgentError::NotFound(format!(
@@ -1037,13 +1051,12 @@ fn topic_rules(
                         "summary": rule.summary,
                     }
                 }),
-                format!(
-                    "Rule {} [{:?}]: {}",
-                    rule.code, rule.severity, rule.summary
-                ),
+                format!("Rule {} [{:?}]: {}", rule.code, rule.severity, rule.summary),
             ));
         }
-        return Err(AgentError::NotFound(format!("Unknown quality rule \"{wanted}\".")));
+        return Err(AgentError::NotFound(format!(
+            "Unknown quality rule \"{wanted}\"."
+        )));
     }
 
     let q = search.to_ascii_lowercase();
@@ -1083,7 +1096,11 @@ fn topic_rules(
 
     Ok(ToolResponse::ok(
         json!({ "topic": "rules", "rules": items, "total": RULES.len() }),
-        format!("{} quality rule(s) matched (of {} total).", items.len(), RULES.len()),
+        format!(
+            "{} quality rule(s) matched (of {} total).",
+            items.len(),
+            RULES.len()
+        ),
     ))
 }
 
@@ -1113,7 +1130,9 @@ fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError
                 text,
             ));
         }
-        return Err(AgentError::NotFound(format!("Unknown operation \"{wanted}\".")));
+        return Err(AgentError::NotFound(format!(
+            "Unknown operation \"{wanted}\"."
+        )));
     }
 
     let q = search.to_ascii_lowercase();
@@ -1171,7 +1190,9 @@ fn topic_easings(name: Option<&str>, search: &str) -> Result<ToolResponse, Agent
                 format!("Easing {n}: {desc}"),
             ));
         }
-        return Err(AgentError::NotFound(format!("Unknown easing \"{wanted}\".")));
+        return Err(AgentError::NotFound(format!(
+            "Unknown easing \"{wanted}\"."
+        )));
     }
     let q = search.to_ascii_lowercase();
     let items: Vec<Value> = EASINGS
@@ -1264,10 +1285,18 @@ fn topic_search(search: &str) -> Result<ToolResponse, AgentError> {
 fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
     let guide_name = name.unwrap_or("workflow");
     let text = match guide_name.to_ascii_lowercase().as_str() {
-        "direction" => "Direction guide: call notes brief with goal, audience, and look, then notes set_plan with 3 to 5 steps before editing.",
-        "framing" => "Framing guide: call look mode:\"source\" on a clip layer before cropping, then position focal points inside the safe area.",
-        "recording" => "Recording guide: use project record start/mark/stop to capture screen clips directly into the media library.",
-        _ => "Workflow guide: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).",
+        "direction" => {
+            "Direction guide: call notes brief with goal, audience, and look, then notes set_plan with 3 to 5 steps before editing."
+        }
+        "framing" => {
+            "Framing guide: call look mode:\"source\" on a clip layer before cropping, then position focal points inside the safe area."
+        }
+        "recording" => {
+            "Recording guide: use project record start/mark/stop to capture screen clips directly into the media library."
+        }
+        _ => {
+            "Workflow guide: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final)."
+        }
     };
     Ok(ToolResponse::ok(
         json!({ "topic": "guide", "name": guide_name, "text": text }),

@@ -4,8 +4,9 @@
 
 use chrono::Utc;
 use kino_store::current_turn;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
+use crate::AgentService;
 use crate::check::handle_check;
 use crate::edit::handle_edit;
 use crate::history::handle_history;
@@ -18,7 +19,6 @@ use crate::render::handle_render;
 use crate::status::handle_status;
 use crate::stops::check_write_gate;
 use crate::types::{AgentError, CallerContext, ToolResponse, ToolVerb};
-use crate::AgentService;
 
 /// Maximum UTF-8 byte length for a single agent response (~8,000 tokens at ~4 bytes/token).
 pub const MAX_RESPONSE_BYTES: usize = 32_000;
@@ -260,10 +260,7 @@ pub async fn dispatch(
                     .step_log
                     .get_or_insert_with(|| Value::Object(Map::new()));
                 if let Some(obj) = step_log.as_object_mut() {
-                    let count = obj
-                        .get(&verb_name)
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
+                    let count = obj.get(&verb_name).and_then(Value::as_u64).unwrap_or(0);
                     obj.insert(verb_name.clone(), json!(count + 1));
                     obj.insert("lastVerb".to_string(), json!(verb_name));
                     obj.insert("lastOk".to_string(), json!(ok_flag));

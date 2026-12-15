@@ -8,7 +8,7 @@ use chrono::Utc;
 use kino_schema::Document;
 use kino_store::{AgentState, HoldState};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::types::{AgentError, CallerContext};
@@ -242,7 +242,9 @@ pub fn answer_stop(
         StopDecision::Reject => StopStatus::Rejected,
     };
     record.answered_at = Some(Utc::now().to_rfc3339());
-    record.answer = words.map(|w| w.trim().to_string()).filter(|w| !w.is_empty());
+    record.answer = words
+        .map(|w| w.trim().to_string())
+        .filter(|w| !w.is_empty());
     record.via = Some(via.to_string());
 
     state.stops[idx] = serde_json::to_value(&record)
@@ -272,7 +274,9 @@ pub fn clear_stop(
         }
         record.status = StopStatus::Cleared;
         record.answered_at = Some(now.clone());
-        record.reason = reason.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+        record.reason = reason
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty());
         if let Ok(val) = serde_json::to_value(&record) {
             *entry = val;
         }
