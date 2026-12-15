@@ -169,11 +169,13 @@ test("stream events arriving during snapshot load are buffered and applied in se
 test("readiness, lifecycle debounce, resync, reconnect settling, and desktop service status", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let snapCount = 0;
+  const asked = [];
   const mem = createMemorySessionAdapter({
     handlers: {
-      snapshot: () => {
+      snapshot: (projectId) => {
         snapCount += 1;
-        return makeSnapshot({ projectId: "p1", seq: snapCount * 10 });
+        asked.push(projectId ?? null);
+        return makeSnapshot({ projectId: projectId ?? "p1", seq: snapCount * 10 });
       },
     },
   });
@@ -213,6 +215,15 @@ test("readiness, lifecycle debounce, resync, reconnect settling, and desktop ser
   await Promise.resolve();
   assert.equal(snapCount, 3);
   assert.equal(session.getState().connection.text, "reconnected, re-read everything");
+
+  // A reload that fires while the person switches project reads the project they switch to.
+  const switching = session.load("p2");
+  mem.emitEvent({ seq: 40, type: "projects" });
+  t.mock.timers.tick(300);
+  await switching;
+  await flushMicrotasks();
+  assert.deepEqual(asked.slice(-2), ["p2", "p2"]);
+  assert.equal(session.getState().data.projectId, "p2");
 
   // Desktop service failure stays shown even when the stream reports reconnecting.
   mem.emitServiceStatus("failed");
