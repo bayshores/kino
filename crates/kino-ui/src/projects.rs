@@ -518,6 +518,7 @@ where
         render_empty_state(showing_trash, theme, fonts, on_event)
     } else {
         let mut grid = div().w_full().flex().flex_col().gap(px(card_gap));
+        let mut card_index = 0usize;
         for chunk in visible.chunks(cols) {
             let mut row = div()
                 .w_full()
@@ -527,14 +528,23 @@ where
                 .gap(px(card_gap));
             for project in chunk {
                 let is_current = !project.trashed && project.id == state.project.id;
-                row = row.child(render_project_card(
-                    project,
-                    is_current,
-                    poster_h,
-                    theme,
-                    fonts,
-                    on_event.clone(),
-                ));
+                // Cards arrive one after another (40 ms apart, the wait capped at 240 ms).
+                let wait_ms = (card_index.min(6) * 40) as u64;
+                card_index += 1;
+                row = row.child(
+                    crate::motion::entrance(
+                        SharedString::from(format!("proj-enter-{}", project.id)),
+                        render_project_card(
+                            project,
+                            is_current,
+                            poster_h,
+                            theme,
+                            fonts,
+                            on_event.clone(),
+                        ),
+                    )
+                    .delay(std::time::Duration::from_millis(wait_ms)),
+                );
             }
             for _ in chunk.len()..cols {
                 row = row.child(div().flex_1().min_w(px(0.0)));

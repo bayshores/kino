@@ -685,10 +685,10 @@ where
             ],
         ),
         (
-            "Drawer",
+            "Panels",
             &[
                 ("Focus stage", "1"),
-                ("Toggle side drawer", "2"),
+                ("Show or hide notes", "2"),
                 ("Focus timeline", "3"),
                 ("Raw tool calls", "t"),
                 ("Mark timeline changes seen", "l"),
