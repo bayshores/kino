@@ -4,12 +4,13 @@
 
 use gpui::{
     App, Div, ElementId, FontWeight, ObjectFit, SharedString, Stateful, Window, div, hsla, img,
-    prelude::*, px,
+    linear_color_stop, linear_gradient, prelude::*, px,
 };
 use kino_schema::CURATED_STAGE_PACKS;
 
 use crate::components::{
-    ChipTone, badge_chip, card_panel, compact_button, setting_row,
+    ChipTone, badge_chip, compact_button, glass_shadows, machined_well, optical_glass_switch,
+    setting_row,
 };
 use crate::new_video::load_stage_theme_assets_by_id;
 use crate::state::{
@@ -213,25 +214,18 @@ where
         .h_full()
         .flex_shrink_0()
         .bg(theme.bg0)
-        .border_r_1()
-        .border_color(theme.line_soft)
-        .px(px(14.0))
+        .px(px(16.0))
         .py(px(22.0))
         .flex()
         .flex_col()
         .justify_between();
 
-    let mut items = div().flex().flex_col().gap(px(2.0));
+    let mut items = div().flex().flex_col().gap(px(4.0));
     for section in SettingsSection::ALL {
         let is_active = section == active;
         let on_pick = on_event.clone();
-        let bg = if is_active {
-            theme.bg1
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.0)
-        };
         let fg = if is_active { theme.fg0 } else { theme.fg1 };
-        let hover_bg = theme.bg1;
+        let hover_bg = theme.dock_pill_bg;
 
         items = items.child(
             div()
@@ -239,10 +233,24 @@ where
                     "settings-nav-{}",
                     section.label().to_lowercase().replace(' ', "-")
                 ))))
-                .h(px(34.0))
-                .px(px(12.0))
-                .rounded(px(8.0))
-                .bg(bg)
+                .h(px(36.0))
+                .px(px(14.0))
+                .rounded(px(999.0))
+                .when(is_active, |el| {
+                    el.bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(theme.glass_top, 0.0),
+                        linear_color_stop(theme.glass_bottom, 1.0),
+                    ))
+                    .border_1()
+                    .border_color(theme.sapphire_rim)
+                    .shadow(glass_shadows(
+                        Some(theme.sapphire_glow.opacity(0.42)),
+                        false,
+                        theme,
+                    ))
+                })
+                .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
                 .flex()
                 .items_center()
                 .text_size(px(Geometry::TEXT_BODY))
@@ -253,7 +261,6 @@ where
                 })
                 .text_color(fg)
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
                 .on_click(move |_, window, cx| {
                     on_pick(SettingsEvent::SelectSection(section), window, cx);
                 })
@@ -290,8 +297,6 @@ where
         .px(px(gutter))
         .py(px(10.0))
         .bg(theme.bg0)
-        .border_b_1()
-        .border_color(theme.line_soft)
         .flex()
         .flex_row()
         .flex_wrap()
@@ -325,76 +330,48 @@ fn section_heading(title: &str, theme: &KinoTheme, fonts: &BundledFonts) -> Div 
         .child(title.to_string())
 }
 
-/// Rounded optical sapphire switch (zero yellow, zero flat white).
+/// Optical Liquid Glass switch (`S1`) with sea-glass active glow and crystal thumb.
 fn sapphire_switch(
     id: impl Into<ElementId>,
     checked: bool,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
-    let track_bg = if checked {
-        hex(0x4b83c3)
-    } else if theme.mode.is_dark() {
-        hex(0x282d36)
-    } else {
-        hex(0xc9c6be)
-    };
-    let knob_bg = hex(0xf6f8fb);
-
-    let mut track = div()
-        .id(id)
-        .w(px(40.0))
-        .h(px(22.0))
-        .p(px(2.0))
-        .rounded(px(999.0))
-        .bg(track_bg)
-        .flex()
-        .flex_row()
-        .items_center()
-        .cursor_pointer();
-    if checked {
-        track = track.justify_end();
-    } else {
-        track = track.justify_start();
-    }
-    track.child(
-        div()
-            .w(px(18.0))
-            .h(px(18.0))
-            .rounded(px(999.0))
-            .bg(knob_bg),
-    )
+    optical_glass_switch(id, checked, if checked { 1.0 } else { 0.0 }, theme)
 }
 
-/// Clean rounded option pill (never flat white, never yellow).
+/// Calm smoked Liquid Glass / brushed-metal option pill (`S2`, never flat white, never yellow).
 fn pill_choice_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     active: bool,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
-    let (bg, border, fg) = if active {
-        (
-            theme.dock_pill_active,
-            hexa(0x7aa4d678),
-            theme.fg0,
-        )
-    } else {
-        (
-            theme.bg1,
-            theme.line_soft,
-            theme.fg_mid,
-        )
-    };
-    let hover_bg = if active { theme.dock_pill_active } else { theme.bg2 };
+    let fg = if active { theme.fg0 } else { theme.fg1 };
+    let hover_bg = theme.dock_pill_hover;
 
     div()
         .id(id)
         .h(px(32.0))
-        .px(px(12.0))
-        .rounded(px(9.0))
-        .bg(bg)
-        .border_1()
-        .border_color(border)
+        .px(px(13.0))
+        .rounded(px(999.0))
+        .when(active, |el| {
+            el.bg(linear_gradient(
+                180.0,
+                linear_color_stop(theme.glass_top, 0.0),
+                linear_color_stop(theme.glass_bottom, 1.0),
+            ))
+            .border_1()
+            .border_color(theme.sapphire_rim)
+            .shadow(glass_shadows(
+                Some(theme.sapphire_glow.opacity(0.45)),
+                false,
+                theme,
+            ))
+        })
+        .when(!active, |el| {
+            el.bg(hsla(0.0, 0.0, 0.0, 0.0))
+                .hover(move |s| s.bg(hover_bg))
+        })
         .text_color(fg)
         .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
         .font_weight(if active {
@@ -407,21 +384,27 @@ fn pill_choice_button(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
         .child(label.into())
 }
 
-fn apr_card(theme: &KinoTheme) -> Div {
+/// Spacious open editorial Settings group (zero stacked boxes, zero thin 1px dividers).
+fn apr_card(_theme: &KinoTheme) -> Div {
     div()
         .w_full()
-        .rounded(px(14.0))
-        .bg(theme.well)
-        .border_1()
-        .border_color(theme.line_soft)
-        .p(px(18.0))
+        .py(px(6.0))
         .flex()
         .flex_col()
         .gap(px(14.0))
+}
+
+/// Open spacious Settings section group (replaces heavy stacked bordered boxes across all 10 sections).
+fn card_panel(_theme: &KinoTheme, _glass: bool) -> Div {
+    div()
+        .w_full()
+        .py(px(8.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -453,15 +436,13 @@ where
 {
     let two_col = window_w >= 960.0;
 
-    // 1. Theme card (Dark | Light | System + lock note)
-    let mut theme_seg = div()
+    // 1. Theme selector (Dark | Light | System inside brushed metal well, zero redundant subtitle)
+    let mut theme_seg = machined_well(theme, 999.0)
         .w_full()
         .p(px(3.0))
-        .rounded(px(10.0))
-        .bg(theme.bg0)
         .flex()
         .flex_row()
-        .gap(px(4.0));
+        .gap(px(3.0));
     for pref in [
         ThemePreference::Dark,
         ThemePreference::Light,
@@ -491,23 +472,15 @@ where
                 .text_color(theme.fg0)
                 .child("Theme"),
         )
-        .child(theme_seg)
-        .child(
-            div()
-                .text_size(px(12.5))
-                .text_color(theme.fg1)
-                .child("Your theme stays locked even when stage styles rotate."),
-        );
+        .child(theme_seg);
 
-    // 2. Stage background card (Rotate/Pinned/Plain, interactive Dark layer slider, Motion, Easter eggs)
-    let mut mode_seg = div()
+    // 2. Home stage background (brushed metal segmented picker, zero stacked box)
+    let mut mode_seg = machined_well(theme, 999.0)
         .w_full()
         .p(px(3.0))
-        .rounded(px(10.0))
-        .bg(theme.bg0)
         .flex()
         .flex_row()
-        .gap(px(4.0));
+        .gap(px(3.0));
     for (mode, label) in [
         (StageBackgroundMode::Rotate, "Rotate on return"),
         (StageBackgroundMode::Pinned, "Pinned"),
@@ -637,22 +610,10 @@ where
         .gap(px(12.0))
         .child(
             div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(Geometry::TEXT_BODY))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg0)
-                        .child("Easter eggs"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.fg1)
-                        .child("Unlock rare late-night and hidden stage editions"),
-                ),
+                .text_size(px(Geometry::TEXT_BODY))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg0)
+                .child("Hidden stage editions"),
         )
         .child(
             sapphire_switch("apr-easter-eggs", state.settings.easter_eggs, theme).on_click(

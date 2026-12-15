@@ -1,20 +1,23 @@
-//! Secondary Screen 1: Projects grid (`Active` / `Trash`, poster cards, and `New video`).
+//! Unified Home Pull-Up Videos Vault (`H2-v2`) and standalone Projects contact sheet.
 //!
-//! Uses the exact stage horizontal gutter (`Geometry::gutter_for_width`), keeps window chrome
-//! fixed while scrolling only the inner grid container, omits placeholder "New project" tiles,
-//! and formats metadata with commas (never dot separators).
+//! Eliminates repetitive 3-button strips on every card, zero 1px hairline divider strips,
+//! zero magnifying-glass icons, and zero gray terminal metadata strips. Uses calm brushed
+//! obsidian metal filter pickers and Tahoe Liquid Glass visual poster cards.
 
-use gpui::{App, Div, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    App, Div, FontWeight, SharedString, Stateful, Window, div, hsla, linear_color_stop,
+    linear_gradient, prelude::*, px,
+};
 
 use crate::components::{
-    ChipTone, badge_chip, compact_button, hairline_divider, segment_item, segmented_control,
-    solid_button,
+    CrystalTone, chevron_down_mark, compact_button, crystal_button, glass_shadows,
+    liquid_glass_sheet, machined_well, segment_item, segmented_control,
 };
-use crate::input::{input_border_color, render_editable_line};
+use crate::input::render_editable_line;
 use crate::state::{AppState, GoYourVideo, ProjectMeta, ProjectsFilter, format_short_time};
 use crate::theme::{BundledFonts, Geometry, KinoTheme};
 
-/// Interactive events emitted by the `Projects` screen.
+/// Interactive events emitted by the Videos Vault and `Projects` view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectsEvent {
     SetTrashTab(bool),
@@ -22,6 +25,7 @@ pub enum ProjectsEvent {
     FocusSearch,
     ClearSearch,
     NewVideo,
+    CloseVault,
     OpenProject(String),
     DuplicateProject(String),
     TrashProject(String),
@@ -29,7 +33,7 @@ pub enum ProjectsEvent {
     DeleteProjectForever(String),
 }
 
-/// Renders the `Projects` screen with default GPUI action dispatch.
+/// Renders the standalone `Projects` screen with default GPUI action dispatch.
 pub fn render_projects(
     state: &AppState,
     theme: &KinoTheme,
@@ -39,14 +43,14 @@ pub fn render_projects(
     render_projects_with(state, theme, fonts, window_w, |event, window, cx| {
         if matches!(
             event,
-            ProjectsEvent::NewVideo | ProjectsEvent::OpenProject(_)
+            ProjectsEvent::NewVideo | ProjectsEvent::OpenProject(_) | ProjectsEvent::CloseVault
         ) {
             window.dispatch_action(Box::new(GoYourVideo), cx);
         }
     })
 }
 
-/// Renders the `Projects` screen and routes interactive clicks through `on_event`.
+/// Renders the standalone `Projects` screen on pure obsidian ground (no Blender backdrop).
 pub fn render_projects_with<F>(
     state: &AppState,
     theme: &KinoTheme,
@@ -57,8 +61,83 @@ pub fn render_projects_with<F>(
 where
     F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    render_vault_contents(state, theme, fonts, window_w, false, on_event)
+        .size_full()
+        .bg(theme.bg0)
+}
+
+/// Renders the spring-animated Pull-Up Tahoe Liquid Glass Videos Vault sheet (`02 Unified Home`)
+/// rising smoothly (`vault_t in [0.0, 1.0]`) over the softly dimmed Unified Home stage.
+pub fn render_home_vault_sheet<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    window_w: f32,
+    window_h: f32,
+    vault_t: f32,
+    on_event: F,
+) -> Stateful<Div>
+where
+    F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let t = vault_t.clamp(0.0, 1.0);
+    let rise_px = (1.0 - t) * 72.0;
     let gutter = Geometry::gutter_for_width(window_w);
-    let narrow = window_w < Geometry::BREAKPOINT_MEDIUM;
+    let sheet_w = (window_w - gutter * 2.0).clamp(320.0, 1260.0);
+    let sheet_h = (window_h - Geometry::TOPBAR_H - 36.0).max(320.0);
+    let on_dismiss = on_event.clone();
+
+    div()
+        .id("home-vault-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(theme.modal_backdrop().opacity(t * 0.72))
+        .pt(px(Geometry::TOPBAR_H + 16.0))
+        .px(px(gutter))
+        .pb(px(20.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_end()
+        .on_click(move |_, window, cx| {
+            on_dismiss(ProjectsEvent::CloseVault, window, cx);
+        })
+        .child(
+            liquid_glass_sheet(theme, 26.0)
+                .id("home-vault-sheet")
+                .w(px(sheet_w))
+                .h(px(sheet_h))
+                .mt(px(rise_px))
+                .opacity(t)
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .on_click(|_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(render_vault_contents(
+                    state, theme, fonts, sheet_w, true, on_event,
+                )),
+        )
+}
+
+fn render_vault_contents<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    container_w: f32,
+    is_sheet: bool,
+    on_event: F,
+) -> Div
+where
+    F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let gutter = if is_sheet {
+        26.0
+    } else {
+        Geometry::gutter_for_width(container_w)
+    };
+    let narrow = container_w < Geometry::BREAKPOINT_MEDIUM;
     let filter = if state.projects_trash_tab {
         ProjectsFilter::Trash
     } else {
@@ -68,8 +147,7 @@ where
     let query = state.projects_query.trim().to_ascii_lowercase();
 
     let is_test_project = |p: &ProjectMeta| {
-        let trimmed = p.title.trim();
-        let low = trimmed.to_ascii_lowercase();
+        let low = p.title.trim().to_ascii_lowercase();
         low == "verification"
             || low.ends_with(" verification")
             || low == "motion study"
@@ -100,7 +178,6 @@ where
         .filter(|p| query.is_empty() || p.title.to_ascii_lowercase().contains(&query))
         .collect();
 
-    // Keep the currently open project first, then newest updated projects at the top.
     visible.sort_by(|a, b| {
         let a_curr = !a.trashed && a.id == state.project.id;
         let b_curr = !b.trashed && b.id == state.project.id;
@@ -122,12 +199,18 @@ where
     let on_search = on_event.clone();
     let on_clear_search = on_event.clone();
     let on_new = on_event.clone();
+    let on_close = on_event.clone();
 
     let mut seg_items = vec![
-        segment_item("projects-tab-mine", "Mine", filter == ProjectsFilter::Mine, theme)
-            .on_click(move |_, window, cx| {
-                on_mine(ProjectsEvent::SetFilter(ProjectsFilter::Mine), window, cx);
-            }),
+        segment_item(
+            "projects-tab-mine",
+            format!("Mine ({mine_count})"),
+            filter == ProjectsFilter::Mine,
+            theme,
+        )
+        .on_click(move |_, window, cx| {
+            on_mine(ProjectsEvent::SetFilter(ProjectsFilter::Mine), window, cx);
+        }),
     ];
     if test_count > 0 || filter == ProjectsFilter::Tests {
         seg_items.push(
@@ -151,16 +234,13 @@ where
     );
     let switcher = segmented_control(seg_items, theme);
 
+    // Plain name filter well (zero magnifying-glass / lens icon!)
     let has_query = !state.projects_query.trim().is_empty();
-    let mut search_box = div()
+    let mut search_box = machined_well(theme, 999.0)
         .id("projects-search-box")
-        .w(px(if narrow { 180.0 } else { 230.0 }))
+        .w(px(if narrow { 170.0 } else { 220.0 }))
         .h(px(Geometry::BTN_H))
-        .px(px(12.0))
-        .rounded(px(Geometry::RADIUS_CHROME))
-        .bg(theme.well)
-        .border_1()
-        .border_color(input_border_color(has_query, theme))
+        .px(px(14.0))
         .flex()
         .flex_row()
         .items_center()
@@ -172,29 +252,60 @@ where
         })
         .child(render_editable_line(
             &state.projects_query,
-            "Search videos...",
+            "Filter by name...",
             false,
             theme.fg2,
             theme,
         ));
     if has_query {
         search_box = search_box.child(
-            compact_button("projects-search-clear", "Clear", false, theme).on_click(
-                move |_, window, cx| {
+            compact_button("projects-search-clear", "Clear", false, theme)
+                .h(px(24.0))
+                .px(px(8.0))
+                .on_click(move |_, window, cx| {
                     on_clear_search(ProjectsEvent::ClearSearch, window, cx);
-                },
-            ),
+                }),
         );
     }
 
-    let new_video_btn =
-        solid_button("projects-new-video", "New video", true, theme)
-            .h(px(Geometry::BTN_H))
-            .on_click(move |_, w, cx| {
-                on_new(ProjectsEvent::NewVideo, w, cx);
-            });
+    let mut controls_group = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(search_box)
+        .child(switcher);
 
-    let mut heading_group = div()
+    if is_sheet {
+        controls_group = controls_group.child(
+            crystal_button(
+                "projects-close-vault",
+                "Back to stage",
+                CrystalTone::Neutral,
+                Geometry::BTN_H,
+                theme,
+            )
+            .child(chevron_down_mark(theme.fg1))
+            .on_click(move |_, window, cx| {
+                on_close(ProjectsEvent::CloseVault, window, cx);
+            }),
+        );
+    } else {
+        controls_group = controls_group.child(
+            crystal_button(
+                "projects-new-video",
+                "New video",
+                CrystalTone::Sapphire,
+                Geometry::BTN_H,
+                theme,
+            )
+            .on_click(move |_, window, cx| {
+                on_new(ProjectsEvent::NewVideo, window, cx);
+            }),
+        );
+    }
+
+    let heading_group = div()
         .flex()
         .flex_row()
         .items_center()
@@ -202,34 +313,11 @@ where
         .child(
             div()
                 .font_family(fonts.display.clone())
-                .text_size(px(Geometry::TEXT_SECTION))
+                .text_size(px(22.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(theme.fg0)
-                .child("Projects"),
+                .child("Your videos"),
         );
-
-    let visible_count = match filter {
-        ProjectsFilter::Mine => mine_count,
-        ProjectsFilter::Tests => test_count,
-        ProjectsFilter::Trash => trash_count,
-    };
-    if visible_count > 0 {
-        heading_group = heading_group.child(badge_chip(
-            format!("{visible_count}"),
-            ChipTone::Neutral,
-            theme,
-            fonts,
-        ));
-    }
-
-    let controls_group = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(10.0))
-        .child(search_box)
-        .child(switcher)
-        .child(new_video_btn);
 
     let header = if narrow {
         div()
@@ -246,8 +334,8 @@ where
         div()
             .w_full()
             .px(px(gutter))
-            .pt(px(Geometry::SETTINGS_TOP_PAD))
-            .pb(px(16.0))
+            .pt(px(if is_sheet { 22.0 } else { Geometry::SETTINGS_TOP_PAD }))
+            .pb(px(18.0))
             .flex()
             .flex_row()
             .items_center()
@@ -257,9 +345,9 @@ where
             .child(controls_group)
     };
 
-    let cols = if window_w >= 1200.0 {
+    let cols = if container_w >= 1040.0 {
         3
-    } else if window_w >= Geometry::BREAKPOINT_MEDIUM {
+    } else if container_w >= Geometry::BREAKPOINT_MEDIUM {
         2
     } else {
         1
@@ -268,9 +356,9 @@ where
     let body = if visible.is_empty() {
         render_empty_state(showing_trash, theme, fonts, on_event)
     } else {
-        let mut grid = div().w_full().flex().flex_col().gap(px(16.0));
+        let mut grid = div().w_full().flex().flex_col().gap(px(18.0));
         for chunk in visible.chunks(cols) {
-            let mut row = div().w_full().flex().flex_row().gap(px(16.0));
+            let mut row = div().w_full().flex().flex_row().gap(px(18.0));
             for project in chunk {
                 let is_current = !project.trashed && project.id == state.project.id;
                 row = row.child(render_project_card(
@@ -290,8 +378,9 @@ where
     };
 
     div()
-        .size_full()
-        .bg(theme.bg0)
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
         .text_color(theme.fg0)
         .font_family(fonts.ui_sans.clone())
         .flex()
@@ -300,19 +389,13 @@ where
         .child(header)
         .child(
             div()
-                .w_full()
-                .px(px(gutter))
-                .child(hairline_divider(false, true, theme)),
-        )
-        .child(
-            div()
                 .id("projects-scroll")
                 .flex_1()
                 .min_h(px(0.0))
                 .w_full()
                 .overflow_y_scroll()
                 .px(px(gutter))
-                .py(px(18.0))
+                .pb(px(26.0))
                 .child(body),
         )
 }
@@ -328,7 +411,7 @@ where
 {
     let mut box_el = div()
         .w_full()
-        .py(px(48.0))
+        .py(px(56.0))
         .flex()
         .flex_col()
         .items_start()
@@ -336,7 +419,7 @@ where
         .child(
             div()
                 .font_family(fonts.display.clone())
-                .text_size(px(Geometry::TEXT_CHOICE_TITLE))
+                .text_size(px(20.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg0)
                 .child(if showing_trash {
@@ -352,18 +435,23 @@ where
                 .child(if showing_trash {
                     "Trashed videos stay here until you restore or delete them."
                 } else {
-                    "Start a new video to open the stage and describe what you want."
+                    "Describe your opening scene on Home to start a new video."
                 }),
         );
 
     if !showing_trash {
         box_el = box_el.child(
-            div().pt(px(6.0)).child(
-                solid_button("projects-empty-new", "New video", false, theme).on_click(
-                    move |_, window, cx| {
-                        on_event(ProjectsEvent::NewVideo, window, cx);
-                    },
-                ),
+            div().pt(px(8.0)).child(
+                crystal_button(
+                    "projects-empty-new",
+                    "New video",
+                    CrystalTone::Sapphire,
+                    Geometry::BTN_H,
+                    theme,
+                )
+                .on_click(move |_, window, cx| {
+                    on_event(ProjectsEvent::NewVideo, window, cx);
+                }),
             ),
         );
     }
@@ -381,11 +469,6 @@ fn render_project_card<F>(
 where
     F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let border_color = if is_current {
-        theme.cta_sapphire_border
-    } else {
-        theme.line
-    };
     let duration_text = format_short_time(project.duration_secs);
     let meta_text = format!(
         "{}, {}, {}",
@@ -393,57 +476,66 @@ where
     );
 
     let is_portrait = project.height > project.width;
-    let (frame_w, frame_h, aspect_tag) = if is_portrait {
-        (76.0, 118.0, "9:16")
+    let (frame_w, frame_h) = if is_portrait {
+        (78.0, 122.0)
     } else if project.width == project.height {
-        (100.0, 100.0, "1:1")
+        (108.0, 108.0)
     } else {
-        (182.0, 102.0, "16:9")
-    };
-    let res_label = if is_portrait {
-        format!("{}p", project.width)
-    } else {
-        format!("{}x{}", project.width, project.height)
+        (196.0, 110.0)
     };
     let open_poster_id = project.id.clone();
     let on_poster_open = on_event.clone();
     let can_click_open = !project.trashed;
 
-    let stage_accent = if is_current {
-        theme.cta_sapphire_bg
-    } else {
-        theme.dock_pill_active
-    };
-
     let mut poster = div()
         .id(SharedString::from(format!("proj-poster-{}", project.id)))
         .w_full()
-        .h(px(156.0))
-        .rounded_t(px(Geometry::RADIUS_CARD - 1.0))
-        .bg(theme.well)
-        .border_b_1()
-        .border_color(theme.line_soft)
+        .h(px(164.0))
+        .rounded(px(14.0))
+        .bg(linear_gradient(
+            180.0,
+            linear_color_stop(theme.metal_top, 0.0),
+            linear_color_stop(theme.metal_bottom, 1.0),
+        ))
+        .border_1()
+        .border_color(if is_current {
+            theme.sapphire_rim
+        } else {
+            theme.metal_rim
+        })
+        .shadow(glass_shadows(
+            is_current.then_some(theme.sapphire_glow.opacity(0.5)),
+            false,
+            theme,
+        ))
         .relative()
         .overflow_hidden()
         .flex()
         .items_center()
         .justify_center()
         .when(can_click_open, |el| {
-            el.cursor_pointer().on_click(move |_, window, cx| {
-                on_poster_open(ProjectsEvent::OpenProject(open_poster_id.clone()), window, cx);
-            })
+            el.cursor_pointer()
+                .hover(|s| s.opacity(0.95))
+                .on_click(move |_, window, cx| {
+                    on_poster_open(ProjectsEvent::OpenProject(open_poster_id.clone()), window, cx);
+                })
         })
         .child(
+            // Sculpted cinema preview frame
             div()
                 .w(px(frame_w))
                 .h(px(frame_h))
-                .rounded(px(10.0))
-                .bg(theme.bg0)
+                .rounded(px(8.0))
+                .bg(linear_gradient(
+                    145.0,
+                    linear_color_stop(theme.bg1, 0.0),
+                    linear_color_stop(theme.bg0, 1.0),
+                ))
                 .border_1()
                 .border_color(if is_current {
-                    theme.cta_sapphire_border
+                    theme.sapphire_rim
                 } else {
-                    theme.line
+                    theme.glass_rim.opacity(0.6)
                 })
                 .flex()
                 .flex_col()
@@ -451,25 +543,14 @@ where
                 .p(px(10.0))
                 .child(
                     div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .w(px(if is_portrait { 18.0 } else { 30.0 }))
-                                .h(px(4.0))
-                                .rounded(px(999.0))
-                                .bg(stage_accent),
-                        )
-                        .child(
-                            div()
-                                .font_family(fonts.mono.clone())
-                                .text_size(px(10.0))
-                                .text_color(theme.fg2)
-                                .child(aspect_tag),
-                        ),
+                        .w(px(if is_portrait { 22.0 } else { 40.0 }))
+                        .h(px(3.0))
+                        .rounded(px(999.0))
+                        .bg(if is_current {
+                            theme.accent
+                        } else {
+                            theme.fg2.opacity(0.5)
+                        }),
                 )
                 .child(
                     div()
@@ -479,18 +560,17 @@ where
                         .gap(px(4.0))
                         .child(
                             div()
-                                .w(gpui::relative(0.68))
-                                .h(px(6.0))
+                                .w(gpui::relative(0.62))
+                                .h(px(5.0))
                                 .rounded(px(999.0))
-                                .bg(theme.dock_pill_hover),
+                                .bg(theme.fg0.opacity(0.18)),
                         )
                         .child(
                             div()
-                                .font_family(fonts.mono.clone())
-                                .text_size(px(10.0))
-                                .text_color(theme.fg2)
-                                .whitespace_nowrap()
-                                .child(res_label),
+                                .w(gpui::relative(0.38))
+                                .h(px(4.0))
+                                .rounded(px(999.0))
+                                .bg(theme.fg1.opacity(0.16)),
                         ),
                 ),
         )
@@ -502,11 +582,11 @@ where
                 .px(px(8.0))
                 .py(px(3.0))
                 .rounded(px(999.0))
-                .bg(theme.tahoe_glass_bg)
+                .bg(theme.glass_bottom)
                 .border_1()
-                .border_color(theme.tahoe_glass_border)
-                .font_family(fonts.mono.clone())
-                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                .border_color(theme.glass_rim)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.fg0)
                 .child(duration_text),
         );
@@ -520,105 +600,49 @@ where
                 .px(px(9.0))
                 .py(px(3.0))
                 .rounded(px(999.0))
-                .bg(theme.cta_sapphire_bg)
+                .bg(theme.sapphire_top)
                 .border_1()
-                .border_color(theme.cta_sapphire_border)
-                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                .border_color(theme.sapphire_rim)
+                .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.cta_sapphire_fg)
+                .text_color(theme.sapphire_ink)
                 .child("Current"),
         );
     }
 
-    let actions = build_card_actions(project, is_current, theme, on_event);
-
-    div()
-        .flex_1()
-        .min_w(px(0.0))
-        .rounded(px(Geometry::RADIUS_CARD))
-        .bg(theme.bg1)
-        .border_1()
-        .border_color(border_color)
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(poster)
-        .child(
-            div()
-                .w_full()
-                .p(px(Geometry::INSET))
-                .flex()
-                .flex_col()
-                .gap(px(Geometry::GAP))
-                .child(
-                    div()
-                        .w_full()
-                        .font_family(fonts.display.clone())
-                        .text_size(px(Geometry::TEXT_ROW_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg0)
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(project.title.clone()),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .font_family(fonts.mono.clone())
-                        .text_size(px(Geometry::TEXT_MONO_META))
-                        .text_color(theme.fg1)
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(meta_text),
-                )
-                .child(actions),
-        )
-}
-
-fn build_card_actions<F>(
-    project: &ProjectMeta,
-    is_current: bool,
-    theme: &KinoTheme,
-    on_event: F,
-) -> Div
-where
-    F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
-{
     let id = project.id.clone();
-    let mut row = div()
-        .w_full()
-        .pt(px(8.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(Geometry::GAP));
-
-    if project.trashed {
+    let footer_actions = if project.trashed {
         let restore_id = id.clone();
         let delete_id = id.clone();
         let on_restore = on_event.clone();
         let on_delete = on_event;
-        row = row
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
             .child(
-                compact_button(
+                crystal_button(
                     SharedString::from(format!("proj-restore-{id}")),
                     "Restore",
-                    false,
+                    CrystalTone::SeaGlass,
+                    28.0,
                     theme,
                 )
+                .px(px(10.0))
                 .on_click(move |_, window, cx| {
                     on_restore(ProjectsEvent::RestoreProject(restore_id.clone()), window, cx);
                 }),
             )
             .child(
-                compact_button(
+                crystal_button(
                     SharedString::from(format!("proj-delete-{id}")),
                     "Delete",
-                    false,
+                    CrystalTone::Neutral,
+                    28.0,
                     theme,
                 )
+                .px(px(10.0))
                 .on_click(move |_, window, cx| {
                     on_delete(
                         ProjectsEvent::DeleteProjectForever(delete_id.clone()),
@@ -626,7 +650,7 @@ where
                         cx,
                     );
                 }),
-            );
+            )
     } else {
         let open_id = id.clone();
         let dup_id = id.clone();
@@ -634,41 +658,110 @@ where
         let on_open = on_event.clone();
         let on_dup = on_event.clone();
         let on_trash = on_event;
-        row = row
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
             .child(
-                compact_button(
+                div()
+                    .id(SharedString::from(format!("proj-dup-{id}")))
+                    .h(px(26.0))
+                    .px(px(8.0))
+                    .rounded(px(999.0))
+                    .flex()
+                    .items_center()
+                    .text_size(px(11.5))
+                    .text_color(theme.fg1)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(hsla(0.0, 0.0, 1.0, 0.92)))
+                    .on_click(move |_, window, cx| {
+                        on_dup(ProjectsEvent::DuplicateProject(dup_id.clone()), window, cx);
+                    })
+                    .child("Copy"),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("proj-trash-{id}")))
+                    .h(px(26.0))
+                    .px(px(8.0))
+                    .rounded(px(999.0))
+                    .flex()
+                    .items_center()
+                    .text_size(px(11.5))
+                    .text_color(theme.fg1)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(hsla(0.0, 0.0, 1.0, 0.92)))
+                    .on_click(move |_, window, cx| {
+                        on_trash(ProjectsEvent::TrashProject(trash_id.clone()), window, cx);
+                    })
+                    .child("Trash"),
+            )
+            .child(
+                crystal_button(
                     SharedString::from(format!("proj-open-{id}")),
                     "Open",
-                    is_current,
+                    if is_current {
+                        CrystalTone::Sapphire
+                    } else {
+                        CrystalTone::Neutral
+                    },
+                    28.0,
                     theme,
                 )
+                .px(px(11.0))
                 .on_click(move |_, window, cx| {
                     on_open(ProjectsEvent::OpenProject(open_id.clone()), window, cx);
                 }),
             )
-            .child(
-                compact_button(
-                    SharedString::from(format!("proj-dup-{id}")),
-                    "Duplicate",
-                    false,
-                    theme,
-                )
-                .on_click(move |_, window, cx| {
-                    on_dup(ProjectsEvent::DuplicateProject(dup_id.clone()), window, cx);
-                }),
-            )
-            .child(
-                compact_button(
-                    SharedString::from(format!("proj-trash-{id}")),
-                    "Trash",
-                    false,
-                    theme,
-                )
-                .on_click(move |_, window, cx| {
-                    on_trash(ProjectsEvent::TrashProject(trash_id.clone()), window, cx);
-                }),
-            );
-    }
+    };
 
-    row
+    div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(poster)
+        .child(
+            div()
+                .w_full()
+                .px(px(2.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .font_family(fonts.display.clone())
+                                .text_size(px(14.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.fg0)
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(project.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .text_size(px(12.0))
+                                .text_color(theme.fg1)
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(meta_text),
+                        ),
+                )
+                .child(footer_actions),
+        )
 }

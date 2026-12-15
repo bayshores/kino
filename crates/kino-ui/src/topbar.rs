@@ -1,31 +1,47 @@
-//! Topbar chrome (`TOPBAR_H = 52px`) for kino's consolidated GPUI workspace.
+//! Partitioned Floating Tahoe Liquid Glass Topbar (`TOPBAR_H = 52px`).
 //!
-//! Zero page or tab words appear in the topbar. Every control reuses shared `theme.rs`
-//! and `components.rs` sizes, fixed-contrast inks (`on_yellow`, `on_who`), and responsive
-//! width thresholds so no button ever clips or wraps at any breakpoint.
+//! No continuous full-width bar, no `alpha v...` clutter, no shifting utility icons:
+//! - Left (pixel-locked across all screens): Traffic-light glass capsule + `[kino  Context  v]` pod.
+//! - Center (Your Video only): Floating Liquid Glass pod with 4 bespoke geometric symbol controls
+//!   (`Pause agent`, `Follow edits`, `Open timeline`, `Show notes`) that smoothly morph wider on
+//!   hover to reveal plain-English labels directly inside the button.
+//! - Right (pixel-locked): `[Studio] [Stage Edition]` on Home or `[Export]` on Your Video +
+//!   pixel-locked `[Theme | Settings]` glass pod on every screen.
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, Hsla, MouseButton, SharedString, Stateful, Window, div,
-    hsla, prelude::*, px, relative,
+    AnyElement, App, Div, FontWeight, MouseButton, SharedString, Stateful, Window, div, hsla,
+    linear_color_stop, linear_gradient, prelude::*, px, relative,
 };
 
 use crate::components::{
-    ChipTone, badge_chip, chevron_down_mark, settings_sliders_mark, solid_button,
-    stage_edition_mark, tahoe_glass_capsule, theme_half_mark, top_button,
+    ChipTone, CrystalTone, badge_chip, chevron_down_mark, crystal_button, director_notes_mark,
+    export_gate_mark, follow_reticle_mark, glass_shadows, liquid_glass_pod, morphing_glass_control,
+    pause_blades_mark, settings_sliders_mark, stage_edition_mark, theme_half_mark,
+    timeline_tracks_mark,
 };
 use crate::new_video::load_stage_theme_assets_by_id;
 use crate::state::{
-    ActiveRender, AppScreen, AppState, GoProjects, GoSettings, GoYourVideo, OverlayState,
-    StageBackgroundMode, StageMode, StartRender, ToggleDrawer, ToggleFollowAgent, ToggleTheme,
-    ToggleTimeline, format_agent_label,
+    ActiveRender, AppScreen, AppState, GoProjects, GoSettings, GoStudioLibrary, GoYourVideo,
+    OverlayState, StageBackgroundMode, StageMode, StartRender, ToggleDrawer, ToggleFollowAgent,
+    ToggleTheme, ToggleTimeline, format_agent_label,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme};
 
-/// Interactive events emitted by clickable controls inside the Topbar.
+/// Live animated hover-morph weights `[0.0, 1.0]` for the 4 center controls on `Your Video`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TopbarHoverState {
+    pub pause: f32,
+    pub follow: f32,
+    pub timeline: f32,
+    pub notes: f32,
+}
+
+/// Interactive events emitted by clickable/hoverable controls inside the Topbar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TopbarEvent {
     GoYourVideo,
     GoProjects,
+    OpenStudio,
     ToggleProjectSwitcher,
     ToggleTimeline,
     ToggleDrawer,
@@ -42,6 +58,7 @@ pub enum TopbarEvent {
     OpenRenders,
     StopRecording,
     OpenNeeds,
+    HoverControl(&'static str, bool),
 }
 
 /// Renders the fixed-height (`52px`) topbar with macOS traffic-light clearance.
@@ -74,6 +91,7 @@ pub fn render_topbar_with_fullscreen(
             TopbarEvent::GoProjects | TopbarEvent::ToggleProjectSwitcher => {
                 window.dispatch_action(Box::new(GoProjects), cx);
             }
+            TopbarEvent::OpenStudio => window.dispatch_action(Box::new(GoStudioLibrary), cx),
             TopbarEvent::ToggleTimeline => window.dispatch_action(Box::new(ToggleTimeline), cx),
             TopbarEvent::ToggleDrawer
             | TopbarEvent::OpenCrewActivity
@@ -94,12 +112,13 @@ pub fn render_topbar_with_fullscreen(
             TopbarEvent::ToggleHold
             | TopbarEvent::ToggleShare
             | TopbarEvent::CycleStageEdition
-            | TopbarEvent::StopRecording => {}
+            | TopbarEvent::StopRecording
+            | TopbarEvent::HoverControl(_, _) => {}
         },
     )
 }
 
-/// Renders the fixed-height (`52px`) topbar and routes every control click through `on_event`.
+/// Renders the fixed-height (`52px`) partitioned topbar routing clicks through `on_event`.
 pub fn render_topbar_with<F>(
     state: &AppState,
     theme: &KinoTheme,
@@ -111,42 +130,73 @@ pub fn render_topbar_with<F>(
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    render_topbar_interactive(
+        state,
+        theme,
+        fonts,
+        window_w,
+        fullscreen,
+        TopbarHoverState::default(),
+        on_event,
+    )
+}
+
+/// Renders the partitioned Floating Liquid Glass topbar with smooth morphing hover weights.
+pub fn render_topbar_interactive<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    window_w: f32,
+    fullscreen: bool,
+    hover: TopbarHoverState,
+    on_event: F,
+) -> AnyElement
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let left_pad = Geometry::mac_left_pad_for_width(window_w, fullscreen);
     let right_pad = Geometry::gutter_for_width(window_w);
-    let tight = window_w < 1100.0;
-    let compact = window_w < 980.0;
+    let tight = window_w < 1080.0;
+    let compact = window_w < 920.0;
     let narrow = window_w < Geometry::BREAKPOINT_MEDIUM;
-    let gap = if tight { 4.0 } else { Geometry::GAP };
+    let gap = if tight { 6.0 } else { 8.0 };
 
-    let is_new_video =
+    let is_home =
         state.screen == AppScreen::YourVideo && state.stage_mode == StageMode::NewVideo;
     let is_secondary = state.screen != AppScreen::YourVideo;
 
-    let left = render_left_cluster(
+    let left = render_left_pod(
         state,
         theme,
         fonts,
         narrow,
         compact,
-        is_new_video,
-        is_secondary,
-        gap,
+        is_home,
         on_event.clone(),
     );
 
-    let center = (!is_new_video && !is_secondary && !tight && state.show_crew_bar())
-        .then(|| render_crew_chips(state, theme, fonts, on_event.clone()));
-
-    let right = if is_new_video {
-        render_new_video_right(state, theme, window_w, gap, on_event)
-    } else if is_secondary {
-        render_secondary_right(state, theme, fonts, window_w, tight, gap, on_event)
+    let center = if !is_home && !is_secondary {
+        Some(render_editing_center_pod(
+            state,
+            theme,
+            fonts,
+            tight,
+            hover,
+            on_event.clone(),
+        ))
     } else {
-        render_editing_right(
-            state, theme, fonts, window_w, tight, compact, narrow, gap, on_event,
-        )
+        None
     };
 
+    let right = if is_home {
+        render_home_right_pods(state, theme, compact, gap, on_event)
+    } else if is_secondary {
+        render_secondary_right_pods(state, theme, fonts, tight, gap, on_event)
+    } else {
+        render_editing_right_pods(state, theme, fonts, tight, gap, on_event)
+    };
+
+    // Transparent floating lane: ZERO full-width continuous bar background or bottom rule!
     let mut bar = div()
         .relative()
         .w_full()
@@ -158,27 +208,18 @@ where
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(if tight { 6.0 } else { 10.0 }))
+        .gap(px(if tight { 8.0 } else { 12.0 }))
         .overflow_hidden();
 
-    if !is_new_video {
-        bar = bar.bg(theme.bg0);
-    }
-
-    // macOS Tahoe frosted glass traffic-light capsule behind native macOS window buttons.
-    // Hidden in fullscreen and never draws fake colored dots.
+    // Separate macOS Tahoe Liquid Glass traffic-light capsule behind native macOS window controls.
     if !fullscreen {
         bar = bar.child(
-            div()
+            liquid_glass_pod(theme, 999.0)
                 .absolute()
                 .left(px(10.0))
                 .top(px(9.0))
                 .w(px(74.0))
-                .h(px(Geometry::BTN_H))
-                .rounded(px(999.0))
-                .bg(theme.tahoe_glass_bg)
-                .border_1()
-                .border_color(theme.tahoe_glass_border),
+                .px(px(0.0)),
         );
     }
 
@@ -191,101 +232,72 @@ where
     bar.child(right).into_any_element()
 }
 
+/// Left floating Liquid Glass pod: `[kino   Context  v]` (pixel-locked across every screen).
 #[allow(clippy::too_many_arguments)]
-fn render_left_cluster<F>(
+fn render_left_pod<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     narrow: bool,
     compact: bool,
-    is_new_video: bool,
-    is_secondary: bool,
-    gap: f32,
+    is_home: bool,
     on_event: F,
 ) -> Div
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    let context_label = match state.screen {
+        AppScreen::YourVideo if is_home => {
+            if state.home_vault_open {
+                "Videos".to_string()
+            } else {
+                "Home".to_string()
+            }
+        }
+        AppScreen::YourVideo => state.project.title.clone(),
+        AppScreen::Projects => "Videos".to_string(),
+        AppScreen::Studio(_) => "Studio".to_string(),
+        AppScreen::Settings(_) => "Settings".to_string(),
+    };
+
+    let max_w = if narrow {
+        98.0
+    } else if compact {
+        130.0
+    } else {
+        180.0
+    };
+
     let on_brand = on_event.clone();
-    let mut brand_capsule = tahoe_glass_capsule(theme)
-        .px(px(10.0))
-        .gap(px(8.0))
+    let switcher_active = matches!(state.overlay, OverlayState::ProjectSwitcher);
+
+    liquid_glass_pod(theme, 999.0)
+        .px(px(11.0))
+        .gap(px(6.0))
+        .flex_shrink_0()
         .child(
             div()
                 .id("topbar-brand")
                 .font_family(fonts.display.clone())
                 .text_size(px(15.0))
                 .font_weight(FontWeight::EXTRA_BOLD)
-                .text_color(theme.dock_ink)
+                .text_color(theme.fg0)
                 .whitespace_nowrap()
                 .cursor_pointer()
+                .hover(|s| s.opacity(0.84))
                 .on_click(move |_, window, cx| on_brand(TopbarEvent::GoProjects, window, cx))
                 .child("kino"),
-        );
-
-    if !compact && !state.app_version.is_empty() {
-        brand_capsule = brand_capsule.child(
-            div()
-                .px(px(7.0))
-                .py(px(2.0))
-                .rounded(px(999.0))
-                .bg(theme.dock_pill_bg)
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.dock_ink_mid)
-                .whitespace_nowrap()
-                .child(format!("alpha v{}", state.app_version)),
-        );
-    }
-
-    if !is_secondary && (!is_new_video || !state.projects.is_empty()) {
-        let max_w = if narrow {
-            104.0
-        } else if compact {
-            128.0
-        } else {
-            176.0
-        };
-        let label = if is_new_video {
-            "New video".to_string()
-        } else {
-            state.project.title.clone()
-        };
-        let active = matches!(state.overlay, OverlayState::ProjectSwitcher);
-        brand_capsule = brand_capsule.child(render_project_switcher(
-            label, max_w, active, theme, on_event.clone(),
-        ));
-    }
-
-    let mut left = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(if narrow { 6.0 } else { gap + 2.0 }))
-        .min_w(px(0.0))
-        .flex_shrink_0()
-        .child(brand_capsule);
-
-    if is_secondary {
-        let on_back = on_event;
-        let hover_bg = theme.tahoe_glass_hover;
-        let back = tahoe_glass_capsule(theme)
-            .id("topbar-your-video")
-            .px(px(12.0))
-            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.dock_ink)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .on_click(move |_, window, cx| on_back(TopbarEvent::GoYourVideo, window, cx))
-            .child("← Your video");
-        left = left.child(back);
-    }
-
-    left
+        )
+        .child(render_context_switcher(
+            context_label,
+            max_w,
+            switcher_active,
+            theme,
+            on_event,
+        ))
 }
 
-fn render_project_switcher<F>(
+fn render_context_switcher<F>(
     title: String,
     max_w: f32,
     active: bool,
@@ -311,9 +323,9 @@ where
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(5.0))
+        .gap(px(6.0))
         .bg(bg)
-        .text_color(theme.dock_ink_mid)
+        .text_color(theme.fg_mid)
         .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
@@ -328,7 +340,145 @@ where
                 .whitespace_nowrap()
                 .child(title),
         )
-        .child(chevron_down_mark(theme.dock_ink_muted))
+        .child(chevron_down_mark(theme.fg1))
+}
+
+/// Center floating Liquid Glass pod on `Your Video`:
+/// Bespoke geometric symbols that smoothly morph wider on hover to reveal plain-English labels.
+fn render_editing_center_pod<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    tight: bool,
+    hover: TopbarHoverState,
+    on_event: F,
+) -> Div
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let pause_label = if state.held {
+        "Resume agent"
+    } else {
+        "Pause agent"
+    };
+    let pause_tone = if state.held {
+        CrystalTone::Amber
+    } else {
+        CrystalTone::Neutral
+    };
+    let pause_icon_color = if state.held { theme.redo_ink } else { theme.fg0 };
+    let on_pause_click = on_event.clone();
+    let on_pause_hover = on_event.clone();
+    // Always keep Resume agent visibly expanded when paused so the user immediately sees why it paused.
+    let pause_morph = if state.held { 1.0 } else { hover.pause };
+    let pause_btn = morphing_glass_control(
+        "topbar-hold",
+        pause_blades_mark(pause_icon_color, state.held).into_any_element(),
+        pause_label,
+        pause_morph,
+        state.held,
+        pause_tone,
+        82.0,
+        theme,
+    )
+    .on_hover(move |hovered, window, cx| {
+        on_pause_hover(TopbarEvent::HoverControl("pause", *hovered), window, cx);
+    })
+    .on_click(move |_, window, cx| on_pause_click(TopbarEvent::ToggleHold, window, cx));
+
+    let follow_icon_color = if state.follow_agent {
+        theme.accent
+    } else {
+        theme.fg_mid
+    };
+    let on_follow_click = on_event.clone();
+    let on_follow_hover = on_event.clone();
+    let follow_btn = morphing_glass_control(
+        "topbar-follow-agent",
+        follow_reticle_mark(follow_icon_color, state.follow_agent).into_any_element(),
+        "Follow edits",
+        hover.follow,
+        state.follow_agent,
+        CrystalTone::Sapphire,
+        74.0,
+        theme,
+    )
+    .on_hover(move |hovered, window, cx| {
+        on_follow_hover(TopbarEvent::HoverControl("follow", *hovered), window, cx);
+    })
+    .on_click(move |_, window, cx| on_follow_click(TopbarEvent::ToggleFollowAgent, window, cx));
+
+    let timeline_icon_color = if state.timeline_open {
+        theme.fg0
+    } else {
+        theme.fg_mid
+    };
+    let timeline_label = if state.timeline_open {
+        "Hide timeline"
+    } else {
+        "Open timeline"
+    };
+    let on_timeline_click = on_event.clone();
+    let on_timeline_hover = on_event.clone();
+    let timeline_btn = morphing_glass_control(
+        "topbar-timeline",
+        timeline_tracks_mark(timeline_icon_color).into_any_element(),
+        timeline_label,
+        hover.timeline,
+        state.timeline_open,
+        CrystalTone::Neutral,
+        82.0,
+        theme,
+    )
+    .on_hover(move |hovered, window, cx| {
+        on_timeline_hover(TopbarEvent::HoverControl("timeline", *hovered), window, cx);
+    })
+    .on_click(move |_, window, cx| on_timeline_click(TopbarEvent::ToggleTimeline, window, cx));
+
+    let notes_active = state.drawer_open && !state.drawer_idle_rail;
+    let notes_icon_color = if notes_active { theme.fg0 } else { theme.fg_mid };
+    let notes_label = if notes_active {
+        "Hide notes"
+    } else {
+        "Show notes"
+    };
+    let on_notes_click = on_event.clone();
+    let on_notes_hover = on_event.clone();
+    let notes_btn = morphing_glass_control(
+        "topbar-chat",
+        director_notes_mark(notes_icon_color).into_any_element(),
+        notes_label,
+        hover.notes,
+        notes_active,
+        CrystalTone::Neutral,
+        70.0,
+        theme,
+    )
+    .on_hover(move |hovered, window, cx| {
+        on_notes_hover(TopbarEvent::HoverControl("notes", *hovered), window, cx);
+    })
+    .on_click(move |_, window, cx| on_notes_click(TopbarEvent::ToggleDrawer, window, cx));
+
+    let mut cluster = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            liquid_glass_pod(theme, 999.0)
+                .px(px(5.0))
+                .gap(px(3.0))
+                .child(pause_btn)
+                .child(follow_btn)
+                .child(timeline_btn)
+                .child(notes_btn),
+        );
+
+    if !tight && state.show_crew_bar() {
+        cluster = cluster.child(render_crew_chips(state, theme, fonts, on_event));
+    }
+
+    cluster
 }
 
 fn render_crew_chips<F>(
@@ -345,10 +495,10 @@ where
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(Geometry::GAP))
+        .gap(px(5.0))
         .overflow_hidden();
 
-    for member in state.crew.iter().take(4) {
+    for member in state.crew.iter().take(3) {
         let label = format_agent_label(member.index, total);
         let on_chip = on_event.clone();
         row = row.child(
@@ -368,11 +518,8 @@ where
     row
 }
 
-fn render_utility_capsule<F>(
-    settings_active: bool,
-    theme: &KinoTheme,
-    on_event: F,
-) -> Div
+/// Pixel-locked right utility capsule (`[Theme | Settings]`) present on EVERY screen.
+fn render_utility_capsule<F>(settings_active: bool, theme: &KinoTheme, on_event: F) -> Div
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -385,12 +532,12 @@ where
         hsla(0.0, 0.0, 0.0, 0.0)
     };
     let settings_border = if settings_active {
-        theme.cta_sapphire_border
+        theme.sapphire_rim
     } else {
         hsla(0.0, 0.0, 0.0, 0.0)
     };
 
-    tahoe_glass_capsule(theme)
+    liquid_glass_pod(theme, 999.0)
         .px(px(5.0))
         .gap(px(3.0))
         .child(
@@ -406,7 +553,7 @@ where
                 .hover(move |s| s.bg(hover_bg))
                 .active(|s| s.opacity(0.76))
                 .on_click(move |_, window, cx| on_theme(TopbarEvent::ToggleTheme, window, cx))
-                .child(theme_half_mark(theme.dock_ink)),
+                .child(theme_half_mark(theme.fg0)),
         )
         .child(
             div()
@@ -424,14 +571,15 @@ where
                 .hover(move |s| s.bg(hover_bg))
                 .active(|s| s.opacity(0.76))
                 .on_click(move |_, window, cx| on_settings(TopbarEvent::OpenSettings, window, cx))
-                .child(settings_sliders_mark(theme.dock_ink)),
+                .child(settings_sliders_mark(theme.fg0)),
         )
 }
 
-fn render_new_video_right<F>(
+/// Right pods on Unified Home: `[Studio] [Stage Edition] [Theme | Settings]`.
+fn render_home_right_pods<F>(
     state: &AppState,
     theme: &KinoTheme,
-    _window_w: f32,
+    compact: bool,
     gap: f32,
     on_event: F,
 ) -> Div
@@ -446,22 +594,29 @@ where
         .gap(px(gap))
         .flex_shrink_0();
 
+    if !compact {
+        let on_studio = on_event.clone();
+        right = right.child(
+            crystal_button("topbar-studio", "Studio", CrystalTone::Neutral, Geometry::BTN_H, theme)
+                .on_click(move |_, window, cx| on_studio(TopbarEvent::OpenStudio, window, cx)),
+        );
+    }
+
     if state.settings.stage_mode != StageBackgroundMode::Plain {
         let assets = load_stage_theme_assets_by_id(&state.settings.stage_theme_id);
         let on_cycle = on_event.clone();
         let on_right_click = on_event.clone();
-        let hover_bg = theme.tahoe_glass_hover;
         right = right.child(
-            tahoe_glass_capsule(theme)
+            liquid_glass_pod(theme, 999.0)
                 .id("topbar-stage-edition")
-                .px(px(11.0))
+                .px(px(12.0))
                 .gap(px(6.0))
-                .text_color(theme.dock_ink)
+                .text_color(theme.fg0)
                 .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
                 .font_weight(FontWeight::MEDIUM)
                 .whitespace_nowrap()
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
+                .hover(|s| s.opacity(0.92))
                 .active(|s| s.opacity(0.8))
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                     on_right_click(TopbarEvent::OpenAppearanceSettings, window, cx);
@@ -473,7 +628,7 @@ where
                         on_cycle(TopbarEvent::CycleStageEdition, window, cx);
                     }
                 })
-                .child(stage_edition_mark(theme.dock_ink_mid))
+                .child(stage_edition_mark(theme.fg_mid))
                 .child(assets.name),
         );
     }
@@ -481,11 +636,13 @@ where
     right.child(render_utility_capsule(settings_active, theme, on_event))
 }
 
-fn render_secondary_right<F>(
+/// Right pods on Secondary screens (`Studio`, `Settings`, `Projects`):
+/// Keeps `[Theme | Settings]` pixel-locked on the far right, with a quiet crystal return pill
+/// left of it so nothing ever shifts position.
+fn render_secondary_right_pods<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
-    _window_w: f32,
     tight: bool,
     gap: f32,
     on_event: F,
@@ -502,103 +659,49 @@ where
         .flex_shrink_0();
 
     if let Some(render) = &state.voice.active_render {
-        right = right.child(render_export_button(
+        right = right.child(render_export_pod(
             Some(render),
             tight,
             theme,
             fonts,
             on_event.clone(),
         ));
+    } else {
+        let on_back = on_event.clone();
+        right = right.child(
+            crystal_button(
+                "topbar-your-video",
+                "Back to stage",
+                CrystalTone::Neutral,
+                Geometry::BTN_H,
+                theme,
+            )
+            .on_click(move |_, window, cx| on_back(TopbarEvent::GoYourVideo, window, cx)),
+        );
     }
 
     right.child(render_utility_capsule(settings_active, theme, on_event))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_editing_right<F>(
+/// Right pods on `Your Video`: optional Needs / Rec pill + backlit sapphire `[Export]` + `[Theme | Settings]`.
+fn render_editing_right_pods<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
-    window_w: f32,
     tight: bool,
-    compact: bool,
-    narrow: bool,
     gap: f32,
     on_event: F,
 ) -> Div
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    let settings_active = matches!(state.screen, AppScreen::Settings(_));
     let mut right = div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(gap))
         .flex_shrink_0();
-
-    if !tight && let Some(ver) = &state.settings.update_ready_version {
-        let on_upd = on_event.clone();
-        right = right.child(
-            div()
-                .id("topbar-update-ready")
-                .cursor_pointer()
-                .on_click(move |_, window, cx| on_upd(TopbarEvent::OpenUpdates, window, cx))
-                .child(badge_chip(
-                    format!("Update {ver}"),
-                    ChipTone::Yellow,
-                    theme,
-                    fonts,
-                )),
-        );
-    }
-
-    if !tight && let Some(ext) = &state.settings.external_agent_label {
-        right = right.child(badge_chip(
-            format!("{ext} active"),
-            ChipTone::Neutral,
-            theme,
-            fonts,
-        ));
-    }
-
-    let on_timeline = on_event.clone();
-    let timeline_btn = if compact {
-        icon_slot(
-            "topbar-timeline",
-            state.timeline_open,
-            window_w,
-            theme,
-            timeline_glyph(theme.fg0),
-        )
-    } else {
-        top_button("topbar-timeline", "Timeline", state.timeline_open, theme)
-    }
-    .on_click(move |_, window, cx| on_timeline(TopbarEvent::ToggleTimeline, window, cx));
-
-    let on_chat = on_event.clone();
-    let chat_active = state.drawer_open && !state.drawer_idle_rail;
-    let chat_btn = if compact {
-        icon_slot(
-            "topbar-chat",
-            chat_active,
-            window_w,
-            theme,
-            chat_glyph(theme.fg0),
-        )
-    } else {
-        top_button("topbar-chat", "Chat", chat_active, theme)
-    }
-    .on_click(move |_, window, cx| on_chat(TopbarEvent::ToggleDrawer, window, cx));
-
-    right = right
-        .child(timeline_btn)
-        .child(chat_btn)
-        .child(render_follow_button(
-            state.follow_agent,
-            narrow,
-            theme,
-            on_event.clone(),
-        ));
 
     let needs_count = if !state.needs_items.is_empty() {
         state.needs_items.len()
@@ -615,22 +718,8 @@ where
             format!("Needs you ({needs_count})")
         };
         right = right.child(
-            div()
-                .id("topbar-needs-bar")
-                .h(px(Geometry::BTN_H))
-                .px(px(11.0))
-                .rounded(px(999.0))
-                .bg(theme.needs_orange)
-                .text_color(theme.on_needs_orange)
-                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                .font_weight(FontWeight::SEMIBOLD)
-                .whitespace_nowrap()
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .hover(|s| s.opacity(0.9))
-                .on_click(move |_, window, cx| on_needs(TopbarEvent::OpenNeeds, window, cx))
-                .child(label),
+            crystal_button("topbar-needs-bar", label, CrystalTone::Amber, Geometry::BTN_H, theme)
+                .on_click(move |_, window, cx| on_needs(TopbarEvent::OpenNeeds, window, cx)),
         );
     }
 
@@ -639,54 +728,20 @@ where
         let mins = state.recording_elapsed_secs / 60;
         let secs = state.recording_elapsed_secs % 60;
         right = right.child(
-            div()
-                .id("topbar-recording-stop")
-                .h(px(Geometry::BTN_H))
-                .px(px(11.0))
-                .rounded(px(999.0))
-                .bg(theme.rec)
-                .text_color(theme.on_rec)
-                .font_family(fonts.mono.clone())
-                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                .font_weight(FontWeight::SEMIBOLD)
-                .whitespace_nowrap()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .cursor_pointer()
-                .hover(|s| s.opacity(0.9))
-                .on_click(move |_, window, cx| {
-                    on_stop_rec(TopbarEvent::StopRecording, window, cx);
-                })
-                .child(format!("REC {mins:02}:{secs:02}"))
-                .child("Stop"),
+            crystal_button(
+                "topbar-recording-stop",
+                format!("REC {mins:02}:{secs:02} Stop"),
+                CrystalTone::Crimson,
+                Geometry::BTN_H,
+                theme,
+            )
+            .font_family(fonts.mono.clone())
+            .on_click(move |_, window, cx| on_stop_rec(TopbarEvent::StopRecording, window, cx)),
         );
     }
 
-    let share_active = matches!(state.overlay, OverlayState::Share);
-    let settings_active = matches!(state.screen, AppScreen::Settings(_));
-    let on_share = on_event.clone();
-
     right
-        .child(render_hold_button(
-            state.held,
-            compact,
-            window_w,
-            theme,
-            on_event.clone(),
-        ))
-        .child(
-            icon_slot(
-                "topbar-share",
-                share_active,
-                window_w,
-                theme,
-                share_glyph(theme.fg0),
-            )
-            .on_click(move |_, window, cx| on_share(TopbarEvent::ToggleShare, window, cx)),
-        )
-        .child(render_export_button(
+        .child(render_export_pod(
             state.voice.active_render.as_ref(),
             tight,
             theme,
@@ -696,128 +751,7 @@ where
         .child(render_utility_capsule(settings_active, theme, on_event))
 }
 
-fn render_follow_button<F>(
-    checked: bool,
-    narrow: bool,
-    theme: &KinoTheme,
-    on_event: F,
-) -> Stateful<Div>
-where
-    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let border = if checked {
-        theme.cta_sapphire_border
-    } else {
-        theme.tahoe_glass_border
-    };
-    let bg = if checked {
-        theme.dock_pill_active
-    } else {
-        theme.tahoe_glass_bg
-    };
-    let hover_bg = if checked {
-        theme.dock_pill_active
-    } else {
-        theme.tahoe_glass_hover
-    };
-    let label = if narrow { "Follow" } else { "Follow agent" };
-
-    let checkbox = if checked {
-        div()
-            .w(px(15.0))
-            .h(px(15.0))
-            .rounded(px(999.0))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.cta_sapphire_bg)
-            .border_1()
-            .border_color(theme.cta_sapphire_border)
-            .text_color(theme.cta_sapphire_fg)
-            .text_size(px(9.5))
-            .font_weight(FontWeight::BOLD)
-            .child("✓")
-    } else {
-        div()
-            .w(px(15.0))
-            .h(px(15.0))
-            .rounded(px(999.0))
-            .flex_shrink_0()
-            .bg(theme.well)
-            .border_1()
-            .border_color(theme.line)
-    };
-
-    div()
-        .id("topbar-follow-agent")
-        .h(px(Geometry::BTN_H))
-        .px(px(if narrow { 10.0 } else { 12.0 }))
-        .rounded(px(999.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(Geometry::GAP))
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .text_color(theme.fg0)
-        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-        .font_weight(FontWeight::MEDIUM)
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleFollowAgent, window, cx))
-        .child(label)
-        .child(checkbox)
-}
-
-fn render_hold_button<F>(
-    held: bool,
-    compact: bool,
-    window_w: f32,
-    theme: &KinoTheme,
-    on_event: F,
-) -> Stateful<Div>
-where
-    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let btn = if held {
-        let btn = div()
-            .id("topbar-hold")
-            .h(px(Geometry::BTN_H))
-            .rounded(px(999.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .bg(theme.yellow)
-            .border_1()
-            .border_color(theme.yellow)
-            .text_color(theme.on_yellow)
-            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-            .font_weight(FontWeight::SEMIBOLD)
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .hover(|s| s.opacity(0.92));
-
-        if compact {
-            btn.w(px(Geometry::icon_btn_w_for_width(window_w)))
-                .child(hold_glyph(theme.on_yellow))
-        } else {
-            btn.px(px(12.0)).child("Release")
-        }
-    } else if compact {
-        icon_slot("topbar-hold", false, window_w, theme, hold_glyph(theme.fg0))
-    } else {
-        top_button("topbar-hold", "Hold", false, theme)
-    };
-
-    btn.on_click(move |_, window, cx| on_event(TopbarEvent::ToggleHold, window, cx))
-}
-
-fn render_export_button<F>(
+fn render_export_pod<F>(
     active_render: Option<&ActiveRender>,
     tight: bool,
     theme: &KinoTheme,
@@ -832,7 +766,7 @@ where
         let label = if tight {
             format!("{pct}%")
         } else {
-            format!("Render {pct}%")
+            format!("Export {pct}%")
         };
         let fill = (pct as f32 / 100.0).clamp(0.0, 1.0);
 
@@ -847,17 +781,22 @@ where
             .flex_row()
             .items_center()
             .justify_center()
-            .bg(theme.cta_sapphire_bg)
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(theme.sapphire_top, 0.0),
+                linear_color_stop(theme.sapphire_bottom, 1.0),
+            ))
             .border_1()
-            .border_color(theme.cta_sapphire_border)
-            .text_color(theme.cta_sapphire_fg)
+            .border_color(theme.sapphire_rim)
+            .shadow(glass_shadows(Some(theme.sapphire_glow), false, theme))
+            .text_color(theme.sapphire_ink)
             .font_family(fonts.mono.clone())
             .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
             .font_weight(FontWeight::SEMIBOLD)
             .whitespace_nowrap()
             .overflow_hidden()
             .cursor_pointer()
-            .hover(|s| s.opacity(0.9))
+            .hover(|s| s.opacity(0.92))
             .on_click(move |_, window, cx| on_event(TopbarEvent::OpenRenders, window, cx))
             .child(label)
             .child(
@@ -867,108 +806,36 @@ where
                     .bottom(px(0.0))
                     .h(px(3.0))
                     .w(relative(fill))
-                    .bg(theme.yellow),
+                    .bg(theme.accent),
             )
     } else {
-        solid_button("topbar-render", "Render", true, theme)
+        div()
+            .id("topbar-render")
             .h(px(Geometry::BTN_H))
+            .px(px(14.0))
+            .rounded(px(999.0))
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(theme.sapphire_top, 0.0),
+                linear_color_stop(theme.sapphire_bottom, 1.0),
+            ))
+            .border_1()
+            .border_color(theme.sapphire_rim)
+            .shadow(glass_shadows(Some(theme.sapphire_glow), false, theme))
+            .text_color(theme.sapphire_ink)
+            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+            .font_weight(FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(7.0))
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.94))
+            .active(|s| s.opacity(0.82))
             .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleRenderMenu, window, cx))
+            .child(export_gate_mark(theme.sapphire_ink))
+            .child("Export")
     }
-}
-
-fn icon_slot(
-    id: &'static str,
-    active: bool,
-    window_w: f32,
-    theme: &KinoTheme,
-    glyph: Div,
-) -> Stateful<Div> {
-    let border = if active {
-        theme.cta_sapphire_border
-    } else {
-        theme.tahoe_glass_border
-    };
-    let bg = if active {
-        theme.dock_pill_active
-    } else {
-        theme.tahoe_glass_bg
-    };
-    let hover_bg = if active {
-        theme.dock_pill_active
-    } else {
-        theme.tahoe_glass_hover
-    };
-
-    div()
-        .id(id)
-        .w(px(Geometry::icon_btn_w_for_width(window_w)))
-        .h(px(Geometry::BTN_H))
-        .rounded(px(999.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .active(|s| s.opacity(0.8))
-        .child(glyph)
-}
-
-fn timeline_glyph(color: Hsla) -> Div {
-    div()
-        .w(px(14.0))
-        .h(px(12.0))
-        .flex()
-        .flex_col()
-        .justify_between()
-        .child(div().w(px(10.0)).h(px(2.0)).bg(color))
-        .child(div().ml(px(3.0)).w(px(11.0)).h(px(2.0)).bg(color))
-        .child(div().w(px(8.0)).h(px(2.0)).bg(color))
-}
-
-fn chat_glyph(color: Hsla) -> Div {
-    div()
-        .w(px(14.0))
-        .h(px(11.0))
-        .border_1()
-        .border_color(color)
-        .p(px(2.0))
-        .flex()
-        .flex_col()
-        .justify_between()
-        .child(div().w_full().h(px(1.5)).bg(color))
-        .child(div().w(px(6.0)).h(px(1.5)).bg(color))
-}
-
-fn hold_glyph(color: Hsla) -> Div {
-    div()
-        .w(px(10.0))
-        .h(px(12.0))
-        .flex()
-        .flex_row()
-        .justify_between()
-        .child(div().w(px(3.0)).h_full().bg(color))
-        .child(div().w(px(3.0)).h_full().bg(color))
-}
-
-fn share_glyph(color: Hsla) -> Div {
-    div()
-        .w(px(12.0))
-        .h(px(12.0))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_between()
-        .child(div().w(px(2.0)).h(px(7.0)).bg(color))
-        .child(
-            div()
-                .w(px(12.0))
-                .h(px(4.0))
-                .border_l_1()
-                .border_r_1()
-                .border_b_1()
-                .border_color(color),
-        )
 }

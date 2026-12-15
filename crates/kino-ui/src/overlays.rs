@@ -1276,7 +1276,7 @@ where
         ("final-mov", "Final MOV", "Studio master file"),
         (
             "vector-lottie",
-            "Animated vector JSON / Lottie",
+            "Animated vector (.json)",
             "Lightweight vector export",
         ),
     ];

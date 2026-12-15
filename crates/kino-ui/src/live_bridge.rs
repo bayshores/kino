@@ -576,6 +576,9 @@ pub fn build_clean_empty_state(
         recording_elapsed_secs: 0,
         stage_notes: Vec::new(),
         reactions: Vec::new(),
+        locked_beats: Vec::new(),
+        redo_popover_open: false,
+        home_vault_open: false,
         needs_items: Vec::new(),
         viewer_comments: Vec::new(),
         unread_changes_count: 0,
@@ -585,6 +588,9 @@ pub fn build_clean_empty_state(
         selected_project_index: 0,
         studio_query: String::new(),
         studio_in_video_only: false,
+        studio_category: "All".to_string(),
+        studio_selected_id: Some("lib-3d".to_string()),
+        studio_speed_pct: 100,
         studio_picks: Vec::new(),
         studio_picker_open: false,
         studio_library: default_real_studio_library(),
@@ -3021,11 +3027,11 @@ fn default_real_studio_library() -> Vec<crate::state::StudioLibraryItem> {
         },
         crate::state::StudioLibraryItem {
             id: "lib-vector-rig".to_string(),
-            title: "Rive animation".to_string(),
+            title: "Vector motion".to_string(),
             category: "Vector rig".to_string(),
             summary: "Rigged vector characters, state machines, and interactive motion (.riv)."
                 .to_string(),
-            starter_prompt: "Build around a rigged Rive animation for: ".to_string(),
+            starter_prompt: "Build around a rigged animated vector for: ".to_string(),
         },
         crate::state::StudioLibraryItem {
             id: "lib-kinetic-type".to_string(),

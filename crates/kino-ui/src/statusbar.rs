@@ -92,9 +92,7 @@ pub fn render_statusbar(
         .h(px(Geometry::STATUSBAR_H))
         .flex_shrink_0()
         .px(px(gutter))
-        .bg(theme.well)
-        .border_t_1()
-        .border_color(theme.line_soft)
+        .bg(theme.bg0)
         .flex()
         .flex_row()
         .items_center()
@@ -143,9 +141,9 @@ fn render_right_status(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts
 
     let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
     let (dot_color, status_word, text_color) = if state.held {
-        (theme.yellow, "Held", theme.fg0)
+        (theme.needs_orange, "Paused", theme.fg0)
     } else if any_working {
-        (theme.yellow, "Working", theme.fg0)
+        (theme.accent, "Working", theme.fg0)
     } else {
         (theme.ok, "Ready", theme.fg1)
     };

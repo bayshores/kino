@@ -8,6 +8,7 @@
 //! 3. Reduced motion: spatial offsets and size glides snap immediately (`MotionTravel::Place`),
 //!    while opacity transitions still cross-fade softly in at most `100ms` (`MotionTravel::Tone`).
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::Window;
@@ -46,6 +47,14 @@ impl MotionSpec {
     pub const DIALOG_DIM: Duration = Duration::from_millis(160);
     pub const DIALOG_LEAVE: Duration = Duration::from_millis(110);
     pub const DIALOG_RISE_PX: f32 = 10.0;
+
+    /// Pull-up Home Videos Vault glass sheet glide (`240ms` enter, `150ms` dismiss).
+    pub const VAULT_ENTER: Duration = Duration::from_millis(240);
+    pub const VAULT_EXIT: Duration = Duration::from_millis(150);
+
+    /// Morphing hover button expansion (`170ms` ease-out) and optical switch thumb slide (`150ms`).
+    pub const HOVER_MORPH: Duration = Duration::from_millis(170);
+    pub const SWITCH_SLIDE: Duration = Duration::from_millis(150);
 }
 
 /// Whether a motion moves a position/size or fades an opacity/tone.
@@ -396,6 +405,74 @@ pub fn sample_overlay_motion(
     )
 }
 
+/// Collection of named interruptible `AnimatedFloat` channels (used for morphing hover
+/// controls, optical switch thumbs, and vault/popover progress with zero idle CPU).
+#[derive(Clone, Debug)]
+pub struct AnimatedChannelMap {
+    channels: HashMap<String, AnimatedFloat>,
+    default_duration: Duration,
+}
+
+impl AnimatedChannelMap {
+    pub fn new(default_duration: Duration) -> Self {
+        Self {
+            channels: HashMap::new(),
+            default_duration,
+        }
+    }
+
+    /// Retargets a named channel smoothly toward `target` (e.g., `0.0` or `1.0`).
+    pub fn set_target(&mut self, key: impl Into<String>, target: f32, reduce_motion: bool) {
+        let key = key.into();
+        let dur = self.default_duration;
+        let now = Instant::now();
+        let entry = self
+            .channels
+            .entry(key)
+            .or_insert_with(|| AnimatedFloat::settled(target, dur));
+        entry.animate_to(target, now, reduce_motion);
+    }
+
+    /// Ensures a channel exists with an initial settled value, then smoothly retargets to `target`.
+    pub fn sync_target(
+        &mut self,
+        key: impl Into<String>,
+        target: f32,
+        reduce_motion: bool,
+    ) {
+        let key = key.into();
+        let dur = self.default_duration;
+        if let Some(entry) = self.channels.get_mut(&key) {
+            entry.animate_to(target, Instant::now(), reduce_motion);
+        } else {
+            self.channels.insert(key, AnimatedFloat::settled(target, dur));
+        }
+    }
+
+    /// Samples the channel for `key` at the current frame, scheduling `request_animation_frame`
+    /// only while this channel is still in flight.
+    pub fn sample(
+        &mut self,
+        key: &str,
+        fallback: f32,
+        window: &mut Window,
+        reduce_motion: bool,
+    ) -> f32 {
+        let Some(entry) = self.channels.get_mut(key) else {
+            return fallback;
+        };
+        entry.sample(window, reduce_motion)
+    }
+
+    /// Deterministic time-based read for unit tests (no `Window` required).
+    pub fn value_at(&self, key: &str, fallback: f32, now: Instant, reduce_motion: bool) -> (f32, bool) {
+        let Some(entry) = self.channels.get(key) else {
+            return (fallback, false);
+        };
+        entry.value_at(now, reduce_motion)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,5 +549,29 @@ mod tests {
         let (end_back, end_running) = val.value_at(t0 + Duration::from_millis(270), false);
         assert!(!end_running);
         assert!(end_back.abs() < 1e-4);
+    }
+
+    #[test]
+    fn animated_channel_map_morphs_and_respects_reduce_motion() {
+        let mut map = AnimatedChannelMap::new(MotionSpec::HOVER_MORPH);
+        map.sync_target("pause", 0.0, false);
+        map.set_target("pause", 1.0, false);
+        let (mid, running) = map.value_at(
+            "pause",
+            0.0,
+            Instant::now() + Duration::from_millis(60),
+            false,
+        );
+        assert!(running);
+        assert!(mid > 0.2 && mid < 1.0);
+
+        let (reduced, reduced_running) = map.value_at(
+            "pause",
+            0.0,
+            Instant::now() + Duration::from_millis(5),
+            true,
+        );
+        assert_eq!(reduced, 1.0);
+        assert!(!reduced_running);
     }
 }

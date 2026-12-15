@@ -8,18 +8,21 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Div, FontWeight, ObjectFit, RenderImage, div, img, prelude::*, px,
+    AnyElement, Div, FontWeight, ObjectFit, RenderImage, div, img, linear_color_stop,
+    linear_gradient, prelude::*, px,
 };
 
 use crate::components::{
-    ChipTone, badge_chip, compact_button, hairline_divider, voice_banner, yellow_button,
+    ChipTone, CrystalTone, badge_chip, compact_button, crystal_button, glass_shadows,
+    liquid_glass_pod, liquid_glass_sheet, lock_clamp_mark, play_prism_mark, redo_prism_mark,
+    voice_banner,
 };
 use crate::decision::render_decision_with_focus;
 use crate::new_video::render_new_video_with_surface;
 use crate::reference::render_reference;
 use crate::state::{
     AppState, DockLayout, LayerKind, NewVideoPopover, ReactionKind, StageMode, StepBack,
-    StepForward, TogglePlay, UndoTurn, format_timecode,
+    StepForward, TogglePlay, UndoTurn, format_short_time, format_timecode,
 };
 use crate::storyboard::render_storyboard_with_draft;
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
@@ -43,6 +46,11 @@ pub enum StageEvent {
     AddFrameNote,
     MarkGoodFrame,
     MarkBadFrame,
+    ToggleLockBeat,
+    ToggleRedoPopover,
+    RedoWithReason(String),
+    RedoSayWhy,
+    ToggleHomeVault,
     ReturnToYourVideo,
     SubmitNewVideo,
     SelectStarter(String),
@@ -90,6 +98,7 @@ pub struct StageOptions {
     pub shot_note_draft: Option<String>,
     pub shot_note_focused: bool,
     pub decision_note_focused: bool,
+    pub redo_popover_t: f32,
     pub ambient_surface: Option<AnyElement>,
     pub on_event: Option<StageEventHandler>,
 }
@@ -325,6 +334,7 @@ pub fn render_live_stage(
             div()
                 .w(px(chrome_w))
                 .flex_shrink_0()
+                .relative()
                 .flex()
                 .flex_col()
                 .child(voice_banner(
@@ -351,7 +361,25 @@ pub fn render_live_stage(
                     options.show_grid,
                     options.show_bounds,
                     options.on_event.as_ref(),
-                )),
+                ))
+                .when(
+                    state.redo_popover_open || options.redo_popover_t > 0.02,
+                    |el| {
+                        let t = if options.redo_popover_t > 0.0 {
+                            options.redo_popover_t
+                        } else if state.redo_popover_open {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        el.child(render_redo_popover(
+                            state,
+                            theme,
+                            t,
+                            options.on_event.as_ref(),
+                        ))
+                    },
+                ),
         )
         .into_any_element()
 }
@@ -778,7 +806,7 @@ fn render_stage_render_dock(
                         .text_size(px(11.0))
                         .text_color(theme.fg0)
                         .whitespace_nowrap()
-                        .child(format!("{} · {}%", label, pct_clamped)),
+                        .child(format!("{label}, {pct_clamped}%")),
                 )
                 .child(
                     div()
@@ -839,6 +867,22 @@ fn render_stage_scrub_bar(
                 .child(div().h_full().rounded(px(999.0)).w(px(fill_w)).bg(theme.accent)),
         );
 
+    for (idx, beat_t) in state.locked_beats.iter().take(24).enumerate() {
+        let m_frac = (*beat_t / dur).clamp(0.0, 1.0) as f32;
+        let mark_x = (m_frac * (width - 6.0)).round();
+        bar = bar.child(
+            div()
+                .id(("stage-scrub-lock", idx))
+                .absolute()
+                .left(px(mark_x))
+                .top(px(1.0))
+                .w(px(5.0))
+                .h(px(8.0))
+                .rounded(px(2.0))
+                .bg(theme.ok),
+        );
+    }
+
     for (idx, mark) in state.reactions.iter().take(24).enumerate() {
         let m_frac = (mark.time_secs / dur).clamp(0.0, 1.0) as f32;
         let mark_x = (m_frac * (width - 4.0)).round();
@@ -896,6 +940,8 @@ pub fn render_stage_transport(
     )
 }
 
+/// Renders the floating refractive Transport + `Lock <time>` / `Redo beat` bar (`C2`),
+/// strictly locked to the video frame's left and right edges with zero thin 1px dividers.
 #[allow(clippy::too_many_arguments)]
 pub fn render_stage_transport_with_options(
     state: &AppState,
@@ -903,117 +949,92 @@ pub fn render_stage_transport_with_options(
     fonts: &BundledFonts,
     width: f32,
     compact: bool,
-    show_safe_area: bool,
-    show_grid: bool,
-    show_bounds: bool,
+    _show_safe_area: bool,
+    _show_grid: bool,
+    _show_bounds: bool,
     on_event: Option<&StageEventHandler>,
 ) -> Div {
     let row_h = if compact {
-        Geometry::TRANSPORT_H_COMPACT
+        Geometry::TRANSPORT_H_COMPACT + 6.0
     } else {
-        Geometry::TRANSPORT_H
+        Geometry::TRANSPORT_H + 6.0
     };
 
-    let play_label = if state.playing { "Pause" } else { "Play" };
     let current_tc = format_timecode(state.playhead_secs, state.project.fps);
     let total_tc = format_timecode(state.project.duration_secs, state.project.fps);
+    let beat_time_short = format_short_time(state.playhead_secs);
+    let beat_locked = state.is_beat_locked_near(state.playhead_secs);
 
+    // C2 convex sapphire play jewel
     let play_cb = on_event.cloned();
-    let play_btn = compact_button("stage-play", play_label, state.playing, theme).on_click(
-        move |_ev, window, cx| {
+    let play_btn = div()
+        .id("stage-play")
+        .w(px(34.0))
+        .h(px(34.0))
+        .rounded(px(999.0))
+        .bg(linear_gradient(
+            180.0,
+            linear_color_stop(theme.sapphire_top, 0.0),
+            linear_color_stop(theme.sapphire_bottom, 1.0),
+        ))
+        .border_1()
+        .border_color(theme.sapphire_rim)
+        .shadow(glass_shadows(Some(theme.sapphire_glow), false, theme))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.94))
+        .active(|s| s.opacity(0.82))
+        .on_click(move |_ev, window, cx| {
             window.dispatch_action(Box::new(TogglePlay), cx);
             if let Some(cb) = &play_cb {
                 cb(StageEvent::TogglePlay);
             }
-        },
-    );
+        })
+        .child(play_prism_mark(theme.sapphire_ink, state.playing));
 
     let step_back_cb = on_event.cloned();
-    let step_back_btn = compact_button("stage-step-back", "<", false, theme).on_click(
-        move |_ev, window, cx| {
+    let step_back_btn = div()
+        .id("stage-step-back")
+        .w(px(26.0))
+        .h(px(26.0))
+        .rounded(px(999.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(12.0))
+        .text_color(theme.fg1)
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.dock_pill_hover))
+        .on_click(move |_ev, window, cx| {
             window.dispatch_action(Box::new(StepBack), cx);
             if let Some(cb) = &step_back_cb {
                 cb(StageEvent::StepFrame(-1));
             }
-        },
-    );
+        })
+        .child("‹");
 
     let step_fwd_cb = on_event.cloned();
-    let step_fwd_btn = compact_button("stage-step-fwd", ">", false, theme).on_click(
-        move |_ev, window, cx| {
+    let step_fwd_btn = div()
+        .id("stage-step-fwd")
+        .w(px(26.0))
+        .h(px(26.0))
+        .rounded(px(999.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(12.0))
+        .text_color(theme.fg1)
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.dock_pill_hover))
+        .on_click(move |_ev, window, cx| {
             window.dispatch_action(Box::new(StepForward), cx);
             if let Some(cb) = &step_fwd_cb {
                 cb(StageEvent::StepFrame(1));
             }
-        },
-    );
-
-    let loop_cb = on_event.cloned();
-    let loop_btn = compact_button(
-        "stage-quality",
-        if state.stage_full_quality { "Full" } else { "Draft" },
-        state.stage_full_quality,
-        theme,
-    )
-    .on_click(move |_ev, _window, _cx| {
-        if let Some(cb) = &loop_cb {
-            cb(StageEvent::ToggleLoop);
-        }
-    });
-
-    let safe_cb = on_event.cloned();
-    let safe_btn = compact_button("stage-safe", "Safe", show_safe_area, theme).on_click(
-        move |_ev, _window, _cx| {
-            if let Some(cb) = &safe_cb {
-                cb(StageEvent::ToggleSafeArea);
-            }
-        },
-    );
-
-    let grid_cb = on_event.cloned();
-    let grid_btn = compact_button("stage-grid", "Grid", show_grid, theme).on_click(
-        move |_ev, _window, _cx| {
-            if let Some(cb) = &grid_cb {
-                cb(StageEvent::ToggleGrid);
-            }
-        },
-    );
-
-    let bounds_cb = on_event.cloned();
-    let bounds_btn = compact_button("stage-bounds", "Boxes", show_bounds, theme).on_click(
-        move |_ev, _window, _cx| {
-            if let Some(cb) = &bounds_cb {
-                cb(StageEvent::ToggleBounds);
-            }
-        },
-    );
-
-    let note_cb = on_event.cloned();
-    let note_btn = compact_button("stage-note", "Note", false, theme).on_click(
-        move |_ev, _window, _cx| {
-            if let Some(cb) = &note_cb {
-                cb(StageEvent::AddFrameNote);
-            }
-        },
-    );
-
-    let good_cb = on_event.cloned();
-    let good_btn = compact_button("stage-good", "Good", false, theme).on_click(
-        move |_ev, _window, _cx| {
-            if let Some(cb) = &good_cb {
-                cb(StageEvent::MarkGoodFrame);
-            }
-        },
-    );
-
-    let bad_cb = on_event.cloned();
-    let bad_btn = compact_button("stage-bad", "Bad", false, theme).on_click(
-        move |_ev, _window, _cx| {
-            if let Some(cb) = &bad_cb {
-                cb(StageEvent::MarkBadFrame);
-            }
-        },
-    );
+        })
+        .child("›");
 
     let timecode = div()
         .px(px(6.0))
@@ -1022,68 +1043,266 @@ pub fn render_stage_transport_with_options(
         .items_center()
         .gap(px(4.0))
         .font_family(fonts.mono.clone())
-        .text_size(px(Geometry::TEXT_MONO_CLOCK))
+        .text_size(px(12.0))
         .whitespace_nowrap()
         .child(div().text_color(theme.fg0).child(current_tc))
         .child(div().text_color(theme.fg2).child("/"))
         .child(div().text_color(theme.fg1).child(total_tc));
 
-    let mut left_cluster = div()
+    // Backlit sea-glass `Lock <time>` / `Locked <time>` crystal action
+    let lock_cb = on_event.cloned();
+    let lock_label = if beat_locked {
+        format!("Locked {beat_time_short}")
+    } else {
+        format!("Lock {beat_time_short}")
+    };
+    let lock_btn = div()
+        .id("stage-lock-beat")
+        .h(px(32.0))
+        .px(px(12.0))
+        .rounded(px(999.0))
+        .bg(linear_gradient(
+            180.0,
+            linear_color_stop(
+                if beat_locked {
+                    theme.lock_top
+                } else {
+                    theme.glass_top
+                },
+                0.0,
+            ),
+            linear_color_stop(
+                if beat_locked {
+                    theme.lock_bottom
+                } else {
+                    theme.glass_bottom
+                },
+                1.0,
+            ),
+        ))
+        .border_1()
+        .border_color(if beat_locked {
+            theme.lock_rim
+        } else {
+            theme.glass_rim
+        })
+        .shadow(glass_shadows(
+            Some(if beat_locked {
+                theme.lock_glow
+            } else {
+                theme.lock_glow.opacity(0.35)
+            }),
+            false,
+            theme,
+        ))
+        .text_color(if beat_locked {
+            theme.lock_ink
+        } else {
+            theme.fg0
+        })
+        .text_size(px(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(Geometry::GAP))
+        .gap(px(6.0))
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.94))
+        .active(|s| s.opacity(0.82))
+        .on_click(move |_ev, _window, _cx| {
+            if let Some(cb) = &lock_cb {
+                cb(StageEvent::ToggleLockBeat);
+            }
+        })
+        .child(lock_clamp_mark(
+            if beat_locked {
+                theme.lock_ink
+            } else {
+                theme.ok
+            },
+            beat_locked,
+        ))
+        .child(lock_label);
+
+    // Warm tungsten `Redo beat` crystal trigger opening the 1-tap Redo popover
+    let redo_cb = on_event.cloned();
+    let redo_open = state.redo_popover_open;
+    let redo_btn = div()
+        .id("stage-redo-beat")
+        .h(px(32.0))
+        .px(px(12.0))
+        .rounded(px(999.0))
+        .bg(linear_gradient(
+            180.0,
+            linear_color_stop(
+                if redo_open {
+                    theme.redo_top
+                } else {
+                    theme.glass_top
+                },
+                0.0,
+            ),
+            linear_color_stop(
+                if redo_open {
+                    theme.redo_bottom
+                } else {
+                    theme.glass_bottom
+                },
+                1.0,
+            ),
+        ))
+        .border_1()
+        .border_color(if redo_open {
+            theme.redo_rim
+        } else {
+            theme.glass_rim
+        })
+        .shadow(glass_shadows(
+            Some(if redo_open {
+                theme.redo_glow
+            } else {
+                theme.redo_glow.opacity(0.32)
+            }),
+            false,
+            theme,
+        ))
+        .text_color(if redo_open {
+            theme.redo_ink
+        } else {
+            theme.fg0
+        })
+        .text_size(px(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.94))
+        .active(|s| s.opacity(0.82))
+        .on_click(move |_ev, _window, _cx| {
+            if let Some(cb) = &redo_cb {
+                cb(StageEvent::ToggleRedoPopover);
+            }
+        })
+        .child(redo_prism_mark(if redo_open {
+            theme.redo_ink
+        } else {
+            theme.needs_orange
+        }))
+        .child("Redo beat");
+
+    let left_pod = liquid_glass_pod(theme, 999.0)
+        .h(px(40.0))
+        .px(px(4.0))
+        .pr(px(10.0))
+        .gap(px(4.0))
         .child(play_btn)
         .child(timecode)
         .child(step_back_btn)
         .child(step_fwd_btn);
 
-    if width >= 540.0 {
-        left_cluster = left_cluster.child(loop_btn);
-    }
-
-    let mut right_cluster = div()
+    let mut right_actions = div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(Geometry::GAP));
+        .gap(px(8.0));
 
-    if width >= 720.0 {
-        right_cluster = right_cluster
-            .child(safe_btn)
-            .child(grid_btn)
-            .child(bounds_btn);
-    }
-
-    right_cluster = right_cluster.child(note_btn);
-
-    if width >= 500.0 {
-        right_cluster = right_cluster.child(good_btn).child(bad_btn);
+    if width >= 460.0 {
+        right_actions = right_actions.child(lock_btn).child(redo_btn);
     }
 
     div()
         .w(px(width))
         .h(px(row_h))
+        .pt(px(4.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .child(left_pod)
+        .child(right_actions)
+}
+
+/// 1-Tap Redo Liquid Glass Popover rising smoothly above `Redo beat`.
+fn render_redo_popover(
+    state: &AppState,
+    theme: &KinoTheme,
+    progress: f32,
+    on_event: Option<&StageEventHandler>,
+) -> Div {
+    let t = progress.clamp(0.0, 1.0);
+    let ts = format_short_time(state.playhead_secs);
+    let reasons = ["Off beat", "Too slow", "Wrong vibe", "New take"];
+
+    let mut chips = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0));
+
+    for (idx, reason) in reasons.iter().enumerate() {
+        let cb = on_event.cloned();
+        let text = (*reason).to_string();
+        chips = chips.child(
+            crystal_button(
+                ("stage-redo-reason", idx),
+                *reason,
+                CrystalTone::Neutral,
+                30.0,
+                theme,
+            )
+            .px(px(11.0))
+            .on_click(move |_, _, _| {
+                if let Some(h) = &cb {
+                    h(StageEvent::RedoWithReason(text.clone()));
+                }
+            }),
+        );
+    }
+
+    let say_cb = on_event.cloned();
+    chips = chips.child(
+        crystal_button(
+            "stage-redo-say-why",
+            "Say why...",
+            CrystalTone::Amber,
+            30.0,
+            theme,
+        )
+        .px(px(12.0))
+        .on_click(move |_, _, _| {
+            if let Some(h) = &say_cb {
+                h(StageEvent::RedoSayWhy);
+            }
+        }),
+    );
+
+    liquid_glass_sheet(theme, 18.0)
+        .absolute()
+        .right(px(0.0))
+        .bottom(px(94.0 + (1.0 - t) * 8.0))
+        .opacity(t)
+        .p(px(12.0))
         .flex()
         .flex_col()
-        .justify_between()
-        .child(hairline_divider(false, true, theme))
+        .gap(px(8.0))
         .child(
             div()
-                .flex_1()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(left_cluster)
-                .child(right_cluster),
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.fg0)
+                .child(format!("Redo around {ts}")),
         )
+        .child(chips)
 }
 
 /// Builds the inline right-edge button(s) inside `voice_banner` (`Cancel` during render,
-/// `Release` during hold, `Undo` / `Cancel` during inline confirm, or quiet `Undo`).
+/// `Resume` during pause, `Undo` / `Cancel` during inline confirm, or quiet `Undo`).
 pub fn build_voice_trailing(
     state: &AppState,
     theme: &KinoTheme,
@@ -1103,27 +1322,37 @@ pub fn build_voice_trailing(
 
     if state.held {
         let cb = on_event.cloned();
-        let btn = yellow_button("voice-release-hold", "Release", false, theme).on_click(
-            move |_ev, _window, _cx| {
-                if let Some(handler) = &cb {
-                    handler(StageEvent::ReleaseHold);
-                }
-            },
-        );
+        let btn = crystal_button(
+            "voice-release-hold",
+            "Resume agent",
+            CrystalTone::Amber,
+            Geometry::BTN_COMPACT_H,
+            theme,
+        )
+        .on_click(move |_ev, _window, _cx| {
+            if let Some(handler) = &cb {
+                handler(StageEvent::ReleaseHold);
+            }
+        });
         return Some(btn.into_any_element());
     }
 
     if state.voice.inline_confirm_prompt.is_some() {
         let confirm_cb = on_event.cloned();
         let cancel_cb = on_event.cloned();
-        let confirm_btn = yellow_button("voice-confirm-undo", "Undo", false, theme).on_click(
-            move |_ev, window, cx| {
-                window.dispatch_action(Box::new(UndoTurn), cx);
-                if let Some(handler) = &confirm_cb {
-                    handler(StageEvent::ConfirmUndo);
-                }
-            },
-        );
+        let confirm_btn = crystal_button(
+            "voice-confirm-undo",
+            "Undo",
+            CrystalTone::Amber,
+            Geometry::BTN_COMPACT_H,
+            theme,
+        )
+        .on_click(move |_ev, window, cx| {
+            window.dispatch_action(Box::new(UndoTurn), cx);
+            if let Some(handler) = &confirm_cb {
+                handler(StageEvent::ConfirmUndo);
+            }
+        });
         let cancel_btn = compact_button("voice-cancel-undo", "Cancel", false, theme).on_click(
             move |_ev, _window, _cx| {
                 if let Some(handler) = &cancel_cb {

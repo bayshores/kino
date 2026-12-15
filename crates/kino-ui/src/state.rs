@@ -340,10 +340,10 @@ impl DockLayout {
 
     pub fn cta_label(self) -> &'static str {
         match self {
-            Self::TahoeGlass => "Make it",
+            Self::TahoeGlass => "Start",
             Self::SplitIslands => "Roll",
             Self::TwoTierConsole => "Start",
-            Self::SculptedCradle => "Go",
+            Self::SculptedCradle => "Begin",
             Self::WhisperRail => "Roll",
         }
     }
@@ -383,7 +383,7 @@ pub const STAGE_THEMES: [StageThemeMeta; 12] = [
         name: "Long Shutter",
         tagline: "make it move.",
         placeholder: "name the motion, pace, or drop a track to cut to...",
-        cta: "Make it",
+        cta: "Start",
         default_dock: DockLayout::SplitIslands,
         left_aligned: false,
         accent_hex: 0xbec9dc,
@@ -431,7 +431,7 @@ pub const STAGE_THEMES: [StageThemeMeta; 12] = [
         name: "Studio Glass",
         tagline: "say the vision.",
         placeholder: "describe the shots, rhythm, or drop reference clips...",
-        cta: "Make it",
+        cta: "Start",
         default_dock: DockLayout::TahoeGlass,
         left_aligned: false,
         accent_hex: 0xa7bed6,
@@ -1045,6 +1045,12 @@ pub struct AppState {
     pub recording_elapsed_secs: u64,
     pub stage_notes: Vec<PinnedStageNote>,
     pub reactions: Vec<ReactionMark>,
+    #[serde(default)]
+    pub locked_beats: Vec<f64>,
+    #[serde(default)]
+    pub redo_popover_open: bool,
+    #[serde(default)]
+    pub home_vault_open: bool,
     pub needs_items: Vec<NeedsItem>,
     pub viewer_comments: Vec<ViewerComment>,
     pub unread_changes_count: usize,
@@ -1056,6 +1062,12 @@ pub struct AppState {
     pub selected_project_index: usize,
     pub studio_query: String,
     pub studio_in_video_only: bool,
+    #[serde(default)]
+    pub studio_category: String,
+    #[serde(default)]
+    pub studio_selected_id: Option<String>,
+    #[serde(default)]
+    pub studio_speed_pct: u16,
     pub studio_picks: Vec<String>,
     pub studio_picker_open: bool,
     pub studio_library: Vec<StudioLibraryItem>,
@@ -1093,6 +1105,30 @@ impl AppState {
     /// Returns the active Stage Theme metadata.
     pub fn active_stage_theme(&self) -> &'static StageThemeMeta {
         stage_theme_by_id(&self.settings.stage_theme_id)
+    }
+
+    /// Returns `true` if a beat lock exists within `0.15s` of `secs`.
+    pub fn is_beat_locked_near(&self, secs: f64) -> bool {
+        self.locked_beats
+            .iter()
+            .any(|t| (*t - secs).abs() <= 0.15)
+    }
+
+    /// Toggles a beat lock near `secs`. Returns `true` when locked, `false` when unlocked.
+    pub fn toggle_lock_beat(&mut self, secs: f64) -> bool {
+        let clamped = secs.max(0.0);
+        if let Some(pos) = self
+            .locked_beats
+            .iter()
+            .position(|t| (*t - clamped).abs() <= 0.15)
+        {
+            self.locked_beats.remove(pos);
+            false
+        } else {
+            self.locked_beats.push(clamped);
+            self.locked_beats.sort_by(|a, b| a.total_cmp(b));
+            true
+        }
     }
 
     /// Minimal empty 1-second project fixture (verifies empty sections are completely omitted).
@@ -1171,6 +1207,9 @@ impl AppState {
             recording_elapsed_secs: 0,
             stage_notes: Vec::new(),
             reactions: Vec::new(),
+            locked_beats: Vec::new(),
+            redo_popover_open: false,
+            home_vault_open: false,
             needs_items: Vec::new(),
             viewer_comments: Vec::new(),
             unread_changes_count: 0,
@@ -1180,6 +1219,9 @@ impl AppState {
             selected_project_index: 0,
             studio_query: String::new(),
             studio_in_video_only: false,
+            studio_category: "All".to_string(),
+            studio_selected_id: Some("lib-3d".to_string()),
+            studio_speed_pct: 100,
             studio_picks: Vec::new(),
             studio_picker_open: false,
             studio_library: default_studio_library(),
@@ -1210,6 +1252,7 @@ impl AppState {
         let mut state = Self::demo_empty_1s();
         state.project = project.clone();
         state.playhead_secs = 4.2;
+        state.locked_beats = vec![1.5, 4.2, 10.0];
         state.brief_summary =
             "Crisp 18-second product teaser cut to a 120 BPM pulse with clean kinetic typography."
                 .to_string();
@@ -1699,5 +1742,38 @@ mod tests {
         assert_eq!(format_timecode(0.0, 30), "0:00.00");
         assert_eq!(format_timecode(4.5, 30), "0:04.15");
         assert_eq!(format_short_time(74.0), "1:14");
+    }
+
+    #[test]
+    fn ui_source_files_contain_no_third_party_trademark_labels() {
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let banned = [
+            "\"Rive animation\"",
+            "\"Rive anim\"",
+            "Rive graphic",
+            "Rive vector",
+            "After Effects",
+            "Premiere Pro",
+            "Final Cut",
+            "CapCut",
+            "DaVinci Resolve",
+        ];
+        for entry in std::fs::read_dir(&src_dir).expect("read kino-ui src dir") {
+            let path = entry.expect("dir entry").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            if path.file_name().and_then(|n| n.to_str()) == Some("state.rs") {
+                continue;
+            }
+            let content = std::fs::read_to_string(&path).expect("read rs file");
+            for term in banned {
+                assert!(
+                    !content.contains(term),
+                    "trademark label {term:?} found in {}",
+                    path.display()
+                );
+            }
+        }
     }
 }

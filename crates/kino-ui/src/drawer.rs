@@ -6,19 +6,22 @@
 //! - Strictly omits every empty section inside `Project` (never draws a heading over empty text).
 //! - No duplicate Render button inside `Project`.
 
-use gpui::{AnyElement, App, Div, FontWeight, SharedString, Window, div, hsla, prelude::*, px};
+use gpui::{
+    AnyElement, App, Div, FontWeight, SharedString, Window, div, linear_color_stop,
+    linear_gradient, prelude::*, px,
+};
 
 use crate::components::{
-    ChipTone, badge_chip, compact_button, hairline_divider, segment_item, segmented_control,
-    solid_button,
+    ChipTone, CrystalTone, badge_chip, compact_button, crystal_button, glass_shadows,
+    hairline_divider, liquid_glass_sheet, machined_well, segment_item, segmented_control,
 };
-use crate::input::{input_border_color, render_editable_multiline};
+use crate::input::render_editable_multiline;
 use crate::state::{
     ActivityTurn, AppState, ChatMessage, CheckSeverity, CrewMember, DrawerTab, InspectedFrame,
     MediaItem, NeedsItem, QualityCheck, RenderRecord, StopCheckpoint, ToggleDrawer, ToolCallItem,
     UndoTurn, ViewerComment, format_agent_label, format_short_time,
 };
-use crate::theme::{BundledFonts, Geometry, KinoTheme};
+use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode};
 
 /// Live interactive composer state passed into `render_drawer_with`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -100,14 +103,10 @@ where
         DrawerTab::Project => render_project_view(state, theme, fonts, on_event.clone()),
     };
 
-    let mut shell = div()
+    let mut shell = liquid_glass_sheet(theme, 20.0)
         .w_full()
         .h_full()
         .min_h(px(0.0))
-        .rounded(px(Geometry::RADIUS_CARD))
-        .bg(theme.bg0)
-        .border_1()
-        .border_color(theme.line)
         .flex()
         .flex_col()
         .overflow_hidden()
@@ -308,49 +307,41 @@ where
 
     let mut bar = div()
         .w_full()
-        .h(px(Geometry::DRAWER_TAB_BAR_H))
+        .h(px(44.0))
         .flex_shrink_0()
-        .px(px(6.0))
-        .bg(theme.well)
-        .border_b_1()
-        .border_color(theme.line)
+        .px(px(12.0))
+        .pt(px(8.0))
+        .pb(px(4.0))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0));
+        .justify_between();
+
+    let mut seg_well = machined_well(theme, 999.0)
+        .w_full()
+        .h(px(32.0))
+        .p(px(3.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(2.0));
 
     for tab in DrawerTab::ALL {
         let active = state.drawer_tab == tab;
-        let bg = if active {
-            theme.dock_pill_active
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.0)
-        };
-        let border = if active {
-            theme.cta_sapphire_border
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.0)
-        };
-        let fg = if active { theme.fg0 } else { theme.fg_mid };
-        let hover_bg = if active {
-            theme.dock_pill_active
-        } else {
-            theme.dock_pill_bg
-        };
+        let fg = if active { theme.fg0 } else { theme.fg1 };
         let on_tab = on_event.clone();
 
         let mut chip = div()
             .id(SharedString::from(format!("drawer-tab-{}", tab.label())))
-            .h(px(Geometry::DRAWER_TAB_CHIP_H))
+            .flex_1()
+            .h_full()
             .px(px(10.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(border)
+            .rounded(px(999.0))
             .flex()
             .flex_row()
             .items_center()
+            .justify_center()
             .gap(px(Geometry::GAP))
-            .bg(bg)
             .text_color(fg)
             .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
             .font_weight(if active {
@@ -360,7 +351,20 @@ where
             })
             .whitespace_nowrap()
             .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
+            .when(active, |el| {
+                el.bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(theme.glass_top, 0.0),
+                    linear_color_stop(theme.glass_bottom, 1.0),
+                ))
+                .border_1()
+                .border_color(theme.glass_rim)
+                .shadow(glass_shadows(Some(theme.sapphire_glow.opacity(0.4)), false, theme))
+            })
+            .when(!active, |el| {
+                let hover_bg = theme.dock_pill_bg;
+                el.hover(move |s| s.bg(hover_bg))
+            })
             .on_click(move |_, window, cx| on_tab(DrawerEvent::SelectTab(tab), window, cx))
             .child(tab.label());
 
@@ -380,9 +384,10 @@ where
             ));
         }
 
-        bar = bar.child(chip);
+        seg_well = seg_well.child(chip);
     }
 
+    bar = bar.child(seg_well);
     bar
 }
 
@@ -404,9 +409,9 @@ where
     let agent_label = format_agent_label(0, state.crew.len().max(1));
 
     let status_chip = if state.held {
-        badge_chip("Held", ChipTone::Yellow, theme, fonts)
+        badge_chip("Paused", ChipTone::Yellow, theme, fonts)
     } else if any_working {
-        badge_chip("Working", ChipTone::Yellow, theme, fonts)
+        badge_chip("Working", ChipTone::Neutral, theme, fonts)
     } else {
         badge_chip("Ready", ChipTone::Ok, theme, fonts)
     };
@@ -450,8 +455,6 @@ where
         .flex_shrink_0()
         .px(px(Geometry::INSET))
         .py(px(8.0))
-        .border_b_1()
-        .border_color(theme.line_soft)
         .flex()
         .flex_row()
         .items_center()
@@ -559,18 +562,34 @@ where
         );
 
     if let Some(secs) = msg.frame_time_secs {
-        let tone = if msg.is_frame_note {
-            ChipTone::Yellow
-        } else {
-            ChipTone::Neutral
-        };
         let on_seek = on_event;
+        let chip = if msg.is_frame_note {
+            div()
+                .px(px(8.0))
+                .py(px(2.0))
+                .rounded(px(Geometry::RADIUS_PILL))
+                .bg(theme.sapphire_glow.opacity(0.65))
+                .border_1()
+                .border_color(theme.sapphire_rim)
+                .font_family(fonts.mono.clone())
+                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if theme.mode == ThemeMode::Dark {
+                    theme.sapphire_ink
+                } else {
+                    theme.accent
+                })
+                .whitespace_nowrap()
+                .child(format_short_time(secs))
+        } else {
+            badge_chip(format_short_time(secs), ChipTone::Neutral, theme, fonts)
+        };
         left_meta = left_meta.child(
             div()
                 .id(SharedString::from(format!("chat-time-{}", msg.id)))
                 .cursor_pointer()
                 .on_click(move |_, window, cx| on_seek(DrawerEvent::SeekToTime(secs), window, cx))
-                .child(badge_chip(format_short_time(secs), tone, theme, fonts)),
+                .child(chip),
         );
     }
 
@@ -590,19 +609,18 @@ where
                 .child(msg.timestamp_label.clone()),
         );
 
-    let mut card = div()
-        .w_full()
-        .pb(px(10.0))
-        .border_b_1()
-        .border_color(theme.line_soft)
+    // Non-ChatGPT Director Notes turn (F4 luminous sapphire bar for user, F9 cue-sheet for agent)
+    let mut inner = div()
+        .flex_1()
+        .min_w(px(0.0))
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(px(5.0))
         .child(meta_row)
         .child(
             div()
                 .text_size(px(Geometry::TEXT_BODY))
-                .text_color(theme.fg0)
+                .text_color(if msg.is_user { theme.fg0 } else { theme.fg_mid })
                 .child(msg.text.clone()),
         );
 
@@ -617,52 +635,74 @@ where
 
         let mut steps_box = div()
             .w_full()
-            .mt(px(2.0))
-            .pl(px(10.0))
-            .py(px(4.0))
-            .border_l_1()
-            .border_color(theme.line)
+            .mt(px(4.0))
+            .p(px(10.0))
+            .rounded(px(12.0))
+            .bg(theme.metal_top.opacity(0.65))
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(px(5.0))
             .child(
                 div()
-                    .font_family(fonts.mono.clone())
-                    .text_size(px(Geometry::TEXT_MONO_CHIP))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.fg1)
                     .child(summary),
             );
 
         for step in &msg.work_steps {
-            let dot = if step.done { theme.ok } else { theme.yellow };
+            let bar_col = if step.done { theme.ok } else { theme.accent };
             steps_box = steps_box.child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(Geometry::GAP))
-                    .child(div().w(px(8.0)).h(px(3.0)).rounded(px(999.0)).bg(dot))
+                    .gap(px(7.0))
+                    .child(div().w(px(10.0)).h(px(2.5)).rounded(px(999.0)).bg(bar_col))
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.0))
-                            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                            .text_size(px(12.0))
                             .text_color(theme.fg_mid)
                             .child(step.summary.clone()),
                     ),
             );
         }
 
-        card = card.child(steps_box);
+        inner = inner.child(steps_box);
     }
 
-    card
+    if msg.is_user {
+        div()
+            .w_full()
+            .py(px(6.0))
+            .flex()
+            .flex_row()
+            .items_stretch()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .w(px(2.5))
+                    .rounded(px(999.0))
+                    .bg(theme.accent)
+                    .flex_shrink_0(),
+            )
+            .child(inner)
+    } else {
+        div()
+            .w_full()
+            .py(px(6.0))
+            .flex()
+            .flex_col()
+            .child(inner)
+    }
 }
 
 fn render_chat_composer<F>(
     state: &AppState,
     theme: &KinoTheme,
-    fonts: &BundledFonts,
+    _fonts: &BundledFonts,
     input: DrawerInputState<'_>,
     on_event: F,
 ) -> Div
@@ -679,10 +719,7 @@ where
     let mut composer = div()
         .w_full()
         .flex_shrink_0()
-        .p(px(10.0))
-        .bg(theme.well)
-        .border_t_1()
-        .border_color(theme.line)
+        .p(px(12.0))
         .flex()
         .flex_col()
         .gap(px(8.0));
@@ -693,7 +730,7 @@ where
             ("Hand-drawn", "Add a hand-drawn ink illustration or sketch"),
             ("Screen rec", "Frame a screen recording with zoom and callouts"),
             ("Cut-out", "Cut out the subject and put typography behind them"),
-            ("Rive anim", "Add an interactive animated Rive graphic (.riv)"),
+            ("Vector motion", "Add an interactive animated vector graphic (.riv)"),
             ("Color grade", "Apply a film color grade (.cube LUT)"),
             ("Kinetic text", "Add kinetic typography titles synced to the beat"),
             ("Sound bed", "Add a music bed and punchy sound effects"),
@@ -753,88 +790,92 @@ where
         composer = composer.child(grid);
     }
 
-    composer
-        .child(
-            div()
-                .id("chat-composer-input")
-                .w_full()
-                .min_h(px(48.0))
-                .max_h(px(140.0))
-                .px(px(10.0))
-                .py(px(8.0))
-                .rounded(px(10.0))
-                .bg(theme.bg0)
-                .border_1()
-                .border_color(input_border_color(input.composer_focused, theme))
-                .flex()
-                .flex_col()
-                .justify_center()
-                .cursor_text()
-                .on_click(move |_, window, cx| on_focus(DrawerEvent::FocusComposer, window, cx))
-                .child(render_editable_multiline(
-                    input.composer_text,
-                    "Tell the agent what to change... (Shift+Enter for new line)",
-                    input.composer_focused,
-                    theme.fg2,
-                    theme.fg0,
-                    theme,
-                )),
-        )
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(Geometry::GAP))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(Geometry::GAP))
-                        .child(
-                            compact_button(
-                                "chat-studio-picker",
-                                "+ Studio",
-                                state.studio_picker_open,
-                                theme,
+    // D5 Machined brushed-metal chat composer cradle
+    composer.child(
+        machined_well(theme, 16.0)
+            .w_full()
+            .p(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .id("chat-composer-input")
+                    .w_full()
+                    .min_h(px(46.0))
+                    .max_h(px(136.0))
+                    .px(px(4.0))
+                    .py(px(2.0))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .cursor_text()
+                    .on_click(move |_, window, cx| on_focus(DrawerEvent::FocusComposer, window, cx))
+                    .child(render_editable_multiline(
+                        input.composer_text,
+                        "Direct the next edit, or tag a beat...",
+                        input.composer_focused,
+                        theme.fg2,
+                        theme.fg0,
+                        theme,
+                    )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(Geometry::GAP))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(Geometry::GAP))
+                            .child(
+                                compact_button(
+                                    "chat-studio-picker",
+                                    "Studio",
+                                    state.studio_picker_open,
+                                    theme,
+                                )
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .on_click(move |_, window, cx| {
+                                    on_toggle_picker(DrawerEvent::ToggleStudioPicker, window, cx);
+                                }),
                             )
-                            .on_click(move |_, window, cx| {
-                                on_toggle_picker(DrawerEvent::ToggleStudioPicker, window, cx);
-                            }),
+                            .child(
+                                compact_button(
+                                    "chat-comment-frame",
+                                    format!("At {frame_label}"),
+                                    input.comment_on_frame,
+                                    theme,
+                                )
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .on_click(move |_, window, cx| {
+                                    on_comment(DrawerEvent::ToggleCommentOnFrame, window, cx);
+                                }),
+                            ),
+                    )
+                    .child(
+                        crystal_button(
+                            "chat-send",
+                            "Send",
+                            CrystalTone::Sapphire,
+                            30.0,
+                            theme,
                         )
-                        .child(
-                            compact_button(
-                                "chat-comment-frame",
-                                "Comment on frame",
-                                input.comment_on_frame,
-                                theme,
-                            )
-                            .on_click(move |_, window, cx| {
-                                on_comment(DrawerEvent::ToggleCommentOnFrame, window, cx);
-                            })
-                            .child(badge_chip(
-                                frame_label,
-                                if input.comment_on_frame {
-                                    ChipTone::Yellow
-                                } else {
-                                    ChipTone::Neutral
-                                },
-                                theme,
-                                fonts,
-                            )),
-                        ),
-                )
-                .child(
-                    solid_button("chat-send", "Send", false, theme)
-                        .h(px(Geometry::BTN_COMPACT_H))
+                        .px(px(14.0))
                         .on_click(move |_, window, cx| {
                             on_send(DrawerEvent::SendChat, window, cx);
                         }),
-                ),
-        )
+                    ),
+            ),
+    )
 }
 
 // ============================================================================
@@ -862,8 +903,6 @@ where
         .flex_shrink_0()
         .px(px(Geometry::INSET))
         .py(px(8.0))
-        .border_b_1()
-        .border_color(theme.line_soft)
         .flex()
         .flex_row()
         .items_center()
@@ -945,36 +984,23 @@ where
     let mut strip = div()
         .w_full()
         .flex_shrink_0()
-        .bg(theme.well)
-        .border_b_1()
-        .border_color(theme.line)
+        .px(px(12.0))
+        .pt(px(8.0))
+        .pb(px(4.0))
         .flex()
-        .flex_col();
+        .flex_col()
+        .gap(px(6.0));
 
-    for (idx, member) in crew.iter().enumerate() {
+    for member in crew {
         let label = format_agent_label(member.index, total);
         let hold_id = SharedString::from(format!("crew-hold-{}", member.id));
         let member_id_hold = member.id.clone();
         let on_hold = on_event.clone();
         let hold_btn = if member.held {
-            div()
-                .id(hold_id)
-                .h(px(Geometry::BTN_COMPACT_H))
+            crystal_button(hold_id, "Paused", CrystalTone::Amber, Geometry::BTN_COMPACT_H, theme)
                 .px(px(10.0))
-                .rounded(px(9.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme.yellow)
-                .border_1()
-                .border_color(theme.yellow)
-                .text_color(theme.on_yellow)
-                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                .font_weight(FontWeight::SEMIBOLD)
-                .cursor_pointer()
-                .child("Hold")
         } else {
-            compact_button(hold_id, "Hold", false, theme)
+            compact_button(hold_id, "Pause", false, theme)
         }
         .on_click(move |_, window, cx| {
             on_hold(DrawerEvent::CrewHold(member_id_hold.clone()), window, cx);
@@ -1017,10 +1043,10 @@ where
             );
         }
 
-        let mut row = div()
+        let row = machined_well(theme, 12.0)
             .w_full()
             .min_h(px(Geometry::ACTIVITY_ROW_MIN_H))
-            .px(px(Geometry::INSET))
+            .px(px(10.0))
             .py(px(6.0))
             .flex()
             .flex_row()
@@ -1054,10 +1080,6 @@ where
                     ),
             )
             .child(actions);
-
-        if idx + 1 < total {
-            row = row.border_b_1().border_color(theme.line_soft);
-        }
 
         strip = strip.child(row);
     }

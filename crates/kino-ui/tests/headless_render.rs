@@ -77,6 +77,27 @@ fn main() {
             800,
         ),
         (
+            "home-vault-open",
+            {
+                let mut s = AppState::demo_new_video(DockLayout::TahoeGlass);
+                s.home_vault_open = true;
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "stage-redo-popover",
+            {
+                let mut s = AppState::demo_populated();
+                s.redo_popover_open = true;
+                s.locked_beats = vec![1.5, 4.2];
+                s
+            },
+            1440,
+            900,
+        ),
+        (
             "new-video-whisper",
             AppState::demo_new_video(DockLayout::WhisperRail),
             1280,

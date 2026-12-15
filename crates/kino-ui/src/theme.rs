@@ -271,6 +271,32 @@ pub struct KinoTheme {
     pub stage_plain_bg: Hsla,
     pub needs_orange: Hsla,
     pub on_needs_orange: Hsla,
+
+    // Tahoe Liquid Glass & Brushed Obsidian Metal (v3 material system)
+    pub glass_top: Hsla,
+    pub glass_bottom: Hsla,
+    pub glass_rim: Hsla,
+    pub glass_specular: Hsla,
+    pub glass_shadow: Hsla,
+    pub metal_top: Hsla,
+    pub metal_bottom: Hsla,
+    pub metal_rim: Hsla,
+    pub metal_inset: Hsla,
+    pub sapphire_top: Hsla,
+    pub sapphire_bottom: Hsla,
+    pub sapphire_rim: Hsla,
+    pub sapphire_glow: Hsla,
+    pub sapphire_ink: Hsla,
+    pub lock_top: Hsla,
+    pub lock_bottom: Hsla,
+    pub lock_rim: Hsla,
+    pub lock_glow: Hsla,
+    pub lock_ink: Hsla,
+    pub redo_top: Hsla,
+    pub redo_bottom: Hsla,
+    pub redo_rim: Hsla,
+    pub redo_glow: Hsla,
+    pub redo_ink: Hsla,
 }
 
 impl KinoTheme {
@@ -346,24 +372,24 @@ impl KinoTheme {
                 Self {
                     mode,
                     reduce_transparency,
-                    bg0: hex(0x090b0f),
+                    bg0: hex(0x06070b),
                     well,
                     bg1,
-                    bg2: hex(0x1c2230),
+                    bg2: hex(0x181d29),
                     line,
                     line_soft,
-                    fg0: hex(0xf2f4f8),
-                    fg_mid: hex(0xc2c8d4),
-                    fg1: hex(0x8b93a3),
-                    fg2: hex(0x636b7a),
+                    fg0: hex(0xf3f5f9),
+                    fg_mid: hex(0xc4cad6),
+                    fg1: hex(0x8891a2),
+                    fg2: hex(0x5e6778),
                     yellow,
-                    accent: hex(0x7aa4d6),
-                    on_accent: hex(0xf6f9fe),
+                    accent: hex(0x58b2ff),
+                    on_accent: hex(0xf7fafe),
                     voice: yellow,
                     voice_bg: hsla(0.0, 0.0, 0.0, 0.0),
-                    solid: hex(0x274d7a),
-                    on_solid: hex(0xf6f9fe),
-                    ok: hex(0x6fd3a0),
+                    solid: hex(0x1f4978),
+                    on_solid: hex(0xf7fafe),
+                    ok: hex(0x48dca8),
                     err: hex(0xff5b4f),
                     rec,
                     on_rec,
@@ -382,86 +408,126 @@ impl KinoTheme {
                     dock_pill_bg,
                     dock_pill_hover,
                     dock_pill_active,
-                    dock_ink: hex(0xf2f4f8),
+                    dock_ink: hex(0xf3f5f9),
                     dock_ink_mid: hexa(0xeef2f8cc),
                     dock_ink_muted: hexa(0xd6deeb8c),
-                    cta_sapphire_bg: hex(0x274d7a),
-                    cta_sapphire_border: hexa(0x9bc4f266),
+                    cta_sapphire_bg: hex(0x1c3f6b),
+                    cta_sapphire_border: hexa(0x7ac0ff73),
                     cta_sapphire_fg: hex(0xf6f9fe),
-                    cta_mercury_bg: hex(0x2a303a),
-                    cta_mercury_border: hexa(0xd2dce84d),
+                    cta_mercury_bg: hex(0x232934),
+                    cta_mercury_border: hexa(0xd2dce852),
                     cta_mercury_fg: hex(0xf4f6fa),
-                    cta_cobalt_bg: hex(0x20406a),
-                    cta_cobalt_border: hexa(0x8bb6ea5c),
+                    cta_cobalt_bg: hex(0x193860),
+                    cta_cobalt_border: hexa(0x8bb6ea66),
                     cta_cobalt_fg: hex(0xf5f8fd),
-                    cta_obsidian_bg: hex(0x1f232b),
-                    cta_obsidian_border: hexa(0xffffff2e),
+                    cta_obsidian_bg: hex(0x191d25),
+                    cta_obsidian_border: hexa(0xffffff33),
                     cta_obsidian_fg: hex(0xf2f4f8),
-                    cta_slate_bg: hex(0x2b3648),
-                    cta_slate_border: hexa(0xa8bdd84d),
+                    cta_slate_bg: hex(0x232e3f),
+                    cta_slate_border: hexa(0xa8bdd854),
                     cta_slate_fg: hex(0xf4f7fb),
-                    stage_plain_bg: hex(0x0b0d11),
-                    needs_orange: hex(0xd96b27),
-                    on_needs_orange: hex(0xffffff),
+                    stage_plain_bg: hex(0x06070b),
+                    needs_orange: hex(0xf2a149),
+                    on_needs_orange: hex(0x121212),
+                    glass_top: if reduce_transparency {
+                        hex(0x151923)
+                    } else {
+                        hexa(0x1b2130cc)
+                    },
+                    glass_bottom: if reduce_transparency {
+                        hex(0x0f121a)
+                    } else {
+                        hexa(0x0c1018e6)
+                    },
+                    glass_rim: if reduce_transparency {
+                        hex(0x2b3344)
+                    } else {
+                        hexa(0xffffff2b)
+                    },
+                    glass_specular: if reduce_transparency {
+                        hsla(0.0, 0.0, 0.0, 0.0)
+                    } else {
+                        hexa(0xffffff38)
+                    },
+                    glass_shadow: hexa(0x00000099),
+                    metal_top: hex(0x141822),
+                    metal_bottom: hex(0x0c0f16),
+                    metal_rim: hexa(0xffffff1a),
+                    metal_inset: hexa(0x00000080),
+                    sapphire_top: hex(0x1d3b61),
+                    sapphire_bottom: hex(0x132744),
+                    sapphire_rim: hexa(0x7ac3ff80),
+                    sapphire_glow: hexa(0x58b2ff52),
+                    sapphire_ink: hex(0xf4f9ff),
+                    lock_top: hex(0x14362e),
+                    lock_bottom: hex(0x0d231e),
+                    lock_rim: hexa(0x48dca878),
+                    lock_glow: hexa(0x48dca848),
+                    lock_ink: hex(0xbcf7e0),
+                    redo_top: hex(0x3a2815),
+                    redo_bottom: hex(0x24180c),
+                    redo_rim: hexa(0xf2a14975),
+                    redo_glow: hexa(0xf2a14942),
+                    redo_ink: hex(0xffdfba),
                 }
             }
             ThemeMode::Light => {
-                let well = hex(0xebeae4);
-                let bg1 = hex(0xfbfaf7);
+                let well = hex(0xe9ecf2);
+                let bg1 = hex(0xf8f9fc);
                 let line = if reduce_transparency {
-                    hex(0xc4c0b5)
+                    hex(0xc3c8d4)
                 } else {
-                    hexa(0x12161f21)
+                    hexa(0x12161f1f)
                 };
                 let line_soft = if reduce_transparency {
-                    hex(0xdedbd2)
+                    hex(0xdbe0ea)
                 } else {
-                    hexa(0x12161f12)
+                    hexa(0x12161f10)
                 };
                 let (glass_surface, glass_surface_strong, glass_border, glass_highlight) =
                     if reduce_transparency {
                         (well, bg1, line, hsla(0.0, 0.0, 0.0, 0.0))
                     } else {
                         (
-                            hexa(0xf8f8f6db),
-                            hexa(0xfbfaf8fa),
-                            hexa(0x12161f24),
-                            hexa(0xffffff99),
+                            hexa(0xf8f9fce6),
+                            hexa(0xfbfcfffa),
+                            hexa(0x12161f22),
+                            hexa(0xffffffaa),
                         )
                     };
                 let (tahoe_glass_bg, tahoe_glass_hover, tahoe_glass_border) =
                     if reduce_transparency {
-                        (bg1, hex(0xe3e1d9), line)
+                        (bg1, hex(0xe3e7f0), line)
                     } else {
-                        (hexa(0xf6f5f1d9), hexa(0xefede7f0), hexa(0x14181f24))
+                        (hexa(0xf6f8fce0), hexa(0xedf0f7f2), hexa(0x14181f22))
                     };
                 let (dock_pill_bg, dock_pill_hover, dock_pill_active) = if reduce_transparency {
-                    (hex(0xe2dfd7), hex(0xd5d1c7), hex(0xc8d9ee))
+                    (hex(0xe2e6ef), hex(0xd5dbe7), hex(0xc8d9ee))
                 } else {
-                    (hexa(0x14181f0e), hexa(0x14181f1a), hexa(0x1f4b8024))
+                    (hexa(0x14181f0c), hexa(0x14181f18), hexa(0x1f4b8022))
                 };
 
                 Self {
                     mode,
                     reduce_transparency,
-                    bg0: hex(0xf3f2ed),
+                    bg0: hex(0xf1f2f6),
                     well,
                     bg1,
-                    bg2: hex(0xe4e2da),
+                    bg2: hex(0xe3e5ec),
                     line,
                     line_soft,
-                    fg0: hex(0x12151c),
-                    fg_mid: hex(0x3a3f4a),
-                    fg1: hex(0x585f6d),
-                    fg2: hex(0x747b88),
+                    fg0: hex(0x10141c),
+                    fg_mid: hex(0x373e4c),
+                    fg1: hex(0x565f70),
+                    fg2: hex(0x747d8e),
                     yellow,
-                    accent: hex(0x1e4a7c),
+                    accent: hex(0x1b5698),
                     on_accent: hex(0xf7fafe),
                     voice: hex(0x121212),
                     voice_bg: yellow,
-                    solid: hex(0x1e4a7c),
+                    solid: hex(0x1b5698),
                     on_solid: hex(0xf7fafe),
-                    ok: hex(0x1a6e43),
+                    ok: hex(0x157a52),
                     err: hex(0xb8140a),
                     rec,
                     on_rec,
@@ -480,11 +546,11 @@ impl KinoTheme {
                     dock_pill_bg,
                     dock_pill_hover,
                     dock_pill_active,
-                    dock_ink: hex(0x14171d),
-                    dock_ink_mid: hexa(0x14171dcc),
-                    dock_ink_muted: hexa(0x14171d8a),
-                    cta_sapphire_bg: hex(0x1e4a7c),
-                    cta_sapphire_border: hexa(0x14335780),
+                    dock_ink: hex(0x12161f),
+                    dock_ink_mid: hexa(0x12161fcc),
+                    dock_ink_muted: hexa(0x12161f8a),
+                    cta_sapphire_bg: hex(0x1b4e87),
+                    cta_sapphire_border: hexa(0x12335985),
                     cta_sapphire_fg: hex(0xf7fafe),
                     cta_mercury_bg: hex(0x28303b),
                     cta_mercury_border: hexa(0x14181f4d),
@@ -498,9 +564,49 @@ impl KinoTheme {
                     cta_slate_bg: hex(0x29384d),
                     cta_slate_border: hexa(0x1722307a),
                     cta_slate_fg: hex(0xf6f8fc),
-                    stage_plain_bg: hex(0xf2f0ea),
+                    stage_plain_bg: hex(0xf1f2f6),
                     needs_orange: hex(0xc75b16),
                     on_needs_orange: hex(0xffffff),
+                    glass_top: if reduce_transparency {
+                        hex(0xfafafd)
+                    } else {
+                        hexa(0xfffffff2)
+                    },
+                    glass_bottom: if reduce_transparency {
+                        hex(0xededf2)
+                    } else {
+                        hexa(0xf1f3f9e8)
+                    },
+                    glass_rim: if reduce_transparency {
+                        hex(0xc4c7d0)
+                    } else {
+                        hexa(0x12161f26)
+                    },
+                    glass_specular: if reduce_transparency {
+                        hsla(0.0, 0.0, 0.0, 0.0)
+                    } else {
+                        hexa(0xffffffcc)
+                    },
+                    glass_shadow: hexa(0x12161f22),
+                    metal_top: hex(0xe8eaf0),
+                    metal_bottom: hex(0xdde0e8),
+                    metal_rim: hexa(0x12161f1f),
+                    metal_inset: hexa(0x12161f16),
+                    sapphire_top: hex(0x2562a8),
+                    sapphire_bottom: hex(0x1a487f),
+                    sapphire_rim: hexa(0x5aa6f880),
+                    sapphire_glow: hexa(0x58b2ff48),
+                    sapphire_ink: hex(0xf7fbff),
+                    lock_top: hex(0x187c58),
+                    lock_bottom: hex(0x116044),
+                    lock_rim: hexa(0x48dca878),
+                    lock_glow: hexa(0x48dca840),
+                    lock_ink: hex(0xf2fff9),
+                    redo_top: hex(0xb86619),
+                    redo_bottom: hex(0x944e10),
+                    redo_rim: hexa(0xf2a14980),
+                    redo_glow: hexa(0xf2a14940),
+                    redo_ink: hex(0xfff9f2),
                 }
             }
         }

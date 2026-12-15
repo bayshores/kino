@@ -18,7 +18,8 @@ use kino_schema::strip_banned_cta_glyphs;
 use serde::Deserialize;
 
 use crate::components::{
-    agent_signal_mark, aspect_icon_mark, chevron_down_mark, optical_cta_button, starter_icon_mark,
+    agent_signal_mark, aspect_icon_mark, chevron_down_mark, chevron_up_mark,
+    glass_shadows, liquid_glass_pod, optical_cta_button, starter_icon_mark,
 };
 use crate::input::{render_editable_line, render_editable_multiline};
 use crate::stage::{StageEvent, StageEventHandler};
@@ -27,13 +28,13 @@ use crate::state::{
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
 
-/// Five curated starter chips matching Electron's New Video dock.
+/// Five curated starter chips for Unified Home.
 pub const NEW_VIDEO_STARTERS: [&str; 5] = [
     "3D scene",
     "Hand-drawn",
     "Screen recording",
     "Subject cut-out",
-    "Rive animation",
+    "Vector motion",
 ];
 
 /// Crafted prompt starters applied when clicking a starter chip (preserving user draft text).
@@ -43,7 +44,9 @@ pub fn starter_prompt_text(label: &str) -> &'static str {
         "Hand-drawn" => "Hand-drawn ink frame-by-frame motion piece with organic paper texture",
         "Screen recording" => "Clean product walkthrough from a screen recording with tight zooms and callouts",
         "Subject cut-out" => "Cut out the foreground subject and layer bold kinetic type behind it",
-        "Rive animation" | "Animated vector" => "Crisp Rive vector animation with spring-driven motion and clean timing",
+        "Vector motion" | "Animated vector" => {
+            "Crisp animated vector sequence with spring-driven motion and clean timing"
+        }
         _ => "Crisp motion design sequence with intentional pacing and clear typography",
     }
 }
@@ -483,17 +486,20 @@ pub fn render_new_video_interactive(
     }
     content = content.child(hero_wrap.child(hero_el));
 
-    // Bottom dock stack + optional popover
+    // Bottom dock stack + optional popover + Pull-Up Videos Vault handle (H2-v2)
     let mut bottom_stack = div()
         .w_full()
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(10.0));
+        .gap(px(12.0));
     if let Some(pop) = popover_el {
         bottom_stack = bottom_stack.child(pop);
     }
     bottom_stack = bottom_stack.child(dock_el);
+    if !state.home_vault_open {
+        bottom_stack = bottom_stack.child(render_vault_pull_pill(state, theme, on_event));
+    }
     content = content.child(bottom_stack);
 
     // WhisperRail right-side floating mode stack when window is wide enough
@@ -551,12 +557,88 @@ fn render_hero_wording(
         .child(assets.tagline.clone())
 }
 
-fn glass_shell(theme: &KinoTheme, strong: bool, radius: f32) -> Div {
-    let bg = if strong {
-        theme.glass_surface_strong
-    } else {
-        theme.glass_surface
+fn render_vault_pull_pill(
+    state: &AppState,
+    theme: &KinoTheme,
+    on_event: Option<&StageEventHandler>,
+) -> Stateful<Div> {
+    let active_count = state.projects.iter().filter(|p| !p.trashed).count();
+    let label = match active_count {
+        0 => "Your videos".to_string(),
+        1 => "Your video".to_string(),
+        n => format!("Your {n} videos"),
     };
+    let cb = on_event.cloned();
+
+    // Three fanned mini cinema frames hinting at the videos vault below
+    let fanned_thumbs = div()
+        .w(px(34.0))
+        .h(px(18.0))
+        .relative()
+        .flex_shrink_0()
+        .child(
+            div()
+                .absolute()
+                .left(px(0.0))
+                .top(px(3.0))
+                .w(px(18.0))
+                .h(px(12.0))
+                .rounded(px(3.0))
+                .bg(theme.metal_top)
+                .border_1()
+                .border_color(theme.glass_rim),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(7.0))
+                .top(px(1.5))
+                .w(px(18.0))
+                .h(px(12.0))
+                .rounded(px(3.0))
+                .bg(theme.bg2)
+                .border_1()
+                .border_color(theme.glass_rim),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(14.0))
+                .top(px(3.0))
+                .w(px(18.0))
+                .h(px(12.0))
+                .rounded(px(3.0))
+                .bg(theme.sapphire_bottom)
+                .border_1()
+                .border_color(theme.sapphire_rim),
+        );
+
+    liquid_glass_pod(theme, 999.0)
+        .id("home-vault-pull-pill")
+        .h(px(36.0))
+        .px(px(14.0))
+        .gap(px(10.0))
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.94))
+        .active(|s| s.opacity(0.84))
+        .on_click(move |_, _, _| {
+            if let Some(handler) = &cb {
+                handler(StageEvent::ToggleHomeVault);
+            }
+        })
+        .child(fanned_thumbs)
+        .child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg0)
+                .whitespace_nowrap()
+                .child(label),
+        )
+        .child(chevron_up_mark(theme.fg1))
+}
+
+fn glass_shell(theme: &KinoTheme, strong: bool, radius: f32) -> Div {
     let effective_radius = if theme.reduce_transparency {
         Geometry::RADIUS_CHROME.max(12.0)
     } else {
@@ -565,9 +647,28 @@ fn glass_shell(theme: &KinoTheme, strong: bool, radius: f32) -> Div {
 
     div()
         .rounded(px(effective_radius))
-        .bg(bg)
+        .bg(gpui::linear_gradient(
+            180.0,
+            gpui::linear_color_stop(
+                if strong {
+                    theme.glass_top
+                } else {
+                    theme.glass_top.opacity(0.92)
+                },
+                0.0,
+            ),
+            gpui::linear_color_stop(
+                if strong {
+                    theme.glass_bottom
+                } else {
+                    theme.glass_bottom.opacity(0.92)
+                },
+                1.0,
+            ),
+        ))
         .border_1()
-        .border_color(theme.glass_border)
+        .border_color(theme.glass_rim)
+        .shadow(glass_shadows(None, strong, theme))
 }
 
 /// Outer frosted glass rail containing all 5 starter chips with custom geometric icons.

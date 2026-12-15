@@ -33,11 +33,15 @@ use gpui::{App, AppContext, HeadlessAppContext, Render, px, size};
 use thiserror::Error;
 
 pub use components::{
-    ChipTone, agent_signal_mark, aspect_icon_mark, badge_chip, card_panel, chevron_down_mark,
-    compact_button, hairline_divider, icon_button, optical_cta_button, segment_item,
-    segmented_control, setting_row, settings_sliders_mark, solid_button, stage_edition_mark,
+    ChipTone, CrystalTone, agent_signal_mark, aspect_icon_mark, badge_chip, card_panel,
+    chevron_down_mark, chevron_up_mark, compact_button, crystal_button, director_notes_mark,
+    easing_curve_canvas, export_gate_mark, follow_reticle_mark, glass_shadows, hairline_divider,
+    icon_button, liquid_glass_pod, liquid_glass_sheet, lock_clamp_mark, machined_well,
+    morphing_glass_control, optical_cta_button, optical_glass_slider, optical_glass_switch,
+    pause_blades_mark, play_prism_mark, redo_prism_mark, segment_item, segmented_control,
+    setting_row, settings_sliders_mark, solid_button, stage_edition_mark, start_shutter_mark,
     starter_icon_mark, tahoe_glass_capsule, theme_half_mark, timeline_bar, timeline_row_shell,
-    top_button, voice_banner, yellow_button,
+    timeline_tracks_mark, top_button, voice_banner, yellow_button,
 };
 pub use decision::{render_decision, render_decision_with_focus};
 pub use drawer::{DrawerEvent, DrawerInputState, render_drawer, render_drawer_rail, render_drawer_with};
@@ -58,7 +62,7 @@ pub use overlays::{
     OverlayEvent, PaletteCommand, filter_palette_commands, palette_commands, render_overlay,
     render_overlay_interactive, render_overlay_with,
 };
-pub use projects::{ProjectsEvent, render_projects, render_projects_with};
+pub use projects::{ProjectsEvent, render_home_vault_sheet, render_projects, render_projects_with};
 pub use reference::render_reference;
 pub use settings::{SettingsEvent, render_settings, render_settings_with};
 pub use shell::{
@@ -92,7 +96,10 @@ pub use theme::{
     KinoTheme, SpringAnim, ThemeMode, ThemePreference, hex, hexa, register_bundled_fonts,
 };
 pub use timeline::{TimelineEvent, render_timeline, render_timeline_with, visible_time_window};
-pub use topbar::{TopbarEvent, render_topbar, render_topbar_with, render_topbar_with_fullscreen};
+pub use topbar::{
+    TopbarEvent, TopbarHoverState, render_topbar, render_topbar_interactive, render_topbar_with,
+    render_topbar_with_fullscreen,
+};
 
 /// Errors returned by `kino-ui` rendering and offscreen snapshot helpers.
 #[derive(Debug, Error)]
