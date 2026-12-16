@@ -28,6 +28,7 @@ pub mod plane;
 pub mod product;
 pub mod roll;
 pub mod runner;
+pub mod silhouette;
 pub mod split;
 pub mod stage;
 pub mod stream;
@@ -74,6 +75,7 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "impact-accent" => impact::IMPACT_ACCENT,
         "carry" => carry::CARRY,
         "ui-plane" => plane::UI_PLANE,
+        "impact-silhouette" => silhouette::IMPACT_SILHOUETTE,
         "accent-hit" => accent::ACCENT_HIT,
         "light-sweep" => accent::LIGHT_SWEEP,
         "light-shape" => light::LIGHT_SHAPE,

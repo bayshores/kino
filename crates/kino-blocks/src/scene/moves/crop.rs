@@ -106,7 +106,7 @@ fn marked(layer: &Object, from: f64, to: f64) -> Option<Sighting> {
 }
 
 /// A sample's boxes, and whether each is a face (else it is where the eye goes).
-fn boxes_of(sample: &Value) -> Vec<([f64; 4], bool)> {
+pub(super) fn boxes_of(sample: &Value) -> Vec<([f64; 4], bool)> {
     let list = sample["subjects"].as_array().or(sample["faces"].as_array());
     let read = |entry: &Value| match entry.is_array() {
         true => Some((four(entry)?, true)),
@@ -116,7 +116,7 @@ fn boxes_of(sample: &Value) -> Vec<([f64; 4], bool)> {
 }
 
 /// The samples in a stretch, or the closest one when none falls inside it.
-fn samples_near(samples: &[Value], from: f64, to: f64) -> Vec<&Value> {
+pub(super) fn samples_near(samples: &[Value], from: f64, to: f64) -> Vec<&Value> {
     let time = |sample: &Value| sample["t"].as_f64();
     let usable: Vec<(&Value, f64)> = samples
         .iter()
