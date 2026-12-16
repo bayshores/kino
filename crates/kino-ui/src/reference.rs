@@ -102,7 +102,7 @@ pub fn render_reference(
                     div()
                         .text_size(px(Geometry::TEXT_BODY))
                         .text_color(theme.fg_mid)
-                        .child(status_phrase),
+                        .child(crate::motion::text_swap("ref-status-phrase", status_phrase)),
                 ),
         )
         .child(badge_chip(
@@ -123,15 +123,30 @@ pub fn render_reference(
     } else {
         "Play preview"
     };
+    // The words cross-fade and the mark folds between play and pause. The empty label keeps
+    // the button's own children; the gap moves onto the mark.
     let preview_btn = crystal_button(
         "ref-play-preview",
-        play_label,
+        "",
         CrystalTone::Sapphire,
         Geometry::BTN_PRIMARY_H,
         theme,
     )
     .px(px(16.0))
-    .child(play_prism_mark(theme.sapphire_ink, reference.playing))
+    .gap(px(0.0))
+    .child(crate::motion::text_swap("ref-play-words", play_label))
+    .child({
+        // The marks cross-fade; at rest only the settled mark is drawn.
+        let ink = theme.sapphire_ink;
+        crate::motion::tween_on("ref-play-mark", reference.playing, move |t| {
+            let mark = div().ml(px(7.0)).w(px(14.0)).h(px(14.0)).relative();
+            if t <= 0.0 || t >= 1.0 {
+                return mark.child(play_prism_mark(ink, t >= 1.0));
+            }
+            mark.child(div().absolute().inset_0().opacity(1.0 - t).child(play_prism_mark(ink, false)))
+                .child(div().absolute().inset_0().opacity(t).child(play_prism_mark(ink, true)))
+        })
+    })
     .on_click(move |_ev, _window, _cx| {
         if let Some(handler) = &play_cb {
             handler(StageEvent::ToggleReferencePreview);
@@ -402,11 +417,14 @@ fn render_waveform_panel(
                 .child(
                     div()
                         .text_color(theme.fg1)
-                        .child(if reference.beat_markers.is_empty() {
-                            String::new()
-                        } else {
-                            format!("{} beats marked", reference.beat_markers.len())
-                        }),
+                        .child(crate::motion::text_swap(
+                            "ref-beats-marked",
+                            if reference.beat_markers.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{} beats marked", reference.beat_markers.len())
+                            },
+                        )),
                 )
                 .child(
                     div()

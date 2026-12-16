@@ -188,7 +188,23 @@ pub fn render_storyboard_with_draft(
         .gap(px(strip_gap))
         .overflow_x_scroll()
         .children(state.storyboard.iter().enumerate().map(|(idx, shot)| {
-            render_shot_card(idx, shot, widths[idx], preview_h, theme, fonts, on_event)
+            // The picked look eases in and out on each card.
+            let (shot, width, theme, fonts) = (shot.clone(), widths[idx], *theme, fonts.clone());
+            let select_cb = on_event.cloned();
+            div().w(px(width)).h_full().flex().flex_col().child(
+                crate::motion::tween_on(("board-shot-pick", idx), shot.selected, move |sel| {
+                    render_shot_card(
+                        idx,
+                        &shot,
+                        width,
+                        preview_h,
+                        sel,
+                        &theme,
+                        &fonts,
+                        select_cb.as_ref(),
+                    )
+                }),
+            )
         }));
 
     let note_bar = render_inline_shot_note(
@@ -228,15 +244,19 @@ fn compute_proportional_widths(
     raw.into_iter().map(|w| (w / sum) * avail_w).collect()
 }
 
+/// One shot card. `sel` is how far the picked look has eased in (0 = not picked, 1 = picked).
+#[allow(clippy::too_many_arguments)]
 fn render_shot_card(
     idx: usize,
     shot: &StoryboardShot,
     width: f32,
     preview_h: f32,
+    sel: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
-) -> Div {
+) -> gpui::Stateful<Div> {
+    use crate::motion::{mix, mix_shadows};
     let select_cb = on_event.cloned();
     let card_id = ElementId::Name(SharedString::from(format!("board-shot-{idx}")));
     let card_mat = OpticalMaterial::LiquidGlass {
@@ -273,29 +293,56 @@ fn render_shot_card(
         meta_row = meta_row.child(badge_chip("Note", ChipTone::Neutral, theme, fonts));
     }
 
-    let badge_mat = if shot.selected {
-        OpticalMaterial::AuroFlow(CrystalTone::Sapphire)
-    } else {
-        OpticalMaterial::LiquidGlass {
-            sheet: false,
-            over_stage: true,
+    let lit_badge = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
+    let quiet_badge = OpticalMaterial::LiquidGlass {
+        sheet: false,
+        over_stage: true,
+    };
+    let clear = hexa(0x00000000);
+    let matte = crate::theme::matte_look();
+    // The number's backdrop: one material at rest, both cross-fading while the pick moves.
+    let badge_backdrop = |el: Div| {
+        if sel <= 0.0 {
+            el.child(optical_surface_backdrop(quiet_badge, 8.0, theme))
+        } else if sel >= 1.0 {
+            el.child(optical_surface_backdrop(lit_badge, 8.0, theme))
+        } else {
+            let layer = |mat, alpha: f32| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(alpha)
+                    .child(optical_surface_backdrop(mat, 8.0, theme))
+            };
+            el.child(layer(quiet_badge, 1.0 - sel))
+                .child(layer(lit_badge, sel))
         }
     };
+    let number_ink = if matte {
+        hex(0xf4f7fc)
+    } else {
+        mix(hex(0xf4f7fc), theme.sapphire_ink, sel)
+    };
 
-    div().w(px(width)).h_full().flex().flex_col().child(
+    {
         div()
             .id(card_id)
             .size_full()
             .rounded(px(14.0))
             .relative()
-            .when(shot.selected && !crate::theme::matte_look(), |el| {
-                el.border_1().border_color(theme.sapphire_rim)
+            .when(sel > 0.0 && !matte, |el| {
+                el.border_1()
+                    .border_color(mix(clear, theme.sapphire_rim, sel))
             })
-            .when(shot.selected && crate::theme::matte_look(), |el| {
-                el.bg(theme.fg0.opacity(0.09))
+            .when(sel > 0.0 && matte, |el| {
+                el.bg(mix(clear, theme.fg0.opacity(0.09), sel))
             })
-            .when(!crate::theme::matte_look(), |el| {
-                el.shadow(optical_drop_shadows(card_mat, shot.selected, theme))
+            .when(!matte, |el| {
+                el.shadow(mix_shadows(
+                    &optical_drop_shadows(card_mat, false, theme),
+                    &optical_drop_shadows(card_mat, true, theme),
+                    sel,
+                ))
             })
             .flex()
             .flex_col()
@@ -317,11 +364,7 @@ fn render_shot_card(
             })
             .child(optical_surface_backdrop(card_mat, 14.0, theme))
             // Subtle sapphire active top accent bar
-            .child(div().w_full().h(px(2.5)).bg(if shot.selected {
-                theme.accent
-            } else {
-                hexa(0x00000000)
-            }))
+            .child(div().w_full().h(px(2.5)).bg(mix(clear, theme.accent, sel)))
             // Visual frame tile
             .child(
                 div()
@@ -336,39 +379,36 @@ fn render_shot_card(
                     .items_end()
                     .p(px(10.0))
                     .child(
-                        div()
-                            .absolute()
-                            .top(px(8.0))
-                            .left(px(8.0))
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .rounded(px(8.0))
-                            .shadow(optical_drop_shadows(badge_mat, false, theme))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .font_family(fonts.display.clone())
-                            .text_size(px(Geometry::TEXT_MONO_META))
-                            .font_weight(FontWeight::BOLD)
-                            // The number sits on the dark shot picture in both themes.
-                            .text_color(if shot.selected && !crate::theme::matte_look() {
-                                theme.sapphire_ink
-                            } else {
-                                hex(0xf4f7fc)
-                            })
-                            .child(optical_surface_backdrop(badge_mat, 8.0, theme))
-                            .child(shot.index.to_string()),
+                        badge_backdrop(
+                            div()
+                                .absolute()
+                                .top(px(8.0))
+                                .left(px(8.0))
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .rounded(px(8.0))
+                                .shadow(mix_shadows(
+                                    &optical_drop_shadows(quiet_badge, false, theme),
+                                    &optical_drop_shadows(lit_badge, false, theme),
+                                    sel,
+                                ))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .font_family(fonts.display.clone())
+                                .text_size(px(Geometry::TEXT_MONO_META))
+                                .font_weight(FontWeight::BOLD)
+                                // The number sits on the dark shot picture in both themes.
+                                .text_color(number_ink),
+                        )
+                        .child(shot.index.to_string()),
                     )
                     .child(
                         div()
                             .w(px((width * 0.35).clamp(24.0, 80.0)))
                             .h(px(3.0))
                             .rounded(px(999.0))
-                            .bg(if shot.selected {
-                                theme.accent
-                            } else {
-                                hexa(0xe8eef844)
-                            }),
+                            .bg(mix(hexa(0xe8eef844), theme.accent, sel)),
                     ),
             )
             // Shot title and uniform-baseline duration row
@@ -392,8 +432,70 @@ fn render_shot_card(
                             .child(shot.title.clone()),
                     )
                     .child(meta_row),
+            )
+    }
+}
+
+/// The note button: quiet until the field is in use, then lit. It travels between the two
+/// looks with a wipe, and its words cross-fade when they change.
+fn note_button(label: &'static str, lit: bool, theme: &KinoTheme) -> gpui::Stateful<Div> {
+    let theme = *theme;
+    let shadow_of = move |tone: CrystalTone| {
+        let mat = match tone {
+            CrystalTone::Neutral => OpticalMaterial::LiquidGlass {
+                sheet: false,
+                over_stage: false,
+            },
+            _ => OpticalMaterial::AuroFlow(tone),
+        };
+        optical_drop_shadows(mat, false, &theme)
+    };
+    let (quiet_shadow, lit_shadow) = (
+        shadow_of(CrystalTone::Neutral),
+        shadow_of(CrystalTone::Sapphire),
+    );
+    // One look of the button, filling it, with its own copy of the words.
+    let look = move |tone: CrystalTone, id: &'static str| {
+        crystal_button(id, "", tone, Geometry::BTN_H, &theme)
+            .absolute()
+            .inset_0()
+            .gap(px(0.0))
+            .shadow(Vec::new())
+            .child(crate::motion::text_swap(id, label))
+    };
+    div()
+        .id("board-shot-note")
+        .relative()
+        .h(px(Geometry::BTN_H))
+        .px(px(14.0))
+        .rounded(px(999.0))
+        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .child(
+            crate::motion::tween_on("board-shot-note-shadow", lit, move |t| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(999.0))
+                    .shadow(crate::motion::mix_shadows(&quiet_shadow, &lit_shadow, t))
+            })
+            .durations(
+                crate::motion::MotionSpec::ARM_FILL,
+                crate::motion::MotionSpec::ARM_EMPTY,
             ),
-    )
+        )
+        // Holds the button's width; the looks are drawn over it.
+        .child(div().opacity(0.0).child(label))
+        .child(crate::motion::wipe("board-shot-note-arm", lit, move |_| {
+            (
+                look(CrystalTone::Neutral, "board-shot-note-quiet"),
+                look(CrystalTone::Sapphire, "board-shot-note-lit"),
+            )
+        }))
 }
 
 fn render_inline_shot_note(
@@ -417,22 +519,13 @@ fn render_inline_shot_note(
     let placeholder = format!("Write a note for Shot {} ({})...", shot.index, shot.title);
     let has_text = !active_value.trim().is_empty();
     let note_btn_label = if has_text { "Save note" } else { "Add note" };
-    let note_btn = crystal_button(
-        "board-shot-note",
-        note_btn_label,
-        if note_focused || has_text {
-            CrystalTone::Sapphire
-        } else {
-            CrystalTone::Neutral
+    let note_btn = note_button(note_btn_label, note_focused || has_text, theme).on_click(
+        move |_ev, _window, _cx| {
+            if let Some(handler) = &note_cb {
+                handler(StageEvent::AddStoryboardShotNote(selected_idx));
+            }
         },
-        Geometry::BTN_H,
-        theme,
-    )
-    .on_click(move |_ev, _window, _cx| {
-        if let Some(handler) = &note_cb {
-            handler(StageEvent::AddStoryboardShotNote(selected_idx));
-        }
-    });
+    );
 
     div()
         .w_full()

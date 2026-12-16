@@ -601,28 +601,34 @@ fn render_sketch_round(
         .flex()
         .flex_col()
         .gap(px(10.0))
+        // A newly watched option's picture and words fade in over the card, which stays put.
         .child(
-            div()
-                .w_full()
-                .h(px(main_preview_h))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(if crate::theme::matte_look() {
-                    gpui::transparent_black()
-                } else if theme.mode == ThemeMode::Dark {
-                    hexa(0xffffff22)
-                } else {
-                    hexa(0x12161f1e)
-                })
-                .overflow_hidden()
-                .child(sketch_preview_surface(
-                    watched,
-                    watched_idx,
-                    true,
-                    video_image,
-                    theme,
-                    fonts,
-                )),
+            crate::motion::entrance(
+                ("sketch-watched-preview", watched_idx),
+                div()
+                    .w_full()
+                    .h(px(main_preview_h))
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(if crate::theme::matte_look() {
+                        gpui::transparent_black()
+                    } else if theme.mode == ThemeMode::Dark {
+                        hexa(0xffffff22)
+                    } else {
+                        hexa(0x12161f1e)
+                    })
+                    .overflow_hidden()
+                    .child(sketch_preview_surface(
+                        watched,
+                        watched_idx,
+                        true,
+                        video_image,
+                        theme,
+                        fonts,
+                    )),
+            )
+            .duration(crate::motion::MotionSpec::ITEM_ENTER)
+            .rise(0.0),
         )
         .child(
             div()
@@ -633,26 +639,31 @@ fn render_sketch_round(
                 .justify_between()
                 .gap(px(12.0))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(
-                            div()
-                                .font_family(fonts.display.clone())
-                                .text_size(px(16.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg0)
-                                .child(watched.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(theme.fg1)
-                                .child(watched.detail.clone()),
-                        ),
+                    crate::motion::entrance(
+                        ("sketch-watched-words", watched_idx),
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .font_family(fonts.display.clone())
+                                    .text_size(px(16.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.fg0)
+                                    .child(watched.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(theme.fg1)
+                                    .child(watched.detail.clone()),
+                            ),
+                    )
+                    .duration(crate::motion::MotionSpec::ITEM_ENTER)
+                    .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
                 )
                 .child(pick_option_button(
                     watched_idx,
@@ -1226,21 +1237,6 @@ fn render_blind_compare(
             .rounded(px(16.0))
             .bg(hex(0x090c12))
             .border_1()
-            .border_color(if active {
-                theme.sapphire_rim
-            } else if theme.mode == ThemeMode::Dark {
-                hexa(0xffffff22)
-            } else {
-                theme.line
-            })
-            .shadow(optical_drop_shadows(
-                OpticalMaterial::LiquidGlass {
-                    sheet: false,
-                    over_stage: false,
-                },
-                active,
-                theme,
-            ))
             .overflow_hidden()
             .flex()
             .items_center()
@@ -1297,7 +1293,7 @@ fn render_blind_compare(
             );
         }
 
-        frame
+        let frame = frame
             .child(
                 div()
                     .absolute()
@@ -1326,7 +1322,35 @@ fn render_blind_compare(
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(hex(0xf4f7fc))
                     .child(title),
+            );
+
+        // The watched slot's rim and lift ease over when the watched option changes.
+        let idle_rim = if theme.mode == ThemeMode::Dark {
+            hexa(0xffffff22)
+        } else {
+            theme.line
+        };
+        let lit_rim = theme.sapphire_rim;
+        let slot_shadow = |lifted| {
+            optical_drop_shadows(
+                OpticalMaterial::LiquidGlass {
+                    sheet: false,
+                    over_stage: false,
+                },
+                lifted,
+                theme,
             )
+        };
+        let (flat, lifted) = (slot_shadow(false), slot_shadow(true));
+        crate::motion::tween_on(
+            SharedString::from(format!("compare-slot-tone-{num}")),
+            active,
+            move |t| {
+                frame
+                    .border_color(crate::motion::mix(idle_rim, lit_rim, t))
+                    .shadow(crate::motion::mix_shadows(&flat, &lifted, t))
+            },
+        )
     };
 
     let pick1_cb = on_event.cloned();

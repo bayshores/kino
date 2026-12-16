@@ -2384,6 +2384,69 @@ mod state_change_tests {
             (1.0, false)
         );
     }
+
+    #[test]
+    fn mix_shadows_blends_matching_lists_and_ends_on_each_list() {
+        let shadow = |alpha: f32, blur: f32| gpui::BoxShadow {
+            color: gpui::hsla(0.0, 0.0, 0.0, alpha),
+            offset: gpui::point(gpui::px(0.0), gpui::px(blur)),
+            blur_radius: gpui::px(blur),
+            spread_radius: gpui::px(0.0),
+            inset: false,
+        };
+        let (a, b) = (vec![shadow(0.2, 4.0)], vec![shadow(0.6, 12.0)]);
+        let half = mix_shadows(&a, &b, 0.5);
+        assert_eq!(half[0].blur_radius, gpui::px(8.0));
+        assert!((half[0].color.a - 0.4).abs() < 0.01);
+        assert_eq!(mix_shadows(&a, &b, 0.0), a);
+        assert_eq!(mix_shadows(&a, &b, 1.0), b);
+        // Lists of different lengths fade one out while the other fades in.
+        assert_eq!(mix_shadows(&a, &[], 0.5).len(), 1);
+        assert!(mix_shadows(&a, &[], 1.0).is_empty());
+    }
+}
+
+/// Shadows between two lists (0 = `a`, 1 = `b`). Matching lists blend each shadow; otherwise
+/// the first list fades out and the second fades in.
+pub fn mix_shadows(a: &[gpui::BoxShadow], b: &[gpui::BoxShadow], t: f32) -> Vec<gpui::BoxShadow> {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return a.to_vec();
+    }
+    if t >= 1.0 {
+        return b.to_vec();
+    }
+    if a.len() == b.len() {
+        return a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| gpui::BoxShadow {
+                color: mix(x.color, y.color, t),
+                offset: gpui::point(
+                    gpui::px(lerp(f32::from(x.offset.x), f32::from(y.offset.x), t)),
+                    gpui::px(lerp(f32::from(x.offset.y), f32::from(y.offset.y), t)),
+                ),
+                blur_radius: gpui::px(lerp(f32::from(x.blur_radius), f32::from(y.blur_radius), t)),
+                spread_radius: gpui::px(lerp(
+                    f32::from(x.spread_radius),
+                    f32::from(y.spread_radius),
+                    t,
+                )),
+                inset: y.inset,
+            })
+            .collect();
+    }
+    let fade = |list: &[gpui::BoxShadow], k: f32| {
+        list.iter()
+            .map(|s| gpui::BoxShadow {
+                color: s.color.opacity(k),
+                ..s.clone()
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut out = fade(a, 1.0 - t);
+    out.extend(fade(b, t));
+    out
 }
 
 /// Content that cross-fades when its `key` changes (a tone, a theme, a status). `build` gets the
