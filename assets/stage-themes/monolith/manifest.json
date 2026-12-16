@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "monolith",
+  "name": "Monolith",
+  "tagline": "frame one.",
+  "placeholder": "set the first frame, pacing, or drop your clips...",
+  "cta": "Shoot",
+  "mode": "dark",
+  "dock": "sculpted-cradle",
+  "alignment": "center",
+  "accent": "#7d90a6",
+  "scrim": 0.22,
+  "video": "loop.mp4",
+  "poster": "poster.webp",
+  "hero": "hero.svg",
+  "author": "kino",
+  "builtin": true,
+  "easterEgg": false
+}

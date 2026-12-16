@@ -379,7 +379,7 @@ export function createDashboardSession({
 
   /** Loads a snapshot for projectId (or active project); stale tickets and stopped runs are dropped safely. */
   const load = async (projectId = activeProjectId, followed = false, expectedRun = runId) => {
-    const ticket = { followed: followed ? projectId : null };
+    const ticket = { followed: followed ? projectId : null, projectId };
     loadingTicket = ticket;
     try {
       const value = await adapter.snapshot(projectId);
@@ -397,6 +397,16 @@ export function createDashboardSession({
       }
       return null;
     }
+  };
+
+  /**
+   * Reads the snapshot again by itself (the project list changed, or the stream lost its place).
+   * While a switch to another project is on its way, it reads that project: re-reading the one
+   * on screen would replace the switch and leave the person on the project they just left.
+   */
+  const reload = (expectedRun) => {
+    const pending = loadingTicket;
+    return load(pending?.projectId ?? activeProjectId, Boolean(pending?.followed), expectedRun);
   };
 
   const start = async () => {
@@ -436,7 +446,7 @@ export function createDashboardSession({
         if (buffer.length > EVENTS_BUFFERED) buffer.shift();
         if (event.type === "projects" || event.type === "lifecycle") {
           clearTimeout(reloadTimer);
-          reloadTimer = setTimeout(() => { if (isActive()) load(activeProjectId, false, myRun); }, reloadDebounceMs);
+          reloadTimer = setTimeout(() => { if (isActive()) reload(myRun); }, reloadDebounceMs);
         }
         if (event.type === "readiness") {
           adapter.onReadiness?.();
@@ -446,7 +456,7 @@ export function createDashboardSession({
       onResync() {
         if (!isActive()) return;
         buffer = [];
-        load(activeProjectId, false, myRun).then((loaded) => {
+        reload(myRun).then((loaded) => {
           if (!isActive() || !loaded) return;
           if (dropped) showStatus("live", "reconnected, re-read everything", true, myRun);
           dropped = false;

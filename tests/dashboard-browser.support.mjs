@@ -841,7 +841,7 @@ export function auditPageGeometry(options = {}) {
   let minContrastRatio = null;
   if (checkContrast) {
     const targets = document.querySelectorAll(
-      ".topline button, .voice-line, .voice-button, .voice-facts > span, .tl-label, .tl-content .lane-now, .tl-content .lane-render-text, .presence-tag, .chip, .set-label, .set-nav-item, .set-note, .ui-btn, .view-tab, .statusline, .statusline button, .note-chip, .agent-chip, .needs-chip, .first-open-canvas, .prompt-box, .pb-field, .pb-starters, [role='menu'], [role='listbox'], .pb-agent-menu, .pb-picker-menu, .studio-popover"
+      ".topline button, .topline .brand-release, .voice-line, .voice-button, .voice-facts > span, .tl-label, .tl-content .lane-now, .tl-content .lane-render-text, .presence-tag, .chip, .set-label, .set-nav-item, .set-note, .ui-btn, .view-tab, .statusline, .statusline button, .note-chip, .agent-chip, .needs-chip, .first-open-canvas, .prompt-box, .pb-field, .pb-starters, [role='menu'], [role='listbox'], .pb-agent-menu, .pb-picker-menu, .studio-popover"
     );
     const seen = new Set();
     for (const rootEl of targets) {

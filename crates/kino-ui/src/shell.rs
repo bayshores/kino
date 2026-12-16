@@ -1,0 +1,5041 @@
+//! GPUI Workspace Shell (`KinoWorkspaceView`) orchestrating the consolidated 1 + 1 + 3
+//! desktop architecture across Wide, Medium, and Narrow responsive breakpoints.
+//!
+//! Layout invariants enforced here:
+//! - Root container is `w_full().h_full().overflow_hidden().flex().flex_col()` so the
+//!   window itself NEVER scrolls.
+//! - Everything under the live video frame (Voice line, Transport, Timeline / ShotStrip)
+//!   locks strictly to the video frame's left and right edges (zero side-margin controls).
+//! - On Wide windows (`w >= 1160px`), the 3-View Drawer docks on the right (`400..520px`,
+//!   `32px` gap, or `36px` idle rail when folded) sharing the exact top edge of the video
+//!   frame and bottom edge of the timeline.
+//! - Timeline opens automatically on windows `>= 1160 x 760` and starts folded to the
+//!   compact shot strip on Medium windows (`720..1159px`).
+
+use std::cell::Cell;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, ExternalPaths, FocusHandle, Focusable, KeyBinding,
+    KeyDownEvent, ObjectFit, PathPromptOptions, Render, RenderImage, Task, Window, actions, div,
+    prelude::*, px,
+};
+use image::{Frame, RgbaImage};
+use kino_agent::AgentService;
+use kino_platform::{AmbientLoopPlayer, VideoSurfaceProvider};
+use kino_render_gpu::{GpuCompositor, RenderFrameOptions};
+use kino_schema::Document;
+use smallvec::smallvec;
+use tokio::sync::mpsc;
+
+use crate::drawer::{DrawerEvent, DrawerInputState, render_drawer_with};
+use crate::input::{ActiveTextField, TextKeyOutcome, apply_key_down};
+use crate::live_bridge::{LiveDesktopBridge, LiveEvent, UiCommand};
+use crate::motion::{
+    AnimatedChannelMap, AnimatedFloat, MotionSpec, SurfaceReveal, sample_overlay_motion,
+};
+use crate::new_video::{
+    PromptFocusHandler, locate_stage_theme_loop_path, render_new_video_with_motion,
+};
+use crate::overlays::{OverlayEvent, filter_palette_commands, render_overlay_with_fullscreen};
+use crate::projects::{
+    ProjectsEvent, render_home_vault_sheet_with_focus, render_projects_with_focus,
+};
+use crate::settings::{SettingsEvent, render_settings_with};
+use crate::stage::{
+    StageEvent, StageEventHandler, StageOptions, TRANSPORT_BELOW_H, render_stage_with_options,
+};
+use crate::state::{
+    ActiveRender, AppScreen, AppState, ChatMessage, CloseOverlay, DecisionKind, DrawerTab,
+    GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo, NewVideoPopover,
+    OpenPalette, OverlayState, ReactionKind, ReactionMark, ReferencePayload, SettingsSection,
+    StageBackgroundMode, StageMode, StageMotionMode, StartRender, StepBack, StepForward, StudioTab,
+    ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
+    UndoTurn, VoiceState, format_short_time,
+};
+use crate::statusbar::render_status_toast;
+use crate::studio::{StudioEvent, render_studio_with_focus};
+use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode, ThemePreference};
+use crate::timeline::{TimelineEvent, render_timeline_with};
+use crate::topbar::{TopbarEvent, TopbarHoverState, render_topbar_interactive};
+
+actions!(kino_shell, [GoCrewOrAgents]);
+
+enum ShellSignal {
+    Stage(StageEvent),
+    FocusField(ActiveTextField),
+    /// The mouse button came up. Sent on the same queue as the stage events, so it arrives
+    /// after the click that the release produced.
+    PressEnded,
+}
+
+/// Registers all keyboard shortcuts for `KinoWorkspaceView` on the GPUI `App`.
+/// Global `Cmd+*`, `F1..F4`, and `Escape` bindings attach to `None` so they stay active even
+/// when a text field (`"KinoTextInput"`) is focused; single-character workspace shortcuts stay
+/// scoped to `Some("KinoWorkspace")` so typing never triggers transport or toggles.
+pub fn register_workspace_keybindings(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-shift-t", ToggleTheme, None),
+        KeyBinding::new("cmd-z", UndoTurn, None),
+        KeyBinding::new("cmd-k", OpenPalette, None),
+        KeyBinding::new("cmd-p", GoProjects, None),
+        KeyBinding::new("cmd-,", GoSettings, None),
+        KeyBinding::new("f1", GoYourVideo, None),
+        KeyBinding::new("f2", GoCrewOrAgents, None),
+        KeyBinding::new("f3", GoStudioReferences, None),
+        KeyBinding::new("f4", GoStudioLibrary, None),
+        KeyBinding::new("escape", CloseOverlay, None),
+        KeyBinding::new("3", ToggleTimeline, Some("KinoWorkspace")),
+        KeyBinding::new("2", ToggleDrawer, Some("KinoWorkspace")),
+        KeyBinding::new("f", ToggleFollowAgent, Some("KinoWorkspace")),
+        KeyBinding::new("space", TogglePlay, Some("KinoWorkspace")),
+        KeyBinding::new("left", StepBack, Some("KinoWorkspace")),
+        KeyBinding::new(",", StepBack, Some("KinoWorkspace")),
+        KeyBinding::new("right", StepForward, Some("KinoWorkspace")),
+        KeyBinding::new(".", StepForward, Some("KinoWorkspace")),
+        KeyBinding::new("u", UndoTurn, Some("KinoWorkspace")),
+        KeyBinding::new("r", StartRender, Some("KinoWorkspace")),
+        KeyBinding::new(":", OpenPalette, Some("KinoWorkspace")),
+        KeyBinding::new("?", ToggleShortcuts, Some("KinoWorkspace")),
+    ]);
+}
+
+/// Top-level GPUI workspace view hosting Topbar, Morphing Stage, 3-View Drawer,
+/// TimelineDock, StatusBar, Secondary Screens, and Overlays.
+pub struct KinoWorkspaceView {
+    pub state: AppState,
+    pub video_image: Option<Arc<RenderImage>>,
+    pub agent_service: Option<Arc<AgentService>>,
+    pub fonts: BundledFonts,
+    pub focus_handle: FocusHandle,
+    pub fullscreen: bool,
+    pub show_safe_area: bool,
+    pub show_grid: bool,
+    pub show_bounds: bool,
+    pub active_field: ActiveTextField,
+    pub chat_draft: String,
+    pub comment_on_frame: bool,
+    pub share_label_draft: String,
+    pub share_role_draft: String,
+    pub shot_note_draft: String,
+    pub pack_path_draft: String,
+    pub browse_packs_open: bool,
+    pub palette_selected_index: usize,
+    pub timeline_zoom: f32,
+    pub loop_playback: bool,
+    pub compare_solo_audio: Option<u8>,
+    pending_focus_window: bool,
+    selected_starter: Option<String>,
+    edition_click_streak: Vec<Instant>,
+    konami_keys: Vec<String>,
+    active_document: Option<Document>,
+    compositor: Option<Arc<Mutex<GpuCompositor>>>,
+    live_bridge: Option<LiveDesktopBridge>,
+    live_ambient_enabled: bool,
+    ambient_player: Option<AmbientLoopPlayer>,
+    ambient_theme_id: Option<String>,
+    playback_task: Option<Task<()>>,
+    /// Steps the working meter in Director notes (see `sync_meter_ticker`).
+    meter_task: Option<Task<()>>,
+    meter_live: bool,
+    /// A video picture is being made for the videos list (one at a time).
+    poster_job_running: bool,
+    ambient_task: Option<Task<()>>,
+    bridge_task: Option<Task<()>>,
+    /// Counts this window's settings changes. A sync that includes an older save than this does
+    /// not replace the settings on screen (`apply_keeping_newer_settings`).
+    settings_rev: Cell<u64>,
+    /// Saves a slider's value shortly after its last move, instead of once per move.
+    settings_save_task: Option<Task<()>>,
+    _signal_task: Task<()>,
+    signal_tx: mpsc::UnboundedSender<ShellSignal>,
+    preserve_explicit_layout: bool,
+    auto_timeline_applied: bool,
+    last_play_action_at: Option<Instant>,
+    last_step_action_at: Option<Instant>,
+    last_undo_action_at: Option<Instant>,
+    last_page_key: (AppScreen, StageMode),
+    last_subview_key: (DrawerTab, crate::state::ProjectsFilter, bool, String),
+    last_drawer_state: (bool, bool),
+    /// Text and first-shown time of the status toast on screen, if any.
+    toast_shown: Option<(String, Instant)>,
+    last_timeline_open: bool,
+    last_overlay: OverlayState,
+    page_reveal: SurfaceReveal,
+    /// Fades the page in again when the theme flips, so dark to light is not a hard cut.
+    theme_reveal: SurfaceReveal,
+    last_theme_mode: Option<ThemeMode>,
+    drawer_reveal: SurfaceReveal,
+    drawer_width_anim: AnimatedFloat,
+    timeline_height_anim: AnimatedFloat,
+    /// The zoom the timeline is drawn at. It glides to `timeline_zoom`, so a zoom is not a jump.
+    timeline_zoom_anim: AnimatedFloat,
+    /// How open the side panel under the stage is in a narrow window (0 to 1); set on first use.
+    stacked_drawer_anim: Option<AnimatedFloat>,
+    vault_anim: AnimatedFloat,
+    redo_popover_anim: AnimatedFloat,
+    new_video_popover_anim: AnimatedFloat,
+    last_new_video_popover: NewVideoPopover,
+    hover_morphs: AnimatedChannelMap,
+    overlay_enter_at: Option<Instant>,
+    /// True for the frame that first shows a menu or dialog. Its animation clock restarts on
+    /// the next frame, so a slow first frame cannot swallow the opening motion.
+    overlay_enter_fresh: bool,
+    /// The menu or dialog that was open when the mouse button went down. A menu closes on
+    /// that press (click outside), so its own top bar button reads this to know the click
+    /// means "close", not "open again".
+    overlay_at_press: Option<OverlayState>,
+    /// The same, for the Home screen's small menus (frame size, frame rate, agent).
+    new_video_popover_at_press: Option<NewVideoPopover>,
+    closing_overlay: Option<(OverlayState, Instant)>,
+}
+
+/// How the side panel is drawn while its box is `shown_w` wide: the width to lay it out at
+/// and its opacity. The rail keeps the box's own width; the full panel keeps `full_w` and
+/// fades with how much of it shows.
+fn gliding_drawer_layout(shown_w: f32, full_w: f32, rail: bool) -> (f32, f32) {
+    if rail || full_w <= shown_w {
+        (shown_w, 1.0)
+    } else {
+        (full_w, (shown_w / full_w).clamp(0.0, 1.0))
+    }
+}
+
+impl KinoWorkspaceView {
+    /// Creates a new workspace view for live desktop execution or headless snapshots.
+    pub fn new(
+        state: AppState,
+        fonts: BundledFonts,
+        agent_service: Option<Arc<AgentService>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let video_image = if state.stage_mode != StageMode::NewVideo {
+            Some(build_synthetic_preview_image(&state, 640, 360))
+        } else {
+            None
+        };
+
+        let (signal_tx, mut signal_rx) = mpsc::unbounded_channel::<ShellSignal>();
+        let signal_task = cx.spawn(async move |weak, cx| {
+            while let Some(signal) = signal_rx.recv().await {
+                let alive = weak
+                    .update(cx, |this, cx| {
+                        match signal {
+                            ShellSignal::Stage(event) => this.handle_stage_event(event, cx),
+                            ShellSignal::FocusField(field) => {
+                                this.active_field = field;
+                                if field.is_active() {
+                                    this.pending_focus_window = true;
+                                }
+                            }
+                            ShellSignal::PressEnded => this.new_video_popover_at_press = None,
+                        }
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        });
+
+        let initial_page_key = (page_of(state.screen), state.stage_mode);
+        let initial_subview_key = (
+            state.drawer_tab,
+            state.projects_filter,
+            state.projects_trash_tab,
+            state.settings.stage_theme_id.clone(),
+        );
+        let initial_drawer_state = (
+            state.drawer_open,
+            state.drawer_idle_rail && !state.drawer_pinned,
+        );
+        let initial_timeline_open = state.timeline_open;
+        let initial_overlay = state.overlay.clone();
+
+        let initial_home_vault = state.home_vault_open;
+        let initial_redo_open = state.redo_popover_open;
+        let initial_new_video_popover = state.new_video_popover;
+
+        Self {
+            state,
+            video_image,
+            agent_service,
+            fonts,
+            focus_handle: cx.focus_handle(),
+            fullscreen: false,
+            show_safe_area: false,
+            show_grid: false,
+            show_bounds: false,
+            active_field: ActiveTextField::None,
+            chat_draft: String::new(),
+            comment_on_frame: false,
+            share_label_draft: String::new(),
+            share_role_draft: "Watch".to_string(),
+            shot_note_draft: String::new(),
+            pack_path_draft: String::new(),
+            browse_packs_open: false,
+            palette_selected_index: 0,
+            timeline_zoom: 1.0,
+            loop_playback: true,
+            compare_solo_audio: None,
+            pending_focus_window: false,
+            selected_starter: None,
+            edition_click_streak: Vec::new(),
+            konami_keys: Vec::new(),
+            active_document: None,
+            compositor: None,
+            live_bridge: None,
+            live_ambient_enabled: false,
+            ambient_player: None,
+            ambient_theme_id: None,
+            playback_task: None,
+            poster_job_running: false,
+            ambient_task: None,
+            bridge_task: None,
+            settings_rev: Cell::new(0),
+            settings_save_task: None,
+            _signal_task: signal_task,
+            signal_tx,
+            preserve_explicit_layout: false,
+            auto_timeline_applied: false,
+            last_play_action_at: None,
+            last_step_action_at: None,
+            last_undo_action_at: None,
+            last_page_key: initial_page_key,
+            last_subview_key: initial_subview_key,
+            last_drawer_state: initial_drawer_state,
+            toast_shown: None,
+            last_timeline_open: initial_timeline_open,
+            last_overlay: initial_overlay,
+            page_reveal: SurfaceReveal::screen_fade(),
+            theme_reveal: SurfaceReveal::settled(MotionSpec::PAGE_ENTER, 0.0),
+            last_theme_mode: None,
+            drawer_reveal: SurfaceReveal::tab_switch(),
+            drawer_width_anim: AnimatedFloat::settled(0.0, MotionSpec::PANEL_GLIDE),
+            timeline_height_anim: AnimatedFloat::settled(
+                SHOT_STRIP_TOTAL_H,
+                MotionSpec::PANEL_GLIDE,
+            ),
+            timeline_zoom_anim: AnimatedFloat::settled(1.0, MotionSpec::PANEL_GLIDE),
+            stacked_drawer_anim: None,
+            vault_anim: AnimatedFloat::settled(
+                if initial_home_vault { 1.0 } else { 0.0 },
+                MotionSpec::VAULT_ENTER,
+            ),
+            redo_popover_anim: AnimatedFloat::settled(
+                if initial_redo_open { 1.0 } else { 0.0 },
+                MotionSpec::POPOVER_ENTER,
+            ),
+            new_video_popover_anim: AnimatedFloat::settled(
+                if initial_new_video_popover != NewVideoPopover::None {
+                    1.0
+                } else {
+                    0.0
+                },
+                MotionSpec::POPOVER_ENTER,
+            ),
+            last_new_video_popover: initial_new_video_popover,
+            hover_morphs: AnimatedChannelMap::new(MotionSpec::HOVER_MORPH),
+            overlay_enter_at: None,
+            overlay_enter_fresh: false,
+            meter_task: None,
+            meter_live: false,
+            overlay_at_press: None,
+            new_video_popover_at_press: None,
+            closing_overlay: None,
+        }
+    }
+
+    /// Creates a workspace view preserving the caller's exact `timeline_open` / `drawer_open`
+    /// flags without overriding them on first layout (useful for targeted layout snapshots).
+    pub fn with_exact_state(
+        state: AppState,
+        fonts: BundledFonts,
+        agent_service: Option<Arc<AgentService>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::new(state, fonts, agent_service, cx);
+        view.preserve_explicit_layout = true;
+        view
+    }
+
+    /// Attaches the live Tokio `LiveDesktopBridge` and spawns a zero-poll event-driven GPUI
+    /// wakeup task listening on `bridge.subscribe_wake()`.
+    ///
+    /// Also enables live zero-copy `AmbientLoopPlayer` backdrops when on `NewVideo` with
+    /// Reduce Motion disabled (headless `--snapshot` runs never call this, keeping snapshots
+    /// deterministic and fast on `poster.webp` + cached `hero.svg`).
+    pub fn attach_live_bridge(&mut self, bridge: LiveDesktopBridge, cx: &mut Context<Self>) {
+        self.live_bridge = Some(bridge.clone());
+        self.settings_rev.set(0);
+        self.live_ambient_enabled = true;
+        self.drain_live_events(cx);
+        self.sync_ambient_player(cx);
+        self.sync_playback_loop(cx);
+
+        let mut wake_rx = bridge.subscribe_wake();
+        let task = cx.spawn(async move |weak, cx| {
+            while !matches!(
+                wake_rx.recv().await,
+                Err(tokio::sync::broadcast::error::RecvError::Closed)
+            ) {
+                let alive = weak
+                    .update(cx, |this, cx| {
+                        this.drain_live_events(cx);
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        });
+        self.bridge_task = Some(task);
+    }
+
+    /// True when kino's engine is not connected; it then tells the person so. Actions that
+    /// only the engine can finish (make, change, export or delete a video) stop here instead
+    /// of showing a result that never happened.
+    fn engine_off(&mut self) -> bool {
+        let off = self.live_bridge.is_none();
+        if off {
+            self.state.status_flash = Some(ENGINE_OFF_NOTICE.to_string());
+        }
+        off
+    }
+
+    /// Starts an export and shows its progress pill. Without the engine nothing would ever
+    /// finish, so it says so instead of showing a pill that stays at 5%.
+    fn begin_render(&mut self, label: String, format: String, quality: String) {
+        if self.engine_off() {
+            return;
+        }
+        self.state.voice.active_render = Some(ActiveRender {
+            format_label: label,
+            progress_pct: 5,
+            eta_label: "Starting".to_string(),
+        });
+        self.send_bridge_cmd(UiCommand::StartRender { format, quality });
+    }
+
+    /// True when the video and its controls are showing. Keys that play, step, undo, export
+    /// or mark the video only work then.
+    fn video_on_screen(&self) -> bool {
+        self.state.screen == AppScreen::YourVideo && self.state.stage_mode != StageMode::NewVideo
+    }
+
+    fn send_bridge_cmd(&self, cmd: UiCommand) {
+        if let Some(bridge) = &self.live_bridge {
+            bridge.send(cmd);
+        }
+    }
+
+    fn send_appearance_sync(&self) {
+        self.send_settings_sync();
+    }
+
+    fn send_settings_sync(&self) {
+        let rev = self.settings_rev.get() + 1;
+        self.settings_rev.set(rev);
+        self.send_bridge_cmd(UiCommand::SaveSettings {
+            settings: Box::new(self.state.settings.clone()),
+            rev,
+        });
+    }
+
+    /// Saves the settings once, shortly after the last call: for a value that changes on every
+    /// pointer move (a slider). The screen already shows the new value.
+    fn save_settings_soon(&mut self, cx: &mut Context<Self>) {
+        self.settings_rev.set(self.settings_rev.get() + 1);
+        self.settings_save_task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            let _ = weak.update(cx, |this, _| {
+                this.settings_save_task = None;
+                this.send_settings_sync();
+            });
+        }));
+    }
+
+    fn set_new_video_popover(&mut self, pop: NewVideoPopover) {
+        let open_now = self.state.new_video_popover;
+        if pop != NewVideoPopover::None && open_now != NewVideoPopover::None && pop != open_now {
+            // One menu replaces another: the new one opens from closed instead of popping in.
+            self.new_video_popover_anim.snap(0.0);
+        }
+        if pop != NewVideoPopover::None {
+            self.last_new_video_popover = pop;
+        }
+        self.state.new_video_popover = pop;
+        self.new_video_popover_anim.animate_popover(
+            pop != NewVideoPopover::None,
+            Instant::now(),
+            self.state.settings.reduce_motion,
+        );
+    }
+
+    fn enter_new_video(&mut self, cx: &mut Context<Self>) {
+        if self.state.settings.stage_mode == StageBackgroundMode::Rotate {
+            let themes = kino_schema::builtin_stage_themes();
+            if let Some(next_theme) = kino_schema::next_stage_edition(
+                &themes,
+                &self.state.settings.stage_theme_id,
+                &self.state.settings.disabled_stages,
+                &self.state.settings.unlocked_stages,
+                self.state.settings.easter_eggs,
+            ) {
+                self.state.settings.stage_theme_id = next_theme.id;
+            }
+        }
+        self.state.screen = AppScreen::YourVideo;
+        self.state.stage_mode = StageMode::NewVideo;
+        self.state.home_vault_open = false;
+        self.state.redo_popover_open = false;
+        self.vault_anim
+            .animate_vault(false, Instant::now(), self.state.settings.reduce_motion);
+        self.redo_popover_anim.animate_popover(
+            false,
+            Instant::now(),
+            self.state.settings.reduce_motion,
+        );
+        self.set_new_video_popover(NewVideoPopover::None);
+        self.state.drawer_open = false;
+        self.state.timeline_open = false;
+        self.state.playing = false;
+        self.sync_playback_loop(cx);
+        self.sync_ambient_player(cx);
+    }
+
+    fn unlock_stage_edition(&mut self, id: &str, banner_msg: &str, cx: &mut Context<Self>) {
+        if !self.state.settings.easter_eggs {
+            return;
+        }
+        if !self.state.settings.unlocked_stages.iter().any(|u| u == id) {
+            self.state.settings.unlocked_stages.push(id.to_string());
+        }
+        self.state.settings.stage_theme_id = id.to_string();
+        self.state.stage_unlock_banner = Some(banner_msg.to_string());
+        self.send_settings_sync();
+        self.sync_ambient_player(cx);
+    }
+
+    fn open_native_attach_dialog(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach footage or files to your video".into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = weak.update(cx, |this, cx| {
+                    for p in paths {
+                        let s = p.display().to_string();
+                        if !this.state.new_video_attachments.contains(&s) {
+                            this.state.new_video_attachments.push(s);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn open_native_project_files_dialog(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Add footage, audio, or assets to this video".into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && !paths.is_empty()
+            {
+                let _ = weak.update(cx, |this, cx| {
+                    let list: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+                    let count = list.len();
+                    this.send_bridge_cmd(UiCommand::SendChat {
+                        text: format!("Add these files to the project: {}", list.join(", ")),
+                        frame_time: None,
+                    });
+                    this.state.status_flash = Some(format!(
+                        "Added {count} {} to this project.",
+                        if count == 1 { "file" } else { "files" }
+                    ));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn open_native_pack_folder_dialog(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose a stage theme folder containing manifest.json".into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(folder) = paths.into_iter().next()
+            {
+                let _ = weak.update(cx, |this, cx| {
+                    let path_str = folder.display().to_string();
+                    this.pack_path_draft = path_str.clone();
+                    this.send_bridge_cmd(UiCommand::InstallStageThemeFolder { path: path_str });
+                    this.state.status_flash = Some("Installing stage theme pack...".to_string());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn drain_live_events(&mut self, cx: &mut Context<Self>) {
+        let events = match &self.live_bridge {
+            Some(bridge) => bridge.drain_events(),
+            None => return,
+        };
+
+        for event in events {
+            match event {
+                LiveEvent::WorkspaceSynced {
+                    state_patch,
+                    active_document,
+                } => {
+                    state_patch
+                        .apply_keeping_newer_settings(&mut self.state, self.settings_rev.get());
+                    let needs_count = u32::try_from(self.state.needs_items.len()).unwrap_or(999);
+                    kino_platform::set_dock_badge((needs_count > 0).then_some(needs_count));
+                    if let Some(doc) = active_document {
+                        self.set_active_document(doc);
+                    } else {
+                        self.refresh_preview_frame();
+                    }
+                    self.sync_ambient_player(cx);
+                    self.sync_playback_loop(cx);
+                }
+                LiveEvent::StatusFlash(msg) => {
+                    self.state.status_flash = Some(msg);
+                }
+                LiveEvent::ListPoster {
+                    project_id,
+                    rev,
+                    path,
+                } => {
+                    self.poster_job_running = false;
+                    for image in crate::projects::store_poster(&project_id, rev, path.as_deref()) {
+                        cx.drop_image(image, None);
+                    }
+                }
+                LiveEvent::RenderProgress(render) => {
+                    self.state.voice.active_render = Some(render);
+                }
+                LiveEvent::RenderFinished { path: _, message } => {
+                    self.state.voice.active_render = None;
+                    self.state.status_flash = Some(message);
+                }
+                LiveEvent::ErrorFlash(msg) => {
+                    self.state.status_flash = Some(msg);
+                }
+            }
+        }
+    }
+
+    /// Lazily initializes and reuses a single Metal `GpuCompositor` for the lifetime of this window.
+    fn get_or_init_compositor(&mut self) -> Option<Arc<Mutex<GpuCompositor>>> {
+        if self.compositor.is_none()
+            && let Ok(comp) = GpuCompositor::new()
+        {
+            self.compositor = Some(Arc::new(Mutex::new(comp)));
+        }
+        self.compositor.clone()
+    }
+
+    /// Attaches a live `kino_schema::Document` and renders its current preview frame on the
+    /// persistent Metal `GpuCompositor`.
+    pub fn set_active_document(&mut self, doc: Document) {
+        let preview = self.render_doc_on_persistent_gpu(&doc, self.state.playhead_secs, 640, 360);
+        self.active_document = Some(doc);
+        if let Some(img) = preview {
+            self.video_image = Some(img);
+        }
+    }
+
+    fn render_doc_on_persistent_gpu(
+        &mut self,
+        doc: &Document,
+        time_secs: f64,
+        width: u32,
+        height: u32,
+    ) -> Option<Arc<RenderImage>> {
+        let compositor = self.get_or_init_compositor()?;
+        let mut guard = compositor.lock().ok()?;
+        render_document_preview_with_compositor(&mut guard, doc, time_secs, width, height)
+    }
+
+    /// Re-renders the active GPU preview frame at the current `playhead_secs` (or refreshes
+    /// the deterministic synthetic preview when no live document is attached).
+    pub fn refresh_preview_frame(&mut self) {
+        if let Some(doc) = self.active_document.clone()
+            && let Some(img) =
+                self.render_doc_on_persistent_gpu(&doc, self.state.playhead_secs, 640, 360)
+        {
+            self.video_image = Some(img);
+            return;
+        }
+        if self.state.stage_mode != StageMode::NewVideo {
+            self.video_image = Some(build_synthetic_preview_image(&self.state, 640, 360));
+        }
+    }
+
+    /// Starts or stops the zero-idle-CPU playback timer matching live or reference preview playback.
+    ///
+    /// When neither live playback nor reference preview is playing, `self.playback_task` is
+    /// dropped immediately so zero timers run.
+    fn sync_playback_loop(&mut self, cx: &mut Context<Self>) {
+        let ref_playing = self.state.stage_mode == StageMode::Reference
+            && self.state.reference.as_ref().is_some_and(|r| r.playing);
+        if !self.state.playing && !ref_playing {
+            self.playback_task = None;
+            return;
+        }
+        if self.playback_task.is_some() {
+            return;
+        }
+
+        let task = cx.spawn(async move |weak, cx| {
+            let mut last = Instant::now();
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let dt = last.elapsed().as_secs_f64().clamp(0.001, 0.1);
+                last = Instant::now();
+
+                let keep_running = weak
+                    .update(cx, |this, cx| {
+                        let ref_active = this.state.stage_mode == StageMode::Reference
+                            && this.state.reference.as_ref().is_some_and(|r| r.playing);
+                        if !this.state.playing && !ref_active {
+                            this.playback_task = None;
+                            return false;
+                        }
+                        if ref_active && let Some(reference) = &mut this.state.reference {
+                            let dur = reference.duration_secs.max(0.1);
+                            let next = reference.playhead_secs + dt;
+                            reference.playhead_secs = if next >= dur { next % dur } else { next };
+                        }
+                        if this.state.playing {
+                            let dur = this.state.project.duration_secs.max(0.1);
+                            let next = this.state.playhead_secs + dt;
+                            if next >= dur {
+                                if this.loop_playback {
+                                    this.state.playhead_secs = next % dur;
+                                } else {
+                                    this.state.playhead_secs = dur;
+                                    this.state.playing = false;
+                                }
+                            } else {
+                                this.state.playhead_secs = next;
+                            }
+                            this.refresh_preview_frame();
+                        }
+                        cx.notify();
+                        this.state.playing || ref_active
+                    })
+                    .unwrap_or(false);
+
+                if !keep_running {
+                    break;
+                }
+            }
+        });
+        self.playback_task = Some(task);
+    }
+
+    /// Starts or drops the zero-copy macOS `AmbientLoopPlayer` (`AVPlayerLooper` -> GPUI
+    /// `surface()`) so it runs ONLY on `NewVideo` when Reduce Motion is off.
+    fn sync_ambient_player(&mut self, cx: &mut Context<Self>) {
+        let should_play = self.live_ambient_enabled
+            && self.state.screen == AppScreen::YourVideo
+            && self.state.stage_mode == StageMode::NewVideo
+            && !self.state.settings.reduce_motion
+            && self.state.settings.stage_motion == StageMotionMode::Ambient
+            && self.state.settings.stage_mode != StageBackgroundMode::Plain;
+
+        if !should_play {
+            self.ambient_player = None;
+            self.ambient_theme_id = None;
+            self.ambient_task = None;
+            return;
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let theme_id = self.state.settings.stage_theme_id.clone();
+            if self.ambient_theme_id.as_deref() != Some(theme_id.as_str())
+                || self.ambient_player.is_none()
+            {
+                self.ambient_player = None;
+                self.ambient_theme_id = None;
+
+                if let Some(loop_path) = locate_stage_theme_loop_path(&theme_id)
+                    && let Some(mtm) = objc2::MainThreadMarker::new()
+                    && let Ok(mut player) = AmbientLoopPlayer::new(&loop_path, mtm)
+                {
+                    let _ = player.poll_frame();
+                    self.ambient_player = Some(player);
+                    self.ambient_theme_id = Some(theme_id);
+                }
+            }
+
+            if self.ambient_player.is_some() && self.ambient_task.is_none() {
+                let task = cx.spawn(async move |weak, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(33))
+                            .await;
+                        let keep_running = weak
+                            .update(cx, |this, cx| {
+                                let active = this.live_ambient_enabled
+                                    && this.state.screen == AppScreen::YourVideo
+                                    && this.state.stage_mode == StageMode::NewVideo
+                                    && !this.state.settings.reduce_motion
+                                    && this.state.settings.stage_motion == StageMotionMode::Ambient
+                                    && this.state.settings.stage_mode != StageBackgroundMode::Plain;
+                                if !active {
+                                    this.ambient_player = None;
+                                    this.ambient_theme_id = None;
+                                    this.ambient_task = None;
+                                    return false;
+                                }
+                                if let Some(player) = &mut this.ambient_player {
+                                    if player.poll_frame() {
+                                        cx.notify();
+                                    }
+                                    true
+                                } else {
+                                    this.ambient_task = None;
+                                    false
+                                }
+                            })
+                            .unwrap_or(false);
+                        if !keep_running {
+                            break;
+                        }
+                    }
+                });
+                self.ambient_task = Some(task);
+            }
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = cx;
+        }
+    }
+
+    fn current_ambient_surface(&self) -> Option<AnyElement> {
+        #[cfg(target_os = "macos")]
+        {
+            if self.state.settings.reduce_motion
+                || self.state.settings.stage_motion == StageMotionMode::Still
+                || self.state.settings.stage_mode == StageBackgroundMode::Plain
+            {
+                return None;
+            }
+            self.ambient_player
+                .as_ref()
+                .and_then(|p| p.surface_element(ObjectFit::Cover))
+                .map(|surface| surface.size_full().into_any_element())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
+    /// Returns the resolved `KinoTheme` for the current state.
+    pub fn theme(&self) -> KinoTheme {
+        KinoTheme::for_mode(
+            self.state.settings.theme_mode,
+            self.state.settings.reduce_transparency,
+        )
+    }
+
+    fn focus_text_field(
+        &mut self,
+        field: ActiveTextField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_field = field;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.active_field.is_active() {
+            // Track Konami sequence on New Video for secret edition unlock.
+            if self.state.screen == AppScreen::YourVideo
+                && self.state.stage_mode == StageMode::NewVideo
+                && self.state.settings.easter_eggs
+            {
+                let norm = match event.keystroke.key.as_str() {
+                    "up" => "ArrowUp",
+                    "down" => "ArrowDown",
+                    "left" => "ArrowLeft",
+                    "right" => "ArrowRight",
+                    other => other,
+                };
+                self.konami_keys.push(norm.to_string());
+                if self.konami_keys.len() > 16 {
+                    self.konami_keys.remove(0);
+                }
+                if kino_schema::matches_konami_sequence(&self.konami_keys) {
+                    self.konami_keys.clear();
+                    self.unlock_stage_edition(
+                        "film-darkroom",
+                        "Unlocked secret edition: Film Darkroom.",
+                        cx,
+                    );
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+            }
+
+            // Global single-key workspace shortcuts (when no text field is focused and no
+            // command/platform modifier is held).
+            let mods = &event.keystroke.modifiers;
+            if !mods.platform && !mods.control && !mods.alt {
+                let k = event.keystroke.key.as_str();
+                let video = self.video_on_screen();
+                let handled = match (k, mods.shift) {
+                    // Every key but "1" (back to the video) acts on the video, so it does
+                    // nothing on Home, Studio, Settings or the videos screen.
+                    (key, _) if !video && key != "1" => false,
+                    ("0", false) => {
+                        self.state.playing = false;
+                        self.sync_playback_loop(cx);
+                        self.seek_to(0.0);
+                        true
+                    }
+                    ("x", false) => {
+                        if self.state.voice.active_render.is_some() {
+                            self.handle_stage_event(StageEvent::CancelRender, cx);
+                        } else {
+                            self.state.voice.working = false;
+                            self.state.voice.headline = "Stopped.".to_string();
+                            self.send_bridge_cmd(UiCommand::StopAgent);
+                        }
+                        true
+                    }
+                    ("h", false) => {
+                        self.state.held = !self.state.held;
+                        self.send_bridge_cmd(UiCommand::ToggleHold {
+                            held: self.state.held,
+                        });
+                        true
+                    }
+                    ("s", false) => {
+                        self.show_safe_area = !self.show_safe_area;
+                        true
+                    }
+                    ("g", false) => {
+                        self.show_grid = !self.show_grid;
+                        true
+                    }
+                    ("b", false) => {
+                        self.show_bounds = !self.show_bounds;
+                        true
+                    }
+                    ("1", false) => {
+                        self.state.overlay = OverlayState::None;
+                        self.state.screen = AppScreen::YourVideo;
+                        self.sync_ambient_player(cx);
+                        true
+                    }
+                    ("t", false) => {
+                        self.state.activity_raw_calls = !self.state.activity_raw_calls;
+                        self.state.status_flash = Some(if self.state.activity_raw_calls {
+                            "Showing raw tool calls.".to_string()
+                        } else {
+                            "Hiding raw tool calls.".to_string()
+                        });
+                        true
+                    }
+                    ("l", false) => {
+                        self.state.unread_changes_count = 0;
+                        self.state.status_flash = Some("Marked all edits as seen.".to_string());
+                        true
+                    }
+                    ("o", false) => {
+                        self.state.stage_full_quality = !self.state.stage_full_quality;
+                        true
+                    }
+                    ("a", false) => {
+                        if self.state.decision.is_some() {
+                            self.handle_stage_event(
+                                StageEvent::ApproveDecision { with_note: false },
+                                cx,
+                            );
+                        } else {
+                            self.handle_stage_event(StageEvent::MarkGoodFrame, cx);
+                        }
+                        true
+                    }
+                    ("d", false) => {
+                        if self.state.decision.is_some() {
+                            self.handle_stage_event(StageEvent::RejectDecision, cx);
+                        } else {
+                            self.handle_stage_event(StageEvent::MarkBadFrame, cx);
+                        }
+                        true
+                    }
+                    ("a", true) | ("y", false) if self.state.decision.is_some() => {
+                        self.handle_stage_event(
+                            StageEvent::ApproveDecision { with_note: false },
+                            cx,
+                        );
+                        true
+                    }
+                    ("d", true) if self.state.decision.is_some() => {
+                        self.handle_stage_event(StageEvent::RejectDecision, cx);
+                        true
+                    }
+                    ("n", false) | ("c", false) if self.state.stage_mode == StageMode::Live => {
+                        self.handle_stage_event(StageEvent::AddFrameNote, cx);
+                        true
+                    }
+                    ("e", false) if self.state.stage_mode != StageMode::NewVideo => {
+                        self.state.overlay = OverlayState::RenderMenu;
+                        true
+                    }
+                    ("[", false) if !self.state.storyboard.is_empty() => {
+                        let cur = self
+                            .state
+                            .storyboard
+                            .iter()
+                            .position(|s| s.selected)
+                            .unwrap_or(0);
+                        let prev = cur.saturating_sub(1);
+                        self.handle_stage_event(StageEvent::SelectStoryboardShot(prev), cx);
+                        true
+                    }
+                    ("]", false) if !self.state.storyboard.is_empty() => {
+                        let cur = self
+                            .state
+                            .storyboard
+                            .iter()
+                            .position(|s| s.selected)
+                            .unwrap_or(0);
+                        let next = (cur + 1).min(self.state.storyboard.len() - 1);
+                        self.handle_stage_event(StageEvent::SelectStoryboardShot(next), cx);
+                        true
+                    }
+                    ("{", _) => {
+                        self.timeline_zoom = (self.timeline_zoom / 1.5).clamp(1.0, 32.0);
+                        true
+                    }
+                    ("}", _) => {
+                        self.timeline_zoom = (self.timeline_zoom * 1.5).clamp(1.0, 32.0);
+                        true
+                    }
+                    ("m", false) if !self.state.reactions.is_empty() => {
+                        let cur = self.state.playhead_secs;
+                        if let Some(next) = self
+                            .state
+                            .reactions
+                            .iter()
+                            .find(|m| m.time_secs > cur + 0.05)
+                            .or_else(|| self.state.reactions.first())
+                        {
+                            self.seek_to(next.time_secs);
+                        }
+                        true
+                    }
+                    ("m", true) if !self.state.reactions.is_empty() => {
+                        let cur = self.state.playhead_secs;
+                        if let Some(prev) = self
+                            .state
+                            .reactions
+                            .iter()
+                            .rev()
+                            .find(|m| m.time_secs < cur - 0.05)
+                            .or_else(|| self.state.reactions.last())
+                        {
+                            self.seek_to(prev.time_secs);
+                        }
+                        true
+                    }
+                    _ => false,
+                };
+                if handled {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
+        let is_paste = (event.keystroke.modifiers.platform || event.keystroke.modifiers.control)
+            && event.keystroke.key.eq_ignore_ascii_case("v");
+        let clipboard = if is_paste {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        } else {
+            None
+        };
+
+        let field = self.active_field;
+        let outcome = match field {
+            ActiveTextField::None => TextKeyOutcome::Ignored,
+            ActiveTextField::NewVideoPrompt => apply_key_down(
+                field,
+                &mut self.state.new_video_prompt,
+                event,
+                clipboard.as_deref(),
+            ),
+            ActiveTextField::ChatComposer => {
+                apply_key_down(field, &mut self.chat_draft, event, clipboard.as_deref())
+            }
+            ActiveTextField::PaletteQuery => {
+                if let OverlayState::Palette { query } = &mut self.state.overlay {
+                    let res = apply_key_down(field, query, event, clipboard.as_deref());
+                    if matches!(res, TextKeyOutcome::Changed) {
+                        self.palette_selected_index = 0;
+                    }
+                    res
+                } else {
+                    TextKeyOutcome::Blur
+                }
+            }
+            ActiveTextField::StudioSearch => apply_key_down(
+                field,
+                &mut self.state.studio_query,
+                event,
+                clipboard.as_deref(),
+            ),
+            ActiveTextField::ShareLabel => apply_key_down(
+                field,
+                &mut self.share_label_draft,
+                event,
+                clipboard.as_deref(),
+            ),
+            ActiveTextField::ShotNote => apply_key_down(
+                field,
+                &mut self.shot_note_draft,
+                event,
+                clipboard.as_deref(),
+            ),
+            ActiveTextField::DecisionNote => {
+                if let Some(dec) = &mut self.state.decision {
+                    apply_key_down(field, &mut dec.note_text, event, clipboard.as_deref())
+                } else {
+                    TextKeyOutcome::Blur
+                }
+            }
+            ActiveTextField::ProjectsSearch => apply_key_down(
+                field,
+                &mut self.state.projects_query,
+                event,
+                clipboard.as_deref(),
+            ),
+            ActiveTextField::StageNote => {
+                apply_key_down(field, &mut self.chat_draft, event, clipboard.as_deref())
+            }
+            ActiveTextField::SettingsPackPath => apply_key_down(
+                field,
+                &mut self.pack_path_draft,
+                event,
+                clipboard.as_deref(),
+            ),
+            ActiveTextField::SettingsExportFolder => apply_key_down(
+                field,
+                &mut self.state.settings.export_folder,
+                event,
+                clipboard.as_deref(),
+            ),
+            ActiveTextField::SettingsFreesoundKey => apply_key_down(
+                field,
+                &mut self.state.settings.freesound_key,
+                event,
+                clipboard.as_deref(),
+            ),
+        };
+
+        match outcome {
+            TextKeyOutcome::Ignored => {}
+            TextKeyOutcome::Changed => {
+                cx.stop_propagation();
+                if field == ActiveTextField::NewVideoPrompt
+                    && self.state.settings.easter_eggs
+                    && let Some(secret_id) =
+                        kino_schema::match_easter_egg_phrase(&self.state.new_video_prompt)
+                {
+                    let already = self
+                        .state
+                        .settings
+                        .unlocked_stages
+                        .iter()
+                        .any(|u| u == secret_id);
+                    if !already {
+                        self.unlock_stage_edition(
+                            secret_id,
+                            &format!("Unlocked secret edition: {secret_id}."),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            }
+            TextKeyOutcome::MoveList(delta) => {
+                cx.stop_propagation();
+                if let OverlayState::Palette { query } = &self.state.overlay {
+                    let count = filter_palette_commands(&self.state, query).len();
+                    if count > 0 {
+                        let cur = self.palette_selected_index as i32;
+                        self.palette_selected_index =
+                            (cur + delta).rem_euclid(count as i32) as usize;
+                    }
+                }
+                cx.notify();
+            }
+            TextKeyOutcome::Blur => {
+                cx.stop_propagation();
+                if field == ActiveTextField::PaletteQuery {
+                    self.state.overlay = OverlayState::None;
+                }
+                self.active_field = ActiveTextField::None;
+                cx.notify();
+            }
+            TextKeyOutcome::Submit(submitted) | TextKeyOutcome::SubmitUrgent(submitted) => {
+                cx.stop_propagation();
+                self.submit_active_field(submitted, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn submit_active_field(&mut self, field: ActiveTextField, cx: &mut Context<Self>) {
+        match field {
+            ActiveTextField::None => {}
+            ActiveTextField::NewVideoPrompt => {
+                self.active_field = ActiveTextField::None;
+                self.submit_new_video(cx);
+            }
+            ActiveTextField::ChatComposer | ActiveTextField::StageNote => {
+                self.submit_chat(cx);
+            }
+            ActiveTextField::PaletteQuery => {
+                let query = if let OverlayState::Palette { query } = &self.state.overlay {
+                    query.clone()
+                } else {
+                    String::new()
+                };
+                let cmds = filter_palette_commands(&self.state, &query);
+                let chosen_cmd = cmds
+                    .get(self.palette_selected_index)
+                    .or_else(|| cmds.first())
+                    .map(|c| c.id.to_string());
+                self.state.overlay = OverlayState::None;
+                self.active_field = ActiveTextField::None;
+                self.palette_selected_index = 0;
+                if let Some(cmd_id) = chosen_cmd {
+                    self.run_palette_command(&cmd_id, cx);
+                } else if !query.trim().is_empty() {
+                    self.run_palette_command(query.trim(), cx);
+                }
+            }
+            ActiveTextField::StudioSearch | ActiveTextField::ProjectsSearch => {
+                self.active_field = ActiveTextField::None;
+            }
+            ActiveTextField::ShareLabel => {
+                let label = std::mem::take(&mut self.share_label_draft);
+                let role = self.share_role_draft.clone();
+                self.active_field = ActiveTextField::None;
+                self.create_share_link(role, label);
+            }
+            ActiveTextField::ShotNote => {
+                let note = std::mem::take(&mut self.shot_note_draft);
+                self.active_field = ActiveTextField::None;
+                let trimmed = note.trim();
+                if !trimmed.is_empty() {
+                    if let Some(shot) = self.state.storyboard.iter_mut().find(|s| s.selected) {
+                        shot.note = Some(trimmed.to_string());
+                        self.state.status_flash =
+                            Some(format!("Saved note on shot {}.", shot.index));
+                    }
+                    self.send_bridge_cmd(UiCommand::SendChat {
+                        text: trimmed.to_string(),
+                        frame_time: Some(self.state.playhead_secs),
+                    });
+                }
+            }
+            ActiveTextField::DecisionNote => {
+                self.active_field = ActiveTextField::None;
+                self.handle_stage_event(StageEvent::ApproveDecision { with_note: true }, cx);
+            }
+            ActiveTextField::SettingsPackPath => {
+                let path = self.pack_path_draft.trim().to_string();
+                self.active_field = ActiveTextField::None;
+                if !path.is_empty() {
+                    self.send_bridge_cmd(UiCommand::InstallStageThemeFolder { path });
+                }
+            }
+            ActiveTextField::SettingsExportFolder | ActiveTextField::SettingsFreesoundKey => {
+                self.active_field = ActiveTextField::None;
+                self.send_settings_sync();
+            }
+        }
+    }
+
+    fn submit_new_video(&mut self, cx: &mut Context<Self>) {
+        let prompt = self.state.new_video_prompt.trim().to_string();
+        if prompt.is_empty() && self.state.new_video_attachments.is_empty() {
+            self.active_field = ActiveTextField::NewVideoPrompt;
+            self.pending_focus_window = true;
+            return;
+        }
+        // The prompt stays in the field, so nothing typed is lost.
+        if self.engine_off() {
+            return;
+        }
+        let aspect_label = format!(
+            "{} {}",
+            self.state.new_video_aspect, self.state.new_video_resolution
+        );
+        self.state.new_video_format = aspect_label.clone();
+        let fps = self.state.new_video_fps;
+        let starter = self.selected_starter.take();
+        self.state.new_video_selected_starter = None;
+        let attachments = std::mem::take(&mut self.state.new_video_attachments);
+        self.set_new_video_popover(NewVideoPopover::None);
+
+        self.state.screen = AppScreen::YourVideo;
+        self.state.stage_mode = StageMode::Live;
+        self.state.drawer_open = true;
+        self.state.drawer_idle_rail = false;
+        self.state.drawer_tab = DrawerTab::Chat;
+        self.state.voice = VoiceState {
+            working: true,
+            headline: "Building your first scene...".to_string(),
+            can_undo: false,
+            inline_confirm_prompt: None,
+            active_render: None,
+        };
+        if !prompt.is_empty() {
+            let next_id = self.state.chat_messages.len() + 1;
+            self.state.chat_messages.push(ChatMessage {
+                id: format!("msg-local-{next_id}"),
+                sender: "You".to_string(),
+                is_user: true,
+                text: prompt.clone(),
+                timestamp_label: "Just now".to_string(),
+                frame_time_secs: None,
+                is_frame_note: false,
+                work_steps: Vec::new(),
+            });
+        }
+        self.sync_ambient_player(cx);
+        self.refresh_preview_frame();
+
+        self.send_bridge_cmd(UiCommand::CreateProject {
+            prompt,
+            aspect_label,
+            fps,
+            starter,
+            attachments,
+        });
+    }
+
+    fn submit_chat(&mut self, _cx: &mut Context<Self>) {
+        let text = self.chat_draft.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        // The note stays in the field: it would reach nobody without the engine.
+        if self.engine_off() {
+            return;
+        }
+        self.chat_draft.clear();
+        let frame_time = self.comment_on_frame.then_some(self.state.playhead_secs);
+        let next_id = self.state.chat_messages.len() + 1;
+        self.state.chat_messages.push(ChatMessage {
+            id: format!("msg-local-{next_id}"),
+            sender: "You".to_string(),
+            is_user: true,
+            text: text.clone(),
+            timestamp_label: "Just now".to_string(),
+            frame_time_secs: frame_time,
+            is_frame_note: frame_time.is_some(),
+            work_steps: Vec::new(),
+        });
+        self.state.voice.working = true;
+        self.state.voice.headline = "Working on your note...".to_string();
+        self.send_bridge_cmd(UiCommand::SendChat { text, frame_time });
+    }
+
+    fn create_share_link(&mut self, role: String, label: String) {
+        let next_idx = self.state.settings.share_links.len() + 1;
+        let final_label = if label.trim().is_empty() {
+            format!("Review link {next_idx}")
+        } else {
+            label.trim().to_string()
+        };
+        if self.live_bridge.is_some() {
+            self.send_bridge_cmd(UiCommand::CreateShare {
+                role,
+                label: final_label,
+            });
+            self.state.status_flash = Some("Creating share link...".to_string());
+        } else {
+            // No engine, no link: a made-up address would open nothing.
+            self.state.status_flash = Some(ENGINE_OFF_NOTICE.to_string());
+        }
+    }
+
+    /// Handles a parsed `kino://open` desktop deep link (bringing kino forward or opening a project).
+    pub fn handle_desktop_link(
+        &mut self,
+        link: kino_platform::DesktopLink,
+        cx: &mut Context<Self>,
+    ) {
+        match link {
+            kino_platform::DesktopLink::BringToFront => {
+                self.state.status_flash = Some("kino is ready.".to_string());
+            }
+            kino_platform::DesktopLink::OpenProject(project_link) => {
+                self.handle_projects_event(
+                    ProjectsEvent::OpenProject(project_link.project_id.clone()),
+                    cx,
+                );
+                if let Some(layer_id) = project_link.layer_id {
+                    self.handle_timeline_event(TimelineEvent::SelectLayer(layer_id));
+                }
+                self.state.status_flash =
+                    Some(format!("Opened project {}.", project_link.project_id));
+            }
+        }
+        cx.notify();
+    }
+
+    fn seek_to(&mut self, secs: f64) {
+        let max_t = self.state.project.duration_secs.max(0.0);
+        self.state.playhead_secs = secs.clamp(0.0, max_t);
+        self.refresh_preview_frame();
+    }
+
+    fn handle_topbar_event(
+        &mut self,
+        event: TopbarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TopbarEvent::GoYourVideo => {
+                self.state.overlay = OverlayState::None;
+                self.state.screen = AppScreen::YourVideo;
+                self.sync_ambient_player(cx);
+            }
+            // The kino name always leads to one place: Home, with the videos panel closed.
+            // The videos panel has its own way in (the bar at the bottom of Home).
+            TopbarEvent::GoHome => {
+                self.state.overlay = OverlayState::None;
+                let on_home = self.state.screen == AppScreen::YourVideo
+                    && self.state.stage_mode == StageMode::NewVideo;
+                if on_home {
+                    self.state.home_vault_open = false;
+                    self.vault_anim.animate_vault(
+                        false,
+                        Instant::now(),
+                        self.state.settings.reduce_motion,
+                    );
+                } else {
+                    self.enter_new_video(cx);
+                }
+                self.sync_ambient_player(cx);
+            }
+            TopbarEvent::OpenStudio => {
+                self.state.overlay = OverlayState::None;
+                self.state.screen = AppScreen::Studio(StudioTab::Library);
+                self.sync_ambient_player(cx);
+            }
+            TopbarEvent::HoverControl(key, hovered) => {
+                self.hover_morphs.set_target(
+                    key,
+                    if hovered { 1.0 } else { 0.0 },
+                    self.state.settings.reduce_motion,
+                );
+            }
+            TopbarEvent::ToggleProjectSwitcher => {
+                let was_open = matches!(self.state.overlay, OverlayState::ProjectSwitcher)
+                    || matches!(
+                        self.overlay_at_press.take(),
+                        Some(OverlayState::ProjectSwitcher)
+                    );
+                self.state.overlay = if was_open {
+                    OverlayState::None
+                } else {
+                    OverlayState::ProjectSwitcher
+                };
+            }
+            TopbarEvent::ToggleTimeline => {
+                self.preserve_explicit_layout = true;
+                self.state.timeline_open = !self.state.timeline_open;
+            }
+            TopbarEvent::ToggleDrawer => {
+                if self.state.drawer_idle_rail {
+                    self.state.drawer_idle_rail = false;
+                    self.state.drawer_open = true;
+                    self.state.drawer_pinned = true;
+                } else {
+                    self.state.drawer_open = !self.state.drawer_open;
+                    self.state.drawer_pinned = self.state.drawer_open;
+                }
+            }
+            TopbarEvent::ToggleFollowAgent => {
+                self.state.follow_agent = !self.state.follow_agent;
+            }
+            TopbarEvent::ToggleHold => {
+                self.state.held = !self.state.held;
+                self.send_bridge_cmd(UiCommand::ToggleHold {
+                    held: self.state.held,
+                });
+            }
+            TopbarEvent::ToggleShare => {
+                let was_open = matches!(self.state.overlay, OverlayState::Share)
+                    || matches!(self.overlay_at_press.take(), Some(OverlayState::Share));
+                if was_open {
+                    self.state.overlay = OverlayState::None;
+                    if self.active_field == ActiveTextField::ShareLabel {
+                        self.active_field = ActiveTextField::None;
+                    }
+                } else {
+                    self.state.overlay = OverlayState::Share;
+                    self.focus_text_field(ActiveTextField::ShareLabel, window, cx);
+                }
+            }
+            TopbarEvent::OpenSettings => {
+                self.state.overlay = OverlayState::None;
+                if matches!(self.state.screen, AppScreen::Settings(_)) {
+                    self.state.screen = AppScreen::YourVideo;
+                } else {
+                    self.state.screen = AppScreen::Settings(SettingsSection::Appearance);
+                }
+                self.sync_ambient_player(cx);
+            }
+            TopbarEvent::OpenAppearanceSettings => {
+                self.state.overlay = OverlayState::None;
+                self.state.screen = AppScreen::Settings(SettingsSection::Appearance);
+                self.sync_ambient_player(cx);
+            }
+            TopbarEvent::CycleStageEdition => {
+                // 7 clicks within 3 seconds unlocks a secret stage edition when Easter eggs are on.
+                let now = Instant::now();
+                self.edition_click_streak
+                    .retain(|t| now.duration_since(*t) < Duration::from_secs(3));
+                self.edition_click_streak.push(now);
+                if self.edition_click_streak.len() >= 7 && self.state.settings.easter_eggs {
+                    self.edition_click_streak.clear();
+                    self.unlock_stage_edition(
+                        "glass-refraction",
+                        "Unlocked secret edition: Glass Refraction.",
+                        cx,
+                    );
+                } else {
+                    let themes = kino_schema::builtin_stage_themes();
+                    if let Some(next_theme) = kino_schema::next_stage_edition(
+                        &themes,
+                        &self.state.settings.stage_theme_id,
+                        &self.state.settings.disabled_stages,
+                        &self.state.settings.unlocked_stages,
+                        self.state.settings.easter_eggs,
+                    ) {
+                        self.state.settings.stage_theme_id = next_theme.id;
+                    }
+                    if self.state.settings.stage_mode == StageBackgroundMode::Plain {
+                        self.state.settings.stage_mode = StageBackgroundMode::Rotate;
+                    }
+                    self.sync_ambient_player(cx);
+                    self.send_settings_sync();
+                }
+            }
+            TopbarEvent::OpenUpdates => {
+                self.state.overlay = OverlayState::None;
+                self.state.screen = AppScreen::Settings(SettingsSection::Updates);
+                self.sync_ambient_player(cx);
+            }
+            TopbarEvent::OpenCrewActivity => {
+                self.state.overlay = OverlayState::None;
+                self.state.screen = AppScreen::YourVideo;
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Activity;
+                self.sync_ambient_player(cx);
+            }
+            TopbarEvent::ToggleTheme => {
+                self.state.settings.theme_mode = self.state.settings.theme_mode.toggle();
+                self.state.settings.theme_preference = match self.state.settings.theme_mode {
+                    ThemeMode::Dark => ThemePreference::Dark,
+                    ThemeMode::Light => ThemePreference::Light,
+                };
+                self.send_settings_sync();
+            }
+            TopbarEvent::ToggleRenderMenu => {
+                let was_open = matches!(self.state.overlay, OverlayState::RenderMenu)
+                    || matches!(self.overlay_at_press.take(), Some(OverlayState::RenderMenu));
+                if was_open {
+                    self.state.overlay = OverlayState::None;
+                } else {
+                    self.state.overlay = OverlayState::RenderMenu;
+                }
+            }
+            TopbarEvent::OpenRenders => {
+                self.state.overlay = OverlayState::None;
+                self.state.screen = AppScreen::YourVideo;
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Project;
+                self.sync_ambient_player(cx);
+            }
+            TopbarEvent::StopRecording => {
+                self.state.recording = false;
+                self.state.recording_elapsed_secs = 0;
+                self.state.status_flash = Some("Stopped screen recording.".to_string());
+            }
+            TopbarEvent::OpenNeeds => {
+                self.state.overlay = OverlayState::None;
+                self.state.screen = AppScreen::YourVideo;
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                if let Some(dec) = &self.state.decision {
+                    self.state.stage_mode = StageMode::Decision(dec.kind);
+                } else {
+                    self.state.drawer_tab = DrawerTab::Chat;
+                }
+                self.sync_ambient_player(cx);
+            }
+        }
+    }
+
+    fn handle_drawer_event(
+        &mut self,
+        event: DrawerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            DrawerEvent::ExpandRail => {
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_open = true;
+                self.state.drawer_pinned = true;
+            }
+            DrawerEvent::SelectTab(tab) => {
+                self.state.drawer_tab = tab;
+                if tab != DrawerTab::Chat && self.active_field == ActiveTextField::ChatComposer {
+                    self.active_field = ActiveTextField::None;
+                }
+            }
+            DrawerEvent::SetChatNotesOnly(notes_only) => {
+                self.state.chat_notes_only = notes_only;
+            }
+            DrawerEvent::FocusComposer => {
+                self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
+            }
+            DrawerEvent::SendChat => {
+                self.submit_chat(cx);
+            }
+            DrawerEvent::ToggleCommentOnFrame => {
+                self.comment_on_frame = !self.comment_on_frame;
+                self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
+            }
+            DrawerEvent::ToggleStudioPicker => {
+                self.state.studio_picker_open = !self.state.studio_picker_open;
+            }
+            DrawerEvent::InsertStudioPrompt(prompt) => {
+                self.state.studio_picker_open = false;
+                if self.chat_draft.trim().is_empty() {
+                    self.chat_draft = prompt;
+                } else {
+                    self.chat_draft.push('\n');
+                    self.chat_draft.push_str(&prompt);
+                }
+                self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
+            }
+            DrawerEvent::OpenStudio => {
+                self.state.studio_picker_open = false;
+                self.state.screen = AppScreen::Studio(StudioTab::Library);
+                self.sync_ambient_player(cx);
+            }
+            DrawerEvent::OpenNeedsItem(item_id) => {
+                if let Some(item) = self
+                    .state
+                    .needs_items
+                    .iter()
+                    .find(|n| n.id == item_id)
+                    .cloned()
+                {
+                    if self.state.decision.is_some() {
+                        self.state.screen = AppScreen::YourVideo;
+                        let kind = self
+                            .state
+                            .decision
+                            .as_ref()
+                            .map(|d| d.kind)
+                            .unwrap_or(DecisionKind::Stop);
+                        self.state.stage_mode = StageMode::Decision(kind);
+                    } else {
+                        self.state.drawer_tab = DrawerTab::Chat;
+                        self.state.status_flash = Some(item.label);
+                    }
+                }
+            }
+            DrawerEvent::AskToFixCheck(check_id) => {
+                if let Some(chk) = self.state.checks.iter().find(|c| c.id == check_id).cloned() {
+                    self.seek_to(chk.frame_time_secs);
+                    let prompt = format!(
+                        "Fix quality check \"{}\" at {}: {}",
+                        chk.title,
+                        format_short_time(chk.frame_time_secs),
+                        chk.detail
+                    );
+                    self.chat_draft = prompt;
+                    self.state.drawer_tab = DrawerTab::Chat;
+                    self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
+                }
+            }
+            DrawerEvent::ReopenStop(stop_id) => {
+                if let Some(stop) = self.state.stops.iter_mut().find(|s| s.id == stop_id) {
+                    stop.reached = false;
+                    stop.enabled = true;
+                    let label = stop.label.clone();
+                    self.state.status_flash = Some(format!("Reopened stop \"{label}\"."));
+                    self.send_bridge_cmd(UiCommand::SendChat {
+                        text: format!("Reopen checkpoint stop: {label}"),
+                        frame_time: None,
+                    });
+                }
+            }
+            DrawerEvent::SendCommentToAgent(comment_id) => {
+                if let Some(comment) = self
+                    .state
+                    .viewer_comments
+                    .iter()
+                    .find(|c| c.id == comment_id)
+                    .cloned()
+                {
+                    let time_part = format!(" at {}", format_short_time(comment.time_secs));
+                    let text = format!(
+                        "Viewer {} commented{time_part}: {}",
+                        comment.author, comment.text
+                    );
+                    self.send_bridge_cmd(UiCommand::SendChat {
+                        text,
+                        frame_time: Some(comment.time_secs),
+                    });
+                    self.state.drawer_tab = DrawerTab::Chat;
+                    self.state.status_flash = Some("Sent viewer comment to Agent.".to_string());
+                }
+            }
+            DrawerEvent::StopAgent => {
+                self.state.voice.working = false;
+                self.state.voice.headline = "Stopped.".to_string();
+                for member in &mut self.state.crew {
+                    member.working = false;
+                }
+                self.state.status_flash = Some("Stopped agent.".to_string());
+                self.send_bridge_cmd(UiCommand::StopAgent);
+            }
+            DrawerEvent::ToggleRawCalls => {
+                self.state.activity_raw_calls = !self.state.activity_raw_calls;
+            }
+            DrawerEvent::UndoTurn => {
+                self.state.voice.inline_confirm_prompt = None;
+                self.state.status_flash = Some("Reverted the last edit.".to_string());
+                self.send_bridge_cmd(UiCommand::UndoLastEdit);
+            }
+            DrawerEvent::SeeCall(call_id) => {
+                let target_time = self.state.activity_turns.iter().find_map(|turn| {
+                    turn.calls
+                        .iter()
+                        .find(|c| c.id == call_id)
+                        .and_then(|c| c.inspected_frames.first())
+                        .map(|f| f.time_secs)
+                });
+                if let Some(secs) = target_time {
+                    self.seek_to(secs);
+                    self.state.status_flash = Some(format!(
+                        "Jumped to inspected frame at {}.",
+                        format_short_time(secs)
+                    ));
+                } else {
+                    self.state.status_flash = Some("Opened inspected frame.".to_string());
+                }
+            }
+            DrawerEvent::CrewWatch(id) => {
+                for member in &mut self.state.crew {
+                    member.watched = member.id == id;
+                }
+                self.state.follow_agent = true;
+            }
+            DrawerEvent::CrewHold(id) => {
+                let mut label_out = None;
+                let mut member_held = self.state.held;
+                let total = self.state.crew.len();
+                if let Some(member) = self.state.crew.iter_mut().find(|m| m.id == id) {
+                    member.held = !member.held;
+                    member_held = member.held;
+                    label_out = Some(crate::state::format_agent_label(member.index, total));
+                }
+                let all_held =
+                    !self.state.crew.is_empty() && self.state.crew.iter().all(|m| m.held);
+                if all_held || self.state.crew.len() <= 1 {
+                    self.state.held = member_held;
+                    self.send_bridge_cmd(UiCommand::ToggleHold { held: member_held });
+                } else {
+                    self.state.held = false;
+                }
+                if let Some(lbl) = label_out {
+                    self.state.status_flash = Some(if member_held {
+                        format!("Paused {lbl}.")
+                    } else {
+                        format!("Resumed {lbl}.")
+                    });
+                }
+            }
+            DrawerEvent::CrewStop(id) => {
+                let total = self.state.crew.len();
+                let mut label_out = None;
+                if let Some(member) = self.state.crew.iter_mut().find(|m| m.id == id) {
+                    member.working = false;
+                    member.status = "Stopped".to_string();
+                    label_out = Some(crate::state::format_agent_label(member.index, total));
+                }
+                let any_working = self.state.crew.iter().any(|m| m.working);
+                if !any_working {
+                    self.state.voice.working = false;
+                    self.send_bridge_cmd(UiCommand::StopAgent);
+                }
+                if let Some(lbl) = label_out {
+                    self.state.status_flash = Some(format!("Stopped {lbl}."));
+                }
+            }
+            DrawerEvent::AddFiles => {
+                self.open_native_project_files_dialog(cx);
+            }
+            DrawerEvent::SeekToTime(secs) => {
+                self.seek_to(secs);
+            }
+            DrawerEvent::RevealRender(path) => {
+                if self.live_bridge.is_some() {
+                    self.send_bridge_cmd(UiCommand::RevealInFinder { path });
+                } else {
+                    let _ = kino_platform::reveal_in_finder(std::path::Path::new(&path));
+                }
+                self.state.status_flash = Some("Opened render in Finder.".to_string());
+            }
+        }
+    }
+
+    fn handle_timeline_event(&mut self, event: TimelineEvent) {
+        match event {
+            TimelineEvent::SeekTo(secs) => {
+                self.seek_to(secs);
+            }
+            TimelineEvent::ZoomIn => {
+                self.timeline_zoom = (self.timeline_zoom * 1.5).clamp(1.0, 32.0);
+            }
+            TimelineEvent::ZoomOut => {
+                self.timeline_zoom = (self.timeline_zoom / 1.5).clamp(1.0, 32.0);
+            }
+            TimelineEvent::ZoomFit => {
+                self.timeline_zoom = 1.0;
+            }
+            TimelineEvent::PanBy(delta) => {
+                let next = self.state.playhead_secs + delta;
+                self.seek_to(next);
+            }
+            TimelineEvent::SelectLayer(layer_id) => {
+                for layer in &mut self.state.layers {
+                    layer.selected = layer.id == layer_id;
+                }
+            }
+            TimelineEvent::SelectShot(idx) => {
+                for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
+                    shot.selected = i == idx;
+                }
+            }
+            TimelineEvent::MarkSeen => {
+                self.state.unread_changes_count = 0;
+            }
+        }
+    }
+
+    fn handle_stage_event(&mut self, event: StageEvent, cx: &mut Context<Self>) {
+        match event {
+            StageEvent::TogglePlay => {
+                if self
+                    .last_play_action_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(80))
+                {
+                    return;
+                }
+                self.state.playing = !self.state.playing;
+                self.sync_playback_loop(cx);
+            }
+            StageEvent::StepFrame(delta) => {
+                if self
+                    .last_step_action_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(80))
+                {
+                    return;
+                }
+                self.state.playing = false;
+                self.sync_playback_loop(cx);
+                let step = (delta as f64) / (self.state.project.fps.max(1) as f64);
+                self.seek_to(self.state.playhead_secs + step);
+            }
+            StageEvent::SeekFraction(frac) => {
+                let dur = self.state.project.duration_secs.max(0.1);
+                self.seek_to((frac.clamp(0.0, 1.0)) * dur);
+            }
+            StageEvent::ToggleLoop => {
+                self.loop_playback = !self.loop_playback;
+                self.state.status_flash = Some(if self.loop_playback {
+                    "Loop playback on.".to_string()
+                } else {
+                    "Loop playback off.".to_string()
+                });
+            }
+            StageEvent::ToggleSafeArea => {
+                self.show_safe_area = !self.show_safe_area;
+            }
+            StageEvent::ToggleGrid => {
+                self.show_grid = !self.show_grid;
+            }
+            StageEvent::ToggleBounds => {
+                self.show_bounds = !self.show_bounds;
+            }
+            StageEvent::Undo => {
+                if self
+                    .last_undo_action_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(80))
+                {
+                    return;
+                }
+                if self.state.voice.can_undo {
+                    self.state.voice.inline_confirm_prompt = Some("Undo last edit?".to_string());
+                }
+            }
+            StageEvent::ConfirmUndo => {
+                self.state.voice.inline_confirm_prompt = None;
+                self.state.status_flash = Some("Reverted the last edit.".to_string());
+                self.send_bridge_cmd(UiCommand::UndoLastEdit);
+            }
+            StageEvent::CancelUndo => {
+                self.state.voice.inline_confirm_prompt = None;
+            }
+            StageEvent::CancelRender => {
+                self.state.voice.active_render = None;
+                self.state.status_flash = Some("Render canceled.".to_string());
+                self.send_bridge_cmd(UiCommand::CancelRender);
+            }
+            StageEvent::ReleaseHold => {
+                self.state.held = false;
+                self.send_bridge_cmd(UiCommand::ToggleHold { held: false });
+            }
+            StageEvent::OpenRenders => {
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Project;
+            }
+            StageEvent::AddFrameNote => {
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Chat;
+                self.state.chat_notes_only = true;
+                self.comment_on_frame = true;
+                self.active_field = ActiveTextField::ChatComposer;
+                self.pending_focus_window = true;
+            }
+            StageEvent::MarkGoodFrame => {
+                let t = self.state.playhead_secs;
+                let ts = format_short_time(t);
+                let next_id = format!("rx-{}", self.state.reactions.len() + 1);
+                self.state.reactions.push(ReactionMark {
+                    id: next_id,
+                    time_secs: t,
+                    end_secs: None,
+                    kind: ReactionKind::Good,
+                });
+                self.state.status_flash = Some(format!("Marked frame at {ts} as good."));
+                self.send_bridge_cmd(UiCommand::MarkReaction {
+                    time_secs: t,
+                    kind: ReactionKind::Good,
+                });
+            }
+            StageEvent::MarkBadFrame => {
+                let t = self.state.playhead_secs;
+                let ts = format_short_time(t);
+                let next_id = format!("rx-{}", self.state.reactions.len() + 1);
+                self.state.reactions.push(ReactionMark {
+                    id: next_id,
+                    time_secs: t,
+                    end_secs: None,
+                    kind: ReactionKind::Bad,
+                });
+                self.state.status_flash = Some(format!("Marked frame at {ts} to fix."));
+                self.send_bridge_cmd(UiCommand::MarkReaction {
+                    time_secs: t,
+                    kind: ReactionKind::Bad,
+                });
+            }
+            StageEvent::ToggleLockBeat => {
+                let t = self.state.playhead_secs;
+                let ts = format_short_time(t);
+                let locked = self.state.toggle_lock_beat(t);
+                if locked {
+                    self.state.status_flash = Some(format!("Locked beat at {ts}."));
+                    self.send_bridge_cmd(UiCommand::MarkReaction {
+                        time_secs: t,
+                        kind: ReactionKind::Good,
+                    });
+                } else {
+                    self.state.status_flash = Some(format!("Unlocked beat at {ts}."));
+                }
+            }
+            StageEvent::ToggleRedoPopover => {
+                self.state.redo_popover_open = !self.state.redo_popover_open;
+                self.redo_popover_anim.animate_popover(
+                    self.state.redo_popover_open,
+                    Instant::now(),
+                    self.state.settings.reduce_motion,
+                );
+            }
+            StageEvent::RedoWithReason(reason) => {
+                let t = self.state.playhead_secs;
+                let ts = format_short_time(t);
+                self.state.redo_popover_open = false;
+                self.redo_popover_anim.animate_popover(
+                    false,
+                    Instant::now(),
+                    self.state.settings.reduce_motion,
+                );
+                let msg = format!("Redo around {ts}: {reason}.");
+                self.state.status_flash = Some(format!("Asked agent to redo {ts} ({reason})."));
+                self.state.chat_messages.push(ChatMessage {
+                    id: format!("msg-redo-{}", self.state.chat_messages.len() + 1),
+                    sender: "You".to_string(),
+                    is_user: true,
+                    text: msg.clone(),
+                    timestamp_label: "Now".to_string(),
+                    frame_time_secs: Some(t),
+                    is_frame_note: true,
+                    work_steps: Vec::new(),
+                });
+                self.send_bridge_cmd(UiCommand::MarkReaction {
+                    time_secs: t,
+                    kind: ReactionKind::Bad,
+                });
+                self.send_bridge_cmd(UiCommand::SendChat {
+                    text: msg,
+                    frame_time: Some(t),
+                });
+            }
+            StageEvent::RedoSayWhy => {
+                let ts = format_short_time(self.state.playhead_secs);
+                self.state.redo_popover_open = false;
+                self.redo_popover_anim.animate_popover(
+                    false,
+                    Instant::now(),
+                    self.state.settings.reduce_motion,
+                );
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Chat;
+                self.comment_on_frame = true;
+                if self.chat_draft.trim().is_empty() {
+                    self.chat_draft = format!("Redo around {ts}: ");
+                }
+                self.active_field = ActiveTextField::ChatComposer;
+                self.pending_focus_window = true;
+            }
+            StageEvent::ToggleHomeVault => {
+                self.state.home_vault_open = !self.state.home_vault_open;
+                self.vault_anim.animate_vault(
+                    self.state.home_vault_open,
+                    Instant::now(),
+                    self.state.settings.reduce_motion,
+                );
+            }
+            StageEvent::ReturnToYourVideo => {
+                self.state.screen = AppScreen::YourVideo;
+                self.state.stage_mode = StageMode::Live;
+                self.sync_ambient_player(cx);
+                self.refresh_preview_frame();
+            }
+            StageEvent::SubmitNewVideo => {
+                self.active_field = ActiveTextField::None;
+                self.submit_new_video(cx);
+            }
+            StageEvent::SelectStarter(starter) => {
+                let idx = crate::new_video::NEW_VIDEO_STARTERS
+                    .iter()
+                    .position(|s| *s == starter.as_str());
+                self.selected_starter = Some(starter.clone());
+                self.state.new_video_selected_starter = idx;
+                self.state.new_video_prompt =
+                    crate::new_video::prompt_with_starter(&self.state.new_video_prompt, &starter);
+                self.set_new_video_popover(NewVideoPopover::None);
+                self.active_field = ActiveTextField::NewVideoPrompt;
+                self.pending_focus_window = true;
+            }
+            StageEvent::CycleFormat => {
+                self.state.new_video_aspect = match self.state.new_video_aspect.as_str() {
+                    "16:9" => "9:16".to_string(),
+                    "9:16" => "1:1".to_string(),
+                    "1:1" => "4:5".to_string(),
+                    _ => "16:9".to_string(),
+                };
+                self.state.new_video_format = format!(
+                    "{} {}",
+                    self.state.new_video_aspect, self.state.new_video_resolution
+                );
+            }
+            StageEvent::AttachFile => {
+                self.set_new_video_popover(NewVideoPopover::None);
+                self.open_native_attach_dialog(cx);
+            }
+            StageEvent::RemoveAttachment(idx) => {
+                if idx < self.state.new_video_attachments.len() {
+                    self.state.new_video_attachments.remove(idx);
+                }
+            }
+            StageEvent::ToggleNewVideoPopover(pop) => {
+                // The press that began this click already closed the menu (click outside),
+                // so a click on the menu's own button means "close", not "open again".
+                let was_open = pop != NewVideoPopover::None
+                    && self.new_video_popover_at_press.take() == Some(pop);
+                let next = if self.state.new_video_popover == pop || was_open {
+                    NewVideoPopover::None
+                } else {
+                    pop
+                };
+                self.set_new_video_popover(next);
+            }
+            StageEvent::SelectAspect(aspect) => {
+                self.state.new_video_aspect = aspect;
+                self.state.new_video_format = format!(
+                    "{} {}",
+                    self.state.new_video_aspect, self.state.new_video_resolution
+                );
+            }
+            StageEvent::SelectResolution(res) => {
+                self.state.new_video_resolution = res;
+                self.state.new_video_format = format!(
+                    "{} {}",
+                    self.state.new_video_aspect, self.state.new_video_resolution
+                );
+                self.set_new_video_popover(NewVideoPopover::None);
+            }
+            StageEvent::SelectFps(fps) => {
+                self.state.new_video_fps = fps;
+                self.set_new_video_popover(NewVideoPopover::None);
+            }
+            StageEvent::SelectNewVideoAgent(agent) => {
+                self.state.settings.selected_agent_app = agent;
+                self.set_new_video_popover(NewVideoPopover::None);
+                self.send_settings_sync();
+            }
+            StageEvent::OpenMcpSettings => {
+                self.set_new_video_popover(NewVideoPopover::None);
+                self.state.screen = AppScreen::Settings(SettingsSection::Agents);
+                self.sync_ambient_player(cx);
+            }
+            StageEvent::DismissUnlockBanner => {
+                self.state.stage_unlock_banner = None;
+            }
+            StageEvent::AlwaysAllowDecision => {
+                if let Some(dec) = self.state.decision.clone() {
+                    if let Some(detail) = &dec.context_detail
+                        && let Some(kind_key) = detail.strip_prefix("Action: ")
+                    {
+                        self.send_bridge_cmd(UiCommand::SetApprovalPolicy {
+                            kind: kind_key.trim().to_string(),
+                            policy: "allow".to_string(),
+                        });
+                    }
+                    self.handle_stage_event(StageEvent::ApproveDecision { with_note: false }, cx);
+                }
+            }
+            StageEvent::NeverAllowDecision => {
+                if let Some(dec) = self.state.decision.clone() {
+                    if let Some(detail) = &dec.context_detail
+                        && let Some(kind_key) = detail.strip_prefix("Action: ")
+                    {
+                        self.send_bridge_cmd(UiCommand::SetApprovalPolicy {
+                            kind: kind_key.trim().to_string(),
+                            policy: "deny".to_string(),
+                        });
+                    }
+                    self.handle_stage_event(StageEvent::RejectDecision, cx);
+                }
+            }
+            StageEvent::JudgeBothBad => {
+                let kind = self
+                    .state
+                    .decision
+                    .as_ref()
+                    .map(|d| d.kind)
+                    .unwrap_or(DecisionKind::Judge);
+                self.state.decision = None;
+                self.state.stage_mode = StageMode::Live;
+                self.state.status_flash = Some("Marked both takes bad.".to_string());
+                self.refresh_preview_frame();
+                self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    kind,
+                    choice_index: None,
+                    approved: Some(false),
+                    note: Some("both-bad".to_string()),
+                });
+            }
+            StageEvent::SkipDecision => {
+                self.state.decision = None;
+                self.state.stage_mode = StageMode::Live;
+                self.state.status_flash = Some("Skipped comparison for now.".to_string());
+                self.refresh_preview_frame();
+            }
+            StageEvent::DecisionYourCall => {
+                let kind = self
+                    .state
+                    .decision
+                    .as_ref()
+                    .map(|d| d.kind)
+                    .unwrap_or(DecisionKind::TryQuestion);
+                self.state.decision = None;
+                self.state.stage_mode = StageMode::Live;
+                self.state.status_flash = Some("Left this choice to the agent.".to_string());
+                self.refresh_preview_frame();
+                self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    kind,
+                    choice_index: Some(0),
+                    approved: Some(true),
+                    note: Some("Your call".to_string()),
+                });
+            }
+            StageEvent::FocusDecisionNote => {
+                self.active_field = ActiveTextField::DecisionNote;
+                self.pending_focus_window = true;
+            }
+            StageEvent::FocusStoryboardNote => {
+                self.active_field = ActiveTextField::ShotNote;
+                self.pending_focus_window = true;
+            }
+            StageEvent::WatchDecisionOption(idx) => {
+                if let Some(decision) = &mut self.state.decision
+                    && idx < decision.options.len()
+                {
+                    decision.watched_index = idx;
+                }
+            }
+            StageEvent::PickDecisionOption(idx) => {
+                let decision_kind = self
+                    .state
+                    .decision
+                    .as_ref()
+                    .map(|d| d.kind)
+                    .unwrap_or(DecisionKind::TrySketch);
+                let picked = self
+                    .state
+                    .decision
+                    .as_ref()
+                    .and_then(|d| d.options.get(idx))
+                    .map(|o| format!("Picked option {}: {}", o.letter, o.title));
+                self.state.decision = None;
+                self.state.stage_mode = StageMode::Live;
+                self.state.status_flash = picked;
+                self.refresh_preview_frame();
+                self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    kind: decision_kind,
+                    choice_index: Some(idx),
+                    approved: Some(true),
+                    note: None,
+                });
+            }
+            StageEvent::ApproveDecision { with_note } => {
+                let decision_kind = self
+                    .state
+                    .decision
+                    .as_ref()
+                    .map(|d| d.kind)
+                    .unwrap_or(DecisionKind::Approval);
+                let note = if with_note {
+                    self.state
+                        .decision
+                        .as_ref()
+                        .map(|d| d.note_text.clone())
+                        .filter(|s| !s.trim().is_empty())
+                } else {
+                    None
+                };
+                self.state.decision = None;
+                self.state.stage_mode = StageMode::Live;
+                self.state.status_flash = Some("Approved.".to_string());
+                self.refresh_preview_frame();
+                self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    kind: decision_kind,
+                    choice_index: None,
+                    approved: Some(true),
+                    note,
+                });
+            }
+            StageEvent::RejectDecision => {
+                let decision_kind = self
+                    .state
+                    .decision
+                    .as_ref()
+                    .map(|d| d.kind)
+                    .unwrap_or(DecisionKind::Approval);
+                self.state.decision = None;
+                self.state.stage_mode = StageMode::Live;
+                self.state.status_flash = Some("Sent feedback to Agent.".to_string());
+                self.refresh_preview_frame();
+                self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    kind: decision_kind,
+                    choice_index: None,
+                    approved: Some(false),
+                    note: None,
+                });
+            }
+            StageEvent::ComparePick(which) => {
+                let decision_kind = self
+                    .state
+                    .decision
+                    .as_ref()
+                    .map(|d| d.kind)
+                    .unwrap_or(DecisionKind::Pick);
+                self.state.decision = None;
+                self.state.stage_mode = StageMode::Live;
+                self.state.status_flash = Some(format!("Picked take {which}."));
+                self.refresh_preview_frame();
+                self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    kind: decision_kind,
+                    choice_index: Some(which.saturating_sub(1) as usize),
+                    approved: Some(true),
+                    note: None,
+                });
+            }
+            StageEvent::CompareSame => {
+                let decision_kind = self
+                    .state
+                    .decision
+                    .as_ref()
+                    .map(|d| d.kind)
+                    .unwrap_or(DecisionKind::Judge);
+                self.state.decision = None;
+                self.state.stage_mode = StageMode::Live;
+                self.state.status_flash = Some("Marked both takes equal.".to_string());
+                self.refresh_preview_frame();
+                self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    kind: decision_kind,
+                    choice_index: None,
+                    approved: None,
+                    note: Some("equal".to_string()),
+                });
+            }
+            StageEvent::CompareSoloAudio(which) => {
+                if self.compare_solo_audio == Some(which) {
+                    self.compare_solo_audio = None;
+                    self.state.status_flash = Some("Playing blended comparison audio.".to_string());
+                } else {
+                    self.compare_solo_audio = Some(which);
+                    if let Some(dec) = &mut self.state.decision {
+                        dec.watched_index = usize::from(which.saturating_sub(1));
+                    }
+                    self.state.status_flash = Some(format!("Solo audio on take {which}."));
+                }
+            }
+            StageEvent::ToggleReferencePreview => {
+                if let Some(reference) = &mut self.state.reference {
+                    reference.playing = !reference.playing;
+                }
+                self.sync_playback_loop(cx);
+            }
+            StageEvent::SelectStoryboardShot(idx) => {
+                let mut accum = 0.0_f64;
+                for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
+                    shot.selected = i == idx;
+                    if i < idx {
+                        accum += shot.duration_secs;
+                    }
+                }
+                if let Some(shot) = self.state.storyboard.get(idx) {
+                    self.shot_note_draft = shot.note.clone().unwrap_or_default();
+                }
+                self.seek_to(accum);
+            }
+            StageEvent::AddStoryboardShotNote(idx) => {
+                for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
+                    shot.selected = i == idx;
+                }
+                let trimmed = self.shot_note_draft.trim().to_string();
+                if !trimmed.is_empty() {
+                    if let Some(shot) = self.state.storyboard.get_mut(idx) {
+                        shot.note = Some(trimmed.clone());
+                        self.state.status_flash =
+                            Some(format!("Saved note on shot {}.", shot.index));
+                    }
+                    self.shot_note_draft.clear();
+                    self.active_field = ActiveTextField::None;
+                    self.send_bridge_cmd(UiCommand::SendChat {
+                        text: trimmed,
+                        frame_time: Some(self.state.playhead_secs),
+                    });
+                } else if let Some(shot) = self.state.storyboard.get(idx) {
+                    self.shot_note_draft = shot.note.clone().unwrap_or_default();
+                    self.active_field = ActiveTextField::ShotNote;
+                    self.pending_focus_window = true;
+                    self.state.status_flash = Some(format!(
+                        "Typing note for shot {}: {} (Enter to save)",
+                        shot.index, shot.title
+                    ));
+                }
+            }
+        }
+    }
+
+    fn handle_projects_event(&mut self, event: ProjectsEvent, cx: &mut Context<Self>) {
+        match event {
+            ProjectsEvent::SetTrashTab(trashed) => {
+                self.state.projects_trash_tab = trashed;
+                self.state.projects_filter = if trashed {
+                    crate::state::ProjectsFilter::Trash
+                } else {
+                    crate::state::ProjectsFilter::Mine
+                };
+            }
+            ProjectsEvent::SetFilter(filter) => {
+                self.state.projects_filter = filter;
+                self.state.projects_trash_tab = filter == crate::state::ProjectsFilter::Trash;
+            }
+            ProjectsEvent::FocusSearch => {
+                self.active_field = ActiveTextField::ProjectsSearch;
+                self.pending_focus_window = true;
+            }
+            ProjectsEvent::ClearSearch => {
+                self.state.projects_query.clear();
+            }
+            ProjectsEvent::NewVideo => {
+                self.enter_new_video(cx);
+                self.vault_anim.animate_vault(
+                    false,
+                    Instant::now(),
+                    self.state.settings.reduce_motion,
+                );
+            }
+            ProjectsEvent::CloseVault => {
+                self.state.home_vault_open = false;
+                self.vault_anim.animate_vault(
+                    false,
+                    Instant::now(),
+                    self.state.settings.reduce_motion,
+                );
+                if self.state.screen == AppScreen::Projects {
+                    self.state.screen = AppScreen::YourVideo;
+                }
+            }
+            ProjectsEvent::OpenProject(id) => {
+                if let Some(found) = self.state.projects.iter().find(|p| p.id == id).cloned() {
+                    self.state.project = found;
+                }
+                self.state.home_vault_open = false;
+                self.vault_anim.animate_vault(
+                    false,
+                    Instant::now(),
+                    self.state.settings.reduce_motion,
+                );
+                self.state.screen = AppScreen::YourVideo;
+                self.state.stage_mode = StageMode::Live;
+                self.state.playhead_secs = 0.0;
+                self.state.playing = false;
+                self.sync_playback_loop(cx);
+                self.sync_ambient_player(cx);
+                self.refresh_preview_frame();
+                self.send_bridge_cmd(UiCommand::OpenProject { project_id: id });
+            }
+            ProjectsEvent::DuplicateProject(id) => {
+                // No engine, no copy: a card with no project behind it would open nothing.
+                if !self.engine_off() {
+                    self.state.status_flash = Some("Duplicated project.".to_string());
+                    self.send_bridge_cmd(UiCommand::DuplicateProject { project_id: id });
+                }
+            }
+            ProjectsEvent::TrashProject(id) => {
+                if self.engine_off() {
+                    return;
+                }
+                if let Some(proj) = self.state.projects.iter_mut().find(|p| p.id == id) {
+                    proj.trashed = true;
+                }
+                self.state.status_flash = Some("Moved project to Trash.".to_string());
+                self.send_bridge_cmd(UiCommand::TrashProject { project_id: id });
+            }
+            ProjectsEvent::RestoreProject(id) => {
+                if self.engine_off() {
+                    return;
+                }
+                if let Some(proj) = self.state.projects.iter_mut().find(|p| p.id == id) {
+                    proj.trashed = false;
+                }
+                self.state.status_flash = Some("Restored project.".to_string());
+                self.send_bridge_cmd(UiCommand::RestoreProject { project_id: id });
+            }
+            ProjectsEvent::DeleteProjectForever(id) => {
+                if self.engine_off() {
+                    return;
+                }
+                self.state.projects.retain(|p| p.id != id);
+                self.state.status_flash = Some("Deleted project permanently.".to_string());
+                self.send_bridge_cmd(UiCommand::DeleteProjectForever { project_id: id });
+            }
+        }
+    }
+
+    fn handle_studio_event(&mut self, event: StudioEvent, cx: &mut Context<Self>) {
+        match event {
+            StudioEvent::SelectTab(tab) => {
+                self.state.screen = AppScreen::Studio(tab);
+                if self.active_field == ActiveTextField::StudioSearch {
+                    self.active_field = ActiveTextField::None;
+                }
+            }
+            StudioEvent::FocusSearch => {
+                self.active_field = ActiveTextField::StudioSearch;
+                self.pending_focus_window = true;
+            }
+            StudioEvent::ClearQuery => {
+                self.state.studio_query.clear();
+                if self.active_field == ActiveTextField::StudioSearch {
+                    self.active_field = ActiveTextField::None;
+                }
+            }
+            StudioEvent::ToggleInVideoOnly => {
+                self.state.studio_in_video_only = !self.state.studio_in_video_only;
+                if self.active_field == ActiveTextField::StudioSearch {
+                    self.active_field = ActiveTextField::None;
+                }
+            }
+            StudioEvent::TogglePick(id) => {
+                if self.active_field == ActiveTextField::StudioSearch {
+                    self.active_field = ActiveTextField::None;
+                }
+                if let Some(pos) = self.state.studio_picks.iter().position(|p| p == &id) {
+                    self.state.studio_picks.remove(pos);
+                } else {
+                    self.state.studio_picks.push(id);
+                }
+            }
+            StudioEvent::SelectSpecimen(id) => {
+                if self.active_field == ActiveTextField::StudioSearch {
+                    self.active_field = ActiveTextField::None;
+                }
+                self.state.studio_selected_id = Some(id);
+            }
+            StudioEvent::SelectCategory(cat) => {
+                if self.active_field == ActiveTextField::StudioSearch {
+                    self.active_field = ActiveTextField::None;
+                }
+                // Search covers every category, so picking one goes back to browsing.
+                self.state.studio_query.clear();
+                self.state.studio_category = cat;
+            }
+            StudioEvent::SetSpeedPct(pct) => {
+                if self.active_field == ActiveTextField::StudioSearch {
+                    self.active_field = ActiveTextField::None;
+                }
+                self.state.studio_speed_pct = pct.clamp(50, 200);
+            }
+            StudioEvent::AskPicked => {
+                let titles: Vec<String> = self
+                    .state
+                    .studio_picks
+                    .iter()
+                    .filter_map(|id| {
+                        self.state
+                            .studio_library
+                            .iter()
+                            .find(|item| &item.id == id)
+                            .map(|item| item.title.clone())
+                    })
+                    .collect();
+                if !titles.is_empty() {
+                    let prompt = format!("Combine these in the video: {}.", titles.join(", "));
+                    self.chat_draft = prompt.clone();
+                    self.state.new_video_prompt = prompt;
+                    self.state.studio_picks.clear();
+                    self.state.screen = AppScreen::YourVideo;
+                    self.state.stage_mode = StageMode::Live;
+                    self.state.home_vault_open = false;
+                    self.state.drawer_open = true;
+                    self.state.drawer_idle_rail = false;
+                    self.state.drawer_tab = DrawerTab::Chat;
+                    self.active_field = ActiveTextField::ChatComposer;
+                    self.pending_focus_window = true;
+                    self.sync_ambient_player(cx);
+                    self.refresh_preview_frame();
+                }
+            }
+            StudioEvent::AskForLibraryItem { starter_prompt, .. } => {
+                self.chat_draft = starter_prompt.clone();
+                self.state.new_video_prompt = starter_prompt;
+                self.state.screen = AppScreen::YourVideo;
+                self.state.stage_mode = StageMode::Live;
+                self.state.home_vault_open = false;
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Chat;
+                self.active_field = ActiveTextField::ChatComposer;
+                self.pending_focus_window = true;
+                self.sync_ambient_player(cx);
+                self.refresh_preview_frame();
+            }
+            StudioEvent::PreviewReference(id) => {
+                if let Some(item) = self
+                    .state
+                    .studio_references
+                    .iter()
+                    .find(|r| r.id == id)
+                    .cloned()
+                {
+                    let duration_secs = parse_duration_label_secs(&item.duration_label);
+                    let seed = item
+                        .id
+                        .bytes()
+                        .fold(17u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
+                    let waveform_peaks: Vec<f32> = (0..36)
+                        .map(|idx| {
+                            let phase = ((idx as u32).wrapping_mul(17).wrapping_add(seed)) % 13;
+                            let wave = ((idx as f32) * 0.28).sin().abs();
+                            let frac = (idx as f32) / 36.0;
+                            let env = if (0.25..=0.75).contains(&frac) {
+                                0.95
+                            } else {
+                                0.62
+                            };
+                            ((0.20 + (phase as f32) * 0.048 + wave * 0.24) * env).clamp(0.16, 0.96)
+                        })
+                        .collect();
+                    let tempo_label = if item.title.to_ascii_uppercase().contains("BPM") {
+                        item.title
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .windows(2)
+                            .find(|w| w[1].eq_ignore_ascii_case("BPM"))
+                            .map(|w| format!("{} BPM", w[0]))
+                            .unwrap_or_else(|| "120 BPM".to_string())
+                    } else {
+                        "120 BPM".to_string()
+                    };
+                    let title = item.title.clone();
+                    self.state.reference = Some(ReferencePayload {
+                        title: item.title,
+                        source_label: item.kind_label,
+                        duration_secs,
+                        tempo_label,
+                        mood_label: "Saved Studio reference".to_string(),
+                        reason: item.note,
+                        playing: true,
+                        playhead_secs: 0.0,
+                        waveform_peaks,
+                        beat_markers: vec![0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875],
+                    });
+                    self.state.screen = AppScreen::YourVideo;
+                    self.state.stage_mode = StageMode::Reference;
+                    self.state.home_vault_open = false;
+                    self.state.playing = false;
+                    self.state.status_flash = Some(format!("Previewing {title}."));
+                    self.active_field = ActiveTextField::None;
+                    self.sync_ambient_player(cx);
+                    self.sync_playback_loop(cx);
+                }
+            }
+            StudioEvent::UseReference(id) => {
+                if let Some(item) = self.state.studio_references.iter().find(|r| r.id == id) {
+                    let title = item.title.clone();
+                    self.state.status_flash = Some(format!("Attached {title} to project."));
+                    self.state.screen = AppScreen::YourVideo;
+                    self.state.stage_mode = StageMode::Live;
+                    self.state.home_vault_open = false;
+                    self.state.drawer_open = true;
+                    self.state.drawer_idle_rail = false;
+                    self.state.drawer_tab = DrawerTab::Chat;
+                    self.active_field = ActiveTextField::None;
+                    self.sync_ambient_player(cx);
+                    self.refresh_preview_frame();
+                    self.send_bridge_cmd(UiCommand::SendChat {
+                        text: format!("Use reference {title} in this video."),
+                        frame_time: None,
+                    });
+                }
+            }
+        }
+    }
+
+    fn handle_settings_event(&mut self, event: SettingsEvent, cx: &mut Context<Self>) {
+        match event {
+            SettingsEvent::SelectSection(sec) => {
+                self.state.screen = AppScreen::Settings(sec);
+            }
+            SettingsEvent::SetThemePreference(pref) => {
+                self.state.settings.theme_preference = pref;
+                self.state.settings.theme_mode = match pref {
+                    ThemePreference::Dark => ThemeMode::Dark,
+                    ThemePreference::Light => ThemeMode::Light,
+                    ThemePreference::System => {
+                        let a11y = kino_platform::read_display_accessibility();
+                        if a11y.is_dark_appearance {
+                            ThemeMode::Dark
+                        } else {
+                            ThemeMode::Light
+                        }
+                    }
+                };
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetStageMode(mode) => {
+                self.state.settings.stage_mode = mode;
+                self.sync_ambient_player(cx);
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetStageMotion(motion) => {
+                self.state.settings.stage_motion = motion;
+                self.sync_ambient_player(cx);
+                self.send_settings_sync();
+            }
+            SettingsEvent::SelectStageTheme(id) => {
+                self.state.settings.stage_theme_id = id;
+                self.sync_ambient_player(cx);
+                self.send_settings_sync();
+            }
+            SettingsEvent::PinStageTheme(id) => {
+                self.state.settings.stage_theme_id = id.clone();
+                self.state.settings.pinned_stage_id = id;
+                self.state.settings.stage_mode = StageBackgroundMode::Pinned;
+                self.sync_ambient_player(cx);
+                self.send_settings_sync();
+            }
+            SettingsEvent::ToggleEasterEggs => {
+                self.state.settings.easter_eggs = !self.state.settings.easter_eggs;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetScrimPct(pct) => {
+                let pct = pct.min(70);
+                if self.state.settings.scrim_pct != pct {
+                    self.state.settings.scrim_pct = pct;
+                    self.save_settings_soon(cx);
+                }
+            }
+            SettingsEvent::ToggleReduceMotion => {
+                self.state.settings.reduce_motion = !self.state.settings.reduce_motion;
+                self.sync_ambient_player(cx);
+            }
+            SettingsEvent::ToggleReduceTransparency => {
+                self.state.settings.reduce_transparency = !self.state.settings.reduce_transparency;
+            }
+            SettingsEvent::InstallPackFromFolder => {
+                self.open_native_pack_folder_dialog(cx);
+            }
+            SettingsEvent::ToggleBrowsePacks => {
+                self.browse_packs_open = !self.browse_packs_open;
+            }
+            SettingsEvent::InstallCuratedPack(pack_id) => {
+                if let Some(pack) = kino_schema::CURATED_STAGE_PACKS
+                    .iter()
+                    .find(|p| p.id == pack_id)
+                {
+                    self.state.status_flash = Some(format!("Installing {}...", pack.name));
+                    self.send_bridge_cmd(UiCommand::InstallCuratedStageTheme {
+                        id: pack.id.to_string(),
+                        repo: pack.repo.to_string(),
+                        path: pack.path.to_string(),
+                    });
+                }
+            }
+            SettingsEvent::UninstallPack(pack_id) => {
+                self.state
+                    .settings
+                    .installed_stage_packs
+                    .retain(|p| p.id != pack_id);
+                if self.state.settings.stage_theme_id == pack_id {
+                    self.state.settings.stage_theme_id = "rain-glass".to_string();
+                }
+                self.send_bridge_cmd(UiCommand::UninstallStageTheme { id: pack_id });
+            }
+            SettingsEvent::SelectAgentApp(app) => {
+                self.state.settings.selected_agent_app = app;
+                self.send_settings_sync();
+            }
+            SettingsEvent::ToggleAgentToolsRead => {
+                self.state.settings.agent_tools_read = !self.state.settings.agent_tools_read;
+                self.send_settings_sync();
+            }
+            SettingsEvent::ToggleChannels => {
+                self.state.settings.channels_enabled = !self.state.settings.channels_enabled;
+                self.send_settings_sync();
+            }
+            SettingsEvent::ToggleWebMediaSearch => {
+                self.state.settings.web_media_search = !self.state.settings.web_media_search;
+                self.send_settings_sync();
+            }
+            SettingsEvent::CopyMcpConfig => {
+                let snippet = "{\n  \"mcpServers\": {\n    \"kino\": {\n      \"command\": \"kino\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}";
+                cx.write_to_clipboard(ClipboardItem::new_string(snippet.to_string()));
+                self.state.status_flash = Some("Copied local MCP server config.".to_string());
+            }
+            SettingsEvent::OpenTerminalSignIn(agent) => {
+                let kind = match agent.to_ascii_lowercase().as_str() {
+                    s if s.contains("codex") => kino_platform::AgentAppKind::Codex,
+                    s if s.contains("antigravity") || s.contains("agy") => {
+                        kino_platform::AgentAppKind::Agy
+                    }
+                    _ => kino_platform::AgentAppKind::ClaudeCode,
+                };
+                match kino_platform::launch_agent_sign_in(
+                    std::path::Path::new(&self.state.settings.storage_path),
+                    kind,
+                ) {
+                    Ok(_) => {
+                        self.state.status_flash =
+                            Some(format!("Opened Terminal to sign in to {agent}."));
+                    }
+                    Err(err) => {
+                        self.state.status_flash = Some(format!("Could not open Terminal: {err}"));
+                    }
+                }
+            }
+            SettingsEvent::OpenExternalInstall(url) => {
+                if let Err(err) = kino_platform::open_external_url(&url) {
+                    self.state.status_flash = Some(format!("Could not open link: {err}"));
+                }
+            }
+            SettingsEvent::RecheckReadiness => {
+                self.state.status_flash = Some("Rechecking connected agents...".to_string());
+                self.send_bridge_cmd(UiCommand::RefreshAll);
+            }
+            SettingsEvent::SetMaxHelperAgents(max_helpers) => {
+                self.state.settings.max_helper_agents = max_helpers.clamp(1, 6);
+                self.send_settings_sync();
+            }
+            SettingsEvent::ToggleStopStoryboard => {
+                self.state.settings.stop_on_storyboard = !self.state.settings.stop_on_storyboard;
+                self.send_settings_sync();
+            }
+            SettingsEvent::ToggleStopRoughCut => {
+                self.state.settings.stop_on_rough_cut = !self.state.settings.stop_on_rough_cut;
+                self.send_settings_sync();
+            }
+            SettingsEvent::ToggleStopColor => {
+                self.state.settings.stop_on_color = !self.state.settings.stop_on_color;
+                self.send_settings_sync();
+            }
+            SettingsEvent::ToggleStopSound => {
+                self.state.settings.stop_on_sound = !self.state.settings.stop_on_sound;
+                self.send_settings_sync();
+            }
+            SettingsEvent::StepSkipUnder { stop, delta } => {
+                let target = match stop.as_str() {
+                    "board" => &mut self.state.settings.skip_board_under,
+                    "rough" => &mut self.state.settings.skip_rough_under,
+                    "color" => &mut self.state.settings.skip_color_under,
+                    _ => &mut self.state.settings.skip_sound_under,
+                };
+                *target = (*target as i32 + delta).clamp(0, 3600) as u32;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetApprovalPolicy { key, policy } => {
+                match key.as_str() {
+                    "final-render" => self.state.settings.approval_final_render = policy,
+                    "large-import" => self.state.settings.approval_large_import = policy,
+                    "delete-scene" => self.state.settings.approval_delete_scene = policy,
+                    "delete-project" => self.state.settings.approval_delete_project = policy,
+                    "overwrite-export" => self.state.settings.approval_overwrite_export = policy,
+                    "share-link" => self.state.settings.approval_share_link = policy,
+                    "crew-budget" => self.state.settings.approval_crew_budget = policy,
+                    _ => {}
+                }
+                self.send_settings_sync();
+            }
+            SettingsEvent::StepFinalRenderFrames(delta) => {
+                let next = (self.state.settings.limit_final_render_frames as i32 + delta)
+                    .clamp(100, 100_000) as u32;
+                self.state.settings.limit_final_render_frames = next;
+                self.send_settings_sync();
+            }
+            SettingsEvent::StepImportMegabytes(delta) => {
+                let next =
+                    (self.state.settings.limit_import_mb as i32 + delta).clamp(25, 100_000) as u32;
+                self.state.settings.limit_import_mb = next;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetExportFormat(fmt) => {
+                self.state.settings.export_format = fmt;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetExportAspect(aspect) => {
+                self.state.settings.export_aspect = aspect;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetExportResolution(res) => {
+                self.state.settings.export_resolution = res;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetExportFps(fps) => {
+                self.state.settings.export_fps = fps;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetExportQuality(q) => {
+                self.state.settings.export_quality = q;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetExportEncoder(enc) => {
+                self.state.settings.export_encoder = enc;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetExportPreset(preset) => {
+                self.state.settings.export_preset = preset;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetRenderGpu(gpu) => {
+                self.state.settings.render_gpu = gpu;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetRenderFramesAtOnce(n) => {
+                self.state.settings.render_frames_at_once = n.min(8);
+                self.send_settings_sync();
+            }
+            SettingsEvent::StepRenderFreeMemPct(delta) => {
+                let next =
+                    (self.state.settings.render_free_mem_pct as i32 + delta).clamp(5, 60) as u8;
+                self.state.settings.render_free_mem_pct = next;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetRenderDraftSize(w) => {
+                self.state.settings.render_draft_size = w;
+                self.send_settings_sync();
+            }
+            SettingsEvent::OpenSystemScreenRecording => {
+                let _ = kino_platform::open_external_url(
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+                );
+            }
+            SettingsEvent::CopyBrewInstallCommand => {
+                cx.write_to_clipboard(ClipboardItem::new_string(
+                    "brew install ffmpeg gifski".to_string(),
+                ));
+                self.state.status_flash = Some("Copied `brew install ffmpeg gifski`.".to_string());
+            }
+            SettingsEvent::ToggleNotifyQuiet => {
+                self.state.settings.notify_quiet = !self.state.settings.notify_quiet;
+                self.send_settings_sync();
+            }
+            SettingsEvent::RequestNotifyPermission => {
+                self.state.status_flash =
+                    Some("macOS desktop alerts are enabled in System Settings.".to_string());
+            }
+            SettingsEvent::OpenStorageFolder => {
+                let path = self.state.settings.storage_path.clone();
+                if self.live_bridge.is_some() {
+                    self.send_bridge_cmd(UiCommand::RevealInFinder { path });
+                } else {
+                    let _ = kino_platform::reveal_in_finder(std::path::Path::new(&path));
+                }
+                self.state.status_flash = Some("Opened storage folder in Finder.".to_string());
+            }
+            SettingsEvent::CopyStoragePath => {
+                cx.write_to_clipboard(ClipboardItem::new_string(
+                    self.state.settings.storage_path.clone(),
+                ));
+                self.state.status_flash = Some("Copied storage path.".to_string());
+            }
+            SettingsEvent::ClearCache(target) => {
+                self.state.status_flash = Some(format!("Clearing {target} cache..."));
+                self.send_bridge_cmd(UiCommand::ClearCacheTarget { target });
+            }
+            SettingsEvent::TogglePreviewCache => {
+                self.state.settings.preview_cache_enabled =
+                    !self.state.settings.preview_cache_enabled;
+                self.send_settings_sync();
+            }
+            SettingsEvent::StepCacheLimitMb { kind, delta } => {
+                let field = match kind.as_str() {
+                    "preview" => &mut self.state.settings.preview_cache_mb,
+                    "frame" | "frames" => &mut self.state.settings.frame_cache_mb,
+                    _ => &mut self.state.settings.render_cache_mb,
+                };
+                *field = (*field as i32 + delta).clamp(64, 65536) as u32;
+                self.send_settings_sync();
+            }
+            SettingsEvent::OpenStudio => {
+                self.state.screen = AppScreen::Studio(StudioTab::Library);
+                self.sync_ambient_player(cx);
+            }
+            SettingsEvent::OpenReferences => {
+                self.state.screen = AppScreen::Studio(StudioTab::References);
+                self.sync_ambient_player(cx);
+            }
+            SettingsEvent::OpenProjects => {
+                self.state.screen = AppScreen::Projects;
+                self.sync_ambient_player(cx);
+            }
+            SettingsEvent::OpenAgentsActivity => {
+                self.state.screen = AppScreen::YourVideo;
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Activity;
+                self.sync_ambient_player(cx);
+            }
+            SettingsEvent::OpenShortcuts => {
+                self.state.overlay = OverlayState::Shortcuts;
+            }
+            SettingsEvent::ToggleAutoCheckUpdates => {
+                self.state.settings.auto_check_updates = !self.state.settings.auto_check_updates;
+                self.send_settings_sync();
+            }
+            SettingsEvent::CheckForUpdates => {
+                self.state.status_flash = Some("Checking for updates...".to_string());
+                self.send_bridge_cmd(UiCommand::CheckForUpdates);
+            }
+            SettingsEvent::DownloadUpdate => {
+                self.state.status_flash = Some("Downloading update...".to_string());
+            }
+            SettingsEvent::RestartToUpdate => {
+                self.state.status_flash = Some("Ready to restart and install update.".to_string());
+            }
+        }
+    }
+
+    fn handle_overlay_event(&mut self, event: OverlayEvent, cx: &mut Context<Self>) {
+        match event {
+            OverlayEvent::Close => {
+                self.state.overlay = OverlayState::None;
+                if matches!(
+                    self.active_field,
+                    ActiveTextField::PaletteQuery | ActiveTextField::ShareLabel
+                ) {
+                    self.active_field = ActiveTextField::None;
+                }
+            }
+            OverlayEvent::RunCommand(cmd_id) => {
+                self.state.overlay = OverlayState::None;
+                self.active_field = ActiveTextField::None;
+                self.run_palette_command(&cmd_id, cx);
+            }
+            OverlayEvent::SelectShareRole(role) => {
+                self.state.share_role = role.clone();
+                self.share_role_draft = role;
+            }
+            OverlayEvent::FocusShareLabel => {
+                self.active_field = ActiveTextField::ShareLabel;
+                self.pending_focus_window = true;
+            }
+            OverlayEvent::CreateShareLink { role } => {
+                let label = std::mem::take(&mut self.share_label_draft);
+                self.create_share_link(role, label);
+            }
+            OverlayEvent::CopyShareLink(url) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(url));
+                self.state.status_flash = Some("Copied share link.".to_string());
+            }
+            OverlayEvent::RevokeShareLink(id) => {
+                self.state.settings.share_links.retain(|s| s.id != id);
+                self.state.status_flash = Some("Revoked share link.".to_string());
+                self.send_bridge_cmd(UiCommand::RevokeShare { share_id: id });
+            }
+            OverlayEvent::SwitchProject(id) => {
+                self.state.overlay = OverlayState::None;
+                self.handle_projects_event(ProjectsEvent::OpenProject(id), cx);
+            }
+            OverlayEvent::NewVideo => {
+                self.state.overlay = OverlayState::None;
+                self.handle_projects_event(ProjectsEvent::NewVideo, cx);
+            }
+            OverlayEvent::AllProjects => {
+                self.state.overlay = OverlayState::None;
+                self.state.screen = AppScreen::Projects;
+                self.sync_ambient_player(cx);
+            }
+            OverlayEvent::OpenStudio => {
+                self.state.overlay = OverlayState::None;
+                self.state.screen = AppScreen::Studio(StudioTab::Library);
+                self.sync_ambient_player(cx);
+            }
+            OverlayEvent::OpenProjectBrief => {
+                self.state.overlay = OverlayState::None;
+                self.state.screen = AppScreen::YourVideo;
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Project;
+                self.sync_ambient_player(cx);
+            }
+            OverlayEvent::StartExport(choice_id) => {
+                self.state.overlay = OverlayState::None;
+                let (format, quality) = parse_export_choice(&choice_id);
+                let label = crate::overlays::export_choice_label(&choice_id).to_string();
+                self.begin_render(label, format, quality);
+            }
+            OverlayEvent::ConfirmAction(action_id) => {
+                self.state.overlay = OverlayState::None;
+                if let Some(pid) = action_id.strip_prefix("trash:") {
+                    self.handle_projects_event(ProjectsEvent::TrashProject(pid.to_string()), cx);
+                } else if let Some(pid) = action_id.strip_prefix("delete:") {
+                    self.handle_projects_event(
+                        ProjectsEvent::DeleteProjectForever(pid.to_string()),
+                        cx,
+                    );
+                } else if action_id == "clear_caches" {
+                    self.send_bridge_cmd(UiCommand::ClearCaches);
+                    self.state.status_flash = Some("Cleared caches.".to_string());
+                } else {
+                    self.state.status_flash = Some(format!("Confirmed {action_id}."));
+                }
+            }
+        }
+    }
+
+    fn run_palette_command(&mut self, cmd_id: &str, cx: &mut Context<Self>) {
+        match cmd_id {
+            "theme" => {
+                self.state.settings.theme_mode = self.state.settings.theme_mode.toggle();
+                self.state.settings.theme_preference = match self.state.settings.theme_mode {
+                    ThemeMode::Dark => ThemePreference::Dark,
+                    ThemeMode::Light => ThemePreference::Light,
+                };
+                self.send_appearance_sync();
+            }
+            "dark" => {
+                self.state.settings.theme_mode = ThemeMode::Dark;
+                self.state.settings.theme_preference = ThemePreference::Dark;
+                self.send_appearance_sync();
+            }
+            "light" => {
+                self.state.settings.theme_mode = ThemeMode::Light;
+                self.state.settings.theme_preference = ThemePreference::Light;
+                self.send_appearance_sync();
+            }
+            "timeline" => {
+                self.preserve_explicit_layout = true;
+                self.state.timeline_open = !self.state.timeline_open;
+            }
+            "chat" => {
+                self.state.screen = AppScreen::YourVideo;
+                self.state.stage_mode = StageMode::Live;
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Chat;
+                self.state.chat_notes_only = false;
+                self.active_field = ActiveTextField::ChatComposer;
+                self.pending_focus_window = true;
+                self.sync_ambient_player(cx);
+            }
+            "notes" => {
+                self.state.screen = AppScreen::YourVideo;
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Chat;
+                self.state.chat_notes_only = true;
+                self.sync_ambient_player(cx);
+            }
+            "activity" | "agent" | "log" | "seen" => {
+                self.state.screen = AppScreen::YourVideo;
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Activity;
+                self.sync_ambient_player(cx);
+            }
+            "transcript" => {
+                self.state.screen = AppScreen::YourVideo;
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Activity;
+                self.state.activity_raw_calls = !self.state.activity_raw_calls;
+                self.sync_ambient_player(cx);
+            }
+            "project" | "brief" | "session" | "checks" => {
+                self.state.screen = AppScreen::YourVideo;
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Project;
+                self.sync_ambient_player(cx);
+            }
+            "projects" => {
+                self.state.screen = AppScreen::Projects;
+                self.sync_ambient_player(cx);
+            }
+            "settings" => {
+                self.state.screen = AppScreen::Settings(SettingsSection::Appearance);
+                self.sync_ambient_player(cx);
+            }
+            "library" => {
+                self.state.screen = AppScreen::Studio(StudioTab::Library);
+                self.sync_ambient_player(cx);
+            }
+            "inspire" | "references" => {
+                self.state.screen = AppScreen::Studio(StudioTab::References);
+                self.sync_ambient_player(cx);
+            }
+            "crew" | "agents" => {
+                self.go_crew_or_agents();
+                self.sync_ambient_player(cx);
+            }
+            "board" | "storyboard" => {
+                self.state.screen = AppScreen::YourVideo;
+                self.state.stage_mode = StageMode::Storyboard;
+                self.sync_ambient_player(cx);
+            }
+            "try" | "variants" | "picks" => {
+                if let Some(dec) = &self.state.decision {
+                    self.state.screen = AppScreen::YourVideo;
+                    self.state.stage_mode = StageMode::Decision(dec.kind);
+                    self.sync_ambient_player(cx);
+                } else {
+                    self.state.status_flash = Some("No open decision right now.".to_string());
+                }
+            }
+            "render" | "export" => {
+                let label = self.state.settings.export_preset.clone();
+                let (format, quality) = parse_export_choice(&label);
+                self.begin_render(label, format, quality);
+            }
+            "draft" => {
+                self.begin_render(
+                    "Draft MP4".to_string(),
+                    "mp4".to_string(),
+                    "draft".to_string(),
+                );
+            }
+            "cancel" => {
+                self.state.voice.active_render = None;
+                self.send_bridge_cmd(UiCommand::CancelRender);
+            }
+            "hold" => {
+                self.state.held = !self.state.held;
+                self.send_bridge_cmd(UiCommand::ToggleHold {
+                    held: self.state.held,
+                });
+            }
+            "release" => {
+                self.state.held = false;
+                self.send_bridge_cmd(UiCommand::ToggleHold { held: false });
+            }
+            "follow" => self.state.follow_agent = !self.state.follow_agent,
+            "shares" => self.state.overlay = OverlayState::Share,
+            "safe" => self.show_safe_area = !self.show_safe_area,
+            "grid" => self.show_grid = !self.show_grid,
+            "boxes" => self.show_bounds = !self.show_bounds,
+            "shortcuts" => self.state.overlay = OverlayState::Shortcuts,
+            _ => {
+                self.state.status_flash = Some(format!("Ran command {cmd_id}."));
+            }
+        }
+    }
+
+    fn go_crew_or_agents(&mut self) {
+        if self.state.show_crew_bar() {
+            self.state.screen = AppScreen::YourVideo;
+            self.state.drawer_open = true;
+            self.state.drawer_idle_rail = false;
+            self.state.drawer_tab = DrawerTab::Activity;
+        } else {
+            self.state.screen = AppScreen::Settings(SettingsSection::Agents);
+        }
+    }
+
+    // --- GPUI action handlers ---
+
+    fn on_toggle_theme(&mut self, _: &ToggleTheme, _: &mut Window, cx: &mut Context<Self>) {
+        self.state.settings.theme_mode = self.state.settings.theme_mode.toggle();
+        self.state.settings.theme_preference = match self.state.settings.theme_mode {
+            ThemeMode::Dark => ThemePreference::Dark,
+            ThemeMode::Light => ThemePreference::Light,
+        };
+        self.send_appearance_sync();
+        cx.notify();
+    }
+
+    fn on_toggle_timeline(&mut self, _: &ToggleTimeline, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
+        self.preserve_explicit_layout = true;
+        self.state.timeline_open = !self.state.timeline_open;
+        cx.notify();
+    }
+
+    fn on_toggle_drawer(&mut self, _: &ToggleDrawer, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
+        if self.state.drawer_idle_rail {
+            self.state.drawer_idle_rail = false;
+            self.state.drawer_open = true;
+            self.state.drawer_pinned = true;
+        } else {
+            self.state.drawer_open = !self.state.drawer_open;
+            self.state.drawer_pinned = self.state.drawer_open;
+        }
+        cx.notify();
+    }
+
+    fn on_toggle_follow(&mut self, _: &ToggleFollowAgent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
+        self.state.follow_agent = !self.state.follow_agent;
+        cx.notify();
+    }
+
+    fn on_toggle_play(&mut self, _: &TogglePlay, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
+        self.last_play_action_at = Some(Instant::now());
+        self.state.playing = !self.state.playing;
+        self.sync_playback_loop(cx);
+        cx.notify();
+    }
+
+    fn on_step_back(&mut self, _: &StepBack, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
+        self.last_step_action_at = Some(Instant::now());
+        self.state.playing = false;
+        self.sync_playback_loop(cx);
+        let step = -1.0 / (self.state.project.fps.max(1) as f64);
+        self.seek_to(self.state.playhead_secs + step);
+        cx.notify();
+    }
+
+    fn on_step_forward(&mut self, _: &StepForward, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
+        self.last_step_action_at = Some(Instant::now());
+        self.state.playing = false;
+        self.sync_playback_loop(cx);
+        let step = 1.0 / (self.state.project.fps.max(1) as f64);
+        self.seek_to(self.state.playhead_secs + step);
+        cx.notify();
+    }
+
+    fn on_undo_turn(&mut self, _: &UndoTurn, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
+        self.last_undo_action_at = Some(Instant::now());
+        if self.state.voice.inline_confirm_prompt.is_some() {
+            self.state.voice.inline_confirm_prompt = None;
+            self.state.status_flash = Some("Reverted the last edit.".to_string());
+            self.send_bridge_cmd(UiCommand::UndoLastEdit);
+        } else if self.state.voice.can_undo {
+            self.state.voice.inline_confirm_prompt = Some("Undo last edit?".to_string());
+        } else {
+            self.send_bridge_cmd(UiCommand::UndoLastEdit);
+        }
+        cx.notify();
+    }
+
+    fn on_start_render(&mut self, _: &StartRender, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
+        if self.state.voice.active_render.is_some() {
+            self.state.voice.active_render = None;
+            self.state.status_flash = Some("Render canceled.".to_string());
+            self.send_bridge_cmd(UiCommand::CancelRender);
+        } else {
+            let label = self.state.settings.export_preset.clone();
+            let (format, quality) = parse_export_choice(&label);
+            self.begin_render(label, format, quality);
+        }
+        cx.notify();
+    }
+
+    fn on_open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.state.overlay, OverlayState::Palette { .. }) {
+            self.state.overlay = OverlayState::None;
+            self.active_field = ActiveTextField::None;
+        } else {
+            self.state.overlay = OverlayState::Palette {
+                query: String::new(),
+            };
+            self.active_field = ActiveTextField::PaletteQuery;
+            window.focus(&self.focus_handle, cx);
+        }
+        cx.notify();
+    }
+
+    fn on_toggle_shortcuts(&mut self, _: &ToggleShortcuts, _: &mut Window, cx: &mut Context<Self>) {
+        if self.state.overlay == OverlayState::Shortcuts {
+            self.state.overlay = OverlayState::None;
+        } else {
+            self.state.overlay = OverlayState::Shortcuts;
+        }
+        cx.notify();
+    }
+
+    fn on_go_your_video(&mut self, _: &GoYourVideo, _: &mut Window, cx: &mut Context<Self>) {
+        self.state.overlay = OverlayState::None;
+        self.state.screen = AppScreen::YourVideo;
+        self.sync_ambient_player(cx);
+        cx.notify();
+    }
+
+    fn on_go_crew_or_agents(&mut self, _: &GoCrewOrAgents, _: &mut Window, cx: &mut Context<Self>) {
+        self.state.overlay = OverlayState::None;
+        self.go_crew_or_agents();
+        self.sync_ambient_player(cx);
+        cx.notify();
+    }
+
+    fn on_go_projects(&mut self, _: &GoProjects, _: &mut Window, cx: &mut Context<Self>) {
+        self.state.overlay = OverlayState::None;
+        self.state.screen = AppScreen::Projects;
+        self.sync_ambient_player(cx);
+        cx.notify();
+    }
+
+    fn on_go_studio_library(
+        &mut self,
+        _: &GoStudioLibrary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.overlay = OverlayState::None;
+        self.state.screen = AppScreen::Studio(StudioTab::Library);
+        self.sync_ambient_player(cx);
+        self.focus_text_field(ActiveTextField::StudioSearch, window, cx);
+    }
+
+    fn on_go_studio_refs(
+        &mut self,
+        _: &GoStudioReferences,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.overlay = OverlayState::None;
+        self.state.screen = AppScreen::Studio(StudioTab::References);
+        self.sync_ambient_player(cx);
+        self.focus_text_field(ActiveTextField::StudioSearch, window, cx);
+    }
+
+    fn on_go_settings(&mut self, _: &GoSettings, _: &mut Window, cx: &mut Context<Self>) {
+        self.state.overlay = OverlayState::None;
+        self.state.screen = AppScreen::Settings(SettingsSection::Appearance);
+        self.sync_ambient_player(cx);
+        cx.notify();
+    }
+
+    fn on_close_overlay(&mut self, _: &CloseOverlay, _: &mut Window, cx: &mut Context<Self>) {
+        // A text field of the stage keeps no hold on Escape once another screen is showing.
+        let stale_stage_field = self.state.screen != AppScreen::YourVideo
+            && matches!(
+                self.active_field,
+                ActiveTextField::NewVideoPrompt
+                    | ActiveTextField::ChatComposer
+                    | ActiveTextField::StageNote
+            );
+        if stale_stage_field {
+            self.active_field = ActiveTextField::None;
+        }
+        if self.active_field.is_active() {
+            self.active_field = ActiveTextField::None;
+            if matches!(self.state.overlay, OverlayState::Palette { .. }) {
+                self.state.overlay = OverlayState::None;
+            }
+            cx.notify();
+        } else if self.state.new_video_popover != NewVideoPopover::None {
+            self.set_new_video_popover(NewVideoPopover::None);
+            cx.notify();
+        } else if self.state.redo_popover_open {
+            self.state.redo_popover_open = false;
+            self.redo_popover_anim.animate_popover(
+                false,
+                Instant::now(),
+                self.state.settings.reduce_motion,
+            );
+            cx.notify();
+        } else if self.state.home_vault_open {
+            self.state.home_vault_open = false;
+            self.vault_anim
+                .animate_vault(false, Instant::now(), self.state.settings.reduce_motion);
+            cx.notify();
+        } else if self.state.overlay != OverlayState::None {
+            self.state.overlay = OverlayState::None;
+            cx.notify();
+        } else if self.state.screen == AppScreen::YourVideo && self.state.studio_picker_open {
+            self.state.studio_picker_open = false;
+            cx.notify();
+        } else if self.state.screen == AppScreen::YourVideo
+            && self.state.voice.inline_confirm_prompt.is_some()
+        {
+            // Escape answers "Undo last edit?" with Cancel.
+            self.state.voice.inline_confirm_prompt = None;
+            cx.notify();
+        } else if !matches!(self.state.screen, AppScreen::YourVideo) {
+            // Nothing is open on top: Escape leaves Settings, Studio or the videos screen.
+            self.state.screen = AppScreen::YourVideo;
+            self.sync_ambient_player(cx);
+            cx.notify();
+        }
+    }
+
+    fn stage_event_handler(&self) -> StageEventHandler {
+        let tx = self.signal_tx.clone();
+        Arc::new(move |event| {
+            let _ = tx.send(ShellSignal::Stage(event));
+        })
+    }
+
+    fn prompt_focus_handler(&self) -> PromptFocusHandler {
+        let tx = self.signal_tx.clone();
+        Arc::new(move || {
+            let _ = tx.send(ShellSignal::FocusField(ActiveTextField::NewVideoPrompt));
+        })
+    }
+
+    /// The side panel in a box whose width glides. The panel is laid out at `full_w`, the width
+    /// it opens to, and the box clips and fades it, so its text does not re-wrap on the way.
+    fn render_gliding_drawer(
+        &self,
+        theme: &KinoTheme,
+        shown_w: f32,
+        full_w: f32,
+        height: f32,
+        body_reveal: (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
+        let (layout_w, alpha) = gliding_drawer_layout(shown_w, full_w, rail);
+        let drawer_el = self.render_drawer_interactive(theme, layout_w, body_reveal, cx);
+        div()
+            .w(px(shown_w))
+            .h(px(height))
+            .flex()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .w(px(layout_w))
+                    .h_full()
+                    .flex_shrink_0()
+                    .opacity(alpha)
+                    .child(drawer_el),
+            )
+    }
+
+    /// `body_reveal` is the fade and rise of the view under the tabs while it changes.
+    fn render_drawer_interactive(
+        &self,
+        theme: &KinoTheme,
+        width: f32,
+        body_reveal: (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let entity = cx.entity().clone();
+        render_drawer_with(
+            &self.state,
+            theme,
+            &self.fonts,
+            width,
+            DrawerInputState {
+                composer_text: &self.chat_draft,
+                composer_focused: self.active_field == ActiveTextField::ChatComposer,
+                comment_on_frame: self.comment_on_frame,
+                body_reveal: Some(body_reveal),
+            },
+            move |event, window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.handle_drawer_event(event, window, cx);
+                    cx.notify();
+                });
+            },
+        )
+    }
+
+    fn render_timeline_interactive(
+        &self,
+        theme: &KinoTheme,
+        available_w: f32,
+        viewport_w: f32,
+        panel_h: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let entity = cx.entity().clone();
+        render_timeline_with(
+            &self.state,
+            theme,
+            &self.fonts,
+            available_w,
+            viewport_w,
+            panel_h,
+            self.timeline_zoom_anim
+                .value_at(Instant::now(), self.state.settings.reduce_motion)
+                .0,
+            move |event, _window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.handle_timeline_event(event);
+                    cx.notify();
+                });
+            },
+        )
+    }
+
+    fn render_body(
+        &mut self,
+        theme: &KinoTheme,
+        viewport_w: f32,
+        viewport_h: f32,
+        body_h: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match self.state.screen {
+            AppScreen::Projects => {
+                let entity = cx.entity().clone();
+                render_projects_with_focus(
+                    &self.state,
+                    theme,
+                    &self.fonts,
+                    viewport_w,
+                    self.active_field == ActiveTextField::ProjectsSearch,
+                    move |event, _window, cx| {
+                        entity.update(cx, |view, cx| {
+                            view.handle_projects_event(event, cx);
+                            cx.notify();
+                        });
+                    },
+                )
+                .into_any_element()
+            }
+            AppScreen::Studio(_) => {
+                let entity = cx.entity().clone();
+                render_studio_with_focus(
+                    &self.state,
+                    theme,
+                    &self.fonts,
+                    viewport_w,
+                    self.active_field == ActiveTextField::StudioSearch,
+                    move |event, _window, cx| {
+                        entity.update(cx, |view, cx| {
+                            view.handle_studio_event(event, cx);
+                            cx.notify();
+                        });
+                    },
+                )
+                .into_any_element()
+            }
+            AppScreen::Settings(_) => {
+                let entity = cx.entity().clone();
+                render_settings_with(
+                    &self.state,
+                    theme,
+                    &self.fonts,
+                    viewport_w,
+                    self.browse_packs_open,
+                    move |event, _window, cx| {
+                        entity.update(cx, |view, cx| {
+                            view.handle_settings_event(event, cx);
+                            cx.notify();
+                        });
+                    },
+                )
+                .into_any_element()
+            }
+            AppScreen::YourVideo => {
+                if self.state.stage_mode == StageMode::NewVideo {
+                    let focus_handler = self.prompt_focus_handler();
+                    let stage_handler = self.stage_event_handler();
+                    let reduce_motion = self.state.settings.reduce_motion;
+                    if self.state.new_video_popover != NewVideoPopover::None {
+                        self.last_new_video_popover = self.state.new_video_popover;
+                    }
+                    let pop_open = self.state.new_video_popover != NewVideoPopover::None;
+                    self.new_video_popover_anim.animate_popover(
+                        pop_open,
+                        Instant::now(),
+                        reduce_motion,
+                    );
+                    let popover_t = self.new_video_popover_anim.sample(window, reduce_motion);
+                    let home_el = if !pop_open
+                        && popover_t > 0.02
+                        && self.last_new_video_popover != NewVideoPopover::None
+                    {
+                        let mut closing_state = self.state.clone();
+                        closing_state.new_video_popover = self.last_new_video_popover;
+                        render_new_video_with_motion(
+                            &closing_state,
+                            theme,
+                            &self.fonts,
+                            viewport_w,
+                            viewport_h,
+                            self.current_ambient_surface(),
+                            self.active_field == ActiveTextField::NewVideoPrompt,
+                            popover_t,
+                            Some(&focus_handler),
+                            Some(&stage_handler),
+                        )
+                    } else {
+                        if !pop_open && popover_t <= 0.02 {
+                            self.last_new_video_popover = NewVideoPopover::None;
+                        }
+                        render_new_video_with_motion(
+                            &self.state,
+                            theme,
+                            &self.fonts,
+                            viewport_w,
+                            viewport_h,
+                            self.current_ambient_surface(),
+                            self.active_field == ActiveTextField::NewVideoPrompt,
+                            popover_t,
+                            Some(&focus_handler),
+                            Some(&stage_handler),
+                        )
+                    };
+                    self.vault_anim.animate_vault(
+                        self.state.home_vault_open,
+                        Instant::now(),
+                        reduce_motion,
+                    );
+                    let vault_t = self.vault_anim.sample(window, reduce_motion);
+                    if self.state.home_vault_open || vault_t > 0.01 {
+                        let entity = cx.entity().clone();
+                        let sheet = render_home_vault_sheet_with_focus(
+                            &self.state,
+                            theme,
+                            &self.fonts,
+                            viewport_w,
+                            viewport_h,
+                            vault_t.max(if self.state.home_vault_open {
+                                0.05
+                            } else {
+                                0.0
+                            }),
+                            self.active_field == ActiveTextField::ProjectsSearch,
+                            move |event, _window, cx| {
+                                entity.update(cx, |view, cx| {
+                                    view.handle_projects_event(event, cx);
+                                    cx.notify();
+                                });
+                            },
+                        );
+                        return div()
+                            .size_full()
+                            .relative()
+                            .child(home_el)
+                            .child(sheet)
+                            .into_any_element();
+                    }
+                    return home_el;
+                }
+
+                match Geometry::breakpoint_for_width(viewport_w) {
+                    Breakpoint::Wide => {
+                        self.render_wide_stage(theme, viewport_w, viewport_h, body_h, window, cx)
+                    }
+                    Breakpoint::Medium => {
+                        self.render_medium_stage(theme, viewport_w, viewport_h, body_h, window, cx)
+                    }
+                    Breakpoint::Narrow => {
+                        self.render_narrow_stage(theme, viewport_w, viewport_h, body_h, window, cx)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Wide breakpoint (`w >= 1160px`): left column (`Stage + Voice + Transport + Timeline`)
+    /// paired with right-docked 3-View Drawer (`400..520px`, `32px` gap, or `36px` idle rail),
+    /// sharing the exact top edge of the video frame and bottom edge of the timeline.
+    fn render_wide_stage(
+        &mut self,
+        theme: &KinoTheme,
+        viewport_w: f32,
+        viewport_h: f32,
+        body_h: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let reduce_motion = self.state.settings.reduce_motion;
+        let margin = Geometry::page_margin_for_width(viewport_w);
+        let gap = Geometry::panel_gap_for_width(viewport_w);
+        let pad_top = Geometry::BODY_TOP_PAD;
+        let inner_w = (viewport_w - 2.0 * margin).max(400.0);
+        let inner_h = (body_h - pad_top - margin).max(260.0);
+        let open_timeline_h = Geometry::timeline_height_for_window(viewport_h);
+        let target_timeline_h = if self.state.timeline_open {
+            open_timeline_h
+        } else {
+            SHOT_STRIP_TOTAL_H
+        };
+        if self.state.timeline_open != self.last_timeline_open {
+            self.last_timeline_open = self.state.timeline_open;
+            self.timeline_height_anim
+                .animate_to(target_timeline_h, Instant::now(), reduce_motion);
+        } else if !self
+            .timeline_height_anim
+            .value_at(Instant::now(), reduce_motion)
+            .1
+        {
+            self.timeline_height_anim.snap(target_timeline_h);
+        }
+        let timeline_h = self
+            .timeline_height_anim
+            .sample(window, reduce_motion)
+            .clamp(
+                SHOT_STRIP_TOTAL_H,
+                Geometry::timeline_height_for_window(viewport_h).max(SHOT_STRIP_TOTAL_H),
+            );
+
+        let show_drawer = self.state.drawer_open;
+        let idle_rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
+
+        // The stage takes every pixel the timeline leaves: panels fill the page frame.
+        let stage_h = (inner_h - timeline_h - gap).max(200.0);
+
+        let full_drawer_w =
+            Geometry::drawer_width_for_inner(inner_w).min((inner_w - gap - 480.0).max(320.0));
+        let target_drawer_w = if !show_drawer {
+            0.0
+        } else if idle_rail {
+            Geometry::DRAWER_RAIL_W
+        } else {
+            full_drawer_w
+        };
+
+        let drawer_state = (show_drawer, idle_rail);
+        if drawer_state != self.last_drawer_state {
+            self.last_drawer_state = drawer_state;
+            self.drawer_width_anim
+                .animate_to(target_drawer_w, Instant::now(), reduce_motion);
+        } else if !self
+            .drawer_width_anim
+            .value_at(Instant::now(), reduce_motion)
+            .1
+        {
+            self.drawer_width_anim.snap(target_drawer_w);
+        }
+        let drawer_w = self
+            .drawer_width_anim
+            .sample(window, reduce_motion)
+            .max(0.0);
+
+        let side_gap = if drawer_w > 1.0 {
+            gap * (drawer_w / Geometry::DRAWER_RAIL_W).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let left_col_w = (inner_w - side_gap - drawer_w).max(320.0);
+
+        self.redo_popover_anim.animate_popover(
+            self.state.redo_popover_open,
+            Instant::now(),
+            reduce_motion,
+        );
+        let redo_popover_t = self.redo_popover_anim.sample(window, reduce_motion);
+        let aligned_row_h = (stage_h + gap + timeline_h).min(inner_h);
+        let stage_el = render_stage_with_options(
+            &self.state,
+            theme,
+            &self.fonts,
+            left_col_w,
+            stage_h,
+            self.video_image.clone(),
+            StageOptions {
+                window_w: viewport_w,
+                compact_under_stage: false,
+                transport_below_video: false,
+                show_voice_caption: drawer_w <= Geometry::DRAWER_RAIL_W + 4.0,
+                show_safe_area: self.show_safe_area,
+                show_grid: self.show_grid,
+                show_bounds: self.show_bounds,
+                shot_note_draft: Some(self.shot_note_draft.clone()),
+                shot_note_focused: self.active_field == ActiveTextField::ShotNote,
+                decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
+                redo_popover_t,
+                new_video_popover_t: 0.0,
+                ambient_surface: None,
+                on_event: Some(self.stage_event_handler()),
+            },
+        );
+        let timeline_el =
+            self.render_timeline_interactive(theme, left_col_w, viewport_w, open_timeline_h, cx);
+
+        let left_column = div()
+            .w(px(left_col_w))
+            .h(px(aligned_row_h))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap(px(gap))
+            .overflow_hidden()
+            .child(stage_el)
+            .child(
+                div()
+                    .w(px(left_col_w))
+                    .h(px(timeline_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .child(timeline_el),
+            );
+
+        let mut row = div()
+            .h(px(aligned_row_h))
+            .flex()
+            .flex_row()
+            .items_start()
+            .justify_start()
+            .gap(px(side_gap))
+            .child(left_column);
+
+        if drawer_w > 1.0 {
+            let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
+            row = row.child(self.render_gliding_drawer(
+                theme,
+                drawer_w,
+                full_drawer_w,
+                aligned_row_h,
+                drawer_reveal,
+                cx,
+            ));
+        }
+
+        div()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .px(px(margin))
+            .pt(px(pad_top))
+            .pb(px(margin))
+            .flex()
+            .items_start()
+            .justify_start()
+            .overflow_hidden()
+            .child(row)
+            .into_any_element()
+    }
+
+    /// Medium breakpoint (`720px <= w < 1160px`):
+    /// - At `w >= 820px` (e.g. `900x700`), pairs the edge-locked Stage + ShotStrip/Timeline column
+    ///   beside the 3-View Drawer so the video frame, under-stage controls (`Lock`/`Redo`), shot
+    ///   strip, and full unclipped chat conversation all breathe without mismatched stacked widths.
+    /// - At `720..819px`, stacks Stage -> ShotStrip/Timeline -> Drawer in one unified width with
+    ///   consistent order and animated glides across all channels.
+    fn render_medium_stage(
+        &mut self,
+        theme: &KinoTheme,
+        viewport_w: f32,
+        viewport_h: f32,
+        body_h: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let reduce_motion = self.state.settings.reduce_motion;
+        let gutter = Geometry::page_margin_for_width(viewport_w);
+        let pad_top = Geometry::BODY_TOP_PAD.min(gutter);
+        let inner_w = (viewport_w - 2.0 * gutter).max(360.0);
+        let inner_h = (body_h - pad_top - gutter).max(260.0);
+        let stack_gap = Geometry::panel_gap_for_width(viewport_w);
+
+        // The open timeline is drawn at exactly this height, so its bottom edge is never cut.
+        let open_timeline_h = Geometry::timeline_height_for_window(viewport_h).min(inner_h * 0.34);
+        let target_timeline_h = if self.state.timeline_open {
+            open_timeline_h
+        } else {
+            SHOT_STRIP_TOTAL_H
+        };
+        if self.state.timeline_open != self.last_timeline_open {
+            self.last_timeline_open = self.state.timeline_open;
+            self.timeline_height_anim
+                .animate_to(target_timeline_h, Instant::now(), reduce_motion);
+        } else if !self
+            .timeline_height_anim
+            .value_at(Instant::now(), reduce_motion)
+            .1
+        {
+            self.timeline_height_anim.snap(target_timeline_h);
+        }
+        let timeline_h = self
+            .timeline_height_anim
+            .sample(window, reduce_motion)
+            .clamp(
+                SHOT_STRIP_TOTAL_H,
+                target_timeline_h.max(SHOT_STRIP_TOTAL_H),
+            );
+
+        let show_drawer = self.state.drawer_open;
+        let idle_rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
+
+        self.redo_popover_anim.animate_popover(
+            self.state.redo_popover_open,
+            Instant::now(),
+            reduce_motion,
+        );
+        let redo_popover_t = self.redo_popover_anim.sample(window, reduce_motion);
+
+        // Two-column balanced Medium layout for `w >= 820px` (fixes 900x700 clipped chat and
+        // mismatched stacked widths cleanly while locking every control to video frame edges).
+        if viewport_w >= 820.0 {
+            let side_gap = stack_gap;
+            let full_drawer_w = (inner_w * 0.39).clamp(328.0, 368.0);
+            let target_drawer_w = if !show_drawer {
+                0.0
+            } else if idle_rail {
+                Geometry::DRAWER_RAIL_W
+            } else {
+                full_drawer_w
+            };
+
+            let drawer_state = (show_drawer, idle_rail);
+            if drawer_state != self.last_drawer_state {
+                self.last_drawer_state = drawer_state;
+                self.drawer_width_anim
+                    .animate_to(target_drawer_w, Instant::now(), reduce_motion);
+            } else if !self
+                .drawer_width_anim
+                .value_at(Instant::now(), reduce_motion)
+                .1
+            {
+                self.drawer_width_anim.snap(target_drawer_w);
+            }
+            let animated_drawer_w = self
+                .drawer_width_anim
+                .sample(window, reduce_motion)
+                .max(0.0);
+
+            let max_stage_h = (inner_h - timeline_h - stack_gap).max(200.0);
+            let drawer_reserve = if animated_drawer_w > 1.0 {
+                side_gap * (animated_drawer_w / Geometry::DRAWER_RAIL_W).clamp(0.0, 1.0)
+                    + animated_drawer_w
+            } else {
+                0.0
+            };
+            let max_left_w = (inner_w - drawer_reserve).max(360.0);
+
+            let (left_col_w, stage_h) = (max_left_w, max_stage_h);
+            let aligned_row_h = (stage_h + stack_gap + timeline_h).min(inner_h);
+
+            let stage_el = render_stage_with_options(
+                &self.state,
+                theme,
+                &self.fonts,
+                left_col_w,
+                stage_h,
+                self.video_image.clone(),
+                StageOptions {
+                    window_w: viewport_w,
+                    compact_under_stage: true,
+                    transport_below_video: false,
+                    show_voice_caption: animated_drawer_w <= Geometry::DRAWER_RAIL_W + 4.0,
+                    show_safe_area: self.show_safe_area,
+                    show_grid: self.show_grid,
+                    show_bounds: self.show_bounds,
+                    shot_note_draft: Some(self.shot_note_draft.clone()),
+                    shot_note_focused: self.active_field == ActiveTextField::ShotNote,
+                    decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
+                    redo_popover_t,
+                    new_video_popover_t: 0.0,
+                    ambient_surface: None,
+                    on_event: Some(self.stage_event_handler()),
+                },
+            );
+            let timeline_el = self.render_timeline_interactive(
+                theme,
+                left_col_w,
+                viewport_w,
+                open_timeline_h,
+                cx,
+            );
+
+            let left_column = div()
+                .w(px(left_col_w))
+                .h(px(aligned_row_h))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .justify_between()
+                .gap(px(stack_gap))
+                .overflow_hidden()
+                .child(stage_el)
+                .child(
+                    div()
+                        .w(px(left_col_w))
+                        .h(px(timeline_h))
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .child(timeline_el),
+                );
+
+            let active_gap = if animated_drawer_w > 1.0 {
+                side_gap * (animated_drawer_w / Geometry::DRAWER_RAIL_W).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let mut row = div()
+                .h(px(aligned_row_h))
+                .flex()
+                .flex_row()
+                .items_start()
+                .justify_start()
+                .gap(px(active_gap))
+                .child(left_column);
+
+            if animated_drawer_w > 1.0 {
+                let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
+                row = row.child(self.render_gliding_drawer(
+                    theme,
+                    animated_drawer_w,
+                    full_drawer_w,
+                    aligned_row_h,
+                    drawer_reveal,
+                    cx,
+                ));
+            }
+
+            return div()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .px(px(gutter))
+                .pt(px(pad_top))
+                .pb(px(gutter))
+                .flex()
+                .items_start()
+                .justify_start()
+                .overflow_hidden()
+                .child(row)
+                .into_any_element();
+        }
+
+        // Compact Medium (`720..819px`): single centered column, consistent order:
+        // Stage -> ShotStrip/Timeline -> Drawer, all locked to one exact column width.
+        let show_stacked_drawer = show_drawer && !idle_rail;
+        // The panel under the stage opens and closes by height, at its full layout.
+        let stacked_target = if show_stacked_drawer { 1.0 } else { 0.0 };
+        let stacked_anim = self
+            .stacked_drawer_anim
+            .get_or_insert_with(|| AnimatedFloat::settled(stacked_target, MotionSpec::PANEL_GLIDE));
+        stacked_anim.animate_to(stacked_target, Instant::now(), reduce_motion);
+        let stacked_open = stacked_anim.sample(window, reduce_motion);
+        let full_drawer_h = (inner_h * 0.42).clamp(240.0, 290.0);
+        let gaps_total = stack_gap * (1.0 + stacked_open);
+        let drawer_h = full_drawer_h * stacked_open;
+        let (col_w, stage_h) = (
+            inner_w,
+            (inner_h - timeline_h - drawer_h - gaps_total).max(180.0),
+        );
+
+        let stage_el = render_stage_with_options(
+            &self.state,
+            theme,
+            &self.fonts,
+            col_w,
+            stage_h,
+            self.video_image.clone(),
+            StageOptions {
+                window_w: viewport_w,
+                compact_under_stage: true,
+                transport_below_video: false,
+                show_voice_caption: true,
+                show_safe_area: self.show_safe_area,
+                show_grid: self.show_grid,
+                show_bounds: self.show_bounds,
+                shot_note_draft: Some(self.shot_note_draft.clone()),
+                shot_note_focused: self.active_field == ActiveTextField::ShotNote,
+                decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
+                redo_popover_t,
+                new_video_popover_t: 0.0,
+                ambient_surface: None,
+                on_event: Some(self.stage_event_handler()),
+            },
+        );
+        let timeline_el =
+            self.render_timeline_interactive(theme, col_w, viewport_w, open_timeline_h, cx);
+
+        let mut col = div()
+            .w(px(col_w))
+            .h(px(inner_h))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap(px(stack_gap))
+            .overflow_hidden()
+            .child(stage_el)
+            .child(
+                div()
+                    .w(px(col_w))
+                    .h(px(timeline_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .child(timeline_el),
+            );
+
+        if stacked_open > 0.0 {
+            let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
+            let drawer_el = self.render_drawer_interactive(theme, col_w, drawer_reveal, cx);
+            col = col.child(
+                div()
+                    .w(px(col_w))
+                    .h(px(drawer_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .opacity(stacked_open)
+                    .child(
+                        div()
+                            .w(px(col_w))
+                            .h(px(full_drawer_h))
+                            .flex_shrink_0()
+                            .child(drawer_el),
+                    ),
+            );
+        }
+
+        div()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .px(px(gutter))
+            .pt(px(pad_top))
+            .pb(px(gutter))
+            .flex()
+            .items_start()
+            .justify_center()
+            .overflow_hidden()
+            .child(col)
+            .into_any_element()
+    }
+
+    /// Narrow breakpoint (`w < 720px`): single vertical scrolling inner body while Topbar,
+    /// StatusBar, and the root window container remain completely fixed (window never scrolls).
+    fn render_narrow_stage(
+        &mut self,
+        theme: &KinoTheme,
+        viewport_w: f32,
+        viewport_h: f32,
+        body_h: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let reduce_motion = self.state.settings.reduce_motion;
+        let gutter = Geometry::page_margin_for_width(viewport_w);
+        let col_w = (viewport_w - 2.0 * gutter).max(280.0);
+        let under_stage_h = TRANSPORT_BELOW_H;
+        let frame_h = (col_w * (self.state.project.height.max(1) as f32)
+            / (self.state.project.width.max(1) as f32))
+            .clamp(160.0, (body_h * 0.44).max(200.0));
+        let stage_h = frame_h + under_stage_h;
+
+        let open_timeline_h = Geometry::timeline_height_for_window(viewport_h).min(240.0);
+        let target_timeline_h = if self.state.timeline_open {
+            open_timeline_h
+        } else {
+            SHOT_STRIP_TOTAL_H
+        };
+        if self.state.timeline_open != self.last_timeline_open {
+            self.last_timeline_open = self.state.timeline_open;
+            self.timeline_height_anim
+                .animate_to(target_timeline_h, Instant::now(), reduce_motion);
+        } else if !self
+            .timeline_height_anim
+            .value_at(Instant::now(), reduce_motion)
+            .1
+        {
+            self.timeline_height_anim.snap(target_timeline_h);
+        }
+        let timeline_h = self
+            .timeline_height_anim
+            .sample(window, reduce_motion)
+            .clamp(
+                SHOT_STRIP_TOTAL_H,
+                target_timeline_h.max(SHOT_STRIP_TOTAL_H),
+            );
+
+        self.redo_popover_anim.animate_popover(
+            self.state.redo_popover_open,
+            Instant::now(),
+            reduce_motion,
+        );
+        let redo_popover_t = self.redo_popover_anim.sample(window, reduce_motion);
+
+        let stage_el = render_stage_with_options(
+            &self.state,
+            theme,
+            &self.fonts,
+            col_w,
+            stage_h,
+            self.video_image.clone(),
+            StageOptions {
+                window_w: viewport_w,
+                compact_under_stage: true,
+                transport_below_video: true,
+                show_voice_caption: true,
+                show_safe_area: self.show_safe_area,
+                show_grid: self.show_grid,
+                show_bounds: self.show_bounds,
+                shot_note_draft: Some(self.shot_note_draft.clone()),
+                shot_note_focused: self.active_field == ActiveTextField::ShotNote,
+                decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
+                redo_popover_t,
+                new_video_popover_t: 0.0,
+                ambient_surface: None,
+                on_event: Some(self.stage_event_handler()),
+            },
+        );
+        let timeline_el =
+            self.render_timeline_interactive(theme, col_w, viewport_w, open_timeline_h, cx);
+
+        let mut scroll_body = div()
+            .id("narrow-workspace-scroll")
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .overflow_y_scroll()
+            .px(px(gutter))
+            .py(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(stage_el)
+            .child(
+                div()
+                    .w(px(col_w))
+                    .h(px(timeline_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .child(timeline_el),
+            );
+
+        if self.state.drawer_open {
+            let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
+            let drawer_el = self.render_drawer_interactive(theme, col_w, drawer_reveal, cx);
+            scroll_body = scroll_body.child(
+                div()
+                    .w(px(col_w))
+                    .h(px(340.0))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .child(drawer_el),
+            );
+        }
+
+        scroll_body.into_any_element()
+    }
+}
+
+const SHOT_STRIP_TOTAL_H: f32 = 50.0;
+
+/// How long a status toast stays fully visible, and how long it takes to fade out (seconds).
+const TOAST_HOLD_SECS: f32 = 2.4;
+const TOAST_FADE_SECS: f32 = 0.35;
+
+impl KinoWorkspaceView {
+    /// Returns the status message to show as a toast and its opacity, or `None` once it has
+    /// faded. An expired message is cleared, so the same text can show again later.
+    /// The working meter in Director notes steps a few times a second. Nothing else moves on
+    /// an otherwise still screen, so this redraws the workspace at that low rate, and only
+    /// while the meter is on screen and moving: an agent is working and not paused, a project
+    /// is on screen (the meter is in the notes panel, or in the stage caption when that panel
+    /// is closed), the window is the active one, and Reduce Motion is off.
+    fn sync_meter_ticker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let working =
+            self.state.voice.working || self.state.crew.iter().any(|member| member.working);
+        self.meter_live = working
+            && !self.state.held
+            && self.state.screen == AppScreen::YourVideo
+            && self.state.stage_mode != StageMode::NewVideo
+            && !self.state.settings.reduce_motion
+            && window.is_window_active();
+        if !self.meter_live || self.meter_task.is_some() {
+            return;
+        }
+        let step = Duration::from_millis(crate::components::METER_STEP_MS);
+        self.meter_task = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(step).await;
+                let keep = weak
+                    .update(cx, |this, cx| {
+                        if this.meter_live {
+                            cx.notify();
+                        } else {
+                            this.meter_task = None;
+                        }
+                        this.meter_live
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Asks the engine for the picture of the first video drawn in this pass that has none.
+    /// One request at a time, and only for videos on screen: the list of wanted pictures is
+    /// filled while the videos page and Home's dock are drawn, and emptied here.
+    fn request_wanted_poster(&mut self) {
+        let wanted = crate::projects::take_wanted_poster();
+        if self.poster_job_running {
+            return;
+        }
+        if let (Some((project_id, rev)), Some(bridge)) = (wanted, &self.live_bridge) {
+            bridge.request_list_poster(project_id, rev);
+            self.poster_job_running = true;
+        }
+    }
+
+    fn sample_status_toast(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, f32)> {
+        let text = self.state.status_flash.clone().filter(|t| !t.is_empty())?;
+        let now = Instant::now();
+        let started = match &self.toast_shown {
+            Some((shown, at)) if *shown == text => *at,
+            _ => {
+                self.toast_shown = Some((text.clone(), now));
+                // One wake-up when the hold ends, so the held toast needs no frames.
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_secs_f32(TOAST_HOLD_SECS))
+                        .await;
+                    weak.update(cx, |_, cx| cx.notify()).ok();
+                })
+                .detach();
+                now
+            }
+        };
+        let age = now.duration_since(started).as_secs_f32();
+        if age >= TOAST_HOLD_SECS + TOAST_FADE_SECS {
+            self.state.status_flash = None;
+            self.toast_shown = None;
+            return None;
+        }
+        if toast_needs_frames(age) {
+            window.request_animation_frame();
+        }
+        let alpha = if self.state.settings.reduce_motion {
+            1.0
+        } else if age < TOAST_ARRIVE_SECS {
+            age / TOAST_ARRIVE_SECS
+        } else if age > TOAST_HOLD_SECS {
+            1.0 - (age - TOAST_HOLD_SECS) / TOAST_FADE_SECS
+        } else {
+            1.0
+        };
+        Some((text, alpha.clamp(0.0, 1.0)))
+    }
+}
+
+/// How long the toast takes to arrive.
+const TOAST_ARRIVE_SECS: f32 = 0.16;
+
+/// True while a toast of this age is arriving or leaving. While it is held it does not change,
+/// so it asks for no frames; a timer wakes the window when the hold ends.
+fn toast_needs_frames(age: f32) -> bool {
+    age < TOAST_ARRIVE_SECS || age >= TOAST_HOLD_SECS - 0.05
+}
+
+/// Shown when an action needs kino's engine and the app started without it.
+const ENGINE_OFF_NOTICE: &str = "kino's engine is not running. Restart kino.";
+
+fn parse_export_choice(label: &str) -> (String, String) {
+    let lower = label.to_ascii_lowercase();
+    let format = if lower.contains("webm") {
+        "webm"
+    } else if lower.contains("mov") || lower.contains("prores") {
+        "mov"
+    } else if lower.contains("gif") {
+        "gif"
+    } else if lower.contains("png") {
+        "png"
+    } else if lower.contains("lottie") {
+        "lottie"
+    } else {
+        "mp4"
+    };
+    let quality = if lower.contains("draft") || lower.contains("preview") {
+        "draft"
+    } else {
+        "final"
+    };
+    (format.to_string(), quality.to_string())
+}
+
+impl Focusable for KinoWorkspaceView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+/// The screen without its section or tab: moving between Settings sections or Studio tabs
+/// animates only the changed pane (`motion::entrance`), not the whole page.
+fn page_of(screen: AppScreen) -> AppScreen {
+    match screen {
+        AppScreen::Settings(_) => AppScreen::Settings(SettingsSection::Appearance),
+        AppScreen::Studio(_) => AppScreen::Studio(crate::state::StudioTab::Library),
+        other => other,
+    }
+}
+
+impl Render for KinoWorkspaceView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_focus_window {
+            self.pending_focus_window = false;
+            window.focus(&self.focus_handle, cx);
+        }
+
+        let viewport = window.viewport_size();
+        let viewport_w = f32::from(viewport.width).max(320.0);
+        let viewport_h = f32::from(viewport.height).max(320.0);
+
+        if !self.auto_timeline_applied && self.state.stage_mode != StageMode::NewVideo {
+            self.auto_timeline_applied = true;
+            if !self.preserve_explicit_layout {
+                self.state.timeline_open = Geometry::timeline_starts_open(viewport_w, viewport_h);
+                self.last_timeline_open = self.state.timeline_open;
+            }
+        }
+
+        let reduce_motion = self.state.settings.reduce_motion;
+        self.sync_meter_ticker(window, cx);
+
+        // Trigger smooth page & sub-view transitions automatically whenever screen, stage mode,
+        // section, filter, drawer tab, or stage edition changes.
+        let page_key = (page_of(self.state.screen), self.state.stage_mode);
+        let motion_prefs = crate::motion::MotionPrefs {
+            reduce: reduce_motion,
+        };
+        if cx
+            .try_global::<crate::motion::MotionPrefs>()
+            .map(|prefs| prefs.reduce)
+            != Some(reduce_motion)
+        {
+            cx.set_global(motion_prefs);
+        }
+        if page_key != self.last_page_key {
+            self.last_page_key = page_key;
+            self.page_reveal.trigger();
+        }
+        let subview_key = (
+            self.state.drawer_tab,
+            self.state.projects_filter,
+            self.state.projects_trash_tab,
+            self.state.settings.stage_theme_id.clone(),
+        );
+        if subview_key != self.last_subview_key {
+            let drawer_changed = subview_key.0 != self.last_subview_key.0;
+            let page_sub_changed = subview_key.1 != self.last_subview_key.1
+                || subview_key.2 != self.last_subview_key.2
+                || subview_key.3 != self.last_subview_key.3;
+            self.last_subview_key = subview_key;
+            if drawer_changed {
+                self.drawer_reveal.trigger();
+            }
+            if page_sub_changed {
+                self.page_reveal.trigger();
+            }
+        }
+
+        // Track overlay open and smooth exit transitions.
+        let overlay_changed = std::mem::discriminant(&self.state.overlay)
+            != std::mem::discriminant(&self.last_overlay);
+        if overlay_changed {
+            let prev = std::mem::replace(&mut self.last_overlay, self.state.overlay.clone());
+            if matches!(self.state.overlay, OverlayState::None) {
+                if !matches!(prev, OverlayState::None) {
+                    self.closing_overlay = Some((prev, Instant::now()));
+                }
+                self.overlay_enter_at = None;
+            } else {
+                // One overlay replaces another: the old one fades out under the new one.
+                self.closing_overlay =
+                    (!matches!(prev, OverlayState::None)).then(|| (prev, Instant::now()));
+                self.overlay_enter_at = Some(Instant::now());
+                self.overlay_enter_fresh = true;
+            }
+        } else {
+            self.last_overlay = self.state.overlay.clone();
+            if self.overlay_enter_fresh {
+                self.overlay_enter_fresh = false;
+                self.overlay_enter_at = Some(Instant::now());
+            }
+        }
+
+        self.timeline_zoom_anim
+            .animate_to(self.timeline_zoom, Instant::now(), reduce_motion);
+        self.timeline_zoom_anim.sample(window, reduce_motion);
+
+        let (page_alpha, page_offset_y) = self.page_reveal.sample(window, reduce_motion);
+        let theme_mode = self.state.settings.theme_mode;
+        if self.last_theme_mode.is_some_and(|last| last != theme_mode) {
+            self.theme_reveal.trigger();
+        }
+        self.last_theme_mode = Some(theme_mode);
+        let (theme_alpha, _) = self.theme_reveal.sample(window, reduce_motion);
+        let page_alpha = page_alpha * theme_alpha;
+
+        let theme = self.theme();
+        let is_new_video = self.state.screen == AppScreen::YourVideo
+            && self.state.stage_mode == StageMode::NewVideo;
+        // No bottom status band: project facts and checks live in Director notes, and short
+        // confirmations show as a toast that leaves on its own.
+        let body_h = (viewport_h - Geometry::TOPBAR_H).max(200.0);
+        let toast = self.sample_status_toast(window, cx);
+
+        let hover_state = TopbarHoverState {
+            pause: self
+                .hover_morphs
+                .sample("pause", 0.0, window, reduce_motion),
+            follow: self
+                .hover_morphs
+                .sample("follow", 0.0, window, reduce_motion),
+            timeline: self
+                .hover_morphs
+                .sample("timeline", 0.0, window, reduce_motion),
+            notes: self
+                .hover_morphs
+                .sample("notes", 0.0, window, reduce_motion),
+        };
+        let topbar_entity = cx.entity().clone();
+        let topbar = render_topbar_interactive(
+            &self.state,
+            &theme,
+            &self.fonts,
+            viewport_w,
+            self.fullscreen,
+            hover_state,
+            move |event, window, cx| {
+                topbar_entity.update(cx, |view, cx| {
+                    view.handle_topbar_event(event, window, cx);
+                    cx.notify();
+                });
+            },
+        );
+        let raw_body = self.render_body(&theme, viewport_w, viewport_h, body_h, window, cx);
+        let body_offset_y = if is_new_video { 0.0 } else { page_offset_y };
+        let body = div()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .opacity(page_alpha)
+            .mt(px(body_offset_y))
+            .child(raw_body);
+
+        let overlay_entity = cx.entity().clone();
+        let active_overlay_el = if !matches!(self.state.overlay, OverlayState::None) {
+            let is_dialog = matches!(
+                self.state.overlay,
+                OverlayState::Palette { .. }
+                    | OverlayState::Shortcuts
+                    | OverlayState::Confirm { .. }
+                    | OverlayState::DropTarget
+            );
+            let (motion, _) = sample_overlay_motion(
+                self.overlay_enter_at,
+                false,
+                is_dialog,
+                window,
+                reduce_motion,
+            );
+            render_overlay_with_fullscreen(
+                &self.state,
+                &theme,
+                &self.fonts,
+                viewport_w,
+                viewport_h,
+                self.fullscreen,
+                &self.share_label_draft,
+                self.active_field == ActiveTextField::ShareLabel,
+                self.palette_selected_index,
+                motion.offset_y,
+                move |event, _window, cx| {
+                    overlay_entity.update(cx, |view, cx| {
+                        view.handle_overlay_event(event, cx);
+                        cx.notify();
+                    });
+                },
+            )
+            .map(|el| {
+                // Keep the full-screen overlay container flush at `inset_0()` so backdrop scrims
+                // never detach from the top window edge during enter/exit animations.
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(motion.surface_alpha)
+                    .child(el)
+            })
+        } else {
+            None
+        };
+        let (closing_overlay_el, clear_closing) =
+            if let Some((closing_state, started)) = self.closing_overlay.clone() {
+                let is_dialog = matches!(
+                    closing_state,
+                    OverlayState::Palette { .. }
+                        | OverlayState::Shortcuts
+                        | OverlayState::Confirm { .. }
+                        | OverlayState::DropTarget
+                );
+                let (motion, done) =
+                    sample_overlay_motion(Some(started), true, is_dialog, window, reduce_motion);
+                if done {
+                    (None, true)
+                } else {
+                    let mut temp_state = self.state.clone();
+                    temp_state.overlay = closing_state;
+                    let rendered = render_overlay_with_fullscreen(
+                        &temp_state,
+                        &theme,
+                        &self.fonts,
+                        viewport_w,
+                        viewport_h,
+                        self.fullscreen,
+                        &self.share_label_draft,
+                        false,
+                        self.palette_selected_index,
+                        motion.offset_y,
+                        move |_, _, _| {},
+                    )
+                    .map(|el| {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .opacity(motion.surface_alpha)
+                            .child(el)
+                    });
+                    (rendered, false)
+                }
+            } else {
+                (None, false)
+            };
+        if clear_closing {
+            self.closing_overlay = None;
+        }
+        let overlay = match (closing_overlay_el, active_overlay_el) {
+            (Some(closing), Some(active)) => {
+                Some(div().absolute().inset_0().child(closing).child(active))
+            }
+            (closing, active) => active.or(closing),
+        };
+
+        let key_ctx = if self.active_field.is_active() {
+            "KinoTextInput"
+        } else {
+            "KinoWorkspace"
+        };
+
+        let drop_entity = cx.entity().clone();
+        let mut root = div()
+            .id("kino-workspace-root")
+            .key_context(key_ctx)
+            .track_focus(&self.focus_handle)
+            // Remember which menu was open when the press began (see `overlay_at_press`).
+            .capture_any_mouse_down(cx.listener(|view, _, _, _| {
+                view.overlay_at_press = Some(view.state.overlay.clone());
+                view.new_video_popover_at_press = Some(view.state.new_video_popover);
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|view, _, _, _| {
+                    view.overlay_at_press = None;
+                    // Stage events are queued, so the Home menus clear theirs in queue order.
+                    let _ = view.signal_tx.send(ShellSignal::PressEnded);
+                }),
+            )
+            .on_drop::<ExternalPaths>(move |paths, _window, cx| {
+                drop_entity.update(cx, |view, cx| {
+                    let dropped: Vec<String> = paths
+                        .paths()
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect();
+                    if !dropped.is_empty() {
+                        if view.state.stage_mode == StageMode::NewVideo {
+                            for p in dropped {
+                                if !view.state.new_video_attachments.contains(&p) {
+                                    view.state.new_video_attachments.push(p);
+                                }
+                            }
+                        } else {
+                            let list = dropped.join(", ");
+                            view.send_bridge_cmd(UiCommand::SendChat {
+                                text: format!("Use dropped files in this video: {list}"),
+                                frame_time: None,
+                            });
+                            view.state.status_flash =
+                                Some(format!("Attached {} file(s).", dropped.len()));
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_action(cx.listener(Self::on_toggle_theme))
+            .on_action(cx.listener(Self::on_toggle_timeline))
+            .on_action(cx.listener(Self::on_toggle_drawer))
+            .on_action(cx.listener(Self::on_toggle_follow))
+            .on_action(cx.listener(Self::on_toggle_play))
+            .on_action(cx.listener(Self::on_step_back))
+            .on_action(cx.listener(Self::on_step_forward))
+            .on_action(cx.listener(Self::on_undo_turn))
+            .on_action(cx.listener(Self::on_start_render))
+            .on_action(cx.listener(Self::on_open_palette))
+            .on_action(cx.listener(Self::on_toggle_shortcuts))
+            .on_action(cx.listener(Self::on_go_your_video))
+            .on_action(cx.listener(Self::on_go_crew_or_agents))
+            .on_action(cx.listener(Self::on_go_projects))
+            .on_action(cx.listener(Self::on_go_studio_library))
+            .on_action(cx.listener(Self::on_go_studio_refs))
+            .on_action(cx.listener(Self::on_go_settings))
+            .on_action(cx.listener(Self::on_close_overlay))
+            .w_full()
+            .h_full()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .relative()
+            .bg(theme.bg0)
+            .text_color(theme.fg0)
+            .font_family(self.fonts.ui_sans.clone());
+
+        if is_new_video {
+            root = root
+                .child(body)
+                .child(div().absolute().top_0().left_0().right_0().child(topbar));
+        } else {
+            root = root.child(topbar).child(body);
+        }
+
+        self.request_wanted_poster();
+
+        if let Some((text, alpha)) = toast {
+            let on_home = self.state.screen == AppScreen::YourVideo
+                && self.state.stage_mode == StageMode::NewVideo;
+            let bottom = if on_home { 96.0 } else { 28.0 };
+            root = root.child(render_status_toast(&text, alpha, bottom, &theme));
+        }
+
+        if let Some(overlay_el) = overlay {
+            root = root.child(overlay_el);
+        }
+
+        root
+    }
+}
+
+/// Converts tightly-packed RGBA8 pixel bytes into a GPUI BGRA `RenderImage`.
+pub fn rgba_to_render_image(width: u32, height: u32, rgba: &[u8]) -> Option<Arc<RenderImage>> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    if rgba.len() != expected || width == 0 || height == 0 {
+        return None;
+    }
+    let mut bgra = rgba.to_vec();
+    for px_chunk in bgra.as_chunks_mut::<4>().0 {
+        px_chunk.swap(0, 2);
+    }
+    let buffer = RgbaImage::from_raw(width, height, bgra)?;
+    Some(Arc::new(RenderImage::new(smallvec![Frame::new(buffer)])))
+}
+
+/// Renders a real GPU preview frame from a live `kino_schema::Document` using an existing
+/// persistent `GpuCompositor` (avoids re-creating a `wgpu::Device` per frame).
+pub fn render_document_preview_with_compositor(
+    compositor: &mut GpuCompositor,
+    doc: &Document,
+    time_secs: f64,
+    width: u32,
+    height: u32,
+) -> Option<Arc<RenderImage>> {
+    let scene_id = doc.scenes.first()?.id.as_str();
+    let opts = RenderFrameOptions {
+        width: Some(width.max(1)),
+        height: Some(height.max(1)),
+        fps: doc.fps.map(|f| f.as_f64()).unwrap_or(30.0),
+        no_grain: true,
+        ..RenderFrameOptions::default()
+    };
+    let rgba = compositor
+        .render_frame_rgba(doc, scene_id, time_secs.max(0.0), &opts, None)
+        .ok()?;
+    rgba_to_render_image(width, height, &rgba)
+}
+
+/// Renders a real GPU preview frame from a live `kino_schema::Document` via a standalone `GpuCompositor`.
+pub fn render_document_preview_image(
+    doc: &Document,
+    time_secs: f64,
+    width: u32,
+    height: u32,
+) -> Option<Arc<RenderImage>> {
+    let mut compositor = GpuCompositor::new().ok()?;
+    render_document_preview_with_compositor(&mut compositor, doc, time_secs, width, height)
+}
+
+/// Generates a deterministic dark studio preview frame when rendering headless fixtures
+/// without an active GPU `Document` (zero purple, brand yellow kinetic bar accent).
+pub fn build_synthetic_preview_image(
+    state: &AppState,
+    width: u32,
+    height: u32,
+) -> Arc<RenderImage> {
+    let w = width.max(64);
+    let h = height.max(36);
+    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+    let has_layers = !state.layers.is_empty();
+    let progress = (state.playhead_secs / state.project.duration_secs.max(0.1)).clamp(0.0, 1.0);
+
+    for y in 0..h {
+        let ny = y as f32 / h as f32;
+        for x in 0..w {
+            let nx = x as f32 / w as f32;
+            let idx = ((y as usize) * (w as usize) + (x as usize)) * 4;
+
+            // Warm obsidian studio floor gradient (zero purple).
+            let dx = nx - 0.5;
+            let dy = ny - 0.44;
+            let vignette = (1.0 - (dx * dx * 1.4 + dy * dy * 1.6)).clamp(0.15, 1.0);
+            let base = if has_layers { 26.0 } else { 18.0 } * vignette;
+            let mut r = (base + 5.0 * (1.0 - ny)).clamp(8.0, 44.0) as u8;
+            let mut g = (base + 4.0 * (1.0 - ny)).clamp(8.0, 42.0) as u8;
+            let mut b = (base + 2.0 * (1.0 - ny)).clamp(7.0, 38.0) as u8;
+
+            if has_layers {
+                // Studio architectural pedestal block.
+                if (0.14..0.86).contains(&nx) && (0.24..0.76).contains(&ny) {
+                    r = r.saturating_add(12);
+                    g = g.saturating_add(11);
+                    b = b.saturating_add(10);
+                }
+                // Crisp sapphire optical underline responding to playhead progress.
+                let bar_right = 0.18 + 0.58 * (0.35 + 0.65 * progress as f32);
+                if nx >= 0.18 && nx <= bar_right && (0.64..0.675).contains(&ny) {
+                    r = 0x58;
+                    g = 0xb2;
+                    b = 0xff;
+                }
+                // Subtle light-cream title bars.
+                if (0.18..0.62).contains(&nx) && (0.36..0.44).contains(&ny) {
+                    r = 0xf2;
+                    g = 0xf0;
+                    b = 0xea;
+                }
+                if (0.18..0.48).contains(&nx) && (0.48..0.54).contains(&ny) {
+                    r = 0xc9;
+                    g = 0xc6;
+                    b = 0xbe;
+                }
+            } else {
+                // Subtle center crosshair for empty 1-second canvas.
+                let on_h = (ny - 0.5).abs() < 0.004 && (nx - 0.5).abs() < 0.03;
+                let on_v = (nx - 0.5).abs() < 0.0025 && (ny - 0.5).abs() < 0.05;
+                if on_h || on_v {
+                    r = 0x55;
+                    g = 0x52;
+                    b = 0x4d;
+                }
+            }
+
+            rgba[idx] = r;
+            rgba[idx + 1] = g;
+            rgba[idx + 2] = b;
+            rgba[idx + 3] = 255;
+        }
+    }
+
+    rgba_to_render_image(w, h, &rgba).expect("synthetic preview buffer valid")
+}
+
+fn parse_duration_label_secs(label: &str) -> f64 {
+    let trimmed = label.trim();
+    if let Some((min_s, sec_s)) = trimmed.split_once(':')
+        && let (Ok(m), Ok(s)) = (min_s.trim().parse::<f64>(), sec_s.trim().parse::<f64>())
+    {
+        return (m * 60.0 + s).clamp(1.0, 3600.0);
+    }
+    if let Ok(secs) = trimmed.trim_end_matches('s').trim().parse::<f64>() {
+        return secs.clamp(1.0, 3600.0);
+    }
+    24.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_toast_asks_for_no_frames() {
+        assert!(toast_needs_frames(0.0));
+        assert!(!toast_needs_frames(TOAST_HOLD_SECS / 2.0));
+        assert!(toast_needs_frames(TOAST_HOLD_SECS));
+    }
+
+    #[test]
+    fn gliding_side_panel_keeps_its_full_layout_width() {
+        // Half open: laid out at the full width, half faded. The rail keeps the box width.
+        assert_eq!(gliding_drawer_layout(180.0, 360.0, false), (360.0, 0.5));
+        assert_eq!(gliding_drawer_layout(360.0, 360.0, false), (360.0, 1.0));
+        assert_eq!(gliding_drawer_layout(120.0, 360.0, true), (120.0, 1.0));
+    }
+
+    #[test]
+    fn rgba_to_render_image_swaps_red_and_blue_for_gpui_bgra() {
+        let rgba = [0xf7u8, 0xd4, 0x17, 0xff];
+        let image = rgba_to_render_image(1, 1, &rgba).expect("valid 1x1 image");
+        let bytes = image.as_bytes(0).expect("frame bytes");
+        assert_eq!(bytes, &[0x17, 0xd4, 0xf7, 0xff]);
+    }
+
+    #[test]
+    fn synthetic_preview_renders_non_empty_bgra_frame() {
+        let state = AppState::demo_populated();
+        let img = build_synthetic_preview_image(&state, 320, 180);
+        let bytes = img.as_bytes(0).expect("preview frame bytes");
+        assert_eq!(bytes.len(), 320 * 180 * 4);
+    }
+
+    #[test]
+    fn parse_export_choice_maps_format_and_quality() {
+        assert_eq!(
+            parse_export_choice("Final MP4 (1080p)"),
+            ("mp4".to_string(), "final".to_string())
+        );
+        assert_eq!(
+            parse_export_choice("Draft MP4 (720p)"),
+            ("mp4".to_string(), "draft".to_string())
+        );
+        assert_eq!(
+            parse_export_choice("Animated GIF"),
+            ("gif".to_string(), "final".to_string())
+        );
+        // The progress pill names the export as the menu does, never by its id.
+        assert_eq!(
+            crate::overlays::export_choice_label("final-mp4"),
+            "Final MP4"
+        );
+    }
+}

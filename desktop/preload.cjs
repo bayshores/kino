@@ -68,12 +68,29 @@ if (location.protocol === "file:") {
       return () => ipcRenderer.removeListener("kino:gpu-state", listener);
     },
     relaunch: () => ipcRenderer.invoke("kino:relaunch"),
+    // In-app auto-updater (desktop/updater.mjs): checks GitHub Releases, downloads with consent, installs cleanly.
+    updates: {
+      getState: () => ipcRenderer.sendSync("kino:update-state"),
+      onState: (callback) => {
+        const listener = (_event, state) => callback(state);
+        ipcRenderer.on("kino:update-state", listener);
+        const current = ipcRenderer.sendSync("kino:update-state");
+        if (current) callback(current);
+        return () => ipcRenderer.removeListener("kino:update-state", listener);
+      },
+      check: () => ipcRenderer.invoke("kino:update-check"),
+      download: () => ipcRenderer.invoke("kino:update-download"),
+      install: () => ipcRenderer.invoke("kino:update-install"),
+      setAutoCheck: (enabled) => ipcRenderer.invoke("kino:update-auto-check", Boolean(enabled)),
+    },
     editText: (action) => ipcRenderer.invoke("kino:edit-text", action),
     copyText: (text) => ipcRenderer.invoke("kino:copy-text", text),
     // Inspire's "o open the source": trusted reference/sound pages in the default browser (desktop/open-source.mjs).
     openSource: (url) => ipcRenderer.invoke("kino:open-source", url),
     // A finished render's "Open": shown in Finder by its id (desktop/outside.mjs revealRender).
     revealRender: (id) => ipcRenderer.invoke("kino:reveal-render", id),
+    // Settings -> Appearance: native folder picker for local Stage Theme packs (macOS, Windows, Linux).
+    pickStageThemeFolder: () => ipcRenderer.invoke("kino:pick-stage-theme-folder"),
     // Settings & onboarding: Cursor/VS Code install links, official agent install pages,
     // macOS System Settings panes, Terminal sign-in helper, and Claude Desktop extension.
     openAgentLink: (url) => ipcRenderer.invoke("kino:agent-link", url),

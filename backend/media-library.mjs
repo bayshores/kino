@@ -207,8 +207,12 @@ export function createMediaLibrary({
 
   async function uploadShots(filename, duration) {
     try {
-      const { shots, holds, found } = await findShots(filename, { duration });
-      return { shots, holds, shotsFound: found };
+      // The picture's own stated length (clipDamage: where a cut-short file stops against it). A
+      // file with sound states only the longer of the two, so only a silent one's length is used.
+      const probe = await probeMedia(filename).catch(() => null);
+      const stated = probe?.videoDuration ?? (probe && !probe.hasAudio ? probe.duration : 0);
+      const { shots, holds, found, damage } = await findShots(filename, { duration, stated });
+      return { shots, holds, shotsFound: found, ...(damage ? { damage } : {}) };
     } catch (error) {
       console.warn(`[kino] Could not find the shots in ${path.basename(filename)}: ${error.message}`);
       return { shotsError: firstErrorLine(error) };

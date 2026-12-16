@@ -23,6 +23,7 @@ import { ffmpegArgs, lowerIfBackground } from "./render-activity.mjs";
 import { heavyDecodeSlot } from "./process-slots.mjs";
 import { round as round3 } from "../engine/numbers.js";
 import { frameLevel } from "../engine/cutFacts.js";
+import { damageText } from "../engine/clipDamage.js";
 
 // FFmpeg's helpers (media-probe.mjs), loaded the first time FFmpeg runs. They load the canvas
 // library, and the kino command and the MCP client import this file only for shotsLine.
@@ -96,6 +97,19 @@ const MAX_ERROR_LENGTH = 4000;
 // "lavfi.scd.score=12.3".
 const FRAME_LINE = /frame:(\d+)\s+pts:\S+\s+pts_time:([\d.]+)/;
 const SCORE_LINE = /lavfi\.scd\.score=([\d.]+)/;
+// FFmpeg names each line's level ("-v level+info"): "[h264 @ 0x7b1] [error] Invalid NAL unit size".
+const LEVEL_TAG = /\[(panic|fatal|error|warning|info|verbose|debug|trace)\] /;
+// Error lines that healthy files print, with no picture lost: a camera's reference list quirks, two
+// frames with one time stamp (the output's complaint, measured on 2 of 60 real imports), and
+// (before the first frame is out) a file cut between keyframes.
+const HARMLESS_ERROR = /mmco: unref short failure|co located POCs unavailable|number of reference frames|illegal short term buffer state|non monotonically increasing dts/;
+const START_ERROR = /non-existing [SP]PS|no frame!|decode_slice_header error|Missing reference picture|Could not find ref with POC/;
+// The frame times kept with a run's decoder errors, and the damaged spans kept on a record.
+const FAULTS_KEPT = 240;
+const DAMAGE_SPANS = 8;
+// A decoder runs ahead of the frames it has handed out, and a broken frame smears the ones after
+// it: each error marks this many seconds from the frame it followed.
+const DAMAGE_SECONDS = 1.5;
 
 const isVideo = (record) => String(record?.mime ?? record?.type ?? "").startsWith("video/");
 
@@ -512,13 +526,13 @@ function analyseNow(command, file, signal, maxFrames, levels) {
   // come from, unchanged; the rgb24 copy on pipe:3 only feeds the brightness and hue of each frame.
   const args = levels
     ? [
-      "-hide_banner", "-nostdin", "-nostats", "-v", "info", "-i", file, "-an", "-sn", "-dn",
+      "-hide_banner", "-nostdin", "-nostats", "-v", "level+info", "-i", file, "-an", "-sn", "-dn",
       "-filter_complex", `[0:v:0]${picture},split=2[a][b];[a]${small},format=gray[gray];[b]${small},format=rgb24[rgb]`,
       "-map", "[gray]", "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1",
       "-map", "[rgb]", "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:3",
     ]
     : [
-      "-hide_banner", "-nostdin", "-nostats", "-v", "info",
+      "-hide_banner", "-nostdin", "-nostats", "-v", "level+info",
       "-i", file, "-map", "0:v:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough",
       "-vf", `${picture},${small},format=gray`,
       "-f", "rawvideo", "pipe:1",
@@ -542,7 +556,11 @@ function analyseNow(command, file, signal, maxFrames, levels) {
     let partLine = "";
     let errorText = "";
     let killTimer;
-    const readLine = (line) => {
+    // The decoder's errors on the way (clipDamage): how many, the first, and the frames they followed.
+    const faults = { count: 0, first: "", at: [] };
+    const readLine = (tagged) => {
+      const level = LEVEL_TAG.exec(tagged)?.[1];
+      const line = level ? tagged.replace(LEVEL_TAG, "") : tagged;
       const frame = FRAME_LINE.exec(line);
       const score = frame ? null : SCORE_LINE.exec(line);
       if (frame) {
@@ -550,7 +568,14 @@ function analyseNow(command, file, signal, maxFrames, levels) {
         times[current] = Number(frame[2]);
       } else if (score) {
         if (current >= 0) scores[current] = Number(score[1]);
-      } else if (line.trim()) errorText = `${errorText}${line}\n`.slice(-MAX_ERROR_LENGTH);
+      } else if (line.trim()) {
+        errorText = `${errorText}${line}\n`.slice(-MAX_ERROR_LENGTH);
+        if (!/^(?:panic|fatal|error)$/.test(level ?? "") || HARMLESS_ERROR.test(line) || (current < 0 && START_ERROR.test(line))) return;
+        faults.count += 1;
+        if (!faults.first) faults.first = line.replace(/^(?:\[[^\]]*\]\s*)+/, "").trim().replace(/\.$/, "").slice(0, 120);
+        const at = current >= 0 && Number.isFinite(times[current]) ? times[current] : 0;
+        if (faults.at.at(-1) !== at && faults.at.length < FAULTS_KEPT) faults.at.push(at);
+      }
     };
     const onAbort = () => {
       child.kill("SIGTERM");
@@ -588,7 +613,7 @@ function analyseNow(command, file, signal, maxFrames, levels) {
       readLine(partLine);
       if (signal?.aborted) rejectPromise(abortError(signal));
       else if (tooLong) rejectPromise(tooLongError(`it has more than ${maxFrames} frames`));
-      else if (code === 0) resolvePromise({ times, scores, thumbnails: Buffer.concat(chunks), levels: reader?.found });
+      else if (code === 0) resolvePromise({ times, scores, thumbnails: Buffer.concat(chunks), levels: reader?.found, faults });
       else {
         // FFmpeg's last lines say what went wrong; the file's folder is left out of them.
         const lines = errorText.split(file).join(basename(file)).trim().split("\n");
@@ -619,8 +644,10 @@ export function shotsErrorReason(line) {
  * a whole 30 min episode), or with more than `maxFrames` frames, fails with a "too long" error.
  * Also resolves with `flashes` ([{start, end}] file seconds, not saved with a record) and `fps` (the
  * file's usual frame rate). `minShotFrames` goes to shotsFromCuts (inspire reads 2-frame shots).
+ * `damage` (clipDamage) is what the same run found wrong with the picture, or null; `stated` is
+ * the length the file states for its picture (seconds), when it does.
  */
-export async function findShots(file, { duration, signal, maxFrames = MAX_VIDEO_FRAMES, maxSeconds = MAX_VIDEO_SECONDS, minShotFrames = MIN_SHOT_FRAMES, levels = false } = {}) {
+export async function findShots(file, { duration, stated = 0, signal, maxFrames = MAX_VIDEO_FRAMES, maxSeconds = MAX_VIDEO_SECONDS, minShotFrames = MIN_SHOT_FRAMES, levels = false } = {}) {
   const started = performance.now();
   if (duration > maxSeconds) throw tooLongError(`it is ${Math.round(duration / 60)} min`, maxSeconds);
   const { ffmpegCommand, probeFrameRate } = await mediaProbe();
@@ -630,7 +657,29 @@ export async function findShots(file, { duration, signal, maxFrames = MAX_VIDEO_
   if (!frames) throw new Error("FFmpeg decoded no frames from this file.");
   // A file that does not say how long it is (some recorded WebM) ends at its last frame.
   const length = duration > 0 ? duration : frames / await probeFrameRate(file, { signal });
-  return shotsFromRun(run, { duration, length, minShotFrames, started });
+  return { ...shotsFromRun(run, { duration, length, minShotFrames, started }), damage: clipDamage(run, { stated }) };
+}
+
+/**
+ * What one FFmpeg run found wrong with a file's picture (engine/clipDamage.js has the shape), or
+ * null for a healthy file: the decoder's errors with the file seconds around them, where the
+ * picture stops when that is before the `stated` length (only with errors: a screen recording
+ * whose last frame stays up for seconds also ends before it). A black picture is not damage: a
+ * transparent overlay decodes as black.
+ */
+export function clipDamage(run, { stated = 0 } = {}) {
+  const frames = Math.floor(run.thumbnails.length / THUMBNAIL_BYTES);
+  const faults = run.faults ?? { count: 0, first: "", at: [] };
+  const spans = [];
+  for (const at of faults.at) {
+    const last = spans.at(-1);
+    if (last && at <= last.end) last.end = round3(at + DAMAGE_SECONDS);
+    else if (spans.length < DAMAGE_SPANS) spans.push({ start: round3(at), end: round3(at + DAMAGE_SECONDS) });
+  }
+  const lastFrame = frames ? run.times[frames - 1] : NaN;
+  const early = faults.count > 0 && stated > 0 && Number.isFinite(lastFrame) && stated - lastFrame > Math.max(1, 0.03 * stated);
+  if (!faults.count) return null;
+  return { errors: faults.count, ...(faults.first ? { first: faults.first } : {}), spans, ...(early ? { endsAt: round3(lastFrame), stated: round3(stated) } : {}) };
 }
 
 /**
@@ -811,7 +860,8 @@ export function shotsLine(record, { all = false } = {}) {
   if (!Array.isArray(shots)) {
     return record.shotsError ? `shots: not found (${record.shotsError})` : "shots: not found yet (look sheet or library media finds them)";
   }
-  const held = holdsLine(record.holds);
+  // A damaged file says so on a line of its own, where the agent reads the shots.
+  const held = `${holdsLine(record.holds)}${record.damage ? `\ndamaged: ${damageText(record.damage)}. Look at the file (look {mode:"source"}), keep to its clean parts and tell the person; a clean copy of the file fixes it` : ""}`;
   if (shots.length <= 1) return `shots: 1 (no cuts found)${crop}${held}`;
   const limit = all ? 200 : 12;
   const listed = shots.slice(0, limit).map((shot, index) => `${index + 1}) ${sec(shot.start)}–${sec(shot.end)} s`).join(" ");

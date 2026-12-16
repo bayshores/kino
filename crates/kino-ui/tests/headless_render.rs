@@ -1,0 +1,538 @@
+//! Main-thread headless Metal render suite for `kino-ui`'s full `KinoWorkspaceView`
+//! across Dark & Light themes, Wide / Medium / Narrow breakpoints, Morphing Stage modes,
+//! 3-View Drawer tabs, Secondary Screens, and Overlays.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use kino_ui::{
+    AppScreen, AppState, BundledFonts, DecisionKind, DecisionOption, DecisionPayload, DockLayout,
+    DrawerTab, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, KinoWorkspaceView, OverlayState,
+    SettingsSection, StageMode, StudioTab, ThemeMode, ThemePreference, capture_headless_png,
+    capture_workspace_png, register_workspace_keybindings,
+};
+
+fn verify_png(path: &PathBuf, min_w: u32, min_h: u32) -> (u32, u32, u64) {
+    let meta = fs::metadata(path).expect("snapshot PNG exists");
+    assert!(
+        meta.len() > 4_000,
+        "expected non-empty PNG at {}",
+        path.display()
+    );
+
+    let file = fs::File::open(path).expect("open PNG");
+    let decoder = png::Decoder::new(std::io::BufReader::new(file));
+    let reader = decoder.read_info().expect("decode PNG header");
+    let info = reader.info();
+    assert!(
+        info.width >= min_w && info.height >= min_h,
+        "unexpected PNG size {}x{} (expected at least {}x{}) for {}",
+        info.width,
+        info.height,
+        min_w,
+        min_h,
+        path.display()
+    );
+    (info.width, info.height, meta.len())
+}
+
+fn main() {
+    let keep_dir = std::env::var_os("KINO_KEEP_SNAPSHOT_DIR").map(PathBuf::from);
+    if let Some(dir) = &keep_dir {
+        fs::create_dir_all(dir).expect("create keep dir");
+    }
+
+    // 1. Verify bundled TTF font resolution inside full KinoWorkspaceView.
+    let font_check_path = match &keep_dir {
+        Some(dir) => dir.join("workspace-font-check.png"),
+        None => std::env::temp_dir().join("kino-workspace-font-check.png"),
+    };
+    let captured_fonts = Arc::new(Mutex::new(None::<BundledFonts>));
+    let captured_fonts_clone = Arc::clone(&captured_fonts);
+    let (fw, fh) = capture_headless_png(1440.0, 900.0, &font_check_path, move |fonts, cx| {
+        register_workspace_keybindings(cx);
+        *captured_fonts_clone.lock().expect("lock fonts") = Some(fonts.clone());
+        KinoWorkspaceView::new(AppState::demo_populated(), fonts, None, cx)
+    })
+    .expect("capture workspace font check");
+    assert!(fw >= 1440 && fh >= 900);
+    let fonts = captured_fonts
+        .lock()
+        .expect("lock fonts")
+        .clone()
+        .expect("fonts captured");
+    assert_eq!(fonts.display.as_ref(), FONT_DISPLAY);
+    assert_eq!(fonts.mono.as_ref(), FONT_MONO);
+    assert_eq!(fonts.code_mono.as_ref(), FONT_CODE_MONO);
+    if keep_dir.is_none() {
+        let _ = fs::remove_file(&font_check_path);
+    }
+
+    // 2. Render key workspace states across Dark & Light themes and all 3 breakpoints.
+    let scenarios: Vec<(&str, AppState, u32, u32)> = vec![
+        ("wide-1440-populated", AppState::demo_populated(), 1440, 900),
+        ("wide-1160-empty", AppState::demo_empty_1s(), 1160, 760),
+        ("medium-900", AppState::demo_populated(), 900, 700),
+        ("narrow-640", AppState::demo_populated(), 640, 900),
+        (
+            "new-video",
+            AppState::demo_new_video(DockLayout::TahoeGlass),
+            1280,
+            800,
+        ),
+        (
+            "home-vault-open",
+            {
+                let mut s = AppState::demo_new_video(DockLayout::TahoeGlass);
+                s.home_vault_open = true;
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "stage-redo-popover",
+            {
+                let mut s = AppState::demo_populated();
+                s.redo_popover_open = true;
+                s.locked_beats = vec![1.5, 4.2];
+                s
+            },
+            1440,
+            900,
+        ),
+        (
+            "new-video-whisper",
+            AppState::demo_new_video(DockLayout::WhisperRail),
+            1280,
+            800,
+        ),
+        (
+            "new-video-cradle",
+            {
+                let mut s = AppState::demo_new_video(DockLayout::SculptedCradle);
+                s.settings.stage_theme_id = "mist-pine".to_string();
+                s
+            },
+            1280,
+            800,
+        ),
+        ("decision-try", AppState::demo_decision_try(), 1280, 800),
+        (
+            "reference-sound",
+            AppState::demo_reference_sound(),
+            1280,
+            800,
+        ),
+        (
+            "storyboard",
+            {
+                let mut s = AppState::demo_populated();
+                s.stage_mode = StageMode::Storyboard;
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "drawer-activity",
+            {
+                let mut s = AppState::demo_populated();
+                s.drawer_tab = DrawerTab::Activity;
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "drawer-project",
+            {
+                let mut s = AppState::demo_populated();
+                s.drawer_tab = DrawerTab::Project;
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "screen-projects",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Projects;
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "screen-studio",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Studio(StudioTab::Library);
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "screen-settings",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Appearance);
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "settings-approvals",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Approvals);
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "settings-render",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Render);
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "overlay-palette",
+            {
+                let mut s = AppState::demo_populated();
+                s.overlay = OverlayState::Palette {
+                    query: String::new(),
+                };
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "overlay-share",
+            {
+                let mut s = AppState::demo_populated();
+                s.overlay = OverlayState::Share;
+                s.share_last_created_url = Some("http://127.0.0.1:4317/s/review-demo".to_string());
+                s
+            },
+            1280,
+            800,
+        ),
+    ];
+
+    // 3. Extended coverage across all remaining Settings sections, Studio::References,
+    //    Overlays, and Decision kinds (single alternating theme by default to stay fast;
+    //    set KINO_FULL_MATRIX=1 to render every extended scenario in both Dark & Light).
+    let full_matrix = std::env::var_os("KINO_FULL_MATRIX").is_some();
+    let extended_scenarios: Vec<(&str, AppState, u32, u32, ThemeMode)> = vec![
+        (
+            "screen-studio-references",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Studio(StudioTab::References);
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "settings-agents",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Agents);
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Light,
+        ),
+        (
+            "settings-stops",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Stops);
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "settings-export",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Export);
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Light,
+        ),
+        (
+            "settings-notify",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Notify);
+                s.settings.notify_allowed = false;
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "settings-storage",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Storage);
+                s.settings.render_cache_used_bytes = 248_000_000;
+                s.settings.preview_cache_used_bytes = 94_000_000;
+                s.settings.frame_cache_used_bytes = 42_000_000;
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Light,
+        ),
+        (
+            "settings-screens",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Screens);
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "settings-updates",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Updates);
+                s.settings.update_ready_version = Some("0.10.0".to_string());
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Light,
+        ),
+        (
+            "overlay-shortcuts",
+            {
+                let mut s = AppState::demo_populated();
+                s.overlay = OverlayState::Shortcuts;
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "overlay-project-switcher",
+            {
+                let mut s = AppState::demo_populated();
+                s.overlay = OverlayState::ProjectSwitcher;
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Light,
+        ),
+        (
+            "overlay-render-menu",
+            {
+                let mut s = AppState::demo_populated();
+                s.overlay = OverlayState::RenderMenu;
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "overlay-confirm",
+            {
+                let mut s = AppState::demo_populated();
+                s.overlay = OverlayState::Confirm {
+                    title: "Delete scene?".to_string(),
+                    detail: "This removes the selected scene from the timeline.".to_string(),
+                    confirm_label: "Delete".to_string(),
+                    action_id: "delete-scene".to_string(),
+                };
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Light,
+        ),
+        (
+            "overlay-drop-target",
+            {
+                let mut s = AppState::demo_populated();
+                s.overlay = OverlayState::DropTarget;
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "decision-stop",
+            {
+                let mut s = AppState::demo_populated();
+                s.stage_mode = StageMode::Decision(DecisionKind::Stop);
+                s.decision = Some(DecisionPayload {
+                    kind: DecisionKind::Stop,
+                    question: "Approve rough cut before color and sound?".to_string(),
+                    context_detail: Some("Checkpoint after 3 assembled shots.".to_string()),
+                    options: Vec::new(),
+                    watched_index: 0,
+                    span_start_secs: Some(0.0),
+                    span_end_secs: Some(18.0),
+                    note_text: String::new(),
+                    primary_label: "Approve".to_string(),
+                    secondary_label: None,
+                    reject_label: Some("Ask for changes".to_string()),
+                });
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "decision-approval",
+            {
+                let mut s = AppState::demo_populated();
+                s.stage_mode = StageMode::Decision(DecisionKind::Approval);
+                s.decision = Some(DecisionPayload {
+                    kind: DecisionKind::Approval,
+                    question: "Allow final 4K render (900 frames)?".to_string(),
+                    context_detail: Some("Exceeds 600 frame approval limit.".to_string()),
+                    options: Vec::new(),
+                    watched_index: 0,
+                    span_start_secs: None,
+                    span_end_secs: None,
+                    note_text: String::new(),
+                    primary_label: "Allow".to_string(),
+                    secondary_label: None,
+                    reject_label: Some("Deny".to_string()),
+                });
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Light,
+        ),
+        (
+            "decision-judge",
+            {
+                let mut s = AppState::demo_populated();
+                s.stage_mode = StageMode::Decision(DecisionKind::Judge);
+                s.decision = Some(DecisionPayload {
+                    kind: DecisionKind::Judge,
+                    question: "Which timing cut hits the beat better?".to_string(),
+                    context_detail: Some("Blind A/B comparison across 0:00 to 0:04.".to_string()),
+                    options: vec![
+                        DecisionOption {
+                            id: "judge-a".to_string(),
+                            letter: 'A',
+                            title: "Take 1".to_string(),
+                            detail: "Tighter snare entrance.".to_string(),
+                            recommended: false,
+                            pick_label: "Pick 1".to_string(),
+                        },
+                        DecisionOption {
+                            id: "judge-b".to_string(),
+                            letter: 'B',
+                            title: "Take 2".to_string(),
+                            detail: "Slower reveal ease.".to_string(),
+                            recommended: false,
+                            pick_label: "Pick 2".to_string(),
+                        },
+                    ],
+                    watched_index: 0,
+                    span_start_secs: Some(0.0),
+                    span_end_secs: Some(4.0),
+                    note_text: String::new(),
+                    primary_label: "Pick 1".to_string(),
+                    secondary_label: Some("Pick 2".to_string()),
+                    reject_label: Some("Same".to_string()),
+                });
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+    ];
+
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        let mode_tag = mode.label().to_ascii_lowercase();
+        for (name, base_state, w, h) in &scenarios {
+            let mut state = base_state.clone();
+            state.settings.theme_mode = mode;
+            state.settings.theme_preference = match mode {
+                ThemeMode::Dark => ThemePreference::Dark,
+                ThemeMode::Light => ThemePreference::Light,
+            };
+
+            let filename = format!("kino-p7-{name}-{mode_tag}.png");
+            let out_path = match &keep_dir {
+                Some(dir) => dir.join(&filename),
+                None => std::env::temp_dir().join(&filename),
+            };
+
+            capture_workspace_png(state, *w, *h, &out_path).expect("capture_workspace_png");
+            let (pw, ph, bytes) = verify_png(&out_path, *w, *h);
+            println!("headless_render [{name} / {mode_tag}]: {pw}x{ph} ({bytes} bytes)");
+
+            if keep_dir.is_none() {
+                let _ = fs::remove_file(&out_path);
+            }
+        }
+    }
+
+    for (name, base_state, w, h, default_mode) in &extended_scenarios {
+        let modes: Vec<ThemeMode> = if full_matrix {
+            vec![ThemeMode::Dark, ThemeMode::Light]
+        } else {
+            vec![*default_mode]
+        };
+        for mode in modes {
+            let mode_tag = mode.label().to_ascii_lowercase();
+            let mut state = base_state.clone();
+            state.settings.theme_mode = mode;
+            state.settings.theme_preference = match mode {
+                ThemeMode::Dark => ThemePreference::Dark,
+                ThemeMode::Light => ThemePreference::Light,
+            };
+
+            let filename = format!("kino-p7-{name}-{mode_tag}.png");
+            let out_path = match &keep_dir {
+                Some(dir) => dir.join(&filename),
+                None => std::env::temp_dir().join(&filename),
+            };
+
+            capture_workspace_png(state, *w, *h, &out_path).expect("capture_workspace_png");
+            let (pw, ph, bytes) = verify_png(&out_path, *w, *h);
+            println!("headless_render [{name} / {mode_tag}]: {pw}x{ph} ({bytes} bytes)");
+
+            if keep_dir.is_none() {
+                let _ = fs::remove_file(&out_path);
+            }
+        }
+    }
+}

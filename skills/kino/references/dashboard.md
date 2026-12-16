@@ -36,7 +36,8 @@ In a shell: `kino check why="see what blocks a final render" next="fix the title
   labeled recorded by the agent.
 - `notes {action:"reply", id, text}` when you fixed a person's note: they see it fixed and
   answer "Looks good" (resolved) or "Not yet" (inbox `N2 not fixed yet: …`, the note is new
-  again). A note may carry `@t`, a layer, a scene, an `area x,y w×h` (scene pixels) or `URGENT`.
+  again). A note may carry `@t` (or `@start-end` for a time range the person pointed at), a
+  layer, a scene, an `area x,y w×h` (scene pixels) or `URGENT`.
 - A note from the library screen names what to use by kind and name ("From the library, use:
   move zoom-through on shot 2; effect embers."): a `move`, an `add_animation` effect or preset,
   a `recipe`, a look or a video format (`library {topic:"moves"}` and the others).
@@ -63,8 +64,8 @@ In a shell: `kino check why="see what blocks a final render" next="fix the title
   (`project {action:"share", id, role:"view"}`). Video and sound over 100 MB import as kino's
   smaller copy, other files are refused. The import limit is 200 MB. The person can change these
   limits.
-- They answer at once with `{status:"awaiting_approval", id:"Q1"}`. Keep working; do not resend
-  it. A yes or no in the chat counts: `notes {action:"answer", id:"Q1", words, read_as}`.
+- They answer at once with `{status:"awaiting_approval", id:"Q1"}`. Ask the person in the chat in
+  one line; do not resend it. Their yes or no there counts: `notes {action:"answer", id:"Q1", words, read_as}`.
   The answer arrives in your inbox (`Q1 allowed: …` or `Q1 denied …`), and `render
   {action:"wait", job:"Q1"}` shows it (for a render, it follows the approved job). `render
   {action:"cancel", job:"Q1"}` withdraws a request still waiting.

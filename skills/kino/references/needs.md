@@ -11,6 +11,7 @@ not quietly make do. Say it, ask the person, and let them choose what happens.
   is drafted from your pick (footage of its who, for its tension, with what kino can make now and
   telling it with what exists). Look through the material first: kino refuses the draft until you
   fill what to make now from the files you found; or send `items:[]` when it is enough.
+- Software with no picture of it: the draft asks for the real screen. Record it (recording guide); draw an interface only when the person picks that.
 - With web search on, the draft also offers finding it: `library {topic:"footage", search,
   want}`, then scan and import (cost: found clips, not your own shots). Fill its search and want words, or leave it out. Their
   files still lead: found clips fill the gap. Their clips without the pick's who: this is the path.

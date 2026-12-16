@@ -1,0 +1,837 @@
+//! `kino setup`: safely installs, updates, or uninstalls kino's MCP server entries and skill
+//! files for Claude Code (`claude`), Codex (`codex`), and Antigravity (`agy`).
+//!
+//! Guarantees:
+//! - `--dry-run` plans and prints every action without modifying any file.
+//! - Config updates use atomic temp-file + rename and create a `.bak` backup before modifying
+//!   existing files.
+//! - Unrelated JSON keys, other MCP servers, and unrelated TOML sections are always preserved.
+//! - Non-kino skill directories and invalid JSON configs are reported as blocked, never overwritten.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::CliError;
+
+/// Which agent client(s) `kino setup` should target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SetupClient {
+    Claude,
+    Codex,
+    Agy,
+    All,
+}
+
+impl SetupClient {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "claude" | "claude-code" => Ok(Self::Claude),
+            "codex" => Ok(Self::Codex),
+            "agy" | "antigravity" => Ok(Self::Agy),
+            "all" => Ok(Self::All),
+            other => Err(format!(
+                "Unknown client \"{other}\". Expected one of: claude, codex, agy, all."
+            )),
+        }
+    }
+
+    pub fn expand(self) -> Vec<SingleClient> {
+        match self {
+            Self::Claude => vec![SingleClient::Claude],
+            Self::Codex => vec![SingleClient::Codex],
+            Self::Agy => vec![SingleClient::Agy],
+            Self::All => vec![SingleClient::Claude, SingleClient::Codex, SingleClient::Agy],
+        }
+    }
+}
+
+/// One concrete agent client supported by `kino setup`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SingleClient {
+    Claude,
+    Codex,
+    Agy,
+}
+
+impl SingleClient {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+            Self::Agy => "Antigravity",
+        }
+    }
+
+    pub fn mcp_config_path(self, home: &Path) -> PathBuf {
+        match self {
+            Self::Claude => home.join(".claude.json"),
+            Self::Codex => home.join(".codex").join("config.toml"),
+            Self::Agy => home
+                .join(".gemini")
+                .join("antigravity")
+                .join("mcp_config.json"),
+        }
+    }
+
+    pub fn skill_dir_path(self, home: &Path) -> PathBuf {
+        match self {
+            Self::Claude => home.join(".claude").join("skills").join("kino"),
+            Self::Codex => home.join(".agents").join("skills").join("kino"),
+            Self::Agy => home
+                .join(".gemini")
+                .join("config")
+                .join("skills")
+                .join("kino"),
+        }
+    }
+}
+
+/// What kind of setup step is planned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepKind {
+    Mcp,
+    Skill,
+}
+
+/// Outcome / planned status of one setup step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Planned,
+    Applied,
+    AlreadyDone,
+    Blocked,
+}
+
+/// One planned or executed step in a `kino setup` run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupStep {
+    pub client: SingleClient,
+    pub kind: StepKind,
+    pub target: PathBuf,
+    pub status: StepStatus,
+    pub message: String,
+}
+
+/// Configuration for planning or running `kino setup`.
+#[derive(Debug, Clone)]
+pub struct SetupOptions {
+    pub home: PathBuf,
+    pub kino_bin: PathBuf,
+    pub skill_source: Option<PathBuf>,
+    pub client: SetupClient,
+    pub dry_run: bool,
+    pub uninstall: bool,
+    pub include_mcp: bool,
+    pub include_skill: bool,
+}
+
+impl SetupOptions {
+    /// Builds `SetupOptions` from CLI flags and environment variables (`KINO_SETUP_HOME` or `HOME`).
+    pub fn from_env(
+        client: SetupClient,
+        dry_run: bool,
+        uninstall: bool,
+        only_skill: bool,
+        only_mcp: bool,
+    ) -> Result<Self, CliError> {
+        let home = std::env::var("KINO_SETUP_HOME")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(|| std::env::var("HOME").ok().filter(|s| !s.is_empty()))
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                CliError::Usage("Could not determine home directory (HOME is not set).".to_string())
+            })?;
+
+        let kino_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("kino"));
+        let skill_source = discover_skill_source(&kino_bin);
+
+        let (include_mcp, include_skill) = match (only_mcp, only_skill) {
+            (false, false) => (true, true),
+            (m, s) => (m, s),
+        };
+
+        Ok(Self {
+            home,
+            kino_bin,
+            skill_source,
+            client,
+            dry_run,
+            uninstall,
+            include_mcp,
+            include_skill,
+        })
+    }
+}
+
+/// Full report returned by `plan_setup` or `execute_setup`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupReport {
+    pub dry_run: bool,
+    pub uninstall: bool,
+    pub steps: Vec<SetupStep>,
+}
+
+impl SetupReport {
+    pub fn has_blocked(&self) -> bool {
+        self.steps.iter().any(|s| s.status == StepStatus::Blocked)
+    }
+
+    pub fn format_human(&self) -> String {
+        let mut lines = Vec::new();
+        let mode = if self.uninstall {
+            "kino setup --uninstall"
+        } else {
+            "kino setup"
+        };
+        lines.push(format!(
+            "{mode}{}:",
+            if self.dry_run { " (dry run)" } else { "" }
+        ));
+
+        for step in &self.steps {
+            let icon = match step.status {
+                StepStatus::Applied => "[OK]",
+                StepStatus::AlreadyDone => "[DONE]",
+                StepStatus::Planned => "[PLAN]",
+                StepStatus::Blocked => "[BLOCKED]",
+            };
+            lines.push(format!(
+                "  {icon} {}: {}",
+                step.client.label(),
+                step.message
+            ));
+        }
+
+        if self.dry_run {
+            lines.push("(--dry-run: nothing changed)".to_string());
+        } else if self
+            .steps
+            .iter()
+            .all(|s| s.status == StepStatus::AlreadyDone)
+        {
+            lines.push("Nothing to change.".to_string());
+        } else if self.has_blocked() {
+            lines.push(
+                "Some items were skipped because they are blocked; see [BLOCKED] lines above."
+                    .to_string(),
+            );
+        } else {
+            lines.push(
+                "Done. Run `kino doctor` to verify FFmpeg, helpers, and client setup.".to_string(),
+            );
+        }
+        lines.join("\n")
+    }
+}
+
+/// Discovers `skills/kino` from `KINO_SKILL_SOURCE`, cwd, or ancestor directories of the executable.
+pub fn discover_skill_source(kino_bin: &Path) -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("KINO_SKILL_SOURCE")
+        && !explicit.is_empty()
+    {
+        let p = PathBuf::from(explicit);
+        if p.join("SKILL.md").is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let candidate = cwd.join("skills").join("kino");
+        if candidate.join("SKILL.md").is_file() {
+            return Some(candidate);
+        }
+    }
+    for ancestor in kino_bin.ancestors().take(5) {
+        let candidate = ancestor.join("skills").join("kino");
+        if candidate.join("SKILL.md").is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Plans setup without writing any files.
+pub fn plan_setup(opts: &SetupOptions) -> SetupReport {
+    let mut dry = opts.clone();
+    dry.dry_run = true;
+    execute_setup(&dry).unwrap_or_else(|e| SetupReport {
+        dry_run: true,
+        uninstall: opts.uninstall,
+        steps: vec![SetupStep {
+            client: SingleClient::Claude,
+            kind: StepKind::Mcp,
+            target: opts.home.clone(),
+            status: StepStatus::Blocked,
+            message: e.to_string(),
+        }],
+    })
+}
+
+/// Executes (or dry-runs) `kino setup` according to `opts`.
+pub fn execute_setup(opts: &SetupOptions) -> Result<SetupReport, CliError> {
+    let mut steps = Vec::new();
+    for client in opts.client.expand() {
+        if opts.include_mcp {
+            let step = handle_mcp_step(client, opts)?;
+            steps.push(step);
+        }
+        if opts.include_skill {
+            let step = handle_skill_step(client, opts)?;
+            steps.push(step);
+        }
+    }
+    Ok(SetupReport {
+        dry_run: opts.dry_run,
+        uninstall: opts.uninstall,
+        steps,
+    })
+}
+
+fn handle_mcp_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupStep, CliError> {
+    let target = client.mcp_config_path(&opts.home);
+    match client {
+        SingleClient::Claude => handle_json_mcp(client, &target, opts, true),
+        SingleClient::Agy => handle_json_mcp(client, &target, opts, false),
+        SingleClient::Codex => handle_codex_toml_mcp(&target, opts),
+    }
+}
+
+fn handle_json_mcp(
+    client: SingleClient,
+    target: &Path,
+    opts: &SetupOptions,
+    include_stdio_type: bool,
+) -> Result<SetupStep, CliError> {
+    let bin_str = opts.kino_bin.to_string_lossy().to_string();
+    let desired_entry = if include_stdio_type {
+        json!({
+            "type": "stdio",
+            "command": bin_str,
+            "args": ["mcp"],
+        })
+    } else {
+        json!({
+            "command": bin_str,
+            "args": ["mcp"],
+        })
+    };
+
+    let existed = target.exists();
+    let mut root_map = if existed {
+        let raw = fs::read_to_string(target)?;
+        match serde_json::from_str::<Value>(&raw) {
+            Ok(Value::Object(map)) => map,
+            Ok(_) | Err(_) => {
+                return Ok(SetupStep {
+                    client,
+                    kind: StepKind::Mcp,
+                    target: target.to_path_buf(),
+                    status: StepStatus::Blocked,
+                    message: format!("{} is not a valid JSON object", target.display()),
+                });
+            }
+        }
+    } else {
+        Map::new()
+    };
+
+    if opts.uninstall {
+        let has_kino = root_map
+            .get("mcpServers")
+            .and_then(Value::as_object)
+            .is_some_and(|servers| servers.contains_key("kino"));
+        if !has_kino {
+            return Ok(SetupStep {
+                client,
+                kind: StepKind::Mcp,
+                target: target.to_path_buf(),
+                status: StepStatus::AlreadyDone,
+                message: format!("no kino MCP entry in {}", target.display()),
+            });
+        }
+        let msg = format!("remove kino MCP entry from {}", target.display());
+        if opts.dry_run {
+            return Ok(SetupStep {
+                client,
+                kind: StepKind::Mcp,
+                target: target.to_path_buf(),
+                status: StepStatus::Planned,
+                message: msg,
+            });
+        }
+        if let Some(Value::Object(servers)) = root_map.get_mut("mcpServers") {
+            servers.remove("kino");
+        }
+        let serialized = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&Value::Object(root_map)).unwrap()
+        );
+        write_config_with_backup(target, serialized.as_bytes(), existed)?;
+        return Ok(SetupStep {
+            client,
+            kind: StepKind::Mcp,
+            target: target.to_path_buf(),
+            status: StepStatus::Applied,
+            message: msg,
+        });
+    }
+
+    // Install / update path
+    if let Some(existing_servers) = root_map.get("mcpServers")
+        && !existing_servers.is_object()
+    {
+        return Ok(SetupStep {
+            client,
+            kind: StepKind::Mcp,
+            target: target.to_path_buf(),
+            status: StepStatus::Blocked,
+            message: format!("mcpServers in {} is not a JSON object", target.display()),
+        });
+    }
+
+    let already_matches = root_map
+        .get("mcpServers")
+        .and_then(Value::as_object)
+        .and_then(|servers| servers.get("kino"))
+        .is_some_and(|entry| entry == &desired_entry);
+
+    if already_matches {
+        return Ok(SetupStep {
+            client,
+            kind: StepKind::Mcp,
+            target: target.to_path_buf(),
+            status: StepStatus::AlreadyDone,
+            message: format!("kino MCP entry already up to date in {}", target.display()),
+        });
+    }
+
+    let action = if root_map
+        .get("mcpServers")
+        .and_then(Value::as_object)
+        .is_some_and(|s| s.contains_key("kino"))
+    {
+        "update"
+    } else {
+        "add"
+    };
+    let msg = format!("{action} kino MCP entry in {}", target.display());
+    if opts.dry_run {
+        return Ok(SetupStep {
+            client,
+            kind: StepKind::Mcp,
+            target: target.to_path_buf(),
+            status: StepStatus::Planned,
+            message: msg,
+        });
+    }
+
+    let servers = root_map
+        .entry("mcpServers".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    servers
+        .as_object_mut()
+        .unwrap()
+        .insert("kino".to_string(), desired_entry);
+    let serialized = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&Value::Object(root_map)).unwrap()
+    );
+    write_config_with_backup(target, serialized.as_bytes(), existed)?;
+    Ok(SetupStep {
+        client,
+        kind: StepKind::Mcp,
+        target: target.to_path_buf(),
+        status: StepStatus::Applied,
+        message: msg,
+    })
+}
+
+fn toml_quote(value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+/// Finds the `[mcp_servers.kino]` section range `(start_line, end_line_exclusive)` in a TOML file.
+fn find_toml_section(lines: &[&str], header: &str) -> Option<(usize, usize)> {
+    let start = lines.iter().position(|line| line.trim() == header)?;
+    let mut end = start + 1;
+    while end < lines.len() {
+        let trimmed = lines[end].trim();
+        if trimmed.starts_with('[') && !trimmed.starts_with("[[") {
+            break;
+        }
+        if trimmed.starts_with("[[") {
+            break;
+        }
+        end += 1;
+    }
+    Some((start, end))
+}
+
+fn handle_codex_toml_mcp(target: &Path, opts: &SetupOptions) -> Result<SetupStep, CliError> {
+    let header = "[mcp_servers.kino]";
+    let cmd_line = format!("command = {}", toml_quote(&opts.kino_bin.to_string_lossy()));
+    let args_line = "args = [\"mcp\"]".to_string();
+
+    let existed = target.exists();
+    let content = if existed {
+        fs::read_to_string(target)?
+    } else {
+        String::new()
+    };
+    let lines: Vec<&str> = content.lines().collect();
+    let section = find_toml_section(&lines, header);
+
+    if opts.uninstall {
+        let Some((start, end)) = section else {
+            return Ok(SetupStep {
+                client: SingleClient::Codex,
+                kind: StepKind::Mcp,
+                target: target.to_path_buf(),
+                status: StepStatus::AlreadyDone,
+                message: format!("no kino MCP entry in {}", target.display()),
+            });
+        };
+        let msg = format!("remove [mcp_servers.kino] from {}", target.display());
+        if opts.dry_run {
+            return Ok(SetupStep {
+                client: SingleClient::Codex,
+                kind: StepKind::Mcp,
+                target: target.to_path_buf(),
+                status: StepStatus::Planned,
+                message: msg,
+            });
+        }
+        let mut kept: Vec<&str> = Vec::with_capacity(lines.len());
+        kept.extend_from_slice(&lines[..start]);
+        // Drop a single blank separator line immediately before the removed section if present.
+        if kept.last().is_some_and(|l| l.trim().is_empty()) && end >= lines.len() {
+            kept.pop();
+        }
+        kept.extend_from_slice(&lines[end..]);
+        let mut updated = kept.join("\n");
+        if !updated.is_empty() && !updated.ends_with('\n') {
+            updated.push('\n');
+        }
+        write_config_with_backup(target, updated.as_bytes(), existed)?;
+        return Ok(SetupStep {
+            client: SingleClient::Codex,
+            kind: StepKind::Mcp,
+            target: target.to_path_buf(),
+            status: StepStatus::Applied,
+            message: msg,
+        });
+    }
+
+    // Install / update path
+    if let Some((start, end)) = section {
+        let body = &lines[start + 1..end];
+        let has_cmd = body.iter().any(|l| l.trim() == cmd_line);
+        let has_args = body.iter().any(|l| l.trim() == args_line);
+        if has_cmd && has_args {
+            return Ok(SetupStep {
+                client: SingleClient::Codex,
+                kind: StepKind::Mcp,
+                target: target.to_path_buf(),
+                status: StepStatus::AlreadyDone,
+                message: format!("kino MCP entry already up to date in {}", target.display()),
+            });
+        }
+        let msg = format!("update [mcp_servers.kino] in {}", target.display());
+        if opts.dry_run {
+            return Ok(SetupStep {
+                client: SingleClient::Codex,
+                kind: StepKind::Mcp,
+                target: target.to_path_buf(),
+                status: StepStatus::Planned,
+                message: msg,
+            });
+        }
+        let mut new_lines: Vec<String> = lines[..=start].iter().map(|s| (*s).to_string()).collect();
+        let mut replaced_cmd = false;
+        let mut replaced_args = false;
+        for line in body {
+            let t = line.trim();
+            if t.starts_with("command") && t[7..].trim_start().starts_with('=') {
+                new_lines.push(cmd_line.clone());
+                replaced_cmd = true;
+            } else if t.starts_with("args") && t[4..].trim_start().starts_with('=') {
+                new_lines.push(args_line.clone());
+                replaced_args = true;
+            } else {
+                new_lines.push((*line).to_string());
+            }
+        }
+        if !replaced_cmd {
+            new_lines.push(cmd_line);
+        }
+        if !replaced_args {
+            new_lines.push(args_line);
+        }
+        new_lines.extend(lines[end..].iter().map(|s| (*s).to_string()));
+        let mut updated = new_lines.join("\n");
+        if !updated.ends_with('\n') {
+            updated.push('\n');
+        }
+        write_config_with_backup(target, updated.as_bytes(), existed)?;
+        return Ok(SetupStep {
+            client: SingleClient::Codex,
+            kind: StepKind::Mcp,
+            target: target.to_path_buf(),
+            status: StepStatus::Applied,
+            message: msg,
+        });
+    }
+
+    let msg = format!("add [mcp_servers.kino] to {}", target.display());
+    if opts.dry_run {
+        return Ok(SetupStep {
+            client: SingleClient::Codex,
+            kind: StepKind::Mcp,
+            target: target.to_path_buf(),
+            status: StepStatus::Planned,
+            message: msg,
+        });
+    }
+
+    let mut updated = content;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    if !updated.is_empty() {
+        updated.push('\n');
+    }
+    updated.push_str(header);
+    updated.push('\n');
+    updated.push_str(&cmd_line);
+    updated.push('\n');
+    updated.push_str(&args_line);
+    updated.push('\n');
+    write_config_with_backup(target, updated.as_bytes(), existed)?;
+
+    Ok(SetupStep {
+        client: SingleClient::Codex,
+        kind: StepKind::Mcp,
+        target: target.to_path_buf(),
+        status: StepStatus::Applied,
+        message: msg,
+    })
+}
+
+fn write_config_with_backup(target: &Path, bytes: &[u8], existed: bool) -> Result<(), CliError> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if existed {
+        let mut backup_name = target.as_os_str().to_os_string();
+        backup_name.push(".bak");
+        let backup_path = PathBuf::from(backup_name);
+        let _ = fs::copy(target, &backup_path);
+    }
+    kino_store::write_atomic(target, bytes)
+        .map(|_| ())
+        .map_err(|e| CliError::Usage(format!("Failed writing {}: {e}", target.display())))
+}
+
+/// Checks whether a directory holds a kino skill (`SKILL.md` contains `name: kino`).
+pub fn is_kino_skill_dir(dir: &Path) -> bool {
+    let skill_md = dir.join("SKILL.md");
+    let Ok(text) = fs::read_to_string(skill_md) else {
+        return false;
+    };
+    text.lines().any(|line| {
+        line.trim()
+            .strip_prefix("name:")
+            .is_some_and(|rest| rest.trim() == "kino")
+    })
+}
+
+fn read_folder_files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    fn walk(root: &Path, cur: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        let Ok(entries) = fs::read_dir(cur) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                walk(root, &path, out);
+            } else if ft.is_file()
+                && let Ok(rel) = path.strip_prefix(root)
+                && let Ok(data) = fs::read(&path)
+            {
+                out.insert(rel.to_path_buf(), data);
+            }
+        }
+    }
+    if dir.is_dir() {
+        walk(dir, dir, &mut files);
+    }
+    files
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), CliError> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        let ft = entry.file_type()?;
+        if ft.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else if ft.is_file() {
+            fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn handle_skill_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupStep, CliError> {
+    let target = client.skill_dir_path(&opts.home);
+
+    if opts.uninstall {
+        let meta = fs::symlink_metadata(&target);
+        let Ok(meta) = meta else {
+            return Ok(SetupStep {
+                client,
+                kind: StepKind::Skill,
+                target,
+                status: StepStatus::AlreadyDone,
+                message: "kino skill is not installed".to_string(),
+            });
+        };
+        if !meta.file_type().is_symlink() && !is_kino_skill_dir(&target) {
+            return Ok(SetupStep {
+                client,
+                kind: StepKind::Skill,
+                target: target.clone(),
+                status: StepStatus::Blocked,
+                message: format!(
+                    "{} exists and is not a kino skill; refusing to remove it",
+                    target.display()
+                ),
+            });
+        }
+        let msg = format!("remove kino skill at {}", target.display());
+        if opts.dry_run {
+            return Ok(SetupStep {
+                client,
+                kind: StepKind::Skill,
+                target,
+                status: StepStatus::Planned,
+                message: msg,
+            });
+        }
+        if meta.file_type().is_symlink() {
+            fs::remove_file(&target)?;
+        } else {
+            fs::remove_dir_all(&target)?;
+        }
+        return Ok(SetupStep {
+            client,
+            kind: StepKind::Skill,
+            target,
+            status: StepStatus::Applied,
+            message: msg,
+        });
+    }
+
+    let Some(ref source) = opts.skill_source else {
+        return Ok(SetupStep {
+            client,
+            kind: StepKind::Skill,
+            target,
+            status: StepStatus::Blocked,
+            message: "could not locate skills/kino source folder (set KINO_SKILL_SOURCE)"
+                .to_string(),
+        });
+    };
+
+    let source_files = read_folder_files(source);
+    if source_files.is_empty() {
+        return Ok(SetupStep {
+            client,
+            kind: StepKind::Skill,
+            target,
+            status: StepStatus::Blocked,
+            message: format!("skill source {} is empty or unreadable", source.display()),
+        });
+    }
+
+    let existing_files = read_folder_files(&target);
+    if !existing_files.is_empty() {
+        if existing_files == source_files {
+            return Ok(SetupStep {
+                client,
+                kind: StepKind::Skill,
+                target: target.clone(),
+                status: StepStatus::AlreadyDone,
+                message: format!("skill already up to date in {}", target.display()),
+            });
+        }
+        if !is_kino_skill_dir(&target) {
+            return Ok(SetupStep {
+                client,
+                kind: StepKind::Skill,
+                target: target.clone(),
+                status: StepStatus::Blocked,
+                message: format!(
+                    "{} exists and is not a kino skill; move it away and run setup again",
+                    target.display()
+                ),
+            });
+        }
+    }
+
+    let verb = if existing_files.is_empty() {
+        "copy"
+    } else {
+        "update"
+    };
+    let msg = format!("{verb} the kino skill to {}", target.display());
+    if opts.dry_run {
+        return Ok(SetupStep {
+            client,
+            kind: StepKind::Skill,
+            target,
+            status: StepStatus::Planned,
+            message: msg,
+        });
+    }
+
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if fs::symlink_metadata(&target).is_ok() {
+        if fs::symlink_metadata(&target)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            fs::remove_file(&target)?;
+        } else {
+            fs::remove_dir_all(&target)?;
+        }
+    }
+    copy_dir_recursive(source, &target)?;
+
+    Ok(SetupStep {
+        client,
+        kind: StepKind::Skill,
+        target,
+        status: StepStatus::Applied,
+        message: msg,
+    })
+}

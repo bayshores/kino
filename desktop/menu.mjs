@@ -7,11 +7,16 @@
  * @param {(window, command: "undo" | "redo") => void} actions.editCommand
  * @param {(window) => void} actions.reload
  * @param {() => void} actions.restartService
+ * @param {() => void} [actions.checkForUpdates]
  * @param {(name: "licenses" | "sources") => void} actions.openBundledFolder
  */
-export function appMenuTemplate({ packaged, editCommand, reload, restartService, openBundledFolder }) {
+export function appMenuTemplate({ packaged, editCommand, reload, restartService, checkForUpdates, openBundledFolder }) {
   return [
-    { label: "kino", submenu: [{ role: "about" }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { role: "quit" }] },
+    { label: "kino", submenu: [
+      { role: "about" },
+      ...(checkForUpdates ? [{ label: "Check for Updates...", click: () => checkForUpdates() }] : []),
+      { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { role: "quit" },
+    ] },
     // File holds Close Window (⌘W). It closes the window through the window's "close" handler,
     // which asks the page first, like the red close button.
     { role: "fileMenu" },

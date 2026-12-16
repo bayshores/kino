@@ -24,6 +24,8 @@ import { Btn, Icon, Switch } from "./controls.jsx";
 import { ffmpegCommandInfo, openInstallForAgent, openScreenRecordingSettings, openSignInTerminal, useAgentApps } from "./agentApps.js";
 import { APPROVAL_KINDS, APPROVAL_WORDS, DRAFT_WIDTHS, EXPORT_FORMATS, EXPORT_FPS, FRAMES_AT_ONCE_CHOICES, VIDEO_ENCODER_WORDS, VIDEO_QUALITY_WORDS } from "./words.js";
 import { SETTING_BOUNDS } from "../../engine/settings.js";
+import { updateStatusLabel, updateStatusNote, useAppUpdates } from "./updateState.js";
+import { AppearanceSettings } from "./AppearanceSettings.jsx";
 
 /** Normalizes live agent app status for Settings > Agents (engine/agentApps.js, in display order). */
 export function installedAppRows(installedApps) {
@@ -118,8 +120,8 @@ const LIMITED_FIRST = ["final-render", "large-import", ...APPROVAL_KINDS.filter(
 // Kept exported for stops.jsx; solid fill on the chosen chip already marks selection with >= 16:1 contrast.
 export const POLICY_COLORS = { ask: "var(--on-solid)", allow: "var(--on-solid)", deny: "var(--on-solid)" };
 
-// The sections, in page order: the nav at the left lists them, and 1 to 8 jump to them.
-const SECTIONS = [["1", "Agents"], ["2", "Stops"], ["3", "Approvals"], ["4", "Export"], ["5", "Render"], ["6", "Notify"], ["7", "Storage"], ["8", "Screens"]];
+// The sections, in page order: the nav at the left lists them, and 0 to 9 jump to them.
+const SECTIONS = [["0", "Appearance"], ["1", "Agents"], ["2", "Stops"], ["3", "Approvals"], ["4", "Export"], ["5", "Render"], ["6", "Notify"], ["7", "Storage"], ["8", "Screens"], ["9", "Updates"]];
 
 // The screens the top line has no word for: each opens from here (and by its key or the command list).
 const SCREENS = [["inspire", "References"], ["library", "Library"], ["crew", "Agents"]];
@@ -283,7 +285,8 @@ function settingsKeys(event) {
   const key = event.key;
   const radio = target.matches?.("input[type=radio]") ? target : null;
   if (radio && key.length === 1 && key !== " ") {
-    const inputs = [...radio.closest(".choice").querySelectorAll("input:not(:disabled)")];
+    const group = radio.closest(".choice, [role=radiogroup]");
+    const inputs = group ? [...group.querySelectorAll("input:not(:disabled)")] : [];
     const match = inputs.find((input) => input.parentElement.textContent.trim().toLowerCase().startsWith(key.toLowerCase()));
     if (match) {
       event.preventDefault();
@@ -293,8 +296,10 @@ function settingsKeys(event) {
     }
   }
   const select = target.tagName === "SELECT";
-  // Text and number fields keep their keys; a select keeps all but ↑ and ↓.
+  const range = target.tagName === "INPUT" && target.type === "range";
+  // Text and number fields keep their keys; a select keeps all but ↑ and ↓; a range keeps arrows.
   if (isTyping(target) && !select) return;
+  if (range && (key === "ArrowUp" || key === "ArrowDown" || key === "ArrowLeft" || key === "ArrowRight")) return;
   const step = key === "ArrowDown" || (!select && key === "j") ? 1 : key === "ArrowUp" || (!select && key === "k") ? -1 : 0;
   if (step) {
     const items = [...root.querySelectorAll(".set-item")].filter((item) => item.getClientRects().length && focusTarget(item));
@@ -305,11 +310,11 @@ function settingsKeys(event) {
     return;
   }
   if (select) return;
-  if (new RegExp(`^[1-${SECTIONS.length}]$`).test(key)) {
+  if (/^[0-9]$/.test(key) && SECTIONS.some(([number]) => number === key)) {
     const item = [...root.querySelectorAll(`.set-pane[data-pane="${key}"] .set-item`)].find(focusTarget);
-    const button = root.querySelector(`.set-pane[data-pane="${key}"] button:not(:disabled)`);
+    const control = root.querySelector(`.set-pane[data-pane="${key}"] :is(input, button):not(:disabled)`);
     event.preventDefault();
-    (item ? focusTarget(item) : button)?.focus();
+    (item ? focusTarget(item) : control)?.focus();
     return;
   }
   const button = root.querySelector(`button[data-key="${CSS.escape(key)}"]:not(:disabled)`);
@@ -391,8 +396,11 @@ function limitsFromSettings(settings) {
 
 // `stops` is the stops pane (StopSettings in stops.jsx), pane 2. `onScreen(name)` opens another
 // screen (pane 8); a phone has no library screen button, as it had no library tab.
-export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRenderCache, notificationState, onAskNotifications, now, stops = null, onScreen = null, phone = false, openExternalMcp = false }) {
+export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRenderCache, notificationState, onAskNotifications, now, stops = null, onScreen = null, phone = false, openExternalMcp = false, updates = null, onThemeChange = null }) {
   const settings = data.settings;
+  const localUpdates = useAppUpdates();
+  const appUpdates = updates ?? localUpdates;
+  const updateState = appUpdates.state;
   // "saved" shows under the panes for a few seconds after each change that actually succeeded.
   const [savedAt, setSaved] = useState(0);
   useEffect(() => {
@@ -545,6 +553,10 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
     <Screen title="settings" className="settings" onKeyDown={settingsKeys}>
       <SectionNav saved={Boolean(savedAt)} />
       <div className="settings-grid">
+        <SettingsPane number="0" name="appearance">
+          <AppearanceSettings settings={settings} onSave={onSave} onThemeChange={onThemeChange} />
+        </SettingsPane>
+
         <SettingsPane number="1" name="agents">
           {agents.map((agent) => (
             <p key={agent.id} className="set-agent">
@@ -899,6 +911,41 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
               </span>
             </div>
           </div>
+        </SettingsPane>
+
+        <SettingsPane number="9" name="updates" note={updateStatusNote(updateState)}>
+          <SettingRow
+            id="set-update-action"
+            label="App updates"
+            hint={updateState.status === "error" && updateState.error ? updateState.error : ""}
+            warn={updateState.status === "error" && Boolean(updateState.error)}
+            choice
+          >
+            <span className={`set-update-status is-${updateState.status}`}>{updateStatusLabel(updateState)}</span>
+            {updateState.status === "downloaded" ? (
+              <Btn id="set-update-action" className="primary" onClick={() => appUpdates.install()}>Restart to install</Btn>
+            ) : updateState.status === "available" ? (
+              <Btn id="set-update-action" className="primary" onClick={() => appUpdates.download()}>Download v{updateState.availableVersion}</Btn>
+            ) : updateState.canCheck && updateState.status !== "downloading" && updateState.status !== "checking" ? (
+              <Btn id="set-update-action" className="set-clear" icon="detect" onClick={() => appUpdates.check()}>
+                {updateState.status === "error" ? "Try again" : "Check now"}
+              </Btn>
+            ) : null}
+          </SettingRow>
+          {appUpdates.inDesktop ? (
+            <SettingRow
+              id="set-auto-update"
+              label="Check automatically on launch"
+              hint="Checks GitHub Releases when kino opens. Updates never download or restart without asking."
+            >
+              <Toggle
+                id="set-auto-update"
+                checked={Boolean(updateState.autoCheck)}
+                aria-describedby="set-auto-update-hint"
+                onChange={(event) => appUpdates.setAutoCheck(event.target.checked)}
+              />
+            </SettingRow>
+          ) : null}
         </SettingsPane>
       </div>
     </Screen>

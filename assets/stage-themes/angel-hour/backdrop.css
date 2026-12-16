@@ -1,0 +1,10 @@
+/* Angel Hour: twilight architectural slate fallback backdrop (no crimson, no purple, no yellow). */
+.stage-backdrop[data-stage-id="angel-hour"] {
+  --stage-base: #090c11;
+  --stage-mid: #131c28;
+  --stage-glow: #22344a;
+  --stage-accent: #7b9bb8;
+  background:
+    radial-gradient(64% 48% at 50% 82%, rgba(44, 72, 102, 0.34), transparent 72%),
+    linear-gradient(148deg, var(--stage-base) 0%, var(--stage-mid) 56%, #0b1018 100%);
+}

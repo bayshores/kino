@@ -183,7 +183,8 @@ const BLANK_NEED = { what: "<missing piece>", why: "<what the video loses>", ask
  * still lead: making it from them stays the recommended option, found clips fill the gap.
  * Returns {tool:"notes", input:{action:"needs", items}}.
  */
-export function needsCall(treatments, { search = false, subject = false } = {}) {
+export function needsCall(treatments, { search = false, subject = false, app = false } = {}) {
+  if (app) return { tool: "notes", input: { action: "needs", items: [APP_NEED] } };
   const entry = treatments?.picked ? treatments.list?.[treatments.picked.index] : null;
   const who = typeof entry?.who === "string" ? entry.who.trim() : "";
   const tension = typeof entry?.tension === "string" ? entry.tension.trim() : "";
@@ -200,6 +201,19 @@ export function needsCall(treatments, { search = false, subject = false } = {}) 
   };
   return { tool: "notes", input: { action: "needs", items: [item] } };
 }
+
+// The drafted need of a video about software with no picture of it in the project (the service's
+// directionFacts, subject-edit.mjs showsSoftware): the real screen, recorded by kino, before any
+// interface is drawn. No slots: it can be sent as it is.
+const APP_NEED = {
+  what: "the real app on screen (a recording or screenshots of it)",
+  why: "a drawn copy shows an interface the app does not have",
+  ask: "Is the app open on this Mac, or do you have screenshots of it?",
+  options: [
+    { do: 'record it now: project {action:"record", options:{step:"windows"}}, then step:"start" on its window', cost: "the app must be open, with Screen Recording allowed for kino", recommended: true },
+    { do: "draw its screens as layers from what the brief says", cost: "an invented interface: it may not match the real app" },
+  ],
+};
 
 // The found-footage option's do: the footage search for the who, with slots for its words.
 function findDo(who, moment = "<doing what the tension needs>") {

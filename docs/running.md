@@ -110,6 +110,7 @@ loopback port. The window is sandboxed with no Node access and uses an automatic
 - **Concurrent saves** (for example from two agents) merge by scene, layer and animation ID; the
   later save wins competing values, and deleting wins over editing. **Edit → Undo** outside a text
   field asks to revert the agent's last turn.
+- **Updates.** The installed Mac app checks GitHub Releases on launch (toggleable under Settings > Updates, or via **kino → Check for Updates...**). Updates wait for your approval before downloading and before restarting (`autoDownload = false`); running from source stays offline and reports that updates come via `git pull`. Set `KINO_DISABLE_UPDATE=1` to turn checks off for a session.
 - **Agents.** The settings screen (pane **1 agents**) shows `kino setup` and an MCP
   configuration to copy. The app's MCP runner finds the running app through a private connection
   file, so agents need no kino login or separate Node install.
@@ -125,8 +126,6 @@ verifies that bundle and builds an ad-hoc signed app at `release/mac-arm64/kino.
 media tools, their license texts and complete corresponding source (**Help → Bundled media
 licenses** and **Help → Bundled media source**). It is not notarized.
 
-`npm run desktop:release` builds the image to hand out: `release/kino-<version>-arm64.dmg`, signed
-with your Developer ID Application certificate and the hardened runtime, notarized by Apple and
-stapled. It needs that certificate in the keychain and notary credentials saved once with
+`npm run desktop:release` builds the files to publish on GitHub Releases: `release/kino-<version>-arm64.dmg` (first-time install), `release/kino-<version>-arm64.zip`, `release/latest-mac.yml` and `.blockmap` files (in-app auto-updates), all signed with your Developer ID Application certificate and the hardened runtime, notarized by Apple and stapled. It needs that certificate in the keychain and notary credentials saved once with
 `xcrun notarytool store-credentials kino` (another profile name: `KINO_NOTARY_PROFILE`).
-`--no-notarize` stops after signing. First launch on a fresh Mac is unverified.
+`--no-notarize` stops after signing. First launch and a live update upgrade on a fresh Mac are unverified.

@@ -194,7 +194,12 @@ async function probeMediaNow(path, { signal } = {}) {
   if (STILL_IMAGE_FORMAT.test(formatName)) return result;
   const streamDuration = Math.max(0, ...streams.map((stream) => positive(stream.duration)));
   const log = footageLogOf(video, info.format?.tags);
-  return { ...result, duration: positive(info.format?.duration) || streamDuration, ...(log ? { log: log.profile, logWhy: log.why } : {}) };
+  // videoDuration: the picture's own stated length, when the file states one (MP4 and MOV do).
+  return {
+    ...result, duration: positive(info.format?.duration) || streamDuration,
+    ...(positive(video?.duration) ? { videoDuration: positive(video.duration) } : {}),
+    ...(log ? { log: log.profile, logWhy: log.why } : {}),
+  };
 }
 
 /**

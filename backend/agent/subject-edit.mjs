@@ -42,6 +42,11 @@ export function isSubjectEdit(state, video = null) {
   return (found || Boolean(video?.footage)) && !PRODUCT_WORDS.test(words);
 }
 
+// Words that say the video shows software on a screen. A guess, like PRODUCT_WORDS.
+const SOFTWARE_WORDS = /\b(apps?|saas|software|websites?|web ?apps?|dashboards?|ui|interfaces?|screenshots?|screen recordings?|extensions?|plugins?)\b/i;
+/** True when the brief's stored words name software shown on a screen (an app, a website, its UI). */
+export const showsSoftware = (state) => SOFTWARE_WORDS.test(briefWords(state?.brief));
+
 // A who that is the viewer ("you, the viewer", "the audience"): never on camera in found footage.
 const VIEWER = /\b(you|viewers?|audience|watchers?|fans?)\b/i;
 /** True for a treatment's who that names the viewer rather than someone in the footage. */

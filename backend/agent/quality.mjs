@@ -301,6 +301,8 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
     const burned = {};
     const shotsOf = {};
     const holdsOf = {};
+    // What the import found wrong with each clip file's picture (engine/clipDamage.js): damaged_clip.
+    const damageOf = {};
     // Text burned into each clip, read on its frames (backend/footage/burned-text.mjs): burned_text.
     const textOf = {};
     const pending = [];
@@ -364,7 +366,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
         const holds = record?.holds && Number.isFinite(record.holds.frames) ? record.holds : null;
         // A quick check judges a file whose burned-in text is being read again without the old read.
         const rereading = !waitText && asked.get(layer.src)?.stale && !asked.get(layer.src).done;
-        entry = { size, name: typeof record?.name === "string" ? record.name : null, found: Boolean(record?.footage), marks, shots, holds, burnedText: record?.burnedText?.read && !rereading ? record.burnedText : null };
+        entry = { size, name: typeof record?.name === "string" ? record.name : null, found: Boolean(record?.footage), marks, shots, holds, damage: record?.damage?.errors > 0 ? record.damage : null, burnedText: record?.burnedText?.read && !rereading ? record.burnedText : null };
         // Unmeasured (failed or still running): not kept, so the next check reads the saved facts.
         // A video whose held frames are not measured yet (a look finds them) is read again next check.
         if (!measured || Object.hasOwn(measured, "busy")) { if (layer.type !== "video" || holds) sizes.set(layer.src, entry); }
@@ -379,6 +381,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       if (layer.type === "video" && entry.marks?.length) burned[layer.src] = entry.marks;
       if (layer.type === "video" && entry.shots?.length) shotsOf[layer.src] = entry.shots;
       if (layer.type === "video" && entry.holds) holdsOf[layer.src] = entry.holds;
+      if (layer.type === "video" && entry.damage) damageOf[layer.src] = entry.damage;
       // A read with words goes in even when it found nothing: word_load tells a clip read clean from one not read yet.
       // A recording kino made gives only its words (its lettering is its content, never a mark or a subtitle).
       if (layer.type === "video" && (entry.burnedText?.marks?.length || entry.burnedText?.subtitles?.length || Array.isArray(entry.burnedText?.words)))
@@ -403,7 +406,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       }
     }
     // In each scene's key, so a check made before the facts came is not kept after.
-    return { idle, sizes: found, names, burned, burnedText: textOf, shots: shotsOf, holds: holdsOf, pending: pending.join(","), foundTitles: [...foundClips].map((src) => names[src]).filter(Boolean), ownFootage: ownClips.size > 0 };
+    return { idle, sizes: found, names, burned, burnedText: textOf, shots: shotsOf, holds: holdsOf, damage: damageOf, pending: pending.join(","), foundTitles: [...foundClips].map((src) => names[src]).filter(Boolean), ownFootage: ownClips.size > 0 };
   }
 
   // A kept check, made the most recently used.
@@ -563,6 +566,8 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       burnedMarks: media.burned, burnedText: media.burnedText, mediaShots: media.shots,
       // Each clip file's held-frame pattern {src: {repeated, frames, stills}} (frozen_footage, low_fps_motion).
       mediaHolds: media.holds ?? {},
+      // Each clip file's damaged picture, when its import found any (damaged_clip).
+      mediaDamage: media.damage ?? {},
       // Files recorded together (sync_clips): out_of_sync holds a line to the picture of its moment.
       clipLinks: document.clipLinks ?? [],
       // The storyboard's shots (cue, dur, move kind): plain_beats judges each one.

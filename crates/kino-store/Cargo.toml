@@ -1,0 +1,19 @@
+[package]
+name = "kino-store"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+kino-schema = { workspace = true }
+kino-ops = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
+uuid = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+zip = { workspace = true }
+chrono = { workspace = true }
+thiserror = { workspace = true }

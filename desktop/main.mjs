@@ -12,6 +12,7 @@ import { installOpenSource } from "./open-source.mjs";
 import { installAgentConnect } from "./agent-connect.mjs";
 import { outsideShell, revealRender, underAutomation } from "./outside.mjs";
 import { installGpuFallback, keepGpuAfterLosses } from "./gpu-fallback.mjs";
+import { installUpdater } from "./updater.mjs";
 import { desktopLinkUrl, parseDesktopLink } from "../engine/shareUrls.js";
 import { SCRIPT_FRAME_PATH } from "../engine/scriptLayer.js";
 import { createRestartPolicy, ownerSessionCookie, restartPort, relocatedEditorUrl } from "./service-restart.mjs";
@@ -47,6 +48,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   let service;
+  let updater = null;
   let serviceExit = Promise.resolve();
   let origin;
   let desktopSession;
@@ -208,6 +210,17 @@ if (!app.requestSingleInstanceLock()) {
       const response = await fetch(`${origin}/api/dashboard/renders/${encodeURIComponent(job)}/where`, { headers: { "X-Kino-Owner": ownerToken }, signal: AbortSignal.timeout(5000) });
       return response.ok ? (await response.json()).path : null;
     } }));
+  // Settings -> Appearance: native folder picker for installing a local Stage Theme pack.
+  ipcMain.handle("kino:pick-stage-theme-folder", async (event) => {
+    if (!trustedSender(event) || stopping || quitting || desktopTest) return { canceled: true, path: null };
+    const window = BrowserWindow.fromWebContents(event.sender);
+    const result = await dialog.showOpenDialog(window ?? undefined, {
+      title: "Choose a stage theme folder",
+      properties: ["openDirectory"],
+    });
+    if (result.canceled || !result.filePaths?.length) return { canceled: true, path: null };
+    return { canceled: false, path: result.filePaths[0] };
+  });
   // GPU drawing turned off after the GPU process quit: the dashboard says so and offers a restart.
   installGpuFallback({ app, ipcMain, trustedSender, windows, isClosing: () => stopping || quitting });
   ipcMain.on("kino:window-state", (event) => {
@@ -641,6 +654,29 @@ if (!app.requestSingleInstanceLock()) {
     await mkdir(support, { recursive: true, mode: 0o700 });
     const dataRoot = process.env.MOTION_DATA_DIR || path.join(support, "data");
     const settings = createDesktopSettings(path.join(support, "settings"));
+    updater = installUpdater({
+      ipcMain,
+      trustedSender,
+      windows,
+      settings,
+      dialog,
+      isPackaged: app.isPackaged,
+      disabled: automated || process.env.KINO_DISABLE_UPDATE === "1",
+      currentVersion: app.getVersion(),
+      isClosing: () => stopping || quitting,
+      beforeInstall: async () => {
+        if (stopping || quitting) return false;
+        quitting = true;
+        try {
+          for (const window of windows) if (!await readyToLeave(window, "quit")) return false;
+          stopping = true;
+          await stopServiceGracefully(2500);
+          return true;
+        } finally {
+          quitting = false;
+        }
+      },
+    });
     keptTheme = () => { try { return settings.getItem("kino-dashboard.theme"); } catch { return null; } };
     ipcMain.on("kino:setting", (event, request) => {
       // No filesystem paths, owner credential, or general-purpose IPC are exposed
@@ -717,6 +753,7 @@ if (!app.requestSingleInstanceLock()) {
         if (await readyToLeave(window, "reload") && !window.isDestroyed()) window.reload();
       },
       restartService: () => triggerManualRestart(),
+      checkForUpdates: () => void updater?.checkFromMenu(),
       openBundledFolder: (name) => void openBundledFolder(name),
     })));
     // Open the themed boot window immediately while the local service starts in parallel.
@@ -768,6 +805,7 @@ if (!app.requestSingleInstanceLock()) {
     })().finally(() => { quitting = false; });
   });
   app.on("will-quit", () => {
+    updater?.dispose();
     service?.kill();
     try {
       if (JSON.parse(readFileSync(runtimeFile, "utf8")).instanceId === instanceId) unlinkSync(runtimeFile);

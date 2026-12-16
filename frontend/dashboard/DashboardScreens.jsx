@@ -3,7 +3,7 @@ import React from "react";
 import { Tooltip } from "./tooltip.jsx";
 import { ToolIcon } from "./voice.jsx";
 import { clock, cut } from "./format.js";
-import { otherStops } from "./state.js";
+import { otherStops, rangeText } from "./state.js";
 import { theAgent } from "./agentLabels.js";
 import { noteReader, readerLine } from "./noteSpot.js";
 import { askForNotifications } from "./notify.js";
@@ -51,18 +51,20 @@ export function PhoneNoteComposer({ draft, sceneLayers, noteRef, onChange, onSub
 export function StageNoteField({ draft, sceneLayers, noteRef, onChangeText, onSubmit, onDiscard }) {
   const layerName = (id) => sceneLayers.find((layer) => layer.id === id)?.name || id;
   const about = draft.layer ? layerName(draft.layer) : draft.area ? "this spot" : "the whole frame";
+  const when = draft.range ? rangeText(draft.range) : clock(draft.time);
   return (
     <form className="note-field" aria-label="New note" onSubmit={(event) => { event.preventDefault(); onSubmit(); }}>
       <div className="note-field-box">
         <ToolIcon name="notes" />
-        <textarea id="note-text" ref={noteRef} rows={1} value={draft.text} maxLength={2000} aria-label={`Note at ${clock(draft.time)} about ${about}`}
+        <textarea id="note-text" ref={noteRef} rows={1} value={draft.text} maxLength={2000} aria-label={`Note at ${when} about ${about}`} aria-describedby={draft.layer || draft.area ? undefined : "note-field-hint"}
           placeholder={draft.layer ? `What should change in ${about}?` : "What should change here?"}
           onChange={(event) => onChangeText(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); onSubmit(event.metaKey || event.ctrlKey); }
             if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onDiscard(); }
           }} />
-        <span className="note-field-at"><ToolIcon name="pin" />{clock(draft.time)}{draft.layer ? <span className="note-field-layer">{cut(about, 18)}</span> : null}</span>
+        {draft.layer || draft.area ? null : <span className="note-field-hint" id="note-field-hint">Drag on the frame to mark a spot</span>}
+        <span className="note-field-at"><ToolIcon name="pin" />{when}{draft.layer ? <span className="note-field-layer">{cut(about, 18)}</span> : null}</span>
         <Tooltip label="Drop this note" shortcut="Esc">
           <button type="button" className="voice-icon" onClick={onDiscard} aria-keyshortcuts="Escape" aria-label="Drop this note"><ToolIcon name="x" /></button>
         </Tooltip>
@@ -118,11 +120,11 @@ export function PhoneMainStack({
 
 /** Renders the active full-screen view (Projects, Settings, Turn, Variants, Crew, Library, Inspire, etc.). */
 export function SecondaryScreen({
-  session, screen, data, projectId, doc, revision, time, now, phone, still, waiting, busy,
+  session, screen, data, projectId, doc, revision, time, now, phone, still, waiting, busy, updates = null,
   cursors, setCursors, visibleProjectsRef, notificationState, setNotificationState,
   choices, rejecting, approvalNotes, setApprovalNotes, approvalNoteRef,
   stopLines, waitingStop, stopCard, brief, inspireKeys,
-  onSetScreen, onOpenProject, onNewVideo, onProjectAction, onArchive, onRestore, onSaveSettings,
+  onSetScreen, onOpenProject, onNewVideo, onProjectAction, onArchive, onRestore, onSaveSettings, onThemeChange,
   onUndo, onPickVariant, onRejectVariants, onAnswer, onReopenStop, onKeepAsking, onToggleHold,
   onConfirm, say, fail, onWatchAgent, onLeftForAgent, onStartWithPrompt, onSendNote, onStartNote,
   onDropFiles, onCancelRender, onOpenRender,
@@ -131,7 +133,8 @@ export function SecondaryScreen({
   const screens = {
     projects: () => <ProjectsScreen data={data} cursor={cursors.projects} onCursor={(index) => setCursors((value) => ({ ...value, projects: index }))} onOpen={onOpenProject}
       onNewVideo={onNewVideo} onDuplicate={(id) => onProjectAction("duplicate", id)} onArchive={onArchive} onRestore={onRestore} onBack={back} visibleRef={visibleProjectsRef} busy={busy.project} />,
-    settings: () => <SettingsScreen data={data} now={now} notificationState={notificationState} phone={phone} openExternalMcp={Boolean(screen.externalMcp)} onScreen={(name) => onSetScreen({ name })}
+    settings: () => <SettingsScreen data={data} now={now} notificationState={notificationState} phone={phone} openExternalMcp={Boolean(screen.externalMcp)} onScreen={(name) => onSetScreen({ name })} updates={updates}
+      onThemeChange={onThemeChange}
       onAskNotifications={async () => setNotificationState(await askForNotifications())}
       onSave={onSaveSettings} stops={<StopSettings settings={data.settings} onSave={onSaveSettings} />}
       onClearCache={async () => { try { const value = await session.actions.clearCache(); say("Frame cache cleared."); return value; } catch (cause) { fail(cause); return null; } }}

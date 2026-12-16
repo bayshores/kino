@@ -22,6 +22,29 @@ export function projectGroups(projects, filter = "") {
 }
 
 /**
+ * The home screen's recent videos: the person's own (not the verification ones), without the
+ * open one, newest change first, `most` at the most.
+ */
+export function recentProjects(projects, openId = null, most = 4) {
+  return projectGroups(projects).mine.map((row) => row.project).filter((project) => project.id !== openId)
+    .sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? ""))).slice(0, most);
+}
+
+/**
+ * The rows of one group in the order the Projects screen shows them: videos in no folder first,
+ * then each folder's videos together, folders in the order of `folders` (a folder with no video
+ * here is left out). Each section is {folder: {id, name} | null, rows}, the first one the videos
+ * in no folder; `rows` is every row in that same order (the cursor's order).
+ */
+export function folderSections(rows, folders = []) {
+  const known = new Map((folders ?? []).map((folder) => [folder.id, folder]));
+  const loose = rows.filter(({ project }) => !known.has(project.folderId));
+  const sections = (folders ?? []).map((folder) => ({ folder, rows: rows.filter(({ project }) => project.folderId === folder.id) })).filter((section) => section.rows.length);
+  const all = [{ folder: null, rows: loose }, ...sections];
+  return { sections: all, rows: all.flatMap((section) => section.rows) };
+}
+
+/**
  * The scene a project's card shows: its main scene, the longest one (the first of equals), not
  * whichever scene is listed first (a short try or sketch can be). Null for no scenes.
  */

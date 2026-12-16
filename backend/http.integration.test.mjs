@@ -132,7 +132,7 @@ test("real HTTP service persists edits, merges stale writes, serves media, and b
         if (response.ok) {
           assert.deepEqual(await response.json(), {
             ready: true,
-            version: "0.1.1",
+            version: "0.1.2",
             storage: "persistent",
             rendering: "ffmpeg",
           });

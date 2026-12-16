@@ -1,6 +1,6 @@
 // Layout rules. Gates: overlap, safe_zone. Warnings: centered_run, card_grid, accent_stripe,
-// glow_blob_pill.
-import { atFullOpacity, coversFrame, isPortrait, primaryItems, readingTexts, scaleOf, sec, sections } from "../analysis.js";
+// glow_blob_pill, lopsided.
+import { atFullOpacity, coversFrame, isHelperLayer, isPortrait, primaryItems, readingTexts, scaleOf, sec, sections } from "../analysis.js";
 import { area, boxAt, chainOf, frameAt, insideShare, intersection, itemById, longestRun, movingAt, overlapArea, roundBox, runs, tweensOf, visibleBoxAt } from "../checkView.js";
 
 /**
@@ -403,3 +403,159 @@ export function glowBlobPill(model, ctx) {
   }];
 }
 
+
+// How close to symmetric counts as meant: within 3% of the frame's width and a tenth of the
+// thing's own width (a small tile 50 px off the middle is in a column of its own, not a miss).
+// Pictures within 6% of one size are a set, and a set's tiles are at least 4% of the frame's
+// shorter side each way (a row of thin strips is lines of words, each as long as it is).
+const NEAR = 0.03;
+const NEAR_OWN = 0.1;
+const SAME = 0.06;
+const TILE_MIN = 0.04;
+const LOPSIDED_MOST = 6;
+const isPicture = (item) => item.kind === "image" || item.kind === "video";
+const pixels = (value) => Math.round(Math.abs(value));
+
+// The item's seen box at a sample when it is judged for symmetry: fully shown, upright, wholly in
+// the frame and in the same place a sample before and after (so a clip that pans inside a still
+// panel is judged by its panel, and a slow push is left alone). Else null.
+function stillBox(model, item, index) {
+  if (!atFullOpacity(item, index) || Math.abs(item.samples.turn[index]) > 0.01) return null;
+  const box = visibleBoxAt(model, item, index);
+  if (!(box.x1 - box.x0 > 1) || !(box.y1 - box.y0 > 1)) return null;
+  if (box.x0 < -0.5 || box.y0 < -0.5 || box.x1 > model.width + 0.5 || box.y1 > model.height + 0.5) return null;
+  for (const other of [index - 1, index + 1]) {
+    if (other < 0 || other >= model.times.length) continue;
+    const next = visibleBoxAt(model, item, other);
+    if (Math.abs(next.x0 - box.x0) > 0.25 || Math.abs(next.x1 - box.x1) > 0.25 || Math.abs(next.y0 - box.y0) > 0.25 || Math.abs(next.y1 - box.y1) > 0.25) return null;
+  }
+  return box;
+}
+
+// Pictures of one size side by side: sets of two or more, each left to right.
+function pictureRows(model, pictures) {
+  const sorted = [...pictures].sort((a, b) => a.box.x0 - b.box.x0 || a.order - b.order);
+  const used = new Set();
+  const rows = [];
+  for (const first of sorted) {
+    if (used.has(first.item.id)) continue;
+    const row = [first];
+    for (const next of sorted) {
+      if (next === first || used.has(next.item.id) || row.includes(next)) continue;
+      const alike = Math.abs(next.w - first.w) <= SAME * Math.max(next.w, first.w) && Math.abs(next.h - first.h) <= SAME * Math.max(next.h, first.h);
+      if (alike && Math.abs(next.cy - first.cy) <= NEAR * model.height && next.box.x0 >= row.at(-1).box.x1 - 0.5) row.push(next);
+    }
+    if (row.length < 2) continue;
+    for (const piece of row) used.add(piece.item.id);
+    rows.push(row);
+  }
+  return rows;
+}
+
+/**
+ * lopsided: at a still moment, what is almost centered, level, the same size or evenly spaced is
+ * exactly so. A title 18 px right of the center line, two pictures side by side with one 12 px
+ * lower, three tiles with gaps of 40 and 52 px: each is close enough to symmetric that it was
+ * meant to be, and far enough off to be seen. Left and right only (a picture often sits above the
+ * middle on purpose). Left-aligned text is not judged against a center line: its right edge is
+ * ragged. A text's allowance grows with its size, since letters do not fill their own width.
+ */
+export function lopsided(model, ctx) {
+  const pieces = primaryItems(model).filter((item) => !isHelperLayer(model, item));
+  if (!pieces.length) return [];
+  const s = scaleOf(model);
+  const near = NEAR * model.width;
+  const middle = model.width / 2;
+  const found = new Map();
+  const side = (value) => (value > 0 ? "right" : "left");
+  const placed = (item) => tweensOf(model, item.id).some((tween) => tween.kind === "custom" && (tween.keys.includes("x") || tween.keys.includes("y")));
+  const add = (key, piece, at, finding) => {
+    if (found.has(key) || found.size >= LOPSIDED_MOST) return;
+    found.set(key, { rule: "lopsided", severity: "warn", itemId: piece.item.id, at, bbox: roundBox(piece.box), ...finding });
+  };
+  const judgeRow = (row, at) => {
+    const allow = 2 * s;
+    const ids = row.map((piece) => piece.item.id);
+    const names = row.map((piece) => ctx.name(piece.item)).join(", ");
+    const tops = row.map((piece) => piece.box.y0).sort((a, b) => a - b);
+    const level = row.length === 2 ? row[0].box.y0 : tops[Math.floor(tops.length / 2)];
+    for (const piece of row) {
+      const off = piece.box.y0 - level;
+      if (Math.abs(off) <= allow) continue;
+      add(`level:${piece.item.id}`, piece, at, {
+        itemIds: ids, measured: `${pixels(off)}px ${off > 0 ? "lower" : "higher"}`, required: `level within ${Math.round(allow)}px`,
+        message: `${ctx.name(piece.item)} sits ${pixels(off)}px ${off > 0 ? "lower" : "higher"} than the rest of its row (${names}) at ${at}s in ${ctx.sceneName}.`,
+        fix: { kind: "move", itemId: piece.item.id, dx: 0, dy: Math.round(-off), auto: !placed(piece.item), why: "put level with its row" },
+      });
+    }
+    const widest = row.reduce((a, b) => (b.w > a.w ? b : a));
+    const narrowest = row.reduce((a, b) => (b.w < a.w ? b : a));
+    const tallest = row.reduce((a, b) => (b.h > a.h ? b : a));
+    const shortest = row.reduce((a, b) => (b.h < a.h ? b : a));
+    const [big, small, by, word] = widest.w - narrowest.w >= tallest.h - shortest.h
+      ? [widest, narrowest, widest.w - narrowest.w, "wider"] : [tallest, shortest, tallest.h - shortest.h, "taller"];
+    if (by > allow) add(`size:${ids.join(",")}`, big, at, {
+      itemIds: ids, otherId: small.item.id, measured: `${pixels(by)}px ${word}`, required: `one size within ${Math.round(allow)}px`,
+      message: `${ctx.name(big.item)} is ${pixels(by)}px ${word} than ${ctx.name(small.item)} beside it at ${at}s in ${ctx.sceneName}.`,
+      fix: { kind: "hint", text: "Give the pictures in the row one width and height, or make one clearly larger." },
+    });
+    const gaps = row.slice(1).map((piece, index) => piece.box.x0 - row[index].box.x1);
+    if (gaps.length >= 2 && Math.max(...gaps) - Math.min(...gaps) > allow) add(`gaps:${ids.join(",")}`, row[1], at, {
+      itemIds: ids, measured: `gaps of ${gaps.map((gap) => Math.round(gap)).join(", ")}px`, required: `even gaps within ${Math.round(allow)}px`,
+      message: `The gaps in the row ${names} are ${gaps.map((gap) => Math.round(gap)).join(", ")}px at ${at}s in ${ctx.sceneName}.`,
+      fix: gaps.length === 2
+        ? { kind: "move", itemId: row[1].item.id, dx: Math.round((gaps[1] - gaps[0]) / 2), dy: 0, auto: !placed(row[1].item), why: "evened the gaps" }
+        : { kind: "hint", text: "Keep the first and last where they are and space the ones between evenly." },
+    });
+    const off = (row[0].box.x0 + row.at(-1).box.x1) / 2 - middle;
+    if (Math.abs(off) > allow && Math.abs(off) <= near) add(`row:${ids.join(",")}`, row[0], at, {
+      itemIds: ids, measured: `${pixels(off)}px ${side(off)} of center`, required: `centered within ${Math.round(allow)}px, or over ${Math.round(near)}px off`,
+      message: `The row ${names} sits ${pixels(off)}px ${side(off)} of the frame's center at ${at}s in ${ctx.sceneName}: its side margins are ${Math.round(row[0].box.x0)} and ${Math.round(model.width - row.at(-1).box.x1)}px.`,
+      fix: { kind: "group", changes: ids.map((itemId) => ({ kind: "move", itemId, dx: Math.round(-off), dy: 0 })), auto: !row.some((piece) => placed(piece.item)), why: "centered the row" },
+    });
+  };
+  const step = Math.max(1, Math.round(model.fps / 2));
+  for (let index = 0; index < model.times.length && found.size < LOPSIDED_MOST; index += step) {
+    const still = [];
+    pieces.forEach((item, order) => {
+      const box = stillBox(model, item, index);
+      if (!box) return;
+      const allow = Math.max(2 * s, item.text ? 0.05 * item.fontSize * item.samples.scale[index] : 0);
+      still.push({ item, order, box, allow, w: box.x1 - box.x0, h: box.y1 - box.y0, cx: (box.x0 + box.x1) / 2, cy: (box.y0 + box.y1) / 2 });
+    });
+    if (!still.length) continue;
+    const at = sec(model.times[index]);
+    const tile = TILE_MIN * Math.min(model.width, model.height);
+    const rows = pictureRows(model, still.filter((piece) => isPicture(piece.item) && Math.min(piece.w, piece.h) >= tile));
+    const inRow = new Set(rows.flat().map((piece) => piece.item.id));
+    for (const row of rows) judgeRow(row, at);
+    const columnTexts = [];
+    for (const piece of still) {
+      if (inRow.has(piece.item.id) || (piece.item.text && piece.item.textAlign !== "center")) continue;
+      const off = piece.cx - middle;
+      const reach = Math.min(near, NEAR_OWN * piece.w);
+      if (Math.abs(off) > reach) { if (piece.item.text) columnTexts.push(piece); continue; }
+      if (Math.abs(off) <= piece.allow) continue;
+      add(`center:${piece.item.id}`, piece, at, {
+        measured: `${pixels(off)}px ${side(off)} of center`, required: `centered within ${Math.round(piece.allow)}px, or over ${Math.round(reach)}px off`,
+        message: `${ctx.name(piece.item)} is ${pixels(off)}px ${side(off)} of the frame's center at ${at}s in ${ctx.sceneName}: almost centered reads as a mistake.`,
+        fix: { kind: "move", itemId: piece.item.id, dx: Math.round(-off), dy: 0, auto: !placed(piece.item), why: "centered in the frame" },
+      });
+    }
+    // Centered texts stacked off to one side share one center line too.
+    for (let a = 0; a < columnTexts.length; a += 1) for (let b = a + 1; b < columnTexts.length; b += 1) {
+      const [first, second] = [columnTexts[a], columnTexts[b]];
+      const shared = Math.min(first.box.x1, second.box.x1) - Math.max(first.box.x0, second.box.x0);
+      const off = second.cx - first.cx;
+      if (shared < 0.5 * Math.min(first.w, second.w) || Math.abs(off) <= Math.max(first.allow, second.allow) || Math.abs(off) > Math.min(near, NEAR_OWN * Math.min(first.w, second.w))) continue;
+      const [anchor, mover] = first.h >= second.h ? [first, second] : [second, first];
+      const shift = anchor.cx - mover.cx;
+      add(`stack:${first.item.id},${second.item.id}`, mover, at, {
+        otherId: anchor.item.id, measured: `${pixels(shift)}px ${side(-shift)} of ${ctx.name(anchor.item)}'s center`, required: `one center line within ${Math.round(Math.max(first.allow, second.allow))}px`,
+        message: `${ctx.name(mover.item)} is centered ${pixels(shift)}px ${side(-shift)} of ${ctx.name(anchor.item)} above or below it at ${at}s in ${ctx.sceneName}.`,
+        fix: { kind: "move", itemId: mover.item.id, dx: Math.round(shift), dy: 0, auto: !placed(mover.item), why: `centered on ${ctx.name(anchor.item)}` },
+      });
+    }
+  }
+  return [...found.values()];
+}

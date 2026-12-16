@@ -124,6 +124,17 @@ test("Workspace: folders, Drafts, Trash, restore and permanent deletion preserve
   await manage("folder-reach", "folders", "move", { folderId: null });
   assert.equal((await saved("folder-reach")).folderId, null);
   await manage(null, "folders", "delete", { id: folder.data.id });
+  // One job, several videos: create {folder} makes the folder by name once, the next video joins
+  // it (case ignored), the list says where each is, and the dashboard gets the folders.
+  const first = await call("project", { action: "create", id: "loop-one", folder: "Setup loops", width: 320, height: 180, duration: 2 });
+  assert.match(first.text, /^created loop-one rev \d+ in folder 'Setup loops' and opened it/);
+  await call("project", { action: "create", id: "loop-two", folder: "setup loops", width: 320, height: 180, duration: 2 });
+  const loops = (await manage(null, "folders", "list")).data.folders.filter((entry) => entry.name === "Setup loops");
+  assert.equal(loops.length, 1);
+  assert.deepEqual([(await saved("loop-one")).folderId, (await saved("loop-two")).folderId], [loops[0].id, loops[0].id]);
+  assert.match((await call("project", { action: "list" })).text, /loop-two 'loop-two' in 'Setup loops' 1 scene/);
+  assert.ok((await (await server.api("/api/dashboard/snapshot?project=loop-one")).json()).folders.some((entry) => entry.id === loops[0].id));
+  await call("project", { action: "create", id: "loop-three", folder: " " }, true);
   await call("project", { action: "archive", id: "folder-reach" });
   assert.ok((await manage(null, "trash", "list")).data.projects.some((p) => p.id === "folder-reach"));
   await manage(null, "trash", "restore", { id: "folder-reach" });

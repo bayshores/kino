@@ -1,0 +1,1363 @@
+//! `kino-agent`: core agent service dispatching the ten kino verbs (`status`, `edit`, `check`,
+//! `inspect`, `look`, `render`, `notes`, `library`, `project`, `history`) over `kino-store` and
+//! the engine/render crates.
+
+pub mod blocks_bridge;
+pub mod board;
+pub mod brief;
+pub mod chat;
+pub mod check;
+pub mod crew;
+pub mod edit;
+pub mod history;
+pub mod inspect;
+pub mod inspire;
+pub mod library;
+pub mod look;
+pub mod notes;
+pub mod project;
+pub mod providers;
+pub mod reactions;
+pub mod ready;
+pub mod refs;
+pub mod render;
+pub mod service;
+pub mod status;
+pub mod stops;
+pub mod translate;
+pub mod tries;
+pub mod types;
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+
+use chrono::Utc;
+use kino_quality::{CheckContext, CheckOptions, CheckReport, check_scene};
+use kino_schema::{Document, Scene};
+use kino_store::{
+    AgentStateStore, CurrentProjectStore, DashboardStateStore, HouseMemory, MediaLibrary,
+    PieceStore, ShareStore, Store, TasteLog,
+};
+use serde_json::Value;
+use tokio::sync::{RwLock, broadcast};
+
+pub use types::{AgentError, CallerContext, ServiceConfig, ToolResponse, ToolVerb};
+
+/// Default window (ms) during which a dashboard read counts as an active viewer.
+pub const APP_SEEN_MS: i64 = 15_000;
+
+/// Broadcast channel capacity for live activity and dashboard events.
+const EVENT_CHANNEL_CAPACITY: usize = 256;
+
+/// Bounded entry limit for the revision-keyed data-only quality check cache.
+const MAX_CHECK_CACHE_ENTRIES: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CheckCacheKey {
+    project_id: String,
+    revision: u64,
+    scene_id: String,
+    sample_fps_bits: u64,
+}
+
+#[derive(Default)]
+struct BoundedCheckCache {
+    entries: HashMap<CheckCacheKey, CheckReport>,
+    order: VecDeque<CheckCacheKey>,
+}
+
+impl BoundedCheckCache {
+    fn get(&self, key: &CheckCacheKey) -> Option<CheckReport> {
+        self.entries.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: CheckCacheKey, report: CheckReport) {
+        if let std::collections::hash_map::Entry::Occupied(mut existing) =
+            self.entries.entry(key.clone())
+        {
+            existing.insert(report);
+            return;
+        }
+        while self.entries.len() >= MAX_CHECK_CACHE_ENTRIES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, report);
+    }
+}
+
+/// Shared runtime service backing the HTTP API, MCP server, and CLI.
+#[derive(Clone)]
+pub struct AgentService {
+    store: Arc<Store>,
+    config: ServiceConfig,
+    agent_state: Arc<AgentStateStore>,
+    dashboard_state: Arc<DashboardStateStore>,
+    current_project: Arc<CurrentProjectStore>,
+    media: Arc<MediaLibrary>,
+    shares: Arc<ShareStore>,
+    pieces: Arc<PieceStore>,
+    house: Arc<HouseMemory>,
+    taste_log: Arc<TasteLog>,
+    crew: Arc<crew::CrewRegistry>,
+    chat: Arc<chat::ChatManager>,
+    ready_probe: Arc<ready::ReadyProbe>,
+    event_tx: broadcast::Sender<Value>,
+    app_streams: Arc<AtomicUsize>,
+    app_seen_ms: Arc<AtomicI64>,
+    refused_edits: Arc<RwLock<HashMap<String, Value>>>,
+    render_jobs: Arc<RwLock<HashMap<String, Value>>>,
+    check_cache: Arc<StdMutex<BoundedCheckCache>>,
+}
+
+impl AgentService {
+    /// Construct an `AgentService` around an already-opened [`Store`] and [`ServiceConfig`].
+    pub fn new(store: Arc<Store>, config: ServiceConfig) -> Result<Self, AgentError> {
+        let data_dir = &config.data_dir;
+        let agent_dir = data_dir.join("agent");
+        let media_dir = data_dir.join("media");
+        let pieces_dir = data_dir.join("pieces");
+        let house_dir = data_dir.join("house");
+        let taste_dir = data_dir.join("taste");
+
+        let agent_state = Arc::new(AgentStateStore::new(data_dir));
+        let dashboard_state = Arc::new(DashboardStateStore::open(&agent_dir)?);
+        let current_project = Arc::new(CurrentProjectStore::new(&agent_dir));
+        let media = Arc::new(MediaLibrary::open(&media_dir)?);
+        let shares = Arc::new(ShareStore::open(data_dir)?);
+        let pieces = Arc::new(PieceStore::new(pieces_dir, media_dir));
+        let house = Arc::new(HouseMemory::new(house_dir));
+        let taste_log = Arc::new(TasteLog::new(taste_dir));
+        let crew_reg = Arc::new(crew::CrewRegistry::open(&agent_dir));
+        let chat_mgr = Arc::new(chat::ChatManager::new(data_dir));
+        let ready_probe = Arc::new(ready::ReadyProbe::new(
+            data_dir.clone(),
+            config.repo_root.clone(),
+        ));
+        let (event_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+
+        Ok(Self {
+            store,
+            config,
+            agent_state,
+            dashboard_state,
+            current_project,
+            media,
+            shares,
+            pieces,
+            house,
+            taste_log,
+            crew: crew_reg,
+            chat: chat_mgr,
+            ready_probe,
+            event_tx,
+            app_streams: Arc::new(AtomicUsize::new(0)),
+            app_seen_ms: Arc::new(AtomicI64::new(i64::MIN)),
+            refused_edits: Arc::new(RwLock::new(HashMap::new())),
+            render_jobs: Arc::new(RwLock::new(HashMap::new())),
+            check_cache: Arc::new(StdMutex::new(BoundedCheckCache::default())),
+        })
+    }
+
+    /// Open a workspace store at `config.data_dir` and build an `AgentService`.
+    pub fn open(config: ServiceConfig) -> Result<Self, AgentError> {
+        let store = Arc::new(Store::open(&config.data_dir)?);
+        Self::new(store, config)
+    }
+
+    /// Access the underlying persisted project store.
+    pub fn store(&self) -> &Arc<Store> {
+        &self.store
+    }
+
+    /// Access the immutable service configuration.
+    pub fn config(&self) -> &ServiceConfig {
+        &self.config
+    }
+
+    /// Access the per-project agent state and event log store.
+    pub fn agent_state(&self) -> &Arc<AgentStateStore> {
+        &self.agent_state
+    }
+
+    /// Access the persisted dashboard settings, holds, and approval queue.
+    pub fn dashboard_state(&self) -> &Arc<DashboardStateStore> {
+        &self.dashboard_state
+    }
+
+    /// Access the open/current project pointer store.
+    pub fn current_project(&self) -> &Arc<CurrentProjectStore> {
+        &self.current_project
+    }
+
+    /// Access the workspace media library.
+    pub fn media(&self) -> &Arc<MediaLibrary> {
+        &self.media
+    }
+
+    /// Access the share link store.
+    pub fn shares(&self) -> &Arc<ShareStore> {
+        &self.shares
+    }
+
+    /// Access the workspace piece archive store.
+    pub fn pieces(&self) -> &Arc<PieceStore> {
+        &self.pieces
+    }
+
+    /// Run a deterministic data-only scene quality check cached by `(project_id, revision, scene_id, sample_fps)`.
+    pub(crate) fn cached_data_check(
+        &self,
+        project_id: &str,
+        revision: u64,
+        doc: &Document,
+        scene: &Scene,
+        sample_fps: Option<f64>,
+    ) -> Result<CheckReport, AgentError> {
+        let key = CheckCacheKey {
+            project_id: project_id.to_string(),
+            revision,
+            scene_id: scene.id.clone(),
+            sample_fps_bits: sample_fps.unwrap_or(-1.0).to_bits(),
+        };
+        if let Ok(guard) = self.check_cache.lock()
+            && let Some(hit) = guard.get(&key)
+        {
+            return Ok(hit);
+        }
+        let ctx = CheckContext {
+            output_fps: doc.fps.map(|f| f.as_f64()).unwrap_or(30.0),
+            real_edit: doc.scenes.iter().any(|s| !s.layers.is_empty()),
+            ..CheckContext::default()
+        };
+        let opts = CheckOptions {
+            codes: None,
+            pixels: false,
+            sample_fps,
+            reuse_still: true,
+        };
+        let report = check_scene(doc, scene, &opts, &ctx)
+            .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))?;
+        if let Ok(mut guard) = self.check_cache.lock() {
+            guard.insert(key, report.clone());
+        }
+        Ok(report)
+    }
+
+    /// Access the cross-project house memory store.
+    pub fn house(&self) -> &Arc<HouseMemory> {
+        &self.house
+    }
+
+    /// Access the append-only taste choice log.
+    pub fn taste_log(&self) -> &Arc<TasteLog> {
+        &self.taste_log
+    }
+
+    /// Access the multi-agent crew registry, presence tracker, and lock manager.
+    pub fn crew(&self) -> &Arc<crew::CrewRegistry> {
+        &self.crew
+    }
+
+    /// Access the per-project chat thread manager.
+    pub fn chat(&self) -> &Arc<chat::ChatManager> {
+        &self.chat
+    }
+
+    /// Access the cached environment readiness prober.
+    pub fn ready_probe(&self) -> &Arc<ready::ReadyProbe> {
+        &self.ready_probe
+    }
+
+    /// Subscribe to live activity events emitted by verb calls.
+    pub fn subscribe_events(&self) -> broadcast::Receiver<Value> {
+        self.event_tx.subscribe()
+    }
+
+    /// Broadcast an event to active dashboard/SSE subscribers.
+    pub fn emit_event(&self, event: Value) {
+        let _ = self.event_tx.send(event);
+    }
+
+    /// Access the runtime registry of refused edits for `edit { retry }`.
+    pub fn refused_edits(&self) -> &Arc<RwLock<HashMap<String, Value>>> {
+        &self.refused_edits
+    }
+
+    /// Access the runtime registry of active and recent render jobs.
+    pub fn render_jobs(&self) -> &Arc<RwLock<HashMap<String, Value>>> {
+        &self.render_jobs
+    }
+
+    /// Record a dashboard read or stream open/close (`+1` open, `-1` close, `0` ping).
+    pub fn app_seen(&self, stream_delta: isize) {
+        if stream_delta > 0 {
+            self.app_streams
+                .fetch_add(stream_delta as usize, Ordering::Relaxed);
+        } else if stream_delta < 0 {
+            let sub = stream_delta.unsigned_abs();
+            let _ = self
+                .app_streams
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                    Some(cur.saturating_sub(sub))
+                });
+        }
+        self.app_seen_ms
+            .store(Utc::now().timestamp_millis(), Ordering::Relaxed);
+    }
+
+    /// Return whether a dashboard client is currently connected or was seen within `window_ms`.
+    pub fn app_seen_within_ms(&self, window_ms: i64) -> bool {
+        if self.app_streams.load(Ordering::Relaxed) > 0 {
+            return true;
+        }
+        let seen = self.app_seen_ms.load(Ordering::Relaxed);
+        if seen == i64::MIN {
+            return false;
+        }
+        Utc::now().timestamp_millis().saturating_sub(seen) <= window_ms
+    }
+
+    /// Dispatch one agent verb call against the workspace store and engine services.
+    pub async fn call(
+        &self,
+        verb: ToolVerb,
+        input: Value,
+        caller: CallerContext,
+    ) -> Result<ToolResponse, AgentError> {
+        service::dispatch(self, verb, input, caller).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kino_schema::{
+        Board, BoardCrop, BoardFollow, BoardInPoint, BoardPacing, BoardShot, BoardSound,
+        BoardSubject, BoardText, create_document,
+    };
+    use kino_store::global_perf_counters;
+    use serde_json::json;
+    use std::path::PathBuf;
+    use std::sync::OnceLock;
+    use tokio::sync::RwLock as AsyncRwLock;
+    use uuid::Uuid;
+
+    fn perf_gate() -> &'static AsyncRwLock<()> {
+        static GATE: OnceLock<AsyncRwLock<()>> = OnceLock::new();
+        GATE.get_or_init(|| AsyncRwLock::new(()))
+    }
+
+    struct TempWorkspace {
+        dir: PathBuf,
+    }
+
+    impl TempWorkspace {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "kino-agent-test-{tag}-{}",
+                &Uuid::new_v4().to_string()[..8]
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp workspace");
+            Self { dir }
+        }
+
+        fn service(&self) -> AgentService {
+            let mut cfg = ServiceConfig::new(&self.dir);
+            cfg.no_outside = true;
+            AgentService::open(cfg).expect("open AgentService")
+        }
+    }
+
+    impl Drop for TempWorkspace {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    async fn create_sample_project(svc: &AgentService, name: &str) -> String {
+        let mut doc = create_document();
+        doc.name = name.to_string();
+        doc.scenes[0].width = 1280.0;
+        doc.scenes[0].height = 720.0;
+        doc.scenes[0].duration = 5.0;
+        let created = svc
+            .store()
+            .create_project(doc, None)
+            .await
+            .expect("create project");
+        svc.current_project()
+            .set(Some(created.document.id.clone()))
+            .expect("set current project");
+        created.document.id
+    }
+
+    #[tokio::test]
+    async fn status_edit_inspect_check_history_pipeline() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("pipeline");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Launch Promo").await;
+
+        // 1. status (empty scene)
+        let st = svc
+            .call(ToolVerb::Status, json!({ "project": pid }), caller.clone())
+            .await
+            .expect("status");
+        assert!(st.ok);
+        assert_eq!(st.data["rev"], 1);
+        assert!(st.text.contains("Launch Promo"));
+
+        // 2. edit with ergonomic aliases + common-mistakes auto-repair (add_text, color:"white", "48px", opacity 80)
+        let ed = svc
+            .call(
+                ToolVerb::Edit,
+                json!({
+                    "project": pid,
+                    "receiptId": "rcpt-001",
+                    "ops": [
+                        {
+                            "op": "add_text",
+                            "id": "hero-title",
+                            "name": "Hero Title",
+                            "text": "Hello Kino",
+                            "color": "white",
+                            "fontSize": "48px",
+                            "fontWeight": "bold",
+                            "opacity": 80,
+                            "x": 120,
+                            "y": 140,
+                            "width": 500,
+                            "height": 90
+                        },
+                        {
+                            "op": "add_animation",
+                            "layer": "Hero Title",
+                            "preset": "fade",
+                            "start": "0.2s",
+                            "duration": "500ms",
+                            "easing": "easeOutBack"
+                        }
+                    ]
+                }),
+                caller.clone(),
+            )
+            .await
+            .expect("edit");
+        assert!(ed.ok, "edit failed: {}", ed.text);
+        assert_eq!(ed.data["rev"], 2);
+        assert!(!ed.data["fixed"].as_array().unwrap().is_empty());
+
+        // 3. inspect layer at t=0.5s (evaluated frame snapshot)
+        let ins = svc
+            .call(
+                ToolVerb::Inspect,
+                json!({ "project": pid, "layer": "L1", "at": 0.5 }),
+                caller.clone(),
+            )
+            .await
+            .expect("inspect");
+        assert!(ins.ok);
+        assert_eq!(ins.data["layer"]["name"], "Hero Title");
+        assert_eq!(ins.data["at"], 0.5);
+
+        // 4. check (155-rule data quality suite)
+        let chk = svc
+            .call(ToolVerb::Check, json!({ "project": pid }), caller.clone())
+            .await
+            .expect("check");
+        assert!(chk.ok);
+        assert!(chk.data["counts"]["error"].is_u64());
+
+        // 5. edit via blocks_bridge (recipe + doodle)
+        let blk = svc
+            .call(
+                ToolVerb::Edit,
+                json!({
+                    "project": pid,
+                    "ops": [
+                        { "op": "recipe", "name": "headline-reveal", "title": "Rust Engine" },
+                        { "op": "doodle", "kind": "underline", "width": 200, "height": 24 }
+                    ]
+                }),
+                caller.clone(),
+            )
+            .await
+            .expect("block edit");
+        assert!(blk.ok, "block edit failed: {}", blk.text);
+        assert_eq!(blk.data["rev"], 3);
+
+        // 6. history list, diff, undo, redo, restore
+        let h_list = svc
+            .call(
+                ToolVerb::History,
+                json!({ "project": pid, "action": "list" }),
+                caller.clone(),
+            )
+            .await
+            .expect("history list");
+        assert!(h_list.ok);
+        assert_eq!(h_list.data["rev"], 3);
+
+        let h_diff = svc
+            .call(
+                ToolVerb::History,
+                json!({ "project": pid, "action": "diff", "from": 1, "to": 3 }),
+                caller.clone(),
+            )
+            .await
+            .expect("history diff");
+        assert!(h_diff.ok);
+        assert!(
+            !h_diff.data["diff"]["layersAdded"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        let h_undo = svc
+            .call(
+                ToolVerb::History,
+                json!({ "project": pid, "action": "undo" }),
+                caller.clone(),
+            )
+            .await
+            .expect("history undo");
+        assert!(h_undo.ok);
+        assert_eq!(h_undo.data["rev"], 4);
+
+        let h_redo = svc
+            .call(
+                ToolVerb::History,
+                json!({ "project": pid, "action": "redo" }),
+                caller.clone(),
+            )
+            .await
+            .expect("history redo");
+        assert!(h_redo.ok);
+        assert_eq!(h_redo.data["rev"], 5);
+
+        let h_restore = svc
+            .call(
+                ToolVerb::History,
+                json!({ "project": pid, "action": "restore", "rev": 2 }),
+                caller.clone(),
+            )
+            .await
+            .expect("history restore");
+        assert!(h_restore.ok);
+        assert_eq!(h_restore.data["rev"], 6);
+    }
+
+    #[tokio::test]
+    async fn edit_dry_run_and_retry_cache() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("retry");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Retry Test").await;
+
+        // Dry run validates without incrementing revision.
+        let dry = svc
+            .call(
+                ToolVerb::Edit,
+                json!({
+                    "project": pid,
+                    "dryRun": true,
+                    "ops": [{ "op": "add_rect", "name": "Card", "width": 200, "height": 100 }]
+                }),
+                caller.clone(),
+            )
+            .await
+            .expect("dry run");
+        assert!(dry.ok);
+        assert_eq!(dry.data["dryRun"], true);
+        assert_eq!(dry.data["rev"], 1);
+
+        // Bad op caches under E1 and gives fix hint.
+        let bad = svc
+            .call(
+                ToolVerb::Edit,
+                json!({
+                    "project": pid,
+                    "ops": [{ "op": "totally_fake_op" }]
+                }),
+                caller.clone(),
+            )
+            .await
+            .expect("bad op response");
+        assert!(!bad.ok);
+        let retry_id = bad.data["retryId"].as_str().expect("retryId").to_string();
+        assert!(retry_id.starts_with('E'));
+
+        // Retry with patched ops succeeds.
+        let retried = svc
+            .call(
+                ToolVerb::Edit,
+                json!({
+                    "retry": retry_id,
+                    "ops": [{ "op": "add_rect", "name": "Fixed Card", "width": 160, "height": 80 }]
+                }),
+                caller.clone(),
+            )
+            .await
+            .expect("retry edit");
+        assert!(retried.ok);
+        assert_eq!(retried.data["rev"], 2);
+    }
+
+    #[tokio::test]
+    async fn stops_and_hold_block_writes_but_allow_reads() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("gates");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Gate Test").await;
+
+        // Place workspace on hold.
+        svc.dashboard_state()
+            .set_hold(true, "checking layout")
+            .await
+            .expect("set hold");
+
+        // Status (read-only) still succeeds.
+        let st = svc
+            .call(ToolVerb::Status, json!({ "project": pid }), caller.clone())
+            .await
+            .expect("status during hold");
+        assert!(st.ok);
+        assert_eq!(st.data["held"], true);
+
+        // Edit is blocked with Held error.
+        let err = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [{ "op": "add_rect", "name": "Blocked" }] }),
+                caller.clone(),
+            )
+            .await
+            .expect_err("edit should be held");
+        assert!(matches!(err, AgentError::Held(_)));
+
+        // Release hold, then open a checkpoint stop.
+        svc.dashboard_state()
+            .set_hold(false, "")
+            .await
+            .expect("release hold");
+        let stop = svc
+            .agent_state()
+            .update(&pid, |draft| {
+                stops::ask_stop(
+                    draft,
+                    stops::StopKind::Board,
+                    "Approve storyboard?",
+                    1,
+                    None,
+                )
+            })
+            .await
+            .expect("ask stop");
+        assert_eq!(stop.id, "C1");
+
+        // Edit is blocked with Stopped error.
+        let stop_err = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [{ "op": "add_rect", "name": "Blocked" }] }),
+                caller.clone(),
+            )
+            .await
+            .expect_err("edit should be stopped");
+        assert!(matches!(stop_err, AgentError::Stopped(_)));
+
+        // Answering the stop unblocks edits.
+        svc.agent_state()
+            .update(&pid, |draft| {
+                stops::answer_stop(
+                    draft,
+                    Some("C1"),
+                    stops::StopDecision::Approve,
+                    Some("looks great"),
+                    "dashboard",
+                )
+            })
+            .await
+            .expect("answer stop")
+            .expect("stop ok");
+
+        let ok_edit = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [{ "op": "add_rect", "name": "Unblocked" }] }),
+                caller,
+            )
+            .await
+            .expect("edit after approval");
+        assert!(ok_edit.ok);
+    }
+
+    #[tokio::test]
+    async fn brief_and_board_diff_roundtrip() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("brief-board");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Board Test").await;
+
+        // Brief patch & checklist omitting empty sections.
+        let mut state = svc.agent_state().read(&pid).await.expect("read state");
+        brief::apply_brief_patch(
+            &mut state,
+            &json!({
+                "ask": "Make a 15 second product launch clip",
+                "message": { "text": "Fast local motion engine", "by": "you" },
+                "length": "15s"
+            }),
+        )
+        .expect("apply brief");
+        let rendered = brief::read_brief(&state);
+        assert!(rendered.get("treatments").is_none());
+        assert_eq!(rendered["length"]["seconds"], 15.0);
+        let check = brief::brief_checklist(&state);
+        assert_eq!(check["hasBrief"], true);
+
+        // Storyboard freeze & diff (small 2-frame nudge = revision, >6 frames = lapse).
+        let make_shot = |cue: f64| BoardShot {
+            id: "sh1".to_string(),
+            cue,
+            dur: 2.0,
+            pacing: BoardPacing::BeatCut,
+            media: "clip.mp4".to_string(),
+            in_point: BoardInPoint::Seconds(0.0),
+            crop: BoardCrop::Keyword("whole".to_string()),
+            subject: BoardSubject::None("none".to_string()),
+            follow: BoardFollow::Steady,
+            text: BoardText::None("none".to_string()),
+            sound: BoardSound::None("none".to_string()),
+            move_spec: None,
+            why: "opening hook".to_string(),
+            alts: Vec::new(),
+            speed: None,
+            lift: None,
+            drop: None,
+            extra: Default::default(),
+        };
+        let b1 = Board {
+            rev: 1,
+            music: "none".to_string(),
+            calls: Vec::new(),
+            open: Vec::new(),
+            shots: vec![make_shot(0.0)],
+            extra: Default::default(),
+        };
+        let b_nudge = Board {
+            shots: vec![make_shot(2.0 / 30.0)],
+            ..b1.clone()
+        };
+        let d_nudge = board::diff_boards(&b1, &b_nudge, 1920.0, 1080.0, &[]);
+        assert!(d_nudge.lapse.is_empty());
+        assert!(!d_nudge.revisions.is_empty());
+
+        let b_lapse = Board {
+            shots: vec![make_shot(1.0)],
+            ..b1.clone()
+        };
+        let d_lapse = board::diff_boards(&b1, &b_lapse, 1920.0, 1080.0, &[]);
+        assert!(!d_lapse.lapse.is_empty());
+    }
+
+    #[tokio::test]
+    async fn all_ten_verbs_dispatch_cleanly() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("all-ten");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+
+        // 1. project (new)
+        let proj = svc
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "new", "name": "Ten Verb Demo" }),
+                caller.clone(),
+            )
+            .await
+            .expect("project new");
+        assert!(proj.ok);
+        let pid = proj.data["project"]
+            .as_str()
+            .or_else(|| proj.data["project"]["id"].as_str())
+            .or_else(|| proj.data["id"].as_str())
+            .expect("project id")
+            .to_string();
+
+        // 2. status
+        let st = svc
+            .call(ToolVerb::Status, json!({ "project": pid }), caller.clone())
+            .await
+            .expect("status");
+        assert!(st.ok);
+
+        // 3. edit
+        let ed = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [{ "op": "add_rect", "name": "Box", "width": 120, "height": 80 }] }),
+                caller.clone(),
+            )
+            .await
+            .expect("edit");
+        assert!(ed.ok);
+
+        // 4. inspect
+        let ins = svc
+            .call(ToolVerb::Inspect, json!({ "project": pid }), caller.clone())
+            .await
+            .expect("inspect");
+        assert!(ins.ok);
+
+        // 5. check
+        let chk = svc
+            .call(ToolVerb::Check, json!({ "project": pid }), caller.clone())
+            .await
+            .expect("check");
+        assert!(chk.ok);
+
+        // 6. notes (add + list)
+        let nt = svc
+            .call(
+                ToolVerb::Notes,
+                json!({ "project": pid, "action": "add", "text": "Tighten intro timing" }),
+                caller.clone(),
+            )
+            .await
+            .expect("notes add");
+        assert!(nt.ok);
+
+        // 7. library (summary + looks)
+        let lib = svc
+            .call(
+                ToolVerb::Library,
+                json!({ "topic": "summary" }),
+                caller.clone(),
+            )
+            .await
+            .expect("library");
+        assert!(lib.ok);
+
+        // 8. history (list)
+        let hist = svc
+            .call(
+                ToolVerb::History,
+                json!({ "project": pid, "action": "list" }),
+                caller.clone(),
+            )
+            .await
+            .expect("history");
+        assert!(hist.ok);
+
+        // 9. render (list)
+        let rnd = svc
+            .call(
+                ToolVerb::Render,
+                json!({ "project": pid, "action": "list" }),
+                caller.clone(),
+            )
+            .await
+            .expect("render list");
+        assert!(rnd.ok);
+
+        // 10. look (bounds / palette or frame; if headless without GPU, clean error or ok)
+        let lk = svc
+            .call(
+                ToolVerb::Look,
+                json!({ "project": pid, "mode": "palette" }),
+                caller,
+            )
+            .await;
+        assert!(lk.is_ok() || matches!(lk, Err(AgentError::Render(_))));
+
+        // The videos page asks for one small picture per video: kept on disk per revision, so
+        // the second ask returns the same file without rendering again.
+        match look::list_poster(&svc, &pid).await {
+            Ok(Some(path)) => {
+                assert!(path.starts_with(ws.dir.join("cache").join("posters")));
+                assert!(std::fs::metadata(&path).is_ok_and(|m| m.len() > 0));
+                let again = look::list_poster(&svc, &pid).await.expect("kept poster");
+                assert_eq!(again, Some(path));
+            }
+            Ok(None) | Err(AgentError::Render(_)) => {}
+            Err(err) => panic!("list poster: {err}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn perf_budget_readonly_verbs_never_write_store() {
+        let _exclusive = perf_gate().write().await;
+        let ws = TempWorkspace::new("perf-budget");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Perf Budget").await;
+
+        // Warm caches once.
+        let _ = svc
+            .call(ToolVerb::Status, json!({ "project": pid }), caller.clone())
+            .await
+            .expect("warm status");
+
+        // Verify read-only verbs perform 0 store writes and <= 1 state write.
+        for (verb, payload) in [
+            (ToolVerb::Status, json!({ "project": pid })),
+            (ToolVerb::Inspect, json!({ "project": pid })),
+            (ToolVerb::Check, json!({ "project": pid })),
+            (
+                ToolVerb::History,
+                json!({ "project": pid, "action": "list" }),
+            ),
+        ] {
+            let before = global_perf_counters().snapshot();
+            let resp = svc
+                .call(verb, payload, caller.clone())
+                .await
+                .expect("readonly call");
+            assert!(resp.ok);
+            let after = global_perf_counters().snapshot();
+            let delta = after.delta(&before);
+            assert_eq!(
+                delta.store_writes,
+                0,
+                "{} must not write store.json",
+                verb.as_str()
+            );
+            assert!(
+                delta.state_writes <= 1,
+                "{} wrote agent state {} times (budget <= 1)",
+                verb.as_str(),
+                delta.state_writes
+            );
+        }
+
+        // Verify edit writes store.json exactly once and agent state <= 2 times.
+        let before_edit = global_perf_counters().snapshot();
+        let edit_resp = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [{ "op": "add_rect", "name": "Perf Box", "width": 100, "height": 60 }] }),
+                caller,
+            )
+            .await
+            .expect("edit");
+        assert!(edit_resp.ok);
+        let edit_delta = global_perf_counters().snapshot().delta(&before_edit);
+        assert_eq!(
+            edit_delta.store_writes, 1,
+            "edit must write store.json once"
+        );
+        assert!(
+            edit_delta.state_writes <= 2,
+            "edit wrote agent state {} times (budget <= 2)",
+            edit_delta.state_writes
+        );
+    }
+
+    #[test]
+    fn token_budget_truncation_preserves_utf8() {
+        let huge = "🎬 ".repeat(12_000);
+        let resp = ToolResponse::ok(json!({}), huge);
+        let bounded = service::enforce_token_budget(resp);
+        assert!(bounded.text.len() <= service::MAX_RESPONSE_BYTES);
+        assert!(
+            bounded
+                .text
+                .contains("truncated to stay within 8,000-token budget")
+        );
+    }
+
+    #[tokio::test]
+    async fn refs_short_codes_layer_job_and_gone_tracking() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("refs");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Refs Test").await;
+
+        let ed = svc
+            .call(
+                ToolVerb::Edit,
+                json!({
+                    "project": pid,
+                    "ops": [
+                        { "op": "add_text", "id": "cta", "name": "CTA", "text": "Try Now" },
+                        { "op": "add_animation", "layer": "cta", "preset": "fade", "start": 0.0, "duration": 0.4 }
+                    ]
+                }),
+                caller.clone(),
+            )
+            .await
+            .expect("add cta");
+        assert!(ed.ok, "{}", ed.text);
+
+        let entry = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap();
+        let state = svc.agent_state().read(&pid).await.unwrap();
+        let resolver = refs::RefResolver::new(&entry.document, &state.codes);
+
+        // Short code s1, L1, A1 and layer.job ("cta.in") all resolve cleanly.
+        assert_eq!(
+            resolver.resolve("s1", refs::RefKind::Scene).unwrap(),
+            entry.document.scenes[0].id
+        );
+        assert_eq!(resolver.resolve("L1", refs::RefKind::Layer).unwrap(), "cta");
+        let anim_id = resolver
+            .resolve("cta.in", refs::RefKind::Animation)
+            .unwrap();
+        assert_eq!(
+            resolver.resolve("A1", refs::RefKind::Animation).unwrap(),
+            anim_id
+        );
+
+        // Deleting L1 moves its short code into `gone` without reusing L1 for the next layer.
+        let del = svc
+            .call(
+                ToolVerb::Edit,
+                json!({
+                    "project": pid,
+                    "ops": [
+                        { "op": "delete_layer", "layer": "L1" },
+                        { "op": "add_rect", "id": "card2", "name": "Card 2" }
+                    ]
+                }),
+                caller,
+            )
+            .await
+            .expect("delete and add");
+        assert!(del.ok);
+        let state2 = svc.agent_state().read(&pid).await.unwrap();
+        assert_eq!(
+            state2.codes.by_id.get("card2").map(String::as_str),
+            Some("L2")
+        );
+        assert_eq!(
+            state2
+                .codes
+                .gone
+                .as_ref()
+                .and_then(|g| g.get("cta"))
+                .map(String::as_str),
+            Some("L1")
+        );
+    }
+
+    #[tokio::test]
+    async fn edit_idempotent_receipt_and_three_way_merge() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("idempotent-merge");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Merge Test").await;
+
+        let req = json!({
+            "project": pid,
+            "baseRev": 1,
+            "receiptId": "idemp-12345",
+            "ops": [{ "op": "add_rect", "id": "box-a", "name": "Box A", "width": 100, "height": 100 }]
+        });
+        let first = svc
+            .call(ToolVerb::Edit, req.clone(), caller.clone())
+            .await
+            .expect("first edit");
+        assert!(first.ok);
+        assert_eq!(first.data["rev"], 2);
+
+        // Concurrent edit based on rev 1 touching a distinct layer merges cleanly via 3-way merge.
+        let concurrent = svc
+            .call(
+                ToolVerb::Edit,
+                json!({
+                    "project": pid,
+                    "baseRev": 1,
+                    "ops": [{ "op": "add_rect", "id": "box-b", "name": "Box B", "width": 120, "height": 80 }]
+                }),
+                caller,
+            )
+            .await
+            .expect("concurrent edit");
+        assert!(concurrent.ok);
+        assert_eq!(concurrent.data["rev"], 3);
+        assert_eq!(concurrent.data["merged"], true);
+        let final_doc = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap();
+        let ids: Vec<&str> = final_doc.document.scenes[0]
+            .layers
+            .iter()
+            .map(|l| l.id.as_str())
+            .collect();
+        assert!(ids.contains(&"box-a"));
+        assert!(ids.contains(&"box-b"));
+    }
+
+    #[tokio::test]
+    #[ignore = "hand-run --release benchmark: 30 projects, 60 animated layers each"]
+    async fn perf_30_projects_60_layers_bench() {
+        let _exclusive = perf_gate().write().await;
+        let ws = TempWorkspace::new("perf-30x60");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("perf");
+
+        for p_idx in 0..30usize {
+            let id = format!("perf-{p_idx}");
+            let created = svc
+                .call(
+                    ToolVerb::Project,
+                    json!({
+                        "action": "create",
+                        "id": id,
+                        "name": format!("Perf {p_idx}"),
+                        "width": 1920,
+                        "height": 1080,
+                        "duration": 6
+                    }),
+                    caller.clone(),
+                )
+                .await
+                .expect("create perf project");
+            assert!(created.ok, "create {id}: {}", created.text);
+
+            let ops: Vec<Value> = (0..60usize)
+                .map(|i| {
+                    let mut props = json!({
+                        "x": 40 + (i % 10) * 180,
+                        "y": 60 + (i / 10) * 160,
+                        "width": 160,
+                        "height": 120,
+                    });
+                    let layer_type = if i % 3 != 0 {
+                        props["fill"] = json!("#3CC8B4");
+                        "rectangle"
+                    } else {
+                        props["text"] = json!(format!("Line {i}"));
+                        props["fontSize"] = json!(48);
+                        props["fill"] = json!("#F0F0F0");
+                        "text"
+                    };
+                    json!({
+                        "op": "add_layer",
+                        "layerType": layer_type,
+                        "name": format!("layer {i}"),
+                        "properties": props,
+                        "animations": [{
+                            "preset": "preset-fade",
+                            "start": (i % 12) as f64 * 0.2,
+                            "duration": 0.6
+                        }]
+                    })
+                })
+                .collect();
+
+            let edited = svc
+                .call(
+                    ToolVerb::Edit,
+                    json!({ "project": id, "ops": ops }),
+                    caller.clone(),
+                )
+                .await
+                .expect("seed 60 layers");
+            assert!(edited.ok, "seed {id}: {}", edited.text);
+        }
+
+        let project = "perf-0";
+        // Warmup once per verb.
+        assert!(
+            svc.call(
+                ToolVerb::Status,
+                json!({ "project": project }),
+                caller.clone()
+            )
+            .await
+            .unwrap()
+            .ok
+        );
+        assert!(
+            svc.call(
+                ToolVerb::Inspect,
+                json!({ "project": project, "targets": ["s1"] }),
+                caller.clone()
+            )
+            .await
+            .unwrap()
+            .ok
+        );
+        assert!(
+            svc.call(
+                ToolVerb::Check,
+                json!({ "project": project, "pixels": false }),
+                caller.clone()
+            )
+            .await
+            .unwrap()
+            .ok
+        );
+        assert!(svc.call(ToolVerb::Edit, json!({ "project": project, "ops": [{ "op": "update_layer", "layer": "layer 1", "properties": { "x": 299 } }] }), caller.clone()).await.unwrap().ok);
+
+        // Verify store.json & state write counts against tests/perf-budget.json.
+        for (verb, payload, exp_store_writes, exp_doc_texts, max_state_writes) in [
+            (
+                ToolVerb::Status,
+                json!({ "project": project }),
+                0u64,
+                0u64,
+                1u64,
+            ),
+            (
+                ToolVerb::Inspect,
+                json!({ "project": project, "targets": ["s1"] }),
+                0,
+                0,
+                1,
+            ),
+            (
+                ToolVerb::Check,
+                json!({ "project": project, "pixels": false }),
+                0,
+                0,
+                1,
+            ),
+            (
+                ToolVerb::Edit,
+                json!({ "project": project, "ops": [{ "op": "update_layer", "layer": "layer 1", "properties": { "x": 300 } }] }),
+                1,
+                1,
+                2,
+            ),
+        ] {
+            let before = global_perf_counters().snapshot();
+            let resp = svc.call(verb, payload, caller.clone()).await.unwrap();
+            assert!(resp.ok, "{} failed: {}", verb.as_str(), resp.text);
+            let delta = global_perf_counters().snapshot().delta(&before);
+            println!(
+                "budget {}: storeParses={} storeWrites={} storeDocumentTexts={} stateWrites={} fontRegistriesBuilt={}",
+                verb.as_str(),
+                delta.store_parses,
+                delta.store_writes,
+                delta.store_document_texts,
+                delta.state_writes,
+                delta.font_registries_built
+            );
+            assert_eq!(delta.store_parses, 0, "{} storeParses", verb.as_str());
+            assert_eq!(
+                delta.store_writes,
+                exp_store_writes,
+                "{} storeWrites",
+                verb.as_str()
+            );
+            assert_eq!(
+                delta.store_document_texts,
+                exp_doc_texts,
+                "{} storeDocumentTexts",
+                verb.as_str()
+            );
+            assert!(
+                delta.state_writes <= max_state_writes,
+                "{} stateWrites={} > {}",
+                verb.as_str(),
+                delta.state_writes,
+                max_state_writes
+            );
+            assert_eq!(
+                delta.font_registries_built,
+                0,
+                "{} fontRegistriesBuilt",
+                verb.as_str()
+            );
+        }
+
+        fn median_ms(mut samples: Vec<f64>) -> f64 {
+            samples.sort_by(|a, b| a.total_cmp(b));
+            samples[samples.len() / 2]
+        }
+
+        let iters = 10usize;
+        let mut status_ms = Vec::with_capacity(iters);
+        let mut inspect_ms = Vec::with_capacity(iters);
+        let mut check_ms = Vec::with_capacity(iters);
+        let mut edit_ms = Vec::with_capacity(iters);
+
+        // Sequential batches matching scripts/perf.mjs methodology (10 timed runs each after warmup).
+        for _ in 0..iters {
+            let t0 = std::time::Instant::now();
+            assert!(
+                svc.call(
+                    ToolVerb::Status,
+                    json!({ "project": project }),
+                    caller.clone()
+                )
+                .await
+                .unwrap()
+                .ok
+            );
+            status_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        for _ in 0..iters {
+            let t0 = std::time::Instant::now();
+            assert!(
+                svc.call(
+                    ToolVerb::Inspect,
+                    json!({ "project": project, "targets": ["s1"] }),
+                    caller.clone()
+                )
+                .await
+                .unwrap()
+                .ok
+            );
+            inspect_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        for _ in 0..iters {
+            let t0 = std::time::Instant::now();
+            assert!(
+                svc.call(
+                    ToolVerb::Check,
+                    json!({ "project": project, "pixels": false }),
+                    caller.clone()
+                )
+                .await
+                .unwrap()
+                .ok
+            );
+            check_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        for i in 0..iters {
+            let t0 = std::time::Instant::now();
+            assert!(
+                svc.call(
+                    ToolVerb::Edit,
+                    json!({ "project": project, "ops": [{ "op": "update_layer", "layer": "layer 1", "properties": { "x": 310 + i } }] }),
+                    caller.clone()
+                )
+                .await
+                .unwrap()
+                .ok
+            );
+            edit_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+
+        println!(
+            "30-project 60-layer --release medians (10 runs): status={:.2}ms (Node 9.0ms) inspect={:.2}ms (Node 4.5ms) check={:.2}ms (Node 30.2ms) edit={:.2}ms (Node 67.1ms)",
+            median_ms(status_ms),
+            median_ms(inspect_ms),
+            median_ms(check_ms),
+            median_ms(edit_ms),
+        );
+    }
+}

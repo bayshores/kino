@@ -1010,6 +1010,30 @@ test("card_grid: no row of three identical rounded cards", async () => {
   await silent("card_grid", scene({ layers: [card("card-a", 120), card("card-b", 660, 600, 380), card("card-c", 1320)] }));
 });
 
+test("lopsided: what is almost centered, level or evenly spaced is exactly so", async () => {
+  const tile = (id, x, y = 300) => ({ type: "image", id, name: id, src: `/api/media/${id}.png`, x, y, width: 480, height: 320 });
+  // Bad: a picture 18 px right of the center line. Good: on it, or clearly off to one side.
+  const [solo] = await fires("lopsided", scene({ layers: [tile("solo", 738)] }));
+  assert.deepEqual([solo.fix.dx, solo.fix.auto], [-18, true]);
+  await silent("lopsided", scene({ layers: [tile("solo", 720)] }));
+  await silent("lopsided", scene({ layers: [tile("solo", 200)] }));
+  // Bad: a pair with one 12 px lower and the row 20 px left of center. Good: level and centered.
+  const pair = await fires("lopsided", scene({ layers: [tile("left", 420), tile("right", 980, 312)] }));
+  assert.deepEqual(pair.map((finding) => [finding.itemId, finding.fix.kind, finding.fix.dy ?? finding.fix.changes.map((change) => [change.itemId, change.dx])]),
+    [["right", "move", -12], ["left", "group", [["left", 20], ["right", 20]]]]);
+  await silent("lopsided", scene({ layers: [tile("left", 440), tile("right", 1000)] }));
+  // Bad: three tiles with gaps of 80 and 120 px. Good: 100 and 100.
+  const [gaps] = await fires("lopsided", scene({ layers: [tile("a", 140), tile("b", 700), tile("c", 1300)] }));
+  assert.deepEqual([gaps.itemId, gaps.fix.dx, gaps.measured], ["b", 20, "gaps of 80, 120px"]);
+  await silent("lopsided", scene({ layers: [tile("a", 140), tile("b", 720), tile("c", 1300)] }));
+  // Centered words 14 px off the line fire; left-aligned words are not judged against it.
+  const title = (props) => text("title", "Fresh bread", { textResize: "fixed", width: 1200, height: 100, x: 374, ...props });
+  // (Letters do not fill their own width, so the measured ink is a pixel off the box.)
+  assert.ok(Math.abs((await fires("lopsided", scene({ layers: [title({ textAlign: "center" })] })))[0].fix.dx + 14) <= 2);
+  await silent("lopsided", scene({ layers: [title({ textAlign: "center", x: 360 })] }));
+  await silent("lopsided", scene({ layers: [title({ textAlign: "left", x: 374 })] }));
+});
+
 test("accent_stripe: no thin stripe on the left edge of text", async () => {
   // Bad: an 8×100 stripe just left of the title. Good: the same accent as an underline.
   const title = text("title", "Our story", { x: 240, y: 400 });
@@ -2103,6 +2127,19 @@ test("crop_no_subject: a mark on a file with no faces counts only after a look; 
   assert.deepEqual((await cropRun("crop_no_subject", keeperMarked([45, 20, 20, 60]), null, keeperLooked)).findings, []);
   // A face found in the file: the mark counts as before, with no look.
   assert.deepEqual((await cropRun("crop_no_subject", keeperMarked([45, 20, 20, 60]), facesFound([45, 30, 10, 25]))).findings, []);
+});
+
+test("damaged_clip: a clip that shows a damaged part of its file is named; its clean part is quiet", async () => {
+  // The import found decoder errors around 4-5.5 s of the file, and the picture stops at 8 s of 10.
+  const damage = { errors: 3, first: "Invalid NAL unit size", spans: [{ start: 4, end: 5.5 }], endsAt: 8, stated: 10 };
+  const run = (play) => { const document = scene({ duration: 2, layers: [{ ...TALL_CROP, x: 0, y: 0, width: 1920, height: 1080, ...play }] }); return [document, { scene: document.scenes[0], mediaDamage: { [TALL_CROP.src]: damage } }]; };
+  // File 3-5 s from scene 0: the damage is on screen from 1 s.
+  const [glitch] = await fires("damaged_clip", ...run({ mediaOffset: 3, mediaDuration: 2 }));
+  assert.deepEqual([glitch.itemId, glitch.at, glitch.until, glitch.measured], ["keeper", 1, 2, "file 4-5 s on screen"]);
+  assert.match(glitch.message, /3 decode errors around 4-5\.5 s of the file \(first: Invalid NAL unit size\); the picture stops at 8 s of the 10 s the file states/);
+  // File 7-9 s: the picture stops at 8 s. File 1-3 s: clean.
+  assert.equal((await fires("damaged_clip", ...run({ mediaOffset: 7, mediaDuration: 2 })))[0].at, 1);
+  await silent("damaged_clip", ...run({ mediaOffset: 1, mediaDuration: 2 }));
 });
 
 test("source_cut: a layer whose shown span holds its file's cut or a shot's edge frames is named with the trim; a span inside one shot is quiet", async () => {

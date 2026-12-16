@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "concrete",
+  "name": "Concrete",
+  "tagline": "start from scratch.",
+  "placeholder": "describe the opening shot, tempo, or drop a clip...",
+  "cta": "Start",
+  "mode": "dark",
+  "dock": "tahoe-glass",
+  "alignment": "center",
+  "accent": "#8b9bb0",
+  "scrim": 0.22,
+  "video": "loop.mp4",
+  "poster": "poster.webp",
+  "hero": "hero.svg",
+  "author": "kino",
+  "builtin": true,
+  "easterEgg": false
+}

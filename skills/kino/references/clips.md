@@ -1,6 +1,11 @@
 # Found clips: cuts, edge frames and burned-in text
 
-Read before you place a found or scanned clip. These checks are facts: none blocks a render.
+Read before you place a found or scanned clip. These checks are facts: none but `damaged_clip` blocks a render.
+
+## Damaged files
+
+- A video import decodes the whole file once. When the decoder reports errors, or the picture stops before the length the file states, the import answer (and the media listing of that one file) adds a line: `damaged: 17 decode errors around 2.23-4.57 s of the file (first: ...)`. Look at those seconds (`look {mode:"source"}`), keep to the clean parts and tell the person; a clean copy of the file fixes it.
+- `check` names a `damaged_clip` (warning, the one check here that blocks a final render) for a video layer that shows a damaged part: the scene seconds and the file seconds. Move `mediaOffset` or trim `mediaDuration` to a clean part, or `replace_media` with a clean copy.
 
 ## Cuts and edge frames
 

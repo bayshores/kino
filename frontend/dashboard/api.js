@@ -189,3 +189,16 @@ export function librarySample(kind, name) {
 export function libraryStillUrl(kind, name) {
   return `/api/dashboard/library-still?${new URLSearchParams({ kind, name })}`;
 }
+
+/** Stage Theme packs (backend/stage-themes.mjs): list installed packs, registry, install, uninstall, and asset URLs. */
+export const listStageThemes = () => api("/stage-themes");
+export const stageThemeRegistry = () => api("/stage-themes/registry");
+export function stageThemeAssetUrl(id, file) {
+  return `/api/stage-themes/${encodeURIComponent(id)}/${encodeURIComponent(file)}`;
+}
+export const installStageThemeFolder = (folderPath) =>
+  api("/stage-themes/install-folder", { method: "POST", body: { path: folderPath } });
+export const installStageThemePack = (pack) =>
+  api("/stage-themes/install-pack", { method: "POST", body: pack });
+export const uninstallStageTheme = (id) =>
+  api(`/stage-themes/${encodeURIComponent(id)}`, { method: "DELETE" });

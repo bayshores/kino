@@ -27,10 +27,14 @@ import { CrewView } from "./crewPane.jsx";
 import { ToolIcon } from "./voice.jsx";
 import { Tooltip } from "./tooltip.jsx";
 
-/** The primary views, in tab order: [id, word]. Chat is the default view. */
-export const AGENT_VIEWS = [["chat", "Chat"], ["agent", "Activity"], ["checks", "Checks"], ["session", "Session"]];
-// Secondary views reachable from commands or "See" on a work step.
-const EXTRA_VIEWS = { log: "Edits", seen: "Looks", notes: "Notes" };
+/**
+ * The panel is one feed, "Last activity" (id chat: messages, the agent's calls, what waits for
+ * you). Its title is the first entry; the others are small chips at the right end of the title
+ * row that open their list in the same panel. [id, word].
+ */
+export const AGENT_VIEWS = [["chat", "Last activity"], ["checks", "Checks"], ["session", "Session"]];
+// Views with no chip until they are open: reached from commands or "See" on a work step.
+const EXTRA_VIEWS = { agent: "Calls", log: "Edits", seen: "Looks", notes: "Notes" };
 
 /**
  * One call in the agent's log, as a sentence after its tool's icon; hovering it shows "See" (its
@@ -206,7 +210,9 @@ export const AgentPane = memo(function AgentPane({ data, agent, still, now, view
   const shownAgent = crewMode ? null : agent;
   const color = shownAgent?.color ?? undefined;
   const activeView = view;
-  const shown = EXTRA_VIEWS[activeView] ? [...AGENT_VIEWS, [activeView, EXTRA_VIEWS[activeView]]] : AGENT_VIEWS;
+  // A crew keeps its chip (hold and stop per agent live there); other extra views only while open.
+  const extra = crewMode ? "agent" : EXTRA_VIEWS[activeView] ? activeView : null;
+  const shown = extra ? [...AGENT_VIEWS, [extra, EXTRA_VIEWS[extra]]] : AGENT_VIEWS;
   // Count items needing attention for the Chat badge.
   const forYou = notesForYou(data.agent?.notes, data.agent?.stopped);
   const checkCount = (checks?.data?.errors ?? 0) + (checks?.data?.warnings ?? 0);
@@ -380,7 +386,7 @@ export const AgentPane = memo(function AgentPane({ data, agent, still, now, view
       <div className="view-tabs" role="tablist" aria-label="Agent pane views" ref={tabsRef} onKeyDown={onTabKey}>
         {shown.map(([id, word]) => (
           <button key={id} type="button" role="tab" id={`tab-${id}`} aria-controls={`panel-${id}`} aria-selected={activeView === id} tabIndex={activeView === id ? 0 : -1}
-            className="tb view-tab" onClick={() => onView(id)}>
+            className={`tb view-tab ${id === "chat" ? "view-title" : "view-chip"}`} onClick={() => onView(id)}>
             {id === "agent" && crewMode ? "Crew" : word}
             {id === "session" && needs ? <span className="tab-count urgent" aria-label={`, ${needs} waiting for you`}>{needs}</span> : null}
             {id === "chat" && forYou ? <span className="tab-count urgent" aria-label={`, ${forYou} for you`}>{forYou}</span> : null}

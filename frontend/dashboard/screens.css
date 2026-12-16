@@ -114,6 +114,10 @@
 .proj-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 28px 16px; }
 @keyframes proj-card-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .proj-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 8px; align-items: start; min-width: 0; }
+/* A folder's name starts a new line of cards: its videos follow it. */
+.proj-folder { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 10px; padding-top: 16px; margin-bottom: -12px; border-top: 1px solid var(--line-soft); }
+.proj-folder h3 { margin: 0; font-size: 15px; font-weight: 700; color: var(--fg0); }
+.proj-folder-count { font-size: 12px; color: var(--fg1); }
 .proj-row, .proj-new { animation: proj-card-in 220ms var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)) backwards; }
 .proj-list > :nth-child(1) { animation-delay: 0ms; }
 .proj-list > :nth-child(2) { animation-delay: 25ms; }

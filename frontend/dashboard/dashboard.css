@@ -54,6 +54,7 @@
   --ease-in: var(--ease-exit);
   --ease-big: var(--ease-move);
 
+  position: relative;
   font-family: var(--sans);
   font-size: 14px;
   line-height: 1.45;
@@ -65,6 +66,12 @@
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto auto;
   overflow: hidden;
+}
+.dash:not(.phone):not(.has-recovery):has(> .topline.is-first-open) {
+  grid-template-rows: minmax(0, 1fr);
+}
+.dash:not(.phone):not(.has-recovery):has(> .topline.is-first-open) > .bottomline {
+  display: none;
 }
 .dash.has-recovery {
   grid-template-rows: auto auto minmax(0, 1fr) auto auto;
@@ -176,29 +183,90 @@
 .menu-item[aria-checked="false"]::before { content: "  " / ""; white-space: pre; }
 .menu-sep { border: 0; border-top: 1px solid var(--line-soft); margin: 4px 2px; }
 
-/* ---- top line (52 px) ---------------------------------------------------------------- */
+/* ---- top line (52 px, macOS Tahoe frosted glass capsules) ---------------------------- */
 .topline {
-  position: relative; display: flex; align-items: center; height: 52px; gap: 10px; padding: 0 var(--gutter);
+  --tahoe-glass-bg: rgba(24, 26, 32, 0.56);
+  --tahoe-glass-border: rgba(255, 255, 255, 0.12);
+  --tahoe-glass-hover: rgba(255, 255, 255, 0.10);
+  --tahoe-glass-active: rgba(255, 255, 255, 0.15);
+  --tahoe-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 4px 16px rgba(0, 0, 0, 0.24);
+  --tahoe-chip-bg: rgba(255, 255, 255, 0.08);
+  position: relative; z-index: 20; display: flex; align-items: center; height: 52px; gap: 10px; padding: 0 12px;
   white-space: nowrap; overflow: hidden; background: var(--bg0);
 }
-.topline .title { display: flex; align-items: center; gap: 14px; flex: 0 1 auto; min-width: 112px; max-width: none; }
+:root[data-theme="light"] .dash .topline {
+  --tahoe-glass-bg: rgba(255, 255, 255, 0.74);
+  --tahoe-glass-border: rgba(18, 18, 18, 0.10);
+  --tahoe-glass-hover: rgba(18, 18, 18, 0.06);
+  --tahoe-glass-active: rgba(18, 18, 18, 0.11);
+  --tahoe-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 4px 16px rgba(0, 0, 0, 0.06);
+  --tahoe-chip-bg: rgba(18, 18, 18, 0.06);
+}
+.dash:not(.phone):not(.has-recovery) .topline.is-first-open {
+  position: absolute; top: 0; left: 0; right: 0;
+  background: transparent;
+}
+
+.tahoe-traffic-capsule {
+  display: none;
+  position: absolute; left: 9px; top: 9px; width: 70px; height: 34px; border-radius: 999px;
+  background: var(--tahoe-glass-bg);
+  border: 1px solid var(--tahoe-glass-border);
+  box-shadow: var(--tahoe-glass-shadow);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  pointer-events: none;
+  -webkit-app-region: no-drag;
+}
+
+.tahoe-capsule {
+  display: inline-flex; align-items: center; flex: none;
+  height: 34px; border-radius: 999px;
+  background: var(--tahoe-glass-bg);
+  border: 1px solid var(--tahoe-glass-border);
+  box-shadow: var(--tahoe-glass-shadow);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  -webkit-app-region: no-drag;
+}
+.tahoe-brand-capsule {
+  flex: 0 1 auto; min-width: 0; max-width: 100%;
+  padding: 0 2px 0 14px; gap: 10px;
+}
+.tahoe-brand-capsule:not(:has(.project-name)) { padding-right: 12px; }
+.tahoe-util-capsule { padding: 0 1px; gap: 2px; }
+.tahoe-mark { display: block; flex: none; }
+
+.topline .title { display: flex; align-items: center; gap: 10px; flex: 0 1 auto; min-width: 0; max-width: none; }
 .topline:has(.topbar:empty) .title { max-width: none; }
+.topline .brand-group { display: inline-flex; align-items: center; gap: 8px; flex: none; }
 .topline .brand {
   all: unset; flex: none; cursor: pointer; color: var(--fg0);
-  font-size: 20px; font-weight: 800; letter-spacing: -0.02em; line-height: 1;
+  font-size: 14.5px; font-weight: 800; letter-spacing: -0.025em; line-height: 1;
+  -webkit-app-region: no-drag;
 }
-.topline .brand:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+.topline .brand:focus-visible { outline: var(--focus-ring); outline-offset: 3px; border-radius: 4px; }
+.topline .brand-release {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  height: 20px; padding: 0 7px; border: 0; border-radius: 999px; background: var(--tahoe-chip-bg);
+  font-family: var(--sans); font-size: 11px; line-height: 1; font-variant-numeric: tabular-nums;
+  color: var(--fg-mid); user-select: none;
+}
+.topline .brand-release-stage { color: var(--fg0); font-weight: 600; }
+.topline .brand-release-ver { color: var(--fg1); font-weight: 500; }
 .topline .project-name {
-  all: unset; box-sizing: border-box; height: 34px; padding: 0 8px; display: inline-flex; align-items: center; gap: 6px; line-height: 34px; color: var(--fg1); min-width: 98px; max-width: 100%;
+  all: unset; box-sizing: border-box; height: 32px; padding: 0 10px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 6px; line-height: 32px;
+  font-size: 13px; font-weight: 500; color: var(--fg-mid); min-width: 72px; max-width: 240px;
   cursor: pointer; -webkit-app-region: no-drag;
   transition: color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter);
 }
-.topline .project-name .project-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 64px; }
-.topline .project-name .icon { width: 12px; height: 12px; flex: none; color: var(--fg2); transition: transform var(--t-fast) var(--ease-enter), color var(--t-fast) var(--ease-enter); }
-.topline .project-name:hover, .topline .project-name.current, .topline .project-name.open { color: var(--fg0); background: var(--bg1); }
+.topline .project-name .project-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 48px; }
+.topline .project-name .icon { width: 10px; height: 10px; flex: none; color: var(--fg1); transition: transform var(--t-fast) var(--ease-enter), color var(--t-fast) var(--ease-enter); }
+.topline .project-name:hover, .topline .project-name.current, .topline .project-name.open { color: var(--fg0); background: var(--tahoe-glass-hover); }
 .topline .project-name:hover .icon, .topline .project-name.open .icon { color: var(--fg0); }
 .topline .project-name.open .icon { transform: rotate(180deg); }
-.topline .project-name.current { font-weight: 700; }
+.topline .project-name.current { font-weight: 600; }
 .topline .project-name:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 
 .project-switcher-menu {
@@ -237,15 +305,32 @@
 .needs-chip .chip-answer { flex: none; height: 26px; padding: 0 12px; background: var(--yellow); color: var(--on-yellow); font-weight: 700; }
 .needs-chip .chip-answer:hover { background: color-mix(in srgb, var(--yellow) 86%, #fff); }
 
-.top-right { display: flex; align-items: center; gap: 4px; flex: none; margin-left: auto; }
+.top-right { display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
 .top-right .top-button {
-  display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; color: var(--fg-mid); font-weight: 500;
+  display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 11px; border-radius: 999px;
+  color: var(--fg-mid); font-weight: 500;
   transition: color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter), transform var(--t-fast) var(--ease-enter);
 }
 .top-right .top-button .icon { width: 16px; height: 16px; }
-.top-right .top-button:hover:not(:disabled) { color: var(--fg0); background: var(--bg1); }
+.top-right .top-button:hover:not(:disabled) { color: var(--fg0); background: var(--tahoe-glass-hover); }
 .top-right .top-button:active:not(:disabled) { transform: scale(0.96); }
-.top-right .top-button.icon-only { width: 36px; padding: 0; justify-content: center; }
+.top-right .top-button.icon-only { width: 34px; padding: 0; justify-content: center; }
+
+.top-right .tahoe-util-capsule .top-button { height: 32px; border-radius: 999px; }
+.top-right .tahoe-util-capsule .top-button.icon-only { width: 32px; height: 32px; padding: 0; }
+.top-right .tahoe-util-capsule .top-button:hover:not(:disabled) { color: var(--fg0); background: var(--tahoe-glass-hover); }
+.top-right .tahoe-util-capsule .tahoe-settings-btn.current { color: var(--fg0); background: var(--tahoe-glass-active); }
+.top-right .tahoe-edition-pill {
+  padding: 0 11px; gap: 7px; font-size: 12.5px; font-weight: 500; color: var(--fg-mid);
+}
+.top-right .tahoe-edition-pill:active:not(:disabled) { transform: scale(0.97); }
+.top-right .tahoe-edition-name {
+  max-width: 148px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.top-right .tahoe-edition-mark { color: var(--fg1); transition: color var(--t-fast) var(--ease-enter), transform var(--t-fast) var(--ease-enter); }
+.top-right .tahoe-edition-pill:hover .tahoe-edition-mark { color: var(--fg0); }
+.top-right .theme-switch .tahoe-theme-mark { transition: transform 320ms var(--ease-move); }
+.top-right .theme-switch[aria-pressed="true"] .tahoe-theme-mark { transform: rotate(180deg); }
 
 .top-right .top-button.mcp-badge {
   min-height: 32px; height: 34px; padding: 0 10px; gap: 7px;
@@ -263,15 +348,20 @@
 
 .top-right .top-button.held { background: var(--yellow); color: var(--on-yellow); font-weight: 700; }
 .top-right .top-button.held:hover { background: color-mix(in srgb, var(--yellow) 86%, #fff); color: var(--on-yellow); }
+.top-right .top-button.update-chip {
+  height: 34px; padding: 0 10px; border: 1px solid var(--line); background: var(--bg1); color: var(--fg0);
+  font-size: 13px; font-weight: 600;
+}
+.top-right .top-button.update-chip:hover { background: var(--bg2); border-color: var(--fg1); color: var(--fg0); }
+.top-right .top-button.update-chip.is-ready { background: var(--yellow); border-color: var(--yellow); color: var(--on-yellow); font-weight: 700; }
+.top-right .top-button.update-chip.is-ready:hover { background: color-mix(in srgb, var(--yellow) 86%, #fff); color: var(--on-yellow); }
 .top-right .top-button.recording { background: var(--rec); color: #fff; font-weight: 700; }
 .top-right .top-button.recording:hover { background: color-mix(in srgb, var(--rec) 86%, #000); color: #fff; }
 .top-right .rec-time { font-family: var(--mono-ui); font-weight: 500; font-variant-numeric: tabular-nums; }
 .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: rec-breathe 1.6s ease-in-out infinite; }
 @keyframes rec-breathe { 50% { opacity: 0.35; } }
-.top-right .theme-switch .icon { transition: transform 400ms var(--ease-move); }
-.top-right .theme-switch[aria-pressed="true"] .icon { transform: rotate(90deg); }
 
-.render-split { display: flex; height: 34px; margin-left: 12px; background: var(--solid); transition: transform var(--t-fast) var(--ease-enter); }
+.render-split { display: flex; height: 34px; margin-left: 6px; border-radius: 999px; overflow: hidden; background: var(--solid); transition: transform var(--t-fast) var(--ease-enter); }
 .render-split:active { transform: scale(0.98); }
 .render-split .tb { border-radius: 0; color: var(--on-solid); font-weight: 700; transition: background-color var(--t-fast) var(--ease-enter), color var(--t-fast) var(--ease-enter); }
 .render-split .tb:hover:not(:disabled) { background: color-mix(in srgb, var(--solid) 86%, var(--bg0)); }
@@ -291,16 +381,20 @@
 .top-right .follow.on:hover { background: var(--bg1); }
 .top-right .follow.on .follow-box { border-color: var(--yellow); background: var(--yellow); color: var(--on-yellow); }
 .top-right .follow .follow-box .ui-icon { width: 11px; height: 11px; stroke-width: 2; }
-.top-right :is(.history-toggle, .timeline-toggle).on { color: var(--fg0); background: var(--bg2); box-shadow: inset 0 -2px 0 var(--accent); }
-.top-right :is(.history-toggle, .timeline-toggle).on:hover { background: color-mix(in srgb, var(--bg2) 86%, var(--fg0)); }
+.top-right :is(.history-toggle, .timeline-toggle).on { color: var(--fg0); background: var(--tahoe-glass-active); box-shadow: inset 0 0 0 1px var(--tahoe-glass-border); }
+.top-right :is(.history-toggle, .timeline-toggle).on:hover { background: var(--tahoe-glass-hover); }
 .top-right .history-toggle:disabled { opacity: 0.45; cursor: default; }
 
 .topline .back-stage {
-  display: inline-flex; align-items: center; gap: 8px; flex: none; height: 34px; padding: 0 10px; color: var(--fg-mid); font-weight: 500;
+  display: inline-flex; align-items: center; gap: 7px; flex: none; height: 34px; padding: 0 12px; border-radius: 999px;
+  color: var(--fg-mid); font-size: 13px; font-weight: 500;
+  background: var(--tahoe-glass-bg); border: 1px solid var(--tahoe-glass-border); box-shadow: var(--tahoe-glass-shadow);
+  backdrop-filter: blur(20px) saturate(150%); -webkit-backdrop-filter: blur(20px) saturate(150%);
+  -webkit-app-region: no-drag;
   transition: color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter), transform var(--t-fast) var(--ease-enter);
 }
-.topline .back-stage:hover { color: var(--fg0); background: var(--bg1); }
-.topline .back-stage .ui-icon { width: 16px; height: 16px; }
+.topline .back-stage:hover { color: var(--fg0); background: var(--tahoe-glass-hover); }
+.topline .back-stage .ui-icon { width: 15px; height: 15px; }
 .dash .dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .topbar .message { display: inline-flex; align-items: center; gap: 10px; flex: 1 1 auto; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0; z-index: 1; animation: rise-in var(--t-panel) var(--ease-enter) both; }
 .topbar .message > span:first-child { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -508,10 +602,11 @@
 /* ---- compact desktop topbar responsive breakpoints ----------------------------------- */
 @media (max-width: 1099px) {
   .dash:not(.phone) .topline { gap: 6px; }
-  .dash:not(.phone) .topline .title { gap: 10px; }
-  .dash:not(.phone) .top-right { gap: 3px; }
-  .dash:not(.phone) .top-right .top-button { padding: 0 7px; gap: 5px; }
-  .dash:not(.phone) .top-right .top-button.icon-only { width: 34px; padding: 0; }
+  .dash:not(.phone) .topline .title { gap: 8px; }
+  .dash:not(.phone) .top-right { gap: 4px; }
+  .dash:not(.phone) .top-right .top-button { padding: 0 8px; gap: 5px; }
+  .dash:not(.phone) .top-right .top-button.icon-only { width: 32px; padding: 0; }
+  .dash:not(.phone) .top-right .tahoe-edition-pill { padding: 0 9px; gap: 6px; }
   .dash:not(.phone) .top-right .top-button.mcp-badge { padding: 0 8px; gap: 5px; }
   .dash:not(.phone) .top-right .mcp-app-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .dash:not(.phone) .render-split { margin-left: 4px; }
@@ -521,11 +616,16 @@
   .dash:not(.phone) .topbar .message:not(.err):not(:has(.message-undo)) { display: none; }
 }
 @media (max-width: 899px) {
-  .dash:not(.phone) .topline { padding: 0 14px; gap: 6px; }
-  .dash:not(.phone) .topline .title { gap: 8px; }
-  .dash:not(.phone) .topline .project-name { padding: 0 6px; gap: 4px; }
-  .dash:not(.phone) .top-right { gap: 2px; }
+  .dash:not(.phone) .topline { padding: 0 12px; gap: 6px; }
+  .dash:not(.phone) .topline .title { gap: 6px; }
+  .dash:not(.phone) .topline .tahoe-brand-capsule { padding: 0 2px 0 11px; gap: 6px; }
+  .dash:not(.phone) .topline .brand-group { gap: 6px; }
+  .dash:not(.phone) .topline .brand-release { padding: 0 5px; gap: 3px; font-size: 10px; height: 18px; }
+  .dash:not(.phone) .topline .project-name { padding: 0 8px; gap: 4px; min-width: 56px; }
+  .dash:not(.phone) .topline .project-name .project-name-text { min-width: 32px; }
+  .dash:not(.phone) .top-right { gap: 4px; }
   .dash:not(.phone) .top-right .top-button.icon-only { width: 32px; padding: 0; }
+  .dash:not(.phone) .top-right .tahoe-edition-name { max-width: 108px; }
   .dash:not(.phone) .top-right .top-button.mcp-badge { padding: 0 7px; gap: 5px; font-size: 12px; }
   .dash:not(.phone) .top-right .top-button.follow { padding: 0 7px; gap: 5px; font-size: 12px; }
   .dash:not(.phone) .topline .tab-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -535,6 +635,14 @@
   .dash:not(.phone) .render-split .render-more { padding: 0 6px 0 4px; }
   .phone .topline .tab-word { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
 }
+@media (max-width: 520px) {
+  .topline .brand-release { display: none; }
+}
+.phone .topline .tahoe-traffic-capsule { display: none; }
+.phone .topline .tahoe-capsule { height: auto; min-height: 36px; }
+.phone .topline .tahoe-brand-capsule { padding: 0 4px 0 12px; }
+.phone .topline .tahoe-util-capsule { border: 0; background: transparent; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; padding: 0; flex: 0 0 auto; }
+.phone .top-right .tahoe-util-capsule .top-button.icon-only { width: 44px; height: 44px; }
 
 /* ---- theme switch view transition and macOS title bar -------------------------------- */
 :root[data-theme-switch]::view-transition-old(root), :root[data-theme-switch]::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
@@ -544,14 +652,16 @@
   to { clip-path: circle(var(--theme-r, 150%) at var(--theme-x, 50%) var(--theme-y, 0%)); }
 }
 
-html.mac-titlebar .dash .topline { padding-left: 90px; -webkit-app-region: drag; }
+html.mac-titlebar .dash .topline { padding-left: 89px; -webkit-app-region: drag; }
+html.mac-titlebar:not(.full-screen) .dash:not(.phone) .tahoe-traffic-capsule { display: block; }
 @media (max-width: 899px) {
-  html.mac-titlebar .dash:not(.phone) .topline { padding-left: 84px; padding-right: 14px; }
+  html.mac-titlebar .dash:not(.phone) .topline { padding-left: 86px; padding-right: 12px; }
 }
 html.mac-titlebar .dash.phone .topline { min-height: 52px; }
-html.mac-titlebar .dash .topline :is(button, a, input, select, textarea, [role="button"], [tabindex]) { -webkit-app-region: no-drag; }
+html.mac-titlebar .dash .topline :is(.tahoe-capsule, .tahoe-pill-btn, button, a, input, select, textarea, [role="button"], [tabindex]) { -webkit-app-region: no-drag; }
 html.mac-titlebar .dash > main.screen:first-child { padding-top: 52px; }
-html.mac-titlebar.full-screen .dash .topline { padding-left: var(--gutter); }
+html.mac-titlebar.full-screen .dash .topline { padding-left: 12px; }
+html.mac-titlebar.full-screen .dash .tahoe-traffic-capsule { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .dash *, .dash *::before, .dash *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }

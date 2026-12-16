@@ -28,13 +28,21 @@ import { writeMediaRecord } from "./media-records.mjs";
 import { REMUX_MIMES } from "./media-remux.mjs";
 import { getMp4Encoders } from "./mp4-encoders.mjs";
 import { shotFilters } from "./shot-detection.mjs";
+import {
+  fetchStageThemeRegistry,
+  installStageThemeFromFolder,
+  installStageThemeFromPack,
+  listStageThemes,
+  sendStageThemeAsset,
+  uninstallStageTheme,
+} from "./stage-themes.mjs";
 import { makeTempFolder, removeTempFolder } from "./temp-folders.mjs";
 
 const COMMENT_BODY_LIMIT = 64 * 1024;
 const OWNER_SESSIONS_KEPT = 64;
 
 export function createApiRoutes({
-  root, host, publicOrigin, getPort, store, shares, fontCatalog, bundledFontRegistry, mediaRoot,
+  root, dataRoot, host, publicOrigin, getPort, store, shares, fontCatalog, bundledFontRegistry, mediaRoot,
   media, projectWrites, collaboration, dashboard, dashboardRoutes, agentService,
   exportBatches, exportProgress, activeExports, audioPeaks, mediaPosters, ownerSessions,
   machineSettings, videoDefaults, noteRender,
@@ -455,6 +463,41 @@ export function createApiRoutes({
     if (parts[1] === "dashboard") {
       requireOwner(access);
       return await dashboardRoutes.handle(req, res, url, parts);
+    }
+    if (parts[1] === "stage-themes") {
+      requireOwner(access);
+      const stageDataDir = dataRoot ?? path.dirname(mediaRoot);
+      if (parts.length === 2 && method === "GET") {
+        return json(res, 200, { themes: await listStageThemes(stageDataDir) });
+      }
+      if (parts.length === 3 && parts[2] === "registry" && method === "GET") {
+        return json(res, 200, await fetchStageThemeRegistry());
+      }
+      if (parts.length === 3 && parts[2] === "install-folder" && method === "POST") {
+        const input = requireOnlyFields(await body(req, 16 * 1024), ["path"], "Stage theme folder install");
+        return json(res, 201, { theme: await installStageThemeFromFolder(stageDataDir, input.path) });
+      }
+      if (parts.length === 3 && parts[2] === "install-pack" && method === "POST") {
+        const input = requireOnlyFields(await body(req, 16 * 1024), ["id", "repo", "tag", "path"], "Stage theme pack install");
+        return json(res, 201, { theme: await installStageThemeFromPack(stageDataDir, input) });
+      }
+      if (parts.length === 3 && method === "DELETE") {
+        let id;
+        try { id = decodeURIComponent(parts[2]); } catch { throw httpError(400, "Invalid stage theme id."); }
+        return json(res, 200, await uninstallStageTheme(stageDataDir, id));
+      }
+      if (parts.length === 4 && ["GET", "HEAD"].includes(method)) {
+        let id;
+        let file;
+        try {
+          id = decodeURIComponent(parts[2]);
+          file = decodeURIComponent(parts[3]);
+        } catch {
+          throw httpError(400, "Invalid stage theme URL.");
+        }
+        return await sendStageThemeAsset(req, res, stageDataDir, id, file);
+      }
+      return json(res, 404, { error: "This stage theme endpoint could not be found." });
     }
     if (parts[1] === "agent" && parts.length === 3 && parts[2] === "tools" && method === "GET") {
       requireOwner(access);

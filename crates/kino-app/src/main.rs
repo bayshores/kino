@@ -1,0 +1,573 @@
+//! Unified single binary for kino (`kino-app`):
+//! - `--snapshot <dir|file.png> [--theme dark|light|both] [--matrix]`: focus-free offscreen
+//!   Metal PNG capture for visual verification.
+//! - CLI subcommands (`mcp`, `serve`, `setup`, `doctor`, `watch`, `version`, `--help`) and
+//!   all 10 agent verbs (`status`, `edit`, `check`, `inspect`, `look`, `render`, `notes`,
+//!   `library`, `project`, `history`): delegates directly to `kino_cli::run_argv`.
+//! - No subcommand: launches the native macOS GPUI desktop app with bundled fonts,
+//!   in-process `AgentService`, background loopback `kino-server`, and macOS `NSWorkspace`
+//!   accessibility integration (Reduce Motion / Reduce Transparency).
+
+mod dispatch;
+mod runtime;
+
+use std::fs;
+use std::sync::Arc;
+
+use gpui::{
+    App, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, point,
+    prelude::*, px, size,
+};
+use kino_platform::{InstanceLock, parse_desktop_link, set_dock_badge, sync_gpui_reduce_motion};
+use kino_ui::live_bridge::build_clean_empty_state;
+use kino_ui::{
+    AppScreen, AppState, DockLayout, DrawerTab, Geometry, GoProjects, GoSettings, GoStudioLibrary,
+    GoStudioReferences, GoYourVideo, KinoWorkspaceView, OpenPalette, OverlayState, SettingsSection,
+    StageMode, StartRender, StepBack, StepForward, StudioTab, ThemeMode, ThemePreference,
+    ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
+    UndoTurn, capture_workspace_png, register_bundled_fonts, register_workspace_keybindings,
+};
+
+actions!(kino_app, [QuitApp]);
+
+struct DesktopSessionGuard {
+    _instance_lock: Option<InstanceLock>,
+    _runtime: Option<Arc<DesktopRuntime>>,
+}
+
+impl gpui::Global for DesktopSessionGuard {}
+
+use crate::dispatch::{DesktopOptions, LaunchMode, SnapshotOptions, parse_launch_mode};
+use crate::runtime::DesktopRuntime;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mode = match parse_launch_mode(&args) {
+        Ok(mode) => mode,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(2);
+        }
+    };
+
+    match mode {
+        LaunchMode::Cli(cli_args) => run_cli(&cli_args),
+        LaunchMode::Snapshot(opts) => run_snapshot(opts),
+        LaunchMode::Desktop(opts) => run_desktop(opts),
+    }
+}
+
+fn run_cli(args: &[String]) {
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("Failed to start async runtime: {err}");
+            std::process::exit(1);
+        }
+    };
+    let code = rt.block_on(kino_cli::run_argv(args));
+    if code != 0 {
+        std::process::exit(code);
+    }
+}
+
+fn run_snapshot(opts: SnapshotOptions) {
+    if let Some(script_path) = &opts.drive {
+        return run_drive(&opts, script_path);
+    }
+    let is_single_png = !opts.matrix
+        && opts
+            .output
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+
+    if is_single_png {
+        let theme_mode = opts
+            .theme
+            .modes()
+            .into_iter()
+            .next()
+            .unwrap_or(ThemeMode::Dark);
+        let mut state = build_fixture(opts.fixture.as_deref().unwrap_or("populated"));
+        state.settings.theme_mode = theme_mode;
+        state.settings.theme_preference = match theme_mode {
+            ThemeMode::Dark => ThemePreference::Dark,
+            ThemeMode::Light => ThemePreference::Light,
+        };
+        match capture_workspace_png(
+            state,
+            opts.width.round() as u32,
+            opts.height.round() as u32,
+            &opts.output,
+        ) {
+            Ok(()) => {
+                println!(
+                    "snapshot saved: {} ({}x{}, {})",
+                    opts.output.display(),
+                    opts.width.round() as u32,
+                    opts.height.round() as u32,
+                    theme_mode.label()
+                );
+                return;
+            }
+            Err(err) => {
+                eprintln!("snapshot failed: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if let Err(err) = fs::create_dir_all(&opts.output) {
+        eprintln!("create snapshot directory failed: {err}");
+        std::process::exit(1);
+    }
+
+    let modes = if opts.matrix {
+        vec![ThemeMode::Dark, ThemeMode::Light]
+    } else {
+        opts.theme.modes()
+    };
+
+    let jobs = build_snapshot_jobs(&opts, &modes);
+    for (filename, state, w, h) in jobs {
+        let path = opts.output.join(&filename);
+        if let Err(err) = capture_workspace_png(state, w, h, &path) {
+            eprintln!("snapshot failed ({}): {err}", path.display());
+            std::process::exit(1);
+        }
+        println!("snapshot saved: {} ({w}x{h})", path.display());
+    }
+}
+
+/// Plays an interaction script offscreen and saves its frames into the snapshot folder.
+fn run_drive(opts: &SnapshotOptions, script_path: &std::path::Path) {
+    let fail = |message: String| -> ! {
+        eprintln!("drive failed: {message}");
+        std::process::exit(1);
+    };
+    let source = fs::read_to_string(script_path).unwrap_or_else(|err| fail(err.to_string()));
+    let steps = kino_ui::parse_drive_script(&source).unwrap_or_else(|err| fail(err));
+    let theme_mode = opts
+        .theme
+        .modes()
+        .into_iter()
+        .next()
+        .unwrap_or(ThemeMode::Dark);
+    // With --data-dir the script plays on that folder's real videos through the engine link.
+    let runtime = opts
+        .data_dir
+        .clone()
+        .map(|dir| DesktopRuntime::start_offscreen(dir).unwrap_or_else(|err| fail(err)));
+    let (mut state, active_doc) = match &runtime {
+        Some(rt) => rt.build_initial_state(Default::default(), Some(theme_mode)),
+        None => (
+            build_fixture(opts.fixture.as_deref().unwrap_or("populated")),
+            None,
+        ),
+    };
+    state.settings.theme_mode = theme_mode;
+    state.settings.theme_preference = match theme_mode {
+        ThemeMode::Dark => ThemePreference::Dark,
+        ThemeMode::Light => ThemePreference::Light,
+    };
+    let bridge = runtime.as_ref().map(|rt| rt.live_bridge.clone());
+    let played = kino_ui::drive_workspace_with(
+        state,
+        opts.width,
+        opts.height,
+        &steps,
+        &opts.output,
+        move |view, cx| {
+            if let Some(doc) = active_doc {
+                view.set_active_document(doc);
+            }
+            if let Some(bridge) = bridge {
+                view.attach_live_bridge(bridge, cx);
+            }
+        },
+    );
+    match played {
+        Ok(files) => println!(
+            "drive saved {} frames in {}",
+            files.len(),
+            opts.output.display()
+        ),
+        Err(err) => fail(err),
+    }
+}
+
+fn build_fixture(name: &str) -> AppState {
+    match name.to_ascii_lowercase().as_str() {
+        "empty" | "empty-1s" => AppState::demo_empty_1s(),
+        "new" | "new-video" => AppState::demo_new_video(DockLayout::TahoeGlass),
+        "decision" | "try" => AppState::demo_decision_try(),
+        "reference" | "sound" => AppState::demo_reference_sound(),
+        "storyboard" => {
+            let mut s = AppState::demo_populated();
+            s.stage_mode = StageMode::Storyboard;
+            s
+        }
+        "projects" => {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::Projects;
+            s
+        }
+        "studio" | "library" => {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::Studio(StudioTab::Library);
+            s
+        }
+        "references" => {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::Studio(StudioTab::References);
+            s
+        }
+        "settings" => {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::Settings(SettingsSection::Appearance);
+            s
+        }
+        _ => AppState::demo_populated(),
+    }
+}
+
+fn build_snapshot_jobs(
+    opts: &SnapshotOptions,
+    modes: &[ThemeMode],
+) -> Vec<(String, AppState, u32, u32)> {
+    let mut jobs: Vec<(String, AppState, u32, u32)> = Vec::new();
+
+    for &mode in modes {
+        let tag = mode.label().to_ascii_lowercase();
+        let with_mode = |mut s: AppState| {
+            s.settings.theme_mode = mode;
+            s.settings.theme_preference = match mode {
+                ThemeMode::Dark => ThemePreference::Dark,
+                ThemeMode::Light => ThemePreference::Light,
+            };
+            s
+        };
+
+        // Core breakpoints on populated Live stage
+        jobs.push((
+            format!("live-wide-1440-{tag}.png"),
+            with_mode(AppState::demo_populated()),
+            1440,
+            900,
+        ));
+        jobs.push((
+            format!("live-wide-1160-{tag}.png"),
+            with_mode(AppState::demo_populated()),
+            1160,
+            760,
+        ));
+        jobs.push((
+            format!("live-medium-900-{tag}.png"),
+            with_mode(AppState::demo_populated()),
+            900,
+            700,
+        ));
+        jobs.push((
+            format!("live-narrow-640-{tag}.png"),
+            with_mode(AppState::demo_populated()),
+            640,
+            900,
+        ));
+
+        // Morphing Stage modes
+        jobs.push((
+            format!("new-video-{tag}.png"),
+            with_mode(AppState::demo_new_video(DockLayout::TahoeGlass)),
+            1280,
+            800,
+        ));
+        jobs.push((
+            format!("decision-try-{tag}.png"),
+            with_mode(AppState::demo_decision_try()),
+            1280,
+            800,
+        ));
+        jobs.push((
+            format!("reference-sound-{tag}.png"),
+            with_mode(AppState::demo_reference_sound()),
+            1280,
+            800,
+        ));
+
+        // 3 Secondary Screens
+        let mut projects = AppState::demo_populated();
+        projects.screen = AppScreen::Projects;
+        jobs.push((
+            format!("projects-{tag}.png"),
+            with_mode(projects),
+            1280,
+            800,
+        ));
+
+        let mut studio = AppState::demo_populated();
+        studio.screen = AppScreen::Studio(StudioTab::Library);
+        jobs.push((format!("studio-{tag}.png"), with_mode(studio), 1280, 800));
+
+        let mut settings = AppState::demo_populated();
+        settings.screen = AppScreen::Settings(SettingsSection::Appearance);
+        jobs.push((
+            format!("settings-{tag}.png"),
+            with_mode(settings),
+            1280,
+            800,
+        ));
+
+        if opts.matrix {
+            // Empty 1-second project + Drawer tabs + Storyboard + Overlays
+            jobs.push((
+                format!("live-empty-1160-{tag}.png"),
+                with_mode(AppState::demo_empty_1s()),
+                1160,
+                760,
+            ));
+
+            let mut activity = AppState::demo_populated();
+            activity.drawer_tab = DrawerTab::Activity;
+            jobs.push((
+                format!("drawer-activity-{tag}.png"),
+                with_mode(activity),
+                1280,
+                800,
+            ));
+
+            let mut project_tab = AppState::demo_populated();
+            project_tab.drawer_tab = DrawerTab::Project;
+            jobs.push((
+                format!("drawer-project-{tag}.png"),
+                with_mode(project_tab),
+                1280,
+                800,
+            ));
+
+            let mut storyboard = AppState::demo_populated();
+            storyboard.stage_mode = StageMode::Storyboard;
+            jobs.push((
+                format!("storyboard-{tag}.png"),
+                with_mode(storyboard),
+                1280,
+                800,
+            ));
+
+            let mut palette = AppState::demo_populated();
+            palette.overlay = OverlayState::Palette {
+                query: String::new(),
+            };
+            jobs.push((
+                format!("overlay-palette-{tag}.png"),
+                with_mode(palette),
+                1280,
+                800,
+            ));
+        }
+    }
+
+    jobs
+}
+
+fn build_app_menus() -> Vec<Menu> {
+    vec![
+        Menu {
+            name: "kino".into(),
+            items: vec![
+                MenuItem::action("Settings...", GoSettings),
+                MenuItem::separator(),
+                MenuItem::action("Quit kino", QuitApp),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "File".into(),
+            items: vec![
+                MenuItem::action("All Projects", GoProjects),
+                MenuItem::separator(),
+                MenuItem::action("Render / Export", StartRender),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Edit".into(),
+            items: vec![
+                MenuItem::action("Undo Last Edit", UndoTurn),
+                MenuItem::separator(),
+                MenuItem::action("Command Palette...", OpenPalette),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Your Video", GoYourVideo),
+                MenuItem::action("Studio Library", GoStudioLibrary),
+                MenuItem::action("Studio References", GoStudioReferences),
+                MenuItem::separator(),
+                MenuItem::action("Toggle Timeline", ToggleTimeline),
+                MenuItem::action("Toggle Drawer", ToggleDrawer),
+                MenuItem::action("Toggle Dark / Light Theme", ToggleTheme),
+                MenuItem::separator(),
+                MenuItem::action("Keyboard Shortcuts", ToggleShortcuts),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Playback".into(),
+            items: vec![
+                MenuItem::action("Play / Pause", TogglePlay),
+                MenuItem::action("Step Back", StepBack),
+                MenuItem::action("Step Forward", StepForward),
+                MenuItem::separator(),
+                MenuItem::action("Follow Agent", ToggleFollowAgent),
+            ],
+            disabled: false,
+        },
+    ]
+}
+
+fn run_desktop(opts: DesktopOptions) {
+    let data_dir = opts
+        .data_dir
+        .unwrap_or_else(kino_cli::client::default_data_dir);
+    let data_dir_label = data_dir.display().to_string();
+
+    // Acquire single-instance advisory lock (keeps .kino.lock held for app lifetime).
+    let _instance_lock = match InstanceLock::acquire(&data_dir) {
+        Ok(lock) => Some(lock),
+        Err(err) => {
+            eprintln!("kino-app: instance lock notice: {err}");
+            None
+        }
+    };
+
+    let desktop_runtime = match DesktopRuntime::start(data_dir) {
+        Ok(rt) => Some(Arc::new(rt)),
+        Err(err) => {
+            eprintln!("kino-app: starting without persisted workspace: {err}");
+            None
+        }
+    };
+
+    let app = gpui_platform::application();
+    let (link_tx, link_rx) = tokio::sync::mpsc::unbounded_channel::<kino_platform::DesktopLink>();
+    let link_rx = std::sync::Mutex::new(Some(link_rx));
+
+    app.on_open_urls(move |urls| {
+        for raw in urls {
+            if let Some(link) = parse_desktop_link(&raw) {
+                let _ = link_tx.send(link);
+            }
+        }
+    });
+
+    app.run(move |cx: &mut App| {
+        let fonts = register_bundled_fonts(cx);
+        register_workspace_keybindings(cx);
+        cx.bind_keys([gpui::KeyBinding::new("cmd-q", QuitApp, None)]);
+        cx.on_action(|_: &QuitApp, cx| cx.quit());
+        cx.set_menus(build_app_menus());
+
+        let a11y = sync_gpui_reduce_motion(cx);
+        let window_background = a11y.window_background_appearance(true);
+
+        let (initial_state, active_doc) = match &desktop_runtime {
+            Some(rt) => rt.build_initial_state(a11y, opts.theme),
+            None => (
+                build_clean_empty_state(&a11y, opts.theme, data_dir_label.clone()),
+                None,
+            ),
+        };
+
+        let needs_count = u32::try_from(initial_state.needs_items.len()).unwrap_or(999);
+        set_dock_badge((needs_count > 0).then_some(needs_count));
+
+        let agent_service = desktop_runtime.as_ref().map(|rt| Arc::clone(&rt.service));
+        let live_bridge = desktop_runtime.as_ref().map(|rt| rt.live_bridge.clone());
+
+        // Keep the single-instance lock, loopback HTTP server (runtime.json), and Tokio
+        // runtime powering LiveDesktopBridge alive for the full lifetime of the app.
+        cx.set_global(DesktopSessionGuard {
+            _instance_lock,
+            _runtime: desktop_runtime,
+        });
+        cx.on_app_quit(|cx| {
+            if cx.has_global::<DesktopSessionGuard>() {
+                let _ = cx.remove_global::<DesktopSessionGuard>();
+            }
+            async {}
+        })
+        .detach();
+
+        let bounds = Bounds {
+            origin: point(px(60.0), px(60.0)),
+            size: size(px(opts.width.max(640.0)), px(opts.height.max(520.0))),
+        };
+        let (tl_x, tl_y) = Geometry::MAC_TRAFFIC_LIGHT_POS;
+
+        let incoming_links_rx = link_rx.lock().ok().and_then(|mut slot| slot.take());
+
+        let opened = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(640.0), px(520.0))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("kino".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(tl_x), px(tl_y))),
+                }),
+                window_background,
+                ..Default::default()
+            },
+            move |_window, cx| {
+                cx.new(|cx| {
+                    let mut view = KinoWorkspaceView::new(
+                        initial_state.clone(),
+                        fonts.clone(),
+                        agent_service.clone(),
+                        cx,
+                    );
+                    if let Some(doc) = active_doc.clone() {
+                        view.set_active_document(doc);
+                    }
+                    if let Some(bridge) = live_bridge.clone() {
+                        view.attach_live_bridge(bridge, cx);
+                    }
+                    view
+                })
+            },
+        );
+
+        cx.spawn(async move |cx| {
+            let window_handle = match opened.await {
+                Ok(handle) => handle,
+                Err(err) => {
+                    eprintln!("kino-app: open window failed: {err}");
+                    return;
+                }
+            };
+
+            let Some(mut rx) = incoming_links_rx else {
+                return;
+            };
+
+            // Deliver any `kino://` links queued during launch and stay subscribed (zero-poll)
+            // for every link arriving while the desktop window stays open.
+            while let Some(link) = rx.recv().await {
+                cx.update(|cx| {
+                    cx.activate(true);
+                    let _ = window_handle.update(cx, |view, window, cx| {
+                        window.activate_window();
+                        view.handle_desktop_link(link, cx);
+                    });
+                });
+            }
+        })
+        .detach();
+    });
+}

@@ -1126,6 +1126,18 @@ How to read it:
   subject boxes; `mark_subject` stores boxes (guide `skills/kino/references/framing.md`). Evidence:
   `backend/look-source.test.mjs`, `engine/sourceView.test.js`, `engine/sceneShots.test.js`,
   `tests/look-source-frames.test.mjs` (goldens in `tests/golden/look-source/`).
+- **damaged clips**: Verified. A video import reads the decoder's errors and the last frame time off the one decode
+  that finds the shots (no second FFmpeg run) and saves `damage` on the media record: the error count, the first error,
+  the file seconds around them, and where the picture stops when that is before the stated length. The import answer and
+  media listing add a `damaged:` line; check names a layer that shows a damaged part (damaged_clip, warning, scene and
+  file seconds), in both engines. 79 saved clips of this workspace: none named. Evidence:
+  `backend/shot-detection.test.mjs` (a clip with 3,000 bytes overwritten, the same clip cut in half, a healthy clip),
+  `engine/qualityRules.test.js`, `crates/kino-quality/src/tests.rs`.
+- **lopsided layouts**: Verified. At rest, check names what is almost but not exactly symmetric (within 3% of the
+  frame): a tile or title a few pixels off the frame's center, a row of pictures off center as a whole, neighbors not
+  level or not one size, three or more with uneven gaps, a caption off its picture's center (lopsided, warning, with the
+  move in pixels; `check {fix:"auto"}` applies it), in both engines. 79 saved scenes of this workspace: 7 findings in 2
+  scenes. Evidence: `engine/qualityRules.test.js`, `crates/kino-quality/src/tests.rs`.
 - **source cuts and edge frames**: Partly verified. The shot finder marks a shot's whip, flash, black or card frames
   (shot.edge, only frames flat or unlike the shot's body); check names a layer whose span holds a file cut or edge
   frames (source_cut, info, with the trim; frames counted on screen, mediaFreeze holds included); spans, board slides
@@ -2402,6 +2414,12 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   bot (names and colors at 4.5:1); pointing at a time range tells the agent. Evidence: `backend/agent-live.test.mjs`,
   `backend/agent-labels.test.mjs`, `frontend/dashboardPresence.test.js`, `frontend/dashboardBot.test.js`,
   `tests/dashboard-presence-browser.test.mjs`.
+- **One activity panel**: Verified (browser tests). The side panel is one feed, "Last activity"; Checks and Session are two chips on its title row, and the panel is 340 to 400 px wide. Evidence: `frontend/dashboardChat.test.js`, `tests/dashboard-browser.test.mjs`.
+- **Videos in folders**: Verified (tests). `project create {folder}` puts a video in a folder (made by name when new), `project list` says each video's folder, and the Projects screen shows a folder's videos together under its name. Evidence: `backend/agent-reach-workspace.test.mjs`, `frontend/dashboardModules.test.js`.
+- **Recent videos on the home screen**: Verified (browser test). The home (first-open) screen shows up to four of the person's other videos, newest first, as posters with name and age; one click opens the video. Evidence: `frontend/dashboardModules.test.js`, `tests/dashboard-ui-guards-browser.test.mjs`.
+- **Approvals and questions in the agent's chat**: Verified (tests). A stop, an approval and a question are asked in the agent's chat as well as in the app, and a chat reply answers them (`notes answer`, `notes ask {id, pick, words}`); the app's question bar wraps and never cuts its words. Evidence: `backend/tries.test.mjs`, `backend/dashboard-stops.test.mjs`, `backend/agent-render-approval.test.mjs`.
+- **Real app before drawn UI**: Verified (tests). A brief about software with no picture of it in the project gets the material step with the real screen as the need: recording it is recommended, drawing an interface is an option the person picks. Evidence: `backend/agent-brief.test.mjs`, `backend/agent-review.test.mjs`.
+- **Playhead drag and range comments**: Verified (tests, desktop window). Dragging the timeline's playhead scrubs; a pointed range slides when dragged and takes a note (`@start-end` in the inbox); the note field says a spot on the frame can be marked. Evidence: `frontend/dashboardLive.test.js`, `backend/dashboard.test.mjs`.
 - **Playback with sound**: Verified. Frames from the export renderer, a Web Audio clock and the
   export's own mix (`GET /api/dashboard/mix`); plays at 0.983x real time. Evidence: `backend/audio-mix.test.mjs`,
   `frontend/playbackClock.test.js`, `engine/mediaPlay.test.js`. Gaps: no pixel match between live and PNG;
@@ -2551,6 +2569,7 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   `backend/desktop-edit-commands.test.mjs`, `frontend/dashboardModules.test.js`.
 - **Packaged Mac app**: Partly verified. `npm run desktop:pack` bundles FFmpeg, ffprobe and Gifski
   (`docs/bundled-tools.md`) and passes a deep strict ad-hoc signature check. `npm run desktop:release` signs it with a Developer ID
+- **Mac app auto-updates (`desktop/updater.mjs`)**: Partly verified. Wired `electron-updater` against GitHub Releases (`bayshores/kino`), `scripts/release-mac.mjs` outputs and verifies the signed `.dmg`, `.zip`, `latest-mac.yml`, and `app-update.yml`, Settings pane 9 (Updates) and **kino → Check for Updates...** control manual/auto checks, download consent, and clean shutdown before `quitAndInstall`. Evidence: `desktop/updater.test.mjs`, `frontend/dashboard/updateState.test.js`, `tests/desktop-shell.test.mjs`, `tests/dashboard-ui-guards-browser.test.mjs`, dual-theme Electron screenshots. Gap: a live upgrade from a previously notarized release to a newer GitHub Release has not yet been run end to end on a Mac.
   certificate and the hardened runtime, has Apple notarize the app and its disk image, staples both and
   checks them with `spctl` (run 2026-12-10: "accepted, Notarized Developer ID"). Gaps: the notarized app
   not launched; no Intel build; not run on a fresh Mac;
@@ -2582,6 +2601,20 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   used longest ago deleted first), loaded only for cards on screen; a project with neither stays a plain tile. A
   video's frame is one of 5 across its middle third, nearest the median brightness and color, never a near-black
   or near-white one, so a fade or a flash is not the poster. Evidence: `backend/posters.test.mjs`.
+- **Video card pictures in the native app**: Test-verified and seen offscreen on a real workspace folder. The
+  videos page and the Home dock show a 320 px picture per video (5 frames across the middle, the same pick as
+  above), made once a revision in cache/posters, one at a time at low priority, only for cards on screen, 96 kept
+  in memory. Gap: the native renderer draws no text or footage layers yet, so those are missing from the picture.
+  Evidence: `crates/kino-agent/src/lib.rs` (`all_ten_verbs_dispatch_cleanly`).
+- **One side panel layout in the native app**: Test-verified and seen offscreen in dark and light on a real
+  workspace folder. Notes, Activity and Project are three tabs that keep their order and place; a line slides to
+  the open one and only the view under them fades. All three views share one 20 px edge. Activity rows read
+  "3 changes, 2 hr ago" with Undo on the newest change only; checks show plain names and media names, not code
+  names or addresses. Evidence: `crates/kino-ui/src/live_bridge.rs` (`activity_and_check_wording_is_plain`).
+- **Home lettering and the kino name in the native app**: Test-verified and seen offscreen. Home shows each
+  theme's drawn lettering again, sized to the free room, with plain type when there is no backdrop or no room.
+  The kino name in the corner always opens Home with the videos panel closed. Evidence:
+  `crates/kino-ui/src/new_video.rs` (`lettering_fits_the_free_room_or_gives_way_to_type`).
 - **Log rows merge only when they say the same**: Test-verified. Calls in a row merge into one counted row only
   when their verb, words, why and result match; three song moves of one edit verb stay three rows. Evidence:
   `frontend/dashboardAgentView.test.js`.
@@ -2733,3 +2766,12 @@ the ten tools and `kino`; the 27 open audit rows above are not counted as passed
 - **Render bars fill steadily**: Test-verified and measured in the desktop app. While a render runs the server reports each new frame 4 times a second (once a second otherwise; frame-only reports are not kept for replay), and the five render bars (render button, render dock, agent lane, line under the frame, render list) move at the measured speed toward the newest report, never past it or back; encoding holds the bar; reduced motion sets each report directly. Agent draft renders sampled every 100 ms: 3 s render, largest step 13.3 points with 600 ms stalls before; with the steady fill on reports once a second the bar trailed the percent by up to 55 points; at 4 reports a second, largest step 6.1 and 13.7 behind; 17 s render, 2.2 behind (7.4 at once a second). Idle server CPU unchanged (0.1 to 0.5%). Evidence: `frontend/dashboardAgentView.test.js` (nextFill), `backend/dashboard.test.mjs` (renderReports, replay).
 - **Follow agent waits for the agent's next change**: Test-verified and checked in the desktop app. Turning Follow agent on no longer jumps the view or the timeline to the agent's last edit or project; the agent's next call or edit does. The page's `?follow=off` (`scripts/desktop-shot.mjs --follow off`) opens with it off, for recordings. Desktop run: an edit at 9 s while off, then follow on: the view stayed at 0:00; the next edit moved it to 13 s. Evidence: `frontend/dashboardBoard.test.js` (followChange, followAtStart).
 - **word_load counts a ticking number once**: Verified with a unit test on reader lines. A line whose digits change on every read ("Rendering frame 8 of 432" in a screen recording played fast, 26 new words in 5 s) counts its words once in the same place, as does a text layer's own words with another number; lines of really different words still count. New reads keep a tick key per line (older saved reads gain only a half-cell place tolerance). Evidence: `engine/qualityRules.test.js` (word_load footage).
+
+## Rust and GPUI Native Rewrite (branch rust-rewrite)
+
+- **Core engine and differential parity**: Verified. Pure-Rust engine crates (`kino-schema`, `kino-geom`, `kino-text`, `kino-anim`, `kino-audio-plan`, `kino-ops`, `kino-blocks`, and `kino-quality` with all 155 rules: 28 errors, 111 warnings, 16 info) match the JavaScript engine across schema validation, geometry, text shaping, animation evaluation, audio planning, operations, building blocks, and quality checks. Evidence: `crates/kino-parity/tests/*_parity.rs`, `crates/kino-quality/src/tests.rs`.
+- **Zero-migration storage and perf-budget**: Verified. `kino-store` reads and writes existing Node `store.json` workspaces, media libraries, agent state, share links, history, and `.kinopiece` archives without migration while keeping constant `O(1)` call costs from 1 to 20 projects. Evidence: `crates/kino-store/tests/node_roundtrip.rs`, `crates/kino-store/tests/perf_budget.rs`, `crates/kino-store/tests/store_suite.rs`.
+- **Metal GPU compositor and streaming export**: Verified. `kino-render-gpu` (WGPU/Metal compositor, WGSL shaders, streaming FFmpeg pipe, Lottie, GIF/Gifski, ZIP), `kino-audio` (Symphonia decode, Rubato resample, EBU R128 loudness, live playback), `kino-ml` (ONNX Runtime, voice enhancement, transcription), and `kino-platform` (CoreVideo/IOSurface zero-copy video, macOS helpers, accessibility, updater) replace Chromium rasterization and Node media wrappers. Evidence: `crates/kino-render-gpu/src/tests_gpu.rs`, `crates/kino-audio/src/tests.rs`, `crates/kino-ml/src/voice.rs`, `crates/kino-ml/src/transcribe.rs`, `crates/kino-platform/src/video_surface.rs`.
+- **Agent service, server, MCP and CLI**: Verified. `kino-agent`, `kino-server` (Axum HTTP/SSE/WebSocket), `kino-mcp` (exact 10-tool surface at `5,792 / 5,800` tokens, 12,162 chars, SHA-256 hash `b552bd9d41318fdc` matching the JS catalog), and `kino-cli` run all ten agent verbs plus `serve`, `mcp`, `setup`, `doctor`, and `watch`. Evidence: `crates/kino-mcp/src/tools.rs`, `crates/kino-mcp/src/lib.rs`, `crates/kino-server/src/tests.rs`, `crates/kino-cli/tests/cli_tests.rs`, `crates/kino-cli/tests/e2e_parity.rs`.
+- **Unified GPUI macOS desktop app**: Verified. `kino-ui` and `kino-app` deliver the consolidated 1 + 1 + 3 desktop layout (1 Morphing Stage, 1 Slim 3-View Drawer, 3 Secondary Screens) with 12 Stage Themes (10 core packs plus 2 unlockable), 5 Tahoe liquid-glass docks, Dark and Light themes, and an offscreen Metal PNG snapshot gate (`kino --snapshot`). Evidence: `crates/kino-ui/tests/headless_render.rs`, `crates/kino-app/src/dispatch.rs`.
+- **Eased state changes in the desktop app**: Verified. Buttons, menus, panels, fields and timeline clips change state through short eased transitions (the Start video button uncovers with a left-to-right wipe); resting looks are unchanged, frames are requested only while something moves, and Reduce Motion snaps. Evidence: `crates/kino-ui/src/motion.rs` (`wipe_uncovers_from_the_left_edge`, `text_swap_runs_once_and_ends`), `crates/kino-ui/src/shell.rs` (`gliding_side_panel_keeps_its_full_layout_width`, `held_toast_asks_for_no_frames`).

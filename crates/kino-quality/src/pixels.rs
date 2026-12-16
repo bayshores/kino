@@ -1,0 +1,2318 @@
+//! Pluggable `FrameProvider` trait and all 13 pixel-based quality rule analyzers.
+//!
+//! Ports `engine/quality/pixels.js`, `motionPixels.js`, `rules/polishPixels.js`,
+//! `rules/sourcePixels.js`, `rules/script.js`, and `rules/reference.js`.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Mutex;
+
+use kino_anim::media_frame_state;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::check_view::{
+    CheckView, ViewItem, area, box_at, contrast_of, fill_colors_at, hex_rgba, intersection,
+    luminance, overlap_area, paint_colors, round_box, runs, sec,
+};
+use crate::techniques::{covered_at, techniques_used, text_entrances, transitions};
+use crate::types::{CheckContext, Finding, FixSpec, QualityError, Rect, ScriptIssue, Severity};
+
+/// Rendered RGBA frame buffer passed to pixel quality analyzers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RgbaFrame {
+    pub width: u32,
+    pub height: u32,
+    /// Interleaved RGBA bytes (`width * height * 4`).
+    pub pixels: Vec<u8>,
+    /// Optional per-pixel coverage mask (`0..=255`) from layers in front of text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<Vec<u8>>,
+    /// Script layer issues reported while drawing this frame (`script.js`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub script_issues: Vec<ScriptIssue>,
+}
+
+impl RgbaFrame {
+    /// Creates a solid-color RGBA frame.
+    pub fn solid(width: u32, height: u32, rgba: [u8; 4]) -> Self {
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for _ in 0..(width * height) {
+            pixels.extend_from_slice(&rgba);
+        }
+        Self {
+            width,
+            height,
+            pixels,
+            cover: None,
+            script_issues: Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        let idx = ((y * self.width + x) * 4) as usize;
+        if idx + 3 < self.pixels.len() {
+            [
+                self.pixels[idx],
+                self.pixels[idx + 1],
+                self.pixels[idx + 2],
+                self.pixels[idx + 3],
+            ]
+        } else {
+            [0, 0, 0, 0]
+        }
+    }
+}
+
+/// Optional extended render options (hiding layers, soloing layers, etc.).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RenderFrameRequest {
+    pub width: u32,
+    pub height: u32,
+    pub hide: Vec<String>,
+    pub solo: Option<Vec<String>>,
+    pub background: Option<String>,
+    pub no_grain: bool,
+}
+
+/// Pluggable frame renderer trait for the 13 pixel quality rules.
+///
+/// Phase 4's `kino-render-gpu` implements this directly, and tests pass synthetic `RgbaFrame` providers.
+pub trait FrameProvider: Send + Sync {
+    fn render_rgba(
+        &self,
+        scene_id: &str,
+        time: f64,
+        width: u32,
+        height: u32,
+    ) -> Result<RgbaFrame, QualityError>;
+
+    fn render_rgba_with_options(
+        &self,
+        scene_id: &str,
+        time: f64,
+        req: &RenderFrameRequest,
+    ) -> Result<RgbaFrame, QualityError> {
+        self.render_rgba(scene_id, time, req.width, req.height)
+    }
+}
+
+/// Thread-safe frame cache wrapper avoiding duplicate renders across rules during one check run.
+pub struct CachedFrameProvider<'a> {
+    inner: &'a dyn FrameProvider,
+    cache: Mutex<HashMap<String, RgbaFrame>>,
+}
+
+impl<'a> CachedFrameProvider<'a> {
+    pub fn new(inner: &'a dyn FrameProvider) -> Self {
+        Self {
+            inner,
+            cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn render_with_options(
+        &self,
+        scene_id: &str,
+        time: f64,
+        req: &RenderFrameRequest,
+    ) -> Result<RgbaFrame, QualityError> {
+        let mut hide = req.hide.clone();
+        hide.sort();
+        let solo_key = req
+            .solo
+            .as_ref()
+            .map(|s| {
+                let mut v = s.clone();
+                v.sort();
+                v.join(",")
+            })
+            .unwrap_or_default();
+        let key = format!(
+            "{}|{}x{}|{}|{}|{}|{}|{:.4}",
+            scene_id,
+            req.width,
+            req.height,
+            hide.join(","),
+            solo_key,
+            req.background.as_deref().unwrap_or(""),
+            req.no_grain,
+            time
+        );
+        if let Ok(guard) = self.cache.lock()
+            && let Some(frame) = guard.get(&key)
+        {
+            return Ok(frame.clone());
+        }
+        let frame = self.inner.render_rgba_with_options(scene_id, time, req)?;
+        if let Ok(mut guard) = self.cache.lock() {
+            guard.insert(key, frame.clone());
+        }
+        Ok(frame)
+    }
+}
+
+fn scaled_dims(view: &CheckView, max_width: u32) -> (u32, u32) {
+    let w = (view.width.round() as u32).min(max_width).max(2);
+    let h = ((w as f64 * view.height / view.width.max(1.0)).round() as u32).max(2);
+    (w, h)
+}
+
+// ============================================================================
+// Low-level image metrics
+// ============================================================================
+
+fn pixel_box(frame: &RgbaFrame, box_rect: Option<Rect>) -> (u32, u32, u32, u32) {
+    match box_rect {
+        None => (0, 0, frame.width, frame.height),
+        Some(b) => {
+            let x0 = (b.x0.floor().max(0.0) as u32).min(frame.width);
+            let y0 = (b.y0.floor().max(0.0) as u32).min(frame.height);
+            let x1 = (b.x1.ceil().max(0.0) as u32).min(frame.width);
+            let y1 = (b.y1.ceil().max(0.0) as u32).min(frame.height);
+            (x0, y0, x1, y1)
+        }
+    }
+}
+
+/// Mean Rec.709 display luma (0..=255) of `frame` or the sub-rectangle `box_rect`.
+pub fn brightness(frame: &RgbaFrame, box_rect: Option<Rect>) -> f64 {
+    let (x0, y0, x1, y1) = pixel_box(frame, box_rect);
+    let mut sum = 0.0_f64;
+    let mut count = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = frame.pixel(x, y);
+            sum += 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+            count += 1;
+        }
+    }
+    sum / count.max(1) as f64
+}
+
+/// Standard deviation of display luma inside `box_rect`.
+pub fn luma_spread(frame: &RgbaFrame, box_rect: Option<Rect>, mean: f64) -> f64 {
+    let (x0, y0, x1, y1) = pixel_box(frame, box_rect);
+    let mut sum = 0.0_f64;
+    let mut count = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = frame.pixel(x, y);
+            let l = 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+            let d = l - mean;
+            sum += d * d;
+            count += 1;
+        }
+    }
+    (sum / count.max(1) as f64).sqrt()
+}
+
+/// Mean absolute difference (0..=1) between two same-sized frames inside `box_rect`.
+pub fn frame_diff(a: &RgbaFrame, b: &RgbaFrame, box_rect: Option<Rect>) -> f64 {
+    let (x0, y0, x1, y1) = pixel_box(a, box_rect);
+    let mut sum = 0.0_f64;
+    let mut count = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let pa = a.pixel(x, y);
+            let pb = b.pixel(x, y);
+            sum += (pa[0] as i32 - pb[0] as i32).abs() as f64
+                + (pa[1] as i32 - pb[1] as i32).abs() as f64
+                + (pa[2] as i32 - pb[2] as i32).abs() as f64;
+            count += 1;
+        }
+    }
+    sum / (3.0 * 255.0 * count.max(1) as f64)
+}
+
+/// Contrast (0..=1) of an RGBA frame: 2x stdev of its 16x9 cell mean lumas (`motionPixels.js`).
+pub fn frame_contrast(frame: &RgbaFrame) -> f64 {
+    const COLS: u32 = 16;
+    const ROWS: u32 = 9;
+    let mut means = Vec::with_capacity((COLS * ROWS) as usize);
+    for row in 0..ROWS {
+        let y0 = (row * frame.height) / ROWS;
+        let y1 = (((row + 1) * frame.height) / ROWS)
+            .max(y0 + 1)
+            .min(frame.height);
+        for col in 0..COLS {
+            let x0 = (col * frame.width) / COLS;
+            let x1 = (((col + 1) * frame.width) / COLS)
+                .max(x0 + 1)
+                .min(frame.width);
+            let b = brightness(
+                frame,
+                Some(Rect::new(x0 as f64, y0 as f64, x1 as f64, y1 as f64)),
+            ) / 255.0;
+            means.push(b);
+        }
+    }
+    let n = means.len().max(1) as f64;
+    let avg = means.iter().sum::<f64>() / n;
+    let sq = means.iter().map(|v| v * v).sum::<f64>() / n;
+    let val = 2.0 * (sq - avg * avg).max(0.0).sqrt();
+    (val * 100.0).round() / 100.0
+}
+
+/// Share (0..=1) of edge pixels inside `box_rect` (scene pixels) (`polishPixels.js edgeShare`).
+pub fn edge_share(frame: &RgbaFrame, box_rect: Rect, model_width: f64) -> f64 {
+    const EDGE_STEP: f64 = 0.08;
+    let k = frame.width as f64 / model_width.max(1.0);
+    let x0 = (box_rect.x0 * k).floor().max(0.0) as u32;
+    let y0 = (box_rect.y0 * k).floor().max(0.0) as u32;
+    let x1 = ((box_rect.x1 * k).ceil().max(0.0) as u32).min(frame.width.saturating_sub(1));
+    let y1 = ((box_rect.y1 * k).ceil().max(0.0) as u32).min(frame.height.saturating_sub(1));
+    let luma_at = |x: u32, y: u32| {
+        let p = frame.pixel(x, y);
+        (0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64) / 255.0
+    };
+    let mut edges = 0usize;
+    let mut total = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let here = luma_at(x, y);
+            let step = (luma_at(x + 1, y) - here)
+                .abs()
+                .max((luma_at(x, y + 1) - here).abs());
+            total += 1;
+            if step >= EDGE_STEP {
+                edges += 1;
+            }
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        edges as f64 / total as f64
+    }
+}
+
+/// Share (0..=1) of a rendered frame that is NOT its one dominant flat background color (`polishPixels.js`).
+pub fn content_share(frame: &RgbaFrame) -> f64 {
+    let total = (frame.width * frame.height) as usize;
+    if total == 0 {
+        return 0.0;
+    }
+    let mut counts: HashMap<u16, usize> = HashMap::new();
+    for i in 0..total {
+        let at = i * 4;
+        if at + 2 >= frame.pixels.len() {
+            break;
+        }
+        let key = (((frame.pixels[at] >> 4) as u16) << 8)
+            | (((frame.pixels[at + 1] >> 4) as u16) << 4)
+            | ((frame.pixels[at + 2] >> 4) as u16);
+        *counts.entry(key).or_insert(0) += 1;
+    }
+    let top_key = counts
+        .into_iter()
+        .max_by_key(|&(_, c)| c)
+        .map_or(0, |(k, _)| k);
+    let cr = (((top_key >> 8) & 15) * 16 + 8) as i32;
+    let cg = (((top_key >> 4) & 15) * 16 + 8) as i32;
+    let cb = ((top_key & 15) * 16 + 8) as i32;
+    let mut flat = 0usize;
+    for i in 0..total {
+        let at = i * 4;
+        if at + 2 >= frame.pixels.len() {
+            break;
+        }
+        if (frame.pixels[at] as i32 - cr).abs() <= 20
+            && (frame.pixels[at + 1] as i32 - cg).abs() <= 20
+            && (frame.pixels[at + 2] as i32 - cb).abs() <= 20
+        {
+            flat += 1;
+        }
+    }
+    1.0 - flat as f64 / total as f64
+}
+
+/// Share (0..=1) of a frame in loud, flat saturated RGB slabs (`polishPixels.js slabShare`).
+pub fn slab_share(frame: &RgbaFrame) -> f64 {
+    let total = (frame.width * frame.height) as usize;
+    if total == 0 {
+        return 0.0;
+    }
+    let mut loud = 0usize;
+    for i in 0..total {
+        let at = i * 4;
+        if at + 2 >= frame.pixels.len() {
+            break;
+        }
+        let r = frame.pixels[at];
+        let g = frame.pixels[at + 1];
+        let b = frame.pixels[at + 2];
+        if r.max(g).max(b) >= 190 && r.min(g).min(b) <= 40 {
+            loud += 1;
+        }
+    }
+    loud as f64 / total as f64
+}
+
+// ============================================================================
+// 1. contrast (`engine/quality/pixels.js`)
+// ============================================================================
+
+const CONTRAST_WIDTH: u32 = 384;
+const CONTRAST_FRAMES: usize = 60;
+const PIXELS_PER_TEXT: usize = 4000;
+const BRIEF_SPAN: f64 = 0.2;
+const HALO_COVER: f64 = 0.75;
+
+pub fn required_contrast_ratio(size: f64, weight: f64, scale: f64) -> f64 {
+    if size >= 48.0 * scale || (size >= 36.0 * scale && weight >= 700.0) {
+        3.0
+    } else {
+        4.5
+    }
+}
+
+fn halo_of(item: &ViewItem, size: f64) -> Option<([f64; 3], f64)> {
+    let sh = item.shadow.as_ref()?;
+    let hex = sh.color.as_deref()?;
+    let rgba = hex_rgba(hex)?;
+    if size <= 0.0 {
+        return None;
+    }
+    let alpha = rgba[3] as f64 / 255.0;
+    if alpha < 0.6 || sh.x.hypot(sh.y) > 0.08 * size || sh.blur < 0.1 * size {
+        return None;
+    }
+    Some((
+        [rgba[0] as f64, rgba[1] as f64, rgba[2] as f64],
+        alpha * HALO_COVER,
+    ))
+}
+
+fn pixels_behind(frame: &RgbaFrame, box_rect: Rect, model_width: f64) -> Vec<[u8; 3]> {
+    let k = frame.width as f64 / model_width.max(1.0);
+    let x0 = (box_rect.x0 * k).floor().max(0.0) as u32;
+    let y0 = (box_rect.y0 * k).floor().max(0.0) as u32;
+    let x1 = ((box_rect.x1 * k).ceil().max(0.0) as u32).min(frame.width);
+    let y1 = ((box_rect.y1 * k).ceil().max(0.0) as u32).min(frame.height);
+    let total = (x1.saturating_sub(x0) * y1.saturating_sub(y0)) as usize;
+    if total == 0 {
+        return Vec::new();
+    }
+    let step = ((total as f64 / PIXELS_PER_TEXT as f64).sqrt().floor() as u32).max(1);
+    let mut found = Vec::with_capacity(total.min(PIXELS_PER_TEXT));
+    let mut y = y0;
+    while y < y1 {
+        let mut x = x0;
+        while x < x1 {
+            if let Some(cover) = &frame.cover {
+                let ci = (y * frame.width + x) as usize;
+                if cover.get(ci).copied().unwrap_or(0) > 128 {
+                    x += step;
+                    continue;
+                }
+            }
+            let p = frame.pixel(x, y);
+            found.push([p[0], p[1], p[2]]);
+            x += step;
+        }
+        y += step;
+    }
+    found
+}
+
+/// 10th-percentile WCAG contrast ratio of `color` at `alpha` over `behind` RGB pixels.
+pub fn contrast_over(color: &str, alpha: f64, behind: &[[u8; 3]]) -> Option<f64> {
+    let ink = hex_rgba(color)?;
+    if behind.is_empty() {
+        return None;
+    }
+    let a = (alpha * (ink[3] as f64 / 255.0)).clamp(0.0, 1.0);
+    let mut values: Vec<f64> = behind
+        .iter()
+        .map(|&px| {
+            let shown = [
+                (ink[0] as f64 * a + px[0] as f64 * (1.0 - a)).round() as u8,
+                (ink[1] as f64 * a + px[1] as f64 * (1.0 - a)).round() as u8,
+                (ink[2] as f64 * a + px[2] as f64 * (1.0 - a)).round() as u8,
+            ];
+            contrast_of(luminance(shown), luminance(px))
+        })
+        .collect();
+    values.sort_by(f64::total_cmp);
+    Some(values[(values.len() as f64 * 0.1).floor() as usize])
+}
+
+fn palette_of(view: &CheckView) -> Vec<String> {
+    let mut colors: Vec<String> = vec!["#ffffff".to_string(), "#0b0b0c".to_string()];
+    let mut add_paint = |p: Option<&kino_schema::Paint>| {
+        for c in paint_colors(p) {
+            if hex_rgba(&c).is_some_and(|rgba| rgba[3] == 255) {
+                let norm = c.to_ascii_lowercase().chars().take(7).collect::<String>();
+                if !colors.contains(&norm) {
+                    colors.push(norm);
+                }
+            }
+        }
+    };
+    add_paint(view.background.as_ref());
+    for item in &view.items {
+        add_paint(item.fill.as_ref());
+    }
+    colors
+}
+
+fn color_distance(a: &str, b: &str) -> f64 {
+    let (Some(x), Some(y)) = (hex_rgba(a), hex_rgba(b)) else {
+        return f64::INFINITY;
+    };
+    let mean = (x[0] as f64 + y[0] as f64) * 0.5;
+    let dr = x[0] as f64 - y[0] as f64;
+    let dg = x[1] as f64 - y[1] as f64;
+    let db = x[2] as f64 - y[2] as f64;
+    ((2.0 + mean / 256.0) * dr * dr + 4.0 * dg * dg + (2.0 + (255.0 - mean) / 256.0) * db * db)
+        .sqrt()
+}
+
+pub fn check_contrast(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    let texts: Vec<&ViewItem> = view
+        .reading_texts()
+        .into_iter()
+        .filter(|it| (0..view.times.len()).any(|i| !fill_colors_at(it, i).is_empty()))
+        .collect();
+    if texts.is_empty() {
+        return Vec::new();
+    }
+
+    let mut runs_of: HashMap<&str, Vec<crate::types::SampleRun>> = HashMap::new();
+    let mut wanted: HashMap<&str, Vec<usize>> = HashMap::new();
+    for &item in &texts {
+        let readable: Vec<bool> = (0..view.times.len())
+            .map(|i| view.readable_at(item, i))
+            .collect();
+        let alphas: Vec<f64> = (0..view.times.len())
+            .map(|i| {
+                fill_colors_at(item, i)
+                    .iter()
+                    .filter_map(|c| hex_rgba(c).map(|r| r[3] as f64 / 255.0))
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .map(|v| if v.is_finite() { v } else { 0.0 })
+            .collect();
+        let most = alphas
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| readable[i])
+            .map(|(_, &a)| a)
+            .fold(0.0_f64, f64::max);
+        let item_runs = runs(view.times.len(), |i| readable[i] && alphas[i] >= 0.9 * most);
+        let mut sorted = item_runs.clone();
+        sorted.sort_by_key(|r| std::cmp::Reverse(r.length));
+        let mut picks = Vec::new();
+        if let Some(longest) = sorted.first() {
+            let at =
+                |s: f64| longest.from + ((longest.to - longest.from) as f64 * s).round() as usize;
+            for p in [at(0.5), longest.from, longest.to, at(0.25), at(0.75)] {
+                if !picks.contains(&p) {
+                    picks.push(p);
+                }
+            }
+        }
+        if let Some(second) = sorted.get(1) {
+            let mid = (second.from + second.to) / 2;
+            if !picks.contains(&mid) {
+                picks.push(mid);
+            }
+        }
+        runs_of.insert(item.id.as_str(), item_runs);
+        wanted.insert(item.id.as_str(), picks);
+    }
+
+    let mut chosen = Vec::new();
+    let max_rounds = wanted.values().map(Vec::len).max().unwrap_or(0);
+    for r in 0..max_rounds {
+        for picks in wanted.values() {
+            if let Some(&idx) = picks.get(r)
+                && (chosen.len() < CONTRAST_FRAMES || chosen.contains(&idx))
+                && !chosen.contains(&idx)
+            {
+                chosen.push(idx);
+            }
+        }
+    }
+    if chosen.is_empty() {
+        return Vec::new();
+    }
+    chosen.sort_unstable();
+
+    let (w, h) = scaled_dims(view, CONTRAST_WIDTH);
+    let hide: Vec<String> = texts
+        .iter()
+        .map(|i| i.id.clone())
+        .chain(
+            view.items
+                .iter()
+                .filter(|i| i.overlay)
+                .map(|i| i.id.clone()),
+        )
+        .collect();
+    let req = RenderFrameRequest {
+        width: w,
+        height: h,
+        hide,
+        ..RenderFrameRequest::default()
+    };
+
+    let mut frame_map: HashMap<usize, RgbaFrame> = HashMap::new();
+    for &idx in &chosen {
+        if let Ok(f) = provider.render_with_options(&view.scene_id, view.times[idx], &req) {
+            frame_map.insert(idx, f);
+        }
+    }
+
+    let palette = palette_of(view);
+    let mut findings = Vec::new();
+    for &item in &texts {
+        let required = required_contrast_ratio(
+            view.drawn_size(item),
+            item.font_weight.unwrap_or(400.0),
+            view.scale_of(),
+        );
+        let picks = &wanted[item.id.as_str()];
+        let halo = halo_of(item, view.drawn_size(item));
+
+        let mut measured_list: Vec<(usize, f64, String, Vec<[u8; 3]>)> = Vec::new();
+        for &idx in picks {
+            let Some(frame) = frame_map.get(&idx) else {
+                continue;
+            };
+            let b = box_at(item, idx);
+            if view.inside_share(b) < 0.5 {
+                continue;
+            }
+            let mut behind = pixels_behind(frame, b, view.width);
+            if let Some((rgb, a)) = halo {
+                for px in &mut behind {
+                    px[0] = (rgb[0] * a + px[0] as f64 * (1.0 - a)).round() as u8;
+                    px[1] = (rgb[1] * a + px[1] as f64 * (1.0 - a)).round() as u8;
+                    px[2] = (rgb[2] * a + px[2] as f64 * (1.0 - a)).round() as u8;
+                }
+            }
+            let mut worst: Option<(f64, String)> = None;
+            for col in fill_colors_at(item, idx) {
+                if let Some(m) = contrast_over(&col, item.samples.opacity[idx] as f64, &behind)
+                    && worst.as_ref().is_none_or(|w| m < w.0)
+                {
+                    worst = Some((m, col));
+                }
+            }
+            if let Some((m, col)) = worst {
+                measured_list.push((idx, m, col, behind));
+            }
+        }
+
+        let failing: Vec<&(usize, f64, String, Vec<[u8; 3]>)> = measured_list
+            .iter()
+            .filter(|e| e.1 < required - 1e-9)
+            .collect();
+        if failing.is_empty() {
+            continue;
+        }
+        let worst = failing
+            .iter()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .copied()
+            .unwrap();
+        let shown = &runs_of[item.id.as_str()];
+        let longest_len = shown.iter().map(|r| r.length).max().unwrap_or(0);
+        let fail_duration = if failing.len() == 1 && measured_list.len() > 1 {
+            1.0 / view.fps
+        } else {
+            longest_len as f64 / view.fps
+        };
+        let brief = fail_duration < BRIEF_SPAN - 1e-9;
+        let severity = if longest_len <= 2 {
+            Severity::Info
+        } else if brief {
+            Severity::Warn
+        } else {
+            Severity::Error
+        };
+
+        // Find nearest palette color passing all measured frames
+        let mut passing_all: Vec<&String> = palette
+            .iter()
+            .filter(|c| {
+                measured_list.iter().all(|(idx, _, _, behind)| {
+                    contrast_over(c, item.samples.opacity[*idx] as f64, behind)
+                        .is_some_and(|v| v >= required)
+                })
+            })
+            .collect();
+        passing_all
+            .sort_by(|a, b| color_distance(a, &worst.2).total_cmp(&color_distance(b, &worst.2)));
+
+        let fix = if let Some(&best_color) = passing_all.first() {
+            let mut props = BTreeMap::new();
+            props.insert("fill".to_string(), json!(best_color));
+            FixSpec::Item {
+                item_id: item.id.clone(),
+                properties: props,
+                auto: true,
+                why: Some(format!(
+                    "{best_color} is the nearest color in the scene that passes"
+                )),
+            }
+        } else {
+            FixSpec::hint(format!(
+                "Add a dark scrim gradient, halo shadow, or solid plate behind {} so contrast reaches {required}:1.",
+                ctx.format_item_name(Some(&item.name))
+            ))
+        };
+
+        let ratio_rounded = (worst.1 * 100.0).round() / 100.0;
+        let at = sec(view.times[worst.0]);
+        findings.push(
+            Finding::new(
+                "contrast",
+                severity,
+                format!(
+                    "{} ({}) has {ratio_rounded}:1 contrast with what is behind it at {at}s; it needs {required}:1.",
+                    ctx.format_item_name(Some(&item.name)),
+                    worst.2
+                ),
+            )
+            .with_item(&item.id)
+            .with_time(at)
+            .with_bbox(round_box(box_at(item, worst.0)))
+            .with_measured(format!("{ratio_rounded}:1"), format!("{required}:1"))
+            .with_fix(fix),
+        );
+    }
+    findings
+}
+
+// ============================================================================
+// 2. flashing (`engine/quality/pixels.js`)
+// ============================================================================
+
+const FLASH_WIDTH: u32 = 96;
+const FLASH_FRAMES: usize = 90;
+const FLASH_STEP: f64 = 0.1;
+const FLASH_AREA: f64 = 0.028;
+const MAX_FLASHES: usize = 3;
+
+/// Counts opposite luminance transitions of `>= 0.10` where the darker side is `< 0.80` (WCAG 2.3.1).
+pub fn luminance_transitions(values: &[f64]) -> Vec<usize> {
+    if values.is_empty() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut dir = 0i8;
+    let mut low = values[0];
+    let mut high = values[0];
+    let mut peak = values[0];
+    for (idx, &val) in values.iter().enumerate().skip(1) {
+        if dir == 0 {
+            low = low.min(val);
+            high = high.max(val);
+            if val - low >= FLASH_STEP && low < 0.8 {
+                found.push(idx);
+                dir = 1;
+                peak = val;
+            } else if high - val >= FLASH_STEP && val < 0.8 {
+                found.push(idx);
+                dir = -1;
+                peak = val;
+            }
+        } else if dir == 1 {
+            if val > peak {
+                peak = val;
+            } else if peak - val >= FLASH_STEP && val < 0.8 {
+                found.push(idx);
+                dir = -1;
+                peak = val;
+            }
+        } else if val < peak {
+            peak = val;
+        } else if val - peak >= FLASH_STEP && peak < 0.8 {
+            found.push(idx);
+            dir = 1;
+            peak = val;
+        }
+    }
+    found
+}
+
+fn most_in_one_second(indexes: &[usize], fps: f64) -> usize {
+    let mut best = 0usize;
+    let span = fps;
+    for first in 0..indexes.len() {
+        let mut last = first;
+        while last + 1 < indexes.len() && (indexes[last + 1] - indexes[first]) as f64 <= span {
+            last += 1;
+        }
+        best = best.max(last - first + 1);
+    }
+    best
+}
+
+pub fn check_flashing(
+    view: &CheckView,
+    _ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    let frame_a = view.frame_area();
+    let mut windows: Vec<(usize, usize, String)> = Vec::new();
+    let mut merged: BTreeMap<usize, String> = BTreeMap::new();
+
+    for item in &view.items {
+        if item.is_mask || item.kind == "group" {
+            continue;
+        }
+        let big = |idx: usize| -> bool {
+            item.samples.opacity[idx] > 0.05
+                && area(box_at(item, idx)) * view.inside_share(box_at(item, idx))
+                    >= FLASH_AREA * frame_a
+        };
+        if !(0..view.times.len()).any(big) {
+            continue;
+        }
+        if !matches!(item.kind.as_str(), "video" | "image") {
+            let masked_op: Vec<f64> = (0..view.times.len())
+                .map(|i| {
+                    if big(i) {
+                        item.samples.opacity[i] as f64
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            for idx in luminance_transitions(&masked_op) {
+                merged.entry(idx).or_insert_with(|| item.id.clone());
+            }
+        }
+        if let (Some(fhz), Some(fstr)) = (&item.samples.flicker_hz, &item.samples.flicker) {
+            let tw: Vec<usize> = (0..view.times.len())
+                .filter(|&i| fhz[i] as usize > MAX_FLASHES && big(i))
+                .collect();
+            if !tw.is_empty() {
+                let peak = *tw
+                    .iter()
+                    .max_by(|&&a, &&b| fstr[a].total_cmp(&fstr[b]))
+                    .unwrap();
+                let fps_i = view.fps.round() as usize;
+                let from = peak.saturating_sub(fps_i / 2).max(tw[0]);
+                let to = (from + fps_i).min(*tw.last().unwrap());
+                windows.push((from, to, item.id.clone()));
+            }
+        }
+        let op_series: Vec<f64> = item.samples.opacity.iter().map(|&v| v as f64).collect();
+        let changes = luminance_transitions(&op_series);
+        if most_in_one_second(&changes, view.fps) > 2 * MAX_FLASHES {
+            windows.push((
+                changes[0].saturating_sub(1),
+                (*changes.last().unwrap() + 1).min(view.times.len().saturating_sub(1)),
+                item.id.clone(),
+            ));
+        }
+    }
+
+    let change_keys: Vec<usize> = merged.keys().copied().collect();
+    let mut i = 0;
+    while i + 2 * MAX_FLASHES < change_keys.len() {
+        let last = i + 2 * MAX_FLASHES;
+        if (change_keys[last] - change_keys[i]) as f64 <= view.fps {
+            let mut end = last;
+            while end + 1 < change_keys.len()
+                && (change_keys[end + 1] - change_keys[i]) as f64 <= view.fps
+            {
+                end += 1;
+            }
+            let from = change_keys[i].saturating_sub(1);
+            let to = (change_keys[end] + 1).min(view.times.len().saturating_sub(1));
+            if !windows.iter().any(|w| w.0 <= from && w.1 >= to) {
+                windows.push((from, to, merged[&change_keys[i]].clone()));
+            }
+            i = end + 1;
+        } else {
+            i += 1;
+        }
+    }
+
+    if windows.is_empty() {
+        return Vec::new();
+    }
+
+    let mut indexes = Vec::new();
+    for &(from, to, _) in &windows {
+        for idx in from..=to {
+            if indexes.len() >= FLASH_FRAMES {
+                break;
+            }
+            if !indexes.contains(&idx) {
+                indexes.push(idx);
+            }
+        }
+    }
+    indexes.sort_unstable();
+    let (w, h) = scaled_dims(view, FLASH_WIDTH);
+    let req = RenderFrameRequest {
+        width: w,
+        height: h,
+        ..RenderFrameRequest::default()
+    };
+    let frames: Vec<RgbaFrame> = indexes
+        .iter()
+        .filter_map(|&idx| {
+            provider
+                .render_with_options(&view.scene_id, view.times[idx], &req)
+                .ok()
+        })
+        .collect();
+    if frames.len() < 2 {
+        return Vec::new();
+    }
+
+    let fw = frames[0].width;
+    let fh = frames[0].height;
+    let pixel_count = (fw * fh) as usize;
+    let mut flashing_pixels = 0usize;
+    let mut worst = 0usize;
+    let mut values = vec![0.0_f64; frames.len()];
+    for px in 0..pixel_count {
+        let x = px as u32 % fw;
+        let y = px as u32 / fw;
+        for (fi, frame) in frames.iter().enumerate() {
+            let p = frame.pixel(x, y);
+            values[fi] = luminance([p[0], p[1], p[2]]);
+        }
+        let ch: Vec<usize> = luminance_transitions(&values)
+            .into_iter()
+            .map(|pos| indexes[pos])
+            .collect();
+        let flashes = most_in_one_second(&ch, view.fps) / 2;
+        worst = worst.max(flashes);
+        if flashes > MAX_FLASHES {
+            flashing_pixels += 1;
+        }
+    }
+
+    let share = flashing_pixels as f64 / pixel_count.max(1) as f64;
+    if share < FLASH_AREA {
+        return Vec::new();
+    }
+    let first = &windows[0];
+    let pct = (share * 1000.0).round() / 10.0;
+    vec![Finding::new(
+        "flashing",
+        Severity::Error,
+        format!(
+            "The picture flashes {worst} times a second over {pct}% of the frame from {}s; more than 3 a second can trigger seizures.",
+            sec(view.times[first.0])
+        ),
+    )
+    .with_item(&first.2)
+    .with_span(sec(view.times[first.0]), sec(view.times[first.1]))
+    .with_measured(
+        format!("{worst} flashes a second over {pct}% of the frame"),
+        format!("at most {MAX_FLASHES} a second over {}%", (FLASH_AREA * 1000.0).round() / 10.0),
+    )
+    .with_fix(FixSpec::hint(
+        "Slow the flicker to 3 or fewer changes a second, make the flashing area smaller, or lower the brightness change.",
+    ))]
+}
+
+// ============================================================================
+// 3. luma_jump (`engine/quality/motionPixels.js`)
+// ============================================================================
+
+const MOTION_WIDTH: u32 = 64;
+const STEP_LEVELS: f64 = 12.0;
+const STEP_SPAN: f64 = 0.2;
+const DIP_LEVELS: f64 = 8.0;
+const LARGE_SHARE: f64 = 0.08;
+const POP_CHANGE: f64 = 0.5;
+const POP_TIME: f64 = 0.1;
+
+pub fn check_luma_jump(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    let fps = ctx.output_fps.max(1.0);
+    let (w, h) = scaled_dims(view, MOTION_WIDTH);
+    let req = RenderFrameRequest {
+        width: w,
+        height: h,
+        ..RenderFrameRequest::default()
+    };
+    let trans = transitions(view);
+    let mut windows: Vec<(f64, f64, Option<&str>, Option<String>)> = Vec::new();
+
+    for tr in &trans {
+        if matches!(tr.tag, Some("fade-black" | "flash" | "cut")) {
+            continue;
+        }
+        windows.push((
+            (tr.at - 0.45).max(0.0),
+            (tr.at + 0.25).min(view.duration),
+            tr.tag,
+            Some(tr.item_id.clone()),
+        ));
+    }
+
+    // Popping non-text layers off a cut
+    let back_steps = (POP_TIME * view.fps).round().max(1.0) as usize;
+    let cut_times: Vec<f64> = view
+        .cuts()
+        .into_iter()
+        .chain(trans.iter().filter(|t| t.tag == Some("cut")).map(|t| t.at))
+        .collect();
+    let flashes: Vec<f64> = techniques_used(view)
+        .get("flash")
+        .map(|l| l.iter().map(|u| u.at).collect())
+        .unwrap_or_default();
+
+    for item in &view.items {
+        if item.is_mask || matches!(item.kind.as_str(), "text" | "audio") {
+            continue;
+        }
+        let op = &item.samples.opacity;
+        for idx in 1..view.times.len() {
+            let before = idx.saturating_sub(back_steps);
+            if (op[idx] - op[before]).abs() < POP_CHANGE as f32 {
+                continue;
+            }
+            let shown_big = (op[idx] >= 0.3
+                && view.frame_share(view.visible_box_at(item, idx)) >= LARGE_SHARE)
+                || (op[before] >= 0.3
+                    && view.frame_share(view.visible_box_at(item, before)) >= LARGE_SHARE);
+            if !shown_big {
+                continue;
+            }
+            let t = view.times[idx];
+            let near_cut = cut_times.iter().any(|&c| (c - t).abs() <= 0.15);
+            let near_flash = flashes.iter().any(|&f| (f - t).abs() <= 0.5);
+            if near_cut || near_flash {
+                continue;
+            }
+            // Skip full-frame video/image cuts
+            if matches!(item.kind.as_str(), "video" | "image")
+                && view.frame_share(view.visible_box_at(item, idx)) >= 0.3
+            {
+                continue;
+            }
+            let from = (t - 0.1).max(0.0);
+            let to = (t + 0.1).min(view.duration);
+            if !windows
+                .iter()
+                .any(|w| (w.0 - from).abs() < 0.1 && (w.1 - to).abs() < 0.1)
+            {
+                windows.push((from, to, None, Some(item.id.clone())));
+            }
+        }
+    }
+
+    let mut findings = Vec::new();
+    let mut flagged: Vec<(f64, f64)> = Vec::new();
+    let tolerance = 1.0 / view.fps + 1.0 / fps;
+
+    for (from, to, tag, item_id) in windows {
+        let k_start = (from * fps - 1e-6).ceil().max(0.0) as i64;
+        let k_end = (to * fps + 1e-6).floor() as i64;
+        let mut points: Vec<(f64, f64)> = Vec::new();
+        for k in k_start..=k_end {
+            let t = (k as f64 / fps).min(view.duration);
+            if let Ok(frame) = provider.render_with_options(&view.scene_id, t, &req) {
+                points.push((t, brightness(&frame, None)));
+            }
+        }
+        if points.len() < 2 {
+            continue;
+        }
+        if let Some(tr_tag) = tag {
+            let first = points[0].1;
+            let last = points.last().unwrap().1;
+            let high = points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+            let low = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+            let over = high - first.max(last);
+            let under = first.min(last) - low;
+            if over.max(under) > DIP_LEVELS {
+                let peak = points
+                    .iter()
+                    .find(|p| (p.1 - if over >= under { high } else { low }).abs() < 1e-6)
+                    .unwrap();
+                if !flagged
+                    .iter()
+                    .any(|&(a, b)| from <= b + 0.1 && to >= a - 0.1)
+                {
+                    flagged.push((from, to));
+                    let mut f = Finding::new(
+                        "luma_jump",
+                        Severity::Error,
+                        format!(
+                            "The picture {} mid-transition ({tr_tag}): {}, then {} at {}s, then {}.",
+                            if over >= under { "brightens" } else { "darkens" },
+                            first.round() as i32,
+                            peak.1.round() as i32,
+                            sec(peak.0),
+                            last.round() as i32
+                        ),
+                    )
+                    .with_span(sec(peak.0), sec(points.last().unwrap().0))
+                    .with_measured(
+                        format!("brightness {} to {} to {} (0-255)", first.round() as i32, peak.1.round() as i32, last.round() as i32),
+                        format!("within {DIP_LEVELS} levels past either end"),
+                    )
+                    .with_fix(FixSpec::hint("Keep both shots lit through the transition or make it a planned fade_black or flash."));
+                    if let Some(id) = item_id {
+                        f = f.with_item(id);
+                    }
+                    findings.push(f);
+                }
+                continue;
+            }
+        }
+
+        // Step off a cut
+        'outer: for i in 1..points.len() {
+            for j in (0..i).rev() {
+                if points[i].0 - points[j].0 > STEP_SPAN + 1e-6 {
+                    break;
+                }
+                let step = points[i].1 - points[j].1;
+                if step.abs() <= STEP_LEVELS {
+                    continue;
+                }
+                if cut_times
+                    .iter()
+                    .any(|&c| c >= points[j].0 - tolerance && c <= points[i].0 + tolerance)
+                {
+                    continue;
+                }
+                if !flagged
+                    .iter()
+                    .any(|&(a, b)| points[j].0 <= b + 0.1 && points[i].0 >= a - 0.1)
+                {
+                    flagged.push((points[j].0, points[i].0));
+                    let mut f = Finding::new(
+                        "luma_jump",
+                        Severity::Error,
+                        format!(
+                            "The picture {} by {} levels from {} to {} s with no cut.",
+                            if step > 0.0 { "brightens" } else { "darkens" },
+                            step.abs().round() as i32,
+                            sec(points[j].0),
+                            sec(points[i].0)
+                        ),
+                    )
+                    .with_span(sec(points[j].0), sec(points[i].0))
+                    .with_measured(
+                        format!("brightness {} to {} in {} s", points[j].1.round() as i32, points[i].1.round() as i32, sec(points[i].0 - points[j].0)),
+                        format!("at most {STEP_LEVELS} levels in {STEP_SPAN} s off a cut"),
+                    )
+                    .with_fix(FixSpec::hint(
+                        "Fade the layer over 0.3 s or more instead of popping it, or change brightness on a cut.",
+                    ));
+                    if let Some(id) = &item_id {
+                        f = f.with_item(id);
+                    }
+                    findings.push(f);
+                }
+                break 'outer;
+            }
+        }
+    }
+    findings
+}
+
+// ============================================================================
+// 4. frozen_picture (`engine/quality/motionPixels.js`)
+// ============================================================================
+
+const FREEZE_MIN: f64 = 0.3;
+const FREEZE_DIFF: f64 = 0.002;
+const FREEZE_STEP: f64 = 0.15;
+const FREEZE_PIXELS: f64 = 12.0;
+
+pub fn check_frozen_picture(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    let (w, h) = scaled_dims(view, MOTION_WIDTH);
+    let k = w as f64 / view.width.max(1.0);
+    let req = RenderFrameRequest {
+        width: w,
+        height: h,
+        ..RenderFrameRequest::default()
+    };
+
+    let mut findings = Vec::new();
+    for item in &view.items {
+        if item.kind != "video" || item.is_mask {
+            continue;
+        }
+        let watched_runs = runs(view.times.len(), |idx| {
+            let b = intersection(view.visible_box_at(item, idx), view.frame_rect());
+            item.samples.opacity[idx] >= 0.5
+                && b.area() * k * k >= FREEZE_PIXELS
+                && !covered_at(view, item, idx)
+        });
+        for run in watched_runs {
+            let span_from = view.times[run.from];
+            let span_to = view.times[run.to];
+            if span_to - span_from < FREEZE_MIN {
+                continue;
+            }
+            let mut times = Vec::new();
+            let mut t = span_from;
+            while t <= span_to + 1e-6 && times.len() < 40 {
+                times.push(t.min(view.duration));
+                t += FREEZE_STEP;
+            }
+            if times.len() < 2 {
+                continue;
+            }
+            let frames: Vec<(f64, RgbaFrame)> = times
+                .into_iter()
+                .filter_map(|tm| {
+                    provider
+                        .render_with_options(&view.scene_id, tm, &req)
+                        .ok()
+                        .map(|f| (tm, f))
+                })
+                .collect();
+            if frames.len() < 2 {
+                continue;
+            }
+
+            let mut from_i = 0usize;
+            for i in 1..=frames.len() {
+                let same = if i < frames.len() {
+                    let b_idx = view.frame_at(frames[i].0);
+                    let a_idx = view.frame_at(frames[from_i].0);
+                    let steady = (item.samples.opacity[b_idx] - item.samples.opacity[a_idx]).abs()
+                        <= 0.02
+                        && (item.samples.blur[b_idx] - item.samples.blur[a_idx]).abs() <= 0.5;
+                    if !steady {
+                        false
+                    } else {
+                        let vb = view.visible_box_at(item, b_idx);
+                        let scaled = Rect::new(vb.x0 * k, vb.y0 * k, vb.x1 * k, vb.y1 * k);
+                        frame_diff(&frames[from_i].1, &frames[i].1, Some(scaled)) < FREEZE_DIFF
+                    }
+                } else {
+                    false
+                };
+                if same {
+                    continue;
+                }
+                if i - 1 > from_i {
+                    let ft = frames[from_i].0;
+                    let tt = frames[i - 1].0;
+                    if tt - ft >= FREEZE_MIN - 1e-6 && !alive_during(view, item, ft, tt) {
+                        let dur = (tt - ft).max(FREEZE_MIN);
+                        let grow = (0.04 * dur).clamp(0.02, 0.12);
+                        findings.push(
+                            Finding::new(
+                                "frozen_picture",
+                                Severity::Error,
+                                format!(
+                                    "{} shows a still picture from {} to {} s while it is on screen.",
+                                    ctx.format_item_name(Some(&item.name)),
+                                    sec(ft),
+                                    sec(tt)
+                                ),
+                            )
+                            .with_item(&item.id)
+                            .with_span(sec(ft), sec(tt))
+                            .with_measured(
+                                format!("picture changes under {}% for {} s", FREEZE_DIFF * 100.0, sec(tt - ft)),
+                                format!("video on screen keeps moving (still under {FREEZE_MIN} s)"),
+                            )
+                            .with_fix(FixSpec::Motion {
+                                technique: "slow-push".to_string(),
+                                item_id: item.id.clone(),
+                                start: sec(ft),
+                                duration: sec(dur),
+                                easing: json!([0.4, 0.2, 0.6, 0.8]),
+                                scale: Some(((1.0 + grow) * 1000.0).round() / 1000.0),
+                                dx: None,
+                                dy: None,
+                                spacing: None,
+                                card: false,
+                                auto: false,
+                                why: Some("add an eased slow push across the hold".to_string()),
+                            }),
+                        );
+                    }
+                }
+                from_i = i;
+            }
+        }
+    }
+    findings
+}
+
+fn alive_during(view: &CheckView, item: &ViewItem, from: f64, to: f64) -> bool {
+    let mut spans: Vec<(f64, f64)> = Vec::new();
+    for entry in view.chain_of(item) {
+        for tw in view.tweens_of(&entry.id) {
+            if tw.discrete.is_none() && tw.end > tw.start && tw.end >= from && tw.start <= to {
+                spans.push((tw.start.max(from), tw.end.min(to)));
+            }
+        }
+        for ef in &view.effects {
+            if ef.item_id == entry.id && ef.end > ef.start && ef.end >= from && ef.start <= to {
+                spans.push((ef.start.max(from), ef.end.min(to)));
+            }
+        }
+    }
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut reached = from;
+    for (s, e) in spans {
+        if s - reached >= FREEZE_MIN - 1e-6 {
+            return false;
+        }
+        reached = reached.max(e);
+    }
+    to - reached < FREEZE_MIN - 1e-6
+}
+
+// ============================================================================
+// 5 & 10. script_layer_error & script_layer_empty (`rules/script.js`)
+// ============================================================================
+
+const SCRIPT_WIDTH: u32 = 320;
+const MAX_SCRIPT_LAYERS: usize = 8;
+
+type ScriptProbeResult = (String, String, Vec<(f64, Vec<ScriptIssue>)>);
+
+fn script_issues_for(
+    view: &CheckView,
+    provider: &CachedFrameProvider<'_>,
+) -> Vec<ScriptProbeResult> {
+    let (w, h) = scaled_dims(view, SCRIPT_WIDTH);
+    let req = RenderFrameRequest {
+        width: w,
+        height: h,
+        ..RenderFrameRequest::default()
+    };
+    let mut out = Vec::new();
+    for item in view
+        .items
+        .iter()
+        .filter(|i| i.kind == "script")
+        .take(MAX_SCRIPT_LAYERS)
+    {
+        let seen: Vec<usize> = item
+            .samples
+            .opacity
+            .iter()
+            .enumerate()
+            .filter(|&(_, &op)| op > 0.0)
+            .map(|(i, _)| i)
+            .collect();
+        if seen.is_empty() {
+            continue;
+        }
+        let mut picks = vec![seen[0], seen[(seen.len() - 1) / 2], *seen.last().unwrap()];
+        picks.sort_unstable();
+        picks.dedup();
+        let mut found = Vec::new();
+        for idx in picks {
+            let t = view.times[idx];
+            if let Ok(frame) = provider.render_with_options(&view.scene_id, t, &req) {
+                let matching: Vec<ScriptIssue> = frame
+                    .script_issues
+                    .into_iter()
+                    .filter(|iss| iss.layer_id == item.id || iss.layer_id == item.source.layer_id)
+                    .collect();
+                found.push((t, matching));
+            }
+        }
+        out.push((item.id.clone(), item.name.clone(), found));
+    }
+    out
+}
+
+pub fn check_script_layer_error(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (item_id, name, found) in script_issues_for(view, provider) {
+        if let Some((t, iss)) = found.into_iter().find_map(|(t, list)| {
+            list.into_iter()
+                .find(|iss| iss.kind == "error")
+                .map(|iss| (t, iss))
+        }) {
+            let layer_id = view
+                .item_by_id(&item_id)
+                .map_or_else(|| item_id.clone(), |i| i.source.layer_id.clone());
+            let mut props = BTreeMap::new();
+            props.insert("script".to_string(), json!("<fixed module>"));
+            findings.push(
+                Finding::new(
+                    "script_layer_error",
+                    Severity::Error,
+                    format!(
+                        "{}: the layer draws nothing there, and a final render is refused until it is fixed.",
+                        iss.message
+                    ),
+                )
+                .with_item(&item_id)
+                .with_time(sec(t))
+                .with_measured(iss.message, "the module draws every checked frame without an error")
+                .with_fix(FixSpec::Layer {
+                    layer_id,
+                    properties: props,
+                    auto: false,
+                    why: Some(format!(
+                        "rewrite the module so {} draws at {} s",
+                        ctx.format_item_name(Some(&name)),
+                        sec(t)
+                    )),
+                }),
+            );
+        }
+    }
+    findings
+}
+
+pub fn check_script_layer_empty(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (item_id, name, found) in script_issues_for(view, provider) {
+        let total = found.len();
+        if total == 0 {
+            continue;
+        }
+        let empty_times: Vec<f64> = found
+            .iter()
+            .filter(|(_, list)| {
+                list.iter().any(|iss| iss.kind == "empty")
+                    && !list.iter().any(|iss| iss.kind == "error")
+            })
+            .map(|(t, _)| *t)
+            .collect();
+        if empty_times.len() < total {
+            continue;
+        }
+        let layer_id = view
+            .item_by_id(&item_id)
+            .map_or_else(|| item_id.clone(), |i| i.source.layer_id.clone());
+        let mut props = BTreeMap::new();
+        props.insert("script".to_string(), json!("<fixed module>"));
+        let at_list = empty_times
+            .iter()
+            .map(|&t| format!("{} s", sec(t)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        findings.push(
+            Finding::new(
+                "script_layer_empty",
+                Severity::Warn,
+                format!(
+                    "{} is shown but its module drew nothing at {at_list}. The draw may be missing a fill, a size or a value.",
+                    ctx.format_item_name(Some(&name))
+                ),
+            )
+            .with_item(&item_id)
+            .with_time(sec(empty_times[0]))
+            .with_measured(
+                format!("drew nothing at {at_list}"),
+                "a visible script layer draws something at one checked frame or more",
+            )
+            .with_fix(FixSpec::Layer {
+                layer_id,
+                properties: props,
+                auto: false,
+                why: Some(format!("make the module draw something at {} s", sec(empty_times[0]))),
+            }),
+        );
+    }
+    findings
+}
+
+// ============================================================================
+// 6. source_jump (`rules/sourcePixels.js`, askOnly: true)
+// ============================================================================
+
+const MEDIA_WIDTH: u32 = 48;
+const EDGE_SEC: f64 = 0.25;
+const JUMP_DIFF: f64 = 0.1;
+const JUMP_RATIO: f64 = 4.0;
+
+pub fn check_source_jump(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    let reach = (EDGE_SEC * view.fps).round().max(2.0) as usize;
+    let (w, h) = scaled_dims(view, MEDIA_WIDTH);
+    let mut findings = Vec::new();
+
+    for item in &view.items {
+        if item.kind != "video" || item.is_mask || item.blur >= 16.0 {
+            continue;
+        }
+        let mut first: Option<usize> = None;
+        let mut last: usize = 0;
+        for idx in 0..view.times.len() {
+            if item.samples.opacity[idx] >= 0.5
+                && view.frame_share(view.visible_box_at(item, idx)) >= 0.2
+                && !covered_at(view, item, idx)
+            {
+                if first.is_none() {
+                    first = Some(idx);
+                }
+                last = idx;
+            }
+        }
+        let Some(first) = first else { continue };
+        if last < first + reach {
+            continue;
+        }
+        let keep: HashSet<&str> = view
+            .chain_of(item)
+            .into_iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        let hide: Vec<String> = view
+            .items
+            .iter()
+            .filter(|e| !keep.contains(e.id.as_str()))
+            .map(|e| e.id.clone())
+            .collect();
+        let req = RenderFrameRequest {
+            width: w,
+            height: h,
+            hide,
+            ..RenderFrameRequest::default()
+        };
+        let layer = view.layer_of(&item.id);
+        let k = w as f64 / view.width.max(1.0);
+
+        for (edge_name, start_idx, end_idx) in [
+            ("start", first, (first + reach).min(last)),
+            ("end", last.saturating_sub(reach).max(first), last),
+        ] {
+            let frames: Vec<(usize, RgbaFrame)> = (start_idx..=end_idx)
+                .filter_map(|idx| {
+                    provider
+                        .render_with_options(&view.scene_id, view.times[idx], &req)
+                        .ok()
+                        .map(|f| (idx, f))
+                })
+                .collect();
+            let mut diffs: Vec<(usize, f64)> = Vec::new();
+            for pair in frames.windows(2) {
+                let (ia, ref fa) = pair[0];
+                let (ib, ref fb) = pair[1];
+                if let Some(l) = layer {
+                    let sa = media_frame_state(l, view.times[ia]).source_time;
+                    let sb = media_frame_state(l, view.times[ib]).source_time;
+                    if (sb - sa).abs() < 1e-4 {
+                        continue;
+                    }
+                }
+                let vb = intersection(view.visible_box_at(item, ib), view.frame_rect());
+                let scaled = Rect::new(vb.x0 * k, vb.y0 * k, vb.x1 * k, vb.y1 * k);
+                diffs.push((ib, frame_diff(fa, fb, Some(scaled))));
+            }
+            if diffs.len() < 3 {
+                continue;
+            }
+            let &(top_idx, top_diff) = diffs.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+            let mut others: Vec<f64> = diffs
+                .iter()
+                .filter(|&&(idx, _)| idx != top_idx)
+                .map(|&(_, d)| d)
+                .collect();
+            others.sort_by(f64::total_cmp);
+            let usual = others.get(others.len() / 2).copied().unwrap_or(0.0);
+            if top_diff < JUMP_DIFF || top_diff < JUMP_RATIO * usual.max(0.01) {
+                continue;
+            }
+            let time = view.times[top_idx];
+            let before = view.times[top_idx.saturating_sub(1)];
+            let into = if edge_name == "start" {
+                time - view.times[start_idx]
+            } else {
+                view.times[end_idx] - before
+            };
+            findings.push(
+                Finding::new(
+                    "source_jump",
+                    Severity::Warn,
+                    format!(
+                        "{} jumps to another picture {} s {} it {}: a flash frame or camera jump right at the cut.",
+                        ctx.format_item_name(Some(&item.name)),
+                        sec(into),
+                        if edge_name == "start" { "after" } else { "before" },
+                        if edge_name == "start" { "starts" } else { "ends" }
+                    ),
+                )
+                .with_item(&item.id)
+                .with_span(sec(before), sec(time))
+                .with_measured(
+                    format!(
+                        "frame-to-frame change {}% at {} s, usual {}%",
+                        (top_diff * 100.0).round() as i32,
+                        sec(time),
+                        (usual * 100.0).round() as i32
+                    ),
+                    format!("no jump over {}% and {JUMP_RATIO}x usual within {EDGE_SEC} s of clip edge", (JUMP_DIFF * 100.0).round() as i32),
+                )
+                .with_fix(FixSpec::hint("Trim the clip past the flash frame or camera jump by adjusting mediaOffset or mediaDuration.")),
+            );
+        }
+    }
+    findings
+}
+
+// ============================================================================
+// 7. dark_under_title (`rules/sourcePixels.js`)
+// ============================================================================
+
+const DARK_LUMA: f64 = 28.0;
+const FLAT_SPREAD: f64 = 10.0;
+const EMPTY_SHARE: f64 = 0.6;
+const TITLE_SAMPLES: usize = 6;
+const TITLE_MIN: f64 = 0.5;
+const TITLE_SIZE: f64 = 0.1;
+
+pub fn check_dark_under_title(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    let (w, h) = scaled_dims(view, MEDIA_WIDTH);
+    let k = w as f64 / view.width.max(1.0);
+    let mut findings = Vec::new();
+
+    for title in &view.items {
+        let is_title = title.kind == "text"
+            && !title.is_mask
+            && (matches!(title.role.as_deref(), Some("display" | "headline"))
+                || title.font_size.unwrap_or(0.0) >= TITLE_SIZE * view.height);
+        if !is_title {
+            continue;
+        }
+        let shown: Vec<usize> = (0..view.times.len())
+            .filter(|&i| title.samples.opacity[i] >= 0.5)
+            .collect();
+        if (shown.len() as f64 / view.fps) < TITLE_MIN {
+            continue;
+        }
+        let mut picks = Vec::with_capacity(TITLE_SAMPLES);
+        for s in 0..TITLE_SAMPLES {
+            let pos =
+                (((s as f64 + 0.5) / TITLE_SAMPLES as f64) * shown.len() as f64).floor() as usize;
+            picks.push(shown[pos.min(shown.len() - 1)]);
+        }
+
+        let mut reads: Vec<(&ViewItem, f64, f64, f64)> = Vec::new();
+        for idx in picks {
+            let (cx, cy) = box_at(title, idx).center();
+            let clip = view
+                .items
+                .iter()
+                .filter(|it| {
+                    it.kind == "video"
+                        && !it.is_mask
+                        && it.z < title.z
+                        && it.samples.opacity[idx] >= 0.5
+                        && view.frame_share(view.visible_box_at(it, idx)) >= 0.2
+                        && !covered_at(view, it, idx)
+                        && {
+                            let vb = view.visible_box_at(it, idx);
+                            cx >= vb.x0 && cx <= vb.x1 && cy >= vb.y0 && cy <= vb.y1
+                        }
+                })
+                .max_by_key(|it| it.z);
+            let Some(clip) = clip else { continue };
+            let keep: HashSet<&str> = view
+                .chain_of(clip)
+                .into_iter()
+                .map(|e| e.id.as_str())
+                .collect();
+            let hide: Vec<String> = view
+                .items
+                .iter()
+                .filter(|e| !keep.contains(e.id.as_str()))
+                .map(|e| e.id.clone())
+                .collect();
+            let req = RenderFrameRequest {
+                width: w,
+                height: h,
+                hide,
+                ..RenderFrameRequest::default()
+            };
+            if let Ok(frame) = provider.render_with_options(&view.scene_id, view.times[idx], &req) {
+                let vb = intersection(view.visible_box_at(clip, idx), view.frame_rect());
+                let scaled = Rect::new(vb.x0 * k, vb.y0 * k, vb.x1 * k, vb.y1 * k);
+                let luma = brightness(&frame, Some(scaled));
+                let sp = luma_spread(&frame, Some(scaled), luma);
+                reads.push((clip, view.times[idx], luma, sp));
+            }
+        }
+        if reads.len() < ((TITLE_SAMPLES as f64 * EMPTY_SHARE).ceil() as usize) {
+            continue;
+        }
+        let empty: Vec<&(&ViewItem, f64, f64, f64)> = reads
+            .iter()
+            .filter(|r| r.2 < DARK_LUMA || r.3 < FLAT_SPREAD)
+            .collect();
+        if (empty.len() as f64 / TITLE_SAMPLES as f64) < EMPTY_SHARE {
+            continue;
+        }
+        let mut clip_ids = vec![title.id.clone()];
+        let mut clip_names = Vec::new();
+        for r in &empty {
+            if !clip_ids.contains(&r.0.id) {
+                clip_ids.push(r.0.id.clone());
+                clip_names.push(ctx.format_item_name(Some(&r.0.name)));
+            }
+        }
+        let from = view.times[shown[0]];
+        let to = view.times[*shown.last().unwrap()];
+        findings.push(
+            Finding::new(
+                "dark_under_title",
+                Severity::Warn,
+                format!(
+                    "{} sits over {}, whose picture is near black or empty most of the time the title shows ({} to {} s): the reveal lands on nothing.",
+                    ctx.format_item_name(Some(&title.name)),
+                    clip_names.join(" and "),
+                    sec(from),
+                    sec(to)
+                ),
+            )
+            .with_item(&title.id)
+            .with_items(clip_ids)
+            .with_span(sec(from), sec(to))
+            .with_measured(
+                format!("{} of {TITLE_SAMPLES} samples dark or flat", empty.len()),
+                format!("luma >= {DARK_LUMA} and spread >= {FLAT_SPREAD}"),
+            )
+            .with_fix(FixSpec::hint(
+                "Show a clearer moment of the clip under the title (adjust mediaOffset), put the title on a deliberate card, or move the title to a stronger shot.",
+            )),
+        );
+    }
+    findings
+}
+
+// ============================================================================
+// 8. text_on_busy (`rules/polishPixels.js`)
+// ============================================================================
+
+const BUSY_WIDTH: u32 = 384;
+pub const BUSY_SHARE: f64 = 0.16;
+const INSET_SHARE: f64 = 0.02;
+
+pub fn check_text_on_busy(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    let texts = view.reading_texts();
+    if texts.is_empty() {
+        return Vec::new();
+    }
+    let (w, h) = scaled_dims(view, BUSY_WIDTH);
+    let hide: Vec<String> = texts.iter().map(|i| i.id.clone()).collect();
+    let req = RenderFrameRequest {
+        width: w,
+        height: h,
+        hide,
+        ..RenderFrameRequest::default()
+    };
+
+    let mut findings = Vec::new();
+    for item in &texts {
+        let mut item_runs = view.readable_runs(item, None);
+        item_runs.sort_by_key(|r| std::cmp::Reverse(r.length));
+        let Some(run) = item_runs.first().copied() else {
+            continue;
+        };
+        let idx = (run.from + run.to) / 2;
+        let Ok(frame) = provider.render_with_options(&view.scene_id, view.times[idx], &req) else {
+            continue;
+        };
+        let b = box_at(item, idx);
+        let pad = 0.15 * view.drawn_size(item);
+        let around = Rect::new(b.x0 - pad, b.y0 - pad, b.x1 + pad, b.y1 + pad);
+        let size = b.area();
+        let inset = if size > 0.0 {
+            view.items.iter().find(|pic| {
+                matches!(pic.kind.as_str(), "image" | "video")
+                    && !pic.is_mask
+                    && pic.z < item.z
+                    && pic.samples.opacity[idx] >= 0.3
+                    && view.frame_share(box_at(pic, idx)) >= 0.03
+                    && view.frame_share(box_at(pic, idx)) < 0.7
+                    && overlap_area(box_at(pic, idx), b) >= 0.15 * size
+            })
+        } else {
+            None
+        };
+        let measure_box = match inset {
+            Some(pic) => intersection(around, box_at(pic, idx)),
+            None => around,
+        };
+        let share = edge_share(&frame, measure_box, view.width);
+        let limit = if inset.is_some() {
+            INSET_SHARE
+        } else {
+            BUSY_SHARE
+        };
+        if share < limit {
+            continue;
+        }
+        let mut f = Finding::new(
+            "text_on_busy",
+            Severity::Warn,
+            format!(
+                "{} sits over {} at {}s; the words fight the picture.",
+                ctx.format_item_name(Some(&item.name)),
+                inset.map_or("busy detail".to_string(), |p| ctx.format_item_name(Some(&p.name))),
+                sec(view.times[idx])
+            ),
+        )
+        .with_item(&item.id)
+        .with_span(sec(view.times[run.from]), sec(view.times[run.to]))
+        .with_bbox(round_box(b))
+        .with_measured(
+            format!("{}% edge pixels behind it", (share * 100.0).round() as i32),
+            format!("under {}%", (limit * 100.0).round() as i32),
+        )
+        .with_fix(FixSpec::hint(
+            "Move the text to a calm part of the frame, blur or dim what is behind it, or place a solid plate underneath.",
+        ));
+        if let Some(pic) = inset {
+            f = f.with_other(&pic.id);
+        }
+        findings.push(f);
+    }
+    findings
+}
+
+// ============================================================================
+// 9. small_on_empty (`rules/polishPixels.js`)
+// ============================================================================
+
+const EMPTY_WIDTH: u32 = 96;
+const EMPTY_STEP: f64 = 0.75;
+const EMPTY_CONTENT: f64 = 0.25;
+const EMPTY_FOOTAGE: f64 = 0.4;
+
+pub fn check_small_on_empty(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    let step = (EMPTY_STEP * view.fps).round().max(1.0) as usize;
+    let (w, h) = scaled_dims(view, EMPTY_WIDTH);
+    let req = RenderFrameRequest {
+        width: w,
+        height: h,
+        ..RenderFrameRequest::default()
+    };
+
+    let pictures_at = |idx: usize| -> Vec<&ViewItem> {
+        let shown: Vec<&ViewItem> = view
+            .items
+            .iter()
+            .filter(|it| {
+                matches!(it.kind.as_str(), "video" | "image")
+                    && !it.is_mask
+                    && !matches!(it.role.as_deref(), Some("logo" | "background"))
+                    && it.samples.opacity[idx] >= 0.3
+                    && !covered_at(view, it, idx)
+            })
+            .collect();
+        let has_video = shown.iter().any(|i| i.kind == "video");
+        let images: Vec<&ViewItem> = shown
+            .iter()
+            .copied()
+            .filter(|i| i.kind == "image")
+            .collect();
+        let img_share: f64 = images
+            .iter()
+            .map(|i| view.frame_share(box_at(i, idx)))
+            .sum();
+        if has_video || images.len() >= 3 || img_share >= 0.05 {
+            shown
+        } else {
+            Vec::new()
+        }
+    };
+
+    let mut empty_samples: Vec<(usize, f64, f64, Option<String>)> = Vec::new();
+    let mut idx = 0usize;
+    while idx < view.times.len() {
+        let pics = pictures_at(idx);
+        if !pics.is_empty() {
+            let largest_share = pics
+                .iter()
+                .map(|p| view.shown_share(p, idx) * area(box_at(p, idx)) / view.frame_area())
+                .fold(0.0_f64, f64::max);
+            if largest_share < 0.5
+                && let Ok(frame) =
+                    provider.render_with_options(&view.scene_id, view.times[idx], &req)
+            {
+                let share = content_share(&frame);
+                let limit = if pics.iter().any(|p| p.kind == "video") {
+                    EMPTY_FOOTAGE
+                } else {
+                    EMPTY_CONTENT
+                };
+                if share < limit {
+                    let biggest = pics
+                        .iter()
+                        .max_by(|a, b| area(box_at(a, idx)).total_cmp(&area(box_at(b, idx))))
+                        .map(|p| p.id.clone());
+                    empty_samples.push((idx, share, limit, biggest));
+                }
+            }
+        }
+        idx += step;
+    }
+
+    let mut stretches: Vec<(usize, usize, f64, f64, Option<String>)> = Vec::new();
+    for (i, share, limit, holder) in empty_samples {
+        if let Some(last) = stretches.last_mut()
+            && i <= last.1 + step
+            && last.4 == holder
+        {
+            last.1 = i;
+            if share < last.2 {
+                last.2 = share;
+            }
+            continue;
+        }
+        stretches.push((i, i, share, limit, holder));
+    }
+
+    let mut findings = Vec::new();
+    for (from, to, share, limit, holder_id) in stretches {
+        let length = (to - from) as f64 / view.fps + EMPTY_STEP;
+        if length < 1.5 {
+            continue;
+        }
+        let name = holder_id
+            .as_deref()
+            .and_then(|id| view.item_by_id(id))
+            .map(|i| ctx.format_item_name(Some(&i.name)))
+            .unwrap_or_else(|| "the picture".to_string());
+        let mut f = Finding::new(
+            "small_on_empty",
+            Severity::Warn,
+            format!(
+                "From {}s for {}s, {name} is a small island on a flat empty frame ({}% of the frame has anything in it).",
+                sec(view.times[from]),
+                sec(length),
+                (share * 100.0).round() as i32
+            ),
+        )
+        .with_span(
+            sec(view.times[from]),
+            sec((view.times[to] + EMPTY_STEP).min(view.duration)),
+        )
+        .with_measured(
+            format!("{}% of the frame has content", (share * 100.0).round() as i32),
+            format!("{}% or more", (limit * 100.0).round() as i32),
+        )
+        .with_fix(FixSpec::hint(
+            "Scale the picture up and crop to the subject, set it in a scene, or give the frame texture or a background.",
+        ));
+        if let Some(hid) = holder_id {
+            f = f.with_item(hid);
+        }
+        findings.push(f);
+    }
+    findings
+}
+
+// ============================================================================
+// 11. render_artifact (`rules/polishPixels.js`)
+// ============================================================================
+
+const ARTIFACT_WIDTH: u32 = 96;
+const ARTIFACT_SHARE: f64 = 0.03;
+
+pub fn check_render_artifact(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    let splits: Vec<&crate::types::ViewEffect> = view
+        .effects
+        .iter()
+        .filter(|e| {
+            e.effect == "rgb-shift"
+                && e.end - e.start >= 0.3
+                && view.item_by_id(&e.item_id).is_some()
+        })
+        .take(8)
+        .collect();
+    if splits.is_empty() {
+        return Vec::new();
+    }
+    let (w, h) = scaled_dims(view, ARTIFACT_WIDTH);
+    let req = RenderFrameRequest {
+        width: w,
+        height: h,
+        ..RenderFrameRequest::default()
+    };
+
+    let mut findings = Vec::new();
+    for ef in splits {
+        let before_t = (ef.start - 0.1).max(0.0);
+        let base = provider
+            .render_with_options(&view.scene_id, before_t, &req)
+            .map(|f| slab_share(&f))
+            .unwrap_or(0.0);
+        let mut worst = (0.0_f64, ef.start);
+        for share in [0.5, 0.8] {
+            let t = ef.start + share * (ef.end - ef.start);
+            if let Ok(frame) = provider.render_with_options(&view.scene_id, t, &req) {
+                let delta = slab_share(&frame) - base;
+                if delta > worst.0 {
+                    worst = (delta, t);
+                }
+            }
+        }
+        if worst.0 < ARTIFACT_SHARE {
+            continue;
+        }
+        let item = view.item_by_id(&ef.item_id).unwrap();
+        let fix = if let (Some(aid), Some(amount)) = (
+            ef.animation_id.as_ref(),
+            ef.to.get("amount").and_then(Value::as_f64),
+        ) {
+            let mut next_to = ef.to.clone();
+            next_to.insert("amount".to_string(), json!((amount * 40.0).round() / 100.0));
+            let mut props = BTreeMap::new();
+            props.insert("to".to_string(), json!(next_to));
+            FixSpec::Animation {
+                animation_id: aid.clone(),
+                item_id: item.id.clone(),
+                properties: props,
+                auto: false,
+                why: Some("softens the split to 40%".to_string()),
+            }
+        } else {
+            FixSpec::hint("Lower the RGB split amount or keep it to a few frames.")
+        };
+        findings.push(
+            Finding::new(
+                "render_artifact",
+                Severity::Warn,
+                format!(
+                    "The {} on {} draws flat saturated slabs over {}% of the frame at {}s.",
+                    ef.effect,
+                    ctx.format_item_name(Some(&item.name)),
+                    (worst.0 * 100.0).round() as i32,
+                    sec(worst.1)
+                ),
+            )
+            .with_item(&item.id)
+            .with_span(sec(worst.1), sec(ef.end))
+            .with_measured(
+                format!(
+                    "{}% of the frame in flat saturated slabs",
+                    (worst.0 * 100.0).round() as i32
+                ),
+                format!("under {}%", (ARTIFACT_SHARE * 100.0).round() as i32),
+            )
+            .with_fix(fix),
+        );
+    }
+    findings
+}
+
+// ============================================================================
+// 12 & 13. reference_drift & reference_range (`rules/reference.js`)
+// ============================================================================
+
+const RANGE_REFS: usize = 2;
+const RANGE_STEP: f64 = 0.5;
+const RANGE_FRAMES: usize = 120;
+const DARK_LEVEL: f64 = 0.15;
+const LEVEL_MARGIN: f64 = 8.0 / 255.0;
+const SHARE_MARGIN: f64 = 0.15;
+const CONTRAST_GAP: f64 = 0.05;
+const CONTRAST_RATIO: f64 = 1.5;
+
+pub fn check_reference_drift(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    if ctx.references.is_empty() || view.duration <= 0.0 {
+        return Vec::new();
+    }
+    let ref_text_shares: Vec<f64> = ctx
+        .references
+        .iter()
+        .filter_map(|r| r.fingerprint.as_ref()?.text_share)
+        .collect();
+    if ref_text_shares.is_empty() {
+        return Vec::new();
+    }
+    // Render one verification frame to confirm provider works
+    let (w, h) = scaled_dims(view, MOTION_WIDTH);
+    let req = RenderFrameRequest {
+        width: w,
+        height: h,
+        ..RenderFrameRequest::default()
+    };
+    if provider
+        .render_with_options(&view.scene_id, view.duration * 0.5, &req)
+        .is_err()
+    {
+        return Vec::new();
+    }
+
+    let texts = view.reading_texts();
+    let text_frames = (0..view.times.len())
+        .filter(|&i| texts.iter().any(|t| t.samples.opacity[i] >= 0.5))
+        .count();
+    let our_share = text_frames as f64 / view.times.len().max(1) as f64;
+    let hi = ref_text_shares.iter().copied().fold(0.0_f64, f64::max);
+    let lo = ref_text_shares.iter().copied().fold(1.0_f64, f64::min);
+    if our_share > hi + SHARE_MARGIN || (lo > SHARE_MARGIN && our_share < lo - SHARE_MARGIN) {
+        let names = ctx
+            .references
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return vec![Finding::new(
+            "reference_drift",
+            Severity::Warn,
+            format!(
+                "\"{}\" is far from its references ({names}) in text on screen: {}% vs {}%-{}%.",
+                view.scene_name,
+                (our_share * 100.0).round() as i32,
+                (lo * 100.0).round() as i32,
+                (hi * 100.0).round() as i32
+            ),
+        )
+        .with_measured(
+            format!("text on screen {}% of the video", (our_share * 100.0).round() as i32),
+            format!("near saved references ({names})"),
+        )
+        .with_fix(FixSpec::hint(format!(
+            "Adjust text density toward the saved references ({names}), or waive if the difference is intentional."
+        )))];
+    }
+    Vec::new()
+}
+
+pub fn check_reference_range(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    let brights: Vec<f64> = ctx
+        .range_refs
+        .iter()
+        .filter_map(|r| r.fingerprint.as_ref()?.brightness)
+        .collect();
+    if brights.len() < RANGE_REFS || view.duration <= 0.0 {
+        return Vec::new();
+    }
+    let names = ctx
+        .range_refs
+        .iter()
+        .filter(|r| r.fingerprint.as_ref().and_then(|f| f.brightness).is_some())
+        .map(|r| r.id.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let spacing = RANGE_STEP.max(view.duration / RANGE_FRAMES as f64);
+    let mut times = Vec::new();
+    let mut t = 0.25;
+    while t < view.duration {
+        times.push((t * 1000.0).round() / 1000.0);
+        t += spacing;
+    }
+    if times.is_empty() {
+        times.push(view.duration * 0.5);
+    }
+
+    let (w, h) = scaled_dims(view, MOTION_WIDTH);
+    let req = RenderFrameRequest {
+        width: w,
+        height: h,
+        ..RenderFrameRequest::default()
+    };
+    let frames: Vec<(f64, RgbaFrame)> = times
+        .into_iter()
+        .filter_map(|tm| {
+            provider
+                .render_with_options(&view.scene_id, tm, &req)
+                .ok()
+                .map(|f| (tm, f))
+        })
+        .collect();
+    if frames.is_empty() {
+        return Vec::new();
+    }
+
+    let mut findings = Vec::new();
+
+    // 1. Brightness & dark share
+    let mut levels: Vec<f64> = frames
+        .iter()
+        .map(|(_, f)| brightness(f, None) / 255.0)
+        .collect();
+    let dark_share =
+        levels.iter().filter(|&&l| l < DARK_LEVEL).count() as f64 / levels.len() as f64;
+    levels.sort_by(f64::total_cmp);
+    let median = levels[levels.len() / 2];
+
+    let b_low = brights.iter().copied().fold(f64::INFINITY, f64::min);
+    let b_high = brights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let darks: Vec<f64> = ctx
+        .range_refs
+        .iter()
+        .filter_map(|r| r.fingerprint.as_ref()?.dark_share)
+        .collect();
+    let off_light = median < b_low - LEVEL_MARGIN || median > b_high + LEVEL_MARGIN;
+    let off_dark = if darks.len() >= RANGE_REFS {
+        let d_low = darks.iter().copied().fold(f64::INFINITY, f64::min);
+        let d_high = darks.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        dark_share > d_high + SHARE_MARGIN || dark_share < d_low - SHARE_MARGIN
+    } else {
+        false
+    };
+    if off_light || off_dark {
+        let lower = median < b_low || off_dark && dark_share > 0.5;
+        let higher = median > b_high;
+        let word = if lower && !higher {
+            "darker than"
+        } else if higher && !lower {
+            "brighter than"
+        } else {
+            "lit differently from"
+        };
+        findings.push(
+            Finding::new(
+                "reference_range",
+                Severity::Warn,
+                format!(
+                    "\"{}\" is {word} its saved references ({names}): median brightness {} of 255 against {} to {}.",
+                    view.scene_name,
+                    (median * 255.0).round() as i32,
+                    (b_low * 255.0).round() as i32,
+                    (b_high * 255.0).round() as i32
+                ),
+            )
+            .with_span(0.0, sec(view.duration))
+            .with_measured(
+                format!(
+                    "median brightness {} of 255; under 38 for {}% of the video",
+                    (median * 255.0).round() as i32,
+                    (dark_share * 100.0).round() as i32
+                ),
+                format!(
+                    "inside your {} saved references: {} to {}",
+                    brights.len(),
+                    (b_low * 255.0).round() as i32,
+                    (b_high * 255.0).round() as i32
+                ),
+            )
+            .with_fix(FixSpec::MatchReferences {
+                lower: higher && !lower,
+                auto: !(higher && !lower),
+                text: "Match exposure toward your saved references (match_references or lift_dark).".to_string(),
+            }),
+        );
+    }
+
+    // 2. Contrast
+    let ref_contrasts: Vec<f64> = ctx
+        .range_refs
+        .iter()
+        .filter_map(|r| r.fingerprint.as_ref()?.contrast)
+        .collect();
+    if ref_contrasts.len() >= RANGE_REFS {
+        let mut cvals: Vec<f64> = frames.iter().map(|(_, f)| frame_contrast(f)).collect();
+        cvals.sort_by(f64::total_cmp);
+        let ours = cvals[cvals.len() / 2];
+        let c_low = ref_contrasts.iter().copied().fold(f64::INFINITY, f64::min);
+        let c_high = ref_contrasts
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let less = ours < c_low && c_low - ours >= CONTRAST_GAP && c_low >= ours * CONTRAST_RATIO;
+        let more =
+            ours > c_high && ours - c_high >= CONTRAST_GAP && ours >= c_high * CONTRAST_RATIO;
+        if less || more {
+            findings.push(
+                Finding::new(
+                    "reference_range",
+                    Severity::Warn,
+                    format!(
+                        "\"{}\" has {} contrast than its saved references ({names}): {ours} against {c_low} to {c_high}.",
+                        view.scene_name,
+                        if less { "less" } else { "more" }
+                    ),
+                )
+                .with_measured(
+                    format!("median contrast {ours}"),
+                    format!("inside your {} saved references: {c_low} to {c_high}", ref_contrasts.len()),
+                )
+                .with_fix(FixSpec::hint("Adjust color-grade contrast one step toward the saved references' range.")),
+            );
+        }
+    }
+
+    // 3. Text entrances per 10s
+    let ref_text_rates: Vec<f64> = ctx
+        .range_refs
+        .iter()
+        .filter_map(|r| r.fingerprint.as_ref()?.text_entrances_per_10s)
+        .collect();
+    if ref_text_rates.len() >= RANGE_REFS {
+        let our_rate = (text_entrances(view).len() as f64 / view.duration) * 10.0;
+        let r_low = ref_text_rates.iter().copied().fold(f64::INFINITY, f64::min);
+        let r_high = ref_text_rates
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        if our_rate > r_high + 1.0 || (r_low > 1.0 && our_rate < r_low - 1.0) {
+            findings.push(
+                Finding::new(
+                    "reference_range",
+                    Severity::Warn,
+                    format!(
+                        "\"{}\" has {} text entrances per 10 s against {} to {} in its saved references.",
+                        view.scene_name,
+                        sec(our_rate),
+                        sec(r_low),
+                        sec(r_high)
+                    ),
+                )
+                .with_measured(
+                    format!("{} text entrances per 10 s", sec(our_rate)),
+                    format!("{}-{} per 10 s", sec(r_low), sec(r_high)),
+                )
+                .with_fix(FixSpec::hint("Align text pacing with the saved references, or waive with a reason.")),
+            );
+        }
+    }
+
+    findings
+}

@@ -1,0 +1,554 @@
+//! Reference inspiration (`inspire`) and license-vetted footage search (`footage-finder`).
+//!
+//! Strictly respects `svc.config().no_outside` (`KINO_NO_OUTSIDE=1`): when offline mode is
+//! enabled, zero external network requests or remote `yt-dlp` probes are executed; instead,
+//! local cached references under `<data_dir>/inspire/` are returned with a clear offline note.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::AgentService;
+use crate::types::{AgentError, ToolResponse};
+
+const ALLOWED_LICENSES: [&str; 12] = [
+    "cc0",
+    "cc0 1.0",
+    "public domain",
+    "pd",
+    "cc-by",
+    "cc by",
+    "cc-by 4.0",
+    "cc-by-sa",
+    "cc by-sa",
+    "pexels",
+    "pixabay",
+    "unsplash",
+];
+
+const ATTRIBUTION_LICENSES: [&str; 4] = ["cc-by", "cc by", "cc-by 4.0", "cc-by-sa"];
+
+const REJECTED_MARKERS: [&str; 6] = [
+    "all rights reserved",
+    "non-commercial",
+    "cc-by-nc",
+    "no-derivatives",
+    "cc-by-nd",
+    "editorial only",
+];
+
+/// Outcome of license vetting for candidate stock or archive footage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LicenseVerdict {
+    pub allowed: bool,
+    pub normalized: String,
+    pub attribution_required: bool,
+    pub reason: String,
+}
+
+/// Vet a license string for safe commercial and derivative use in kino videos.
+pub fn vet_license(license: &str) -> LicenseVerdict {
+    let trimmed = license.trim();
+    if trimmed.is_empty() {
+        return LicenseVerdict {
+            allowed: false,
+            normalized: "unknown".to_string(),
+            attribution_required: true,
+            reason: "Missing license metadata; only vetted CC0, Public Domain, CC-BY, or stock-free licenses are accepted.".to_string(),
+        };
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    for bad in REJECTED_MARKERS {
+        if lower.contains(bad) {
+            return LicenseVerdict {
+                allowed: false,
+                normalized: lower,
+                attribution_required: true,
+                reason: format!("Rejected license \"{trimmed}\" ({bad} restricts reuse)."),
+            };
+        }
+    }
+
+    for ok in ALLOWED_LICENSES {
+        if lower == ok || lower.starts_with(ok) || lower.contains(ok) {
+            let attribution_required = ATTRIBUTION_LICENSES.iter().any(|a| lower.contains(a));
+            return LicenseVerdict {
+                allowed: true,
+                normalized: ok.to_string(),
+                attribution_required,
+                reason: if attribution_required {
+                    format!("Allowed with attribution ({trimmed}).")
+                } else {
+                    format!("Allowed without attribution ({trimmed}).")
+                },
+            };
+        }
+    }
+
+    LicenseVerdict {
+        allowed: false,
+        normalized: lower,
+        attribution_required: true,
+        reason: format!("Unrecognized license \"{trimmed}\"; refusing unverified media."),
+    }
+}
+
+/// Extract a canonical `yt:<11-char>` reference ID from a raw ID or YouTube URL.
+pub fn extract_ref_id(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if let Some(rest) = trimmed.strip_prefix("yt:")
+        && is_yt_id(rest)
+    {
+        return Some(format!("yt:{rest}"));
+    }
+    if is_yt_id(trimmed) {
+        return Some(format!("yt:{trimmed}"));
+    }
+    if let Ok(parsed) = url::Url::parse(trimmed) {
+        let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+        if host.contains("youtu.be") {
+            if let Some(seg) = parsed.path_segments().and_then(|mut s| s.next())
+                && is_yt_id(seg)
+            {
+                return Some(format!("yt:{seg}"));
+            }
+        } else if host.contains("youtube.com") {
+            for (k, v) in parsed.query_pairs() {
+                if k == "v" && is_yt_id(&v) {
+                    return Some(format!("yt:{v}"));
+                }
+            }
+            let segs: Vec<&str> = parsed
+                .path_segments()
+                .map(|s| s.collect())
+                .unwrap_or_default();
+            if segs.len() >= 2 && matches!(segs[0], "shorts" | "embed") && is_yt_id(segs[1]) {
+                return Some(format!("yt:{}", segs[1]));
+            }
+        }
+    }
+    None
+}
+
+fn is_yt_id(s: &str) -> bool {
+    s.len() == 11
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn inspire_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("inspire")
+}
+
+/// Read locally cached reference items under `<data_dir>/inspire/refs.json`.
+pub fn list_cached_refs(data_dir: &Path) -> Vec<Value> {
+    let path = inspire_dir(data_dir).join("refs.json");
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<Value>>(&text).unwrap_or_default()
+}
+
+fn save_cached_ref(data_dir: &Path, entry: Value) {
+    let dir = inspire_dir(data_dir);
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join("refs.json");
+    let mut items = list_cached_refs(data_dir);
+    let new_id = entry.get("id").and_then(Value::as_str).unwrap_or("");
+    items.retain(|i| i.get("id").and_then(Value::as_str) != Some(new_id));
+    items.push(entry);
+    if items.len() > 64 {
+        let drop_n = items.len() - 64;
+        items.drain(0..drop_n);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(&items) {
+        let _ = fs::write(path, bytes);
+    }
+}
+
+/// Probe whether `yt-dlp` is installed locally (never touches network).
+pub fn probe_ytdlp_available() -> Option<String> {
+    let bin = std::env::var("KINO_YTDLP").unwrap_or_else(|_| "yt-dlp".to_string());
+    let output = Command::new(bin).arg("--version").output().ok()?;
+    if output.status.success() {
+        let ver = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !ver.is_empty() {
+            return Some(ver);
+        }
+    }
+    None
+}
+
+/// Parse newline-delimited JSON rows printed by `yt-dlp --dump-json --flat-playlist`.
+pub fn parse_ytdlp_search_lines(stdout: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(row) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let Some(raw_id) = row.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if !is_yt_id(raw_id) {
+            continue;
+        }
+        let title = row
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Untitled");
+        let channel = row
+            .get("channel")
+            .or_else(|| row.get("uploader"))
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown");
+        let duration = row.get("duration").and_then(Value::as_f64);
+        out.push(json!({
+            "id": format!("yt:{raw_id}"),
+            "title": title,
+            "maker": channel,
+            "duration": duration,
+            "url": format!("https://www.youtube.com/watch?v={raw_id}"),
+            "source": "youtube",
+        }));
+    }
+    out
+}
+
+fn is_offline(svc: &AgentService) -> bool {
+    svc.config().no_outside || std::env::var("KINO_NO_OUTSIDE").ok().as_deref() == Some("1")
+}
+
+/// Handle `library { topic: "inspire", ... }` requests.
+pub async fn handle_inspire(
+    svc: &AgentService,
+    input: &Value,
+    search: &str,
+) -> Result<ToolResponse, AgentError> {
+    let data_dir = &svc.config().data_dir;
+    let cached = list_cached_refs(data_dir);
+    let target = input
+        .get("name")
+        .or_else(|| input.get("ref"))
+        .or_else(|| input.get("url"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    // Listing cached references when no query/target is provided.
+    if search.trim().is_empty() && target.is_none() {
+        let ytdlp = probe_ytdlp_available();
+        let offline = is_offline(svc);
+        let text = if cached.is_empty() {
+            format!(
+                "No saved inspiration references yet (offline={}, yt-dlp={}).",
+                offline,
+                ytdlp.as_deref().unwrap_or("missing")
+            )
+        } else {
+            let lines: Vec<String> = cached
+                .iter()
+                .take(15)
+                .map(|r| {
+                    let id = r.get("id").and_then(Value::as_str).unwrap_or("?");
+                    let title = r.get("title").and_then(Value::as_str).unwrap_or("Untitled");
+                    format!("- {id}: {title}")
+                })
+                .collect();
+            format!("{} saved reference(s):\n{}", cached.len(), lines.join("\n"))
+        };
+        return Ok(ToolResponse::ok(
+            json!({
+                "topic": "inspire",
+                "offline": offline,
+                "ytDlpVersion": ytdlp,
+                "refs": cached,
+            }),
+            text,
+        ));
+    }
+
+    // Check cache first for a direct ref lookup.
+    if let Some(raw_target) = target {
+        let wanted_id = extract_ref_id(raw_target).unwrap_or_else(|| raw_target.to_string());
+        if let Some(hit) = cached
+            .iter()
+            .find(|r| r.get("id").and_then(Value::as_str) == Some(wanted_id.as_str()))
+        {
+            let title = hit
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or(&wanted_id);
+            return Ok(ToolResponse::ok(
+                json!({
+                    "topic": "inspire",
+                    "cached": true,
+                    "ref": hit,
+                }),
+                format!("Cached reference {wanted_id}: {title}"),
+            ));
+        }
+    }
+
+    if is_offline(svc) {
+        let q_lower = search.to_ascii_lowercase();
+        let matches: Vec<Value> = cached
+            .into_iter()
+            .filter(|r| {
+                q_lower.is_empty()
+                    || r.get("title")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| t.to_ascii_lowercase().contains(&q_lower))
+            })
+            .collect();
+        let text = if matches.is_empty() {
+            "Offline mode (no_outside=1): external reference lookup is disabled and no local cache entry matched."
+                .to_string()
+        } else {
+            format!(
+                "Offline mode (no_outside=1): returning {} cached reference match(es).",
+                matches.len()
+            )
+        };
+        return Ok(ToolResponse::ok(
+            json!({
+                "topic": "inspire",
+                "offline": true,
+                "cached": true,
+                "refs": matches,
+            }),
+            text,
+        ));
+    }
+
+    let Some(ytdlp_ver) = probe_ytdlp_available() else {
+        return Ok(ToolResponse::error(
+            "tool_missing",
+            "yt-dlp is not installed on PATH; install yt-dlp to probe online references.",
+        ));
+    };
+
+    let bin = std::env::var("KINO_YTDLP").unwrap_or_else(|_| "yt-dlp".to_string());
+    let limit = input
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(5)
+        .clamp(1, 10);
+
+    let args: Vec<String> = if let Some(raw_target) = target {
+        let ref_url = if let Some(id) = extract_ref_id(raw_target) {
+            format!(
+                "https://www.youtube.com/watch?v={}",
+                id.trim_start_matches("yt:")
+            )
+        } else {
+            raw_target.to_string()
+        };
+        vec![
+            "--dump-json".to_string(),
+            "--no-playlist".to_string(),
+            "--skip-download".to_string(),
+            ref_url,
+        ]
+    } else {
+        let q = search.trim().chars().take(120).collect::<String>();
+        vec![
+            "--dump-json".to_string(),
+            "--flat-playlist".to_string(),
+            "--skip-download".to_string(),
+            format!("ytsearch{limit}:{q}"),
+        ]
+    };
+
+    let output = tokio::task::spawn_blocking(move || Command::new(bin).args(&args).output())
+        .await
+        .map_err(|e| AgentError::Internal(format!("yt-dlp join error: {e}")))?
+        .map_err(AgentError::Io)?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Ok(ToolResponse::error(
+            "probe_failed",
+            format!("yt-dlp probe failed: {}", stderr.trim()),
+        ));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let results = parse_ytdlp_search_lines(&stdout);
+    for item in &results {
+        let mut with_ts = item.clone();
+        if let Some(map) = with_ts.as_object_mut() {
+            map.insert("cachedAt".to_string(), json!(Utc::now().to_rfc3339()));
+        }
+        save_cached_ref(data_dir, with_ts);
+    }
+
+    let text = format!(
+        "Found {} reference(s) via yt-dlp {ytdlp_ver}.",
+        results.len()
+    );
+    Ok(ToolResponse::ok(
+        json!({
+            "topic": "inspire",
+            "offline": false,
+            "ytDlpVersion": ytdlp_ver,
+            "refs": results,
+        }),
+        text,
+    ))
+}
+
+/// Handle `library { topic: "footage", ... }` license-vetted stock/archive search.
+pub async fn handle_footage_search(
+    svc: &AgentService,
+    input: &Value,
+    query: &str,
+) -> Result<ToolResponse, AgentError> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Err(AgentError::InvalidInput(
+            "footage search requires a query string (for example: search=\"ocean waves\")."
+                .to_string(),
+        ));
+    }
+
+    let cache_path = inspire_dir(&svc.config().data_dir).join("footage-cache.json");
+    let cached: Vec<Value> = fs::read_to_string(&cache_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+
+    if is_offline(svc) {
+        let q_lower = q.to_ascii_lowercase();
+        let hits: Vec<Value> = cached
+            .into_iter()
+            .filter(|item| {
+                let title = item.get("title").and_then(Value::as_str).unwrap_or("");
+                let license = item.get("license").and_then(Value::as_str).unwrap_or("");
+                title.to_ascii_lowercase().contains(&q_lower) && vet_license(license).allowed
+            })
+            .collect();
+        let text = if hits.is_empty() {
+            format!(
+                "Offline mode (no_outside=1): refusing external footage search for \"{q}\" (0 cached CC0/CC-BY hits)."
+            )
+        } else {
+            format!(
+                "Offline mode (no_outside=1): returning {} cached license-vetted clip(s) for \"{q}\".",
+                hits.len()
+            )
+        };
+        return Ok(ToolResponse::ok(
+            json!({
+                "topic": "footage",
+                "query": q,
+                "offline": true,
+                "results": hits,
+            }),
+            text,
+        ));
+    }
+
+    let limit = input
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(6)
+        .clamp(1, 15);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .user_agent("kino/0.1 (open-source motion design engine)")
+        .build()
+        .map_err(|e| AgentError::Internal(format!("HTTP client init failed: {e}")))?;
+
+    let mut url = url::Url::parse("https://commons.wikimedia.org/w/api.php")
+        .map_err(|e| AgentError::Internal(e.to_string()))?;
+    url.query_pairs_mut()
+        .append_pair("action", "query")
+        .append_pair("format", "json")
+        .append_pair("generator", "search")
+        .append_pair("gsrnamespace", "6")
+        .append_pair("gsrlimit", &limit.to_string())
+        .append_pair("gsrsearch", &format!("filetype:video {q}"))
+        .append_pair("prop", "imageinfo")
+        .append_pair("iiprop", "url|extmetadata|mime|size");
+
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| AgentError::Internal(format!("Wikimedia search failed: {e}")))?;
+    let payload: Value = resp
+        .json()
+        .await
+        .map_err(|e| AgentError::Internal(format!("Wikimedia response parse failed: {e}")))?;
+
+    let mut vetted = Vec::new();
+    if let Some(pages) = payload
+        .get("query")
+        .and_then(|q| q.get("pages"))
+        .and_then(Value::as_object)
+    {
+        for page in pages.values() {
+            let title = page.get("title").and_then(Value::as_str).unwrap_or("");
+            let Some(info) = page
+                .get("imageinfo")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+            else {
+                continue;
+            };
+            let license_raw = info
+                .get("extmetadata")
+                .and_then(|m| m.get("LicenseShortName"))
+                .and_then(|v| v.get("value"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let verdict = vet_license(license_raw);
+            if !verdict.allowed {
+                continue;
+            }
+            let author = info
+                .get("extmetadata")
+                .and_then(|m| m.get("Artist"))
+                .and_then(|v| v.get("value"))
+                .and_then(Value::as_str)
+                .unwrap_or("Wikimedia Commons contributor");
+            vetted.push(json!({
+                "source": "wikimedia-commons",
+                "title": title,
+                "url": info.get("url").cloned().unwrap_or(Value::Null),
+                "pageUrl": info.get("descriptionurl").cloned().unwrap_or(Value::Null),
+                "mime": info.get("mime").cloned().unwrap_or(Value::Null),
+                "size": info.get("size").cloned().unwrap_or(Value::Null),
+                "license": license_raw,
+                "licenseVerdict": verdict,
+                "credit": author,
+            }));
+        }
+    }
+
+    let text = format!(
+        "Found {} license-vetted Wikimedia Commons clip(s) for \"{q}\".",
+        vetted.len()
+    );
+    Ok(ToolResponse::ok(
+        json!({
+            "topic": "footage",
+            "query": q,
+            "offline": false,
+            "results": vetted,
+        }),
+        text,
+    ))
+}

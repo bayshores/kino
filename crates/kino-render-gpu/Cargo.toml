@@ -1,0 +1,38 @@
+[package]
+name = "kino-render-gpu"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+kino-schema = { workspace = true }
+kino-geom = { workspace = true }
+kino-text = { workspace = true }
+kino-anim = { workspace = true }
+kino-quality = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
+resvg = { workspace = true }
+usvg = { workspace = true }
+tiny-skia = { workspace = true }
+png = { workspace = true }
+image = { workspace = true }
+gif = { workspace = true }
+gifski = { workspace = true }
+zip = { workspace = true }
+rayon = { workspace = true }
+lru = { workspace = true }
+base64 = { workspace = true }
+flate2 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-core-foundation = { workspace = true }
+objc2-core-video = { workspace = true }
+objc2-metal = { workspace = true }
+objc2-io-surface = { workspace = true }

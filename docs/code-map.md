@@ -162,12 +162,46 @@ Which file does what, for a first code change.
 | `desktop/agent-connect.mjs` and `engine/agentLinks.js` | Settings opens the Claude Desktop bundle, a Cursor or VS Code install link, an agent app's install page or its sign-in in Terminal (from `engine/agentApps.js`); the link builders |
 | `desktop/outside.mjs` | What leaves the app (a YouTube page, an install link, a render shown in Finder); under automation (Playwright, a temporary profile) none of it opens |
 | `desktop/settings.mjs` | The Mac app's private settings store |
+| `desktop/updater.mjs` and `frontend/dashboard/updateState.js` | Signed macOS auto-updates from GitHub Releases (`electron-updater`), menu check, Settings Updates pane, and clean shutdown before `quitAndInstall` |
 | `desktop/gpu-fallback.mjs` and `frontend/dashboard/gpuState.js` | Notices when the GPU process quit and Chromium draws on the CPU; the stage's "cpu drawing · restart" chip |
+
+## Rust workspace map (branch `rust-rewrite`)
+
+The native Rust and GPUI rewrite lives in `crates/`, `assets/`, `packaging/`, and `scripts/`. For how these layers connect, see [docs/rust-architecture.md](rust-architecture.md).
+
+| Path | Responsibility |
+| --- | --- |
+| `crates/kino-schema/` | Plain-data project format, validation, normalization, legacy migrations, Stage Theme metadata, and settings schema |
+| `crates/kino-geom/` | 2D and 3D transforms, bezier paths, shape primitives, paint gradients, SVG import, bounding boxes, and seeded randomness |
+| `crates/kino-text/` | Font registry, Rustybuzz/Skrifa text shaping, Unicode BiDi, line layout, glyph outlines, counters, and text-change schedules |
+| `crates/kino-anim/` | Easing curves, animation presets, layer evaluation at any time, effects catalog, behaviors, linked components, and render trees |
+| `crates/kino-audio-plan/` | Music beat grids, section maps, speech alignment, caption timing, audio ducking, sound placement, and mix plans |
+| `crates/kino-ops/` | Document edit engine: applying scene, layer, animation, grouping, masking, component, SVG, clipboard, and bulk CSV operations |
+| `crates/kino-blocks/` | Creative building blocks: recipes, looks, moves, deck dealing, footage assembly, and format presets |
+| `crates/kino-quality/` | All 155 quality rules (28 errors, 111 warnings, 16 info), parallel `CheckView`, pixel analyzers, waivers, and auto-fixes |
+| `crates/kino-store/` | Atomic zero-migration storage for `store.json`, media files, agent state, shares, history, `.kinopiece` zips, and `O(1)` perf budgets |
+| `crates/kino-render-gpu/` | WGPU/Metal GPU compositor, WGSL shaders, LUTs, raster cache, `look` contact sheets, streaming FFmpeg pipe, Lottie, GIF/Gifski, and ZIP export |
+| `crates/kino-audio/` | Audio decoding (Symphonia), resampling (Rubato), EBU R128 loudness analysis, DSP mixing, WAV export, and live `cpal` playback |
+| `crates/kino-ml/` | Local on-device ML: ONNX Runtime sessions, voice enhancement (`nnnoiseless`), speech transcription, and catalog embeddings |
+| `crates/kino-platform/` | macOS native bridge: CoreVideo/IOSurface zero-copy video surfaces, AppKit shell, bundled fonts, accessibility, Sparkle updater, and helpers |
+| `crates/kino-agent/` | Core agent service powering all ten verbs (`status`, `edit`, `check`, `look`, `inspect`, `render`, `library`, `history`, `notes`, `project`), stops, briefs, storyboards, and crew |
+| `crates/kino-server/` | Axum HTTP API, Server-Sent Events (SSE), WebSocket collaboration, share-link viewer routes, and auth guards |
+| `crates/kino-mcp/` | Stdio JSON-RPC 2.0 MCP server holding the exact 10-tool catalog (`5,792 / 5,800` tokens, SHA-256 `b552bd9d41318fdc`) and chat preview |
+| `crates/kino-cli/` | Command-line parser and HTTP client for all ten agent verbs plus `serve`, `mcp`, `setup`, `doctor`, and `watch` |
+| `crates/kino-ui/` | Native GPUI desktop interface: 1 Morphing Stage, 1 Slim 3-View Drawer, 3 Secondary Screens (`Projects`, `Studio`, `Settings`), Dark/Light themes, 5 Tahoe docks, and headless Metal snapshot tests |
+| `crates/kino-app/` | Single unified `kino` binary entrypoint routing between Desktop GUI, CLI/MCP/Server subcommands, and headless `--snapshot` capture |
+| `crates/kino-parity/` | Differential test harness comparing the Rust core engine and store directly against the JavaScript implementation |
+| `assets/stage-themes/` | Self-contained Stage Theme packs (10 core packs plus 2 unlockable: `manifest.json`, `loop.mp4`, `poster.webp`, `hero.svg`) |
+| `assets/fonts/` | Bundled desktop and render typefaces (`Bricolage Grotesque`, `DM Mono`, `JetBrains Mono`, `Inter`, `Montserrat`, `Noto Serif`) with OFL licenses |
+| `packaging/` | macOS app metadata (`Info.plist`) and MCPB v0.3 desktop extension bundle manifest (`mcpb-manifest.json`) |
+| `scripts/package-macos-app.sh` | Builds, assembles, and signs the self-contained `kino.app` bundle with bundled fonts, Stage Themes, notices, and helpers |
 
 ## A first change
 
 For example, change a new rectangle's defaults in `createLayer` in
-`engine/model.js`, then ask an agent to add a rectangle and watch it on the
-dashboard. Existing documents keep their saved properties. Page styles are in
-`frontend/base.css`, `frontend/Viewer.css`, `frontend/dashboard/dashboard.css` and each
-component's CSS.
+`engine/model.js` (or `crates/kino-schema/src/layer.rs` in the Rust workspace),
+then ask an agent to add a rectangle and watch it on the dashboard. Existing
+documents keep their saved properties. Page styles for the legacy web dashboard
+are in `frontend/base.css`, `frontend/Viewer.css`,
+`frontend/dashboard/dashboard.css` and each component's CSS; native desktop
+tokens live in `crates/kino-ui/src/theme.rs`.

@@ -42,7 +42,7 @@ import { cleanShift, cropPast, markSpan, markWays, subjectLost, subtitleRanges, 
 
 export {
   jumpCut, cutInOf, CUE_WINDOW, freezeCue, plannedFreeze,
-  DRAWN_HOLD_SECONDS, nativeStill, frozenFootage, sourceCut, trackLost, clipReuse,
+  DRAWN_HOLD_SECONDS, nativeStill, frozenFootage, sourceCut, trackLost, clipReuse, damagedClip,
 } from "./footageTiming.js";
 
 // The most file pixels one output pixel may stretch over before the picture looks soft.

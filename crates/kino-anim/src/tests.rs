@@ -1,0 +1,848 @@
+//! Comprehensive unit and Node-oracle parity tests for `kino-anim`.
+
+use std::collections::BTreeMap;
+
+use kino_schema::{
+    Animation, AnimationKey, AudioBehavior, BoxStyleKind, ComponentPlayback, ComponentVisibility,
+    ComposedAnimation, EasingSpec, EffectAnimation, Handle2D, KeepStill, LayerPin, LayerType,
+    MaskMode, MediaFreeze, MotionPath, MotionPathPoint, OscillateBehavior, OvershootBehavior,
+    Paint, PlaybackWindow, RampBehavior, RandomizeBehavior, RandomizeMode, ResizeAnchor,
+    SceneFinish, Shadow, ShadowChannel, TextRangeStyle, TextStyleRange, TextUnit, TextUnitOrder,
+    TimedAnimation, VisibilityAnimation, WaveShape, WiggleBehavior, create_document,
+    create_layer_with_id, create_scene_with_id,
+};
+use serde_json::json;
+
+use crate::*;
+
+fn approx(a: f64, b: f64, eps: f64) {
+    assert!(
+        (a - b).abs() <= eps,
+        "expected {b} (+/- {eps}), got {a} (diff = {})",
+        (a - b).abs()
+    );
+}
+
+fn timed(
+    id: &str,
+    start: f64,
+    duration: f64,
+    easing: &str,
+    from: BTreeMap<String, serde_json::Value>,
+    to: BTreeMap<String, serde_json::Value>,
+) -> TimedAnimation {
+    TimedAnimation {
+        id: id.to_string(),
+        name: id.to_string(),
+        start,
+        duration,
+        easing: EasingSpec::Named(easing.to_string()),
+        intensity: None,
+        from,
+        to,
+        unit: Some(TextUnit::Layer),
+        stagger: Some(0.0),
+        delays: None,
+        order: Some(TextUnitOrder::Forward),
+        order_seed: None,
+        scatter: None,
+        range: None,
+        smoothing: None,
+        smoothing_intensity: None,
+        text_anchor: None,
+        text_clip: None,
+        anchor: None,
+        motion_path: None,
+        enabled: None,
+        shadow_channels: None,
+        from_current: None,
+        preset: None,
+        discrete: None,
+        keys: None,
+        behavior: None,
+        fill: None,
+        extra: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn easings_match_node_oracle_1e9() {
+    let check = |name: &str, intensity: u32, expected: [f64; 3]| {
+        let spec = EasingSpec::Named(name.to_string());
+        for (i, t) in [0.25, 0.5, 0.75].iter().enumerate() {
+            let got = easing_at(&spec, *t, intensity).unwrap();
+            approx(got, expected[i], 1e-9);
+        }
+    };
+    check(
+        "smooth",
+        50,
+        [0.22456656235350075, 0.8508035730291919, 0.9738228223248115],
+    );
+    check(
+        "natural",
+        100,
+        [0.029724605505393357, 0.5, 0.9702753944946066],
+    );
+    approx(
+        easing_at(&EasingSpec::Named("ease-in".into()), 0.5, 75).unwrap(),
+        0.0645161324231648,
+        1e-9,
+    );
+    check(
+        "elastic",
+        50,
+        [1.0744632050292084, 1.0021989484229323, 0.9993642311966797],
+    );
+    check("bounce", 50, [0.5625, 0.75, 0.9375]);
+    assert_eq!(
+        easing_breakpoints(&EasingSpec::Named("bounce".into()), 50)
+            .unwrap()
+            .unwrap()
+            .len(),
+        105
+    );
+    check(
+        "overshoot",
+        50,
+        [1.2018879508389084, 1.0861499909887797, 1.0163099807809042],
+    );
+    check(
+        "impulse",
+        50,
+        [
+            -0.17868276056256577,
+            0.37749100519743994,
+            0.8966273333968904,
+        ],
+    );
+    check(
+        "swing",
+        50,
+        [-0.159709529506297, 1.0371147022786598, 1.0499596539384213],
+    );
+    check(
+        "spring",
+        50,
+        [0.8541316499203886, 1.0678135725107245, 0.994673550327432],
+    );
+    check("back-out", 50, [0.8174096875, 1.0876975, 1.0641365625]);
+    approx(
+        easing_at(&EasingSpec::Named("steps".into()), 0.5, 5).unwrap(),
+        0.5,
+        1e-12,
+    );
+}
+
+#[test]
+fn behaviors_match_node_oracle_1e9() {
+    let w = WiggleBehavior {
+        amount: kino_schema::AmountSpec::Scalar(20.0),
+        rate: Some(2.5),
+        seed: Some(42),
+        decay: Some(0.3),
+    };
+    approx(wiggle_offset(&w, "x", 0.7, 2.0), -1.212759147734759, 1e-9);
+
+    let osc_sine = OscillateBehavior {
+        amount: kino_schema::AmountSpec::Scalar(15.0),
+        period: Some(0.8),
+        phase: Some(0.1),
+        wave: Some(WaveShape::Sine),
+        decay: Some(0.2),
+    };
+    approx(
+        oscillate_offset(&osc_sine, "y", 0.6, 2.0),
+        -10.763005589439466,
+        1e-9,
+    );
+
+    let osc_tri = OscillateBehavior {
+        wave: Some(WaveShape::Triangle),
+        decay: None,
+        ..osc_sine.clone()
+    };
+    approx(oscillate_offset(&osc_tri, "y", 0.6, 2.0), -9.0, 1e-9);
+
+    let osc_sq = OscillateBehavior {
+        wave: Some(WaveShape::Square),
+        decay: None,
+        ..osc_sine.clone()
+    };
+    approx(oscillate_offset(&osc_sq, "y", 0.6, 2.0), -15.0, 1e-9);
+
+    let osc_saw = OscillateBehavior {
+        wave: Some(WaveShape::Saw),
+        decay: None,
+        ..osc_sine
+    };
+    approx(oscillate_offset(&osc_saw, "y", 0.6, 2.0), -4.5, 1e-9);
+
+    let ramp = RampBehavior {
+        from: Some(kino_schema::AmountSpec::Scalar(2.0)),
+        to: kino_schema::AmountSpec::Scalar(18.0),
+        start: Some(0.2),
+        duration: Some(1.0),
+        ease: Some(EasingSpec::Named("smooth".into())),
+    };
+    approx(ramp_offset(&ramp, "x", 0.7, 2.0), 15.61285716846707, 1e-9);
+
+    let rand_smooth = RandomizeBehavior {
+        amount: kino_schema::AmountSpec::Scalar(12.0),
+        rate: Some(3.0),
+        seed: Some(9),
+        mode: Some(RandomizeMode::Smooth),
+    };
+    approx(
+        randomize_offset(&rand_smooth, "rotation", 0.85, 2.0),
+        -2.410166926598454,
+        1e-9,
+    );
+
+    let rand_step = RandomizeBehavior {
+        mode: Some(RandomizeMode::Stepped),
+        ..rand_smooth
+    };
+    approx(
+        randomize_offset(&rand_step, "rotation", 0.85, 2.0),
+        -9.033979458043813,
+        1e-9,
+    );
+
+    let ov = OvershootBehavior {
+        bounce: Some(0.4),
+        settle: Some(0.8),
+    };
+    approx(
+        overshoot_offset(&ov, 0.15, 200.0, 350.0),
+        63.57502205558771,
+        1e-9,
+    );
+
+    let audio = AudioBehavior {
+        layer: "bgm".into(),
+        band: None,
+        amount: kino_schema::AmountSpec::Scalar(10.0),
+        smoothing: Some(0.2),
+        hits: None,
+        lead: None,
+        attack: None,
+        release: None,
+        shake: Some(6.0),
+        levels: Some(json!({ "rate": 10.0, "values": [0.0, 1.0, 0.2, 0.0, 0.0] })),
+    };
+    approx(
+        audio_offset(&audio, "x", 0.25, 1.0),
+        0.6486596463829242,
+        1e-9,
+    );
+}
+
+#[test]
+fn playback_speed_integral_reverse_and_framerate_match_node_oracle() {
+    let mut vid = create_layer_with_id(LayerType::Video, "v1");
+    vid.media_start = 1.0;
+    vid.media_offset = 0.5;
+    vid.media_duration = 3.0;
+    vid.media_source_duration = 10.0;
+    vid.media_freeze = MediaFreeze::Both;
+    vid.media_speed = Some(1.0);
+    vid.media_reverse = Some(true);
+    vid.media_frame_rate = Some(12.0);
+    vid.animations.push(Animation::Custom(timed(
+        "sp1",
+        1.0,
+        2.0,
+        "smooth",
+        BTreeMap::from([("speed".into(), json!(0.5))]),
+        BTreeMap::from([("speed".into(), json!(2.5))]),
+    )));
+
+    approx(file_seconds_played(&vid, 1.5), 2.3582015374432057, 1e-6);
+    approx(play_seconds_for(&vid, 2.0), 1.352435779443942, 1e-6);
+    let st = media_frame_state(&vid, 2.25);
+    assert!(st.visible && st.playing);
+    approx(st.source_time, 4.8442562418696635, 1e-6);
+    approx(media_sound_time(&vid, 2.25), 4.8442562418696635, 1e-6);
+    approx(media_scene_time(&vid, 2.0).unwrap(), 3.4, 1e-6);
+}
+
+#[test]
+fn audio_equal_power_fade_and_octave_filters_match_node_oracle() {
+    let mut aud = create_layer_with_id(LayerType::Audio, "a1");
+    aud.volume = 1.0;
+    aud.lowpass = Some(20_000.0);
+    aud.highpass = Some(20.0);
+    aud.animations.push(Animation::In(timed(
+        "vol1",
+        0.0,
+        1.0,
+        "linear",
+        BTreeMap::from([("volume".into(), json!(0.0))]),
+        BTreeMap::from([("volume".into(), json!(1.0))]),
+    )));
+    aud.animations.push(Animation::Custom(timed(
+        "lp1",
+        0.0,
+        1.0,
+        "linear",
+        BTreeMap::from([("lowpass".into(), json!(400.0))]),
+        BTreeMap::from([("lowpass".into(), json!(1600.0))]),
+    )));
+    aud.animations.push(Animation::Custom(timed(
+        "hp1",
+        0.0,
+        1.0,
+        "linear",
+        BTreeMap::from([("highpass".into(), json!(100.0))]),
+        BTreeMap::from([("highpass".into(), json!(400.0))]),
+    )));
+
+    approx(volume_at(&aud, 0.5), 0.7071067811865475, 1e-9);
+    approx(lowpass_at(&aud, 0.5), 800.0, 1e-9);
+    approx(highpass_at(&aud, 0.5), 200.0, 1e-9);
+}
+
+#[test]
+fn linked_components_deterministic_ids_and_overrides_match_node_oracle() {
+    let mut comp_scene = create_scene_with_id("comp-1");
+    comp_scene.name = "Card".into();
+    comp_scene.is_component = true;
+    comp_scene.width = 300.0;
+    comp_scene.height = 200.0;
+    comp_scene.duration = 3.0;
+    comp_scene.background = Paint::Solid("#112233".into());
+    let mut title = create_layer_with_id(LayerType::Text, "title");
+    title.name = "Title".into();
+    title.x = 10.0;
+    title.y = 20.0;
+    title.width = 200.0;
+    title.height = 50.0;
+    title.text = "Default".into();
+    title.animations.push(Animation::In(timed(
+        "t-in",
+        0.2,
+        0.5,
+        "linear",
+        BTreeMap::from([("opacity".into(), json!(0.0))]),
+        BTreeMap::from([("opacity".into(), json!(1.0))]),
+    )));
+    comp_scene.layers.push(title);
+
+    let mut main_scene = create_scene_with_id("main-1");
+    main_scene.name = "Main".into();
+    main_scene.width = 640.0;
+    main_scene.height = 360.0;
+    main_scene.duration = 4.0;
+    let mut inst = create_layer_with_id(LayerType::Component, "inst-1");
+    inst.name = "Card Inst".into();
+    inst.x = 50.0;
+    inst.y = 40.0;
+    inst.width = 300.0;
+    inst.height = 200.0;
+    inst.component_scene_id = Some("comp-1".into());
+    inst.component_start = Some(1.0);
+    inst.component_overrides = Some(BTreeMap::from([(
+        "title".into(),
+        BTreeMap::from([
+            ("text".into(), json!("Hello Rust")),
+            ("x".into(), json!(30.0)),
+        ]),
+    )]));
+    main_scene.layers.push(inst);
+
+    let mut doc = create_document();
+    doc.scenes = vec![comp_scene, main_scene];
+
+    let expanded = expand_components(
+        &doc,
+        "main-1",
+        &ExpandComponentsOptions {
+            camera: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(expanded.layers.len(), 3);
+    assert_eq!(expanded.layers[0].id, "inst-1");
+    assert_eq!(expanded.layers[0].layer_type, LayerType::Group);
+    assert_eq!(expanded.layers[1].id, "c-42b4e2b4-2bcadb89");
+    assert_eq!(expanded.layers[2].id, "c-4a36f391-127b512e");
+    assert_eq!(expanded.layers[2].text, "Hello Rust");
+    assert_eq!(expanded.layers[2].x, 30.0);
+    assert_eq!(expanded.layers[2].animations[0].id(), "c-16c1e07247bf65f6");
+    approx(expanded.layers[2].animations[0].start(), 1.2, 1e-12);
+    approx(expanded.layers[2].playback_windows[0].start, 1.0, 1e-12);
+    approx(expanded.layers[2].playback_windows[0].end, 1.7, 1e-12);
+    assert!(expanded.layers[2].playback_windows[0].hold);
+
+    // Component playback clock: `scene` uses full scene duration (3.0) instead of content (0.7).
+    doc.scenes[0].component_playback = Some(ComponentPlayback::Scene);
+    let dur_scene = get_scene_playback_duration(&doc, "comp-1", None, None).unwrap();
+    approx(dur_scene, 3.0, 1e-12);
+}
+
+#[test]
+fn evaluate_composed_keys_resize_anchor_and_shadow_channels_match_node_oracle() {
+    let mut rect = create_layer_with_id(LayerType::Rectangle, "r1");
+    rect.x = 100.0;
+    rect.y = 100.0;
+    rect.width = 100.0;
+    rect.height = 50.0;
+    rect.rotation = 90.0;
+    rect.shadow = Some(Shadow {
+        color: "#00000080".into(),
+        x: 0.0,
+        y: 4.0,
+        blur: 10.0,
+        extra: BTreeMap::new(),
+    });
+
+    let mut keyed = timed(
+        "k1",
+        0.2,
+        1.0,
+        "linear",
+        BTreeMap::from([("opacity".into(), json!(0.0))]),
+        BTreeMap::from([("opacity".into(), json!(1.0))]),
+    );
+    keyed.keys = Some(vec![
+        AnimationKey {
+            t: 0.0,
+            value: BTreeMap::from([("opacity".into(), json!(0.0))]),
+            ease: None,
+        },
+        AnimationKey {
+            t: 0.5,
+            value: BTreeMap::from([("opacity".into(), json!(0.8))]),
+            ease: None,
+        },
+        AnimationKey {
+            t: 1.0,
+            value: BTreeMap::from([("opacity".into(), json!(0.2))]),
+            ease: None,
+        },
+    ]);
+    rect.animations.push(Animation::Composed(ComposedAnimation {
+        id: "c1".into(),
+        name: "Group".into(),
+        start: 0.5,
+        animations: vec![Animation::Custom(keyed)],
+        enabled: None,
+        extra: BTreeMap::new(),
+    }));
+
+    let mut resize = timed(
+        "rs1",
+        0.0,
+        1.0,
+        "linear",
+        BTreeMap::from([
+            ("width".into(), json!(100.0)),
+            ("height".into(), json!(50.0)),
+        ]),
+        BTreeMap::from([
+            ("width".into(), json!(200.0)),
+            ("height".into(), json!(50.0)),
+        ]),
+    );
+    resize.anchor = Some(ResizeAnchor::TopLeft);
+    rect.animations.push(Animation::Custom(resize));
+
+    let mut sh = timed(
+        "sh1",
+        0.0,
+        1.0,
+        "linear",
+        BTreeMap::from([(
+            "shadow".into(),
+            json!({ "color": "#ff0000ff", "x": 10.0, "y": 20.0, "blur": 30.0 }),
+        )]),
+        BTreeMap::from([(
+            "shadow".into(),
+            json!({ "color": "#0000ffff", "x": 20.0, "y": 40.0, "blur": 50.0 }),
+        )]),
+    );
+    sh.shadow_channels = Some(vec![ShadowChannel::Blur]);
+    rect.animations.push(Animation::Custom(sh));
+
+    let ev = evaluate_layer(&rect, 1.2, &EvalContext::layer_default()).unwrap();
+    approx(ev.x, 50.0, 1e-9);
+    approx(ev.y, 150.0, 1e-9);
+    approx(ev.width, 200.0, 1e-9);
+    approx(ev.opacity, 0.8, 1e-9);
+    let shadow = ev.shadow.unwrap();
+    assert_eq!(shadow.color.to_ascii_lowercase(), "#00000080");
+    approx(shadow.x, 0.0, 1e-9);
+    approx(shadow.y, 4.0, 1e-9);
+    approx(shadow.blur, 50.0, 1e-9);
+}
+
+#[test]
+fn from_current_disabled_skip_and_resolve_initial_animations() {
+    let mut layer = create_layer_with_id(LayerType::Rectangle, "r1");
+    layer.x = 10.0;
+    let first = timed(
+        "a1",
+        0.0,
+        1.0,
+        "linear",
+        BTreeMap::from([("x".into(), json!(10.0))]),
+        BTreeMap::from([("x".into(), json!(110.0))]),
+    );
+    let mut disabled = timed(
+        "a_off",
+        0.2,
+        0.5,
+        "linear",
+        BTreeMap::from([("x".into(), json!(999.0))]),
+        BTreeMap::from([("x".into(), json!(999.0))]),
+    );
+    disabled.enabled = Some(false);
+    let mut second = timed(
+        "a2",
+        0.5,
+        1.0,
+        "linear",
+        BTreeMap::from([("x".into(), json!(0.0))]),
+        BTreeMap::from([("x".into(), json!(260.0))]),
+    );
+    second.from_current = Some(true);
+    layer.animations = vec![
+        Animation::Custom(first),
+        Animation::Custom(disabled),
+        Animation::Custom(second),
+    ];
+
+    let resolved = resolve_initial_animations(&layer, &EvalContext::layer_default()).unwrap();
+    if let Animation::Custom(t) = &resolved[2] {
+        approx(t.from.get("x").unwrap().as_f64().unwrap(), 60.0, 1e-9);
+    } else {
+        panic!("expected custom animation");
+    }
+    let mid = evaluate_layer(&layer, 1.0, &EvalContext::layer_default()).unwrap();
+    approx(mid.x, 160.0, 1e-9);
+}
+
+#[test]
+fn motion_path_auto_orient_pin_last_and_inactive_box_styles() {
+    let mut grp = create_layer_with_id(LayerType::Group, "g1");
+    grp.fill_enabled = true;
+    grp.stroke_width = 5.0;
+    grp.radius = 12.0;
+    grp.inactive_box_styles = Some(vec![
+        BoxStyleKind::Fill,
+        BoxStyleKind::Stroke,
+        BoxStyleKind::Corners,
+    ]);
+    let ev_grp = evaluate_layer(&grp, 0.0, &EvalContext::layer_default()).unwrap();
+    assert!(!ev_grp.fill_enabled);
+    assert_eq!(ev_grp.stroke_width, 0.0);
+    assert_eq!(ev_grp.radius, 0.0);
+
+    // Motion path + alignToPath + Pin applied LAST using scene time before hold window.
+    let mut layer = create_layer_with_id(LayerType::Rectangle, "m1");
+    layer.x = 0.0;
+    layer.y = 0.0;
+    layer.width = 20.0;
+    layer.height = 20.0;
+    layer.playback_windows.push(PlaybackWindow {
+        start: 0.0,
+        end: 1.0,
+        visibility: ComponentVisibility::Both,
+        hold: true,
+    });
+    let mut mp_anim = timed(
+        "mp1",
+        0.0,
+        1.0,
+        "linear",
+        BTreeMap::from([("x".into(), json!(0.0)), ("y".into(), json!(0.0))]),
+        BTreeMap::from([("x".into(), json!(100.0)), ("y".into(), json!(100.0))]),
+    );
+    mp_anim.motion_path = Some(MotionPath {
+        points: vec![MotionPathPoint {
+            x: 50.0,
+            y: 50.0,
+            in_handle: Handle2D { x: -10.0, y: -10.0 },
+            out_handle: Handle2D { x: 10.0, y: 10.0 },
+        }],
+        bezier_controls: true,
+        align_to_path: true,
+        alignment_offset: Some(15.0),
+        extra: BTreeMap::new(),
+    });
+    layer.animations.push(Animation::Custom(mp_anim));
+    layer.pin = Some(LayerPin {
+        track: "obj".into(),
+        offset: [5.0, -5.0],
+        scale: true,
+        base: Some([100.0, 100.0]),
+        path: vec![
+            [0.0, 10.0, 10.0, 100.0, 100.0, 1.0],
+            [2.0, 210.0, 110.0, 200.0, 200.0, 1.0],
+        ],
+        extra: BTreeMap::new(),
+    });
+
+    // At scene time 2.0, playback window holds motion clock at 1.0 (x=100, y=100, angle=45+15=60),
+    // while pin reads scene time 2.0 (cx=210, cy=110, scale=2.0).
+    let ev = evaluate_layer(&layer, 2.0, &EvalContext::layer_default()).unwrap();
+    // Layer saved center is (10, 10); pin delta is (210 + 5 - 10, 110 - 5 - 10) = (205, 95).
+    approx(ev.x, 305.0, 1e-6);
+    approx(ev.y, 195.0, 1e-6);
+    approx(ev.rotation, 60.0, 1e-6);
+    approx(ev.scale_x, 2.0, 1e-6);
+    approx(ev.scale_y, 2.0, 1e-6);
+}
+
+#[test]
+fn text_style_range_rest_fill_substitution() {
+    let mut text = create_layer_with_id(LayerType::Text, "t1");
+    text.text = "Hello".into();
+    text.fill = Paint::Solid("#ffffff".into());
+    text.text_style_ranges = Some(vec![TextStyleRange {
+        start: 0,
+        end: 2,
+        style: TextRangeStyle {
+            fill: Some(Paint::Solid("#ff8800".into())),
+            ..Default::default()
+        },
+    }]);
+    text.animations.push(Animation::In(timed(
+        "col1",
+        0.0,
+        1.0,
+        "linear",
+        BTreeMap::from([("fill".into(), json!("#ff0000"))]),
+        BTreeMap::from([("fill".into(), json!("#ffffff"))]),
+    )));
+    let ev = evaluate_layer(&text, 1.0, &EvalContext::layer_default()).unwrap();
+    assert_eq!(ev.fill, Paint::Solid("#ffffff".into()));
+    let range_fill = ev.text_style_ranges.unwrap()[0].style.fill.clone().unwrap();
+    assert_eq!(range_fill, Paint::Solid("#ff8800".into()));
+}
+
+#[test]
+fn effects_at_value_chaining_hold_false_and_pulse() {
+    let mut layer = create_layer_with_id(LayerType::Rectangle, "r1");
+    let mut fx1 = create_effect_animation(
+        "bulge",
+        &layer,
+        0.0,
+        4.0,
+        "e1",
+        &BTreeMap::from([("amount".into(), json!(1.0))]),
+    )
+    .unwrap();
+    fx1.easing = EasingSpec::Named("linear".into());
+    fx1.duration = 1.0;
+
+    let mut fx2 = create_effect_animation(
+        "bulge",
+        &layer,
+        1.0,
+        4.0,
+        "e2",
+        &BTreeMap::from([("amount".into(), json!(2.0))]),
+    )
+    .unwrap();
+    fx2.easing = EasingSpec::Named("linear".into());
+    fx2.duration = 1.0;
+    fx2.extra.insert("hold".into(), json!(false));
+
+    layer.animations.push(Animation::Effect(fx1));
+    layer.animations.push(Animation::Effect(fx2));
+
+    let mid = effects_at(&layer, 1.5).unwrap();
+    assert_eq!(mid.len(), 1);
+    approx(
+        mid[0].parameters.get("amount").unwrap().as_f64().unwrap(),
+        1.5,
+        1e-9,
+    );
+
+    // At t = 2.0, `hold: false` releases the value effect so stack is empty.
+    let end = effects_at(&layer, 2.0).unwrap();
+    assert!(end.is_empty());
+
+    // Pulse (`peak: 0.5`) on ranged effect
+    let mut glow = EffectAnimation {
+        id: "g1".into(),
+        name: "Glow".into(),
+        effect: "glow".into(),
+        start: 0.0,
+        duration: 2.0,
+        easing: EasingSpec::Named("linear".into()),
+        intensity: None,
+        from: Some(BTreeMap::from([("strength".into(), json!(0.0))])),
+        to: BTreeMap::from([("strength".into(), json!(2.0))]),
+        keep_still: Some(KeepStill::Off),
+        behavior: None,
+        peak: Some(0.5),
+        return_duration: None,
+        enabled: None,
+        extra: BTreeMap::new(),
+    };
+    glow.to.insert("radius".into(), json!(24.0));
+    let mut layer2 = create_layer_with_id(LayerType::Rectangle, "r2");
+    layer2.animations.push(Animation::Effect(glow));
+    let at_peak = effects_at(&layer2, 1.0).unwrap();
+    approx(
+        at_peak[0].parameters["strength"].as_f64().unwrap(),
+        2.0,
+        1e-9,
+    );
+    let at_three_quarter = effects_at(&layer2, 1.5).unwrap();
+    approx(
+        at_three_quarter[0].parameters["strength"].as_f64().unwrap(),
+        1.0,
+        1e-9,
+    );
+}
+
+#[test]
+fn render_tree_covers_components_masks_tilt_wipes_finish_and_bounds() {
+    let mut scene = create_scene_with_id("s1");
+    scene.width = 1920.0;
+    scene.height = 1080.0;
+    scene.duration = 4.0;
+    scene.background = Paint::Solid("#101010".into());
+    scene.background_animations.push(Animation::Custom(timed(
+        "bg1",
+        0.0,
+        2.0,
+        "linear",
+        BTreeMap::from([("fill".into(), json!("#000000"))]),
+        BTreeMap::from([("fill".into(), json!("#ffffff"))]),
+    )));
+    scene.finish = Some(SceneFinish::start_preset());
+    scene.letterbox = Some(2.35);
+
+    // Mask + masked tilted layer with wipe
+    let mut mask = create_layer_with_id(LayerType::Ellipse, "mask1");
+    mask.is_mask = true;
+    mask.mask_mode = Some(MaskMode::Alpha);
+    mask.x = 100.0;
+    mask.y = 100.0;
+    mask.width = 200.0;
+    mask.height = 200.0;
+
+    let mut hero = create_layer_with_id(LayerType::Rectangle, "hero1");
+    hero.x = 100.0;
+    hero.y = 100.0;
+    hero.width = 400.0;
+    hero.height = 200.0;
+    hero.rotate_x = Some(25.0);
+    hero.rotate_y = Some(-15.0);
+    hero.animations.push(Animation::In(timed(
+        "wipe1",
+        0.0,
+        1.0,
+        "linear",
+        BTreeMap::from([(
+            "reveal".into(),
+            json!({ "progress": 0.0, "direction": "right", "softness": 10.0, "shape": "radial" }),
+        )]),
+        BTreeMap::from([(
+            "reveal".into(),
+            json!({ "progress": 1.0, "direction": "right", "softness": 10.0, "shape": "radial" }),
+        )]),
+    )));
+
+    // Above-letterbox root layer
+    let mut badge = create_layer_with_id(LayerType::Text, "badge1");
+    badge.text = "LIVE".into();
+    badge.above_letterbox = Some(true);
+
+    // Hidden by visibility op
+    let mut ghost = create_layer_with_id(LayerType::Rectangle, "ghost1");
+    ghost.animations.push(Animation::Hide(VisibilityAnimation {
+        id: "h1".into(),
+        name: "Hide".into(),
+        start: 0.5,
+        enabled: None,
+        extra: BTreeMap::new(),
+    }));
+
+    scene.layers = vec![mask, hero, badge, ghost];
+    let mut doc = create_document();
+    doc.scenes = vec![scene];
+
+    let tree = build_render_tree(&doc, "s1", 0.5, &RenderTreeOptions::render_default()).unwrap();
+    assert_eq!(tree.width, 1920.0);
+    assert_eq!(tree.height, 1080.0);
+    assert!(tree.letterbox_bar_px > 100.0);
+    assert!(tree.background.is_some());
+
+    // Hero is masked, tilted (4x4 tilt matrix), has radial wipe field/edges, and world bounds.
+    let hero_node = tree.nodes.iter().find(|n| n.id == "hero1").unwrap();
+    assert!(hero_node.mask.is_some());
+    assert_eq!(hero_node.mask.as_ref().unwrap().mode, MaskMode::Alpha);
+    assert!(hero_node.transform.has_tilt);
+    assert!(hero_node.transform.tilt_matrix.is_some());
+    let rev = hero_node.reveal.as_ref().unwrap();
+    assert!(rev.is_general);
+    assert!(rev.field.is_some());
+    assert!(rev.edges.is_some());
+    assert!(hero_node.world_bounds.is_some());
+
+    // Ghost is hidden by Hide op at t = 0.5.
+    let ghost_node = tree.nodes.iter().find(|n| n.id == "ghost1").unwrap();
+    assert!(!ghost_node.visible);
+
+    // Badge was lifted above the finish & letterbox plates (last in root paint order).
+    assert_eq!(tree.nodes.last().unwrap().id, "badge1");
+}
+
+#[test]
+fn stagger_plan_center_and_random_deterministic() {
+    let items: Vec<StaggerItem> = (0..4)
+        .map(|i| StaggerItem {
+            key: format!("a{i}"),
+            label: format!("Anim {i}"),
+            position: i,
+            parts: vec![StaggerPart {
+                layer_id: format!("l{i}"),
+                animation_id: format!("a{i}"),
+                start: 0.0,
+                duration: Some(0.5),
+                length: 0.5,
+            }],
+        })
+        .collect();
+    let center = stagger_plan(&items, 0.2, StaggerOrder::Center, 1, 4.0);
+    assert!(center.problem.is_none());
+    assert_eq!(center.places, Some(2));
+    approx(center.last_start.unwrap(), 0.2, 1e-9);
+
+    let r1 = stagger_plan(&items, 0.2, StaggerOrder::Random, 42, 4.0);
+    let r2 = stagger_plan(&items, 0.2, StaggerOrder::Random, 42, 4.0);
+    assert_eq!(r1.changes, r2.changes);
+}
+
+#[test]
+fn star_spikes_animates_fractionally_in_evaluate_and_render_tree() {
+    let mut star = create_layer_with_id(LayerType::Star, "growing");
+    star.spikes = 3.0;
+    star.animations.push(Animation::Custom(timed(
+        "sp1",
+        0.0,
+        2.0,
+        "linear",
+        BTreeMap::from([("spikes".into(), json!(3.0))]),
+        BTreeMap::from([("spikes".into(), json!(9.0))]),
+    )));
+    let ev = evaluate_layer(&star, 0.5, &EvalContext::layer_default()).unwrap();
+    approx(ev.spikes, 4.5, 1e-12);
+
+    let mut scene = create_scene_with_id("stars");
+    scene.layers.push(star);
+    let mut doc = create_document();
+    doc.scenes = vec![scene];
+    let tree = build_render_tree(&doc, "stars", 0.5, &RenderTreeOptions::render_default()).unwrap();
+    match &tree.nodes[0].kind {
+        RenderNodeKind::Star { spikes, .. } => approx(*spikes, 4.5, 1e-12),
+        other => panic!("expected Star node, got {other:?}"),
+    }
+}

@@ -1,4 +1,5 @@
-// Topbar chrome: brand button, ProjectSwitcher (via popover.js), agent chips, controls, and disconnect RecoveryBar.
+// Topbar chrome: Tahoe glass capsules, brand button, ProjectSwitcher (via popover.js),
+// Stage Edition pill, custom geometric marks, agent chips, controls, and disconnect RecoveryBar.
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Tooltip } from "./tooltip.jsx";
@@ -14,6 +15,61 @@ import { useRenderFill } from "./renderFill.js";
 import { renderStageInfo, renderTooltip } from "./agentView.js";
 import { useNow } from "./useDashboardData.js";
 import { handleMenuKeyDown, portalRootFor, useAnchoredPopover } from "./popover.js";
+import { APP_STAGE, APP_VERSION, APP_VERSION_LABEL } from "../../engine/version.js";
+
+export const SECRET_CLICK_TARGET = 7;
+export const SECRET_CLICK_WINDOW_MS = 3500;
+
+/**
+ * Tracks rapid clicks on the Stage Edition pill.
+ * Returns { stamps, triggered: true } on the 7th rapid click inside the window, then resets.
+ */
+export function recordSecretEditionClick(stamps, now, target = SECRET_CLICK_TARGET, windowMs = SECRET_CLICK_WINDOW_MS) {
+  const recent = (Array.isArray(stamps) ? stamps : []).filter((t) => now - t <= windowMs);
+  recent.push(now);
+  if (recent.length >= target) return { stamps: [], triggered: true };
+  return { stamps: recent, triggered: false };
+}
+
+/** Custom minimal geometric frame mark for the Stage Edition pill. */
+export function StageEditionMark() {
+  return (
+    <svg className="tahoe-mark tahoe-edition-mark" viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true" focusable="false">
+      <rect x="1.25" y="1.25" width="7.75" height="7.75" rx="1.75" stroke="currentColor" strokeWidth="1.25" />
+      <rect x="4.5" y="4.5" width="6.25" height="6.25" rx="1.5" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** Custom minimal half-circle mark for the Dark / Light theme toggle. */
+export function ThemeHalfMark() {
+  return (
+    <svg className="tahoe-mark tahoe-theme-mark" viewBox="0 0 14 14" width="14" height="14" fill="none" aria-hidden="true" focusable="false">
+      <circle cx="7" cy="7" r="5.25" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M7 1.75a5.25 5.25 0 0 1 0 10.5z" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** Custom minimal 2-slider mark for the Settings button. */
+export function SettingsSlidersMark() {
+  return (
+    <svg className="tahoe-mark tahoe-sliders-mark" viewBox="0 0 16 12" width="16" height="12" fill="none" aria-hidden="true" focusable="false">
+      <path d="M1.25 3.5h13.5M1.25 8.5h13.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+      <circle cx="5.5" cy="3.5" r="2" fill="currentColor" />
+      <circle cx="10.5" cy="8.5" r="2" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** Custom minimal chevron for ProjectSwitcher. */
+function ChevronDownMark() {
+  return (
+    <svg className="icon tahoe-chev" viewBox="0 0 10 10" width="10" height="10" fill="none" aria-hidden="true" focusable="false">
+      <path d="M2 3.5 5 6.5 8 3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
 
 // A screen recording's running time: 75 000 ms -> "1:15".
 const recClock = (ms) => {
@@ -56,7 +112,7 @@ export function ProjectSwitcher({ projectName, projectId, projects, currentScree
     menuRef,
     onClose: close,
     prefer: "below",
-    gap: 4,
+    gap: 6,
     edge: 8,
     minWidth: 232,
     autoFocusItem: true,
@@ -90,7 +146,7 @@ export function ProjectSwitcher({ projectName, projectId, projects, currentScree
           onClick={() => setOpen((was) => !was)}
         >
           <span className="project-name-text">{displayLabel}</span>
-          <Icon name="down" />
+          <ChevronDownMark />
         </button>
       </Tooltip>
       {popover && root ? createPortal(
@@ -167,11 +223,12 @@ export function RecoveryBar({ connection, restarting, onRestart }) {
   );
 }
 
-/** Main dashboard top line: brand, ProjectSwitcher, center status/messages, and right action bar. */
+/** Main dashboard top line: Tahoe glass capsules, brand, ProjectSwitcher, center status/messages, and right utility capsule. */
 export function Topbar({
   data, projectId, projectName, doc, scene, visualScene, firstOpen, screen, hasPageFoot,
-  phone, still, now, waiting, theme, follow, stripOpen, listOpen, refFront, historyShown,
+  phone, still, now, waiting, theme, follow, stripOpen, listOpen, refFront, historyShown, updates = null,
   asking, need, askingAgent, externalMcp, message, shareOpen, busy,
+  stageEditionName = null, onCycleStageEdition = null, onStageEditionSecretClick = null, onOpenAppearanceSettings = null,
   onSetScreen, onOpenProject, onNewVideo, onRun, onClearMessage,
   onOpenMcpPane, onToggleStrip, onToggleChat, onStopRecording, onToggleHold,
   onSetShareOpen, onMakeLink, onRevokeLink, onToggleTheme, onOpenRenders, onExport, onCancelRender,
@@ -186,6 +243,39 @@ export function Topbar({
   const renderTip = renderTooltip(data.settings, scene ?? doc);
   const renderStarting = Boolean(busy.render);
   const minimalTopbar = firstOpen && !data.recording && !rendering;
+  const isFirstOpenStage = Boolean(firstOpen && screen.name === "main");
+  const showStageEdition = Boolean(!phone && isFirstOpenStage && stageEditionName);
+  const editionClicksRef = useRef([]);
+
+  const openAppearance = useCallback(() => {
+    if (typeof onOpenAppearanceSettings === "function") {
+      onOpenAppearanceSettings();
+    } else {
+      onSetScreen?.({ name: "settings", section: "appearance" });
+    }
+  }, [onOpenAppearanceSettings, onSetScreen]);
+
+  const handleStageEditionClick = useCallback((event) => {
+    if (event?.altKey) {
+      event.preventDefault();
+      editionClicksRef.current = [];
+      openAppearance();
+      return;
+    }
+    const next = recordSecretEditionClick(editionClicksRef.current, Date.now());
+    editionClicksRef.current = next.stamps;
+    if (next.triggered && typeof onStageEditionSecretClick === "function") {
+      onStageEditionSecretClick();
+      return;
+    }
+    onCycleStageEdition?.();
+  }, [openAppearance, onCycleStageEdition, onStageEditionSecretClick]);
+
+  const handleStageEditionContextMenu = useCallback((event) => {
+    event.preventDefault();
+    editionClicksRef.current = [];
+    openAppearance();
+  }, [openAppearance]);
 
   // Explicit MP4 format on "Final MP4" / "Draft MP4" so Settings > Export format never contradicts the label.
   const renderOptions = [
@@ -211,31 +301,40 @@ export function Topbar({
   );
 
   return (
-    <header className="topline" inert={waiting}>
+    <header className={`topline${isFirstOpenStage ? " is-first-open" : ""}`} inert={waiting}>
+      <span className="tahoe-traffic-capsule" aria-hidden="true" />
       <span className="title" title={projectName ? `kino: ${projectName}` : undefined}>
-        <Tooltip label="All projects">
-          <button type="button" className="brand" onClick={() => onSetScreen({ name: "projects" })} aria-label="kino: all projects">kino</button>
-        </Tooltip>
-        {(data.projects?.length ?? 0) > 0 ? (
-          <>
-            <span className="sr-only">, </span>
-            <ProjectSwitcher
-              projectName={projectName && projectName !== "New file" ? projectName : ""}
-              projectId={projectId}
-              projects={data.projects}
-              currentScreen={screen.name}
-              still={still}
-              onSelectProject={(id) => onOpenProject(id)}
-              onNewVideo={onNewVideo}
-              onBrief={() => onSetScreen({ name: "brief" })}
-              onAllProjects={() => onSetScreen({ name: "projects" })}
-              onLibrary={() => onSetScreen({ name: "library" })}
-            />
-          </>
-        ) : null}
+        <span className="tahoe-capsule tahoe-brand-capsule">
+          <span className="brand-group">
+            <Tooltip label="All projects">
+              <button type="button" className="brand" onClick={() => onSetScreen({ name: "projects" })} aria-label="kino: all projects">kino</button>
+            </Tooltip>
+            <span className="brand-release" title={`kino ${APP_VERSION_LABEL} (${APP_STAGE})`} aria-label={`Version ${APP_VERSION}, ${APP_STAGE}`}>
+              <span className="brand-release-stage">{APP_STAGE}</span>
+              <span className="brand-release-ver">{APP_VERSION_LABEL}</span>
+            </span>
+          </span>
+          {(data.projects?.length ?? 0) > 0 ? (
+            <>
+              <span className="sr-only">, </span>
+              <ProjectSwitcher
+                projectName={projectName && projectName !== "New file" ? projectName : ""}
+                projectId={projectId}
+                projects={data.projects}
+                currentScreen={screen.name}
+                still={still}
+                onSelectProject={(id) => onOpenProject(id)}
+                onNewVideo={onNewVideo}
+                onBrief={() => onSetScreen({ name: "brief" })}
+                onAllProjects={() => onSetScreen({ name: "projects" })}
+                onLibrary={() => onSetScreen({ name: "library" })}
+              />
+            </>
+          ) : null}
+        </span>
         {screen.name !== "main" && !hasPageFoot && screen.name !== "try" ? (
           <Tooltip label="Back to your video" shortcut="F1">
-            <button type="button" className="tb top-button back-stage" data-view="main" aria-keyshortcuts="F1" onClick={() => onRun("stage")}>
+            <button type="button" className="tb top-button back-stage tahoe-pill-btn" data-view="main" aria-keyshortcuts="F1" onClick={() => onRun("stage")}>
               <LineIcon name="back" />Your video</button>
           </Tooltip>
         ) : null}
@@ -271,6 +370,19 @@ export function Topbar({
         ) : null}
       </div>
       <span className="top-right">
+        {!phone && screen.name !== "settings" && updates?.state?.status === "downloaded" ? (
+          <Tooltip label={`Restart kino to install v${updates.state.availableVersion ?? "update"}`}>
+            <button type="button" className="tb top-button update-chip is-ready" onClick={() => updates.install()}>
+              Restart to update
+            </button>
+          </Tooltip>
+        ) : !phone && screen.name !== "settings" && updates?.state?.status === "available" ? (
+          <Tooltip label={`kino v${updates.state.availableVersion} is available. Open Updates in Settings.`}>
+            <button type="button" className="tb top-button update-chip" onClick={() => onSetScreen({ name: "settings" })}>
+              Update v{updates.state.availableVersion}
+            </button>
+          </Tooltip>
+        ) : null}
         {externalMcp.active && !phone ? (
           <Tooltip label={`${externalMcp.appLabel} is controlling this project via MCP. Press h to hold or release its edits.`}>
             <button
@@ -321,26 +433,43 @@ export function Topbar({
               <Icon name="hold" /><span className="tab-word">{data.hold?.on ? "Release" : screen.name === "crew" ? "Hold all" : "Hold"}</span></button>
           </Tooltip>
         ) : null}
-        {phone ? null : <>
-          {!minimalTopbar ? (
-            <Tooltip label="Share links" disabled={shareOpen || !projectId}>
-              <button type="button" id="share-button" className={`tb top-button icon-only${shareOpen ? " open" : ""}`} onClick={() => onSetShareOpen((open) => !open)} disabled={!projectId}
-                aria-label="Share" aria-haspopup="dialog" aria-expanded={shareOpen} aria-controls={shareOpen ? "share-box" : undefined}>
-                <Icon name="link" /></button>
+        {!phone && !minimalTopbar ? (
+          <Tooltip label="Share links" disabled={shareOpen || !projectId}>
+            <button type="button" id="share-button" className={`tb top-button icon-only${shareOpen ? " open" : ""}`} onClick={() => onSetShareOpen((open) => !open)} disabled={!projectId}
+              aria-label="Share" aria-haspopup="dialog" aria-expanded={shareOpen} aria-controls={shareOpen ? "share-box" : undefined}>
+              <Icon name="link" /></button>
+          </Tooltip>
+        ) : null}
+        {!phone && shareOpen && projectId ? <ShareBox data={data} now={now} onMake={onMakeLink} onRevoke={onRevokeLink}
+          onClose={() => { onSetShareOpen(false); window.document.getElementById("share-button")?.focus(); }} /> : null}
+        <span className="tahoe-capsule tahoe-util-capsule">
+          {showStageEdition ? (
+            <Tooltip label={`Stage style: ${stageEditionName}. Click to switch, right-click for Appearance`}>
+              <button
+                type="button"
+                className="tb top-button tahoe-edition-pill"
+                onClick={handleStageEditionClick}
+                onContextMenu={handleStageEditionContextMenu}
+                aria-label={`Stage style: ${stageEditionName}. Switch stage style.`}
+              >
+                <StageEditionMark />
+                <span className="tahoe-edition-name">{stageEditionName}</span>
+              </button>
             </Tooltip>
           ) : null}
-          {shareOpen && projectId ? <ShareBox data={data} now={now} onMake={onMakeLink} onRevoke={onRevokeLink}
-            onClose={() => { onSetShareOpen(false); window.document.getElementById("share-button")?.focus(); }} /> : null}
-          <Tooltip label="Settings">
-            <button type="button" className="tb top-button icon-only" onClick={() => onSetScreen({ name: "settings" })} aria-label="Settings">
-              <Icon name="gear" /></button>
+          <Tooltip label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}>
+            <button type="button" className="tb top-button icon-only theme-switch" onClick={onToggleTheme} aria-pressed={theme === "light"}
+              aria-label={theme === "light" ? "Light theme. Switch to dark" : "Dark theme. Switch to light"}>
+              <ThemeHalfMark /></button>
           </Tooltip>
-        </>}
-        <Tooltip label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}>
-          <button type="button" className="tb top-button icon-only theme-switch" onClick={onToggleTheme} aria-pressed={theme === "light"}
-            aria-label={theme === "light" ? "Light theme. Switch to dark" : "Dark theme. Switch to light"}>
-            <Icon name={theme === "light" ? "sun" : "moon"} /></button>
-        </Tooltip>
+          {phone ? null : (
+            <Tooltip label="Settings">
+              <button type="button" className={`tb top-button icon-only tahoe-settings-btn${screen.name === "settings" ? " current" : ""}`}
+                onClick={() => onSetScreen({ name: "settings" })} aria-label="Settings">
+                <SettingsSlidersMark /></button>
+            </Tooltip>
+          )}
+        </span>
         {!minimalTopbar ? (
           <span className={`render-split${rendering ? " is-rendering" : ""}`} style={renderBy?.color ? { "--who": renderBy.color } : undefined}>
             <Tooltip label={rendering ? `${renderStage?.label ?? `${renderPercent}%`}${renderBy ? ` for ${theAgent(renderBy.name)}` : ""}` : renderTip} shortcut="r" disabled={!scene || !visualScene || renderStarting}>

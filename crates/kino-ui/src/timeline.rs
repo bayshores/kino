@@ -1,0 +1,1989 @@
+//! The timeline panel under the stage, and the folded shot strip.
+//!
+//! Open: one ruler over three kinds of rows. "Film" holds the shots, "Layers" holds picture
+//! layers packed into as few lanes as fit, "Sound" holds audio as bars around a center line.
+//! Locked beats run through every row as sea-glass guides; the playhead carries a timecode pill.
+
+use std::sync::{Arc, Mutex};
+
+use gpui::{
+    AnyElement, App, BorderStyle, Bounds, Corners, Div, Edges, FontWeight, Hsla, MouseButton,
+    MouseDownEvent, PaintQuad, PathBuilder, Pixels, SharedString, Stateful, Window, canvas, div,
+    linear_color_stop, linear_gradient, point, prelude::*, px, size, transparent_black,
+};
+
+use crate::components::{
+    CrystalTone, OpticalMaterial, lock_clamp_mark, machined_well, optical_surface_backdrop,
+    paint_optical_surface,
+};
+use crate::motion::{lerp, mix};
+use crate::state::{AppState, LayerKind, TimelineLayer, format_short_time, format_timecode};
+use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
+
+/// Interactive events emitted by the TimelineDock and folded ShotStrip.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TimelineEvent {
+    SeekTo(f64),
+    ZoomIn,
+    ZoomOut,
+    ZoomFit,
+    PanBy(f64),
+    SelectLayer(String),
+    SelectShot(usize),
+    MarkSeen,
+}
+
+/// Renders the expanded `G10` timeline when `state.timeline_open` is true,
+/// or the compact folded shot strip otherwise (default `1.0x` zoom, no callbacks).
+pub fn render_timeline(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    available_w: f32,
+    window_w: f32,
+    window_h: f32,
+) -> AnyElement {
+    render_timeline_with(
+        state,
+        theme,
+        fonts,
+        available_w,
+        window_w,
+        Geometry::timeline_height_for_window(window_h),
+        1.0,
+        |_, _, _| {},
+    )
+}
+
+/// Renders the expanded `G10` timeline or folded shot strip with scrubbing and zoom controls.
+/// `panel_h` is the height of the open timeline: the room the layout gives it.
+#[allow(clippy::too_many_arguments)]
+pub fn render_timeline_with<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    available_w: f32,
+    window_w: f32,
+    panel_h: f32,
+    zoom: f32,
+    on_event: F,
+) -> AnyElement
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    // Each view fades in when the timeline opens or folds, while the shell glides its height.
+    if state.timeline_open {
+        crate::motion::entrance(
+            "timeline-open-body",
+            render_open_timeline(
+                state,
+                theme,
+                fonts,
+                available_w,
+                window_w,
+                panel_h,
+                zoom.clamp(1.0, 32.0),
+                on_event,
+            ),
+        )
+        .rise(0.0)
+        .into_any_element()
+    } else {
+        crate::motion::entrance(
+            "timeline-strip-body",
+            render_shot_strip(state, theme, fonts, available_w, on_event),
+        )
+        .rise(0.0)
+        .into_any_element()
+    }
+}
+
+/// Visible `(window_start_secs, window_duration_secs)` for the given zoom factor centered on playhead.
+pub fn visible_time_window(duration: f64, playhead_secs: f64, zoom: f32) -> (f64, f64) {
+    let safe_dur = duration.max(0.1);
+    let z = (zoom.clamp(1.0, 32.0)) as f64;
+    if z <= 1.001 {
+        return (0.0, safe_dur);
+    }
+    let visible = (safe_dur / z).max(0.1);
+    let half = visible * 0.5;
+    let start = (playhead_secs - half).clamp(0.0, (safe_dur - visible).max(0.0));
+    (start, visible)
+}
+
+fn scrub_time_from_click(
+    ev: &MouseDownEvent,
+    bounds_slot: &Arc<Mutex<Option<Bounds<Pixels>>>>,
+    view_start: f64,
+    view_dur: f64,
+    fallback_w: f32,
+) -> f64 {
+    let (origin_x, width) = bounds_slot
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .map(|b| (f32::from(b.origin.x), f32::from(b.size.width).max(1.0)))
+        .unwrap_or((0.0, fallback_w.max(1.0)));
+    let local_x = f32::from(ev.position.x) - origin_x;
+    let ratio = (local_x / width).clamp(0.0, 1.0) as f64;
+    (view_start + ratio * view_dur).max(0.0)
+}
+
+fn bounds_tracker(slot: Arc<Mutex<Option<Bounds<Pixels>>>>) -> impl IntoElement {
+    canvas(
+        move |bounds, _window, _cx| {
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(bounds);
+            }
+        },
+        |_bounds, _state, _window, _cx| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+// ============================================================================
+// Open timeline: one ruler over the Film, Layers and Sound rows
+// ============================================================================
+
+const RULER_H: f32 = 56.0;
+const ROWS_BOTTOM_PAD: f32 = 16.0;
+
+/// Row sizes for one density step, roomiest first:
+/// `(film, lane, sound, gap between groups, gap between lanes)`.
+const DENSITY: [(f32, f32, f32, f32, f32); 5] = [
+    (72.0, 44.0, 56.0, 16.0, 6.0),
+    (56.0, 36.0, 44.0, 12.0, 5.0),
+    (44.0, 30.0, 36.0, 8.0, 4.0),
+    (40.0, 28.0, 32.0, 6.0, 3.0),
+    // Four layer lanes and the sound row fit a 1280 x 800 window at this step.
+    (36.0, 24.0, 28.0, 5.0, 3.0),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RowPlan {
+    film_h: f32,
+    lane_h: f32,
+    sound_h: f32,
+    group_gap: f32,
+    lane_gap: f32,
+}
+
+impl RowPlan {
+    fn total(&self, has_film: bool, lanes: usize, sound_lanes: usize) -> f32 {
+        let mut groups: Vec<f32> = Vec::new();
+        if has_film {
+            groups.push(self.film_h);
+        }
+        if lanes > 0 {
+            groups.push(lanes as f32 * self.lane_h + (lanes - 1) as f32 * self.lane_gap);
+        }
+        if sound_lanes > 0 {
+            groups
+                .push(sound_lanes as f32 * self.sound_h + (sound_lanes - 1) as f32 * self.lane_gap);
+        }
+        let gaps = groups.len().saturating_sub(1) as f32 * self.group_gap;
+        groups.iter().sum::<f32>() + gaps
+    }
+}
+
+/// Picks the roomiest row sizes that fit `avail_h`; the tightest step when none fits (rows scroll).
+fn plan_rows(avail_h: f32, has_film: bool, lanes: usize, sound_lanes: usize) -> RowPlan {
+    let mut plan = RowPlan {
+        film_h: 0.0,
+        lane_h: 0.0,
+        sound_h: 0.0,
+        group_gap: 0.0,
+        lane_gap: 0.0,
+    };
+    for (film_h, lane_h, sound_h, group_gap, lane_gap) in DENSITY {
+        plan = RowPlan {
+            film_h,
+            lane_h,
+            sound_h,
+            group_gap,
+            lane_gap,
+        };
+        if plan.total(has_film, lanes, sound_lanes) <= avail_h {
+            break;
+        }
+    }
+    plan
+}
+
+/// Packs `(start, end)` spans into as few lanes as possible, keeping the given order.
+/// Returns, per lane, the indexes of the spans it holds.
+fn pack_lanes(spans: &[(f64, f64)]) -> Vec<Vec<usize>> {
+    let mut lanes: Vec<Vec<usize>> = Vec::new();
+    for (idx, &(start, end)) in spans.iter().enumerate() {
+        let free = lanes.iter().position(|lane| {
+            lane.iter().all(|&other| {
+                let (o_start, o_end) = spans[other];
+                end <= o_start + 1e-6 || start >= o_end - 1e-6
+            })
+        });
+        match free {
+            Some(lane_idx) => lanes[lane_idx].push(idx),
+            None => lanes.push(vec![idx]),
+        }
+    }
+    lanes
+}
+
+/// What a click inside a lane lands on.
+#[derive(Clone)]
+enum LaneHit {
+    Layer(String, f64, f64),
+    Shot(usize, f64, f64),
+}
+
+fn panel_fill(theme: &KinoTheme) -> Hsla {
+    crate::theme::panel_base(theme)
+}
+
+fn panel_stroke(theme: &KinoTheme) -> Hsla {
+    if theme.mode == ThemeMode::Dark {
+        hexa(0xffffff20)
+    } else {
+        hexa(0x12161f1f)
+    }
+}
+
+fn quiet_label_color(theme: &KinoTheme) -> Hsla {
+    if theme.mode == ThemeMode::Dark {
+        hex(0x8593a8)
+    } else {
+        theme.fg2
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_open_timeline<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    available_w: f32,
+    _window_w: f32,
+    total_h: f32,
+    zoom: f32,
+    on_event: F,
+) -> Div
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let compact = available_w < 620.0;
+    let pad = if compact { 12.0_f32 } else { 20.0 };
+    let track_left = if compact { 68.0_f32 } else { 84.0 };
+    let track_w = (available_w - track_left - pad).max(120.0);
+
+    let duration = state.project.duration_secs.max(0.1);
+    let (view_start, view_dur) = visible_time_window(duration, state.playhead_secs, zoom);
+    let view_end = view_start + view_dur;
+    let playhead_ratio = ((state.playhead_secs - view_start) / view_dur).clamp(0.0, 1.0) as f32;
+    let playhead_x = (playhead_ratio * track_w).clamp(1.0, (track_w - 2.0).max(1.0));
+    let decision_span = active_decision_span(state, view_start, view_dur, track_w);
+
+    let ruler = render_timeline_ruler(
+        state,
+        pad,
+        track_left,
+        track_w,
+        view_start,
+        view_dur,
+        playhead_x,
+        decision_span,
+        zoom,
+        theme,
+        fonts,
+        on_event.clone(),
+    );
+
+    // Rows: shots, then picture layers packed into lanes, then sound.
+    let visual: Vec<&TimelineLayer> = state
+        .layers
+        .iter()
+        .filter(|l| l.kind != LayerKind::Audio)
+        .collect();
+    let sound: Vec<&TimelineLayer> = state
+        .layers
+        .iter()
+        .filter(|l| l.kind == LayerKind::Audio)
+        .collect();
+    let visual_lanes = pack_lanes(
+        &visual
+            .iter()
+            .map(|l| (l.start_secs, l.end_secs))
+            .collect::<Vec<_>>(),
+    );
+    let sound_lanes = pack_lanes(
+        &sound
+            .iter()
+            .map(|l| (l.start_secs, l.end_secs))
+            .collect::<Vec<_>>(),
+    );
+    let has_film = !state.storyboard.is_empty();
+    let n_visual = visual_lanes.len().max(1);
+    let n_sound = sound_lanes.len().max(1);
+    let avail_h = (total_h - RULER_H - ROWS_BOTTOM_PAD).max(60.0);
+    let plan = plan_rows(avail_h, has_film, n_visual, n_sound);
+    let content_h = plan.total(has_film, n_visual, n_sound);
+    let rows_overflow = content_h > avail_h + ROWS_BOTTOM_PAD;
+
+    let lock_xs: Vec<f32> = state
+        .locked_beats
+        .iter()
+        .filter(|&&bt| bt >= view_start && bt <= view_end)
+        .map(|&bt| (((bt - view_start) / view_dur) as f32 * track_w).clamp(1.0, track_w - 1.0))
+        .collect();
+
+    // Clicking anywhere in the rows that is not a clip still moves the playhead.
+    let catcher_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
+    let catcher_click = Arc::clone(&catcher_bounds);
+    let on_catch = on_event.clone();
+    let mut content = div()
+        .relative()
+        .w_full()
+        .h(px(content_h.max(avail_h) + ROWS_BOTTOM_PAD))
+        .child(
+            div()
+                .id("timeline-seek-catcher")
+                .absolute()
+                .left(px(track_left))
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .w(px(track_w))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                    let t =
+                        scrub_time_from_click(ev, &catcher_click, view_start, view_dur, track_w);
+                    on_catch(TimelineEvent::SeekTo(t), window, cx);
+                })
+                .child(bounds_tracker(catcher_bounds)),
+        );
+
+    let mut y = 0.0_f32;
+    if has_film {
+        content = content
+            .child(row_label("Film", y, plan.film_h, pad, theme, fonts))
+            .child(render_film_lane(
+                state,
+                y,
+                plan.film_h,
+                track_left,
+                track_w,
+                view_start,
+                view_dur,
+                theme,
+                fonts,
+                on_event.clone(),
+            ));
+        y += plan.film_h + plan.group_gap;
+    }
+
+    let layers_h = n_visual as f32 * plan.lane_h + (n_visual - 1) as f32 * plan.lane_gap;
+    content = content.child(row_label("Layers", y, layers_h, pad, theme, fonts));
+    for lane_idx in 0..n_visual {
+        let members: Vec<&TimelineLayer> = visual_lanes
+            .get(lane_idx)
+            .map(|lane| lane.iter().map(|&i| visual[i]).collect())
+            .unwrap_or_default();
+        let hits = members
+            .iter()
+            .map(|l| LaneHit::Layer(l.id.clone(), l.start_secs, l.end_secs))
+            .collect();
+        let mut lane = lane_shell(
+            SharedString::from(format!("timeline-lane-{lane_idx}")),
+            y,
+            plan.lane_h,
+            track_left,
+            track_w,
+            view_start,
+            view_dur,
+            hits,
+            on_event.clone(),
+        );
+        for layer in members {
+            if let Some((left, width)) = clip_span(
+                layer.start_secs,
+                layer.end_secs,
+                view_start,
+                view_dur,
+                track_w,
+            ) {
+                lane = lane.child(render_layer_clip(
+                    layer,
+                    left,
+                    width,
+                    plan.lane_h,
+                    theme,
+                    fonts,
+                ));
+            }
+        }
+        content = content.child(lane);
+        y += plan.lane_h + plan.lane_gap;
+    }
+    y += plan.group_gap - plan.lane_gap;
+
+    let sound_h = n_sound as f32 * plan.sound_h + (n_sound - 1) as f32 * plan.lane_gap;
+    content = content.child(row_label("Sound", y, sound_h, pad, theme, fonts));
+    for lane_idx in 0..n_sound {
+        let members: Vec<&TimelineLayer> = sound_lanes
+            .get(lane_idx)
+            .map(|lane| lane.iter().map(|&i| sound[i]).collect())
+            .unwrap_or_default();
+        let hits = members
+            .iter()
+            .map(|l| LaneHit::Layer(l.id.clone(), l.start_secs, l.end_secs))
+            .collect();
+        let mut lane = lane_shell(
+            SharedString::from(format!("timeline-sound-{lane_idx}")),
+            y,
+            plan.sound_h,
+            track_left,
+            track_w,
+            view_start,
+            view_dur,
+            hits,
+            on_event.clone(),
+        );
+        for layer in members {
+            if let Some((left, width)) = clip_span(
+                layer.start_secs,
+                layer.end_secs,
+                view_start,
+                view_dur,
+                track_w,
+            ) {
+                let local_locks: Vec<f32> = lock_xs.iter().map(|&x| x - left).collect();
+                lane = lane.child(render_sound_clip(
+                    layer,
+                    left,
+                    width,
+                    plan.sound_h,
+                    playhead_x - left,
+                    local_locks,
+                    theme,
+                ));
+            }
+        }
+        content = content.child(lane);
+        y += plan.sound_h + plan.lane_gap;
+    }
+
+    // Lock guides and the playhead needle run through every row in one overlay.
+    let dark = theme.mode == ThemeMode::Dark;
+    let needle_color = if dark {
+        hexa(0xffffffdd)
+    } else {
+        hexa(0x1b5698ee)
+    };
+    let beat_guide_color = if dark {
+        hexa(0x52e0b077)
+    } else {
+        hexa(0x13885c66)
+    };
+    let overlay_guides = canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds, (), window, _cx| {
+            let top_y = bounds.origin.y;
+            let bot_y = bounds.origin.y + bounds.size.height;
+            let base_x = bounds.origin.x + px(track_left);
+            if !lock_xs.is_empty() {
+                let mut guides = PathBuilder::stroke(px(1.5));
+                for &bx in &lock_xs {
+                    let x = base_x + px(bx);
+                    guides.move_to(point(x, top_y));
+                    guides.line_to(point(x, bot_y));
+                }
+                if let Ok(path) = guides.build() {
+                    window.paint_path(path, beat_guide_color);
+                }
+            }
+            let mut needle = PathBuilder::stroke(px(1.5));
+            let nx = base_x + px(playhead_x);
+            needle.move_to(point(nx, top_y));
+            needle.line_to(point(nx, bot_y));
+            if let Ok(path) = needle.build() {
+                window.paint_path(path, needle_color);
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
+
+    let rows_container = div()
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .relative()
+        .overflow_hidden()
+        .child(
+            div()
+                .id("timeline-rows-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .child(content),
+        )
+        .child(overlay_guides)
+        .when(rows_overflow, |el| {
+            // More rows below: the last visible one fades into the panel instead of being cut.
+            let fill = panel_fill(theme);
+            el.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(ROWS_BOTTOM_PAD + 6.0))
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(fill.opacity(0.0), 0.0),
+                        linear_color_stop(fill, 1.0),
+                    )),
+            )
+        });
+
+    div()
+        .w_full()
+        .h(px(total_h))
+        .flex_shrink_0()
+        .rounded(px(crate::theme::panel_radius()))
+        .bg(panel_fill(theme))
+        .border_1()
+        .border_color(panel_stroke(theme))
+        .when(crate::theme::matte_look(), |d| {
+            d.border_0().border_t_1().border_color(theme.line_soft)
+        })
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(ruler)
+        .child(rows_container)
+}
+
+/// `(left, width)` in track pixels for the part of a span inside the visible window.
+fn clip_span(
+    start: f64,
+    end: f64,
+    view_start: f64,
+    view_dur: f64,
+    track_w: f32,
+) -> Option<(f32, f32)> {
+    if end <= view_start || start >= view_start + view_dur {
+        return None;
+    }
+    let left = (((start - view_start) / view_dur).clamp(0.0, 1.0) as f32) * track_w;
+    let right = (((end - view_start) / view_dur).clamp(0.0, 1.0) as f32) * track_w;
+    Some((left, (right - left).max(28.0).min(track_w - left)))
+}
+
+fn row_label(
+    text: &'static str,
+    top: f32,
+    height: f32,
+    pad: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+) -> Div {
+    div()
+        .absolute()
+        .left(px(pad))
+        .top(px(top))
+        .h(px(height))
+        .flex()
+        .items_center()
+        .font_family(fonts.display.clone())
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(quiet_label_color(theme))
+        .child(text)
+}
+
+/// One clickable lane: a click on a clip selects it, any click moves the playhead.
+#[allow(clippy::too_many_arguments)]
+fn lane_shell<F>(
+    id: SharedString,
+    top: f32,
+    height: f32,
+    track_left: f32,
+    track_w: f32,
+    view_start: f64,
+    view_dur: f64,
+    hits: Vec<LaneHit>,
+    on_event: F,
+) -> Stateful<Div>
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let lane_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
+    let lane_bounds_click = Arc::clone(&lane_bounds);
+    div()
+        .id(id)
+        .absolute()
+        .left(px(track_left))
+        .top(px(top))
+        .w(px(track_w))
+        .h(px(height))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            let t = scrub_time_from_click(ev, &lane_bounds_click, view_start, view_dur, track_w);
+            for hit in &hits {
+                match hit {
+                    LaneHit::Layer(layer_id, start, end) if t >= *start && t <= *end => {
+                        on_event(TimelineEvent::SelectLayer(layer_id.clone()), window, cx);
+                        on_event(TimelineEvent::SeekTo(t), window, cx);
+                        return;
+                    }
+                    LaneHit::Shot(idx, start, end) if t >= *start && t < *end => {
+                        on_event(TimelineEvent::SelectShot(*idx), window, cx);
+                        on_event(TimelineEvent::SeekTo(*start), window, cx);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            on_event(TimelineEvent::SeekTo(t), window, cx);
+        })
+        .child(bounds_tracker(lane_bounds))
+}
+
+/// The Film row: one card per shot, in project time.
+#[allow(clippy::too_many_arguments)]
+fn render_film_lane<F>(
+    state: &AppState,
+    top: f32,
+    height: f32,
+    track_left: f32,
+    track_w: f32,
+    view_start: f64,
+    view_dur: f64,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Stateful<Div>
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let duration = state.project.duration_secs.max(0.1);
+    let mut spans: Vec<(usize, f64, f64)> = Vec::new();
+    let mut cursor = 0.0_f64;
+    for (idx, shot) in state.storyboard.iter().enumerate() {
+        let start = cursor.min(duration);
+        cursor += shot.duration_secs.max(0.1);
+        spans.push((idx, start, cursor.min(duration).max(start)));
+    }
+    let hits = spans
+        .iter()
+        .map(|&(idx, start, end)| LaneHit::Shot(idx, start, end))
+        .collect();
+    let mut lane = lane_shell(
+        SharedString::from("timeline-film"),
+        top,
+        height,
+        track_left,
+        track_w,
+        view_start,
+        view_dur,
+        hits,
+        on_event,
+    );
+
+    let tall = height >= 56.0;
+    for (idx, start, end) in spans {
+        let shot = &state.storyboard[idx];
+        let Some((left, width)) = clip_span(start, end, view_start, view_dur, track_w) else {
+            continue;
+        };
+        let card_w = (width - 2.0).max(8.0);
+        let card = FilmCard {
+            idx,
+            title: shot.title.clone().into(),
+            duration_secs: shot.duration_secs,
+            left,
+            card_w,
+            height,
+            tall,
+            theme: *theme,
+            display: fonts.display.clone(),
+        };
+        lane = lane.child(crate::motion::tween_on(
+            SharedString::from(format!("film-sel-{}", shot.id)),
+            shot.selected,
+            move |sel| card.build(sel),
+        ));
+    }
+    lane
+}
+
+/// What one Film card needs to be drawn at any selection amount.
+struct FilmCard {
+    idx: usize,
+    title: SharedString,
+    duration_secs: f64,
+    left: f32,
+    card_w: f32,
+    height: f32,
+    tall: bool,
+    theme: KinoTheme,
+    display: SharedString,
+}
+
+impl FilmCard {
+    /// The card at selection amount `sel` (0 = not selected, 1 = selected).
+    fn build(self, sel: f32) -> Div {
+        let FilmCard {
+            idx,
+            title,
+            duration_secs,
+            left,
+            card_w,
+            height,
+            tall,
+            theme,
+            display,
+        } = self;
+        let theme = &theme;
+        let dark = theme.mode == ThemeMode::Dark;
+        let cell_w = (height * 16.0 / 9.0).max(24.0);
+        let cell_line = if dark {
+            hexa(0xffffff0c)
+        } else {
+            hexa(0x12161f10)
+        };
+        let frame_cells = canvas(
+            |_bounds, _window, _cx| (),
+            move |bounds, (), window, _cx| {
+                let w = f32::from(bounds.size.width);
+                let mut x = cell_w;
+                while x < w - 8.0 {
+                    window.paint_quad(PaintQuad {
+                        bounds: Bounds::new(
+                            point(bounds.origin.x + px(x), bounds.origin.y + px(1.0)),
+                            size(px(1.0), bounds.size.height - px(2.0)),
+                        ),
+                        corner_radii: Corners::all(px(0.0)),
+                        background: cell_line.into(),
+                        border_widths: Edges::all(px(0.0)),
+                        border_color: transparent_black(),
+                        border_style: BorderStyle::Solid,
+                    });
+                    x += cell_w;
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
+
+        let matte = crate::theme::matte_look();
+        let mut card = div()
+            .absolute()
+            .left(px(left))
+            .top(px(0.0))
+            .w(px(card_w))
+            .h(px(height))
+            .rounded(px(if matte { 5.0 } else { 10.0 }))
+            .bg(if matte {
+                mix(theme.fg0.opacity(0.06), theme.fg0.opacity(0.15), sel)
+            } else if dark {
+                hex(0x0a0d14)
+            } else {
+                theme.bg0
+            })
+            .border_1()
+            .border_color(if matte {
+                transparent_black()
+            } else {
+                let (rest, picked) = if dark {
+                    (hexa(0xffffff28), hexa(0x84ccffbb))
+                } else {
+                    (hexa(0x12161f24), theme.sapphire_rim)
+                };
+                mix(rest, picked, sel)
+            })
+            .overflow_hidden()
+            .child(frame_cells);
+
+        if sel > 0.001 && card_w >= 40.0 {
+            let bar = if matte {
+                theme.fg0.opacity(0.7)
+            } else if dark {
+                hexa(0x7cc6ffcc)
+            } else {
+                theme.sapphire_rim
+            };
+            let bar = fade(bar, sel);
+            for at_left in [true, false] {
+                let mut end_bar = div()
+                    .absolute()
+                    .top(px(height * 0.22))
+                    .bottom(px(height * 0.22))
+                    .w(px(3.0))
+                    .rounded(px(2.0))
+                    .bg(bar);
+                end_bar = if at_left {
+                    end_bar.left(px(3.0))
+                } else {
+                    end_bar.right(px(3.0))
+                };
+                card = card.child(end_bar);
+            }
+        }
+
+        if card_w >= 52.0 {
+            let tag_top = if tall {
+                7.0
+            } else {
+                (height - 18.0) * 0.5 - 1.0
+            };
+            card = card.child(
+                div()
+                    .absolute()
+                    .left(px(lerp(7.0, 11.0, sel)))
+                    .top(px(tag_top))
+                    .h(px(18.0))
+                    .max_w(px((card_w - 16.0).max(24.0)))
+                    .px(px(6.0))
+                    .rounded(px(5.0))
+                    .when(!matte, |d| {
+                        d.bg(if dark {
+                            hexa(0x06080dc8)
+                        } else {
+                            hexa(0xffffffd8)
+                        })
+                        .border_1()
+                        .border_color(if dark {
+                            hexa(0xffffff20)
+                        } else {
+                            hexa(0x12161f1c)
+                        })
+                    })
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .font_family(display.clone())
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color({
+                        let picked = if dark { hex(0xf2f6fc) } else { theme.fg0 };
+                        if matte {
+                            mix(theme.fg_mid, picked, sel)
+                        } else {
+                            picked
+                        }
+                    })
+                    .child(format!("{:02}  {}", idx + 1, title)),
+            );
+        }
+        if tall && card_w >= 96.0 {
+            card = card.child(
+                div()
+                    .absolute()
+                    .right(px(10.0))
+                    .bottom(px(7.0))
+                    .font_family(display)
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(quiet_label_color(theme))
+                    .child(format!("{:.1}s", duration_secs)),
+            );
+        }
+        card
+    }
+}
+
+/// `color` with its alpha scaled by `amount`.
+fn fade(color: Hsla, amount: f32) -> Hsla {
+    if amount >= 1.0 {
+        return color;
+    }
+    Hsla {
+        a: color.a * amount.clamp(0.0, 1.0),
+        ..color
+    }
+}
+
+/// A picture layer clip: glass body, top highlight, trim grips, name and length.
+/// The rim, grips and name ease when the clip is picked or let go.
+fn render_layer_clip(
+    layer: &TimelineLayer,
+    left_px: f32,
+    width_px: f32,
+    height: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+) -> impl IntoElement {
+    let (layer, theme, fonts) = (layer.clone(), *theme, fonts.clone());
+    crate::motion::tween_on(
+        SharedString::from(format!("layer-sel-{}", layer.id)),
+        layer.selected,
+        move |sel| layer_clip_at(&layer, left_px, width_px, height, &theme, &fonts, sel),
+    )
+}
+
+/// A picture layer clip at selection amount `sel` (0 = not selected, 1 = selected).
+fn layer_clip_at(
+    layer: &TimelineLayer,
+    left_px: f32,
+    width_px: f32,
+    height: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    sel: f32,
+) -> Div {
+    let theme_copy = *theme;
+    let dark = theme.mode == ThemeMode::Dark;
+    let dur_secs = (layer.end_secs - layer.start_secs).max(0.1);
+    let dur_label = format!("{dur_secs:.1}s");
+    let matte = crate::theme::matte_look();
+    let radius = if matte {
+        5.0
+    } else if height >= 36.0 {
+        9.0_f32
+    } else {
+        8.0
+    };
+
+    let clip_canvas = canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds, (), window, _cx| {
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+            if w <= 4.0 || h <= 4.0 {
+                return;
+            }
+            if matte {
+                // Flat clip: a quiet fill, brighter when selected, grips only when selected.
+                let fill = mix(
+                    theme_copy.fg0.opacity(0.07),
+                    theme_copy.fg0.opacity(0.16),
+                    sel,
+                );
+                window.paint_quad(PaintQuad {
+                    bounds,
+                    corner_radii: Corners::all(px(radius)),
+                    background: fill.into(),
+                    border_widths: Edges::all(px(0.0)),
+                    border_color: transparent_black(),
+                    border_style: BorderStyle::Solid,
+                });
+                if sel > 0.001 {
+                    let grip_h = 12.0_f32.min(h - 10.0);
+                    let grip_y = bounds.origin.y + px((h - grip_h) * 0.5);
+                    for gx in [5.0_f32, (w - 7.0).max(5.0)] {
+                        window.paint_quad(PaintQuad {
+                            bounds: Bounds::new(
+                                point(bounds.origin.x + px(gx), grip_y),
+                                size(px(2.0), px(grip_h)),
+                            ),
+                            corner_radii: Corners::all(px(1.0)),
+                            background: fade(theme_copy.fg0.opacity(0.7), sel).into(),
+                            border_widths: Edges::all(px(0.0)),
+                            border_color: transparent_black(),
+                            border_style: BorderStyle::Solid,
+                        });
+                    }
+                }
+                return;
+            }
+            paint_optical_surface(
+                bounds,
+                radius,
+                OpticalMaterial::LiquidGlass {
+                    sheet: false,
+                    over_stage: false,
+                },
+                false,
+                &theme_copy,
+                window,
+            );
+            // Top highlight
+            window.paint_quad(PaintQuad {
+                bounds: Bounds::new(
+                    point(bounds.origin.x + px(6.0), bounds.origin.y + px(0.5)),
+                    size(px((w - 12.0).max(2.0)), px(1.5)),
+                ),
+                corner_radii: Corners::all(px(1.0)),
+                background: if dark {
+                    hexa(0xffffff40)
+                } else {
+                    hexa(0xffffffcc)
+                }
+                .into(),
+                border_widths: Edges::all(px(0.0)),
+                border_color: transparent_black(),
+                border_style: BorderStyle::Solid,
+            });
+            if sel > 0.001 {
+                let rim = if dark {
+                    hexa(0x84ccffcc)
+                } else {
+                    theme_copy.sapphire_rim
+                };
+                window.paint_quad(PaintQuad {
+                    bounds,
+                    corner_radii: Corners::all(px(radius)),
+                    background: transparent_black().into(),
+                    border_widths: Edges::all(px(1.3)),
+                    border_color: fade(rim, sel),
+                    border_style: BorderStyle::Solid,
+                });
+            }
+            // Trim grips
+            let (grip_rest, grip_picked) = if dark {
+                (hexa(0xffffff34), hexa(0x9ed0ffcc))
+            } else {
+                (hexa(0x12161f3a), theme_copy.sapphire_rim)
+            };
+            let grip_col = mix(grip_rest, grip_picked, sel);
+            let grip_h = 12.0_f32.min(h - 10.0);
+            let grip_y = bounds.origin.y + px((h - grip_h) * 0.5);
+            for gx in [5.0_f32, (w - 6.5).max(5.0)] {
+                window.paint_quad(PaintQuad {
+                    bounds: Bounds::new(
+                        point(bounds.origin.x + px(gx), grip_y),
+                        size(px(1.5), px(grip_h)),
+                    ),
+                    corner_radii: Corners::all(px(1.0)),
+                    background: grip_col.into(),
+                    border_widths: Edges::all(px(0.0)),
+                    border_color: transparent_black(),
+                    border_style: BorderStyle::Solid,
+                });
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
+
+    let mut clip = div()
+        .absolute()
+        .top(px(0.0))
+        .left(px(left_px.max(0.0)))
+        .w(px(width_px))
+        .h(px(height))
+        .rounded(px(radius))
+        .pl(px(15.0))
+        .pr(px(14.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .overflow_hidden()
+        .when(layer.muted, |el| el.opacity(0.42))
+        .child(clip_canvas)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .font_family(fonts.display.clone())
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(mix(
+                    if dark { hex(0xd3dcea) } else { theme.fg_mid },
+                    theme.fg0,
+                    sel,
+                ))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(layer.name.clone()),
+        );
+
+    if width_px >= 120.0 {
+        clip = clip.child(
+            div()
+                .flex_shrink_0()
+                .font_family(fonts.display.clone())
+                .text_size(px(10.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(quiet_label_color(theme))
+                .whitespace_nowrap()
+                .child(dur_label),
+        );
+    }
+
+    clip
+}
+
+/// A sound clip: bars around a center line, colored by played, unplayed and locked beats.
+fn render_sound_clip(
+    layer: &TimelineLayer,
+    left_px: f32,
+    width_px: f32,
+    height: f32,
+    local_playhead_x: f32,
+    local_lock_xs: Vec<f32>,
+    theme: &KinoTheme,
+) -> impl IntoElement {
+    let (layer, theme) = (layer.clone(), *theme);
+    crate::motion::tween_on(
+        SharedString::from(format!("sound-sel-{}", layer.id)),
+        layer.selected,
+        move |sel| {
+            sound_clip_at(
+                &layer,
+                left_px,
+                width_px,
+                height,
+                local_playhead_x,
+                local_lock_xs,
+                &theme,
+                sel,
+            )
+        },
+    )
+}
+
+/// A sound clip at selection amount `sel` (0 = not selected, 1 = selected).
+#[allow(clippy::too_many_arguments)]
+fn sound_clip_at(
+    layer: &TimelineLayer,
+    left_px: f32,
+    width_px: f32,
+    height: f32,
+    local_playhead_x: f32,
+    local_lock_xs: Vec<f32>,
+    theme: &KinoTheme,
+    sel: f32,
+) -> Div {
+    let seed: u64 = layer.id.bytes().fold(0x9e37_79b9_u64, |acc, b| {
+        acc.wrapping_mul(31).wrapping_add(b as u64)
+    });
+    let dark = theme.mode == ThemeMode::Dark;
+
+    let played_col: Hsla = if dark {
+        hexa(0xe2eaf6aa)
+    } else {
+        hexa(0x1e2a3daa)
+    };
+    let unplayed_col: Hsla = if dark {
+        hexa(0x6b788e55)
+    } else {
+        hexa(0x6b788e66)
+    };
+    let locked_peak_col: Hsla = if dark {
+        hexa(0x58e4b5dd)
+    } else {
+        hexa(0x13885cdd)
+    };
+    let baseline_col: Hsla = if dark {
+        hexa(0xffffff14)
+    } else {
+        hexa(0x12161f16)
+    };
+    let selected_bg: Hsla = if dark {
+        hexa(0x84ccff12)
+    } else {
+        hexa(0x1b569810)
+    };
+
+    div()
+        .absolute()
+        .top(px(0.0))
+        .left(px(left_px.max(0.0)))
+        .w(px(width_px))
+        .h(px(height))
+        .rounded(px(9.0))
+        .when(sel > 0.001, |el| el.bg(fade(selected_bg, sel)))
+        .when(layer.muted, |el| el.opacity(0.38))
+        .child(
+            canvas(
+                |_bounds, _window, _cx| (),
+                move |bounds, (), window, _cx| {
+                    let w = f32::from(bounds.size.width).max(8.0);
+                    let h = f32::from(bounds.size.height).max(8.0);
+                    let mid_y = bounds.origin.y + px(h * 0.5);
+
+                    let mut base_pb = PathBuilder::stroke(px(1.0));
+                    base_pb.move_to(point(bounds.origin.x, mid_y));
+                    base_pb.line_to(point(bounds.origin.x + px(w), mid_y));
+                    if let Ok(path) = base_pb.build() {
+                        window.paint_path(path, baseline_col);
+                    }
+
+                    let step = 5.0_f32;
+                    let count = ((w - 4.0) / step).clamp(4.0, 480.0) as usize;
+                    let mut pb_played = PathBuilder::stroke(px(1.8));
+                    let mut pb_unplayed = PathBuilder::stroke(px(1.8));
+                    let mut pb_locked = PathBuilder::stroke(px(1.8));
+                    let mut has_played = false;
+                    let mut has_unplayed = false;
+                    let mut has_locked = false;
+
+                    for i in 0..count {
+                        let local_x = 2.0 + i as f32 * step;
+                        let x = bounds.origin.x + px(local_x);
+                        let t = i as f32 / (count.max(1) as f32);
+                        let s =
+                            (seed.wrapping_add((i as u64).wrapping_mul(2654435761)) >> 16) as f32;
+                        let pseudo = ((s * 0.017).sin() * 0.5 + 0.5)
+                            * ((t * 19.0).sin().abs() * 0.65 + 0.35);
+                        let near_lock = local_lock_xs.iter().any(|&lx| (lx - local_x).abs() <= 5.0);
+                        let amp = if near_lock {
+                            ((pseudo * 1.25).min(1.0) * (h * 0.44)).clamp(3.0, h * 0.46)
+                        } else {
+                            (pseudo * (h * 0.40)).clamp(1.5, h * 0.42)
+                        };
+
+                        if near_lock {
+                            pb_locked.move_to(point(x, mid_y - px(amp)));
+                            pb_locked.line_to(point(x, mid_y + px(amp)));
+                            has_locked = true;
+                        } else if local_x <= local_playhead_x {
+                            pb_played.move_to(point(x, mid_y - px(amp)));
+                            pb_played.line_to(point(x, mid_y + px(amp)));
+                            has_played = true;
+                        } else {
+                            pb_unplayed.move_to(point(x, mid_y - px(amp)));
+                            pb_unplayed.line_to(point(x, mid_y + px(amp)));
+                            has_unplayed = true;
+                        }
+                    }
+
+                    if has_unplayed && let Ok(path) = pb_unplayed.build() {
+                        window.paint_path(path, unplayed_col);
+                    }
+                    if has_played && let Ok(path) = pb_played.build() {
+                        window.paint_path(path, played_col);
+                    }
+                    if has_locked && let Ok(path) = pb_locked.build() {
+                        window.paint_path(path, locked_peak_col);
+                    }
+                },
+            )
+            .size_full(),
+        )
+}
+
+/// Small round control in the ruler's left corner (zoom and pan).
+fn ruler_button(
+    id: &'static str,
+    label: &'static str,
+    width: f32,
+    theme: &KinoTheme,
+) -> Stateful<Div> {
+    let dark = theme.mode == ThemeMode::Dark;
+    let (bg, stroke) = if dark {
+        (hexa(0xffffff0c), hexa(0xffffff1c))
+    } else {
+        (hexa(0x12161f0a), hexa(0x12161f1c))
+    };
+    let matte = crate::theme::matte_look();
+    let (bg, stroke) = if matte {
+        (transparent_black(), transparent_black())
+    } else {
+        (bg, stroke)
+    };
+    div()
+        .id(id)
+        .w(px(width))
+        .h(px(20.0))
+        .rounded(px(if matte { 5.0 } else { 999.0 }))
+        .bg(bg)
+        .border_1()
+        .border_color(stroke)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(if matte { 13.0 } else { 11.0 }))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if matte { theme.fg1 } else { theme.fg_mid })
+        .cursor_pointer()
+        .child(crate::components::control_wash(999.0, false, theme))
+        .child(label)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_timeline_ruler<F>(
+    state: &AppState,
+    pad: f32,
+    track_left: f32,
+    track_w: f32,
+    view_start: f64,
+    view_dur: f64,
+    playhead_x: f32,
+    decision_span: Option<(f32, f32)>,
+    zoom: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let dark = theme.mode == ThemeMode::Dark;
+    let step = choose_tick_step(view_dur, track_w);
+    let view_end = view_start + view_dur;
+    let ruler_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
+    let ruler_bounds_click = Arc::clone(&ruler_bounds);
+    let on_seek = on_event.clone();
+
+    // Matte look: the playhead is a small solid head, the time is read in the play bar.
+    let matte = crate::theme::matte_look();
+    let pill_w = if matte { 11.0_f32 } else { 64.0 };
+    let pill_left = (playhead_x - pill_w * 0.5).clamp(0.0, (track_w - pill_w).max(0.0));
+    let pill_right = pill_left + pill_w;
+
+    let mut lane = div()
+        .id("timeline-ruler-lane")
+        .w(px(track_w))
+        .h_full()
+        .flex_shrink_0()
+        .relative()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            let t = scrub_time_from_click(ev, &ruler_bounds_click, view_start, view_dur, track_w);
+            on_seek(TimelineEvent::SeekTo(t), window, cx);
+        })
+        .child(bounds_tracker(ruler_bounds));
+
+    // "N new" sits at the right end; tick labels under it are skipped.
+    let unread = state.unread_changes_count;
+    let new_chip_w = if unread > 0 { 58.0_f32 } else { 0.0 };
+
+    let label_color = if dark { hex(0x7c8aa2) } else { theme.fg2 };
+    let major_tick = if dark {
+        hexa(0xffffff30)
+    } else {
+        hexa(0x12161f38)
+    };
+    let minor_tick = if dark {
+        hexa(0xffffff14)
+    } else {
+        hexa(0x12161f1c)
+    };
+
+    let half = step * 0.5;
+    let mut t = (view_start / half).ceil() * half;
+    while t <= view_end + 1e-6 {
+        let x = (((t - view_start) / view_dur) as f32 * track_w).clamp(0.0, track_w - 1.0);
+        let is_major = ((t / step).round() * step - t).abs() < 1e-6;
+        lane = lane.child(
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(32.0))
+                .w(px(1.0))
+                .h(px(if is_major { 6.0 } else { 3.0 }))
+                .bg(if is_major { major_tick } else { minor_tick }),
+        );
+        if is_major {
+            let label = if view_dur < 3.0 {
+                format!("{t:.1}s")
+            } else {
+                format_short_time(t)
+            };
+            let label_w_est = 28.0_f32;
+            let label_left = if x > track_w - label_w_est {
+                (x - label_w_est).max(0.0)
+            } else {
+                x
+            };
+            let label_right = label_left + label_w_est;
+            let under_pill = label_left < pill_right + 6.0 && label_right > pill_left - 6.0;
+            let under_chip = new_chip_w > 0.0 && label_right > track_w - new_chip_w - 8.0;
+            if !under_pill && !under_chip {
+                lane = lane.child(
+                    div()
+                        .absolute()
+                        .left(px(label_left))
+                        .top(px(9.0))
+                        .font_family(fonts.display.clone())
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(label_color)
+                        .whitespace_nowrap()
+                        .child(label),
+                );
+            }
+        }
+        t += half;
+    }
+
+    // Locked beats: a pill per beat at the foot of the ruler, over its guide line.
+    let lock_w = if matte { 14.0_f32 } else { 54.0 };
+    let mut lock_spans: Vec<(f32, f32)> = Vec::new();
+    for (bidx, &beat_t) in state.locked_beats.iter().enumerate() {
+        if beat_t < view_start || beat_t > view_end {
+            continue;
+        }
+        let bx = ((beat_t - view_start) / view_dur) as f32 * track_w;
+        let left = (bx - lock_w * 0.5).clamp(0.0, (track_w - lock_w).max(0.0));
+        if lock_spans
+            .iter()
+            .any(|&(l, r)| left < r + 3.0 && left + lock_w > l - 3.0)
+        {
+            continue;
+        }
+        lock_spans.push((left, left + lock_w));
+        // A newly locked beat (or one scrolled into view) fades in, keyed by its time.
+        let arrive = ("ruler-lock-in", (beat_t * 1000.0).round().max(0.0) as usize);
+        if matte {
+            // A locked beat is its mark on the guide line: no pill, the ruler gives the time.
+            lane = lane.child(
+                crate::motion::entrance(
+                    arrive,
+                    div()
+                        .id(("ruler-lock-pill", bidx))
+                        .absolute()
+                        .left(px(left))
+                        .top(px(36.0))
+                        .w(px(lock_w))
+                        .h(px(14.0))
+                        .bg(panel_fill(theme))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(lock_clamp_mark(theme.ok, true)),
+                )
+                .rise(0.0)
+                .duration(crate::motion::MotionSpec::ITEM_ENTER),
+            );
+            continue;
+        }
+        lane = lane.child(
+            crate::motion::entrance(
+                arrive,
+                div()
+                    .id(("ruler-lock-pill", bidx))
+                    .absolute()
+                    .left(px(left))
+                    .top(px(33.0))
+                    .w(px(lock_w))
+                    .h(px(20.0))
+                    .rounded(px(999.0))
+                    .bg(if dark {
+                        hexa(0x0e3328e6)
+                    } else {
+                        hex(0xd9f5ea)
+                    })
+                    .border_1()
+                    .border_color(if dark {
+                        hexa(0x5ce8b9aa)
+                    } else {
+                        hexa(0x13885c88)
+                    })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(3.0))
+                    .font_family(fonts.display.clone())
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(if dark { hex(0xebfff8) } else { hex(0x0b5c3e) })
+                    .child(lock_clamp_mark(
+                        if dark { hex(0xebfff8) } else { hex(0x0b5c3e) },
+                        true,
+                    ))
+                    .child(format_short_time(beat_t)),
+            )
+            .rise(0.0)
+            .duration(crate::motion::MotionSpec::ITEM_ENTER),
+        );
+    }
+
+    if let Some((span_left, span_w)) = decision_span {
+        lane = lane.child(
+            div()
+                .absolute()
+                .left(px(span_left))
+                .bottom(px(0.0))
+                .w(px(span_w))
+                .h(px(3.0))
+                .rounded(px(2.0))
+                .bg(theme.accent),
+        );
+    }
+
+    // Kept in the tree at zero so the chip can ease in and out.
+    let on_seen = on_event.clone();
+    let chip_theme = *theme;
+    let chip_font = fonts.display.clone();
+    lane = lane.child(crate::motion::presence_keep(
+        "timeline-new-chip",
+        (unread > 0).then_some(unread),
+        move |unread, t| {
+            let theme = &chip_theme;
+            let mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
+            div()
+                .id("timeline-mark-seen")
+                .absolute()
+                .right(px(0.0))
+                .top(px(7.0))
+                .opacity(t)
+                .h(px(22.0))
+                .px(px(10.0))
+                .rounded(px(999.0))
+                .font_family(chip_font)
+                .text_color(theme.sapphire_ink)
+                .text_size(px(10.5))
+                .font_weight(FontWeight::BOLD)
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    on_seen(TimelineEvent::MarkSeen, window, cx);
+                })
+                .when(!matte, |d| {
+                    d.child(optical_surface_backdrop(mat, 999.0, theme))
+                })
+                .when(matte, |d| d.text_color(theme.accent))
+                .child(crate::components::control_wash(999.0, !matte, theme))
+                .child(crate::motion::text_swap(
+                    "timeline-new-words",
+                    format!("{unread} new"),
+                ))
+        },
+    ));
+
+    // Playhead: needle below the pill, timecode pill on top.
+    let needle = if dark {
+        hexa(0xffffffdd)
+    } else {
+        hexa(0x1b5698ee)
+    };
+    let tc_text = format_timecode(state.playhead_secs, state.project.fps);
+    let needle = if matte { theme.fg0 } else { needle };
+    lane = lane.child(
+        div()
+            .absolute()
+            .left(px(playhead_x))
+            .top(px(if matte { 30.0 } else { 34.0 }))
+            .bottom(px(0.0))
+            .w(px(1.5))
+            .bg(needle),
+    );
+    lane = if matte {
+        lane.child(
+            div()
+                .absolute()
+                .left(px(playhead_x + 0.75 - pill_w * 0.5))
+                .top(px(19.0))
+                .w(px(pill_w))
+                .h(px(13.0))
+                .rounded(px(3.0))
+                .bg(theme.fg0),
+        )
+    } else {
+        lane.child(
+            div()
+                .absolute()
+                .left(px(pill_left))
+                .top(px(11.0))
+                .w(px(pill_w))
+                .h(px(23.0))
+                .rounded(px(999.0))
+                .bg(if dark { hex(0x2458a0) } else { hex(0x1b5698) })
+                .border_1()
+                .border_color(if dark {
+                    hexa(0xc6e6ffee)
+                } else {
+                    hexa(0xffffffaa)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(fonts.display.clone())
+                .text_size(px(10.5))
+                .font_weight(FontWeight::BOLD)
+                .text_color(hex(0xffffff))
+                .whitespace_nowrap()
+                .child(tc_text),
+        )
+    };
+
+    // Left corner: zoom, and pan plus Fit while zoomed in.
+    let on_out = on_event.clone();
+    let on_in = on_event.clone();
+    let zoomed = zoom > 1.05;
+    let mut corner = div()
+        .w(px(track_left))
+        .h_full()
+        .flex_shrink_0()
+        .pl(px((pad - 6.0).max(6.0)))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(4.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(3.0))
+                .child({
+                    let theme = *theme;
+                    crate::motion::tween_on("timeline-zoom-out-dim", zoomed, move |t| {
+                        ruler_button("timeline-zoom-out", "-", 24.0, &theme)
+                            .when(t < 1.0, |el| el.opacity(lerp(0.45, 1.0, t)))
+                            .on_click(move |_, window, cx| {
+                                on_out(TimelineEvent::ZoomOut, window, cx);
+                            })
+                    })
+                })
+                .child(ruler_button("timeline-zoom-in", "+", 24.0, theme).on_click(
+                    move |_, window, cx| {
+                        on_in(TimelineEvent::ZoomIn, window, cx);
+                    },
+                )),
+        );
+    // Pan and Fit open below the zoom buttons while zoomed in, and fold away after Fit.
+    {
+        let on_pan_l = on_event.clone();
+        let on_pan_r = on_event.clone();
+        let on_fit = on_event;
+        let pan_step = (state.project.duration_secs / (zoom.max(1.0) as f64) * 0.35).max(0.25);
+        let theme = *theme;
+        corner = corner.child(crate::motion::presence(
+            "timeline-pan-row",
+            zoomed,
+            move |t| {
+                let theme = &theme;
+                div()
+                    .h(px(20.0 * t))
+                    .mt(px(-4.0 * (1.0 - t)))
+                    .when(t < 1.0, |el| el.overflow_hidden().opacity(t))
+                    .flex()
+                    .flex_row()
+                    .gap(px(2.0))
+                    .child(
+                        ruler_button("timeline-pan-left", "‹", 18.0, theme).on_click(
+                            move |_, window, cx| {
+                                on_pan_l(TimelineEvent::PanBy(-pan_step), window, cx);
+                            },
+                        ),
+                    )
+                    .child(
+                        ruler_button("timeline-zoom-fit", "Fit", 26.0, theme).on_click(
+                            move |_, window, cx| {
+                                on_fit(TimelineEvent::ZoomFit, window, cx);
+                            },
+                        ),
+                    )
+                    .child(
+                        ruler_button("timeline-pan-right", "›", 18.0, theme).on_click(
+                            move |_, window, cx| {
+                                on_pan_r(TimelineEvent::PanBy(pan_step), window, cx);
+                            },
+                        ),
+                    )
+            },
+        ));
+    }
+
+    div()
+        .w_full()
+        .h(px(RULER_H))
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .child(corner)
+        .child(lane)
+}
+
+// ============================================================================
+// Folded compact shot strip mode (when full timeline is collapsed)
+// ============================================================================
+
+fn render_shot_strip<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    available_w: f32,
+    on_event: F,
+) -> Div
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let duration = state.project.duration_secs.max(0.1);
+    let inner_w = (available_w - 2.0).max(120.0);
+    let playhead_ratio = (state.playhead_secs / duration).clamp(0.0, 1.0) as f32;
+    let playhead_x = (playhead_ratio * inner_w).clamp(0.0, (inner_w - 2.0).max(0.0));
+    let decision_span = active_decision_span(state, 0.0, duration, inner_w);
+
+    let mut shots_row = div()
+        .w_full()
+        .h(px(28.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(3.0))
+        .px(px(3.0))
+        .overflow_hidden();
+
+    let clip_mat = OpticalMaterial::LiquidGlass {
+        sheet: false,
+        over_stage: false,
+    };
+
+    if state.storyboard.is_empty() {
+        let empty_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
+        let empty_bounds_click = Arc::clone(&empty_bounds);
+        let on_empty = on_event.clone();
+        shots_row = shots_row.child(
+            div()
+                .id("shot-strip-empty-row")
+                .flex_1()
+                .h(px(24.0))
+                .px(px(10.0))
+                .rounded(px(7.0))
+                .relative()
+                .flex()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .text_size(px(11.5))
+                .text_color(theme.fg_mid)
+                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                    let t = scrub_time_from_click(ev, &empty_bounds_click, 0.0, duration, inner_w);
+                    on_empty(TimelineEvent::SeekTo(t), window, cx);
+                })
+                .child(bounds_tracker(empty_bounds))
+                .child(optical_surface_backdrop(clip_mat, 7.0, theme))
+                .child(state.project.title.clone())
+                .child(
+                    div()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(10.5))
+                        .text_color(theme.fg1)
+                        .child(format_short_time(state.project.duration_secs)),
+                ),
+        );
+    } else {
+        let total_secs: f64 = state
+            .storyboard
+            .iter()
+            .map(|s| s.duration_secs.max(0.1))
+            .sum::<f64>()
+            .max(0.1);
+
+        let mut cursor = 0.0_f64;
+        for (idx, shot) in state.storyboard.iter().enumerate() {
+            let seg_w = ((shot.duration_secs.max(0.1) / total_secs) as f32 * inner_w).max(36.0);
+            let selected = shot.selected;
+            let shot_start = cursor;
+            cursor += shot.duration_secs.max(0.1);
+            let on_shot = on_event.clone();
+            let shot_id = shot.id.clone();
+            let title = shot.title.clone();
+            let theme = *theme;
+            let matte = crate::theme::matte_look();
+
+            shots_row = shots_row.child(crate::motion::tween_on(
+                SharedString::from(format!("shot-strip-sel-{}", shot.id)),
+                selected,
+                move |sel| {
+                    let theme = &theme;
+                    div()
+                        .id(SharedString::from(format!("shot-strip-{shot_id}")))
+                        .w(px(seg_w))
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .rounded(px(7.0))
+                        .relative()
+                        .when(sel > 0.001 && !matte, |el| {
+                            el.border_1().border_color(fade(theme.sapphire_rim, sel))
+                        })
+                        .when(sel > 0.001 && matte, |el| {
+                            el.rounded(px(5.0)).bg(theme.fg0.opacity(0.15 * sel))
+                        })
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            on_shot(TimelineEvent::SelectShot(idx), window, cx);
+                            on_shot(TimelineEvent::SeekTo(shot_start.min(duration)), window, cx);
+                        })
+                        .child(optical_surface_backdrop(clip_mat, 7.0, theme))
+                        .child(crate::components::control_wash(7.0, true, theme))
+                        .child(
+                            div()
+                                .w_full()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_size(px(11.0))
+                                .font_weight(if selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(mix(theme.fg_mid, theme.fg0, sel))
+                                .child(title),
+                        )
+                },
+            ));
+        }
+    }
+
+    // Scrubbing lives on the audio waveform lane only (NOT the parent of shot buttons) so
+    // clicking a shot cleanly jumps once to `shot_start` with zero double-jump.
+    let audio_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
+    let audio_bounds_click = Arc::clone(&audio_bounds);
+
+    let played_col = match theme.mode {
+        ThemeMode::Dark => hexa(0xe2eaf6aa),
+        ThemeMode::Light => hexa(0x1e2a3daa),
+    };
+    let unplayed_col = match theme.mode {
+        ThemeMode::Dark => hexa(0x6b788e55),
+        ThemeMode::Light => hexa(0x6b788e66),
+    };
+    let audio_lane = div()
+        .id("shot-strip-audio-scrub")
+        .w_full()
+        .h(px(18.0))
+        .relative()
+        .overflow_hidden()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            let t = scrub_time_from_click(ev, &audio_bounds_click, 0.0, duration, inner_w);
+            on_event(TimelineEvent::SeekTo(t), window, cx);
+        })
+        .child(bounds_tracker(audio_bounds))
+        .child(
+            canvas(
+                |_bounds, _window, _cx| (),
+                move |bounds, (), window, _cx| {
+                    let w = f32::from(bounds.size.width).max(16.0);
+                    let h = f32::from(bounds.size.height).max(8.0);
+                    let mid_y = bounds.origin.y + px(h * 0.5);
+                    let step = 3.0_f32;
+                    let count = ((w - 8.0) / step).clamp(10.0, 240.0) as usize;
+                    let mut pb_played = PathBuilder::stroke(px(1.5));
+                    let mut pb_unplayed = PathBuilder::stroke(px(1.5));
+                    let mut has_p = false;
+                    let mut has_u = false;
+                    for i in 0..count {
+                        let lx = 4.0 + i as f32 * step;
+                        let x = bounds.origin.x + px(lx);
+                        let t = i as f32 / (count.max(1) as f32);
+                        let amp = (((t * 23.0).sin().abs() * 0.7 + 0.3) * (h * 0.34))
+                            .clamp(1.2, h * 0.38);
+                        if lx <= playhead_x {
+                            pb_played.move_to(point(x, mid_y - px(amp)));
+                            pb_played.line_to(point(x, mid_y + px(amp)));
+                            has_p = true;
+                        } else {
+                            pb_unplayed.move_to(point(x, mid_y - px(amp)));
+                            pb_unplayed.line_to(point(x, mid_y + px(amp)));
+                            has_u = true;
+                        }
+                    }
+                    if has_u && let Ok(path) = pb_unplayed.build() {
+                        window.paint_path(path, unplayed_col);
+                    }
+                    if has_p && let Ok(path) = pb_played.build() {
+                        window.paint_path(path, played_col);
+                    }
+                },
+            )
+            .size_full(),
+        );
+
+    let mut strip = machined_well(theme, 14.0)
+        .w_full()
+        .py(px(2.0))
+        .relative()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(shots_row)
+        .child(audio_lane);
+
+    if let Some((span_left, span_w)) = decision_span {
+        strip = strip.child(
+            div()
+                .absolute()
+                .left(px(span_left))
+                .top(px(0.0))
+                .w(px(span_w))
+                .h(px(3.0))
+                .bg(theme.accent),
+        );
+    }
+
+    strip.child(playhead_line(playhead_x, theme))
+}
+
+fn playhead_line(playhead_x: f32, theme: &KinoTheme) -> Div {
+    let needle = if crate::theme::matte_look() {
+        theme.fg0
+    } else if theme.mode == ThemeMode::Dark {
+        hexa(0xffffffdd)
+    } else {
+        hexa(0x1b5698ee)
+    };
+    div()
+        .absolute()
+        .left(px(playhead_x))
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .w(px(1.5))
+        .bg(needle)
+}
+
+fn active_decision_span(
+    state: &AppState,
+    view_start: f64,
+    view_dur: f64,
+    track_w: f32,
+) -> Option<(f32, f32)> {
+    let decision = state.decision.as_ref()?;
+    let start = decision.span_start_secs?;
+    let end = decision.span_end_secs?;
+    if end <= start {
+        return None;
+    }
+    let left = (((start - view_start) / view_dur).clamp(0.0, 1.0) as f32) * track_w;
+    let right = (((end - view_start) / view_dur).clamp(0.0, 1.0) as f32) * track_w;
+    Some((left, (right - left).max(6.0)))
+}
+
+fn choose_tick_step(duration: f64, track_w: f32) -> f64 {
+    let target_ticks = (track_w / 78.0).clamp(2.0, 12.0) as f64;
+    let raw_step = duration / target_ticks;
+    const CANDIDATES: [f64; 10] = [0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0];
+    CANDIDATES
+        .iter()
+        .copied()
+        .find(|&step| step >= raw_step)
+        .unwrap_or(120.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tick_step_and_decision_span_math() {
+        assert_eq!(choose_tick_step(1.0, 600.0), 0.25);
+        assert_eq!(choose_tick_step(18.0, 600.0), 5.0);
+        assert_eq!(choose_tick_step(120.0, 600.0), 30.0);
+
+        let state = AppState::demo_decision_try();
+        let (left, width) = active_decision_span(&state, 0.0, 18.0, 720.0).expect("span present");
+        assert!((left - 0.0).abs() < 1e-3);
+        assert!((width - 180.0).abs() < 1e-3);
+
+        // Overlapping layers go to separate lanes; a later layer takes the first lane that is free.
+        let lanes = pack_lanes(&[(0.0, 4.5), (2.0, 8.5), (4.0, 14.5), (9.0, 18.0)]);
+        assert_eq!(lanes, vec![vec![0, 3], vec![1], vec![2]]);
+        // Rows shrink a density step at a time until they fit.
+        assert_eq!(plan_rows(216.0, true, 1, 1).lane_h, 44.0);
+        assert_eq!(plan_rows(216.0, false, 4, 1).lane_h, 36.0);
+        // The tightest step still shows a film row, four layer lanes and the sound row.
+        let tight = plan_rows(184.0, true, 4, 1);
+        assert_eq!(tight.lane_h, 24.0);
+        assert!(tight.total(true, 4, 1) <= 184.0);
+
+        let (start, dur) = visible_time_window(20.0, 10.0, 2.0);
+        assert!((start - 5.0).abs() < 1e-6);
+        assert!((dur - 10.0).abs() < 1e-6);
+    }
+}

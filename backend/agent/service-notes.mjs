@@ -218,7 +218,7 @@ export function createServiceNotes(ctx) {
         const ids = open.map((round) => round.id).join(", ");
         // A wait on a question queued behind others says which one the app shows now.
         const queued = ahead?.length ? `, queued behind ${ahead.join(", ")} (${ahead.length} ahead)` : "";
-        return ctx.done(projectId, { text: [...lines, `still waiting for ${ids} in the app${queued} (the person may also answer in the chat: record it with notes {action:"ask", id, pick, words}).`].join("\n"),
+        return ctx.done(projectId, { text: [...lines, `still waiting for ${ids} in the app${queued}. A reply in the chat answers it too: record it with notes {action:"ask", id, pick, words}. Is the question not in the chat yet? Write it there.`].join("\n"),
           nextCall: nextOf("notes", { action: "ask", id: open[0].id }), data: { status: "waiting", waiting: open.map((round) => round.id), answers: answered.map(answerData), ...left, ...(ahead?.length ? { ahead } : {}) } });
       }
       return ctx.done(projectId, { text: lines.join("\n"), data: { status: answered.length ? "answered" : "withdrawn", answers: answered.map(answerData), ...left } });
@@ -233,7 +233,7 @@ export function createServiceNotes(ctx) {
     const shown = clips ? ` ${clips} option${clips === 1 ? "" : "s"} show${clips === 1 ? "s" : ""} as a tile to play${made.rendered ? " (stretches render now, one after another)" : ""}.` : "";
     const text = [
       `asked ${ids.join(", ")} in the kino app: ${made.rounds.length > 1 ? `${made.rounds.length} questions, shown one after another` : `"${made.rounds[0].question}"`}.${queued}${shown}`,
-      `Tell the person in one line that it waits for them in kino (${made.ahead.length ? `after ${made.ahead.join(", ")}` : "the app opens it by itself"}), then wait: notes {action:"ask", id:"${first}"} returns as soon as they answer (up to ${Math.round((deps.askWaitMs ?? ASK_WAIT_MS) / 1000)} s a call); in a shell, \`kino notes ask id=${first}\` waits until they do (run it in the background if your app can).`,
+      `Write the question and its lettered answers in the chat too: the person answers there or in kino (${made.ahead.length ? `after ${made.ahead.join(", ")}` : "the app opens it by itself"}). A chat reply: notes {action:"ask", id:"${first}", pick:"A", words:"<their words>"}. Then wait: notes {action:"ask", id:"${first}"} returns as soon as they answer in the app (up to ${Math.round((deps.askWaitMs ?? ASK_WAIT_MS) / 1000)} s a call); in a shell, \`kino notes ask id=${first}\` waits until they do (run it in the background if your app can).`,
     ].join("\n");
     return ctx.done(projectId, { text, nextCall: nextOf("notes", { action: "ask", id: first }), data: { ids, status: "waiting", ...(made.ahead.length ? { queued: true, ahead: made.ahead } : {}) } });
   }
@@ -453,13 +453,14 @@ export function createServiceNotes(ctx) {
     // From the dashboard: the scene, an area of it in scene pixels, and an urgent flag.
     const sceneId = input.scene ? ctx.sceneFor(record.document, codes, input.scene).id : null;
     const area = noteArea(input.area);
+    const range = noteRange(input.range);
     const urgent = input.urgent === true;
-    const where = `${urgent ? " URGENT" : ""}${sceneId && record.document.scenes.length > 1 ? ` ${refName(sceneId, codes)}` : ""}${time != null ? ` @${time}` : ""}${layerId ? ` ${refName(layerId, codes)}` : ""}${area ? ` area ${area.x},${area.y} ${area.width}×${area.height}` : ""}`;
+    const where = `${urgent ? " URGENT" : ""}${sceneId && record.document.scenes.length > 1 ? ` ${refName(sceneId, codes)}` : ""}${range ? ` @${range[0]}-${range[1]}` : time != null ? ` @${time}` : ""}${layerId ? ` ${refName(layerId, codes)}` : ""}${area ? ` area ${area.x},${area.y} ${area.width}×${area.height}` : ""}`;
     const result = await agentState.update(projectId, (state) => {
       // typed: the person wrote it in the app (only the dashboard's call is marked reviewed; an
       // agent's `kino notes add --you` is not), so a brief quote may come from it.
       const note = { id: `N${state.nextNote++}`, text, layerId, time, from: "you", status: "new", replies: [], createdAt: new Date(now()).toISOString(), ...(meta.by === "you" && meta.reviewed === true ? { typed: true } : {}),
-        ...(sceneId ? { sceneId } : {}), ...(area ? { area } : {}), ...(urgent ? { urgent } : {}) };
+        ...(sceneId ? { sceneId } : {}), ...(area ? { area } : {}), ...(range ? { range } : {}), ...(urgent ? { urgent } : {}) };
       state.notes.push(note);
       state.turnBreak = true;
       // A share-link comment the person sends on as a note (the dashboard's "send to agent",
@@ -508,7 +509,7 @@ export function createServiceNotes(ctx) {
     const action = input.action ?? "list";
     const codes = await ctx.syncCodes(projectId, record.document);
     const resolver = createResolver(record.document, codes);
-    const describe = (note) => `${note.id} ${note.status}${note.always ? " always" : ""}${note.time != null ? ` @${note.time}` : ""}${note.layerId ? ` ${refName(note.layerId, codes)}` : ""} "${note.text}"${note.replies.length ? ` · reply: "${note.replies.at(-1).text}"` : ""}`;
+    const describe = (note) => `${note.id} ${note.status}${note.always ? " always" : ""}${note.range ? ` @${note.range[0]}-${note.range[1]}` : note.time != null ? ` @${note.time}` : ""}${note.layerId ? ` ${refName(note.layerId, codes)}` : ""} "${note.text}"${note.replies.length ? ` · reply: "${note.replies.at(-1).text}"` : ""}`;
     const alwaysHandler = () => notesAlways(projectId, input, meta, action, resolver, codes, record.document);
     const replyOrResolve = () => (action === "resolve" && input.id === "reactions"
       ? notesReactions(record, { read: true }, { ...meta, by: "agent" }, codes)
@@ -676,6 +677,15 @@ export function createServiceNotes(ctx) {
     const data = { helper: helper.id, name: helper.name, kind: helper.kind, may: helper.may, budget: helper.budget,
       next: `${helper.name} works on its own; its final message arrives in your inbox ("handed back"). Keep working on other parts.` };
     return ctx.done(projectId, { text: `${helper.name} (${helper.id}, ${helper.kindWords}) started: "${helper.task.slice(0, 120)}" · may ${helper.mayWords} · budget ${helper.budget.calls} calls, ${helper.budget.minutes} min\n${data.next}`, data });
+  }
+
+  // A note's time range: [start, end] in seconds, start before end.
+  function noteRange(value) {
+    if (value == null) return null;
+    const range = Array.isArray(value) && value.length === 2 ? value.map((entry) => sec(Number(entry))) : [];
+    if (range.length !== 2 || range.some((entry) => !Number.isFinite(entry) || entry < 0) || !(range[1] > range[0]))
+      throw new AgentError("bad_input", "range is [start, end] in seconds, start before end.");
+    return range;
   }
 
   // A note's area: {x, y, width, height} in scene pixels, whole numbers.

@@ -8,6 +8,7 @@ import { defaultFonts } from "../engine/fonts.js";
 import { parseDocument } from "../engine/model.js";
 import { SCRIPT_FRAME_PATH, SCRIPT_LIBRARY_PATH } from "../engine/scriptLayer.js";
 import { shareUrl } from "../engine/shareUrls.js";
+import { APP_VERSION } from "../engine/version.js";
 import { createChats } from "./agent/chat.mjs";
 import { createCrew } from "./agent/crew.mjs";
 import { createDashboard } from "./agent/dashboard.mjs";
@@ -372,7 +373,7 @@ agentService = createAgentService({
   loadFonts: () => loadProjectFonts({ catalog: fontCatalog, mediaRoot }),
   operationContext: (document, operations) => operationContext(document, operations, OWNER_ACCESS),
   saveDocument: projectWrites.saveAgentDocument,
-  createProject: (document) => projectWrites.createProject(document, { folderId: null, access: OWNER_ACCESS, publishProjects: true }),
+  createProject: (document, { folderId = null } = {}) => projectWrites.createProject(document, { folderId, access: OWNER_ACCESS, publishProjects: true }),
   duplicateProject: (id, name) => projectWrites.duplicateProject(id, { name, access: OWNER_ACCESS, publishProjects: true }),
   archiveProject: (id) => projectWrites.archiveProject(id),
   listMedia: () => media.readMediaRecords(),
@@ -485,7 +486,7 @@ dashboard.onEvent((event) => {
 onRenderActivity((kind) => { if (kind === "start" || kind === "end") kickWatchRenders(0); });
 
 const apiRoutes = createApiRoutes({
-  root, host, publicOrigin, getPort: () => server.address().port, store, shares, fontCatalog, bundledFontRegistry, mediaRoot,
+  root, dataRoot, host, publicOrigin, getPort: () => server.address().port, store, shares, fontCatalog, bundledFontRegistry, mediaRoot,
   media, projectWrites, collaboration, dashboard, dashboardRoutes, agentService,
   exportBatches, exportProgress, activeExports, audioPeaks, mediaPosters, ownerSessions,
   machineSettings, videoDefaults, noteRender,
@@ -504,7 +505,7 @@ const server = http.createServer(async (req, res) => {
         return json(res, 403, { error: "This server accepts requests only from its own editor." });
       const method = req.method;
       if (url.pathname === "/api/health")
-        return json(res, 200, { ready: true, version: "0.1.1", storage: "persistent", rendering: "ffmpeg" });
+        return json(res, 200, { ready: true, version: APP_VERSION, storage: "persistent", rendering: "ffmpeg" });
       let access = await authorize(req, url);
       if (url.pathname === "/api/access" && method === "GET") return json(res, 200, { access });
       const upload = parts[1] === "media" && parts.length === 2 && method === "POST";

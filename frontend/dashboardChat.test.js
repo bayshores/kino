@@ -208,9 +208,8 @@ test("ChatView merges messages, deduplicates notes, groups inline work steps, an
     const { AGENT_VIEWS } = await vite.ssrLoadModule("/frontend/dashboard/agentPane.jsx");
     const { Voice } = await vite.ssrLoadModule("/frontend/dashboard/voice.jsx");
 
-    assert.equal(AGENT_VIEWS[0][0], "chat", "Chat is the default first tab in AgentPane");
-    assert.equal(AGENT_VIEWS[0][1], "Chat");
-    assert.ok(!AGENT_VIEWS.some(([id]) => id === "notes"), "Legacy Notes tab is retired");
+    // One feed, "Last activity"; only Checks and Session keep a chip beside its title.
+    assert.deepEqual(AGENT_VIEWS, [["chat", "Last activity"], ["checks", "Checks"], ["session", "Session"]]);
     assert.equal(frameTimestamp(4.8), "0:04");
     assert.equal(frameTimestamp(125), "2:05");
 

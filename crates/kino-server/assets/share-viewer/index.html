@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>kino share</title>
+  <link rel="stylesheet" href="/s-assets/viewer.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="wordmark">kino</span>
+        <span class="sep" aria-hidden="true">/</span>
+        <h1 id="project-title" class="project-title">Loading</h1>
+        <select id="scene-select" class="scene-select" aria-label="Scene" hidden></select>
+      </div>
+      <div class="topbar-right">
+        <div id="presence-wrap" class="presence" aria-live="polite" aria-label="Active viewers">
+          <div id="presence-dots" class="presence-dots"></div>
+          <span id="presence-count" class="presence-count"></span>
+        </div>
+        <span id="role-chip" class="chip" hidden></span>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle light or dark theme">Light</button>
+      </div>
+    </header>
+
+    <main id="stage-main" class="main">
+      <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+      <section class="stage-wrap" aria-label="Preview stage">
+        <div id="stage-frame" class="stage-frame">
+          <img id="preview-img" class="preview-media" alt="Scene preview frame" draggable="false">
+          <video id="preview-video" class="preview-media" playsinline preload="metadata" hidden></video>
+          <div id="stage-loading" class="stage-loading" aria-hidden="true">Loading frame</div>
+        </div>
+
+        <div class="transport" role="group" aria-label="Playback controls">
+          <button id="play-btn" class="play-btn" type="button" aria-label="Play or pause">Play</button>
+          <input
+            id="scrubber"
+            class="scrubber"
+            type="range"
+            min="0"
+            max="5"
+            step="0.05"
+            value="0"
+            aria-label="Timeline scrubber"
+          >
+          <span id="timecode" class="timecode">00:00.0 / 00:05.0</span>
+        </div>
+      </section>
+
+      <section class="comments-panel" aria-label="Review comments">
+        <div class="comments-head">
+          <h2 class="comments-title">Comments</h2>
+          <span id="comment-count" class="chip">0</span>
+        </div>
+
+        <ul id="comment-list" class="comment-list"></ul>
+
+        <form id="comment-form" class="comment-form" hidden>
+          <div class="form-row">
+            <input
+              id="author-input"
+              class="field author-field"
+              type="text"
+              maxlength="60"
+              placeholder="Your name"
+              aria-label="Your name"
+            >
+            <span id="form-time-chip" class="chip mono">00:00.0</span>
+          </div>
+          <div class="form-row">
+            <input
+              id="comment-input"
+              class="field comment-field"
+              type="text"
+              maxlength="1000"
+              placeholder="Leave a note at the current time"
+              aria-label="Comment text"
+              required
+            >
+            <button id="comment-submit" class="submit-btn" type="submit">Post</button>
+          </div>
+        </form>
+        <p id="readonly-note" class="readonly-note" hidden>View-only link.</p>
+      </section>
+    </main>
+  </div>
+
+  <script src="/s-assets/viewer.js" defer></script>
+</body>
+</html>

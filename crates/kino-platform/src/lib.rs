@@ -1,0 +1,76 @@
+//! `kino-platform`: cross-platform platform traits and production macOS native implementations
+//! for hardware video surface playback (`AVQueuePlayer` / `AVPlayer` / `CVPixelBuffer` -> GPUI
+//! `surface()`), accessibility and display monitoring, the isolated `WKWebView` script and `.riv`
+//! host client, the five bundled macOS Swift helpers, desktop shell integrations, Sparkle 2
+//! consent-first updater state management, and bundled dashboard font registration.
+
+use thiserror::Error;
+
+pub mod a11y;
+pub mod fonts;
+pub mod helpers;
+pub mod script_host;
+pub mod shell;
+pub mod updater;
+pub mod video_surface;
+
+/// Unified error type for platform integrations.
+#[derive(Debug, Error)]
+pub enum PlatformError {
+    #[error("schema error: {0}")]
+    Schema(#[from] kino_schema::SchemaError),
+
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("json error: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("platform unavailable: {0}")]
+    Unavailable(String),
+
+    #[error("operation not allowed: {0}")]
+    NotAllowed(String),
+
+    #[error("operation timed out after {timeout_ms} ms: {context}")]
+    Timeout { timeout_ms: u64, context: String },
+
+    #[error("operation canceled: {0}")]
+    Canceled(String),
+
+    #[error("already running: {0}")]
+    AlreadyRunning(String),
+
+    #[error("platform error: {0}")]
+    Platform(String),
+}
+
+pub use a11y::{
+    DisplayAccessibilityMonitor, DisplayAccessibilityState, LiveRegionElement, PresenceAnnouncer,
+    post_voiceover_announcement, read_display_accessibility, sync_gpui_reduce_motion,
+};
+pub use fonts::{DashboardFonts, LoadedFontsReport, register_bundled_fonts, register_font_bytes};
+pub use helpers::{
+    CancellationToken, CutoutHelper, FramesHelper, FramesProcessRequest, HelperDiscovery,
+    HelperKind, HelperStaleness, MeasureHelper, MeasureJobs, RecorderHelper, VoiceHelper,
+    compute_file_sha256,
+};
+pub use script_host::{
+    DrawFrameRequest, DrawFrameResult, MountScriptRequest, MountScriptResult, ScriptHost,
+    ScriptHostConfig, WkWebViewScriptHost,
+};
+pub use shell::{
+    AgentAppKind, DesktopLink, InstanceLock, ProjectLink, WindowSurfaceMaterial, desktop_link_url,
+    format_dock_badge, is_allowed_external_url, is_outside_blocked, launch_agent_sign_in,
+    open_external_url, parse_desktop_link, resolve_window_material, reveal_in_finder,
+    set_dock_badge, supports_liquid_glass, write_agent_sign_in_script,
+};
+pub use updater::{
+    AUTO_CHECK_SETTING_KEY, DEFAULT_STARTUP_DELAY_MS, SparkleFeedConfig, SparkleUpdater,
+    SparkleUpdaterState, UpdateStatus, UpdaterBackend, format_update_error,
+    is_sparkle_framework_loaded,
+};
+pub use video_surface::{
+    AmbientLoopPlayer, ClipVideoPlayer, DecodeStats, SurfaceFrame, VideoSurfaceProvider,
+    format_fourcc,
+};

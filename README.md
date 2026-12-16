@@ -5,6 +5,7 @@
 **An open-source motion design engine that coding agents drive.**<br>
 Claude Code, Codex, Antigravity or any MCP client makes the video. You watch, approve, undo and leave notes.
 
+[![Alpha v0.1.2](https://img.shields.io/badge/alpha-v0.1.2-FF6B4A?style=flat-square&labelColor=111111)](https://github.com/bayshores/kino/releases/tag/v0.1.2)
 [![CI](https://github.com/bayshores/kino/actions/workflows/ci.yml/badge.svg)](https://github.com/bayshores/kino/actions/workflows/ci.yml)
 ![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-FF6B4A?style=flat-square&labelColor=111111)
 ![macOS arm64](https://img.shields.io/badge/macOS-arm64-FF6B4A?style=flat-square&labelColor=111111)
@@ -43,7 +44,7 @@ made up.
   tool list is capped at 5,800 tokens, and no answer is over about 8,000. Type what you want in
   the app and kino starts your own Claude Code, Codex or Antigravity (no plugin, no setup); the
   crew screen starts Claude Code or Codex helpers within a budget you set.
-- **A quality checker.** 28 errors that block a final render and 109 warnings (reading time,
+- **A quality checker.** 28 errors that block a final render and 111 warnings (reading time,
   contrast, flashing, safe zones, timing), each with a fix the agent can apply.
 - **Building blocks.** One `compose` op builds a whole promo from beats and a brand kit: 24
   recipes, 3 transitions, 5 looks, a 6×6 slot grid, relative timing, variants and templates.
@@ -82,6 +83,25 @@ The app opens on the dashboard, which shows what the agent is doing. Nobody edit
 answer approvals and stops, leave notes on the frame, hold agent writes, or undo an agent's turn.
 Projects are saved in `~/Library/Application Support/kino/data` (Mac app) or `.local/data`
 (browser path). Settings, data folders and rendering: [docs/running.md](docs/running.md).
+
+## Native Rust + GPUI Build
+
+kino also ships as a native macOS app built with Rust and GPUI (`crates/kino-app`). You need a
+current Rust toolchain (`cargo`, Rust 2024 edition), macOS 14+, Xcode command-line tools
+(`swiftc` for native helpers), and `ffmpeg` / `ffprobe` on `PATH`:
+
+```sh
+cargo run --release -p kino-app        # launch the native GPUI Mac app
+./scripts/package-macos-app.sh         # build and sign target/bundle/kino.app
+cargo test --workspace                 # run the full Rust workspace test suite
+```
+
+| Command | What it does |
+|---|---|
+| `cargo run --release -p kino-app` | Builds and opens the native macOS GPUI app with the local server in-process |
+| `cargo run --release -p kino-app -- mcp` | Runs the native stdio MCP server (CLI verbs like `status`, `edit`, `check`, `look` and `render` work the same way) |
+| `./scripts/package-macos-app.sh` | Assembles and signs `target/bundle/kino.app` (pass `--bundle-ffmpeg` to include `ffmpeg` and `ffprobe`, or `--sign "<identity>"` for Developer ID signing) |
+| `cargo test --workspace` | Runs unit, integration, parity and UI tests across every Rust crate |
 
 ## Connect an agent
 
@@ -149,6 +169,8 @@ npm run eval -- --brief promo-01    # a real agent run on one test brief
 More: [docs/testing.md](docs/testing.md). Every feature and its evidence: [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Status
+
+kino is in **alpha** (`v0.1.2`).
 
 Built: the agent tools, checker, building blocks, dashboard, fast rendering, audio and captions,
 the brief from the chat, stops and the storyboard, and live agent presence. The plan and what is
