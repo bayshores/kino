@@ -16,5 +16,23 @@
   ["caption-words", {"words": [{"text": "late", "at": 2}, {"text": "early", "at": 1}]}, {"at": 1, "refuses": true}],
   ["caption-words", {"words": [{"text": "too late", "at": 5.5}]}, {"at": 1, "refuses": true}],
   ["caption-words", {"text": "a font we lack", "fontFamily": "Nope Sans"}, {"at": 1, "refuses": true}],
-  ["caption-words", {"text": "a bad box", "activeBackground": "red"}, {"at": 1, "refuses": true}]
+  ["caption-words", {"text": "a bad box", "activeBackground": "red"}, {"at": 1, "refuses": true}],
+  ["status-line", {"icon": "screen-c", "side": "right", "swap": "blur", "lines": [{"text": "is thinking…", "at": 0.5}, {"text": "found it", "at": 2.0}, {"text": "done", "at": 3.2}]}, {"at": 0.4, "refuses": "tall"}],
+  ["status-line", {"icon": "logo", "place": "bottom-left", "lines": [{"text": "MOVING", "at": 0.8}, {"text": "listen", "at": 2.4}]}, {"at": 0.5}],
+  ["status-line", {"label": "kino", "place": "bottom-right", "size": "big", "scrim": true, "lines": [{"text": "is listening…", "at": 1}]}, {"at": 1, "dur": 3, "add": [
+    {"type": "text", "id": "corner-note", "name": "corner-note", "text": "a corner note", "x": 1450, "y": 780, "width": 400, "height": 120, "fontSize": 40, "fill": "#FFFFFF"}]}],
+  ["status-line", {"icon": "logo", "label": "acme", "swap": "blur", "lines": [{"text": "is drawing", "at": 0.5}, {"text": "is done", "at": 2}]}, {"at": 0.5, "refuses": "tall"}],
+  ["status-line", {"lines": [{"text": "is thinking…", "at": 0.5}]}, {"at": 0.3, "refuses": "tall", "add": [
+    {"type": "rectangle", "id": "dip", "name": "dip", "x": 0, "y": 0, "width": 4000, "height": 4000, "fill": "#000000",
+     "animations": [{"id": "dip.in", "name": "Fade in", "kind": "in", "start": 4.6, "duration": 0.4, "easing": [0, 0, 1, 1], "from": {"opacity": 0}, "to": {"opacity": 1}}]}]}],
+  ["status-line", {"lines": [{"text": "is thinking…", "at": 0.5}]}, {"at": 0.3, "refuses": "tall", "add": [
+    {"type": "image", "id": "end-logo", "name": "end-logo", "src": "/api/media/logo", "role": "logo", "x": 700, "y": 300, "width": 300, "height": 300,
+     "animations": [{"id": "end-logo.in", "name": "Fade in", "kind": "in", "start": 5.1, "duration": 0.3, "easing": [0, 0, 1, 1], "from": {"opacity": 0}, "to": {"opacity": 1}}]}]}],
+  ["status-line", {"side": "right", "lines": [{"text": "is listening…", "at": 0.6}]}, {"at": 0.3, "refuses": "tall", "add": [
+    {"type": "text", "id": "side-note", "name": "side-note", "text": "a note on the right", "x": 1150, "y": 0, "width": 600, "height": 560, "fontSize": 60, "fill": "#FFFFFF"}]}],
+  ["status-line", {"lines": [{"text": "is listening…", "at": 0.6}]}, {"at": 0.3, "refuses": true, "add": [
+    {"type": "text", "id": "wall", "name": "wall", "text": "a wall of words", "x": 0, "y": 0, "width": 4000, "height": 4000, "fontSize": 60, "fill": "#FFFFFF"}]}],
+  ["status-line", {"label": "acme", "lines": [{"text": "two", "at": 2}, {"text": "one", "at": 1}]}, {"at": 0.5, "refuses": true}],
+  ["status-line", {"label": "acme", "lines": [{"text": "a long first status line", "at": 1}, {"text": "next", "at": 1.3}]}, {"at": 0.5, "refuses": true}],
+  ["status-line", {"label": "acme", "lines": [{"text": "early", "at": 0.2}]}, {"at": 0.5, "refuses": true}]
 ]

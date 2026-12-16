@@ -101,6 +101,7 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "swipe-cards" => setpieces::SWIPE_CARDS,
         "tile-ring" => setpieces::TILE_RING,
         "caption-words" => type_moves::CAPTION_WORDS,
+        "status-line" => type_moves::STATUS_LINE,
         "accent-hit" => accent::ACCENT_HIT,
         "light-sweep" => accent::LIGHT_SWEEP,
         "light-shape" => light::LIGHT_SHAPE,

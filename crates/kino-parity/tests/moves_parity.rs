@@ -329,6 +329,9 @@ fn run_ours(
 /// Moves whose library example asks for the clip before it shows in the base scene.
 const EXAMPLE_REFUSES: [&str; 4] = ["freeze-shutter", "speed-ramp", "velocity", "beat-repeat"];
 
+/// Moves whose library example covers the base scene's prompt text in a tall frame.
+const EXAMPLE_REFUSES_TALL: [&str; 1] = ["status-line"];
+
 /// Every ported move's example, then the variations. KINO_MOVE=name runs one move alone.
 fn asks() -> Vec<Value> {
     let only = std::env::var("KINO_MOVE").ok();
@@ -345,6 +348,9 @@ fn asks() -> Vec<Value> {
         // The base scene's clip starts at 2 s, so an example placed earlier on it refuses.
         if EXAMPLE_REFUSES.contains(&sheet.name.as_ref()) {
             how.insert("refuses".into(), json!(true));
+        }
+        if EXAMPLE_REFUSES_TALL.contains(&sheet.name.as_ref()) {
+            how.insert("refuses".into(), json!("tall"));
         }
         json!([sheet.name, fields, how])
     });
@@ -401,6 +407,7 @@ fn every_move_makes_what_the_original_makes() {
             let path = format!("{} {} {} {}", place[1], ask[0], ask[1], json!(how));
             let made = plain(made);
             let refuses = match ask[2]["refuses"].as_str() {
+                Some("tall") => place[2].as_f64() > place[1].as_f64(),
                 Some(_) => place[4] == false,
                 None => ask[2]["refuses"] == true,
             };

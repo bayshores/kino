@@ -2,7 +2,8 @@
 //! status-line (an app icon with a line that changes its words).
 use super::fields::Input;
 use super::kit::{
-    ARRIVE, Curve, FADE, LEAVE, entering, frame_share, hide, leaving, luminance, motion, span,
+    ARRIVE, Curve, FADE, LEAVE, Point, SETTLE, TextChange, box_of, change_text, entering,
+    frame_share, hide, leaving, luminance, motion, scaled_about, span,
 };
 use super::runner::{Behavior, Ctx, Finish, Place, refuse};
 use super::text::lay_out_made;
@@ -10,7 +11,7 @@ use crate::BlocksError;
 use crate::formats::{RectBox, safe_area};
 use crate::scene::build::{TextSpec, read_seconds, text_layer};
 use crate::scene::style::{Face, Frame};
-use crate::scene::values::{Fields, Object, create_layer, object, round, whole};
+use crate::scene::values::{Fields, Object, create_layer, object, round, round_to, whole};
 use kino_schema::LayerType;
 use kino_text::{FontRegistry, TextUnitMode, text_units};
 use serde_json::{Value, json};
@@ -1310,6 +1311,527 @@ fn caption_words(ctx: &mut Ctx, input: &Object) -> Result<Finish, BlocksError> {
     Ok(Finish {
         start: Some(words[0].at),
         end: Some(shown_until),
+        ..Finish::default()
+    })
+}
+
+// ---- status-line --------------------------------------------------------------------------
+
+fn curve_json(curve: Curve) -> Value {
+    match curve {
+        Curve::Bezier(numbers) => json!(numbers),
+        Curve::Steps(count) => json!(count),
+    }
+}
+
+/// A timed status line.
+struct Line {
+    text: String,
+    at: f64,
+}
+
+/// Where status-line's block may go, and what it must stay clear of.
+struct Block<'l> {
+    lines: &'l [Line],
+    end: f64,
+    column: f64,
+    width: f64,
+    height: f64,
+    tops: Vec<f64>,
+}
+
+/// The top of the status block (tile, then the line): centered top to bottom when no other text
+/// is on screen there while it plays, else at the top, else at the bottom of the safe area.
+/// Refuses when text covers all three (a caption and the status line would collide).
+fn status_top(ctx: &mut Ctx, block: Block) -> Result<f64, BlocksError> {
+    let margin = whole(12.0 * ctx.frame.scale());
+    let texts: Vec<String> = ctx
+        .top_layers()
+        .iter()
+        .filter(|layer| layer.string("type") == "text")
+        .map(|layer| layer.string("id").to_string())
+        .collect();
+    let mut times = Vec::new();
+    let mut time = block.lines[0].at;
+    while time < block.end {
+        times.push(time);
+        time += 0.2;
+    }
+    let hits = |ctx: &Ctx, top: f64| -> Result<Vec<String>, BlocksError> {
+        let area = RectBox::new(
+            block.column - block.width / 2.0 - margin,
+            top - margin,
+            block.width + 2.0 * margin,
+            block.height + 2.0 * margin,
+        );
+        let mut found = Vec::new();
+        for id in &texts {
+            for time in &times {
+                if !ctx.shown_at(id, *time) {
+                    continue;
+                }
+                let other = ctx.box_at(id, *time)?;
+                if other.x < area.x + area.width
+                    && other.x + other.width > area.x
+                    && other.y < area.y + area.height
+                    && other.y + other.height > area.y
+                {
+                    let label = format!("{id} ({} s)", round_to(*time, 1));
+                    if !found.contains(&label) {
+                        found.push(label);
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(found)
+    };
+    let first = hits(ctx, block.tops[0])?;
+    if first.is_empty() {
+        return Ok(block.tops[0]);
+    }
+    for top in block.tops.iter().skip(1) {
+        if hits(ctx, *top)?.is_empty() {
+            let way = if *top == block.tops[1] { "up" } else { "down" };
+            ctx.note(format!(
+                "status line moved {way}, clear of {}",
+                first.join(", ")
+            ));
+            return Ok(*top);
+        }
+    }
+    refuse(format!(
+        "status-line would cover text on screen at the same time: {}. Move or shorten that text, give the status line other times (at, dur, lines), or make the captions after it (caption-words keeps clear of a status line).",
+        first.join(", ")
+    ))
+}
+
+/// When the scene's quiet end starts, or None: a dark plain shape over the whole frame (a dip to
+/// black) or a logo that stays to the end, coming on in the scene's last 30%. Only layers already
+/// in the scene count, so the dip goes in before the status line (or give dur).
+fn quiet_end_of(ctx: &Ctx) -> Result<Option<f64>, BlocksError> {
+    let last = ctx.scene_duration - 0.01;
+    let frame = ctx.frame;
+    let dark = |layer: &Object| {
+        let fill = layer.string("fill");
+        matches!(layer.string("type"), "rectangle" | "ellipse")
+            && layer.get("fillEnabled") != Some(&Value::Bool(false))
+            && fill.len() >= 7
+            && fill.starts_with('#')
+            && fill[1..7].chars().all(|c| c.is_ascii_hexdigit())
+            && luminance(&fill[..7]) < 0.02
+    };
+    let mut quiet: Option<f64> = None;
+    for layer in ctx.top_layers() {
+        let id = layer.string("id");
+        let made_by_status = layer
+            .get("move")
+            .is_some_and(|made| made["name"] == "status-line");
+        let covers = || -> Result<bool, BlocksError> {
+            let area = ctx.box_at(id, last)?;
+            Ok(area.x <= 1.0
+                && area.y <= 1.0
+                && area.x + area.width >= frame.width - 1.0
+                && area.y + area.height >= frame.height - 1.0)
+        };
+        if made_by_status {
+            continue;
+        }
+        if layer.string("role") != "logo" && !(dark(layer) && covers()?) {
+            continue;
+        }
+        if !ctx.shown_at(id, last) {
+            continue;
+        }
+        let mut from = last;
+        while from - 0.05 > 0.0 && ctx.shown_at(id, from - 0.05) {
+            from -= 0.05;
+        }
+        // To the hundredth: halve the step between hidden and shown.
+        let (mut hidden, mut step) = (from - 0.05, 0.05);
+        while step > 0.002 {
+            let middle = hidden + step / 2.0;
+            if ctx.shown_at(id, middle) {
+                from = middle;
+            } else {
+                hidden = middle;
+            }
+            step /= 2.0;
+        }
+        if from >= ctx.scene_duration * 0.7 && quiet.is_none_or(|quiet| from < quiet) {
+            quiet = Some(round_to(from, 2));
+        }
+    }
+    Ok(quiet)
+}
+
+pub const STATUS_LINE: Behavior = Behavior::new(status_line);
+
+fn status_line(ctx: &mut Ctx, input: &Object) -> Result<Finish, BlocksError> {
+    let picture = match input.text("icon") {
+        Some(icon) => Some(ctx.picture(icon)?),
+        None => ctx.logo.as_ref().and_then(|logo| logo.media.clone()),
+    };
+    let logo_text = ctx.logo.as_ref().and_then(|logo| logo.text.clone());
+    if picture.is_none() && logo_text.is_none() && !input.has("label") {
+        return refuse(
+            "status-line needs icon (an uploaded picture), label, or a brand with a logo."
+                .to_string(),
+        );
+    }
+    let lines: Vec<Line> = input
+        .entries("lines")
+        .unwrap_or_default()
+        .iter()
+        .map(|line| Line {
+            text: line["text"].as_str().unwrap_or_default().to_string(),
+            at: line["at"].as_f64().unwrap_or(0.0),
+        })
+        .collect();
+    for pair in lines.windows(2) {
+        if pair[1].at <= pair[0].at {
+            return refuse("status-line: lines must be in time order.".to_string());
+        }
+        let room = pair[1].at - pair[0].at;
+        let needs = round(read_time(&pair[0].text) + 0.45);
+        if room + 1e-6 < needs {
+            return refuse(format!(
+                "status-line: \"{}\" needs {needs} s before the next line, but has {} s.",
+                pair[0].text,
+                round(room)
+            ));
+        }
+    }
+    if lines[0].at < ctx.start {
+        return refuse(format!(
+            "status-line: the first line starts at {} s, before the move ({} s).",
+            lines[0].at, ctx.start
+        ));
+    }
+    let last = &lines[lines.len() - 1];
+    let mut end = round(ctx.end.max(last.at + read_time(&last.text) + 0.6));
+    // A quiet end (a dip to black, the logo alone): the badge goes as it starts, not over the black.
+    if let Some(quiet) = quiet_end_of(ctx)?
+        && quiet < end
+        && quiet >= last.at + read_time(&last.text) + 0.3
+    {
+        end = quiet;
+        ctx.note(format!(
+            "status line leaves at {quiet} s, as the quiet end (a dip to black or the logo alone) starts"
+        ));
+    }
+    let frame = ctx.frame;
+    let scale = frame.scale();
+    let safe = safe_area(frame.width, frame.height);
+    // A picture icon usually carries the app's name already (a wordmark), so the brand's name is
+    // written in the tile only when there is no picture or the agent asks for it with label.
+    let label = match input.text("label") {
+        Some(label) => Some(label.to_string()),
+        None if picture.is_none() => logo_text,
+        None => None,
+    };
+    // A squarish picture with no label is the tile itself (an app icon with its own background).
+    let icon_is_tile = picture.as_ref().is_some_and(|picture| {
+        label.is_none() && (picture.width / picture.height).ln().abs() < 0.25
+    });
+    let corner = input
+        .text("place")
+        .filter(|place| *place != "middle")
+        .map(|place| place.get(7..).unwrap_or_default().to_string());
+    let small = input
+        .text("size")
+        .unwrap_or(if corner.is_some() { "small" } else { "big" })
+        == "small";
+    let tile = whole((frame.height * 0.2).min(frame.width * 0.3) * if small { 0.55 } else { 1.0 });
+    let left_column = (safe.x + safe.width * 0.2).max(frame.width * 0.26);
+    let mut longest = "";
+    for line in &lines {
+        if line.text.encode_utf16().count() > longest.encode_utf16().count() {
+            longest = &line.text;
+        }
+    }
+    // In a corner the line may run 40% of the safe width from the tile's outer edge.
+    let corner_width = whole(safe.width * 0.4);
+    let right = corner.as_deref() == Some("right");
+    let edge = if right { safe.x + safe.width } else { safe.x };
+    let column = whole(match &corner {
+        Some(_) if right => edge - corner_width / 2.0,
+        Some(_) => edge + corner_width / 2.0,
+        None if frame.portrait() => frame.width / 2.0,
+        None if input.text("side") == Some("right") => frame.width - left_column,
+        None => left_column,
+    });
+    let text_width = if corner.is_some() {
+        corner_width
+    } else if frame.portrait() {
+        whole(safe.width)
+    } else {
+        whole((safe.width * 0.5).min(2.0 * (column - safe.x).min(safe.x + safe.width - column)))
+    };
+    let longest = longest.to_string();
+    let area = RectBox::new(
+        column - whole(text_width / 2.0),
+        0.0,
+        text_width,
+        frame.height,
+    );
+    let mut spec = TextSpec::new("status", &longest, "caption", "body", area);
+    spec.size = Some(whole(tile * if small { 0.36 } else { 0.42 }));
+    spec.align = corner.as_deref().unwrap_or("center");
+    spec.face = Some("body");
+    spec.weight = (!ctx.brand_fonts).then_some(600.0);
+    spec.max_lines = 1;
+    let mut sizing = text_layer(ctx, spec)?;
+    match corner.as_deref() {
+        Some("left") => sizing.put("x", edge),
+        Some("right") => sizing.put("x", edge - sizing.number("width")),
+        _ => {}
+    }
+    let font_size = sizing.number("fontSize");
+    let gap = whole(tile * 0.16);
+    let block_height = tile + gap + sizing.number("height");
+    let middle = if frame.portrait() {
+        safe.y + safe.height * 0.55
+    } else {
+        frame.height / 2.0
+    };
+    let fit_top = |y: f64| whole((safe.y + safe.height - block_height).min(safe.y.max(y)));
+    // A corner badge keeps clear by its own width (tile or line), so it sits beside a centered
+    // caption in its corner.
+    let block_width = if corner.is_some() {
+        tile.max(sizing.number("width"))
+    } else {
+        tile.max(sizing.number("width") + whole(font_size * 0.7))
+    };
+    let tops = if corner.is_some() {
+        vec![safe.y + safe.height - block_height, safe.y]
+    } else {
+        vec![
+            middle - block_height / 2.0,
+            safe.y,
+            safe.y + safe.height - block_height,
+        ]
+    };
+    let block_column = match corner.as_deref() {
+        Some("left") => edge + block_width / 2.0,
+        Some("right") => edge - block_width / 2.0,
+        _ => column,
+    };
+    let top = status_top(
+        ctx,
+        Block {
+            lines: &lines,
+            end,
+            column: block_column,
+            width: block_width,
+            height: block_height,
+            tops: tops.into_iter().map(fit_top).collect(),
+        },
+    )?;
+    // A tight soft shadow on the words: offset 2 px, blurred about 10 px, black at 80%.
+    let shadow =
+        json!({ "color": SHADE, "x": 0, "y": whole(2.0 * scale), "blur": whole(10.0 * scale) });
+    let text_color = ctx.style.paint("text").to_string();
+    let mut shade = None;
+    let fills = [text_color.clone()];
+    if needs_scrim(
+        frame,
+        input.flag("scrim"),
+        &fills,
+        Some(&shadow),
+        font_size,
+        weight_of(&sizing),
+    ) {
+        let pad_x = whole(font_size * 0.34);
+        let pad_y = whole(font_size * 0.1);
+        let pill_height = sizing.number("height") + 2.0 * pad_y;
+        let pill = create_layer(
+            LayerType::Rectangle,
+            json!({
+                "name": "Status pill", "x": sizing.number("x") - pad_x, "y": top + tile + gap - pad_y,
+                "width": sizing.number("width") + 2.0 * pad_x, "height": pill_height,
+                "radius": whole(pill_height / 2.0), "fill": "#000000BF", "role": "decor", "allowOverlap": true,
+            }),
+        );
+        let made = ctx.add("pill", pill);
+        ctx.animate(
+            made,
+            "in",
+            entering(
+                "Fade in",
+                span(lines[0].at, 0.3),
+                FADE,
+                json!({ "opacity": 0 }),
+                json!({ "opacity": 1 }),
+            ),
+        );
+        shade = Some(made);
+    }
+    let mut line = sizing;
+    line.put("y", top + tile + gap);
+    line.put("text", lines[0].text.as_str());
+    line.put("name", "Status line");
+    line.put("fill", text_color.as_str());
+    line.put("textResize", "height");
+    line.put("shadow", shadow);
+    let status_y = line.number("y");
+    let status = ctx.add("status", line);
+    let left = match corner.as_deref() {
+        Some("left") => edge,
+        Some("right") => edge - tile,
+        _ => column - whole(tile / 2.0),
+    };
+    let tile_shadow = json!({ "color": "#00000059", "x": 0, "y": whole(4.0 * scale), "blur": whole(18.0 * scale) });
+    let radius = whole(tile * 0.24);
+    let plate = match &picture {
+        Some(picture) if icon_is_tile => ctx.add("icon", create_layer(LayerType::Image, json!({
+            "name": "Icon", "src": picture.src, "x": left, "y": top, "width": tile, "height": tile,
+            "radius": radius, "role": "logo", "shadow": tile_shadow,
+        }))),
+        _ => ctx.add("tile", create_layer(LayerType::Rectangle, json!({
+            "name": "Icon tile", "x": left, "y": top, "width": tile, "height": tile, "radius": radius,
+            "fill": text_color, "role": "decor", "shadow": tile_shadow,
+        }))),
+    };
+    let mut parts = vec![plate];
+    let mut name_layer = None;
+    if let Some(label) = &label {
+        let area = RectBox::new(left + whole(tile * 0.06), top, whole(tile * 0.88), tile);
+        let mut spec = TextSpec::new("name", label, "logo", "label", area);
+        spec.size = Some(whole(tile * 0.2));
+        spec.align = "center";
+        spec.face = Some("body");
+        spec.max_lines = 1;
+        let mut made = text_layer(ctx, spec)?;
+        let y = top + tile - made.number("height") - whole(tile * 0.08);
+        made.put("y", y);
+        name_layer = Some(made);
+    }
+    if let Some(picture) = picture.as_ref().filter(|_| !icon_is_tile) {
+        let room = whole(tile * if label.is_some() { 0.5 } else { 0.64 });
+        let fit = (room / picture.width).min(room / picture.height);
+        let width = whole(picture.width * fit);
+        let height = whole(picture.height * fit);
+        let icon_top = match &name_layer {
+            Some(name) => top + whole((name.number("y") - top - height) / 2.0) + whole(tile * 0.03),
+            None => top + whole((tile - height) / 2.0),
+        };
+        parts.push(ctx.add("icon", create_layer(LayerType::Image, json!({
+            "name": "Icon", "src": picture.src, "x": left + whole((tile - width) / 2.0), "y": icon_top,
+            "width": width, "height": height, "role": "logo",
+        }))));
+    }
+    if let Some(mut name) = name_layer {
+        name.put("fill", ctx.style.paint("bg"));
+        name.put("name", "App name");
+        parts.push(ctx.add("name", name));
+    }
+    // The tile pops in from a little smaller; the parts inside arrive with it.
+    let plate_box = box_of(ctx.made(plate));
+    for (index, part) in parts.iter().enumerate() {
+        let delay = if index > 0 { 0.06 } else { 0.0 };
+        if ctx.reduced {
+            ctx.animate(
+                *part,
+                "in",
+                entering(
+                    "Fade in",
+                    span(ctx.start + delay, 0.4),
+                    FADE,
+                    json!({ "opacity": 0 }),
+                    json!({ "opacity": 1 }),
+                ),
+            );
+            continue;
+        }
+        let grow = 0.72;
+        let pivot = Point {
+            x: plate_box.x + tile / 2.0,
+            y: plate_box.y + tile,
+        };
+        let own = box_of(ctx.made(*part));
+        let shrunk = scaled_about(own, pivot, grow);
+        ctx.animate(*part, "in", entering("Pop in", span(ctx.start + delay, 0.5 + delay), SETTLE,
+            json!({ "opacity": 0, "x": shrunk.x, "y": shrunk.y, "scaleX": grow, "scaleY": grow }),
+            json!({ "opacity": 1, "x": own.x, "y": own.y, "scaleX": 1, "scaleY": 1 })));
+    }
+    let first = lines[0].at;
+    // The first line rises on with no blur; it comes out of a blur only with swap "blur".
+    let blurs = input.text("swap") == Some("blur");
+    if ctx.reduced {
+        ctx.animate(
+            status,
+            "in",
+            entering(
+                "Fade in",
+                span(first, 0.35),
+                FADE,
+                json!({ "opacity": 0 }),
+                json!({ "opacity": 1 }),
+            ),
+        );
+    } else {
+        let mut from = json!({ "opacity": 0, "y": status_y + whole(12.0 * scale) });
+        let mut to = json!({ "opacity": 1, "y": status_y });
+        if blurs {
+            from["blur"] = json!(whole(8.0 * scale));
+            to["blur"] = json!(0);
+        }
+        let name = if blurs { "Blur up" } else { "Rise" };
+        ctx.animate(
+            status,
+            "in",
+            entering(name, span(first, 0.36), ARRIVE, from, to),
+        );
+    }
+    for (index, line) in lines.iter().enumerate().skip(1) {
+        let mut change = change_text(
+            line.at,
+            &line.text,
+            TextChange {
+                distance: whole(font_size * 0.4),
+                ..TextChange::default()
+            },
+        );
+        let fade_in = |duration: f64| {
+            json!({ "preset": "fade-in", "duration": duration,
+            "easing": curve_json(FADE), "unit": "layer", "stagger": 0, "order": "forward" })
+        };
+        if !blurs {
+            // A plain switch: a frame of fade each way, no slide.
+            change["out"]["preset"] = json!("fade-out");
+            change["out"]["duration"] = json!(0.04);
+            change["out"]["easing"] = curve_json(FADE);
+            change.put("in", fade_in(0.04));
+        } else if ctx.reduced {
+            change["out"]["preset"] = json!("fade-out");
+            let duration = change["in"]["duration"].clone();
+            let mut fade = fade_in(0.0);
+            fade["duration"] = duration;
+            change.put("in", fade);
+        }
+        ctx.animate(status, &format!("swap{index}"), change);
+    }
+    // It leaves with the move's end unless that is the scene's end.
+    if end < ctx.scene_duration - 0.05 {
+        let leaving_parts: Vec<_> = shade.into_iter().chain(parts).chain([status]).collect();
+        for part in leaving_parts {
+            ctx.animate(
+                part,
+                "out",
+                leaving(
+                    "Fade out",
+                    span(end - 0.3, 0.3),
+                    FADE,
+                    json!({ "opacity": 1 }),
+                    json!({ "opacity": 0 }),
+                ),
+            );
+            ctx.animate(part, "hide", hide(end));
+        }
+    }
+    Ok(Finish {
+        end: Some(end),
         ..Finish::default()
     })
 }
