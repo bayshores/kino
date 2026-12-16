@@ -92,6 +92,8 @@ pub enum UiCommand {
     },
     StopAgent,
     UndoLastEdit,
+    /// Bring back the edit the last undo removed.
+    RedoLastEdit,
     ToggleHold {
         held: bool,
     },
@@ -1505,6 +1507,43 @@ async fn handle_ui_command(
             }
         }
 
+        UiCommand::RedoLastEdit => {
+            let Some(pid) = service.current_project().read() else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash("No open project to redo.".to_string()),
+                );
+                return;
+            };
+            match service
+                .call(
+                    ToolVerb::History,
+                    json!({ "action": "redo", "project": pid }),
+                    desktop_caller(Some(pid.clone())),
+                )
+                .await
+            {
+                Ok(resp) => {
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    let msg = resp
+                        .text
+                        .lines()
+                        .next()
+                        .unwrap_or("Brought the edit back.")
+                        .to_string();
+                    push_event(queue, notify, LiveEvent::StatusFlash(msg));
+                }
+                Err(err) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not redo: {err}")),
+                    );
+                }
+            }
+        }
+
         UiCommand::ToggleHold { held } => {
             let action = if held { "hold" } else { "unhold" };
             match service
@@ -1742,7 +1781,7 @@ async fn handle_ui_command(
             {
                 Ok(created) => {
                     let origin = runtime_origin(&service.config().data_dir);
-                    let url = format!("{origin}/?project={pid}#share={}", created.token);
+                    let url = format!("{origin}/s/{}", created.token);
                     bridge_state
                         .session_share_urls
                         .insert(created.grant.id.clone(), url.clone());
@@ -4668,6 +4707,14 @@ mod tests {
         let (patch_undone, _) =
             wait_for_sync_until(&bridge, &mut wake, |p, _| p.layers.is_empty()).await;
         assert!(patch_undone.layers.is_empty());
+
+        // 4b. Redo brings the layer back.
+        bridge.send(UiCommand::RedoLastEdit);
+        let (patch_redone, _) =
+            wait_for_sync_until(&bridge, &mut wake, |p, _| !p.layers.is_empty()).await;
+        assert!(!patch_redone.layers.is_empty());
+        bridge.send(UiCommand::UndoLastEdit);
+        wait_for_sync_until(&bridge, &mut wake, |p, _| p.layers.is_empty()).await;
 
         // 5. Toggle hold on and off.
         bridge.send(UiCommand::ToggleHold { held: true });

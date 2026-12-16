@@ -13,6 +13,10 @@ The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.0-m
 ### Added
 - The native app updates itself: it finds a new release, downloads and verifies it after a click, and installs it on Restart to update (Settings, Updates, and kino, Check for Updates).
 - `scripts/release-macos-app.sh` builds the signed and notarized release files.
+- Redo (Cmd Shift Z, and Edit, Redo) in the native app, and the standard Mac menus: About, Hide, Window, Help and Full Screen.
+
+### Fixed
+- The share link the native app copies now opens the shared video.
 
 ### Changed
 - The Rust crates share one version number, the app's.

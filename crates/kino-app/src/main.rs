@@ -21,12 +21,13 @@ use gpui::{
 use kino_platform::{InstanceLock, parse_desktop_link, set_dock_badge, sync_gpui_reduce_motion};
 use kino_ui::live_bridge::build_clean_empty_state;
 use kino_ui::{
-    AppScreen, AppState, CheckForUpdates, DockLayout, DrawerTab, Geometry, GoProjects, GoSettings,
-    GoStudioLibrary, GoStudioReferences, GoYourVideo, KinoWorkspaceView, OpenPalette, OverlayState,
-    SettingsSection, StageMode, StartRender, StepBack, StepForward, StudioTab, ThemeMode,
-    ThemePreference, ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme,
-    ToggleTimeline, UndoTurn, capture_workspace_png, register_bundled_fonts,
-    register_workspace_keybindings,
+    AboutKino, AppScreen, AppState, CheckForUpdates, DockLayout, DrawerTab, Geometry, GoProjects,
+    GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo, HideApp, HideOtherApps,
+    KinoWorkspaceView, MinimizeWindow, OpenPalette, OpenProjectPage, OpenReleaseNotes,
+    OverlayState, RedoTurn, SettingsSection, ShowAllApps, StageMode, StartRender, StepBack,
+    StepForward, StudioTab, ThemeMode, ThemePreference, ToggleDrawer, ToggleFollowAgent,
+    ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn,
+    ZoomWindow, capture_workspace_png, register_bundled_fonts, register_workspace_keybindings,
 };
 
 actions!(kino_app, [QuitApp]);
@@ -379,8 +380,14 @@ fn build_app_menus() -> Vec<Menu> {
         Menu {
             name: "kino".into(),
             items: vec![
-                MenuItem::action("Settings...", GoSettings),
+                MenuItem::action("About kino", AboutKino),
                 MenuItem::action("Check for Updates...", CheckForUpdates),
+                MenuItem::separator(),
+                MenuItem::action("Settings...", GoSettings),
+                MenuItem::separator(),
+                MenuItem::action("Hide kino", HideApp),
+                MenuItem::action("Hide Others", HideOtherApps),
+                MenuItem::action("Show All", ShowAllApps),
                 MenuItem::separator(),
                 MenuItem::action("Quit kino", QuitApp),
             ],
@@ -399,6 +406,7 @@ fn build_app_menus() -> Vec<Menu> {
             name: "Edit".into(),
             items: vec![
                 MenuItem::action("Undo Last Edit", UndoTurn),
+                MenuItem::action("Redo", RedoTurn),
                 MenuItem::separator(),
                 MenuItem::action("Command Palette...", OpenPalette),
             ],
@@ -416,6 +424,8 @@ fn build_app_menus() -> Vec<Menu> {
                 MenuItem::action("Toggle Dark / Light Theme", ToggleTheme),
                 MenuItem::separator(),
                 MenuItem::action("Keyboard Shortcuts", ToggleShortcuts),
+                MenuItem::separator(),
+                MenuItem::action("Enter or Exit Full Screen", ToggleFullScreen),
             ],
             disabled: false,
         },
@@ -427,6 +437,24 @@ fn build_app_menus() -> Vec<Menu> {
                 MenuItem::action("Step Forward", StepForward),
                 MenuItem::separator(),
                 MenuItem::action("Follow Agent", ToggleFollowAgent),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Window".into(),
+            items: vec![
+                MenuItem::action("Minimize", MinimizeWindow),
+                MenuItem::action("Zoom", ZoomWindow),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Help".into(),
+            items: vec![
+                MenuItem::action("Keyboard Shortcuts", ToggleShortcuts),
+                MenuItem::separator(),
+                MenuItem::action("Release Notes", OpenReleaseNotes),
+                MenuItem::action("kino on GitHub", OpenProjectPage),
             ],
             disabled: false,
         },

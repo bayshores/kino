@@ -21,6 +21,7 @@ actions!(
         StepBack,
         StepForward,
         UndoTurn,
+        RedoTurn,
         StartRender,
         OpenPalette,
         ToggleShortcuts,
@@ -30,6 +31,15 @@ actions!(
         GoStudioReferences,
         GoSettings,
         CheckForUpdates,
+        AboutKino,
+        HideApp,
+        HideOtherApps,
+        ShowAllApps,
+        MinimizeWindow,
+        ZoomWindow,
+        ToggleFullScreen,
+        OpenReleaseNotes,
+        OpenProjectPage,
         CloseOverlay,
     ]
 );

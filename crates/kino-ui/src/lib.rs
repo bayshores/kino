@@ -81,18 +81,19 @@ pub use stage::{
     render_stage_with_options,
 };
 pub use state::{
-    ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckForUpdates, CheckSeverity,
-    CloseOverlay, CrewMember, DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab,
-    GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo, InspectedFrame,
-    InstalledStagePack, LayerKind, MediaItem, NeedsItem, NewVideoPopover, OpenPalette,
+    AboutKino, ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckForUpdates,
+    CheckSeverity, CloseOverlay, CrewMember, DecisionKind, DecisionOption, DecisionPayload,
+    DockLayout, DrawerTab, GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences,
+    GoYourVideo, HideApp, HideOtherApps, InspectedFrame, InstalledStagePack, LayerKind, MediaItem,
+    MinimizeWindow, NeedsItem, NewVideoPopover, OpenPalette, OpenProjectPage, OpenReleaseNotes,
     OverlayState, PinnedStageNote, ProjectMeta, ProjectsFilter, QualityCheck, ReactionKind,
-    ReactionMark, ReferencePayload, RenderRecord, STAGE_THEMES, SceneSummary, SettingsSection,
-    SettingsState, ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StageThemeMeta,
-    StartRender, StepBack, StepForward, StopCheckpoint, StoryboardShot, StudioLibraryItem,
-    StudioReferenceItem, StudioTab, TimelineLayer, ToggleDrawer, ToggleFollowAgent, TogglePlay,
-    ToggleShortcuts, ToggleTheme, ToggleTimeline, ToolCallItem, UiSnapshot, UndoTurn,
-    ViewerComment, VoiceState, WorkStep, format_agent_label, format_short_time, format_timecode,
-    stage_theme_by_id,
+    ReactionMark, RedoTurn, ReferencePayload, RenderRecord, STAGE_THEMES, SceneSummary,
+    SettingsSection, SettingsState, ShareLinkItem, ShowAllApps, StageBackgroundMode, StageMode,
+    StageMotionMode, StageThemeMeta, StartRender, StepBack, StepForward, StopCheckpoint,
+    StoryboardShot, StudioLibraryItem, StudioReferenceItem, StudioTab, TimelineLayer, ToggleDrawer,
+    ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
+    ToolCallItem, UiSnapshot, UndoTurn, ViewerComment, VoiceState, WorkStep, ZoomWindow,
+    format_agent_label, format_short_time, format_timecode, stage_theme_by_id,
 };
 pub use statusbar::render_status_toast;
 pub use storyboard::{render_storyboard, render_storyboard_with_draft};

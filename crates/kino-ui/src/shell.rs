@@ -47,6 +47,10 @@ use crate::stage::{
     StageEvent, StageEventHandler, StageOptions, TRANSPORT_BELOW_H, render_stage_with_options,
 };
 use crate::state::{
+    AboutKino, HideApp, HideOtherApps, MinimizeWindow, OpenProjectPage, OpenReleaseNotes, RedoTurn,
+    ShowAllApps, ToggleFullScreen, ZoomWindow,
+};
+use crate::state::{
     ActiveRender, AppScreen, AppState, ChatMessage, CheckForUpdates, CloseOverlay, DecisionKind,
     DrawerTab, GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo,
     NewVideoPopover, OpenPalette, OverlayState, ReactionKind, ReactionMark, ReferencePayload,
@@ -78,6 +82,11 @@ pub fn register_workspace_keybindings(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-shift-t", ToggleTheme, None),
         KeyBinding::new("cmd-z", UndoTurn, None),
+        KeyBinding::new("cmd-shift-z", RedoTurn, None),
+        KeyBinding::new("cmd-h", HideApp, None),
+        KeyBinding::new("cmd-alt-h", HideOtherApps, None),
+        KeyBinding::new("cmd-m", MinimizeWindow, None),
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("cmd-k", OpenPalette, None),
         KeyBinding::new("cmd-p", GoProjects, None),
         KeyBinding::new("cmd-,", GoSettings, None),
@@ -3452,6 +3461,58 @@ impl KinoWorkspaceView {
         cx.notify();
     }
 
+    fn on_redo_turn(&mut self, _: &RedoTurn, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
+        self.state.voice.inline_confirm_prompt = None;
+        self.send_bridge_cmd(UiCommand::RedoLastEdit);
+        cx.notify();
+    }
+
+    /// "About kino": the Updates section names the version that is running.
+    fn on_about(&mut self, _: &AboutKino, _: &mut Window, cx: &mut Context<Self>) {
+        self.state.overlay = OverlayState::None;
+        self.state.screen = AppScreen::Settings(SettingsSection::Updates);
+        self.sync_ambient_player(cx);
+        cx.notify();
+    }
+
+    /// The menu bar's app, window and help commands. They change no project state.
+    fn on_window_command<A: gpui::Action>(
+        &mut self,
+        action: &A,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let action = action as &dyn std::any::Any;
+        let link = if action.is::<OpenReleaseNotes>() {
+            Some("https://github.com/bayshores/kino/releases")
+        } else if action.is::<OpenProjectPage>() {
+            Some("https://github.com/bayshores/kino")
+        } else {
+            None
+        };
+        if let Some(url) = link {
+            if let Err(err) = kino_platform::open_external_url(url) {
+                self.state.status_flash = Some(format!("Could not open link: {err}"));
+                cx.notify();
+            }
+        } else if action.is::<HideApp>() {
+            cx.hide();
+        } else if action.is::<HideOtherApps>() {
+            cx.hide_other_apps();
+        } else if action.is::<ShowAllApps>() {
+            cx.unhide_other_apps();
+        } else if action.is::<MinimizeWindow>() {
+            window.minimize_window();
+        } else if action.is::<ZoomWindow>() {
+            window.zoom_window();
+        } else if action.is::<ToggleFullScreen>() {
+            window.toggle_fullscreen();
+        }
+    }
+
     /// The "Check for Updates..." menu item: shows the Updates section and checks.
     fn on_check_for_updates(
         &mut self,
@@ -4823,6 +4884,16 @@ impl Render for KinoWorkspaceView {
             .on_action(cx.listener(Self::on_step_back))
             .on_action(cx.listener(Self::on_step_forward))
             .on_action(cx.listener(Self::on_undo_turn))
+            .on_action(cx.listener(Self::on_redo_turn))
+            .on_action(cx.listener(Self::on_about))
+            .on_action(cx.listener(Self::on_window_command::<HideApp>))
+            .on_action(cx.listener(Self::on_window_command::<HideOtherApps>))
+            .on_action(cx.listener(Self::on_window_command::<ShowAllApps>))
+            .on_action(cx.listener(Self::on_window_command::<MinimizeWindow>))
+            .on_action(cx.listener(Self::on_window_command::<ZoomWindow>))
+            .on_action(cx.listener(Self::on_window_command::<ToggleFullScreen>))
+            .on_action(cx.listener(Self::on_window_command::<OpenReleaseNotes>))
+            .on_action(cx.listener(Self::on_window_command::<OpenProjectPage>))
             .on_action(cx.listener(Self::on_start_render))
             .on_action(cx.listener(Self::on_open_palette))
             .on_action(cx.listener(Self::on_toggle_shortcuts))
