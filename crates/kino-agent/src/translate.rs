@@ -16,7 +16,31 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::blocks_bridge::{BLOCK_OP_TYPES, is_block_op};
+use crate::doc_ops::DOC_OP_TYPES;
+use crate::op_fields::{
+    LAYER_PROPERTY_NAMES, layer_property_problem, not_in_app_message, op_field_problem,
+};
 use crate::refs::{RefKind, RefResolver, closest};
+
+/// A refusal for layer properties kino has no field for.
+fn unknown_properties_error(
+    index: usize,
+    op_type: &str,
+    message: String,
+    suggestions: Vec<String>,
+) -> TranslationError {
+    TranslationError {
+        index,
+        op_type: Some(op_type.to_string()),
+        message,
+        fix_hint: Some(
+            "Use a name from `library {topic:\"op\", name:\"add_layer\"}`. Nothing was saved."
+                .to_string(),
+        ),
+        suggestions,
+        example: None,
+    }
+}
 
 /// Error returned when an operation cannot be auto-repaired.
 #[derive(Debug, Clone)]
@@ -31,7 +55,8 @@ pub struct TranslationError {
 
 impl std::fmt::Display for TranslationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "op {}: {}", self.index + 1, self.message)?;
+        // Counted from 0, the number a `fix` key uses.
+        write!(f, "Operation {}: {}", self.index, self.message)?;
         if let Some(hint) = &self.fix_hint {
             write!(f, " fix: {hint}")?;
         }
@@ -45,6 +70,9 @@ pub struct TranslationResult {
     pub operations: Vec<Value>,
     pub fixes: Vec<String>,
     pub notes: Vec<String>,
+    /// For each operation in `operations`, the number (from 0) of the op the agent sent that it
+    /// came from, so a failure can name the op a `fix` key refers to.
+    pub sources: Vec<usize>,
     pub reserved_codes: BTreeMap<String, String>,
 }
 
@@ -84,6 +112,7 @@ fn all_known_ops() -> Vec<String> {
     let mut ops: Vec<String> = ENGINE_OPERATION_TYPES
         .iter()
         .chain(BLOCK_OP_TYPES.iter())
+        .chain(DOC_OP_TYPES.iter())
         .map(|s| (*s).to_string())
         .collect();
     ops.sort();
@@ -416,6 +445,69 @@ pub fn fix_layer_properties(props: &mut Map<String, Value>, fixes: &mut Vec<Stri
                 }
                 fixes.push(format!("{pos_key} -> x, y"));
             }
+        }
+    }
+
+    // CSS and snake_case spellings: font-size, font_size -> fontSize; left, top -> x, y.
+    let spelled: Vec<String> = props
+        .keys()
+        .filter(|k| k.contains('-') || k.contains('_'))
+        .cloned()
+        .collect();
+    for key in spelled {
+        let mut camel = String::with_capacity(key.len());
+        let mut upper = false;
+        for ch in key.chars() {
+            if ch == '-' || ch == '_' {
+                upper = !camel.is_empty();
+            } else if upper {
+                camel.extend(ch.to_uppercase());
+                upper = false;
+            } else {
+                camel.push(ch);
+            }
+        }
+        if camel != key
+            && (LAYER_PROPERTY_NAMES.contains(&camel.as_str())
+                || layer_prop_alias(&camel).is_some())
+            && !props.contains_key(&camel)
+            && let Some(val) = props.remove(&key)
+        {
+            props.insert(camel.clone(), val);
+            fixes.push(format!("{key} -> {camel}"));
+        }
+    }
+    for (word, field) in [("left", "x"), ("top", "y")] {
+        if !props.contains_key(field)
+            && let Some(val) = props.remove(word)
+        {
+            props.insert(field.to_string(), val);
+            fixes.push(format!("{word} -> {field}"));
+        }
+    }
+
+    // A clip speed written "0.5x" or "2x".
+    if let Some(Value::String(text)) = props.get("mediaSpeed")
+        && let Some(n) = text
+            .trim()
+            .trim_end_matches(['x', 'X', '\u{d7}'])
+            .parse::<f64>()
+            .ok()
+            .filter(|n| *n > 0.0)
+    {
+        let raw = text.clone();
+        props.insert("mediaSpeed".to_string(), json!(n));
+        fixes.push(format!("mediaSpeed \"{raw}\" -> {n}"));
+    }
+
+    // CSS-style corner radii: one number is `radius`, four are `cornerRadii`.
+    for css in ["cornerRadius", "borderRadius", "radius"] {
+        if props.get(css).is_some_and(Value::is_array)
+            && !props.contains_key("cornerRadii")
+            && let Some(list) = props.remove(css)
+        {
+            props.insert("cornerRadii".to_string(), list);
+            fixes.push(format!("{css} list -> cornerRadii"));
         }
     }
 
@@ -1035,6 +1127,7 @@ pub fn translate_operations(
     let mut out_ops = Vec::new();
     let mut fixes = Vec::new();
     let notes = Vec::new();
+    let mut sources: Vec<usize> = Vec::new();
 
     for (raw_idx, raw_op) in raw_ops.iter().enumerate() {
         let shaped_list = reshape_raw(raw_op, &mut fixes, &known);
@@ -1080,6 +1173,20 @@ pub fn translate_operations(
                     });
                 }
             };
+
+            if let Some(message) = not_in_app_message(&op_type) {
+                return Err(TranslationError {
+                    index: raw_idx,
+                    op_type: Some(op_type),
+                    message,
+                    fix_hint: Some(
+                        "Nothing was saved. The rest of the edit can be sent without it."
+                            .to_string(),
+                    ),
+                    suggestions: Vec::new(),
+                    example: None,
+                });
+            }
 
             if !known.iter().any(|k| k == &op_type) {
                 let near = closest(&op_type, &known, 3);
@@ -1205,23 +1312,41 @@ pub fn translate_operations(
                         } else {
                             ""
                         };
+                        let names: Vec<String> = LAYER_PROPERTY_NAMES
+                            .iter()
+                            .map(|n| (*n).to_string())
+                            .collect();
+                        let near = closest(&k, &names, 3);
+                        let did_you_mean = if near.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" Did you mean {}?", near.join(", "))
+                        };
                         return Err(TranslationError {
                             index: raw_idx,
                             op_type: Some(op_type.clone()),
                             message: format!(
-                                "\"{k}\" is not a valid field of {op_type}.{timed_hint}"
+                                "\"{k}\" is not a valid field of {op_type}.{timed_hint}{did_you_mean}"
                             ),
                             fix_hint: Some(
                                 "Move layer properties into \"properties\" or remove unknown keys."
                                     .to_string(),
                             ),
-                            suggestions: Vec::new(),
+                            suggestions: near,
                             example: None,
                         });
                     }
                 }
 
                 fix_layer_properties(&mut props, &mut fixes);
+                if let Some((message, suggestions)) = layer_property_problem(&props) {
+                    return Err(unknown_properties_error(
+                        raw_idx,
+                        &op_type,
+                        message,
+                        suggestions,
+                    ));
+                }
 
                 if op_type == "add_layer" {
                     if let Some(Value::Array(anims)) = obj.remove("animations") {
@@ -1242,6 +1367,33 @@ pub fn translate_operations(
                     }
                 }
                 obj.insert("properties".to_string(), Value::Object(props));
+            }
+
+            // `update_layers` carries the same layer properties as `update_layer`.
+            if op_type == "update_layers"
+                && let Some(Value::Object(props)) = obj.get_mut("properties")
+            {
+                fix_layer_properties(props, &mut fixes);
+                if let Some((message, suggestions)) = layer_property_problem(props) {
+                    return Err(unknown_properties_error(
+                        raw_idx,
+                        &op_type,
+                        message,
+                        suggestions,
+                    ));
+                }
+            }
+
+            // Fields the op does not have would be dropped without a word: refuse them by name.
+            if let Some((message, suggestions)) = op_field_problem(&op_type, &obj) {
+                return Err(TranslationError {
+                    index: raw_idx,
+                    op_type: Some(op_type.clone()),
+                    message,
+                    fix_hint: Some("Nothing was saved. Remove or rename the field.".to_string()),
+                    suggestions,
+                    example: None,
+                });
             }
 
             // Resolve layer references first (so we can infer `sceneId` from the layer when omitted).
@@ -1517,12 +1669,14 @@ pub fn translate_operations(
 
             out_ops.push(Value::Object(obj));
         }
+        sources.resize(out_ops.len(), raw_idx);
     }
 
     Ok(TranslationResult {
         operations: out_ops,
         fixes,
         notes,
+        sources,
         reserved_codes: resolver.reserved_codes().clone(),
     })
 }

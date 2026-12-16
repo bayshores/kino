@@ -14,7 +14,9 @@ use crate::AgentService;
 use crate::blocks_bridge::{expand_block_op, is_block_op};
 use crate::board::settle_board;
 use crate::crew::{ClaimResult, LockMode, changed_parts_documents};
+use crate::doc_ops::{expand_doc_op, is_doc_op};
 use crate::refs::{RefKind, RefResolver, assign_codes, code_of};
+use crate::stage_media::StageMedia;
 use crate::translate::translate_operations;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
@@ -40,12 +42,35 @@ fn resolve_project_id(
         })
 }
 
-async fn cache_refused_edit(svc: &AgentService, project_id: &str, payload: Value) -> String {
-    let mut cache = svc.refused_edits().write().await;
-    if cache.len() >= MAX_REFUSED_CACHED
-        && let Some(first_key) = cache.keys().next().cloned()
+/// How long a refused edit can be sent again.
+const REFUSED_KEPT_MINUTES: i64 = 30;
+
+/// Save a refused edit under a code (E1, E2, ...). Its ops are kept as `ops`, so a later `fix`
+/// can name them by number.
+async fn cache_refused_edit(svc: &AgentService, project_id: &str, mut payload: Value) -> String {
+    if let Ok(ops) = extract_raw_ops(&payload)
+        && let Some(obj) = payload.as_object_mut()
     {
-        cache.remove(&first_key);
+        for key in ["operations", "op", "type"] {
+            obj.remove(key);
+        }
+        obj.insert("ops".to_string(), Value::Array(ops));
+    }
+    let mut cache = svc.refused_edits().write().await;
+    if cache.len() >= MAX_REFUSED_CACHED {
+        let oldest = cache
+            .iter()
+            .min_by_key(|(_, entry)| {
+                entry
+                    .get("cachedAt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .map(|(key, _)| key.clone());
+        if let Some(key) = oldest {
+            cache.remove(&key);
+        }
     }
     let next_num = cache.len() + 1;
     let mut key = format!("E{next_num}");
@@ -63,6 +88,146 @@ async fn cache_refused_edit(svc: &AgentService, project_id: &str, payload: Value
         }),
     );
     key
+}
+
+/// What an agent sends next after a refusal.
+fn retry_next(code: &str, number: usize) -> String {
+    format!(
+        "Nothing was saved. edit {{retry:\"{code}\", fix:{{\"{number}\": {{fields to change}}}}}} resends the ops with your fixes (op numbers count from 0 as in \"Operation N\"; a whole op replaces it, null drops it; a field set to null is removed; a number past the last adds an op after them)."
+    )
+}
+
+/// The answer for an edit refused while applying op `number` (nothing was saved).
+fn refusal(code: &str, kind: &str, number: usize, op_type: &str, why: &str) -> ToolResponse {
+    let mut resp = ToolResponse::error(
+        kind,
+        format!("Operation {number} ({op_type}): {why} (retryId: {code})"),
+    )
+    .with_exit_code(2)
+    .with_next(retry_next(code, number));
+    if let Some(obj) = resp.data.as_object_mut() {
+        obj.insert("opIndex".to_string(), json!(number));
+        obj.insert("opType".to_string(), json!(op_type));
+        obj.insert("retryId".to_string(), json!(code));
+    }
+    resp
+}
+
+/// A refused edit can be sent again only for the project it was refused on, for 30 minutes.
+fn check_retry_entry(
+    svc: &AgentService,
+    entry: &Value,
+    key: &str,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<(), AgentError> {
+    let saved_project = entry.get("projectId").and_then(Value::as_str).unwrap_or("");
+    if let Ok(now_project) = resolve_project_id(svc, input, caller)
+        && !saved_project.is_empty()
+        && now_project != saved_project
+    {
+        return Err(AgentError::NotFound(format!(
+            "{key} was refused on project \"{saved_project}\", not \"{now_project}\". Send the operations directly."
+        )));
+    }
+    let cached_at = entry
+        .get("cachedAt")
+        .and_then(Value::as_str)
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
+    if let Some(at) = cached_at
+        && Utc::now().signed_duration_since(at).num_minutes() >= REFUSED_KEPT_MINUTES
+    {
+        return Err(AgentError::NotFound(format!(
+            "{key} was refused more than {REFUSED_KEPT_MINUTES} minutes ago and is gone. Send the operations directly."
+        )));
+    }
+    Ok(())
+}
+
+/// Apply `retry`'s `fix` to the saved ops. Op numbers count from 0, as in "Operation N".
+/// A whole op (it has `op` or `type`) replaces the op, a list replaces it with those ops, other
+/// fields change the op's own fields (null removes one), null drops the op, and a number past
+/// the last adds an op after them. `extra` ops are added at the end.
+fn apply_fix(
+    saved: &[Value],
+    fix: Option<&Value>,
+    extra: Vec<Value>,
+    code: &str,
+) -> Result<(Vec<Value>, String), AgentError> {
+    let Some(fix) = fix.and_then(Value::as_object) else {
+        return Err(AgentError::InvalidInput(
+            "fix must be an object: {\"<op number>\": {fields to change}}.".to_string(),
+        ));
+    };
+    let mut by_number: BTreeMap<usize, &Value> = BTreeMap::new();
+    for (key, value) in fix {
+        let number: usize = key.trim().parse().map_err(|_| {
+            AgentError::InvalidInput(format!(
+                "fix key \"{key}\" is not an op number. {code} has {} op(s), numbered 0 to {}; a bigger number adds an op after them.",
+                saved.len(),
+                saved.len().saturating_sub(1)
+            ))
+        })?;
+        by_number.insert(number, value);
+    }
+    let mut out = Vec::new();
+    let mut touched = Vec::new();
+    for (index, op) in saved.iter().enumerate() {
+        let Some(change) = by_number.get(&index) else {
+            out.push(op.clone());
+            continue;
+        };
+        touched.push(index.to_string());
+        match change {
+            Value::Null => {}
+            Value::Array(list) => out.extend(list.iter().cloned()),
+            Value::Object(fields) => {
+                if fields.contains_key("op") || fields.contains_key("type") {
+                    out.push(Value::Object(fields.clone()));
+                } else {
+                    let mut patched = op.as_object().cloned().unwrap_or_default();
+                    for (name, value) in fields {
+                        if value.is_null() {
+                            patched.remove(name);
+                        } else {
+                            patched.insert(name.clone(), value.clone());
+                        }
+                    }
+                    out.push(Value::Object(patched));
+                }
+            }
+            _ => {
+                return Err(AgentError::InvalidInput(format!(
+                    "fix for op {index} must be an object (fields to change, or a whole op), a list of ops, or null to drop it."
+                )));
+            }
+        }
+    }
+    for (number, change) in by_number.range(saved.len()..) {
+        touched.push(number.to_string());
+        match change {
+            Value::Object(_) => out.push((*change).clone()),
+            Value::Array(list) => out.extend(list.iter().cloned()),
+            _ => {
+                return Err(AgentError::InvalidInput(format!(
+                    "fix key {number} is past the last op ({}), so it adds an op: send an op object or a list of ops.",
+                    saved.len().saturating_sub(1)
+                )));
+            }
+        }
+    }
+    out.extend(extra);
+    if out.is_empty() {
+        return Err(AgentError::InvalidInput(format!(
+            "The fix drops every op of {code}, so there is nothing to send."
+        )));
+    }
+    let summary = if touched.is_empty() {
+        format!("retried {code} unchanged")
+    } else {
+        format!("retried {code} with fixes to op {}", touched.join(", "))
+    };
+    Ok((out, summary))
 }
 
 fn extract_raw_ops(input: &Value) -> Result<Vec<Value>, AgentError> {
@@ -167,6 +332,7 @@ pub async fn handle_edit(
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
     // Support `retry: "E1"` (or `retryId: "E1"`) by loading the cached refused payload.
+    let mut retry_note: Option<String> = None;
     let effective_input: Value = if let Some(retry_id) = input
         .get("retry")
         .or_else(|| input.get("retryId"))
@@ -179,15 +345,48 @@ pub async fn handle_edit(
                 "No cached refused edit \"{retry_id}\". Send the operations directly."
             )));
         };
+        check_retry_entry(svc, &entry, &key, input, caller)?;
         let mut merged = entry.get("input").cloned().unwrap_or_else(|| json!({}));
+        let has_fix = input.get("fix").is_some();
         if let (Some(base), Some(patch)) = (merged.as_object_mut(), input.as_object()) {
             for (k, v) in patch {
-                if k != "retry" && k != "retryId" {
+                // With a fix, new ops are added after the saved ones; without, they replace them.
+                let kept = ["retry", "retryId", "fix"].contains(&k.as_str())
+                    || (has_fix && ["ops", "operations", "op", "type"].contains(&k.as_str()));
+                if !kept {
                     base.insert(k.clone(), v.clone());
                 }
             }
         }
+        if has_fix {
+            let saved = extract_raw_ops(&merged)?;
+            let extra: Vec<Value> = match input
+                .get("ops")
+                .or_else(|| input.get("operations"))
+                .and_then(Value::as_array)
+            {
+                Some(list) => list.clone(),
+                None => input
+                    .get("op")
+                    .filter(|op| op.is_object())
+                    .cloned()
+                    .into_iter()
+                    .collect(),
+            };
+            let (fixed, summary) = apply_fix(&saved, input.get("fix"), extra, &key)?;
+            if let Some(base) = merged.as_object_mut() {
+                for stale in ["operations", "op", "type"] {
+                    base.remove(stale);
+                }
+                base.insert("ops".to_string(), Value::Array(fixed));
+            }
+            retry_note = Some(summary);
+        }
         merged
+    } else if input.get("fix").is_some() {
+        return Err(AgentError::InvalidInput(
+            "fix goes with retry, the code of a refused edit (such as E1).".to_string(),
+        ));
     } else {
         input.clone()
     };
@@ -246,7 +445,8 @@ pub async fn handle_edit(
                 let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
                 let mut resp =
                     ToolResponse::error("bad_op", format!("{err} (retryId: {retry_code})"))
-                        .with_exit_code(2);
+                        .with_exit_code(2)
+                        .with_next(retry_next(&retry_code, err.index));
                 if let Some(obj) = resp.data.as_object_mut() {
                     obj.insert("opIndex".to_string(), json!(err.index));
                     obj.insert("opType".to_string(), json!(err.op_type));
@@ -266,10 +466,41 @@ pub async fn handle_edit(
     let mut block_meta: Vec<Value> = Vec::new();
     let mut all_reports: Vec<Value> = Vec::new();
     let op_ctx = OperationContext::default();
+    // The fonts set_font may use are only gathered when an op asks for them.
+    let mut font_registry: Option<kino_text::FontRegistry> = None;
 
     for (idx, op) in translated.operations.iter().enumerate() {
         let op_type = op.get("type").and_then(Value::as_str).unwrap_or("");
-        if is_block_op(op_type) {
+        // The number the agent used for this op, from 0, as a `fix` key counts them.
+        let number = translated.sources.get(idx).copied().unwrap_or(idx);
+        if is_doc_op(op_type) {
+            if op_type == "set_font" && font_registry.is_none() {
+                let mut fonts = kino_text::FontRegistry::with_bundled();
+                StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
+                font_registry = Some(fonts);
+            }
+            let applied = expand_doc_op(&working_doc, op, font_registry.as_ref()).and_then(|e| {
+                apply_operations(&working_doc, &e.operations, &op_ctx)
+                    .map(|a| (e, a))
+                    .map_err(|err| err.to_string())
+            });
+            match applied {
+                Ok((expanded, applied)) => {
+                    block_notes.extend(expanded.notes);
+                    working_doc = applied.document;
+                    engine_ops_applied.extend(expanded.operations);
+                    for r in applied.reports {
+                        if let Ok(v) = serde_json::to_value(r) {
+                            all_reports.push(v);
+                        }
+                    }
+                }
+                Err(message) => {
+                    let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
+                    return Ok(refusal(&retry_code, "op_failed", number, op_type, &message));
+                }
+            }
+        } else if is_block_op(op_type) {
             let scene_id = op
                 .get("sceneId")
                 .and_then(Value::as_str)
@@ -294,33 +525,20 @@ pub async fn handle_edit(
                             Err(e) => {
                                 let retry_code =
                                     cache_refused_edit(svc, &project_id, effective_input).await;
-                                let mut resp = ToolResponse::error(
+                                return Ok(refusal(
+                                    &retry_code,
                                     "op_failed",
-                                    format!(
-                                        "op {} ({op_type}): {e} (retryId: {retry_code})",
-                                        idx + 1
-                                    ),
-                                )
-                                .with_exit_code(2);
-                                if let Some(obj) = resp.data.as_object_mut() {
-                                    obj.insert("retryId".to_string(), json!(retry_code));
-                                }
-                                return Ok(resp);
+                                    number,
+                                    op_type,
+                                    &e.to_string(),
+                                ));
                             }
                         }
                     }
                 }
                 Err(msg) => {
                     let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
-                    let mut resp = ToolResponse::error(
-                        "block_failed",
-                        format!("op {} ({op_type}): {msg} (retryId: {retry_code})", idx + 1),
-                    )
-                    .with_exit_code(2);
-                    if let Some(obj) = resp.data.as_object_mut() {
-                        obj.insert("retryId".to_string(), json!(retry_code));
-                    }
-                    return Ok(resp);
+                    return Ok(refusal(&retry_code, "block_failed", number, op_type, &msg));
                 }
             }
         } else {
@@ -336,20 +554,21 @@ pub async fn handle_edit(
                 }
                 Err(e) => {
                     let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
-                    let mut resp = ToolResponse::error(
+                    return Ok(refusal(
+                        &retry_code,
                         "op_failed",
-                        format!("op {} ({op_type}): {e} (retryId: {retry_code})", idx + 1),
-                    )
-                    .with_exit_code(2);
-                    if let Some(obj) = resp.data.as_object_mut() {
-                        obj.insert("opIndex".to_string(), json!(idx));
-                        obj.insert("opType".to_string(), json!(op_type));
-                        obj.insert("retryId".to_string(), json!(retry_code));
-                    }
-                    return Ok(resp);
+                        number,
+                        op_type,
+                        &e.to_string(),
+                    ));
                 }
             }
         }
+    }
+
+    block_notes.extend(translated.notes.iter().cloned());
+    if let Some(note) = retry_note {
+        block_notes.insert(0, note);
     }
 
     // 3. Dry-run returns preview diff without writing store.json or agent_state.

@@ -429,6 +429,26 @@ fn expand_apply_look(
     })
 }
 
+/// Compose, and save the input in the scene's `composition.input`, so `variants` can compose the
+/// same scene again with another seed, look or format.
+pub fn compose_keeping_input(
+    input: &CompositionInput,
+) -> Result<kino_blocks::CompositionResult, String> {
+    let mut res = compose(input).map_err(|e| e.to_string())?;
+    let saved = serde_json::to_value(input).map_err(|e| e.to_string())?;
+    if let Some(meta) = res.composition.as_object_mut() {
+        meta.insert("input".to_string(), saved);
+    }
+    if let Some(slot) = res
+        .operations
+        .first_mut()
+        .and_then(|op| op.pointer_mut("/properties/composition"))
+    {
+        *slot = res.composition.clone();
+    }
+    Ok(res)
+}
+
 fn expand_compose(
     scene: &Scene,
     obj: &Map<String, Value>,
@@ -444,7 +464,7 @@ fn expand_compose(
     if input.seed.is_none() {
         input.seed = Some(seed);
     }
-    let res = compose(&input).map_err(|e| e.to_string())?;
+    let res = compose_keeping_input(&input)?;
     Ok(BlockExpansion {
         operations: res.operations,
         notes: vec![format!(

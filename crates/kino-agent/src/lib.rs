@@ -8,6 +8,7 @@ pub mod brief;
 pub mod chat;
 pub mod check;
 pub mod crew;
+mod doc_ops;
 pub mod edit;
 pub mod history;
 pub mod inspect;
@@ -18,6 +19,7 @@ mod look_frames;
 mod look_plan;
 pub mod media_import;
 pub mod notes;
+mod op_fields;
 pub mod project;
 pub mod providers;
 pub mod reactions;
@@ -617,6 +619,280 @@ mod tests {
             .expect("retry edit");
         assert!(retried.ok);
         assert_eq!(retried.data["rev"], 2);
+    }
+
+    async fn edit_call(svc: &AgentService, input: serde_json::Value) -> ToolResponse {
+        let caller = CallerContext::for_channel("test");
+        svc.call(ToolVerb::Edit, input, caller)
+            .await
+            .expect("edit call")
+    }
+
+    #[tokio::test]
+    async fn edit_refuses_fields_kino_does_not_have_and_saves_nothing() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("unknown-fields");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Fields").await;
+        let made = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "add_text", "name": "Title", "text": "Hi" }] }),
+        )
+        .await;
+        assert!(made.ok, "{}", made.text);
+        assert_eq!(made.data["rev"], 2);
+
+        // A layer property that is not a field is named, with the closest real one.
+        let timed = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "update_layer", "layer": "Title", "properties": { "startTime": 3 } }
+            ] }),
+        )
+        .await;
+        assert!(!timed.ok);
+        assert!(timed.text.contains("\"startTime\""), "{}", timed.text);
+        let near = timed.data["suggestions"].as_array().expect("suggestions");
+        assert!(!near.is_empty());
+        let typo = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "update_layer", "layer": "Title", "properties": { "fontSise": 40 } }
+            ] }),
+        )
+        .await;
+        assert_eq!(typo.data["suggestions"][0], "fontSize");
+
+        // An op field the op does not have is refused too.
+        let flags = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "set_layer_flags", "layers": ["Title"], "hiden": true }
+            ] }),
+        )
+        .await;
+        assert!(!flags.ok);
+        assert!(flags.text.contains("\"hiden\""), "{}", flags.text);
+
+        // Nothing was saved: the next good edit still starts from revision 2.
+        let good = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "update_layer", "layer": "Title", "properties": { "font-size": 40 } }
+            ] }),
+        )
+        .await;
+        assert!(good.ok, "{}", good.text);
+        assert_eq!(good.data["beforeRev"], 2);
+        assert!(good.text.contains("font-size -> fontSize"), "{}", good.text);
+    }
+
+    #[tokio::test]
+    async fn edit_says_plainly_when_an_op_needs_what_this_app_lacks() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("not-in-app");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Missing").await;
+        let refused = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "stabilize", "layer": "walk" }] }),
+        )
+        .await;
+        assert!(!refused.ok);
+        assert!(
+            refused.text.contains("not in this app yet"),
+            "{}",
+            refused.text
+        );
+    }
+
+    #[tokio::test]
+    async fn edit_retry_applies_fix_by_op_number() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("retry-fix");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Fix").await;
+        // Each round uses its own layer name, so a name never matches two layers.
+        let ops_for = |name: &str| {
+            json!([
+                { "op": "add_rect", "name": name, "width": 200, "height": 100 },
+                { "op": "update_layer", "layer": name, "properties": { "startTime": 3 } }
+            ])
+        };
+        let two_ops = ops_for("Card");
+
+        // A field patch: op 1 gets a real property, op 0 stays as sent.
+        let bad = edit_call(&svc, json!({ "project": pid, "ops": two_ops })).await;
+        assert_eq!(bad.data["opIndex"], 1);
+        let code = bad.data["retryId"].as_str().expect("retryId").to_string();
+        assert!(bad.next.as_deref().unwrap_or("").contains("fix"));
+        let fixed = edit_call(
+            &svc,
+            json!({ "retry": code, "fix": { "1": { "properties": { "opacity": 0.5 } } } }),
+        )
+        .await;
+        assert!(fixed.ok, "{}", fixed.text);
+        assert_eq!(fixed.data["opsApplied"], 2);
+        assert!(fixed.text.contains("retried"), "{}", fixed.text);
+        let doc = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .unwrap()
+            .unwrap()
+            .document;
+        assert_eq!(doc.scenes[0].layers[0].opacity, 0.5);
+
+        // null drops the op.
+        let bad = edit_call(&svc, json!({ "project": pid, "ops": ops_for("Dot") })).await;
+        let code = bad.data["retryId"].as_str().expect("retryId").to_string();
+        let dropped = edit_call(&svc, json!({ "retry": code, "fix": { "1": null } })).await;
+        assert!(dropped.ok, "{}", dropped.text);
+        assert_eq!(dropped.data["opsApplied"], 1);
+
+        // A field set to null is removed, and a fix without retry is refused.
+        let bad = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "add_rect", "name": "Bar", "zorder": 3 }] }),
+        )
+        .await;
+        assert!(!bad.ok);
+        let code = bad.data["retryId"].as_str().expect("retryId").to_string();
+        let removed = edit_call(
+            &svc,
+            json!({ "retry": code, "fix": { "0": { "zorder": null } } }),
+        )
+        .await;
+        assert!(removed.ok, "{}", removed.text);
+        let caller = CallerContext::for_channel("test");
+        let alone = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "fix": { "0": null } }),
+                caller,
+            )
+            .await;
+        assert!(alone.is_err());
+    }
+
+    #[tokio::test]
+    async fn edit_set_font_sets_text_layers_and_notes_the_rest() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("set-font");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Fonts").await;
+        let made = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "add_text", "name": "Headline", "text": "Hello" },
+                { "op": "add_rect", "name": "Box", "width": 100, "height": 100 }
+            ] }),
+        )
+        .await;
+        assert!(made.ok, "{}", made.text);
+        let set = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "set_font", "layers": ["Headline", "Box"], "family": "Montserrat", "weight": 700 }
+            ] }),
+        )
+        .await;
+        assert!(set.ok, "{}", set.text);
+        assert!(set.text.contains("skipped Box"), "{}", set.text);
+        let doc = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .unwrap()
+            .unwrap()
+            .document;
+        let headline = &doc.scenes[0].layers[0];
+        assert_eq!(headline.font_family, "Montserrat");
+        assert_eq!(headline.font_weight, 700.0);
+        // Only shapes: refused, nothing saved.
+        let none = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "set_font", "layers": ["Box"], "family": "Inter" }
+            ] }),
+        )
+        .await;
+        assert!(!none.ok);
+        assert!(none.text.contains("text layers"), "{}", none.text);
+    }
+
+    #[tokio::test]
+    async fn edit_variants_make_scenes_beside_the_original_and_pick_one() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("variants");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Variants").await;
+        let composed = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{
+                "op": "compose", "format": "16:9", "look": "crisp", "seed": 11,
+                "beats": [{ "recipe": "hook-slam", "duration": 2.0, "params": { "title": "Stop guessing" } }]
+            }] }),
+        )
+        .await;
+        assert!(composed.ok, "{}", composed.text);
+        let made = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "variants", "scene": "s1", "vary": "layout", "count": 2 }] }),
+        )
+        .await;
+        assert!(made.ok, "{}", made.text);
+        let doc = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .unwrap()
+            .unwrap()
+            .document;
+        assert_eq!(doc.scenes.len(), 3);
+        let first = doc.scenes[1].variant.clone().expect("variant");
+        assert_eq!(first.of, doc.scenes[0].id);
+        assert_eq!(doc.scenes[0].variant.as_ref().unwrap().label, "Original");
+
+        // Pick one: it is marked, the others are not.
+        let picked_id = doc.scenes[2].id.clone();
+        let picked = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "pick_variant", "scene": picked_id }] }),
+        )
+        .await;
+        assert!(picked.ok, "{}", picked.text);
+        let doc = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .unwrap()
+            .unwrap()
+            .document;
+        let marks: Vec<Option<bool>> = doc
+            .scenes
+            .iter()
+            .map(|s| s.variant.as_ref().and_then(|v| v.picked))
+            .collect();
+        assert_eq!(marks, vec![None, None, Some(true)]);
+
+        // A scene that is itself a variant has no variants of its own, and timing is not here yet.
+        let nested = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "variants", "scene": picked_id }] }),
+        )
+        .await;
+        assert!(!nested.ok);
+        let timing = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "variants", "scene": "s1", "vary": "timing" }] }),
+        )
+        .await;
+        assert!(
+            timing.text.contains("not in this app yet"),
+            "{}",
+            timing.text
+        );
     }
 
     #[tokio::test]
