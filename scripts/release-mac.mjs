@@ -13,7 +13,8 @@
 // the bundled FFmpeg, Gifski and kino helpers included, is signed with the hardened runtime:
 // Apple refuses to notarize an app that holds a program without it.
 import { spawnSync } from "node:child_process";
-import { readFile, readdir } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Arch, Platform, build } from "electron-builder";
@@ -42,18 +43,25 @@ run("npm", ["run", "build"]);
 
 const pkg = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
 if (notarize) process.env.APPLE_KEYCHAIN_PROFILE = profile;
+// The packager reads package.json's build section itself and merges this one into it. The update
+// feed (publish) stays out of this copy: given twice, the merge writes the list into its own first
+// entry and the packager refuses the result.
+const { publish: feedOnDisk, ...settings } = pkg.build;
+if (!feedOnDisk) throw new Error("package.json build.publish is missing (the update feed).");
 await build({
   projectDir: root,
   targets: Platform.MAC.createTarget(["dmg", "zip"], Arch.arm64),
   publish: "never",
   config: {
-    ...pkg.build,
+    ...settings,
     mac: {
       ...pkg.build.mac,
       // package.json's ad-hoc identity and unsigned tools are for desktop:pack; these replace them.
       identity,
       signIgnore: null,
       target: ["dmg", "zip"],
+      // The zip's name too (the packager has no zip section): the update feed points at it.
+      artifactName: "kino-${version}-${arch}.${ext}",
       hardenedRuntime: true,
       gatekeeperAssess: false,
       entitlements: "desktop/mac/entitlements.plist",
@@ -62,7 +70,6 @@ await build({
       notarize,
     },
     dmg: { sign: true, artifactName: "kino-${version}-${arch}.${ext}" },
-    zip: { artifactName: "kino-${version}-${arch}.${ext}" },
   },
 });
 
@@ -89,6 +96,11 @@ if (notarize) {
   // The image is its own download, so it gets its own ticket.
   run("xcrun", ["notarytool", "submit", image, "--keychain-profile", profile, "--wait"]);
   run("xcrun", ["stapler", "staple", image]);
+  // Stapling changed the image after the feed was written: state its real size and hash.
+  const stapled = await readFile(image);
+  const entry = new RegExp(`(url: kino-${pkg.version}-arm64\\.dmg\\n\\s+sha512: )\\S+(\\n\\s+size: )\\d+`);
+  if (!entry.test(manifestText)) throw new Error("release/latest-mac.yml does not list the disk image.");
+  await writeFile(updateManifest, manifestText.replace(entry, `$1${createHash("sha512").update(stapled).digest("base64")}$2${stapled.length}`));
   run("spctl", ["--assess", "--type", "open", "--context", "context:primary-signature", "--verbose=2", image]);
   run("spctl", ["--assess", "--type", "execute", "--verbose=2", app]);
 }
