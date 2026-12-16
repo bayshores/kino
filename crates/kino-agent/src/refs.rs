@@ -81,10 +81,10 @@ pub fn empty_codes() -> AgentCodes {
     }
 }
 
-/// Return the compact display reference for an entity ID: its short code if the ID looks like a
-/// UUID, or the readable ID itself.
+/// Return the compact display reference for an entity ID: its short code if the ID was generated,
+/// or the readable ID itself.
 pub fn ref_name(id: &str, codes: &AgentCodes) -> String {
-    if is_uuid_like(id) {
+    if is_uuid_like(id) || is_generated(id) {
         if let Some(code) = codes.by_id.get(id) {
             return code.clone();
         }
@@ -113,6 +113,14 @@ pub fn is_uuid_like(id: &str) -> bool {
         && bytes[8] == b'-'
         && bytes[13] == b'-'
         && bytes[..8].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Check whether an ID is one an edit made up: `layer-53b04e31` or `anim-41bb1968`.
+fn is_generated(id: &str) -> bool {
+    ["layer-", "anim-"]
+        .iter()
+        .find_map(|kind| id.strip_prefix(kind))
+        .is_some_and(|rest| rest.len() == 8 && rest.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Return the closest candidate strings by optimal string alignment (Damerau-Levenshtein) distance.

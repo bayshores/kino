@@ -1,7 +1,7 @@
-//! `look` verb handler covering all 18 visual & audio inspection modes:
-//! `sheet`, `frame`, `zoom`, `strip`, `compare`/`diff`, `board`, `review`, `filmstrip`,
-//! `motion`, `grid`, `safe`, `alpha`, `bounds`, `palette`, `audio`/`waveform`, `shots`,
-//! `poster`, and `proxy`.
+//! `look` verb handler. The modes that draw moments of the video (`sheet`, `frame`, `frames`,
+//! `zoom`, `strip`, `compare`, `changed`, `variants`, `source`) are in `look_frames`; the others
+//! (`board`, `review`, `filmstrip`, `motion`, `grid`, `safe`, `alpha`, `bounds`, `palette`,
+//! `audio`, `shots`, `poster`, `proxy`) are here.
 //!
 //! Backed by `kino_render_gpu::look` + `GpuCompositor` with bounded LRU cache pruning under
 //! `<data_dir>/cache/look` via `kino_store::CachePruner`.
@@ -18,30 +18,36 @@ use kino_audio::{decode_file, extract_waveform_peaks_default};
 use kino_blocks::safe_area;
 use kino_render_gpu::ffmpeg_pipe::{RgbaFrameBuffer, write_still_image};
 use kino_render_gpu::look::{
-    BoardRowInput, CheckProxyManager, ComparisonPair, CropRect, LookCanvas, LookTile,
-    POSTER_CACHE_BYTES, POSTER_SAMPLES, POSTER_WIDTH, PosterGenerator, ReviewEntry, SHEET_FRAMES,
-    STRIP_TILES, TILE_LONG_EDGE, VERSUS_EDGE, ZOOM_EDGE, ZoomGridSpec, build_review_thumb,
-    changed_pixels, compose_board_image, compose_review_pages, compose_sheet, compose_strip,
-    compose_zoom, even_times, middle_times, render_single_frame, sheet_times, tile_size,
+    BoardRowInput, CheckProxyManager, CropRect, LookCanvas, LookTile, POSTER_CACHE_BYTES,
+    POSTER_SAMPLES, POSTER_WIDTH, PosterGenerator, ReviewEntry, TILE_LONG_EDGE, ZOOM_EDGE,
+    ZoomGridSpec, build_review_thumb, changed_pixels, compose_board_image, compose_review_pages,
+    compose_sheet, compose_strip, compose_zoom, even_times, middle_times, render_single_frame,
+    sheet_times, tile_size,
 };
 use kino_render_gpu::shot_detect::{ShotDetectionOptions, StreamingShotDetector};
 use kino_render_gpu::{CompositorFrameRenderer, FfmpegPipeConfig, RenderError, RenderFrameOptions};
 use kino_schema::{Document, LayerType, Scene};
-use kino_store::{CHECK_PROXY_LIMIT_BYTES, CachePruner};
+use kino_store::{AgentCodes, AgentState, CHECK_PROXY_LIMIT_BYTES, CachePruner};
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::look_frames::{FRAME_MODES, LookAt, Looked, earlier_look};
 use crate::reactions::reactions_at_time;
+use crate::refs::{RefKind, RefResolver, assign_codes};
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
-/// All 18 canonical `look` modes.
-pub const LOOK_MODES: [&str; 18] = [
+/// Every `look` mode this app has.
+pub const LOOK_MODES: [&str; 22] = [
     "sheet",
     "frame",
+    "frames",
     "zoom",
     "strip",
     "compare",
+    "changed",
+    "variants",
+    "source",
     "board",
     "review",
     "filmstrip",
@@ -56,6 +62,9 @@ pub const LOOK_MODES: [&str; 18] = [
     "poster",
     "proxy",
 ];
+
+/// Modes the tool's description names that this app cannot do yet.
+const NOT_YET: [&str; 6] = ["try", "heroes", "reference", "versus", "viewer", "critique"];
 
 fn resolve_project_id(
     svc: &AgentService,
@@ -78,34 +87,35 @@ fn resolve_project_id(
         })
 }
 
-fn select_scene<'a>(doc: &'a Document, input: &Value) -> Result<&'a Scene, AgentError> {
-    if let Some(wanted) = input
-        .get("scene")
-        .or_else(|| input.get("sceneId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if let Some(s) = doc
-            .scenes
-            .iter()
-            .find(|s| s.id == wanted || s.name.eq_ignore_ascii_case(wanted))
-        {
-            return Ok(s);
-        }
-        if let Some(rest) = wanted.strip_prefix('s')
-            && let Ok(idx) = rest.parse::<usize>()
-            && idx >= 1
-            && idx <= doc.scenes.len()
-        {
-            return Ok(&doc.scenes[idx - 1]);
-        }
-        return Err(AgentError::NotFound(format!(
-            "Scene \"{wanted}\" not found."
-        )));
-    }
+/// The scene asked for by name or code, else the one the agent works on, else the first.
+fn select_scene<'a>(
+    doc: &'a Document,
+    codes: &AgentCodes,
+    state: &AgentState,
+    input: &Value,
+) -> Result<&'a Scene, AgentError> {
+    let asked = ["scene", "sceneId"].iter().find_map(|key| {
+        input[*key]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    });
+    let wanted = match asked {
+        Some(raw) => Some(
+            RefResolver::new(doc, codes)
+                .resolve(raw, RefKind::Scene)
+                .map_err(|e| AgentError::NotFound(e.message))?,
+        ),
+        None => state
+            .extra
+            .get("focus")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+    };
     doc.scenes
-        .first()
+        .iter()
+        .find(|scene| Some(&scene.id) == wanted.as_ref())
+        .or_else(|| doc.scenes.first())
         .ok_or_else(|| AgentError::NotFound("Project has no scenes.".to_string()))
 }
 
@@ -197,7 +207,7 @@ fn lower_thread_priority() {
 /// High enough that small text stays readable; keeps sheets of footage from growing like PNG.
 const LOOK_JPEG_QUALITY: u8 = 85;
 
-fn cache_picture(
+pub(crate) fn cache_picture(
     data_dir: &Path,
     project_id: &str,
     mode: &str,
@@ -217,9 +227,13 @@ fn normalize_mode(raw: &str) -> &str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "" | "sheet" | "contact" => "sheet",
         "frame" | "still" => "frame",
+        "frames" => "frames",
         "zoom" | "crop" => "zoom",
         "strip" => "strip",
-        "compare" | "diff" | "versus" => "compare",
+        "compare" | "diff" => "compare",
+        "changed" => "changed",
+        "variants" => "variants",
+        "source" => "source",
         "board" | "storyboard" => "board",
         "review" => "review",
         "filmstrip" => "filmstrip",
@@ -237,7 +251,7 @@ fn normalize_mode(raw: &str) -> &str {
     }
 }
 
-/// Dispatch all 18 `look` modes and write bounded preview images under `data_dir`.
+/// Run one `look` mode and write bounded preview images under `data_dir`.
 pub async fn handle_look(
     svc: &AgentService,
     input: &Value,
@@ -245,11 +259,14 @@ pub async fn handle_look(
 ) -> Result<ToolResponse, AgentError> {
     let raw_mode = input.get("mode").and_then(Value::as_str).unwrap_or("sheet");
     let mode = normalize_mode(raw_mode);
-    let is_diff = raw_mode.eq_ignore_ascii_case("diff");
-
     if !LOOK_MODES.contains(&mode) {
+        let problem = if NOT_YET.contains(&mode) {
+            format!("look {mode} is not in this app yet.")
+        } else {
+            format!("Unknown look mode \"{raw_mode}\".")
+        };
         return Err(AgentError::InvalidInput(format!(
-            "Unknown look mode \"{raw_mode}\". Valid modes: {}.",
+            "{problem} Valid modes: {}.",
             LOOK_MODES.join(", ")
         )));
     }
@@ -262,7 +279,9 @@ pub async fn handle_look(
         .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
     let doc = Arc::clone(&entry.document);
     let rev = entry.revision;
-    let scene = select_scene(&doc, input)?.clone();
+    let state = svc.agent_state().read(&project_id).await?;
+    let codes = assign_codes(&state.codes, &doc, &Default::default());
+    let scene = select_scene(&doc, &codes, &state, input)?.clone();
     let data_dir = svc.config().data_dir.clone();
 
     if mode == "proxy" {
@@ -274,43 +293,84 @@ pub async fn handle_look(
         return Ok(answer);
     }
 
-    let state = if mode == "review" {
-        Some(svc.agent_state().read(&project_id).await?)
-    } else {
-        None
+    let asked = input["scene"].is_string() || input["sceneId"].is_string();
+    let older_rev = match mode {
+        "compare" => input["rev"].as_u64(),
+        "changed" => earlier_look(&state, &doc, &scene, asked)
+            .and_then(|(_, look)| look["rev"].as_u64())
+            .filter(|seen| *seen != rev),
+        _ => None,
+    };
+    let older = match older_rev {
+        Some(older) => svc.store().get_project_revision(&project_id, older).await?,
+        None => None,
     };
 
     let input_owned = input.clone();
     let mode_str = mode.to_string();
     let pid_owned = project_id.clone();
 
+    let library = svc.media().clone();
     let media = StageMedia::new(svc.media());
-    tokio::task::spawn_blocking(move || {
-        let mut answer = run_visual_look(
-            &media,
-            &data_dir,
-            &pid_owned,
-            rev,
-            &doc,
-            &scene,
-            &mode_str,
-            is_diff,
-            &input_owned,
-            state.as_ref(),
-        )?;
+    let (answer, seen) = tokio::task::spawn_blocking(move || {
+        let mode = mode_str.as_str();
+        let looked = if FRAME_MODES.contains(&mode) {
+            let records = match mode {
+                "source" => library.read_all_records()?,
+                _ => Vec::new(),
+            };
+            LookAt {
+                media: &media,
+                data_dir: &data_dir,
+                project_id: &pid_owned,
+                doc: &doc,
+                rev,
+                scene: &scene,
+                codes: &codes,
+                state: &state,
+                input: &input_owned,
+                older: older.as_ref(),
+                records: &records,
+            }
+            .run(mode)?
+        } else {
+            let answer = run_visual_look(
+                &media,
+                &data_dir,
+                &pid_owned,
+                rev,
+                &doc,
+                &scene,
+                mode,
+                &input_owned,
+                &state,
+            )?;
+            Looked { answer, seen: None }
+        };
+        let Looked { mut answer, seen } = looked;
         attach_pictures(&mut answer, &input_owned)?;
         let missing = media.problems();
         if !missing.is_empty() {
             answer.text = format!("{}\nNot drawn: {}.", answer.text, missing.join("; "));
         }
-        Ok(answer)
+        Ok::<_, AgentError>((answer, seen))
     })
     .await
-    .map_err(|e| AgentError::Internal(format!("look worker failed: {e}")))?
+    .map_err(|e| AgentError::Internal(format!("look worker failed: {e}")))??;
+
+    if let Some(seen) = seen {
+        svc.agent_state()
+            .update(&project_id, |draft| {
+                draft.extra.insert("lastLook".to_string(), json!(seen.key));
+                draft.looks.insert(seen.key, seen.value);
+            })
+            .await?;
+    }
+    Ok(answer)
 }
 
 /// Put the saved pictures in the answer, so an agent sees them without reading a file.
-/// `inline: false` (the `kino` command) leaves only where they are.
+/// `inline: false` (the `kino` command) says where they are instead.
 fn attach_pictures(answer: &mut ToolResponse, input: &Value) -> Result<(), AgentError> {
     let inline = input.get("inline").and_then(Value::as_bool) != Some(false);
     let saved = match answer.data.get("pages").and_then(Value::as_array) {
@@ -323,6 +383,8 @@ fn attach_pictures(answer: &mut ToolResponse, input: &Value) -> Result<(), Agent
         if inline {
             let data = base64::engine::general_purpose::STANDARD.encode(fs::read(path)?);
             image["data"] = Value::String(data);
+        } else if !answer.text.contains(path) {
+            answer.text.push_str(&format!("\nimage {path}"));
         }
         images.push(image);
     }
@@ -341,9 +403,8 @@ fn run_visual_look(
     doc: &Document,
     scene: &Scene,
     mode: &str,
-    is_diff: bool,
     input: &Value,
-    state: Option<&kino_store::AgentState>,
+    state: &AgentState,
 ) -> Result<ToolResponse, AgentError> {
     let dur = scene.duration.max(0.1);
     let at = input
@@ -355,171 +416,43 @@ fn run_visual_look(
         .clamp(0.0, dur);
 
     match mode {
-        "sheet" => {
-            let count = input
-                .get("count")
-                .and_then(Value::as_u64)
-                .map(|c| c as usize)
-                .unwrap_or(SHEET_FRAMES)
-                .clamp(1, 24);
-            let cols = input
-                .get("columns")
-                .and_then(Value::as_u64)
-                .map(|c| c as usize)
-                .unwrap_or(4)
-                .clamp(1, 6);
-            let times = sheet_times(dur, count);
-            let (frames, w, h) = render_times(media, doc, scene, &times, TILE_LONG_EDGE, false)?;
-            let tiles: Vec<LookTile> = frames
-                .into_iter()
-                .zip(times.iter())
-                .map(|(frame, t)| LookTile {
-                    frame,
-                    label: format!("{t:.2}s"),
-                    crop: None,
-                })
-                .collect();
-            let img = compose_sheet(&tiles, cols, w, h)?;
-            let path = cache_picture(data_dir, project_id, "sheet", rev, &img)?;
-            Ok(ToolResponse::ok(
-                json!({
-                    "mode": "sheet",
-                    "path": path,
-                    "width": img.width,
-                    "height": img.height,
-                    "times": times,
-                }),
-                format!(
-                    "Contact sheet ({} frames, {}x{}) saved to {}",
-                    times.len(),
-                    img.width,
-                    img.height,
-                    path.display()
-                ),
-            ))
-        }
-        "frame" => {
-            let edge = input
-                .get("size")
-                .or_else(|| input.get("longEdge"))
-                .and_then(Value::as_u64)
-                .map(|v| v as u32)
-                .unwrap_or(ZOOM_EDGE)
-                .clamp(128, 2048);
-            let (frames, _, _) = render_times(media, doc, scene, &[at], edge, false)?;
-            let img = &frames[0];
-            let path = cache_picture(data_dir, project_id, "frame", rev, img)?;
-            Ok(ToolResponse::ok(
-                json!({
-                    "mode": "frame",
-                    "at": at,
-                    "path": path,
-                    "width": img.width,
-                    "height": img.height,
-                }),
-                format!(
-                    "Frame at {:.2}s ({}x{}) saved to {}",
-                    at,
-                    img.width,
-                    img.height,
-                    path.display()
-                ),
-            ))
-        }
-        "zoom" | "grid" => {
-            let edge = input
-                .get("size")
-                .and_then(Value::as_u64)
-                .map(|v| v as u32)
-                .unwrap_or(ZOOM_EDGE)
-                .clamp(256, 2048);
-            let (frames, _, _) = render_times(media, doc, scene, &[at], edge, false)?;
+        "grid" => {
+            let (frames, _, _) = render_times(media, doc, scene, &[at], ZOOM_EDGE, false)?;
             let frame = &frames[0];
-            let crop = if mode == "grid" {
-                CropRect {
-                    x: 0,
-                    y: 0,
-                    width: frame.width,
-                    height: frame.height,
-                }
-            } else {
-                let cx = input
-                    .get("x")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.25)
-                    .clamp(0.0, 0.95);
-                let cy = input
-                    .get("y")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.25)
-                    .clamp(0.0, 0.95);
-                let cw = input
-                    .get("w")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.5)
-                    .clamp(0.05, 1.0 - cx);
-                let ch = input
-                    .get("h")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.5)
-                    .clamp(0.05, 1.0 - cy);
-                CropRect {
-                    x: (cx * frame.width as f64).round() as u32,
-                    y: (cy * frame.height as f64).round() as u32,
-                    width: ((cw * frame.width as f64).round() as u32).max(2),
-                    height: ((ch * frame.height as f64).round() as u32).max(2),
-                }
+            let whole = CropRect {
+                x: 0,
+                y: 0,
+                width: frame.width,
+                height: frame.height,
             };
-            let show_grid =
-                mode == "grid" || input.get("grid").and_then(Value::as_bool).unwrap_or(false);
-            let grid = show_grid.then_some(ZoomGridSpec {
-                columns: input.get("columns").and_then(Value::as_u64).unwrap_or(6) as usize,
-                rows: input.get("rows").and_then(Value::as_u64).unwrap_or(6) as usize,
-            });
-            let img = compose_zoom(frame, crop, edge, grid)?;
+            let cells = |key| input.get(key).and_then(Value::as_u64).unwrap_or(6) as usize;
+            let grid = ZoomGridSpec {
+                columns: cells("columns"),
+                rows: cells("rows"),
+            };
+            let img = compose_zoom(frame, whole, ZOOM_EDGE, Some(grid))?;
             let path = cache_picture(data_dir, project_id, mode, rev, &img)?;
             Ok(ToolResponse::ok(
                 json!({
                     "mode": mode,
                     "at": at,
-                    "crop": crop,
-                    "grid": show_grid,
                     "path": path,
                     "width": img.width,
                     "height": img.height,
                 }),
-                format!(
-                    "{mode} at {:.2}s ({}x{}) saved to {}",
-                    at,
-                    img.width,
-                    img.height,
-                    path.display()
-                ),
+                format!("grid at {at:.2}s ({}x{})", img.width, img.height),
             ))
         }
-        "strip" | "filmstrip" => {
-            let default_n = if mode == "filmstrip" { 8 } else { STRIP_TILES };
-            let count = input
-                .get("count")
-                .and_then(Value::as_u64)
-                .map(|c| c as usize)
-                .unwrap_or(default_n)
-                .clamp(2, 16);
-            let from = input
-                .get("from")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0)
-                .clamp(0.0, dur);
-            let to = input
-                .get("to")
-                .and_then(Value::as_f64)
-                .unwrap_or(dur)
-                .clamp(from, dur);
-            let times = even_times(from, to, count);
+        "filmstrip" => {
+            let number = |key| input.get(key).and_then(Value::as_f64);
+            let count = input.get("count").and_then(Value::as_u64).unwrap_or(8);
+            let from = number("from").unwrap_or(0.0).clamp(0.0, dur);
+            let to = number("to").unwrap_or(dur).clamp(from, dur);
+            let times = even_times(from, to, count.clamp(2, 16) as usize);
             let (frames, w, h) = render_times(media, doc, scene, &times, TILE_LONG_EDGE, false)?;
             let tiles: Vec<LookTile> = frames
                 .into_iter()
-                .zip(times.iter())
+                .zip(&times)
                 .map(|(frame, t)| LookTile {
                     frame,
                     label: format!("{t:.2}s"),
@@ -531,71 +464,12 @@ fn run_visual_look(
             Ok(ToolResponse::ok(
                 json!({
                     "mode": mode,
-                    "from": from,
-                    "to": to,
                     "times": times,
                     "path": path,
                     "width": img.width,
                     "height": img.height,
                 }),
-                format!(
-                    "{mode} ({} tiles, {:.2}s..{:.2}s) saved to {}",
-                    times.len(),
-                    from,
-                    to,
-                    path.display()
-                ),
-            ))
-        }
-        "compare" => {
-            let t_a = input
-                .get("from")
-                .or_else(|| input.get("a"))
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0)
-                .clamp(0.0, dur);
-            let t_b = input
-                .get("to")
-                .or_else(|| input.get("b"))
-                .and_then(Value::as_f64)
-                .unwrap_or((dur * 0.5).max(t_a))
-                .clamp(0.0, dur);
-            let (frames, w, h) = render_times(media, doc, scene, &[t_a, t_b], VERSUS_EDGE, false)?;
-            let left = frames[0].clone();
-            let right = if is_diff {
-                build_diff_heatmap(&frames[0], &frames[1])?
-            } else {
-                frames[1].clone()
-            };
-            let pair = ComparisonPair {
-                left,
-                right,
-                left_label: format!("{t_a:.2}s"),
-                right_label: if is_diff {
-                    format!("diff {t_b:.2}s")
-                } else {
-                    format!("{t_b:.2}s")
-                },
-            };
-            let res = kino_render_gpu::look::compose_side_by_side(&[pair], w, h)?;
-            let changed = changed_pixels(&frames[0], &frames[1]);
-            let total_px = (w as usize * h as usize).max(1);
-            let pct = (changed as f64 / total_px as f64) * 100.0;
-            let label = if is_diff { "diff" } else { "compare" };
-            let path = cache_picture(data_dir, project_id, label, rev, &res.image)?;
-            Ok(ToolResponse::ok(
-                json!({
-                    "mode": label,
-                    "a": t_a,
-                    "b": t_b,
-                    "changedPixels": changed,
-                    "changedPercent": (pct * 100.0).round() / 100.0,
-                    "path": path,
-                }),
-                format!(
-                    "{label} ({t_a:.2}s vs {t_b:.2}s, {pct:.1}% pixels changed) saved to {}",
-                    path.display()
-                ),
+                format!("filmstrip: {} frames, {from:.2}-{to:.2}s", times.len()),
             ))
         }
         "board" => {
@@ -664,9 +538,7 @@ fn run_visual_look(
             for (frame, &t) in frames.into_iter().zip(times.iter()) {
                 let (_, digest) = build_review_thumb(&frame)?;
                 digests.push(digest);
-                let notes = state
-                    .map(|st| reactions_at_time(st, &scene.id, t, 1.0))
-                    .unwrap_or_default();
+                let notes = reactions_at_time(state, &scene.id, t, 1.0);
                 entries.push(ReviewEntry {
                     time: t,
                     label: format!("{:.2}s {}", t, scene.name),
@@ -1008,32 +880,6 @@ fn run_visual_look(
             "Unsupported look mode \"{mode}\"."
         ))),
     }
-}
-
-fn build_diff_heatmap(
-    a: &RgbaFrameBuffer,
-    b: &RgbaFrameBuffer,
-) -> Result<RgbaFrameBuffer, RenderError> {
-    if a.width != b.width || a.height != b.height {
-        return Ok(b.clone());
-    }
-    let mut out = vec![0u8; a.data.len()];
-    for ((pa, pb), dst) in a
-        .data
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(b.data.as_chunks::<4>().0.iter())
-        .zip(out.as_chunks_mut::<4>().0.iter_mut())
-    {
-        let diff = pa[0]
-            .abs_diff(pb[0])
-            .max(pa[1].abs_diff(pb[1]))
-            .max(pa[2].abs_diff(pb[2]));
-        let boost = diff.saturating_mul(2);
-        *dst = [boost, diff / 2, 255u8.saturating_sub(boost), 255];
-    }
-    RgbaFrameBuffer::new(a.width, a.height, out)
 }
 
 fn extract_palette(frame: &RgbaFrameBuffer, count: usize) -> Vec<(String, [u8; 3], f64)> {

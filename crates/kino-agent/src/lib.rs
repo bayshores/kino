@@ -14,6 +14,8 @@ pub mod inspect;
 pub mod inspire;
 pub mod library;
 pub mod look;
+mod look_frames;
+mod look_plan;
 pub mod media_import;
 pub mod notes;
 pub mod project;
@@ -909,6 +911,77 @@ mod tests {
             Ok(None) | Err(AgentError::Render(_)) => {}
             Err(err) => panic!("list poster: {err}"),
         }
+    }
+
+    #[tokio::test]
+    async fn look_honors_its_fields_and_shows_what_changed_since() {
+        let ws = TempWorkspace::new("look-frames");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Look").await;
+        let call = async |verb, mut input: serde_json::Value| {
+            input["project"] = json!(pid);
+            svc.call(verb, input, CallerContext::for_channel("test"))
+                .await
+        };
+        let look = async |input| call(ToolVerb::Look, input).await;
+        let edit = async |op| call(ToolVerb::Edit, json!({ "ops": [op] })).await;
+        edit(json!({
+            "op": "add_layer", "layerType": "rectangle", "name": "box",
+            "properties": { "x": 100, "y": 100, "width": 200, "height": 100, "fill": "#ff0000" },
+            "animations": [{ "preset": "preset-fade", "start": 1, "duration": 0.5 }],
+        }))
+        .await
+        .expect("add a box");
+
+        let early = look(json!({ "mode": "changed" })).await.unwrap_err();
+        assert!(early.to_string().contains("No earlier look"), "{early}");
+        let zoom = match look(json!({ "mode": "zoom", "layer": "box" })).await {
+            Err(AgentError::Render(_)) => return, // This machine has no graphics device.
+            zoom => zoom.expect("zoom"),
+        };
+        // The box with 24 px around it, once it has faded in.
+        assert_eq!(zoom.data["at"], 1.55);
+        assert_eq!(
+            zoom.data["crop"],
+            json!({ "x": 76.0, "y": 76.0, "width": 248.0, "height": 148.0 })
+        );
+        let frames = look(json!({ "mode": "frames", "from": 0, "to": 5 })).await;
+        let frames = frames.expect("frames");
+        assert_eq!(frames.data["times"].as_array().map(Vec::len), Some(36));
+        assert_eq!(
+            frames.next.as_deref(),
+            Some("look {mode:\"frames\", from:1.2, to:5}")
+        );
+        let chosen = look(json!({ "mode": "frame", "times": "1, 2" })).await;
+        assert_eq!(chosen.expect("times").data["times"], json!([1.0, 2.0]));
+        let strip = look(json!({ "mode": "strip", "anim": "box.in" })).await;
+        let strip = strip.expect("strip");
+        assert_eq!(strip.data["times"], json!([1.0, 1.1, 1.2, 1.3, 1.4, 1.5]));
+
+        // A second box comes in at 3 s: only the time after that changed.
+        let seen = strip.data["rev"].clone();
+        edit(json!({
+            "op": "add_layer", "layerType": "rectangle", "name": "late",
+            "properties": {
+                "x": 600, "y": 300, "width": 200, "height": 200, "fill": "#00ff00",
+            },
+            "animations": [{ "preset": "preset-fade", "start": 3, "duration": 0.5 }],
+        }))
+        .await
+        .expect("add a late box");
+        let changed = look(json!({ "mode": "changed" })).await.expect("changed");
+        assert_eq!(changed.data["against"], seen);
+        assert_eq!(changed.data["spans"].as_array().map(Vec::len), Some(1));
+        let from = changed.data["spans"][0]["from"].as_f64().expect("from");
+        assert!((2.9..3.2).contains(&from), "{}", changed.data["spans"]);
+        let again = look(json!({ "mode": "changed" })).await.expect("again");
+        assert!(again.data.get("path").is_none(), "{}", again.text);
+        let compare = look(json!({ "mode": "compare", "rev": seen })).await;
+        let compare = compare.expect("compare");
+        assert!(compare.data["differing"][0].as_f64() >= Some(3.0));
+
+        let missing = look(json!({ "mode": "versus" })).await.unwrap_err();
+        assert!(missing.to_string().contains("not in this app yet"));
     }
 
     #[tokio::test]

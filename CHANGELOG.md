@@ -17,6 +17,7 @@ The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.0-m
 - Add footage, and files dropped on a video, join the video's media; files given to a new video do too.
 - Exports carry the full sound mix: volume moves, fades, filters and speed changes.
 - `look` in the native app sends agents the picture itself, not only the path of a file.
+- `look` in the native app has `frames`, `changed`, `variants` and `source`, and follows its fields: `layer`, `anim`, `rev`, `times`, `every`, `grid`, `width` and `page`.
 - Redo (Cmd Shift Z, and Edit, Redo) in the native app, and the standard Mac menus: About, Hide, Window, Help and Full Screen.
 
 ### Fixed
