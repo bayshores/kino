@@ -34,7 +34,7 @@ use gpui::{App, AppContext, HeadlessAppContext, Render, px, size};
 use thiserror::Error;
 
 pub use components::{
-    ChipTone, CrystalTone, OpticalMaterial, agent_signal_mark, aspect_icon_mark, badge_chip,
+    ChipTone, CrystalTone, OpticalMaterial, agent_app_mark, aspect_icon_mark, badge_chip,
     card_panel, chevron_down_mark, chevron_up_mark, compact_button, control_wash, crystal_button,
     director_notes_mark, easing_curve_canvas, export_gate_mark, follow_reticle_mark, glass_shadows,
     hairline_divider, icon_button, liquid_glass_pod, liquid_glass_sheet, liquid_glass_stage_pod,

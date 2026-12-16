@@ -2250,20 +2250,63 @@ pub fn tahoe_glass_capsule(theme: &KinoTheme) -> Div {
     liquid_glass_pod(theme, 999.0)
 }
 
-/// Custom 3-bar kinetic signal mark (replaces circular green status dots everywhere).
-pub fn agent_signal_mark(color: Hsla) -> Div {
-    div()
-        .w(px(12.0))
-        .h(px(12.0))
-        .flex()
-        .flex_row()
-        .items_end()
-        .justify_center()
-        .gap(px(2.0))
-        .pb(px(1.0))
-        .child(div().w(px(2.0)).h(px(4.0)).rounded(px(1.0)).bg(color))
-        .child(div().w(px(2.0)).h(px(7.0)).rounded(px(1.0)).bg(color))
-        .child(div().w(px(2.0)).h(px(10.0)).rounded(px(1.0)).bg(color))
+/// One `14x14` mark per agent app in the New Video agent menu, so each row shows what it
+/// starts: a four-point spark for Auto (kino picks), a ray burst for Claude Code, a terminal
+/// prompt for Codex and a lifting arch for Antigravity.
+pub fn agent_app_mark(app: &str, color: Hsla) -> Div {
+    let app = app.to_ascii_lowercase();
+    vector_mark(14.0, 14.0, move |origin, window| {
+        let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
+        match app.as_str() {
+            "claude code" => {
+                // Ten rays of uneven length around an open middle.
+                let mut rays = PathBuilder::stroke(px(1.3));
+                for i in 0..10 {
+                    let angle = (i as f32 * 36.0 - 78.0).to_radians();
+                    let reach = if i % 2 == 0 { 6.0 } else { 5.0 };
+                    let (dx, dy) = (angle.cos(), angle.sin());
+                    rays.move_to(at(7.0 + dx * 1.5, 7.0 + dy * 1.5));
+                    rays.line_to(at(7.0 + dx * reach, 7.0 + dy * reach));
+                }
+                if let Ok(path) = rays.build() {
+                    window.paint_path(path, color);
+                }
+            }
+            "codex" => {
+                let mut prompt = PathBuilder::stroke(px(1.5));
+                prompt.move_to(at(2.2, 3.4));
+                prompt.line_to(at(6.2, 7.0));
+                prompt.line_to(at(2.2, 10.6));
+                prompt.move_to(at(7.6, 10.9));
+                prompt.line_to(at(12.2, 10.9));
+                if let Ok(path) = prompt.build() {
+                    window.paint_path(path, color);
+                }
+            }
+            "antigravity" => {
+                let mut arch = PathBuilder::stroke(px(1.7));
+                arch.move_to(at(1.6, 12.2));
+                arch.cubic_bezier_to(at(7.0, 2.0), at(4.6, 11.4), at(4.9, 2.0));
+                arch.cubic_bezier_to(at(12.4, 12.2), at(9.1, 2.0), at(9.4, 11.4));
+                if let Ok(path) = arch.build() {
+                    window.paint_path(path, color);
+                }
+            }
+            _ => {
+                // Four points with hollowed sides: each side bends in toward the middle.
+                let mut spark = PathBuilder::fill();
+                spark.move_to(at(7.0, 0.8));
+                spark.cubic_bezier_to(at(13.2, 7.0), at(7.0, 4.9), at(9.1, 7.0));
+                spark.cubic_bezier_to(at(7.0, 13.2), at(9.1, 7.0), at(7.0, 9.1));
+                spark.cubic_bezier_to(at(0.8, 7.0), at(7.0, 9.1), at(4.9, 7.0));
+                spark.cubic_bezier_to(at(7.0, 0.8), at(4.9, 7.0), at(7.0, 4.9));
+                spark.close();
+                if let Ok(path) = spark.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        }
+    })
 }
 
 /// Custom minimal stage-frame geometric mark for the Topbar Stage Edition pill.

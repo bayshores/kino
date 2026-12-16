@@ -19,7 +19,7 @@ use kino_schema::strip_banned_cta_glyphs;
 use serde::Deserialize;
 
 use crate::components::{
-    CrystalTone, OpticalMaterial, agent_signal_mark, aspect_icon_mark, chevron_down_mark,
+    CrystalTone, OpticalMaterial, agent_app_mark, aspect_icon_mark, chevron_down_mark,
     chevron_up_mark, optical_surface_backdrop, start_diamond_mark_turned,
 };
 use crate::input::render_editable_multiline;
@@ -1993,13 +1993,13 @@ fn render_active_popover(
                     });
 
                 row = picked_option(row, active, false, palette, theme);
-                let (ok, lit) = (theme.ok, theme.sapphire_ink);
+                let (quiet_icon, lit_icon) = (palette.ink_mid, theme.sapphire_ink);
                 let (quiet_note, lit_note) = (palette.ink_muted, theme.sapphire_ink.opacity(0.85));
 
                 list = list.child(
                     row.child(option_words(active, 8.0, palette, theme, move |t| {
                         vec![
-                            agent_signal_mark(mix(ok, lit, t)).into_any_element(),
+                            agent_app_mark(app, mix(quiet_icon, lit_icon, t)).into_any_element(),
                             app.into_any_element(),
                         ]
                     }))
