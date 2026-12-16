@@ -17,6 +17,8 @@ pub mod reference;
 pub mod settings;
 pub mod shell;
 pub mod stage;
+pub mod stage_frames;
+pub mod stage_sound;
 pub mod state;
 pub mod statusbar;
 pub mod storyboard;
@@ -72,8 +74,7 @@ pub use projects::{ProjectsEvent, render_home_vault_sheet, render_projects, rend
 pub use reference::render_reference;
 pub use settings::{SettingsEvent, render_settings, render_settings_with};
 pub use shell::{
-    GoCrewOrAgents, KinoWorkspaceView, build_synthetic_preview_image,
-    register_workspace_keybindings, render_document_preview_image, rgba_to_render_image,
+    GoCrewOrAgents, KinoWorkspaceView, register_workspace_keybindings, rgba_to_render_image,
 };
 pub use stage::{
     StageEvent, StageEventHandler, StageOptions, build_voice_trailing, compute_video_frame_size,

@@ -567,6 +567,7 @@ fn run_desktop(opts: DesktopOptions) {
                     }
                     if let Some(bridge) = live_bridge.clone() {
                         view.attach_live_bridge(bridge, cx);
+                        view.turn_on_sound();
                     }
                     view
                 })

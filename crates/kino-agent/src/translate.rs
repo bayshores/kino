@@ -8,6 +8,8 @@
 
 use std::collections::BTreeMap;
 
+use kino_anim::effects::{effect_definition, effects};
+use kino_anim::{PRESETS, preset_definitions};
 use kino_ops::ENGINE_OPERATION_TYPES;
 use kino_schema::{Document, EasingSpec};
 use serde_json::{Map, Value, json};
@@ -498,10 +500,7 @@ pub fn fix_layer_properties(props: &mut Map<String, Value>, fixes: &mut Vec<Stri
 /// Normalize an animation payload (`kind`, `start`, `duration`, `easing`, `preset`, `from`, `to`).
 fn fix_animation_object(anim: &mut Map<String, Value>, fixes: &mut Vec<String>) {
     if !anim.contains_key("id") {
-        anim.insert(
-            "id".to_string(),
-            Value::String(format!("anim-{}", &Uuid::new_v4().to_string()[..8])),
-        );
+        anim.insert("id".to_string(), Value::String(new_animation_id()));
     }
 
     let raw_preset = anim
@@ -626,6 +625,232 @@ fn fix_animation_object(anim: &mut Map<String, Value>, fixes: &mut Vec<String>) 
         anim.remove("duration");
         anim.remove("easing");
     }
+}
+
+/// The preset id and mode that an everyday name stands for: `"pop"` is `preset-grow`,
+/// `"slide-out"` is `preset-slide` with mode `out`. `None` when no preset has that name.
+fn preset_from_word(word: &str) -> Option<(String, Option<&'static str>)> {
+    let kebab = to_snake_case(word.trim())
+        .replace(['_', ' '], "-")
+        .trim_matches('-')
+        .to_string();
+    let in_catalog = |id: &str| preset_definitions().iter().any(|d| d.id == id);
+    if PRESETS.iter().any(|(id, _, _)| *id == kebab)
+        || kebab.strip_prefix("preset-").is_some_and(in_catalog)
+    {
+        return Some((kebab, None));
+    }
+    if in_catalog(&kebab) {
+        return Some((format!("preset-{kebab}"), None));
+    }
+    let known = match kebab.as_str() {
+        "fade-up" | "fade-in-up" => Some(("slide-up", None)),
+        "fade-down" | "fade-in-down" => Some(("slide-down", None)),
+        "zoom" | "zoom-in" | "pop" | "pop-in" | "scale-in" | "scale-up" => {
+            Some(("preset-grow", None))
+        }
+        "zoom-out" | "scale-out" | "pop-out" => Some(("shrink-out", None)),
+        "reveal" | "mask-in" => Some(("preset-mask", None)),
+        "type-on" | "typewriter" => Some(("preset-custom-text", None)),
+        "spin" => Some(("rotate", None)),
+        "spin-in" => Some(("rotate-in", None)),
+        "trim-path" | "trim-paths" | "draw-on" | "line-draw" | "stroke-draw" | "write-on" => {
+            Some(("trim", None))
+        }
+        "repeater" | "repeat-copies" | "burst" => Some(("repeat", None)),
+        _ => None,
+    };
+    if let Some((id, mode)) = known {
+        return Some((id.to_string(), mode));
+    }
+    for (ending, mode) in [("-in", "in"), ("-out", "out")] {
+        if let Some(base) = kebab.strip_suffix(ending)
+            && in_catalog(base)
+        {
+            return Some((format!("preset-{base}"), Some(mode)));
+        }
+    }
+    None
+}
+
+/// The kind of animation that `preset` makes with this `mode`.
+fn preset_kind(preset: &str, mode: Option<&str>) -> &'static str {
+    PRESETS
+        .iter()
+        .find(|(id, _, _)| *id == preset)
+        .map(|(_, _, kind)| *kind)
+        .unwrap_or(if mode == Some("out") { "out" } else { "in" })
+}
+
+/// Shape the fields of one `add_animation` (or one entry of `add_layer {animations:[...]}`).
+///
+/// A named preset or effect stays as named, so the engine builds it with its own movement,
+/// length and easing. Values given by hand (`from`, `to`, `keys`, or an `animation` object)
+/// become an `animation` object. Returns the kind the operation will make.
+fn shape_animation_fields(
+    obj: &mut Map<String, Value>,
+    fixes: &mut Vec<String>,
+) -> Result<String, (String, Vec<String>)> {
+    if let Some(Value::Object(mut anim)) = obj.remove("animation") {
+        fix_animation_object(&mut anim, fixes);
+        let kind = anim.get("kind").and_then(Value::as_str).unwrap_or("in");
+        let kind = kind.to_string();
+        obj.insert("animation".to_string(), Value::Object(anim));
+        return Ok(kind);
+    }
+
+    if let Some(at) = obj.remove("at")
+        && !obj.contains_key("start")
+    {
+        obj.insert("start".to_string(), at);
+    }
+    if let Some(key) = obj
+        .get("preset")
+        .and_then(Value::as_str)
+        .and_then(|p| p.strip_prefix("effect:"))
+        .map(String::from)
+    {
+        obj.remove("preset");
+        obj.insert("effect".to_string(), Value::String(key));
+    }
+
+    let by_hand = ["from", "to", "keys"].iter().any(|k| obj.contains_key(*k));
+    let effect = obj.get("effect").and_then(Value::as_str).map(String::from);
+    let preset = obj.get("preset").and_then(Value::as_str).map(String::from);
+
+    let kind = if let Some(effect) = effect {
+        if effect_definition(&effect).is_err() {
+            let keys: Vec<String> = effects().iter().map(|d| d.key.clone()).collect();
+            let near = closest(&effect, &keys, 3);
+            return Err((
+                format!(
+                    "Unknown effect \"{effect}\". Did you mean {}?",
+                    near.join(", ")
+                ),
+                near,
+            ));
+        }
+        obj.remove("kind");
+        // `to` is what an effect calls its settings.
+        if let Some(to) = obj.remove("to")
+            && !obj.contains_key("parameters")
+        {
+            obj.insert("parameters".to_string(), to);
+        }
+        "effect"
+    } else if let Some(given) = preset {
+        let Some((id, word_mode)) = preset_from_word(&given) else {
+            let names: Vec<String> = PRESETS
+                .iter()
+                .map(|(id, _, _)| id.to_string())
+                .chain(preset_definitions().iter().map(|d| d.id.clone()))
+                .collect();
+            let near = closest(&given, &names, 3);
+            return Err((
+                format!(
+                    "Unknown animation preset \"{given}\". Did you mean {}?",
+                    near.join(", ")
+                ),
+                near,
+            ));
+        };
+        let kind_mode = obj
+            .remove("kind")
+            .and_then(|k| k.as_str().map(String::from))
+            .filter(|k| k == "in" || k == "out");
+        let mode = obj
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .or_else(|| word_mode.map(String::from))
+            .or(kind_mode);
+        let kind = preset_kind(&id, mode.as_deref());
+        if by_hand {
+            // The values are the animation; the preset only said which property they belong to.
+            obj.remove("preset");
+            obj.remove("mode");
+            obj.insert("kind".to_string(), Value::String(kind.to_string()));
+            if !obj.contains_key("name") {
+                obj.insert("name".to_string(), Value::String(given));
+            }
+            return shape_by_hand(obj, fixes);
+        }
+        if id != given {
+            fixes.push(format!("preset \"{given}\" -> \"{id}\""));
+            obj.insert("preset".to_string(), Value::String(id.clone()));
+        }
+        // Only a catalog preset has a mode; a property preset (move, scale) always has one kind.
+        if id.starts_with("preset-")
+            && let Some(mode) = mode
+        {
+            obj.insert("mode".to_string(), Value::String(mode));
+        }
+        kind
+    } else if by_hand || obj.contains_key("kind") || obj.contains_key("preset") {
+        return shape_by_hand(obj, fixes);
+    } else {
+        "in"
+    };
+
+    for field in ["start", "duration"] {
+        if let Some(text) = obj.get(field).filter(|v| v.is_string())
+            && let Some(seconds) = time_from_text(text)
+        {
+            fixes.push(format!("animation {field} -> {seconds}"));
+            obj.insert(field.to_string(), json!(seconds));
+        }
+    }
+    if let Some(given) = obj.get("easing").cloned()
+        && let Ok(easing) = EasingSpec::from_value(&given)
+    {
+        let next = easing.to_value();
+        if next != given {
+            fixes.push(format!("easing -> {next}"));
+            obj.insert("easing".to_string(), next);
+        }
+    }
+    if !obj.contains_key("id") {
+        obj.insert("id".to_string(), Value::String(new_animation_id()));
+    }
+    Ok(kind.to_string())
+}
+
+/// Move the fields of an animation written by hand into its `animation` object.
+fn shape_by_hand(
+    obj: &mut Map<String, Value>,
+    fixes: &mut Vec<String>,
+) -> Result<String, (String, Vec<String>)> {
+    let mut anim = Map::new();
+    for key in [
+        "id", "name", "kind", "preset", "start", "duration", "easing", "from", "to", "keys",
+        "text", "enabled",
+    ] {
+        if let Some(value) = obj.remove(key) {
+            anim.insert(key.to_string(), value);
+        }
+    }
+    obj.insert("animation".to_string(), Value::Object(anim));
+    shape_animation_fields(obj, fixes)
+}
+
+/// The id, name and effect an `add_animation` op declares, for later references to it.
+fn declared_animation(obj: &Map<String, Value>) -> (String, String, Option<String>) {
+    let field = |key: &str| {
+        obj.get("animation")
+            .and_then(|a| a.get(key))
+            .or_else(|| obj.get(key))
+            .and_then(Value::as_str)
+            .map(String::from)
+    };
+    (
+        field("id").unwrap_or_default(),
+        field("name").unwrap_or_default(),
+        field("effect"),
+    )
+}
+
+fn new_animation_id() -> String {
+    format!("anim-{}", &Uuid::new_v4().to_string()[..8])
 }
 
 /// Reshape one raw agent op (aliases, nested `layer:{...}`, fanout over `layers:[...]`).
@@ -1147,50 +1372,26 @@ pub fn translate_operations(
 
             // Fix animation payload on `add_animation` / `update_animation`.
             if op_type == "add_animation" {
-                let mut anim_map = if let Some(Value::Object(a)) = obj.remove("animation") {
-                    a
-                } else {
-                    let mut a = Map::new();
-                    for k in [
-                        "id", "name", "kind", "preset", "effect", "start", "duration", "easing",
-                        "from", "to", "keys", "text", "enabled",
-                    ] {
-                        if let Some(v) = obj.remove(k) {
-                            a.insert(k.to_string(), v);
-                        }
-                    }
-                    a
-                };
-                fix_animation_object(&mut anim_map, &mut fixes);
+                let akind = shape_animation_fields(&mut obj, &mut fixes).map_err(
+                    |(message, suggestions)| TranslationError {
+                        index: raw_idx,
+                        op_type: Some(op_type.clone()),
+                        message,
+                        fix_hint: None,
+                        suggestions,
+                        example: None,
+                    },
+                )?;
                 let sid = obj
                     .get("sceneId")
                     .and_then(Value::as_str)
                     .unwrap_or(default_scene_id)
                     .to_string();
                 let lid = obj.get("layerId").and_then(Value::as_str).map(String::from);
-                let aid = anim_map
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let akind = anim_map
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or("in")
-                    .to_string();
-                let aname = anim_map
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let aeffect = anim_map
-                    .get("effect")
-                    .and_then(Value::as_str)
-                    .map(String::from);
+                let (aid, aname, aeffect) = declared_animation(&obj);
                 if !aid.is_empty() {
                     resolver.declare_animation(aid, sid, lid, akind, aname, aeffect);
                 }
-                obj.insert("animation".to_string(), Value::Object(anim_map));
             }
 
             // Track batch creations, renames, and removals inside `resolver`.
@@ -1245,26 +1446,17 @@ pub fn translate_operations(
                     // Emit any inline `animations: [...]` as follow-up `add_animation` ops.
                     for raw_anim in trailing_animations {
                         if let Value::Object(mut anim_map) = raw_anim {
-                            fix_animation_object(&mut anim_map, &mut fixes);
-                            let aid = anim_map
-                                .get("id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let akind = anim_map
-                                .get("kind")
-                                .and_then(Value::as_str)
-                                .unwrap_or("in")
-                                .to_string();
-                            let aname = anim_map
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let aeffect = anim_map
-                                .get("effect")
-                                .and_then(Value::as_str)
-                                .map(String::from);
+                            let akind = shape_animation_fields(&mut anim_map, &mut fixes).map_err(
+                                |(message, suggestions)| TranslationError {
+                                    index: raw_idx,
+                                    op_type: Some(op_type.clone()),
+                                    message,
+                                    fix_hint: None,
+                                    suggestions,
+                                    example: None,
+                                },
+                            )?;
+                            let (aid, aname, aeffect) = declared_animation(&anim_map);
                             if !aid.is_empty() {
                                 resolver.declare_animation(
                                     aid,
@@ -1275,12 +1467,10 @@ pub fn translate_operations(
                                     aeffect,
                                 );
                             }
-                            out_ops.push(json!({
-                                "type": "add_animation",
-                                "sceneId": sid,
-                                "layerId": lid,
-                                "animation": Value::Object(anim_map),
-                            }));
+                            anim_map.insert("type".to_string(), json!("add_animation"));
+                            anim_map.insert("sceneId".to_string(), json!(sid));
+                            anim_map.insert("layerId".to_string(), json!(lid));
+                            out_ops.push(Value::Object(anim_map));
                         }
                     }
                     continue;
@@ -1335,4 +1525,39 @@ pub fn translate_operations(
         notes,
         reserved_codes: resolver.reserved_codes().clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Shaped = (Map<String, Value>, Result<String, (String, Vec<String>)>);
+
+    fn shaped(fields: Value) -> Shaped {
+        let mut obj = fields.as_object().cloned().expect("an object");
+        let kind = shape_animation_fields(&mut obj, &mut Vec::new());
+        (obj, kind)
+    }
+
+    #[test]
+    fn named_presets_and_effects_are_left_for_the_engine_to_build() {
+        let (op, kind) = shaped(json!({ "preset": "slide-out", "start": "0.5s" }));
+        assert_eq!(kind.as_deref(), Ok("out"));
+        assert_eq!(op["preset"], "preset-slide");
+        assert_eq!(op["mode"], "out");
+        assert_eq!(op["start"], 0.5);
+        assert!(!op.contains_key("animation"));
+
+        let (op, kind) = shaped(json!({ "effect": "glow", "to": { "intensity": 2 } }));
+        assert_eq!(kind.as_deref(), Ok("effect"));
+        assert_eq!(op["parameters"]["intensity"], 2);
+        assert!(!op.contains_key("duration"), "the engine picks the length");
+
+        let (op, kind) = shaped(json!({ "preset": "move", "to": { "x": 10 } }));
+        assert_eq!(kind.as_deref(), Ok("custom"));
+        assert_eq!(op["animation"]["to"]["x"], 10);
+
+        let (_, refused) = shaped(json!({ "preset": "slidee-up" }));
+        assert!(refused.unwrap_err().1.contains(&"slide-up".to_string()));
+    }
 }

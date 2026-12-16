@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kino_agent::chat::ChatRole;
 use kino_agent::check::handle_check;
+use kino_agent::media_import::import_for_project;
 use kino_agent::providers::{
     McpServerSpec, ProviderConfig, ProviderKind, ProviderToolsMode, run_provider_turn,
 };
@@ -668,6 +669,37 @@ impl LiveDesktopBridge {
         });
     }
 
+    /// Brings files into the open video's media, beside the command queue: a long clip that has
+    /// to be converted never holds up a click. `use_now` then asks the agent to use them.
+    pub fn import_files(&self, paths: Vec<PathBuf>, use_now: bool) {
+        let service = Arc::clone(&self.service);
+        let queue = Arc::clone(&self.event_rx);
+        let notify = self.notify_tx.clone();
+        let commands = self.cmd_tx.clone();
+        self.rt.spawn(async move {
+            let Some(project_id) = service.current_project().read() else {
+                let text = "Create or open a video before adding files.".to_string();
+                push_event(&queue, &notify, LiveEvent::ErrorFlash(text));
+                return;
+            };
+            let added = add_files(&service, &project_id, &paths).await;
+            if use_now && !added.files.is_empty() {
+                let _ = commands.send(UiCommand::SendChat {
+                    text: format!("Use these files in this video: {}", added.files.join(", ")),
+                    frame_time: None,
+                });
+            }
+            let event = match added.refusal {
+                Some(refusal) => LiveEvent::ErrorFlash(refusal),
+                None => LiveEvent::StatusFlash(match added.files.len() {
+                    1 => "Added 1 file.".to_string(),
+                    n => format!("Added {n} files."),
+                }),
+            };
+            push_event(&queue, &notify, event);
+        });
+    }
+
     /// Drains all pending `LiveEvent`s accumulated since the last UI wake.
     pub fn drain_events(&self) -> Vec<LiveEvent> {
         let Ok(mut guard) = self.event_rx.lock() else {
@@ -1085,6 +1117,34 @@ fn push_event(
     let _ = notify.send(());
 }
 
+/// What became of files a person gave a video.
+#[derive(Default)]
+struct AddedFiles {
+    /// Each file as an agent needs it: its name and its address in the media library.
+    files: Vec<String>,
+    /// The files that could not be added and why, in one sentence.
+    refusal: Option<String>,
+}
+
+async fn add_files(service: &AgentService, project_id: &str, paths: &[PathBuf]) -> AddedFiles {
+    let mut added = AddedFiles::default();
+    let mut refused = Vec::new();
+    for path in paths {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        match import_for_project(service, path, None, Some(project_id.to_string())).await {
+            Ok(made) => {
+                let address = made.record.src.unwrap_or_default();
+                added.files.push(format!("{name} ({address})"));
+            }
+            Err(error) => refused.push(format!("{name} was not added: {error}")),
+        }
+    }
+    if !refused.is_empty() {
+        added.refusal = Some(refused.join(" "));
+    }
+    added
+}
+
 fn desktop_caller(project_id: Option<String>) -> CallerContext {
     CallerContext {
         channel: "desktop".to_string(),
@@ -1201,14 +1261,6 @@ async fn handle_ui_command(
         } => {
             let (width, height) = parse_aspect_dimensions(&aspect_label);
             let mut full_prompt = combine_prompt(&prompt, starter.as_deref());
-            if !attachments.is_empty() {
-                let list = attachments.join(", ");
-                if full_prompt.is_empty() {
-                    full_prompt = format!("Use attached files: {list}");
-                } else {
-                    full_prompt.push_str(&format!("\nAttached files: {list}"));
-                }
-            }
             let title = derive_project_title(&full_prompt, starter.as_deref());
             let res = service
                 .call(
@@ -1234,6 +1286,23 @@ async fn handle_ui_command(
                         .map(ToString::to_string)
                         .or_else(|| service.current_project().read());
                     let mut flash = format!("Created \"{title}\".");
+                    if let Some(pid) = &pid
+                        && !attachments.is_empty()
+                    {
+                        let paths: Vec<_> = attachments.iter().map(PathBuf::from).collect();
+                        let added = add_files(service, pid, &paths).await;
+                        if let Some(refusal) = added.refusal {
+                            push_event(queue, notify, LiveEvent::ErrorFlash(refusal));
+                        }
+                        if !added.files.is_empty() {
+                            let list = added.files.join(", ");
+                            if full_prompt.is_empty() {
+                                full_prompt = format!("Make a video with these files: {list}");
+                            } else {
+                                full_prompt.push_str(&format!("\nAttached files: {list}"));
+                            }
+                        }
+                    }
                     if let Some(pid) = pid
                         && !full_prompt.is_empty()
                     {
@@ -4683,6 +4752,17 @@ mod tests {
             wait_for_sync_until(&bridge, &mut wake, |p, _| p.layers.len() == 1).await;
         assert_eq!(patch_after_edit.layers[0].name, "Headline");
         assert_eq!(doc_after_edit.expect("doc").scenes[0].layers.len(), 1);
+
+        // A file the person adds joins the video's media; a broken one is refused by name.
+        let (logo, broken) = (temp.path.join("logo.svg"), temp.path.join("bad.png"));
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="6"/>"#;
+        std::fs::write(&logo, svg).unwrap();
+        std::fs::write(&broken, b"no picture").unwrap();
+        bridge.import_files(vec![logo, broken], false);
+        wait_for_sync_until(&bridge, &mut wake, |p, _| {
+            p.media.iter().any(|m| m.name == "logo.svg")
+        })
+        .await;
 
         // 3. Send a frame-pinned chat note.
         bridge.send(UiCommand::SendChat {

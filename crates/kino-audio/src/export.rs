@@ -63,10 +63,7 @@ impl FfmpegAudioExportOptions {
         codec: ExportAudioCodec,
         duration_seconds: f64,
     ) -> Self {
-        let ffmpeg_bin = std::env::var_os("KINO_FFMPEG")
-            .or_else(|| std::env::var_os("OPEN_MOTION_FFMPEG"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("ffmpeg"));
+        let ffmpeg_bin = kino_schema::tools::media_tool("ffmpeg");
         Self {
             ffmpeg_bin,
             codec,

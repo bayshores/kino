@@ -14,6 +14,7 @@ pub mod inspect;
 pub mod inspire;
 pub mod library;
 pub mod look;
+pub mod media_import;
 pub mod notes;
 pub mod project;
 pub mod providers;
@@ -22,6 +23,7 @@ pub mod ready;
 pub mod refs;
 pub mod render;
 pub mod service;
+pub mod stage_media;
 pub mod status;
 pub mod stops;
 pub mod translate;
@@ -230,7 +232,10 @@ impl AgentService {
         {
             return Ok(hit);
         }
+        let mut fonts = kino_text::FontRegistry::with_bundled();
+        stage_media::StageMedia::new(self.media()).register_fonts(&mut fonts, doc);
         let ctx = CheckContext {
+            fonts: Some(&fonts),
             output_fps: doc.fps.map(|f| f.as_f64()).unwrap_or(30.0),
             real_edit: doc.scenes.iter().any(|s| !s.layers.is_empty()),
             ..CheckContext::default()

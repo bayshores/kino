@@ -248,6 +248,14 @@ impl FontRegistry {
         }
     }
 
+    /// Creates a registry that already holds the fonts shipped with kino.
+    pub fn with_bundled() -> Self {
+        let mut registry = Self::new();
+        registry.faces = crate::bundled::bundled_faces().to_vec();
+        registry.version = registry.faces.len() as u64;
+        registry
+    }
+
     /// Monotonically increasing version bumped whenever registered faces change.
     pub fn version(&self) -> u64 {
         self.version
@@ -268,7 +276,18 @@ impl FontRegistry {
         self.faces.iter().map(|f| f.entry.clone()).collect()
     }
 
-    /// Registers a font face from raw `.ttf`/`.otf` bytes.
+    /// Removes the face with this id. Answers whether one was removed.
+    pub fn unregister(&mut self, id: &str) -> bool {
+        let before = self.faces.len();
+        self.faces.retain(|f| f.entry.id != id);
+        let removed = self.faces.len() != before;
+        if removed {
+            self.version += 1;
+        }
+        removed
+    }
+
+    /// Registers a font face from raw `.ttf`, `.otf`, `.woff` or `.woff2` bytes.
     pub fn register_bytes(
         &mut self,
         bytes: Vec<u8>,
@@ -578,10 +597,21 @@ fn matches_family(entry: &FontEntry, family: &str) -> bool {
         .any(|alias| family_key(alias) == target)
 }
 
-fn build_registered_face(
+/// Web fonts (WOFF and WOFF2) are unpacked to plain OpenType; other files pass through.
+fn unpack_web_font(bytes: Vec<u8>) -> Result<Vec<u8>, TextError> {
+    let unpacked = match bytes.get(..4) {
+        Some(b"wOF2") => wuff::decompress_woff2(&bytes),
+        Some(b"wOFF") => wuff::decompress_woff1(&bytes),
+        _ => return Ok(bytes),
+    };
+    unpacked.map_err(|e| TextError::Font(format!("unreadable web font: {e:?}")))
+}
+
+pub(crate) fn build_registered_face(
     bytes: Vec<u8>,
     metadata: FontRegistrationMetadata,
 ) -> Result<RegisteredFace, TextError> {
+    let bytes = unpack_web_font(bytes)?;
     let font =
         FontRef::new(&bytes).map_err(|e| TextError::Font(format!("unsupported font file: {e}")))?;
 

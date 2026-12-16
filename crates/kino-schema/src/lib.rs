@@ -15,6 +15,7 @@ pub mod recording;
 pub mod settings;
 pub mod stage_themes;
 pub mod store;
+pub mod tools;
 pub mod validate;
 
 use serde::{Deserialize, Serialize};

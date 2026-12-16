@@ -23,8 +23,8 @@ use crate::decision::render_decision_with_focus;
 use crate::new_video::render_new_video_with_motion;
 use crate::reference::render_reference;
 use crate::state::{
-    AppState, LayerKind, NewVideoPopover, ReactionKind, StageMode, TogglePlay, UndoTurn,
-    format_short_time, format_timecode,
+    AppState, NewVideoPopover, ReactionKind, StageMode, TogglePlay, UndoTurn, format_short_time,
+    format_timecode,
 };
 use crate::storyboard::render_storyboard_with_draft;
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
@@ -119,6 +119,8 @@ pub struct StageOptions {
     pub redo_popover_t: f32,
     pub new_video_popover_t: f32,
     pub ambient_surface: Option<AnyElement>,
+    /// Told the size the picture is laid out at, so the frame is drawn that sharp.
+    pub frame_size: Rc<Cell<(f32, f32)>>,
     pub on_event: Option<StageEventHandler>,
 }
 
@@ -640,6 +642,7 @@ fn render_video_canvas(
     video_image: Option<Arc<RenderImage>>,
     options: &StageOptions,
 ) -> Div {
+    options.frame_size.set((frame_w, frame_h));
     let mut frame = div()
         .w(px(frame_w))
         .h(px(frame_h))
@@ -665,7 +668,7 @@ fn render_video_canvas(
             .rise(0.0),
         );
     }
-    let stand_in = render_synthetic_preview(state, fonts, frame_w, frame_h, radius);
+    let stand_in = render_waiting_field(radius);
     frame = frame.child(crate::motion::presence(
         "stage-stand-in",
         !has_image,
@@ -722,69 +725,13 @@ fn render_video_canvas(
     frame
 }
 
-/// Quiet stand-in shown until the first real preview frame arrives: the name of what plays at
-/// the playhead, set large on a dark field, with the project name under it.
-fn render_synthetic_preview(
-    state: &AppState,
-    fonts: &BundledFonts,
-    frame_w: f32,
-    frame_h: f32,
-    radius: f32,
-) -> Div {
-    let headline = state
-        .layers
-        .iter()
-        .find(|layer| {
-            !layer.muted
-                && layer.kind == LayerKind::Text
-                && state.playhead_secs >= layer.start_secs
-                && state.playhead_secs <= layer.end_secs
-        })
-        .map(|layer| layer.name.clone())
-        .unwrap_or_else(|| state.project.title.clone());
-    let show_project = headline != state.project.title;
-
-    let title_size = (frame_w * 0.056).clamp(22.0, 54.0);
-    let pad = (frame_w * 0.066).clamp(18.0, 64.0);
-
-    let mut text = div()
-        .max_w(px((frame_w * 0.7).max(200.0)))
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(
-            div()
-                .font_family(fonts.display.clone())
-                .text_size(px(title_size))
-                .line_height(px(title_size * 1.08))
-                .font_weight(FontWeight::EXTRA_BOLD)
-                .text_color(hexa(0xffffffee))
-                .child(headline),
-        );
-    if show_project {
-        text = text.child(
-            div()
-                .text_size(px(Geometry::TEXT_BODY))
-                .text_color(hex(0x8c9bb4))
-                .child(state.project.title.clone()),
-        );
-    }
-
-    div()
-        .size_full()
-        .rounded(px(radius))
-        .bg(linear_gradient(
-            160.0,
-            linear_color_stop(hex(0x121724), 0.0),
-            linear_color_stop(hex(0x07090e), 1.0),
-        ))
-        .px(px(pad))
-        .pb(px((frame_h * 0.12).max(0.0)))
-        .flex()
-        .flex_col()
-        .justify_center()
-        .overflow_hidden()
-        .child(text)
+/// The dark field shown until the first frame of the video is drawn.
+fn render_waiting_field(radius: f32) -> Div {
+    div().size_full().rounded(px(radius)).bg(linear_gradient(
+        160.0,
+        linear_color_stop(hex(0x121724), 0.0),
+        linear_color_stop(hex(0x07090e), 1.0),
+    ))
 }
 
 fn render_grid_overlay() -> Div {

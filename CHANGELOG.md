@@ -13,10 +13,15 @@ The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.0-m
 ### Added
 - The native app updates itself: it finds a new release, downloads and verifies it after a click, and installs it on Restart to update (Settings, Updates, and kino, Check for Updates).
 - `scripts/release-macos-app.sh` builds the signed and notarized release files.
+- The native app and the `kino` command draw text, pictures, clips, GIFs and LUTs, and import media, fonts and LUT files. The app plays the video on its stage, with its sound.
+- Add footage, and files dropped on a video, join the video's media; files given to a new video do too.
+- Exports carry the full sound mix: volume moves, fades, filters and speed changes.
 - Redo (Cmd Shift Z, and Edit, Redo) in the native app, and the standard Mac menus: About, Hide, Window, Help and Full Screen.
 
 ### Fixed
 - The share link the native app copies now opens the shared video.
+- Named animations and effects play as themselves in the native app; they were all plain fades.
+- An export that needs something kino cannot draw or hear stops and names the layer.
 
 ### Changed
 - The Rust crates share one version number, the app's.

@@ -14,7 +14,7 @@ use chrono::Utc;
 use kino_anim::evaluate_scene;
 use kino_audio::{decode_file, extract_waveform_peaks_default};
 use kino_blocks::safe_area;
-use kino_render_gpu::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer, write_still_image};
+use kino_render_gpu::ffmpeg_pipe::{RgbaFrameBuffer, write_still_image};
 use kino_render_gpu::look::{
     BoardRowInput, CheckProxyManager, ComparisonPair, CropRect, LookCanvas, LookTile,
     POSTER_CACHE_BYTES, POSTER_SAMPLES, POSTER_WIDTH, PosterGenerator, ReviewEntry, SHEET_FRAMES,
@@ -23,15 +23,14 @@ use kino_render_gpu::look::{
     compose_zoom, even_times, middle_times, render_single_frame, sheet_times, tile_size,
 };
 use kino_render_gpu::shot_detect::{ShotDetectionOptions, StreamingShotDetector};
-use kino_render_gpu::{
-    CompositorFrameRenderer, FfmpegPipeConfig, GpuCompositor, RenderError, RenderFrameOptions,
-};
-use kino_schema::{Document, LayerType, Paint, Scene};
+use kino_render_gpu::{CompositorFrameRenderer, FfmpegPipeConfig, RenderError, RenderFrameOptions};
+use kino_schema::{Document, LayerType, Scene};
 use kino_store::{CHECK_PROXY_LIMIT_BYTES, CachePruner};
 use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::reactions::reactions_at_time;
+use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// All 18 canonical `look` modes.
@@ -108,60 +107,15 @@ fn select_scene<'a>(doc: &'a Document, input: &Value) -> Result<&'a Scene, Agent
         .ok_or_else(|| AgentError::NotFound("Project has no scenes.".to_string()))
 }
 
-fn parse_solid_rgba(paint: &Paint) -> [u8; 4] {
-    let hex = match paint {
-        Paint::Solid(s) => s.trim().trim_start_matches('#'),
-        _ => "181a20",
-    };
-    if hex.len() == 6
-        && let (Ok(r), Ok(g), Ok(b)) = (
-            u8::from_str_radix(&hex[0..2], 16),
-            u8::from_str_radix(&hex[2..4], 16),
-            u8::from_str_radix(&hex[4..6], 16),
-        )
-    {
-        return [r, g, b, 255];
-    }
-    [24, 26, 32, 255]
-}
-
-/// Fallback frame renderer used only when no GPU adapter is available (headless CI without Metal/Vulkan).
-struct SoftwareFallbackRenderer {
-    bg: [u8; 4],
-    layer_count: usize,
-}
-
-impl FrameRenderer for SoftwareFallbackRenderer {
-    fn render_frame(
-        &mut self,
-        time_secs: f64,
-        width: u32,
-        height: u32,
-    ) -> Result<RgbaFrameBuffer, RenderError> {
-        let mut canvas = LookCanvas::new(width.max(2), height.max(2), self.bg)?;
-        let bar_w =
-            ((width as f64 * (time_secs.fract().max(0.05))) as f32).clamp(4.0, width as f32);
-        canvas.fill_rect(
-            0.0,
-            height.saturating_sub(4) as f32,
-            bar_w,
-            4.0,
-            [0x2e, 0xc4, 0xb6, 0xff],
-        );
-        let label = format!("t={:.2}s ({} layers)", time_secs, self.layer_count);
-        canvas.draw_text(&label, 8, 8, 1, [0xff, 0xff, 0xff, 0xff]);
-        Ok(canvas.into_rgba())
-    }
-}
-
-/// Render a list of `(time_secs)` samples using `GpuCompositor`, falling back cleanly if GPU init fails.
+/// Render a list of `(time_secs)` samples using `GpuCompositor`.
 fn render_times(
+    media: &StageMedia,
     doc: &Document,
     scene: &Scene,
     times: &[f64],
     long_edge: u32,
     transparent: bool,
-) -> Result<(Vec<RgbaFrameBuffer>, u32, u32, bool), RenderError> {
+) -> Result<(Vec<RgbaFrameBuffer>, u32, u32), RenderError> {
     let (w, h, _) = tile_size(scene.width, scene.height, long_edge);
     let opts = RenderFrameOptions {
         fps: doc.fps.map(|r| r.as_f64()).unwrap_or(30.0),
@@ -169,36 +123,14 @@ fn render_times(
         ..RenderFrameOptions::default()
     };
 
-    if let Ok(mut comp) = GpuCompositor::new() {
-        let mut renderer =
-            CompositorFrameRenderer::new(&mut comp, doc, scene.id.clone(), opts, None);
-        let mut frames = Vec::with_capacity(times.len());
-        for &t in times {
-            frames.push(render_single_frame(
-                &mut renderer,
-                t,
-                scene.width,
-                scene.height,
-                long_edge,
-            )?);
-        }
-        return Ok((frames, w, h, true));
-    }
-
-    let bg = if transparent {
-        [0, 0, 0, 0]
-    } else {
-        parse_solid_rgba(&scene.background)
-    };
-    let mut fallback = SoftwareFallbackRenderer {
-        bg,
-        layer_count: scene.layers.len(),
-    };
-    let mut frames = Vec::with_capacity(times.len());
-    for &t in times {
-        frames.push(fallback.render_frame(t, w, h)?);
-    }
-    Ok((frames, w, h, false))
+    let mut comp = media.compositor(doc)?;
+    let mut renderer =
+        CompositorFrameRenderer::new(&mut comp, doc, scene.id.clone(), opts, Some(media));
+    let frames = times
+        .iter()
+        .map(|&t| render_single_frame(&mut renderer, t, scene.width, scene.height, long_edge))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((frames, w, h))
 }
 
 /// The picture of a video in the app's videos list: one 320 px JPEG per project revision in
@@ -230,13 +162,14 @@ pub async fn list_poster(
     let Some(scene) = doc.scenes.first().cloned() else {
         return Ok(None);
     };
+    let media = StageMedia::new(svc.media());
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("kino-list-poster".to_string())
         .spawn(move || {
             lower_thread_priority();
             let times = middle_times(scene.duration.max(0.1), POSTER_SAMPLES);
-            let made = render_times(&doc, &scene, &times, POSTER_WIDTH, false)
+            let made = render_times(&media, &doc, &scene, &times, POSTER_WIDTH, false)
                 .and_then(|(frames, ..)| {
                     let candidates: Vec<(f64, RgbaFrameBuffer)> =
                         times.iter().copied().zip(frames).collect();
@@ -344,8 +277,10 @@ pub async fn handle_look(
     let mode_str = mode.to_string();
     let pid_owned = project_id.clone();
 
+    let media = StageMedia::new(svc.media());
     tokio::task::spawn_blocking(move || {
-        run_visual_look(
+        let mut answer = run_visual_look(
+            &media,
             &data_dir,
             &pid_owned,
             rev,
@@ -355,7 +290,12 @@ pub async fn handle_look(
             is_diff,
             &input_owned,
             state.as_ref(),
-        )
+        )?;
+        let missing = media.problems();
+        if !missing.is_empty() {
+            answer.text = format!("{}\nNot drawn: {}.", answer.text, missing.join("; "));
+        }
+        Ok(answer)
     })
     .await
     .map_err(|e| AgentError::Internal(format!("look worker failed: {e}")))?
@@ -363,6 +303,7 @@ pub async fn handle_look(
 
 #[allow(clippy::too_many_arguments)]
 fn run_visual_look(
+    media: &StageMedia,
     data_dir: &Path,
     project_id: &str,
     rev: u64,
@@ -375,7 +316,8 @@ fn run_visual_look(
 ) -> Result<ToolResponse, AgentError> {
     let dur = scene.duration.max(0.1);
     let at = input
-        .get("at")
+        .get("t")
+        .or_else(|| input.get("at"))
         .or_else(|| input.get("time"))
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
@@ -396,7 +338,7 @@ fn run_visual_look(
                 .unwrap_or(4)
                 .clamp(1, 6);
             let times = sheet_times(dur, count);
-            let (frames, w, h, gpu) = render_times(doc, scene, &times, TILE_LONG_EDGE, false)?;
+            let (frames, w, h) = render_times(media, doc, scene, &times, TILE_LONG_EDGE, false)?;
             let tiles: Vec<LookTile> = frames
                 .into_iter()
                 .zip(times.iter())
@@ -415,7 +357,6 @@ fn run_visual_look(
                     "width": img.width,
                     "height": img.height,
                     "times": times,
-                    "gpu": gpu,
                 }),
                 format!(
                     "Contact sheet ({} frames, {}x{}) saved to {}",
@@ -434,7 +375,7 @@ fn run_visual_look(
                 .map(|v| v as u32)
                 .unwrap_or(ZOOM_EDGE)
                 .clamp(128, 2048);
-            let (frames, _, _, gpu) = render_times(doc, scene, &[at], edge, false)?;
+            let (frames, _, _) = render_times(media, doc, scene, &[at], edge, false)?;
             let img = &frames[0];
             let path = cache_png(data_dir, project_id, "frame", rev, img)?;
             Ok(ToolResponse::ok(
@@ -444,7 +385,6 @@ fn run_visual_look(
                     "path": path,
                     "width": img.width,
                     "height": img.height,
-                    "gpu": gpu,
                 }),
                 format!(
                     "Frame at {:.2}s ({}x{}) saved to {}",
@@ -462,7 +402,7 @@ fn run_visual_look(
                 .map(|v| v as u32)
                 .unwrap_or(ZOOM_EDGE)
                 .clamp(256, 2048);
-            let (frames, _, _, gpu) = render_times(doc, scene, &[at], edge, false)?;
+            let (frames, _, _) = render_times(media, doc, scene, &[at], edge, false)?;
             let frame = &frames[0];
             let crop = if mode == "grid" {
                 CropRect {
@@ -516,7 +456,6 @@ fn run_visual_look(
                     "path": path,
                     "width": img.width,
                     "height": img.height,
-                    "gpu": gpu,
                 }),
                 format!(
                     "{mode} at {:.2}s ({}x{}) saved to {}",
@@ -546,7 +485,7 @@ fn run_visual_look(
                 .unwrap_or(dur)
                 .clamp(from, dur);
             let times = even_times(from, to, count);
-            let (frames, w, h, gpu) = render_times(doc, scene, &times, TILE_LONG_EDGE, false)?;
+            let (frames, w, h) = render_times(media, doc, scene, &times, TILE_LONG_EDGE, false)?;
             let tiles: Vec<LookTile> = frames
                 .into_iter()
                 .zip(times.iter())
@@ -567,7 +506,6 @@ fn run_visual_look(
                     "path": path,
                     "width": img.width,
                     "height": img.height,
-                    "gpu": gpu,
                 }),
                 format!(
                     "{mode} ({} tiles, {:.2}s..{:.2}s) saved to {}",
@@ -591,7 +529,7 @@ fn run_visual_look(
                 .and_then(Value::as_f64)
                 .unwrap_or((dur * 0.5).max(t_a))
                 .clamp(0.0, dur);
-            let (frames, w, h, gpu) = render_times(doc, scene, &[t_a, t_b], VERSUS_EDGE, false)?;
+            let (frames, w, h) = render_times(media, doc, scene, &[t_a, t_b], VERSUS_EDGE, false)?;
             let left = frames[0].clone();
             let right = if is_diff {
                 build_diff_heatmap(&frames[0], &frames[1])?
@@ -622,7 +560,6 @@ fn run_visual_look(
                     "changedPixels": changed,
                     "changedPercent": (pct * 100.0).round() / 100.0,
                     "path": path,
-                    "gpu": gpu,
                 }),
                 format!(
                     "{label} ({t_a:.2}s vs {t_b:.2}s, {pct:.1}% pixels changed) saved to {}",
@@ -638,7 +575,7 @@ fn run_visual_look(
                 .unwrap_or(4)
                 .clamp(1, 8);
             let times = sheet_times(dur, count);
-            let (frames, _, _, gpu) = render_times(doc, scene, &times, 320, false)?;
+            let (frames, _, _) = render_times(media, doc, scene, &times, 320, false)?;
             let rows: Vec<BoardRowInput> = frames
                 .into_iter()
                 .zip(times.iter())
@@ -674,7 +611,6 @@ fn run_visual_look(
                     "path": path,
                     "width": img.width,
                     "height": img.height,
-                    "gpu": gpu,
                 }),
                 format!(
                     "Storyboard ({} rows) saved to {}",
@@ -691,7 +627,7 @@ fn run_visual_look(
                 .unwrap_or(6)
                 .clamp(1, 12);
             let times = sheet_times(dur, count);
-            let (frames, _, _, gpu) = render_times(doc, scene, &times, 640, false)?;
+            let (frames, _, _) = render_times(media, doc, scene, &times, 640, false)?;
             let mut entries = Vec::with_capacity(frames.len());
             let mut digests = Vec::with_capacity(frames.len());
             for (frame, &t) in frames.into_iter().zip(times.iter()) {
@@ -724,7 +660,6 @@ fn run_visual_look(
                     "pages": paths,
                     "times": times,
                     "digests": digests,
-                    "gpu": gpu,
                 }),
                 format!(
                     "Review grid ({} page(s), {} frames) saved.",
@@ -741,7 +676,7 @@ fn run_visual_look(
                 .unwrap_or(8)
                 .clamp(2, 16);
             let times = even_times(0.0, dur, count);
-            let (frames, w, h, gpu) = render_times(doc, scene, &times, TILE_LONG_EDGE, false)?;
+            let (frames, w, h) = render_times(media, doc, scene, &times, TILE_LONG_EDGE, false)?;
             let total_px = (w as usize * h as usize).max(1) as f64;
             let mut deltas = Vec::new();
             let mut tiles = Vec::new();
@@ -768,7 +703,6 @@ fn run_visual_look(
                     "mode": "motion",
                     "deltas": deltas,
                     "path": path,
-                    "gpu": gpu,
                 }),
                 format!(
                     "Motion strip ({} samples) saved to {}",
@@ -778,7 +712,7 @@ fn run_visual_look(
             ))
         }
         "safe" => {
-            let (frames, _, _, gpu) = render_times(doc, scene, &[at], 720, false)?;
+            let (frames, _, _) = render_times(media, doc, scene, &[at], 720, false)?;
             let frame = &frames[0];
             let mut canvas = LookCanvas::dark(frame.width, frame.height)?;
             canvas.draw_rgba(frame, None, 0, 0, frame.width, frame.height)?;
@@ -810,7 +744,6 @@ fn run_visual_look(
                     "at": at,
                     "safeRect": { "x": area.x, "y": area.y, "width": area.width, "height": area.height },
                     "path": path,
-                    "gpu": gpu,
                 }),
                 format!(
                     "Safe-area overlay at {:.2}s saved to {}",
@@ -820,7 +753,7 @@ fn run_visual_look(
             ))
         }
         "alpha" => {
-            let (frames, _, _, gpu) = render_times(doc, scene, &[at], 720, true)?;
+            let (frames, _, _) = render_times(media, doc, scene, &[at], 720, true)?;
             let src = &frames[0];
             let mut out = vec![0u8; src.data.len()];
             let mut opaque_px = 0usize;
@@ -847,7 +780,6 @@ fn run_visual_look(
                     "at": at,
                     "opaquePercent": (coverage * 100.0).round() / 100.0,
                     "path": path,
-                    "gpu": gpu,
                 }),
                 format!(
                     "Alpha matte at {:.2}s ({:.1}% non-transparent) saved to {}",
@@ -858,7 +790,7 @@ fn run_visual_look(
             ))
         }
         "bounds" => {
-            let (frames, _, _, gpu) = render_times(doc, scene, &[at], 720, false)?;
+            let (frames, _, _) = render_times(media, doc, scene, &[at], 720, false)?;
             let frame = &frames[0];
             let sx = frame.width as f32 / scene.width.max(1.0) as f32;
             let sy = frame.height as f32 / scene.height.max(1.0) as f32;
@@ -900,7 +832,6 @@ fn run_visual_look(
                     "at": at,
                     "boxes": boxes,
                     "path": path,
-                    "gpu": gpu,
                 }),
                 format!(
                     "Layer bounds ({} visible) at {:.2}s saved to {}",
@@ -911,7 +842,7 @@ fn run_visual_look(
             ))
         }
         "palette" => {
-            let (frames, _, _, gpu) = render_times(doc, scene, &[at], 320, false)?;
+            let (frames, _, _) = render_times(media, doc, scene, &[at], 320, false)?;
             let swatches = extract_palette(&frames[0], 6);
             let sw_w = 96u32;
             let sw_h = 84u32;
@@ -947,7 +878,6 @@ fn run_visual_look(
                     "at": at,
                     "colors": colors,
                     "path": path,
-                    "gpu": gpu,
                 }),
                 format!(
                     "Extracted {} palette color(s) at {:.2}s -> {}",
@@ -965,7 +895,7 @@ fn run_visual_look(
                 .unwrap_or(16)
                 .clamp(4, 32);
             let times = even_times(0.0, dur, sample_n);
-            let (frames, w, h, gpu) = render_times(doc, scene, &times, 160, false)?;
+            let (frames, w, h) = render_times(media, doc, scene, &times, 160, false)?;
             let mut det = StreamingShotDetector::new(sample_n);
             for (frame, &t) in frames.iter().zip(times.iter()) {
                 let _ = det.push_rgba_frame(t, &frame.data, frame.width, frame.height);
@@ -1009,7 +939,6 @@ fn run_visual_look(
                     "shotCount": result.shots.len(),
                     "shots": result.shots,
                     "path": path,
-                    "gpu": gpu,
                 }),
                 format!(
                     "Detected {} shot(s); overview saved to {}",
@@ -1020,7 +949,7 @@ fn run_visual_look(
         }
         "poster" => {
             let times = middle_times(dur, POSTER_SAMPLES);
-            let (frames, _, _, gpu) = render_times(doc, scene, &times, 320, false)?;
+            let (frames, _, _) = render_times(media, doc, scene, &times, 320, false)?;
             let candidates: Vec<(f64, RgbaFrameBuffer)> =
                 times.iter().copied().zip(frames).collect();
             let pruner = CachePruner::new(data_dir);
@@ -1032,7 +961,6 @@ fn run_visual_look(
                     "mode": "poster",
                     "path": poster_path,
                     "times": times,
-                    "gpu": gpu,
                 }),
                 match &poster_path {
                     Some(p) => format!("Poster saved to {}", p.display()),

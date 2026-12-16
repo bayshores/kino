@@ -330,6 +330,12 @@ pub async fn dispatch_verb(
         }
     }
 
+    // With no kino running, the render runs in this process and would end with it: wait for it.
+    if verb == ToolVerb::Render
+        && let Value::Object(ref mut map) = input
+    {
+        map.insert("wait".to_string(), Value::Bool(true));
+    }
     let data_dir = data_dir_opt
         .map(Path::to_path_buf)
         .unwrap_or_else(default_data_dir);

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use kino_audio::{AudioMixer, MixerTrack, WavSampleFormat, decode_file, stream_mixer_to_wav};
+use kino_audio::{DecodedClipCache, WavSampleFormat, stream_mixer_to_wav};
 use kino_render_gpu::export::{
     ExportCancellation, ExportJob, ExportOptions, ExportOutputFormat, ExportRuntime,
     PlaybackDirection, RenderQualityTier, run_export_job,
@@ -20,16 +20,15 @@ use kino_render_gpu::ffmpeg_pipe::{
     AudioMuxInput, FinishedJobSample, FrameRenderer, RgbaFrameBuffer, SegmentCache, estimate_words,
     render_estimate,
 };
-use kino_render_gpu::look::LookCanvas;
-use kino_render_gpu::{
-    CompositorFrameRenderer, FfmpegPipeConfig, GpuCompositor, RenderError, RenderFrameOptions,
-};
-use kino_schema::{Document, LayerType, Paint, Scene, VideoEncoder, VideoQuality};
+use kino_render_gpu::{CompositorFrameRenderer, FfmpegPipeConfig, RenderError, RenderFrameOptions};
+use kino_schema::{Document, Scene, VideoEncoder, VideoQuality};
 use kino_store::{CachePruner, DraftRenderPruneOptions};
+use kino_text::FontRegistry;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::AgentService;
+use crate::stage_media::{StageMedia, scene_sound};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// All 9 supported `render` output format names.
@@ -212,10 +211,7 @@ async fn action_wait(svc: &AgentService, input: &Value) -> Result<ToolResponse, 
         if let Some(job) = svc.render_jobs().read().await.get(job_id).cloned() {
             let status = job.get("status").and_then(Value::as_str).unwrap_or("");
             if matches!(status, "completed" | "failed" | "cancelled") {
-                return Ok(ToolResponse::ok(
-                    json!({ "job": job }),
-                    format!("Render job {job_id} finished with status {status}."),
-                ));
+                return Ok(ended_job_response(job_id, job));
             }
         } else {
             return Err(AgentError::NotFound(format!(
@@ -483,33 +479,31 @@ async fn action_queue(
             map.insert("startedAt".to_string(), json!(Utc::now().to_rfc3339()));
         }
 
-        // Pre-mix audio layers into a temporary WAV if any video/audio track exists for video formats.
-        let mut temp_audio_wav: Option<PathBuf> = None;
-        let mut job_with_audio = export_job;
-        if job_with_audio.options.format.is_video() {
-            let wav_path = svc_bg
-                .config()
-                .data_dir
-                .join("cache")
-                .join(format!("mix-{job_id_bg}.wav"));
-            if mix_scene_audio(&svc_bg, &scene_clone, &wav_path).unwrap_or(false) {
-                job_with_audio.options.audio = Some(AudioMuxInput {
-                    path: wav_path.clone(),
+        let mut job = export_job;
+        let wav_path = svc_bg
+            .config()
+            .data_dir
+            .join("cache")
+            .join(format!("mix-{job_id_bg}.wav"));
+        let wav_for_job = wav_path.clone();
+        let svc_job = svc_bg.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let media = StageMedia::new(svc_job.media());
+            if job.options.format.is_video()
+                && mix_scene_audio(&svc_job, &scene_clone, &wav_for_job)
+                    .map_err(|e| RenderError::Render(e.to_string()))?
+            {
+                job.options.audio = Some(AudioMuxInput {
+                    path: wav_for_job,
                     bitrate_kbps: 192,
                 });
-                temp_audio_wav = Some(wav_path);
             }
-        }
-
-        let result =
-            tokio::task::spawn_blocking(move || execute_export_job(&job_with_audio, &scene_clone))
-                .await
-                .map_err(|e| RenderError::Render(format!("render worker panicked: {e}")))
-                .and_then(|r| r);
-
-        if let Some(wav) = temp_audio_wav {
-            let _ = fs::remove_file(wav);
-        }
+            execute_export_job(&job, &media)
+        })
+        .await
+        .map_err(|e| RenderError::Render(format!("render worker panicked: {e}")))
+        .and_then(|r| r);
+        let _ = fs::remove_file(wav_path);
 
         let finished_ms = Utc::now().timestamp_millis().max(0) as u64;
         match result {
@@ -576,16 +570,8 @@ async fn action_queue(
     if wait_now {
         let _ = handle.await;
         let final_job = svc.render_jobs().read().await.get(&job_id).cloned();
-        let st = final_job
-            .as_ref()
-            .and_then(|j| j.get("status"))
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
-        return Ok(ToolResponse::ok(
-            json!({ "job": final_job }),
-            format!("Render job {job_id} ({format_label}) finished: {st}."),
-        )
-        .with_events(vec![queued_event]));
+        let reply = ended_job_response(&job_id, final_job.unwrap_or_default());
+        return Ok(reply.with_events(vec![queued_event]));
     }
 
     Ok(ToolResponse::ok(
@@ -603,36 +589,41 @@ async fn action_queue(
     .with_events(vec![queued_event]))
 }
 
-struct FallbackExportRenderer {
-    bg: [u8; 4],
+/// Draws an export's frames and stops at the first one with a picture, clip or font missing: a
+/// finished file never has a silent hole in it.
+struct CompleteFrames<'a> {
+    inner: CompositorFrameRenderer<'a>,
+    media: &'a StageMedia,
 }
 
-impl FrameRenderer for FallbackExportRenderer {
+impl FrameRenderer for CompleteFrames<'_> {
     fn render_frame(
         &mut self,
         time_secs: f64,
         width: u32,
         height: u32,
     ) -> Result<RgbaFrameBuffer, RenderError> {
-        let mut canvas = LookCanvas::new(width.max(2), height.max(2), self.bg)?;
-        canvas.draw_text(
-            &format!("t={time_secs:.2}s"),
-            8,
-            8,
-            1,
-            [0xff, 0xff, 0xff, 0xff],
-        );
-        Ok(canvas.into_rgba())
+        let frame = self.inner.render_frame(time_secs, width, height)?;
+        let missing = self.media.problems();
+        if missing.is_empty() {
+            return Ok(frame);
+        }
+        Err(RenderError::Render(format!(
+            "the video needs something kino cannot draw: {}",
+            missing.join("; ")
+        )))
     }
 }
 
 fn execute_export_job(
     job: &ExportJob,
-    scene: &Scene,
+    media: &StageMedia,
 ) -> Result<kino_render_gpu::export::ExportArtifact, RenderError> {
+    let mut fonts = FontRegistry::with_bundled();
+    media.register_fonts(&mut fonts, &job.document);
     let runtime = ExportRuntime {
         ffmpeg: FfmpegPipeConfig::default(),
-        fonts: None,
+        fonts: Some(&fonts),
         lottie_images: HashMap::new(),
     };
     let opts = RenderFrameOptions {
@@ -641,76 +632,50 @@ fn execute_export_job(
         ..RenderFrameOptions::default()
     };
 
-    if let Ok(mut comp) = GpuCompositor::new() {
-        let mut renderer = CompositorFrameRenderer::new(
+    let mut comp = media.compositor(&job.document)?;
+    let mut renderer = CompleteFrames {
+        inner: CompositorFrameRenderer::new(
             &mut comp,
             &job.document,
             job.scene_id.clone(),
             opts,
-            None,
-        );
-        return run_export_job(job, &runtime, &mut renderer);
-    }
-
-    let bg = match &scene.background {
-        Paint::Solid(s) if s.len() == 7 && s.starts_with('#') => {
-            let r = u8::from_str_radix(&s[1..3], 16).unwrap_or(20);
-            let g = u8::from_str_radix(&s[3..5], 16).unwrap_or(22);
-            let b = u8::from_str_radix(&s[5..7], 16).unwrap_or(28);
-            [r, g, b, 255]
-        }
-        _ => [20, 22, 28, 255],
+            Some(media),
+        ),
+        media,
     };
-    let mut fallback = FallbackExportRenderer { bg };
-    run_export_job(job, &runtime, &mut fallback)
+    run_export_job(job, &runtime, &mut renderer)
 }
 
-fn mix_scene_audio(svc: &AgentService, scene: &Scene, wav_out: &Path) -> Result<bool, AgentError> {
-    let mut mixer = AudioMixer::default_48k();
-    let mut added = 0usize;
-
-    for layer in &scene.layers {
-        if !layer.visible || layer.volume <= 0.001 || layer.src.is_empty() {
-            continue;
+/// The answer for a job that has ended: where the file is, or why there is none.
+fn ended_job_response(job_id: &str, job: Value) -> ToolResponse {
+    let field = |key: &str| job.get(key).and_then(Value::as_str).unwrap_or("");
+    match field("status") {
+        "completed" => {
+            let path = job["artifact"]["outputPath"].as_str().unwrap_or("");
+            let text = format!("Rendered {path} (job {job_id}).");
+            ToolResponse::ok(json!({ "job": job }), text)
         }
-        if !matches!(layer.layer_type, LayerType::Audio | LayerType::Video) {
-            continue;
+        "failed" => {
+            let text = format!("Render {job_id} failed: {}", field("error"));
+            let mut reply = ToolResponse::error("render_failed", text);
+            reply.data["job"] = job;
+            reply
         }
-        let path = kino_store::parse_media_source(&layer.src)
-            .map(|p| svc.media().media_path(&p.id))
-            .filter(|p| p.is_file())
-            .or_else(|| {
-                let p = PathBuf::from(&layer.src);
-                p.is_file().then_some(p)
-            });
-        let Some(file_path) = path else {
-            continue;
-        };
-        let Ok(stereo) = decode_file(&file_path, Some(48_000)) else {
-            continue;
-        };
-        let mut track = MixerTrack::new(layer.name.clone(), Arc::new(stereo));
-        track.start_seconds = if layer.media_start.is_finite() {
-            layer.media_start.max(0.0)
-        } else {
-            0.0
-        };
-        track.offset_seconds = if layer.media_offset.is_finite() {
-            layer.media_offset.max(0.0)
-        } else {
-            0.0
-        };
-        if layer.media_duration.is_finite() && layer.media_duration > 0.0 {
-            track.duration_seconds = layer.media_duration;
+        status => {
+            let text = format!("Render {job_id}: {status}.");
+            ToolResponse::ok(json!({ "job": job }), text)
         }
-        track.volume = layer.volume;
-        track.speed = layer.media_speed.unwrap_or(1.0).max(0.1);
-        track.reverse = layer.media_reverse.unwrap_or(false);
-        mixer.add_track(track);
-        added += 1;
     }
+}
 
-    if added == 0 {
+/// Mix the scene's sound into `wav_out`. `false`: the scene has no sound.
+fn mix_scene_audio(svc: &AgentService, scene: &Scene, wav_out: &Path) -> Result<bool, AgentError> {
+    let mix = scene_sound(svc.media(), scene, &DecodedClipCache::default_budget());
+    if !mix.problems.is_empty() {
+        return Err(AgentError::Internal(mix.problems.join("; ")));
+    }
+    let mut mixer = mix.mixer;
+    if mixer.tracks().is_empty() {
         return Ok(false);
     }
 

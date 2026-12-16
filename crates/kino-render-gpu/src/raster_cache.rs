@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
+use image::ImageDecoder;
 use kino_anim::{RenderNode, RenderNodeKind};
 use kino_geom::paint::parse_css_color;
 use kino_geom::path::{Contour, parse_path};
@@ -36,8 +38,9 @@ pub const MAX_LAYER_TEXTURE_DIM: u32 = 4096;
 pub struct ExternalRgbaFrame {
     pub width: u32,
     pub height: u32,
-    /// Interleaved RGBA8 bytes (`width * height * 4`).
-    pub rgba: Vec<u8>,
+    /// Interleaved RGBA8 bytes (`width * height * 4`), shared: a frame that is already on the
+    /// GPU is passed along every draw without copying its pixels.
+    pub rgba: Arc<Vec<u8>>,
     /// True if `rgba` is already premultiplied by alpha.
     pub premultiplied: bool,
     /// Optional cache tag (e.g. frame number or hash) to avoid redundant uploads.
@@ -169,8 +172,15 @@ impl ExternalLayerSource for MemoryLayerSource {
 /// Decodes PNG, JPEG, or WebP bytes into premultiplied sRGB RGBA8.
 /// Handles ICC profile detection and normalizes straight RGBA to premultiplied RGBA.
 pub fn decode_image_to_rgba(bytes: &[u8]) -> Result<ExternalRgbaFrame, RenderError> {
-    let img = image::load_from_memory(bytes)
-        .map_err(|e| RenderError::Render(format!("image decode failed: {e}")))?;
+    let failed = |e: image::ImageError| RenderError::Render(format!("image decode failed: {e}"));
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_decoder()
+        .map_err(failed)?;
+    // A phone photo is stored sideways with a note that says which way is up.
+    let upright = decoder.orientation().map_err(failed)?;
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(failed)?;
+    img.apply_orientation(upright);
     let rgba_img = img.to_rgba8();
     let (width, height) = rgba_img.dimensions();
     let raw = rgba_img.into_raw();
@@ -189,7 +199,7 @@ pub fn decode_image_to_rgba(bytes: &[u8]) -> Result<ExternalRgbaFrame, RenderErr
     Ok(ExternalRgbaFrame {
         width,
         height,
-        rgba: premul,
+        rgba: Arc::new(premul),
         premultiplied: true,
         content_hash: hasher.finish(),
     })
@@ -227,7 +237,7 @@ pub fn rasterize_svg_markup(
     Ok(ExternalRgbaFrame {
         width: w,
         height: h,
-        rgba: pixmap.take(),
+        rgba: Arc::new(pixmap.take()),
         premultiplied: true,
         content_hash: hasher.finish(),
     })
@@ -542,7 +552,7 @@ fn rasterize_node(
             return Ok(RasterizedLayer {
                 width: ext.width,
                 height: ext.height,
-                rgba: ext.rgba,
+                rgba: Arc::unwrap_or_clone(ext.rgba),
                 pad_x: 0.0,
                 pad_y: 0.0,
                 scale: ext.width as f32 / local_w,
@@ -718,7 +728,7 @@ fn rasterize_media_with_decorations(
     let local_h = node.transform.height.max(1.0) as f32;
 
     // Build source pixmap (premultiplied).
-    let mut src_bytes = ext.rgba;
+    let mut src_bytes = Arc::unwrap_or_clone(ext.rgba);
     if !ext.premultiplied {
         for px in src_bytes.as_chunks_mut::<4>().0 {
             let a = px[3] as u16;
@@ -1173,7 +1183,8 @@ fn draw_text_layer(
                         if let Ok(decoded) = decode_image_to_rgba(png)
                             && let Some(sz) =
                                 tiny_skia::IntSize::from_wh(decoded.width, decoded.height)
-                            && let Some(pm) = Pixmap::from_vec(decoded.rgba, sz)
+                            && let Some(pm) =
+                                Pixmap::from_vec(Arc::unwrap_or_clone(decoded.rgba), sz)
                         {
                             let gx = (glyph.x + *x) as f32;
                             let gy = (glyph.y + *y) as f32;
@@ -1206,7 +1217,8 @@ fn draw_text_layer(
                         if let Ok(decoded) = rasterize_svg_markup(svg_markup, rw, rh)
                             && let Some(sz) =
                                 tiny_skia::IntSize::from_wh(decoded.width, decoded.height)
-                            && let Some(pm) = Pixmap::from_vec(decoded.rgba, sz)
+                            && let Some(pm) =
+                                Pixmap::from_vec(Arc::unwrap_or_clone(decoded.rgba), sz)
                         {
                             let gx = (glyph.x + *x) as f32;
                             let gy = (glyph.y + *y) as f32;

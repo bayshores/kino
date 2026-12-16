@@ -1404,7 +1404,7 @@ impl PosterGenerator {
                 height: None,
                 start_secs: Some(t),
                 max_frames: Some(1),
-                fps: None,
+                ..PipeDecodeOptions::default()
             };
             if let Ok(mut dec) = FfmpegPipeDecoder::open(config, &video_path, &opts)
                 && let Ok(Some(frame)) = dec.read_next_frame()

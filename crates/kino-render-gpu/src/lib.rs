@@ -12,6 +12,7 @@ pub mod compositor;
 pub mod effects_gpu;
 pub mod export;
 pub mod ffmpeg_pipe;
+pub mod fit;
 pub mod gif_codec;
 pub mod gpu_context;
 pub mod look;
@@ -56,8 +57,8 @@ pub struct FfmpegPipeConfig {
 impl Default for FfmpegPipeConfig {
     fn default() -> Self {
         Self {
-            ffmpeg_path: PathBuf::from("ffmpeg"),
-            ffprobe_path: PathBuf::from("ffprobe"),
+            ffmpeg_path: kino_schema::tools::media_tool("ffmpeg"),
+            ffprobe_path: kino_schema::tools::media_tool("ffprobe"),
             prefer_videotoolbox: cfg!(target_os = "macos"),
         }
     }

@@ -11,6 +11,7 @@ use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use kino_agent::{AgentService, ServiceConfig};
+use kino_render_gpu::zip_export::encode_rgba_png;
 use kino_store::{AccessRole, read_runtime_file};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -624,7 +625,7 @@ async fn media_upload_and_range_serving() {
     let (_dir, service) = temp_service();
     let app = build_router(service, loopback_config(None));
 
-    let payload = b"0123456789abcdefghijklmnopqrstuvwxyz".to_vec();
+    let payload = encode_rgba_png(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255], true).unwrap();
     let up = app
         .clone()
         .oneshot(
@@ -671,9 +672,9 @@ async fn media_upload_and_range_serving() {
     assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(
         partial.headers().get(header::CONTENT_RANGE).unwrap(),
-        "bytes 10-15/36"
+        &format!("bytes 10-15/{}", payload.len())
     );
-    assert_eq!(read_bytes(partial).await, b"abcdef");
+    assert_eq!(read_bytes(partial).await, payload[10..=15]);
 
     // Out-of-bounds Range 416
     let oob = app

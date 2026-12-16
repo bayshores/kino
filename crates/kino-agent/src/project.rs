@@ -3,7 +3,7 @@
 //! `export`, `import`, and `settings` (including `appearance` and `stageThemeId`).
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kino_blocks::dimensions_for_format;
 use kino_schema::{
@@ -13,6 +13,7 @@ use kino_schema::{
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::media_import::{import_for_project, imported_text};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 const PROJECT_ACTIONS: [&str; 9] = [
@@ -71,7 +72,7 @@ pub async fn handle_project(
         "duplicate" => action_duplicate(svc, input, caller).await,
         "delete" | "archive" | "trash" => action_delete(svc, input, caller).await,
         "export" => action_export(svc, input, caller).await,
-        "import" => action_import(svc, input).await,
+        "import" => action_import(svc, input, caller).await,
         "settings" => action_settings(svc, input).await,
         other => {
             let suggestion = closest_action(other)
@@ -476,7 +477,49 @@ async fn action_export(
     ))
 }
 
-async fn action_import(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {
+/// `import {file}`: a kino project file opens as a new project, anything else joins the media
+/// library and belongs to the project it was imported for.
+async fn import_media(
+    svc: &AgentService,
+    input: &Value,
+    file: &str,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    if !Path::new(file).is_absolute() {
+        return Err(AgentError::InvalidInput(format!(
+            "\"{file}\" is not a file on this Mac. Give the file's full path, starting with /."
+        )));
+    }
+    let project_id = resolve_project_id(svc, input, caller).ok();
+    if let Some(id) = &project_id
+        && svc.store().get_project_readonly(id).await?.is_none()
+    {
+        return Err(AgentError::NotFound(format!("Project \"{id}\" not found.")));
+    }
+    let name = input.get("name").and_then(Value::as_str);
+    let made = import_for_project(svc, Path::new(file), name, project_id.clone()).await?;
+    let event = json!({
+        "type": "media_imported",
+        "projectId": project_id,
+        "media": &made.record,
+    });
+    Ok(
+        ToolResponse::ok(json!({ "media": &made.record }), imported_text(&made))
+            .with_events(vec![event]),
+    )
+}
+
+fn is_project_file(file: &str) -> bool {
+    Path::new(file).extension().is_some_and(|ending| {
+        ending.eq_ignore_ascii_case("json") || ending.eq_ignore_ascii_case("motion")
+    })
+}
+
+async fn action_import(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
     let raw_doc: Value = if let Some(doc_val) = input.get("document") {
         doc_val.clone()
     } else if let Some(path_str) = input
@@ -486,6 +529,9 @@ async fn action_import(svc: &AgentService, input: &Value) -> Result<ToolResponse
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        if !is_project_file(path_str) {
+            return import_media(svc, input, path_str, caller).await;
+        }
         let text = fs::read_to_string(path_str)?;
         let parsed: Value = serde_json::from_str(&text)
             .map_err(|e| AgentError::InvalidInput(format!("Invalid JSON in {path_str}: {e}")))?;

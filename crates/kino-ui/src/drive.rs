@@ -177,8 +177,7 @@ pub fn drive_workspace_with(
                 }
             }
             DriveStep::Wait(ms) => {
-                sleep(Duration::from_millis(*ms));
-                draw(&mut cx, window)?;
+                pass(&mut cx, window, *ms)?;
             }
             DriveStep::Shot(name) => {
                 written.push(save(&mut cx, window, out_dir, name)?);
@@ -195,7 +194,7 @@ pub fn drive_workspace_with(
                 let mut held = Vec::new();
                 for frame in 0..*frames {
                     if frame > 0 {
-                        sleep(Duration::from_millis(*every_ms));
+                        pass(&mut cx, window, *every_ms)?;
                     }
                     draw(&mut cx, window)?;
                     let at_ms = began.elapsed().as_millis();
@@ -267,6 +266,22 @@ fn press(
     })
     .map_err(|err| format!("send key: {err}"))?;
     draw(cx, window)
+}
+
+/// Lets `ms` go by as it does in a real window: timers fire and the window is drawn 60 times a
+/// second, so a playing video moves on.
+fn pass(cx: &mut HeadlessAppContext, window: AnyWindowHandle, ms: u64) -> Result<(), String> {
+    let began = Instant::now();
+    let whole = Duration::from_millis(ms);
+    let mut told = Duration::ZERO;
+    while told < whole {
+        sleep(Duration::from_millis(16).min(whole.saturating_sub(began.elapsed())));
+        let gone = began.elapsed().min(whole);
+        cx.advance_clock(gone - told);
+        told = gone;
+        draw(cx, window)?;
+    }
+    Ok(())
 }
 
 fn draw(cx: &mut HeadlessAppContext, window: AnyWindowHandle) -> Result<(), String> {

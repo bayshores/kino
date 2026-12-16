@@ -13,7 +13,9 @@
 //!   compact shot strip on Medium windows (`720..1159px`).
 
 use std::cell::Cell;
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -24,8 +26,8 @@ use gpui::{
 use image::{Frame, RgbaImage};
 use kino_agent::AgentService;
 use kino_platform::{AmbientLoopPlayer, VideoSurfaceProvider};
-use kino_render_gpu::{GpuCompositor, RenderFrameOptions};
 use kino_schema::Document;
+use kino_store::MediaLibrary;
 use smallvec::smallvec;
 use tokio::sync::mpsc;
 
@@ -46,6 +48,8 @@ use crate::settings::{SettingsEvent, render_settings_with};
 use crate::stage::{
     StageEvent, StageEventHandler, StageOptions, TRANSPORT_BELOW_H, render_stage_with_options,
 };
+use crate::stage_frames::{FrameAsk, StageFrame, StagePainter, draw_size};
+use crate::stage_sound::{SoundClock, StageSound};
 use crate::state::{
     AboutKino, HideApp, HideOtherApps, MinimizeWindow, OpenProjectPage, OpenReleaseNotes, RedoTurn,
     ShowAllApps, ToggleFullScreen, ZoomWindow,
@@ -110,6 +114,9 @@ pub fn register_workspace_keybindings(cx: &mut App) {
     ]);
 }
 
+/// How long the picture waits for the sound to start before it plays on without it.
+const SOUND_START_SECS: f64 = 1.0;
+
 /// Top-level GPUI workspace view hosting Topbar, Morphing Stage, 3-View Drawer,
 /// TimelineDock, StatusBar, Secondary Screens, and Overlays.
 pub struct KinoWorkspaceView {
@@ -138,8 +145,24 @@ pub struct KinoWorkspaceView {
     selected_starter: Option<String>,
     edition_click_streak: Vec<Instant>,
     konami_keys: Vec<String>,
-    active_document: Option<Document>,
-    compositor: Option<Arc<Mutex<GpuCompositor>>>,
+    active_document: Option<Arc<Document>>,
+    /// Counts the documents set so far, so a changed one is drawn and mixed again.
+    document_count: u64,
+    /// Draws the stage's frames (see `stage_frames`); `None` without an engine behind the window.
+    painter: Option<StagePainter>,
+    frame_task: Option<Task<()>>,
+    /// The frame asked for last: document count, frame number and drawn size.
+    last_ask: Option<(u64, u64, (u32, u32))>,
+    /// Pictures no longer shown, given back to the graphics chip with the next frame.
+    retired_images: Vec<Arc<RenderImage>>,
+    /// The size the stage last laid the picture out at, and the screen's pixels per point.
+    stage_frame_size: Rc<Cell<(f32, f32)>>,
+    stage_scale: f32,
+    /// Plays the video's sound; `None` in headless runs.
+    sound: Option<StageSound>,
+    sound_document: u64,
+    /// Seconds the picture has waited for the sound to start.
+    sound_wait: f64,
     live_bridge: Option<LiveDesktopBridge>,
     live_ambient_enabled: bool,
     ambient_player: Option<AmbientLoopPlayer>,
@@ -219,12 +242,6 @@ impl KinoWorkspaceView {
         agent_service: Option<Arc<AgentService>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let video_image = if state.stage_mode != StageMode::NewVideo {
-            Some(build_synthetic_preview_image(&state, 640, 360))
-        } else {
-            None
-        };
-
         let (signal_tx, mut signal_rx) = mpsc::unbounded_channel::<ShellSignal>();
         let signal_task = cx.spawn(async move |weak, cx| {
             while let Some(signal) = signal_rx.recv().await {
@@ -269,7 +286,7 @@ impl KinoWorkspaceView {
 
         Self {
             state,
-            video_image,
+            video_image: None,
             agent_service,
             fonts,
             focus_handle: cx.focus_handle(),
@@ -294,7 +311,16 @@ impl KinoWorkspaceView {
             edition_click_streak: Vec::new(),
             konami_keys: Vec::new(),
             active_document: None,
-            compositor: None,
+            document_count: 0,
+            painter: None,
+            frame_task: None,
+            last_ask: None,
+            retired_images: Vec::new(),
+            stage_frame_size: Rc::default(),
+            stage_scale: 1.0,
+            sound: None,
+            sound_document: 0,
+            sound_wait: 0.0,
             live_bridge: None,
             live_ambient_enabled: false,
             ambient_player: None,
@@ -379,6 +405,7 @@ impl KinoWorkspaceView {
     pub fn attach_live_bridge(&mut self, bridge: LiveDesktopBridge, cx: &mut Context<Self>) {
         self.live_bridge = Some(bridge.clone());
         self.settings_rev.set(0);
+        self.start_stage((**bridge.service().media()).clone(), cx);
         self.live_ambient_enabled = true;
         self.drain_live_events(cx);
         self.sync_ambient_player(cx);
@@ -554,6 +581,13 @@ impl KinoWorkspaceView {
         .detach();
     }
 
+    fn add_files(&mut self, paths: Vec<PathBuf>, use_now: bool) {
+        if let Some(bridge) = &self.live_bridge {
+            bridge.import_files(paths, use_now);
+            self.state.status_flash = Some("Adding files.".to_string());
+        }
+    }
+
     fn open_native_project_files_dialog(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -566,16 +600,7 @@ impl KinoWorkspaceView {
                 && !paths.is_empty()
             {
                 let _ = weak.update(cx, |this, cx| {
-                    let list: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
-                    let count = list.len();
-                    this.send_bridge_cmd(UiCommand::SendChat {
-                        text: format!("Add these files to the project: {}", list.join(", ")),
-                        frame_time: None,
-                    });
-                    this.state.status_flash = Some(format!(
-                        "Added {count} {} to this project.",
-                        if count == 1 { "file" } else { "files" }
-                    ));
+                    this.add_files(paths, false);
                     cx.notify();
                 });
             }
@@ -624,8 +649,6 @@ impl KinoWorkspaceView {
                     kino_platform::set_dock_badge((needs_count > 0).then_some(needs_count));
                     if let Some(doc) = active_document {
                         self.set_active_document(doc);
-                    } else {
-                        self.refresh_preview_frame();
                     }
                     self.sync_ambient_player(cx);
                     self.sync_playback_loop(cx);
@@ -661,50 +684,149 @@ impl KinoWorkspaceView {
         }
     }
 
-    /// Lazily initializes and reuses a single Metal `GpuCompositor` for the lifetime of this window.
-    fn get_or_init_compositor(&mut self) -> Option<Arc<Mutex<GpuCompositor>>> {
-        if self.compositor.is_none()
-            && let Ok(comp) = GpuCompositor::new()
-        {
-            self.compositor = Some(Arc::new(Mutex::new(comp)));
-        }
-        self.compositor.clone()
+    /// Starts the thread that draws the stage, on the media of `library`.
+    fn start_stage(&mut self, library: MediaLibrary, cx: &mut Context<Self>) {
+        let (painter, mut frames) = StagePainter::start(library);
+        self.painter = Some(painter);
+        self.last_ask = None;
+        self.frame_task = Some(cx.spawn(async move |weak, cx| {
+            while let Some(frame) = frames.recv().await {
+                let alive = weak.update(cx, |this, cx| {
+                    this.take_stage_frame(frame, cx);
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
-    /// Attaches a live `kino_schema::Document` and renders its current preview frame on the
-    /// persistent Metal `GpuCompositor`.
+    fn take_stage_frame(&mut self, frame: StageFrame, cx: &mut Context<Self>) {
+        match frame {
+            StageFrame::Drawn { image, project_id } => {
+                let shown = self.active_document.as_ref().map(|doc| doc.id.as_str());
+                if shown == Some(project_id.as_str()) {
+                    self.retired_images.extend(self.video_image.replace(image));
+                }
+                // Each picture takes graphics memory until it is given back.
+                for old in self.retired_images.drain(..) {
+                    cx.drop_image(old, None);
+                }
+            }
+            StageFrame::Problem(problem) => self.state.status_flash = Some(problem),
+        }
+    }
+
+    /// Lets this window play the video's sound. Only the app's own window calls this: headless
+    /// runs stay silent.
+    pub fn turn_on_sound(&mut self) {
+        if let Some(bridge) = &self.live_bridge {
+            self.sound = StageSound::start((**bridge.service().media()).clone());
+            self.sound_document = 0;
+        }
+    }
+
+    /// The document the stage shows. The same document again changes nothing.
     pub fn set_active_document(&mut self, doc: Document) {
-        let preview = self.render_doc_on_persistent_gpu(&doc, self.state.playhead_secs, 640, 360);
-        self.active_document = Some(doc);
-        if let Some(img) = preview {
-            self.video_image = Some(img);
-        }
-    }
-
-    fn render_doc_on_persistent_gpu(
-        &mut self,
-        doc: &Document,
-        time_secs: f64,
-        width: u32,
-        height: u32,
-    ) -> Option<Arc<RenderImage>> {
-        let compositor = self.get_or_init_compositor()?;
-        let mut guard = compositor.lock().ok()?;
-        render_document_preview_with_compositor(&mut guard, doc, time_secs, width, height)
-    }
-
-    /// Re-renders the active GPU preview frame at the current `playhead_secs` (or refreshes
-    /// the deterministic synthetic preview when no live document is attached).
-    pub fn refresh_preview_frame(&mut self) {
-        if let Some(doc) = self.active_document.clone()
-            && let Some(img) =
-                self.render_doc_on_persistent_gpu(&doc, self.state.playhead_secs, 640, 360)
-        {
-            self.video_image = Some(img);
+        if self.active_document.as_deref() == Some(&doc) {
             return;
         }
-        if self.state.stage_mode != StageMode::NewVideo {
-            self.video_image = Some(build_synthetic_preview_image(&self.state, 640, 360));
+        if self
+            .active_document
+            .as_ref()
+            .is_none_or(|old| old.id != doc.id)
+        {
+            self.retired_images.extend(self.video_image.take());
+        }
+        self.active_document = Some(Arc::new(doc));
+        self.document_count += 1;
+    }
+
+    /// Asks for the frame at the playhead, at the size the stage shows it, unless it is the one
+    /// asked for last. Called on every draw of the window, so nothing else has to remember to.
+    fn refresh_preview_frame(&mut self) {
+        let Some(document) = self.active_document.clone() else {
+            return;
+        };
+        let shown_height = self.stage_frame_size.get().1 * self.stage_scale;
+        if !self.video_on_screen() || shown_height < 1.0 {
+            return;
+        }
+        if let Some(sound) = &mut self.sound
+            && self.sound_document != self.document_count
+        {
+            self.sound_document = self.document_count;
+            sound.set_document(&document);
+        }
+        let Some(painter) = &self.painter else {
+            return;
+        };
+        let Some(scene) = document.scenes.first() else {
+            return;
+        };
+        let fps = document.fps.map_or(30.0, |fps| fps.as_f64()).max(1.0);
+        let last = (scene.duration * fps).ceil() - 1.0;
+        let frame = (self.state.playhead_secs * fps + 1e-3)
+            .floor()
+            .min(last)
+            .max(0.0);
+        let size = draw_size(scene.width as u32, scene.height as u32, shown_height);
+        let ask = (self.document_count, frame as u64, size);
+        if self.last_ask == Some(ask) {
+            return;
+        }
+        self.last_ask = Some(ask);
+        painter.ask(FrameAsk {
+            time_secs: frame / fps,
+            document,
+            shown_height,
+        });
+    }
+
+    fn end_playback(&mut self) {
+        if self.playback_task.take().is_some()
+            && let Some(sound) = &self.sound
+        {
+            sound.pause();
+        }
+    }
+
+    /// The playhead's next place while the video plays. The sound's clock leads when there is
+    /// sound; without it, or while it takes long to start, the picture keeps its own time.
+    fn next_playhead(&mut self, dt: f64) -> f64 {
+        let now = self.state.playhead_secs;
+        let Some(sound) = &self.sound else {
+            return now + dt;
+        };
+        if let Some(problem) = sound.take_problems().pop() {
+            self.state.status_flash = Some(problem);
+        }
+        match sound.clock() {
+            SoundClock::Silent => now + dt,
+            SoundClock::Ready => {
+                sound.play(now);
+                self.sound_wait = 0.0;
+                now
+            }
+            SoundClock::Busy => {
+                self.sound_wait += dt;
+                if self.sound_wait > SOUND_START_SECS {
+                    now + dt
+                } else {
+                    now
+                }
+            }
+            SoundClock::At(_) if self.sound_wait > SOUND_START_SECS => {
+                // The picture went on without the sound: bring the sound to it.
+                sound.seek(now + dt);
+                self.sound_wait = 0.0;
+                now + dt
+            }
+            SoundClock::At(at) => {
+                self.sound_wait = 0.0;
+                at
+            }
         }
     }
 
@@ -716,7 +838,7 @@ impl KinoWorkspaceView {
         let ref_playing = self.state.stage_mode == StageMode::Reference
             && self.state.reference.as_ref().is_some_and(|r| r.playing);
         if !self.state.playing && !ref_playing {
-            self.playback_task = None;
+            self.end_playback();
             return;
         }
         if self.playback_task.is_some() {
@@ -736,8 +858,10 @@ impl KinoWorkspaceView {
                     .update(cx, |this, cx| {
                         let ref_active = this.state.stage_mode == StageMode::Reference
                             && this.state.reference.as_ref().is_some_and(|r| r.playing);
+                        // Another screen covers the video: it must not sound on behind it.
+                        this.state.playing &= this.video_on_screen();
                         if !this.state.playing && !ref_active {
-                            this.playback_task = None;
+                            this.end_playback();
                             return false;
                         }
                         if ref_active && let Some(reference) = &mut this.state.reference {
@@ -747,18 +871,16 @@ impl KinoWorkspaceView {
                         }
                         if this.state.playing {
                             let dur = this.state.project.duration_secs.max(0.1);
-                            let next = this.state.playhead_secs + dt;
-                            if next >= dur {
-                                if this.loop_playback {
-                                    this.state.playhead_secs = next % dur;
-                                } else {
-                                    this.state.playhead_secs = dur;
-                                    this.state.playing = false;
-                                }
-                            } else {
+                            let next = this.next_playhead(dt);
+                            if next < dur - 1e-3 {
                                 this.state.playhead_secs = next;
+                            } else if this.loop_playback {
+                                this.seek_to(0.0);
+                            } else {
+                                this.state.playhead_secs = dur;
+                                this.state.playing = false;
+                                this.end_playback();
                             }
-                            this.refresh_preview_frame();
                         }
                         cx.notify();
                         this.state.playing || ref_active
@@ -1358,7 +1480,6 @@ impl KinoWorkspaceView {
             });
         }
         self.sync_ambient_player(cx);
-        self.refresh_preview_frame();
 
         self.send_bridge_cmd(UiCommand::CreateProject {
             prompt,
@@ -1443,7 +1564,11 @@ impl KinoWorkspaceView {
     fn seek_to(&mut self, secs: f64) {
         let max_t = self.state.project.duration_secs.max(0.0);
         self.state.playhead_secs = secs.clamp(0.0, max_t);
-        self.refresh_preview_frame();
+        if self.state.playing
+            && let Some(sound) = &self.sound
+        {
+            sound.seek(self.state.playhead_secs);
+        }
     }
 
     fn handle_topbar_event(
@@ -2093,7 +2218,6 @@ impl KinoWorkspaceView {
                 self.state.screen = AppScreen::YourVideo;
                 self.state.stage_mode = StageMode::Live;
                 self.sync_ambient_player(cx);
-                self.refresh_preview_frame();
             }
             StageEvent::SubmitNewVideo => {
                 self.active_field = ActiveTextField::None;
@@ -2212,7 +2336,6 @@ impl KinoWorkspaceView {
                 self.state.decision = None;
                 self.state.stage_mode = StageMode::Live;
                 self.state.status_flash = Some("Marked both takes bad.".to_string());
-                self.refresh_preview_frame();
                 self.send_bridge_cmd(UiCommand::AnswerDecision {
                     kind,
                     choice_index: None,
@@ -2224,7 +2347,6 @@ impl KinoWorkspaceView {
                 self.state.decision = None;
                 self.state.stage_mode = StageMode::Live;
                 self.state.status_flash = Some("Skipped comparison for now.".to_string());
-                self.refresh_preview_frame();
             }
             StageEvent::DecisionYourCall => {
                 let kind = self
@@ -2236,7 +2358,6 @@ impl KinoWorkspaceView {
                 self.state.decision = None;
                 self.state.stage_mode = StageMode::Live;
                 self.state.status_flash = Some("Left this choice to the agent.".to_string());
-                self.refresh_preview_frame();
                 self.send_bridge_cmd(UiCommand::AnswerDecision {
                     kind,
                     choice_index: Some(0),
@@ -2275,7 +2396,6 @@ impl KinoWorkspaceView {
                 self.state.decision = None;
                 self.state.stage_mode = StageMode::Live;
                 self.state.status_flash = picked;
-                self.refresh_preview_frame();
                 self.send_bridge_cmd(UiCommand::AnswerDecision {
                     kind: decision_kind,
                     choice_index: Some(idx),
@@ -2302,7 +2422,6 @@ impl KinoWorkspaceView {
                 self.state.decision = None;
                 self.state.stage_mode = StageMode::Live;
                 self.state.status_flash = Some("Approved.".to_string());
-                self.refresh_preview_frame();
                 self.send_bridge_cmd(UiCommand::AnswerDecision {
                     kind: decision_kind,
                     choice_index: None,
@@ -2320,7 +2439,6 @@ impl KinoWorkspaceView {
                 self.state.decision = None;
                 self.state.stage_mode = StageMode::Live;
                 self.state.status_flash = Some("Sent feedback to Agent.".to_string());
-                self.refresh_preview_frame();
                 self.send_bridge_cmd(UiCommand::AnswerDecision {
                     kind: decision_kind,
                     choice_index: None,
@@ -2338,7 +2456,6 @@ impl KinoWorkspaceView {
                 self.state.decision = None;
                 self.state.stage_mode = StageMode::Live;
                 self.state.status_flash = Some(format!("Picked take {which}."));
-                self.refresh_preview_frame();
                 self.send_bridge_cmd(UiCommand::AnswerDecision {
                     kind: decision_kind,
                     choice_index: Some(which.saturating_sub(1) as usize),
@@ -2356,7 +2473,6 @@ impl KinoWorkspaceView {
                 self.state.decision = None;
                 self.state.stage_mode = StageMode::Live;
                 self.state.status_flash = Some("Marked both takes equal.".to_string());
-                self.refresh_preview_frame();
                 self.send_bridge_cmd(UiCommand::AnswerDecision {
                     kind: decision_kind,
                     choice_index: None,
@@ -2481,7 +2597,6 @@ impl KinoWorkspaceView {
                 self.state.playing = false;
                 self.sync_playback_loop(cx);
                 self.sync_ambient_player(cx);
-                self.refresh_preview_frame();
                 self.send_bridge_cmd(UiCommand::OpenProject { project_id: id });
             }
             ProjectsEvent::DuplicateProject(id) => {
@@ -2603,7 +2718,6 @@ impl KinoWorkspaceView {
                     self.active_field = ActiveTextField::ChatComposer;
                     self.pending_focus_window = true;
                     self.sync_ambient_player(cx);
-                    self.refresh_preview_frame();
                 }
             }
             StudioEvent::AskForLibraryItem { starter_prompt, .. } => {
@@ -2618,7 +2732,6 @@ impl KinoWorkspaceView {
                 self.active_field = ActiveTextField::ChatComposer;
                 self.pending_focus_window = true;
                 self.sync_ambient_player(cx);
-                self.refresh_preview_frame();
             }
             StudioEvent::PreviewReference(id) => {
                 if let Some(item) = self
@@ -2692,7 +2805,6 @@ impl KinoWorkspaceView {
                     self.state.drawer_tab = DrawerTab::Chat;
                     self.active_field = ActiveTextField::None;
                     self.sync_ambient_player(cx);
-                    self.refresh_preview_frame();
                     self.send_bridge_cmd(UiCommand::SendChat {
                         text: format!("Use reference {title} in this video."),
                         frame_time: None,
@@ -3956,6 +4068,7 @@ impl KinoWorkspaceView {
                 redo_popover_t,
                 new_video_popover_t: 0.0,
                 ambient_surface: None,
+                frame_size: self.stage_frame_size.clone(),
                 on_event: Some(self.stage_event_handler()),
             },
         );
@@ -4138,6 +4251,7 @@ impl KinoWorkspaceView {
                     redo_popover_t,
                     new_video_popover_t: 0.0,
                     ambient_surface: None,
+                    frame_size: self.stage_frame_size.clone(),
                     on_event: Some(self.stage_event_handler()),
                 },
             );
@@ -4248,6 +4362,7 @@ impl KinoWorkspaceView {
                 redo_popover_t,
                 new_video_popover_t: 0.0,
                 ambient_surface: None,
+                frame_size: self.stage_frame_size.clone(),
                 on_event: Some(self.stage_event_handler()),
             },
         );
@@ -4380,6 +4495,7 @@ impl KinoWorkspaceView {
                 redo_popover_t,
                 new_video_popover_t: 0.0,
                 ambient_surface: None,
+                frame_size: self.stage_frame_size.clone(),
                 on_event: Some(self.stage_event_handler()),
             },
         );
@@ -4715,6 +4831,9 @@ impl Render for KinoWorkspaceView {
             },
         );
         let raw_body = self.render_body(&theme, viewport_w, viewport_h, body_h, window, cx);
+        // The body just laid the picture out, so its size is known here.
+        self.stage_scale = window.scale_factor();
+        self.refresh_preview_frame();
         let body_offset_y = if is_new_video { 0.0 } else { page_offset_y };
         let body = div()
             .flex_1()
@@ -4863,13 +4982,7 @@ impl Render for KinoWorkspaceView {
                                 }
                             }
                         } else {
-                            let list = dropped.join(", ");
-                            view.send_bridge_cmd(UiCommand::SendChat {
-                                text: format!("Use dropped files in this video: {list}"),
-                                frame_time: None,
-                            });
-                            view.state.status_flash =
-                                Some(format!("Attached {} file(s).", dropped.len()));
+                            view.add_files(paths.paths().to_vec(), true);
                         }
                         cx.notify();
                     }
@@ -4956,114 +5069,6 @@ pub fn rgba_to_render_image(width: u32, height: u32, rgba: &[u8]) -> Option<Arc<
     Some(Arc::new(RenderImage::new(smallvec![Frame::new(buffer)])))
 }
 
-/// Renders a real GPU preview frame from a live `kino_schema::Document` using an existing
-/// persistent `GpuCompositor` (avoids re-creating a `wgpu::Device` per frame).
-pub fn render_document_preview_with_compositor(
-    compositor: &mut GpuCompositor,
-    doc: &Document,
-    time_secs: f64,
-    width: u32,
-    height: u32,
-) -> Option<Arc<RenderImage>> {
-    let scene_id = doc.scenes.first()?.id.as_str();
-    let opts = RenderFrameOptions {
-        width: Some(width.max(1)),
-        height: Some(height.max(1)),
-        fps: doc.fps.map(|f| f.as_f64()).unwrap_or(30.0),
-        no_grain: true,
-        ..RenderFrameOptions::default()
-    };
-    let rgba = compositor
-        .render_frame_rgba(doc, scene_id, time_secs.max(0.0), &opts, None)
-        .ok()?;
-    rgba_to_render_image(width, height, &rgba)
-}
-
-/// Renders a real GPU preview frame from a live `kino_schema::Document` via a standalone `GpuCompositor`.
-pub fn render_document_preview_image(
-    doc: &Document,
-    time_secs: f64,
-    width: u32,
-    height: u32,
-) -> Option<Arc<RenderImage>> {
-    let mut compositor = GpuCompositor::new().ok()?;
-    render_document_preview_with_compositor(&mut compositor, doc, time_secs, width, height)
-}
-
-/// Generates a deterministic dark studio preview frame when rendering headless fixtures
-/// without an active GPU `Document` (zero purple, brand yellow kinetic bar accent).
-pub fn build_synthetic_preview_image(
-    state: &AppState,
-    width: u32,
-    height: u32,
-) -> Arc<RenderImage> {
-    let w = width.max(64);
-    let h = height.max(36);
-    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
-    let has_layers = !state.layers.is_empty();
-    let progress = (state.playhead_secs / state.project.duration_secs.max(0.1)).clamp(0.0, 1.0);
-
-    for y in 0..h {
-        let ny = y as f32 / h as f32;
-        for x in 0..w {
-            let nx = x as f32 / w as f32;
-            let idx = ((y as usize) * (w as usize) + (x as usize)) * 4;
-
-            // Warm obsidian studio floor gradient (zero purple).
-            let dx = nx - 0.5;
-            let dy = ny - 0.44;
-            let vignette = (1.0 - (dx * dx * 1.4 + dy * dy * 1.6)).clamp(0.15, 1.0);
-            let base = if has_layers { 26.0 } else { 18.0 } * vignette;
-            let mut r = (base + 5.0 * (1.0 - ny)).clamp(8.0, 44.0) as u8;
-            let mut g = (base + 4.0 * (1.0 - ny)).clamp(8.0, 42.0) as u8;
-            let mut b = (base + 2.0 * (1.0 - ny)).clamp(7.0, 38.0) as u8;
-
-            if has_layers {
-                // Studio architectural pedestal block.
-                if (0.14..0.86).contains(&nx) && (0.24..0.76).contains(&ny) {
-                    r = r.saturating_add(12);
-                    g = g.saturating_add(11);
-                    b = b.saturating_add(10);
-                }
-                // Crisp sapphire optical underline responding to playhead progress.
-                let bar_right = 0.18 + 0.58 * (0.35 + 0.65 * progress as f32);
-                if nx >= 0.18 && nx <= bar_right && (0.64..0.675).contains(&ny) {
-                    r = 0x58;
-                    g = 0xb2;
-                    b = 0xff;
-                }
-                // Subtle light-cream title bars.
-                if (0.18..0.62).contains(&nx) && (0.36..0.44).contains(&ny) {
-                    r = 0xf2;
-                    g = 0xf0;
-                    b = 0xea;
-                }
-                if (0.18..0.48).contains(&nx) && (0.48..0.54).contains(&ny) {
-                    r = 0xc9;
-                    g = 0xc6;
-                    b = 0xbe;
-                }
-            } else {
-                // Subtle center crosshair for empty 1-second canvas.
-                let on_h = (ny - 0.5).abs() < 0.004 && (nx - 0.5).abs() < 0.03;
-                let on_v = (nx - 0.5).abs() < 0.0025 && (ny - 0.5).abs() < 0.05;
-                if on_h || on_v {
-                    r = 0x55;
-                    g = 0x52;
-                    b = 0x4d;
-                }
-            }
-
-            rgba[idx] = r;
-            rgba[idx + 1] = g;
-            rgba[idx + 2] = b;
-            rgba[idx + 3] = 255;
-        }
-    }
-
-    rgba_to_render_image(w, h, &rgba).expect("synthetic preview buffer valid")
-}
-
 fn parse_duration_label_secs(label: &str) -> f64 {
     let trimmed = label.trim();
     if let Some((min_s, sec_s)) = trimmed.split_once(':')
@@ -5102,14 +5107,6 @@ mod tests {
         let image = rgba_to_render_image(1, 1, &rgba).expect("valid 1x1 image");
         let bytes = image.as_bytes(0).expect("frame bytes");
         assert_eq!(bytes, &[0x17, 0xd4, 0xf7, 0xff]);
-    }
-
-    #[test]
-    fn synthetic_preview_renders_non_empty_bgra_frame() {
-        let state = AppState::demo_populated();
-        let img = build_synthetic_preview_image(&state, 320, 180);
-        let bytes = img.as_bytes(0).expect("preview frame bytes");
-        assert_eq!(bytes.len(), 320 * 180 * 4);
     }
 
     #[test]

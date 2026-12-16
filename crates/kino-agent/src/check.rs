@@ -3,6 +3,8 @@
 //!
 //! Strictly read-only on `store.json` unless `autoFix: true` is passed and produces safe fix ops.
 
+use std::sync::Arc;
+
 use kino_ops::{OperationContext, apply_operations};
 use kino_quality::{
     CheckContext, CheckOptions, CheckReport, CheckViewOptions, Finding, Severity, check_document,
@@ -11,10 +13,12 @@ use kino_quality::{
 use kino_render_gpu::GpuFrameProvider;
 use kino_schema::Document;
 use kino_store::UpdateProjectOptions;
+use kino_text::FontRegistry;
 use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::refs::{RefKind, RefResolver, assign_codes, code_of};
+use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 fn resolve_project_id(
@@ -60,11 +64,13 @@ fn run_reports(
     doc: &Document,
     scene_id: Option<&str>,
     options: &CheckOptions,
+    fonts: &FontRegistry,
     gpu_provider: Option<&GpuFrameProvider>,
 ) -> Result<Vec<CheckReport>, AgentError> {
     let mut ctx = CheckContext {
         output_fps: doc.fps.map(|f| f.as_f64()).unwrap_or(30.0),
         real_edit: doc.scenes.iter().any(|s| !s.layers.is_empty()),
+        fonts: Some(fonts),
         ..CheckContext::default()
     };
     if let Some(provider) = gpu_provider {
@@ -174,10 +180,16 @@ pub async fn handle_check(
         .unwrap_or(25)
         .clamp(1, 100) as usize;
 
+    let media = Arc::new(StageMedia::new(svc.media()));
+    let mut fonts = FontRegistry::with_bundled();
+    media.register_fonts(&mut fonts, &doc);
     let mut pixel_note: Option<String> = None;
     let gpu_provider = if want_pixels {
-        match GpuFrameProvider::new(doc.clone()) {
-            Ok(p) => Some(p),
+        match media.compositor(&doc) {
+            Ok(compositor) => Some(
+                GpuFrameProvider::with_compositor(doc.clone(), compositor)
+                    .with_external(Arc::clone(&media) as _),
+            ),
             Err(err) => {
                 pixel_note = Some(format!(
                     "pixel checks skipped (GPU adapter unavailable: {err})"
@@ -207,6 +219,7 @@ pub async fn handle_check(
             &doc,
             target_scene_id.as_deref(),
             &options,
+            &fonts,
             gpu_provider.as_ref(),
         )?
     };
@@ -219,7 +232,7 @@ pub async fn handle_check(
             let view_opts = CheckViewOptions {
                 fps: options.sample_fps,
                 reuse: true,
-                fonts: None,
+                fonts: Some(&fonts),
             };
             if let Ok(view) = create_check_view(&doc, &report.scene_id, &view_opts) {
                 for finding in &report.findings {
@@ -255,7 +268,7 @@ pub async fn handle_check(
                     sample_fps: options.sample_fps,
                     reuse_still: true,
                 };
-                reports = run_reports(&doc, target_scene_id.as_deref(), &rerun_opts, None)?;
+                reports = run_reports(&doc, target_scene_id.as_deref(), &rerun_opts, &fonts, None)?;
             }
         }
     }

@@ -104,6 +104,7 @@ unicode-segmentation = "1"
 unicode-normalization = "0.1"
 unicode-script = "0.5"
 flate2 = "1"
+wuff = "0.2.10"
 lru = "0.19"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "process", "fs", "net", "signal"] }
 objc2 = "0.6"
@@ -126,6 +127,12 @@ debug = false
 opt-level = 2
 
 [profile.dev.package.resvg]
+opt-level = 2
+
+[profile.dev.package.brotli-decompressor]
+opt-level = 2
+
+[profile.dev.package.wuff]
 opt-level = 2
 
 [profile.dev.package.symphonia]

@@ -1337,9 +1337,12 @@ async fn document_media_ids_extracts_all_sources_and_derived_media_carry_drop() 
             ..Default::default()
         },
     }]);
-    layer.extra.insert(
-        "effects".to_string(),
-        json!([{ "type": "lut", "enabled": false, "src": format!("/api/media/{lut_id}") }]),
+    layer.animations.push(
+        serde_json::from_value(json!({
+            "kind": "effect", "id": "lut", "name": "LUT", "effect": "lut", "start": 0,
+            "duration": 1, "easing": "linear", "to": { "lut": format!("/api/media/{lut_id}") }
+        }))
+        .expect("an effect animation"),
     );
     let mut ov_fields = BTreeMap::new();
     ov_fields.insert(

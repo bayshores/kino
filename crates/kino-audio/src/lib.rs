@@ -53,7 +53,8 @@ pub use analyze::{
 };
 pub use decode::{
     AudioProbeInfo, ClipCacheKey, ClipCacheStats, DecodedClipCache, StereoAudio, decode_bytes,
-    decode_file, decode_source, probe_audio_file, probe_audio_source, resample_planar_stereo,
+    decode_file, decode_media_sound, decode_source, probe_audio_file, probe_audio_source,
+    resample_planar_stereo,
 };
 pub use dsp::{
     AudioMixer, BiquadCoeffs, BiquadMode, BusCompressor, BusCompressorConfig, LevelLine,

@@ -75,12 +75,13 @@ impl DoctorConfig {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        let ffmpeg_cmd = std::env::var("KINO_FFMPEG")
-            .or_else(|_| std::env::var("OPEN_MOTION_FFMPEG"))
-            .unwrap_or_else(|_| "ffmpeg".to_string());
-        let ffprobe_cmd = std::env::var("KINO_FFPROBE")
-            .or_else(|_| std::env::var("OPEN_MOTION_FFPROBE"))
-            .unwrap_or_else(|_| "ffprobe".to_string());
+        let tool = |name| {
+            kino_schema::tools::media_tool(name)
+                .to_string_lossy()
+                .into_owned()
+        };
+        let ffmpeg_cmd = tool("ffmpeg");
+        let ffprobe_cmd = tool("ffprobe");
         let gifski_cmd = std::env::var("KINO_GIFSKI").unwrap_or_else(|_| "gifski".to_string());
         let whisper_cmd =
             std::env::var("KINO_WHISPER").unwrap_or_else(|_| "whisper-cli".to_string());

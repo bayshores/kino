@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kino_schema::Document;
+use kino_schema::{Animation, Document};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -204,6 +204,32 @@ fn collect_media_ids_from_value(val: &Value, ids: &mut BTreeSet<String>) {
     }
 }
 
+/// Media an animation reads: a LUT effect's `.cube` file, a picture used as a fill.
+fn collect_media_ids_from_animations(animations: &[Animation], ids: &mut BTreeSet<String>) {
+    for animation in animations {
+        match animation {
+            Animation::Effect(effect) => {
+                for value in effect
+                    .to
+                    .values()
+                    .chain(effect.from.iter().flatten().map(|(_, v)| v))
+                {
+                    collect_media_ids_from_value(value, ids);
+                }
+            }
+            Animation::In(timed) | Animation::Out(timed) | Animation::Custom(timed) => {
+                for value in timed.from.values().chain(timed.to.values()) {
+                    collect_media_ids_from_value(value, ids);
+                }
+            }
+            Animation::Composed(group) => {
+                collect_media_ids_from_animations(&group.animations, ids);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Extract every uploaded media ID referenced anywhere in `document` (`backend/media-use.mjs`).
 /// Includes layer `src`, `fontSource`, `textStyleRanges`, `lineArt.src`, LUT `.cube` effects,
 /// script layer image inputs, and `componentOverrides`.
@@ -235,6 +261,7 @@ pub fn document_media_ids(document: &Document) -> BTreeSet<String> {
             {
                 ids.insert(parsed.id);
             }
+            collect_media_ids_from_animations(&layer.animations, &mut ids);
             if let Some(effects) = layer.extra.get("effects") {
                 collect_media_ids_from_value(effects, &mut ids);
             }

@@ -147,7 +147,7 @@ impl GpuCompositor {
             ctx,
             raster_cache: RasterCache::new(DEFAULT_CACHE_MAX_ENTRIES, DEFAULT_CACHE_MAX_BYTES),
             lut_cache: LutCache::new(16),
-            fonts: FontRegistry::new(),
+            fonts: FontRegistry::with_bundled(),
             nv12_encoder,
             targets: None,
             staging: None,

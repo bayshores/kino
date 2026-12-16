@@ -6,7 +6,7 @@
 //! stereo panning, gentle bus compression, and a 4x oversampled brickwall true-peak limiter.
 
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2};
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use kino_anim::{
@@ -18,7 +18,7 @@ use kino_audio_plan::audible_ranges;
 use kino_schema::{Layer, LayerType, Scene};
 
 use crate::decode::{DecodedClipCache, StereoAudio};
-use crate::{AudioError, OUTPUT_SAMPLE_RATE, TRUE_PEAK_TARGET_DBTP};
+use crate::{OUTPUT_SAMPLE_RATE, TRUE_PEAK_TARGET_DBTP};
 
 /// Sub-block size (samples) between control-rate parameter evaluations.
 /// 32 samples at 48 kHz = 0.67 ms, with per-sample linear ramping inside each sub-block.
@@ -1241,6 +1241,12 @@ pub struct AudioMixer {
     scratch_r: Vec<f32>,
 }
 
+/// A scene's sound, with one plain sentence for each layer whose sound is missing from it.
+pub struct SceneMix {
+    pub mixer: AudioMixer,
+    pub problems: Vec<String>,
+}
+
 impl AudioMixer {
     /// Creates an empty mixer with `config`.
     pub fn new(config: MixerConfig) -> Self {
@@ -1263,14 +1269,16 @@ impl AudioMixer {
         Self::new(MixerConfig::default())
     }
 
-    /// Builds an [`AudioMixer`] from a `kino_schema::Scene`, decoding local media files through `cache`.
+    /// Everything a scene plays, as export and the app's stage both hear it. `find` gives the
+    /// file behind a layer's `src`; files are decoded through `cache`.
     pub fn from_scene(
         scene: &Scene,
-        media_root: &Path,
+        find: impl Fn(&str) -> Option<PathBuf>,
         cache: &DecodedClipCache,
         config: MixerConfig,
-    ) -> Result<Self, AudioError> {
+    ) -> SceneMix {
         let mut mixer = Self::new(config);
+        let mut problems = Vec::new();
         let scene_duration = scene.duration.max(0.0);
 
         for layer in &scene.layers {
@@ -1291,8 +1299,26 @@ impl AudioMixer {
                 continue;
             }
 
-            let media_path = resolve_media_path(&layer.src, media_root);
-            let audio = cache.get_or_decode(&media_path)?;
+            let audio = match find(&layer.src).map(|path| cache.get_or_decode(&path)) {
+                Some(Ok(audio)) => audio,
+                Some(Err(error)) => {
+                    problems.push(format!(
+                        "the sound of \"{}\" could not be read: {error}",
+                        layer.name
+                    ));
+                    continue;
+                }
+                None => {
+                    problems.push(format!(
+                        "the sound of \"{}\" is missing: its file is gone",
+                        layer.name
+                    ));
+                    continue;
+                }
+            };
+            if audio.left.is_empty() {
+                continue;
+            }
             for range in ranges {
                 let track = MixerTrack::from_layer(
                     layer.clone(),
@@ -1304,7 +1330,7 @@ impl AudioMixer {
             }
         }
 
-        Ok(mixer)
+        SceneMix { mixer, problems }
     }
 
     /// Adds a track to the mixer.
@@ -1459,18 +1485,5 @@ impl AudioMixer {
         }
 
         StereoAudio::new(left, right, sr, sr, 2)
-    }
-}
-
-fn resolve_media_path(src: &str, media_root: &Path) -> std::path::PathBuf {
-    let trimmed = src
-        .strip_prefix("/media/")
-        .or_else(|| src.strip_prefix("media/"))
-        .unwrap_or(src);
-    let candidate = Path::new(trimmed);
-    if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        media_root.join(candidate)
     }
 }
