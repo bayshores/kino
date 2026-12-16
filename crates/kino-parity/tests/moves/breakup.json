@@ -1,0 +1,16 @@
+[
+  ["smear", {"from": "shot-a", "to": "shot-b"}, {}],
+  ["smear", {"from": "shot-a", "to": "clip", "amount": 1.8, "angle": 60, "flicker": 4, "fps": 30}, {"align": "center", "at": 2}],
+  ["smear", {"from": "clip", "to": "shot-b", "amount": 0.3, "angle": 180, "flicker": 0}, {"at": 0}],
+  ["smear", {"from": "leaver", "to": "shot-b", "flicker": 1}, {"align": "end", "at": 3, "dur": 1.2}],
+  ["smear", {"from": "shot-a", "to": "shot-b"}, {"align": "land", "at": 2.5}],
+  ["smear", {"from": "shot-a", "to": "shot-a"}, {"refuses": true}],
+
+  ["shatter", {"from": "shot-a", "to": "shot-b"}, {}],
+  ["shatter", {"from": "shot-a", "to": "shot-b", "shards": 30, "point": [20, 80], "spread": 1.5, "seed": 77, "fringe": 0, "edge": 0}, {"align": "center", "at": 2}],
+  ["shatter", {"from": "clip", "to": "shot-b", "shards": 5, "spread": 0.2, "edge": 8, "fringe": 0.8, "color": "#FF4D94"}, {"align": "end", "at": 3}],
+  ["shatter", {"from": "leaver", "to": "clip", "shards": 9, "seed": 3, "point": [50, 50]}, {"at": 0}],
+  ["shatter", {"from": "shot-a", "to": "shot-b", "shards": 3, "point": [95, 5]}, {"align": "land", "at": 2.5}],
+  ["shatter", {"from": "shot-a", "to": "shot-b", "shards": 12}, {"at": 1, "dur": 1.2}],
+  ["shatter", {"from": "shot-a", "to": "shot-a"}, {"refuses": true}]
+]

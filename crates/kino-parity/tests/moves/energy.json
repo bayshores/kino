@@ -1,0 +1,27 @@
+[
+  ["hue-cycle", {"layer": "shot-a", "beats": 6, "every": 0.5, "hues": ["#E8B53A", "#2BC4D9", "#D63FA0"]}, {"at": 1}],
+  ["hue-cycle", {"layer": "shot-a", "beats": 5, "strength": 1}, {"at": 0.5, "facts": {"bpm": 120}}],
+  ["hue-cycle", {"layer": "shot-b", "beats": 12, "every": 0.7, "hues": "auto"}, {"at": 3.5}],
+  ["hue-cycle", {"layer": "clip", "beats": 4, "every": 0.25, "hues": ["#FF0000"]}, {"align": "end", "at": 3}],
+  ["hue-cycle", {"layer": "shot-a"}, {"refuses": true}],
+  ["hue-cycle", {"layer": "nowhere", "every": 0.5}, {"refuses": true}],
+
+  ["energy-aura", {"layer": "shot-a"}, {"at": 0.3}],
+  ["energy-aura", {"layer": "shot-a", "style": "smoke", "color": "#33AAFF", "strength": 2, "frameRate": 6, "seed": 5}, {"at": 1.5, "align": "center"}],
+  ["energy-aura", {"layer": "shot-b", "style": "electric", "strength": 0.4}, {"at": 2, "facts": {"colors": {"shot-b": {"h": 200, "s": 0.6, "l": 0.4}}}}],
+  ["energy-aura", {"layer": "shot-a", "style": "smoke"}, {"at": 3, "align": "end", "facts": {"colors": {"shot-a": {"h": 20, "s": 0.7, "l": 0.5}}}}],
+  ["energy-aura", {"layer": "shot-a", "subject": "cut", "color": "auto", "height": 0.3, "seed": 12}, {"at": 1, "facts": {"colors": {"shot-a": {"h": 147, "s": 0.5, "l": 0.4}}}, "add": [
+    {"type": "image", "id": "cut", "name": "cut", "src": "/api/media/shot-b", "x": 0, "y": 0, "width": 900, "height": 900, "cutoutOf": "shot-a", "cutoutFor": "energy-aura"}]}],
+  ["energy-aura", {"layer": "toned", "subject": "cut", "style": "electric"}, {"at": 1, "add": [
+    {"type": "image", "id": "toned", "name": "toned", "src": "/api/media/shot-b", "x": 0, "y": 0, "width": 900, "height": 900, "animations": [
+      {"id": "toned.grade", "name": "Grade", "kind": "effect", "effect": "tritone", "start": 0, "duration": 6, "easing": [0, 0, 1, 1], "from": null, "to": {"shadowColor": "#101010", "midtoneColor": "#2FA866", "highlightColor": "#F0F0F0"}},
+      {"id": "toned.glow", "name": "Glow", "kind": "effect", "effect": "glow", "start": 0, "duration": 6, "easing": [0, 0, 1, 1], "from": null, "to": {"amount": 0.4}},
+      {"id": "toned.off", "name": "Off", "kind": "effect", "effect": "duotone", "enabled": false, "start": 0, "duration": 6, "easing": [0, 0, 1, 1], "from": null, "to": {"highlightColor": "#FF0000"}}]},
+    {"type": "image", "id": "cut", "name": "cut", "src": "/api/media/shot-b", "x": 0, "y": 0, "width": 900, "height": 900, "cutoutOf": "toned", "cutoutFor": "energy-aura"}]}],
+  ["energy-aura", {"layer": "cut", "height": 0}, {"at": 1, "add": [
+    {"type": "image", "id": "cut", "name": "cut", "src": "/api/media/shot-b", "x": 0, "y": 0, "width": 900, "height": 900, "cutoutOf": "shot-a", "cutoutFor": "energy-aura"}]}],
+  ["energy-aura", {"layer": "clip", "subject": "vcut", "style": "flame", "height": 0.5}, {"at": 2, "add": [
+    {"type": "video", "id": "vcut", "name": "vcut", "src": "/api/media/clip", "x": 0, "y": 0, "width": 900, "height": 900, "volume": 0.8, "cutoutOf": "clip", "cutoutFor": "someone-else"}]}],
+  ["energy-aura", {"layer": "shot-a", "subject": "shot-b"}, {"refuses": true}],
+  ["energy-aura", {"layer": "nowhere"}, {"refuses": true}]
+]

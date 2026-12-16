@@ -4,11 +4,16 @@
 //! `making` and `stage` put what it makes in the scene, `kit`, `ink`, `subject` and `text` are what
 //! moves build with, and every other file holds the moves of one family.
 pub mod backdrop;
+pub mod breakup;
 pub mod composite;
 pub mod crop;
+pub mod cuts;
+pub mod energy;
 pub mod fields;
+pub mod hue_cycle;
 pub mod ink;
 pub mod kit;
+pub mod lines;
 mod making;
 pub mod runner;
 pub mod stage;
@@ -34,6 +39,19 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "backdrop-flash" => backdrop::BACKDROP_FLASH,
         "picture-in-picture" => composite::PICTURE_IN_PICTURE,
         "split-screen" => composite::SPLIT_SCREEN,
+        "draw-on" => lines::DRAW_ON,
+        "smear" => breakup::SMEAR,
+        "shatter" => breakup::SHATTER,
+        "energy-aura" => energy::ENERGY_AURA,
+        "zoom-blur" => cuts::ZOOM_BLUR,
+        "flash" => cuts::FLASH_CUT,
+        "light-leak" => cuts::LIGHT_LEAK,
+        "slice" => cuts::SLICE,
+        "glitch" => cuts::GLITCH,
+        "blur-dissolve" => cuts::BLUR_DISSOLVE,
+        "card-tilt" => cuts::CARD_TILT,
+        "shape-wipe" => cuts::SHAPE_WIPE,
+        "hue-cycle" => hue_cycle::HUE_CYCLE,
         "zoom-through" => transitions::ZOOM_THROUGH,
         "whip-pan" => transitions::WHIP_PAN,
         "mask-through-shape" => transitions::MASK_THROUGH_SHAPE,

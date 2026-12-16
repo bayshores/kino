@@ -1,0 +1,11 @@
+[
+  ["draw-on", {"layer": "underline"}, {"at": 0.5}],
+  ["draw-on", {"layer": "underline"}, {"at": 2, "dur": 0.9, "align": "center"}],
+  ["draw-on", {"layer": "ring"}, {"add": [{"type": "ellipse", "id": "ring", "name": "ring", "x": 100, "y": 100, "width": 600, "height": 400, "scaleX": 1.5, "scaleY": 0.5, "fill": "#33AA88", "fillEnabled": true, "stroke": "#FFFFFF", "strokeWidth": 4, "strokeStart": 0.1, "strokeEnd": 0.9}]}],
+  ["draw-on", {"layer": "box"}, {"add": [{"type": "rectangle", "id": "box", "name": "box", "x": 100, "y": 100, "width": 3000, "height": 2400, "radius": 40, "fill": "#3a8", "stroke": "#FFFFFF", "strokeWidth": 4}]}],
+  ["draw-on", {"layer": "badge"}, {"align": "end", "add": [{"type": "star", "id": "badge", "name": "badge", "x": 100, "y": 100, "width": 240, "height": 240, "spikes": 7, "fill": {"type": "linear", "angle": 90, "stops": [{"offset": 0, "color": "#FF0000"}, {"offset": 1, "color": "#00F"}]}, "stroke": "#FFFFFF", "strokeWidth": 3}]}],
+  ["draw-on", {"layer": "route"}, {"add": [{"type": "path", "id": "route", "name": "route", "x": 100, "y": 100, "width": 600, "height": 300, "path": "M0 0 L100 0 L100 50 Z M10 10 L90 10", "pathBounds": {"x": 0, "y": 0, "width": 100, "height": 50}, "fill": "#FF8800", "stroke": "#FFFFFF", "strokeWidth": 3}]}],
+  ["draw-on", {"layer": "prompt"}, {"refuses": true}],
+  ["draw-on", {"layer": "prompt-field"}, {"refuses": true}],
+  ["draw-on", {"layer": "nowhere"}, {"refuses": true}]
+]
