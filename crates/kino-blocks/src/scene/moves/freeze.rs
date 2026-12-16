@@ -59,7 +59,11 @@ const KICK_CURVE: Curve = Curve::Bezier([0.2, 0.7, 0.4, 1.0]);
 const HOLD_PUSH: f64 = 0.04;
 const KICK: f64 = 0.045;
 
-fn video_of<'a>(ctx: &mut Ctx<'a>, id: &str, field: &str) -> Result<&'a Object, BlocksError> {
+pub(super) fn video_of<'a>(
+    ctx: &mut Ctx<'a>,
+    id: &str,
+    field: &str,
+) -> Result<&'a Object, BlocksError> {
     let layer = ctx.layer(id, field)?;
     match layer.string("type") {
         "video" => Ok(layer),

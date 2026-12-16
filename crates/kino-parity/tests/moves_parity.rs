@@ -327,7 +327,7 @@ fn run_ours(
 }
 
 /// Moves whose library example asks for the clip before it shows in the base scene.
-const EXAMPLE_REFUSES: [&str; 1] = ["freeze-shutter"];
+const EXAMPLE_REFUSES: [&str; 4] = ["freeze-shutter", "speed-ramp", "velocity", "beat-repeat"];
 
 /// Every ported move's example, then the variations. KINO_MOVE=name runs one move alone.
 fn asks() -> Vec<Value> {

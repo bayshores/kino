@@ -26,6 +26,7 @@ pub mod lines;
 mod making;
 pub mod mosaic;
 pub mod motives;
+pub mod music_time;
 pub mod plane;
 pub mod product;
 pub mod roll;
@@ -84,6 +85,9 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "masked-type" => freeze::MASKED_TYPE,
         "perceive-insert" => footage::PERCEIVE_INSERT,
         "voice-type" => footage::VOICE_TYPE,
+        "speed-ramp" => music_time::SPEED_RAMP,
+        "velocity" => music_time::VELOCITY,
+        "beat-repeat" => music_time::BEAT_REPEAT,
         "accent-hit" => accent::ACCENT_HIT,
         "light-sweep" => accent::LIGHT_SWEEP,
         "light-shape" => light::LIGHT_SHAPE,
