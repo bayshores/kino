@@ -22,12 +22,12 @@ use kino_platform::{InstanceLock, parse_desktop_link, set_dock_badge, sync_gpui_
 use kino_ui::live_bridge::build_clean_empty_state;
 use kino_ui::{
     AboutKino, AppScreen, AppState, CheckForUpdates, DockLayout, DrawerTab, Geometry, GoProjects,
-    GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo, HideApp, HideOtherApps,
-    KinoWorkspaceView, MinimizeWindow, OpenPalette, OpenProjectPage, OpenReleaseNotes,
-    OverlayState, RedoTurn, SettingsSection, ShowAllApps, StageMode, StartRender, StepBack,
-    StepForward, StudioTab, ThemeMode, ThemePreference, ToggleDrawer, ToggleFollowAgent,
-    ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn,
-    ZoomWindow, capture_workspace_png, register_bundled_fonts, register_workspace_keybindings,
+    GoSettings, GoStudioReferences, GoYourVideo, HideApp, HideOtherApps, KinoWorkspaceView,
+    MinimizeWindow, OpenPalette, OpenProjectPage, OpenReleaseNotes, OpenTools, OverlayState,
+    RedoTurn, SettingsSection, ShowAllApps, StageMode, StartRender, StepBack, StepForward,
+    ThemeMode, ThemePreference, ToggleDrawer, ToggleFollowAgent, ToggleFullScreen, TogglePlay,
+    ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn, ZoomWindow, capture_workspace_png,
+    register_bundled_fonts, register_workspace_keybindings,
 };
 
 actions!(kino_app, [QuitApp]);
@@ -218,14 +218,9 @@ fn build_fixture(name: &str) -> AppState {
             s.screen = AppScreen::Projects;
             s
         }
-        "studio" | "library" => {
+        "studio" | "references" => {
             let mut s = AppState::demo_populated();
-            s.screen = AppScreen::Studio(StudioTab::Library);
-            s
-        }
-        "references" => {
-            let mut s = AppState::demo_populated();
-            s.screen = AppScreen::Studio(StudioTab::References);
+            s.screen = AppScreen::Studio;
             s
         }
         "settings" => {
@@ -311,7 +306,7 @@ fn build_snapshot_jobs(
         ));
 
         let mut studio = AppState::demo_populated();
-        studio.screen = AppScreen::Studio(StudioTab::Library);
+        studio.screen = AppScreen::Studio;
         jobs.push((format!("studio-{tag}.png"), with_mode(studio), 1280, 800));
 
         let mut settings = AppState::demo_populated();
@@ -416,8 +411,8 @@ fn build_app_menus() -> Vec<Menu> {
             name: "View".into(),
             items: vec![
                 MenuItem::action("Your Video", GoYourVideo),
-                MenuItem::action("Studio Library", GoStudioLibrary),
-                MenuItem::action("Studio References", GoStudioReferences),
+                MenuItem::action("Studio", GoStudioReferences),
+                MenuItem::action("Add a Tool", OpenTools),
                 MenuItem::separator(),
                 MenuItem::action("Toggle Timeline", ToggleTimeline),
                 MenuItem::action("Toggle Drawer", ToggleDrawer),

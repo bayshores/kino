@@ -20,6 +20,7 @@ use crate::state::{
     UndoTurn, ViewerComment, format_agent_label, format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
+use crate::tool_browser::{BrowserView, render_tool_browser, render_tool_chips};
 
 /// Live interactive composer state passed into `render_drawer_with`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -27,6 +28,8 @@ pub struct DrawerInputState<'a> {
     pub composer_text: &'a str,
     pub composer_focused: bool,
     pub comment_on_frame: bool,
+    /// The tool browser over the chat box. `None` shows it at rest, as the state says.
+    pub tools: Option<&'a BrowserView>,
     /// Fade (0 to 1) and rise in pixels of the view under the tabs while it changes; the tabs
     /// themselves stay still. `None` shows the view at rest.
     pub body_reveal: Option<(f32, f32)>,
@@ -44,9 +47,14 @@ pub enum DrawerEvent {
     FocusComposer,
     SendChat,
     ToggleCommentOnFrame,
-    ToggleStudioPicker,
-    InsertStudioPrompt(String),
-    OpenStudio,
+    /// The + button: opens or closes the tool browser.
+    ToggleTools,
+    CloseTools,
+    FocusToolSearch,
+    /// Adds a tool to the note, or takes it off.
+    ToggleTool(&'static str),
+    /// The pointer came over a tool's card (true) or left it.
+    HoverTool(&'static str, bool),
     OpenNeedsItem(String),
     AskToFixCheck(String),
     ReopenStop(String),
@@ -979,104 +987,29 @@ where
     let frame_label = format_short_time(state.playhead_secs);
     let on_focus = on_event.clone();
     let on_toggle_picker = on_event.clone();
-    let on_open_studio = on_event.clone();
     let on_comment = on_event.clone();
     let on_send = on_event.clone();
 
-    let mut composer = div()
+    let browser = input
+        .tools
+        .cloned()
+        .unwrap_or_else(|| BrowserView::at_rest(state));
+    let composer = div()
+        .relative()
         .w_full()
         .flex_shrink_0()
-        .px(px(16.0))
+        .px(px(COMPOSER_INSET))
         .pt(px(8.0))
         .pb(px(16.0))
         .flex()
         .flex_col()
-        .gap(px(8.0));
-
-    {
-        const QUICK_TOOLS: [(&str, &str); 8] = [
-            ("3D scene", "Add a 3D scene or product hero"),
-            ("Hand-drawn", "Add a hand-drawn ink illustration or sketch"),
-            (
-                "Screen rec",
-                "Frame a screen recording with zoom and callouts",
-            ),
-            (
-                "Cut-out",
-                "Cut out the subject and put typography behind them",
-            ),
-            (
-                "Vector motion",
-                "Add an interactive animated vector graphic (.riv)",
-            ),
-            ("Color grade", "Apply a film color grade (.cube LUT)"),
-            (
-                "Kinetic text",
-                "Add kinetic typography titles synced to the beat",
-            ),
-            ("Sound bed", "Add a music bed and punchy sound effects"),
-        ];
-        let mut grid = liquid_glass_sheet(theme, 16.0)
-            .w_full()
-            .p(px(10.0))
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg0)
-                            .child("Quick studio tools"),
-                    )
-                    .child(
-                        compact_button("chat-studio-open-all", "Browse all", false, theme)
-                            .on_click(move |_, window, cx| {
-                                on_open_studio(DrawerEvent::OpenStudio, window, cx);
-                            }),
-                    ),
-            );
-        for chunk in QUICK_TOOLS.chunks(2) {
-            let mut row = div().w_full().flex().flex_row().gap(px(6.0));
-            for (label, prompt) in chunk {
-                let prompt_s = (*prompt).to_string();
-                let on_pick = on_event.clone();
-                row = row.child(
-                    compact_button(
-                        SharedString::from(format!("studio-quick-{label}")),
-                        *label,
-                        false,
-                        theme,
-                    )
-                    .flex_1()
-                    .justify_start()
-                    .on_click(move |_, window, cx| {
-                        on_pick(
-                            DrawerEvent::InsertStudioPrompt(prompt_s.clone()),
-                            window,
-                            cx,
-                        );
-                    }),
-                );
-            }
-            grid = grid.child(row);
-        }
-        // The tools fade in and out. The gap under them travels with them, so a closed
-        // picker adds no space.
-        let grid = grid.mb(px(8.0));
-        composer = composer.child(div().flex().flex_col().mb(px(-8.0)).child(
-            crate::motion::presence("studio-quick-grid", state.studio_picker_open, move |t| {
-                grid.opacity(t)
-            }),
+        .child(render_tool_browser(
+            browser,
+            COMPOSER_INSET,
+            theme,
+            fonts,
+            on_event.clone(),
         ));
-    }
 
     // One capsule: tools, the frame-time chip, the text, Send.
     let dark = theme.mode == ThemeMode::Dark;
@@ -1116,7 +1049,7 @@ where
         .child(frame_label);
     let at_pill = ease_tones("chat-comment-frame-tone", at_pill, at_active, at_tones);
 
-    let picker_open = state.studio_picker_open;
+    let picker_open = state.tools_open;
     let plus_tones = |on: bool| {
         let tones = match (on, dark) {
             (true, true) => (hexa(0xffffff1e), hexa(0xffffff66), hex(0xf4f7fc)),
@@ -1132,7 +1065,10 @@ where
         }
     };
     let plus_btn = div()
-        .id("chat-studio-picker")
+        .id("chat-add-tool")
+        .role(gpui::Role::Button)
+        .aria_label("Add a tool")
+        .aria_expanded(picker_open)
         .w(px(28.0))
         .h(px(28.0))
         .rounded(px(999.0))
@@ -1145,10 +1081,10 @@ where
         .cursor_pointer()
         .child(crate::components::control_wash(999.0, false, theme))
         .on_click(move |_, window, cx| {
-            on_toggle_picker(DrawerEvent::ToggleStudioPicker, window, cx);
+            on_toggle_picker(DrawerEvent::ToggleTools, window, cx);
         })
         .child("+");
-    let plus_btn = ease_tones("chat-studio-picker-tone", plus_btn, picker_open, plus_tones);
+    let plus_btn = ease_tones("chat-add-tool-tone", plus_btn, picker_open, plus_tones);
 
     let matte = crate::theme::matte_look();
     let send_mat = if matte {
@@ -1231,46 +1167,59 @@ where
     let note = input.composer_text;
     let stacked =
         note.contains('\n') || note.chars().count() as f32 * COMPOSER_CHAR_W > one_row_text_w;
-    if stacked {
+    let chips = (!state.chat_tools.is_empty())
+        .then(|| render_tool_chips(&state.chat_tools, theme, fonts, on_event));
+    if !stacked && chips.is_none() {
         return composer.child(
             field
                 .w_full()
-                .rounded(px(26.0))
-                .pl(px(12.0))
+                .min_h(px(row_h + 18.0))
+                .pl(px(if matte { 8.0 } else { 12.0 }))
                 .pr(px(9.0))
-                .pt(px(12.0))
-                .pb(px(9.0))
+                .py(px(9.0))
                 .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(text_input.w_full().px(px(6.0)))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(tools)
-                        .child(send_btn),
-                ),
+                .flex_row()
+                .items_end()
+                .gap(px(if matte { 6.0 } else { 10.0 }))
+                .child(tools)
+                .child(text_input.flex_1().min_h(px(row_h)))
+                .child(send_btn),
         );
     }
-    composer.child(
-        field
-            .w_full()
-            .min_h(px(row_h + 18.0))
-            .pl(px(if matte { 8.0 } else { 12.0 }))
-            .pr(px(9.0))
-            .py(px(9.0))
-            .flex()
-            .flex_row()
-            .items_end()
-            .gap(px(if matte { 6.0 } else { 10.0 }))
-            .child(tools)
-            .child(text_input.flex_1().min_h(px(row_h)))
-            .child(send_btn),
-    )
+    // More than one row: the added tools, the note if it is long, then the controls.
+    let field = field
+        .w_full()
+        .rounded(px(26.0))
+        .pl(px(if stacked { 12.0 } else { 8.0 }))
+        .pr(px(9.0))
+        .pt(px(12.0))
+        .pb(px(9.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .children(chips.map(|chips| {
+            div()
+                .w_full()
+                .pl(px(if stacked { 0.0 } else { 4.0 }))
+                .child(chips)
+        }));
+    let row = div().w_full().flex().flex_row();
+    composer.child(if stacked {
+        field.child(text_input.w_full().px(px(6.0))).child(
+            row.items_center()
+                .justify_between()
+                .child(tools)
+                .child(send_btn),
+        )
+    } else {
+        field.child(
+            row.items_end()
+                .gap(px(if matte { 6.0 } else { 10.0 }))
+                .child(tools)
+                .child(text_input.flex_1().min_h(px(row_h)))
+                .child(send_btn),
+        )
+    })
 }
 
 /// Fill, rim and ink of a small toggle.
@@ -1296,6 +1245,8 @@ fn ease_tones(
 /// Width the one-row composer spends on everything but the note: side padding, the tools,
 /// Send and the gaps between them.
 const COMPOSER_ROW_CHROME_W: f32 = 250.0;
+/// Space at each side of the chat box.
+const COMPOSER_INSET: f32 = 16.0;
 /// Rough width of one typed character in the composer, to tell when a note needs more room.
 const COMPOSER_CHAR_W: f32 = 7.4;
 

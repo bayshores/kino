@@ -27,7 +27,7 @@ actions!(
         ToggleShortcuts,
         GoYourVideo,
         GoProjects,
-        GoStudioLibrary,
+        OpenTools,
         GoStudioReferences,
         GoSettings,
         CheckForUpdates,
@@ -52,27 +52,10 @@ pub enum AppScreen {
     YourVideo,
     /// Secondary Screen 1: Projects grid (Active / Trash).
     Projects,
-    /// Secondary Screen 2: Studio (Library | References).
-    Studio(StudioTab),
+    /// Secondary Screen 2: Studio (saved references, music and sounds).
+    Studio,
     /// Secondary Screen 3: Settings (6 left-nav sections).
     Settings(SettingsSection),
-}
-
-/// Two-item segmented switcher inside the `Studio` screen.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum StudioTab {
-    #[default]
-    Library,
-    References,
-}
-
-impl StudioTab {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Library => "Library",
-            Self::References => "References",
-        }
-    }
 }
 
 /// Ten left-nav sections inside `Settings` matching Electron's full Settings screen.
@@ -802,17 +785,7 @@ pub struct StoryboardShot {
     pub selected: bool,
 }
 
-/// Searchable item in `Studio -> Library`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StudioLibraryItem {
-    pub id: String,
-    pub title: String,
-    pub category: String,
-    pub summary: String,
-    pub starter_prompt: String,
-}
-
-/// Saved reference or sound item in `Studio -> References`.
+/// Saved reference or sound item on the `Studio` screen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StudioReferenceItem {
     pub id: String,
@@ -1072,17 +1045,16 @@ pub struct AppState {
     pub projects_query: String,
     pub selected_project_index: usize,
     pub studio_query: String,
-    pub studio_in_video_only: bool,
-    #[serde(default)]
-    pub studio_category: String,
-    #[serde(default)]
-    pub studio_selected_id: Option<String>,
-    #[serde(default)]
-    pub studio_speed_pct: u16,
-    pub studio_picks: Vec<String>,
-    pub studio_picker_open: bool,
-    pub studio_library: Vec<StudioLibraryItem>,
     pub studio_references: Vec<StudioReferenceItem>,
+    /// Tools added to the note being written, in the order they were added (ids from
+    /// `tool_browser::STUDIO_TOOLS`).
+    #[serde(default)]
+    pub chat_tools: Vec<String>,
+    /// The tool browser over the chat box is open.
+    #[serde(default)]
+    pub tools_open: bool,
+    #[serde(default)]
+    pub tool_query: String,
     pub palette_selected_index: usize,
     pub share_role: String,
     pub share_last_created_url: Option<String>,
@@ -1227,14 +1199,10 @@ impl AppState {
             projects_query: String::new(),
             selected_project_index: 0,
             studio_query: String::new(),
-            studio_in_video_only: false,
-            studio_category: "All".to_string(),
-            studio_selected_id: Some("lib-3d".to_string()),
-            studio_speed_pct: 100,
-            studio_picks: Vec::new(),
-            studio_picker_open: false,
-            studio_library: default_studio_library(),
             studio_references: Vec::new(),
+            chat_tools: Vec::new(),
+            tools_open: false,
+            tool_query: String::new(),
             palette_selected_index: 0,
             share_role: "Watch".to_string(),
             share_last_created_url: None,
@@ -1661,112 +1629,6 @@ impl AppState {
         });
         state
     }
-}
-
-pub(crate) fn default_studio_library() -> Vec<StudioLibraryItem> {
-    vec![
-        StudioLibraryItem {
-            id: "lib-3d".to_string(),
-            title: "3D scene".to_string(),
-            category: "Motion".to_string(),
-            summary: "Interactive 3D scenes, camera moves, lighting, and 3D models (.glb)."
-                .to_string(),
-            starter_prompt: "Build a lit 3D scene for: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-hand-drawn".to_string(),
-            title: "Hand-drawn frame".to_string(),
-            category: "Illustration".to_string(),
-            summary: "Paper grain, chalk ink strokes, boiling line art, and stop-motion feel."
-                .to_string(),
-            starter_prompt: "Create a hand-drawn ink animation for: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-screen-rec".to_string(),
-            title: "Screen recording".to_string(),
-            category: "Product".to_string(),
-            summary: "App demo framing, cursor spotlight zooms, callout pills, and clean pacing."
-                .to_string(),
-            starter_prompt: "Turn a product screen recording into a tight demo for: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-cutout".to_string(),
-            title: "Subject cut-out".to_string(),
-            category: "Footage".to_string(),
-            summary: "Isolate a person or product from the background to layer typography behind."
-                .to_string(),
-            starter_prompt: "Cut out the main subject and place titles behind: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-vector-rig".to_string(),
-            title: "Animated vector".to_string(),
-            category: "Vector rig".to_string(),
-            summary: "Rigged vector characters, state machines, and interactive motion (.riv)."
-                .to_string(),
-            starter_prompt: "Build around a rigged animated vector for: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-kinetic-type".to_string(),
-            title: "Kinetic typography".to_string(),
-            category: "Type".to_string(),
-            summary:
-                "Beat-synced display headlines, variable-font weight reveals, and tight lockups."
-                    .to_string(),
-            starter_prompt: "Build a kinetic typography opener for: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-captions".to_string(),
-            title: "Word-by-word captions".to_string(),
-            category: "Type".to_string(),
-            summary: "Timed subtitles with active word highlight tuned for vertical or widescreen."
-                .to_string(),
-            starter_prompt: "Add crisp timed captions with active word highlight for: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-color".to_string(),
-            title: "Color finish".to_string(),
-            category: "Look".to_string(),
-            summary:
-                "Color looks, hue adjustments, color grades (.cube), halation, and film grain."
-                    .to_string(),
-            starter_prompt: "Apply a color finish and subtle film grain to match: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-beat-sync".to_string(),
-            title: "Music beat cut".to_string(),
-            category: "Audio".to_string(),
-            summary:
-                "Detect beats and lock cuts, scale hits, and title entrances onto the downbeat."
-                    .to_string(),
-            starter_prompt: "Cut and sync scene transitions to the beat of: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-shader-bg".to_string(),
-            title: "Ambient backdrop".to_string(),
-            category: "Look".to_string(),
-            summary:
-                "Looping optical caustics, rain glass, film darkroom, or paper grain canvases."
-                    .to_string(),
-            starter_prompt: "Set a looping ambient visual backdrop for: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-data-card".to_string(),
-            title: "Animated chart".to_string(),
-            category: "Motion".to_string(),
-            summary: "Smooth spring-driven stat counters, sparklines, and comparison bars."
-                .to_string(),
-            starter_prompt: "Animate clean stat callouts and charts showing: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-transitions".to_string(),
-            title: "Optical transitions".to_string(),
-            category: "Motion".to_string(),
-            summary:
-                "Whip pans, match cuts, iris wipes, and light-leak bridge cuts between scenes."
-                    .to_string(),
-            starter_prompt: "Connect the scenes with crisp optical transitions for: ".to_string(),
-        },
-    ]
 }
 
 #[cfg(test)]

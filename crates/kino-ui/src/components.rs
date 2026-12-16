@@ -2392,7 +2392,7 @@ pub fn starter_icon_mark(index: usize, color: Hsla) -> Div {
                 .justify_center()
                 .child(div().w(px(3.0)).h(px(3.0)).rounded(px(1.5)).bg(color)),
         ),
-        // Subject cut-out: silhouetted foreground slab
+        // Cut-out: silhouetted foreground slab
         3 => shell.child(
             div()
                 .flex()
@@ -2402,7 +2402,7 @@ pub fn starter_icon_mark(index: usize, color: Hsla) -> Div {
                 .child(div().w(px(4.0)).h(px(4.0)).rounded(px(2.0)).bg(color))
                 .child(div().w(px(8.0)).h(px(3.5)).rounded(px(1.5)).bg(color)),
         ),
-        // Vector motion: three keyframe diamonds on a precision rail
+        // Vector animation: three keyframe diamonds on a precision rail
         _ => shell.child(
             div()
                 .flex()
@@ -2892,71 +2892,6 @@ pub fn export_gate_mark(color: Hsla) -> Div {
         beam.line_to(point(origin.x + px(4.0), origin.y + px(6.4)));
         beam.close();
         if let Ok(path) = beam.build() {
-            window.paint_path(path, color);
-        }
-    })
-}
-
-/// Mathematical easing curve preview rendered via `PathBuilder` exclusively for `Studio` specimens.
-pub fn easing_curve_canvas(kind: usize, color: Hsla, w: f32, h: f32) -> Div {
-    vector_mark(w, h, move |origin, window| {
-        let pad_x = 6.0;
-        let pad_y = 6.0;
-        let x0 = origin.x + px(pad_x);
-        let y0 = origin.y + px(h - pad_y);
-        let x1 = origin.x + px(w - pad_x);
-        let y1 = origin.y + px(pad_y);
-        let span_x = (w - pad_x * 2.0).max(8.0);
-        let span_y = (h - pad_y * 2.0).max(8.0);
-
-        let mut pb = PathBuilder::stroke(px(1.8));
-        pb.move_to(point(x0, y0));
-        match kind % 4 {
-            // Snappy spring overshoot
-            0 => {
-                let mid_x = x0 + px(span_x * 0.56);
-                let over_y = y1 - px(span_y * 0.14);
-                pb.cubic_bezier_to(
-                    point(mid_x, over_y),
-                    point(x0 + px(span_x * 0.16), y0 - px(span_y * 0.96)),
-                    point(x0 + px(span_x * 0.34), over_y),
-                );
-                pb.cubic_bezier_to(
-                    point(x1, y1),
-                    point(x0 + px(span_x * 0.72), over_y),
-                    point(x0 + px(span_x * 0.84), y1),
-                );
-            }
-            // Smooth cinematic S-curve
-            1 => pb.cubic_bezier_to(
-                point(x1, y1),
-                point(x0 + px(span_x * 0.50), y0),
-                point(x0 + px(span_x * 0.50), y1),
-            ),
-            // Two-stage stepped hold ramp
-            2 => {
-                let p1 = point(x0 + px(span_x * 0.36), y0 - px(span_y * 0.52));
-                let p2 = point(x0 + px(span_x * 0.64), y0 - px(span_y * 0.52));
-                pb.cubic_bezier_to(
-                    p1,
-                    point(x0 + px(span_x * 0.16), y0),
-                    point(x0 + px(span_x * 0.22), y0 - px(span_y * 0.52)),
-                );
-                pb.line_to(p2);
-                pb.cubic_bezier_to(
-                    point(x1, y1),
-                    point(x0 + px(span_x * 0.78), y0 - px(span_y * 0.52)),
-                    point(x0 + px(span_x * 0.84), y1),
-                );
-            }
-            // Fast exponential whip-in
-            _ => pb.cubic_bezier_to(
-                point(x1, y1),
-                point(x0 + px(span_x * 0.76), y0 - px(span_y * 0.05)),
-                point(x0 + px(span_x * 0.86), y0 - px(span_y * 0.82)),
-            ),
-        }
-        if let Ok(path) = pb.build() {
             window.paint_path(path, color);
         }
     })

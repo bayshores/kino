@@ -30,13 +30,13 @@ use crate::state::{
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
 
-/// Five curated starter chips for Unified Home.
+/// Five curated starter chips for Unified Home, named like the tools in the tool browser.
 pub const NEW_VIDEO_STARTERS: [&str; 5] = [
     "3D scene",
     "Hand-drawn",
     "Screen recording",
-    "Subject cut-out",
-    "Vector motion",
+    "Cut-out",
+    "Vector animation",
 ];
 
 /// The prompt after a starter chip is clicked. A starter fills an empty prompt or swaps another
@@ -64,8 +64,8 @@ pub fn starter_prompt_text(label: &str) -> &'static str {
         "Screen recording" => {
             "Clean product walkthrough from a screen recording with tight zooms and callouts"
         }
-        "Subject cut-out" => "Cut out the foreground subject and layer bold kinetic type behind it",
-        "Vector motion" | "Animated vector" => {
+        "Cut-out" => "Cut out the foreground subject and layer bold kinetic type behind it",
+        "Vector animation" => {
             "Crisp animated vector sequence with spring-driven motion and clean timing"
         }
         _ => "Crisp motion design sequence with intentional pacing and clear typography",
@@ -2081,5 +2081,14 @@ mod tests {
         let mixed = prompt_with_starter("moody night drive ", first);
         assert_eq!(mixed, format!("moody night drive {first_text}"));
         assert_eq!(prompt_with_starter(&mixed, first), mixed);
+        // Home and the tool browser call a tool by the same name.
+        for starter in NEW_VIDEO_STARTERS {
+            assert!(
+                crate::tool_browser::STUDIO_TOOLS
+                    .iter()
+                    .any(|tool| tool.title == starter),
+                "{starter}"
+            );
+        }
     }
 }

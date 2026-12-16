@@ -25,6 +25,7 @@ pub mod storyboard;
 pub mod studio;
 pub mod theme;
 pub mod timeline;
+pub mod tool_browser;
 pub mod topbar;
 
 use std::fs::{self, File};
@@ -38,15 +39,15 @@ use thiserror::Error;
 pub use components::{
     ChipTone, CrystalTone, OpticalMaterial, agent_app_mark, aspect_icon_mark, badge_chip,
     card_panel, chevron_down_mark, chevron_up_mark, compact_button, control_wash, crystal_button,
-    director_notes_mark, easing_curve_canvas, export_gate_mark, follow_reticle_mark, glass_shadows,
-    hairline_divider, icon_button, liquid_glass_pod, liquid_glass_sheet, liquid_glass_stage_pod,
-    lock_clamp_mark, machined_well, morphing_glass_control, optical_cta_button,
-    optical_drop_shadows, optical_glass_slider, optical_glass_slider_interactive,
-    optical_glass_switch, optical_surface_backdrop, paint_optical_surface, pause_blades_mark,
-    play_prism_mark, redo_prism_mark, segment_item, segmented_control, setting_row,
-    settings_sliders_mark, solid_button, stage_edition_mark, start_shutter_mark, starter_icon_mark,
-    surface_wash, tahoe_glass_capsule, theme_half_mark, timeline_bar, timeline_row_shell,
-    timeline_tracks_mark, top_button, voice_banner, yellow_button,
+    director_notes_mark, export_gate_mark, follow_reticle_mark, glass_shadows, hairline_divider,
+    icon_button, liquid_glass_pod, liquid_glass_sheet, liquid_glass_stage_pod, lock_clamp_mark,
+    machined_well, morphing_glass_control, optical_cta_button, optical_drop_shadows,
+    optical_glass_slider, optical_glass_slider_interactive, optical_glass_switch,
+    optical_surface_backdrop, paint_optical_surface, pause_blades_mark, play_prism_mark,
+    redo_prism_mark, segment_item, segmented_control, setting_row, settings_sliders_mark,
+    solid_button, stage_edition_mark, start_shutter_mark, starter_icon_mark, surface_wash,
+    tahoe_glass_capsule, theme_half_mark, timeline_bar, timeline_row_shell, timeline_tracks_mark,
+    top_button, voice_banner, yellow_button,
 };
 pub use decision::{render_decision, render_decision_with_focus};
 pub use drawer::{
@@ -84,17 +85,17 @@ pub use stage::{
 pub use state::{
     AboutKino, ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckForUpdates,
     CheckSeverity, CloseOverlay, CrewMember, DecisionKind, DecisionOption, DecisionPayload,
-    DockLayout, DrawerTab, GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences,
-    GoYourVideo, HideApp, HideOtherApps, InspectedFrame, InstalledStagePack, LayerKind, MediaItem,
-    MinimizeWindow, NeedsItem, NewVideoPopover, OpenPalette, OpenProjectPage, OpenReleaseNotes,
+    DockLayout, DrawerTab, GoProjects, GoSettings, GoStudioReferences, GoYourVideo, HideApp,
+    HideOtherApps, InspectedFrame, InstalledStagePack, LayerKind, MediaItem, MinimizeWindow,
+    NeedsItem, NewVideoPopover, OpenPalette, OpenProjectPage, OpenReleaseNotes, OpenTools,
     OverlayState, PinnedStageNote, ProjectMeta, ProjectsFilter, QualityCheck, ReactionKind,
     ReactionMark, RedoTurn, ReferencePayload, RenderRecord, STAGE_THEMES, SceneSummary,
     SettingsSection, SettingsState, ShareLinkItem, ShowAllApps, StageBackgroundMode, StageMode,
     StageMotionMode, StageThemeMeta, StartRender, StepBack, StepForward, StopCheckpoint,
-    StoryboardShot, StudioLibraryItem, StudioReferenceItem, StudioTab, TimelineLayer, ToggleDrawer,
-    ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
-    ToolCallItem, UiSnapshot, UndoTurn, ViewerComment, VoiceState, WorkStep, ZoomWindow,
-    format_agent_label, format_short_time, format_timecode, stage_theme_by_id,
+    StoryboardShot, StudioReferenceItem, TimelineLayer, ToggleDrawer, ToggleFollowAgent,
+    ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, ToolCallItem,
+    UiSnapshot, UndoTurn, ViewerComment, VoiceState, WorkStep, ZoomWindow, format_agent_label,
+    format_short_time, format_timecode, stage_theme_by_id,
 };
 pub use statusbar::render_status_toast;
 pub use storyboard::{render_storyboard, render_storyboard_with_draft};

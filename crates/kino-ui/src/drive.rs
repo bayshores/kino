@@ -113,7 +113,9 @@ pub fn drive_workspace_with(
         gpui_platform::current_headless_renderer()
     });
     let window: AnyWindowHandle = cx
-        .open_window(size(px(width), px(height)), move |_, cx: &mut App| {
+        .open_window(size(px(width), px(height)), move |window, cx: &mut App| {
+            // A script plays a person at the app, so its window is the active one.
+            window.activate_window();
             let fonts = register_bundled_fonts(cx);
             cx.new(|cx| {
                 register_workspace_keybindings(cx);

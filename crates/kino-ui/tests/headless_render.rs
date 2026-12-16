@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use kino_ui::{
     AppScreen, AppState, BundledFonts, DecisionKind, DecisionOption, DecisionPayload, DockLayout,
     DrawerTab, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, KinoWorkspaceView, OverlayState,
-    SettingsSection, StageMode, StudioTab, ThemeMode, ThemePreference, capture_headless_png,
+    SettingsSection, StageMode, ThemeMode, ThemePreference, capture_headless_png,
     capture_workspace_png, register_workspace_keybindings,
 };
 
@@ -169,11 +169,22 @@ fn main() {
             "screen-studio",
             {
                 let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Studio(StudioTab::Library);
+                s.screen = AppScreen::Studio;
                 s
             },
             1280,
             800,
+        ),
+        (
+            "tool-browser",
+            {
+                let mut s = AppState::demo_populated();
+                s.tools_open = true;
+                s.chat_tools = vec!["3d".to_string(), "chart".to_string()];
+                s
+            },
+            1440,
+            900,
         ),
         (
             "screen-settings",
@@ -235,17 +246,6 @@ fn main() {
     //    set KINO_FULL_MATRIX=1 to render every extended scenario in both Dark & Light).
     let full_matrix = std::env::var_os("KINO_FULL_MATRIX").is_some();
     let extended_scenarios: Vec<(&str, AppState, u32, u32, ThemeMode)> = vec![
-        (
-            "screen-studio-references",
-            {
-                let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Studio(StudioTab::References);
-                s
-            },
-            1280,
-            800,
-            ThemeMode::Dark,
-        ),
         (
             "settings-agents",
             {

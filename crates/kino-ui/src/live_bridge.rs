@@ -832,14 +832,10 @@ pub fn build_clean_empty_state(
         projects_query: String::new(),
         selected_project_index: 0,
         studio_query: String::new(),
-        studio_in_video_only: false,
-        studio_category: "All".to_string(),
-        studio_selected_id: Some("lib-3d".to_string()),
-        studio_speed_pct: 100,
-        studio_picks: Vec::new(),
-        studio_picker_open: false,
-        studio_library: default_real_studio_library(),
         studio_references: Vec::new(),
+        chat_tools: Vec::new(),
+        tools_open: false,
+        tool_query: String::new(),
         palette_selected_index: 0,
         share_role: "Watch".to_string(),
         share_last_created_url: None,
@@ -3573,10 +3569,6 @@ fn extract_plan_steps(state: &AgentState) -> Vec<String> {
                 })
         })
         .collect()
-}
-
-fn default_real_studio_library() -> Vec<crate::state::StudioLibraryItem> {
-    crate::state::default_studio_library()
 }
 
 fn scenes_from_document(doc: &Document) -> Vec<SceneSummary> {

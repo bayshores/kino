@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, ExternalPaths, FocusHandle, Focusable, KeyBinding,
-    KeyDownEvent, ObjectFit, PathPromptOptions, Render, RenderImage, Task, Window, actions, div,
-    prelude::*, px,
+    KeyDownEvent, ObjectFit, PathPromptOptions, Render, RenderImage, ScrollHandle, Task, Window,
+    actions, div, prelude::*, px,
 };
 use image::{Frame, RgbaImage};
 use kino_agent::AgentService;
@@ -56,16 +56,20 @@ use crate::state::{
 };
 use crate::state::{
     ActiveRender, AppScreen, AppState, ChatMessage, CheckForUpdates, CloseOverlay, DecisionKind,
-    DrawerTab, GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo,
-    NewVideoPopover, OpenPalette, OverlayState, ReactionKind, ReactionMark, ReferencePayload,
+    DrawerTab, GoProjects, GoSettings, GoStudioReferences, GoYourVideo, NewVideoPopover,
+    OpenPalette, OpenTools, OverlayState, ReactionKind, ReactionMark, ReferencePayload,
     SettingsSection, StageBackgroundMode, StageMode, StageMotionMode, StartRender, StepBack,
-    StepForward, StudioTab, ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts,
-    ToggleTheme, ToggleTimeline, UndoTurn, VoiceState, format_short_time,
+    StepForward, ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme,
+    ToggleTimeline, UndoTurn, VoiceState, format_short_time,
 };
 use crate::statusbar::render_status_toast;
 use crate::studio::{StudioEvent, render_studio_with_focus};
 use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode, ThemePreference};
 use crate::timeline::{TimelineEvent, render_timeline_with};
+use crate::tool_browser::{
+    BrowserView, CLIP_REST, CLIP_STEP, ToolClip, browser_columns, find_tool, matching_tools,
+    message_with_tools, move_cursor,
+};
 use crate::topbar::{TopbarEvent, TopbarHoverState, render_topbar_interactive};
 
 actions!(kino_shell, [GoCrewOrAgents]);
@@ -97,7 +101,7 @@ pub fn register_workspace_keybindings(cx: &mut App) {
         KeyBinding::new("f1", GoYourVideo, None),
         KeyBinding::new("f2", GoCrewOrAgents, None),
         KeyBinding::new("f3", GoStudioReferences, None),
-        KeyBinding::new("f4", GoStudioLibrary, None),
+        KeyBinding::new("f4", OpenTools, None),
         KeyBinding::new("escape", CloseOverlay, None),
         KeyBinding::new("3", ToggleTimeline, Some("KinoWorkspace")),
         KeyBinding::new("2", ToggleDrawer, Some("KinoWorkspace")),
@@ -221,6 +225,17 @@ pub struct KinoWorkspaceView {
     /// The same, for the Home screen's small menus (frame size, frame rate, agent).
     new_video_popover_at_press: Option<NewVideoPopover>,
     closing_overlay: Option<(OverlayState, Instant)>,
+    /// The tool browser was open when the mouse button went down (see `overlay_at_press`).
+    tools_open_at_press: Option<bool>,
+    /// The card in the tool browser the arrow keys are on.
+    tool_cursor: Option<usize>,
+    tool_hovered: Option<&'static str>,
+    tool_scroll: ScrollHandle,
+    /// The clip playing in the tool browser; at most one is in memory.
+    tool_clip: Option<ToolClip>,
+    tool_clip_wanted: Option<&'static str>,
+    /// Reads the wanted clip and redraws while it plays. Dropping it stops both.
+    tool_clip_task: Option<Task<()>>,
 }
 
 /// How the side panel is drawn while its box is `shown_w` wide: the width to lay it out at
@@ -306,7 +321,8 @@ impl KinoWorkspaceView {
             timeline_zoom: 1.0,
             loop_playback: true,
             compare_solo_audio: None,
-            pending_focus_window: false,
+            // Shortcuts work from the first frame, before any click.
+            pending_focus_window: true,
             selected_starter: None,
             edition_click_streak: Vec::new(),
             konami_keys: Vec::new(),
@@ -380,6 +396,13 @@ impl KinoWorkspaceView {
             overlay_at_press: None,
             new_video_popover_at_press: None,
             closing_overlay: None,
+            tools_open_at_press: None,
+            tool_cursor: None,
+            tool_hovered: None,
+            tool_scroll: ScrollHandle::new(),
+            tool_clip: None,
+            tool_clip_wanted: None,
+            tool_clip_task: None,
         }
     }
 
@@ -1016,7 +1039,7 @@ impl KinoWorkspaceView {
         cx.notify();
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.active_field.is_active() {
             // Track Konami sequence on New Video for secret edition unlock.
             if self.state.screen == AppScreen::YourVideo
@@ -1258,6 +1281,30 @@ impl KinoWorkspaceView {
                 event,
                 clipboard.as_deref(),
             ),
+            ActiveTextField::ToolSearch => {
+                let mods = &event.keystroke.modifiers;
+                if !mods.modified() {
+                    let viewport = window.viewport_size();
+                    let columns = browser_columns((viewport.width.into(), viewport.height.into()));
+                    let count = matching_tools(&self.state.tool_query).len();
+                    let key = event.keystroke.key.as_str();
+                    if let Some(at) = move_cursor(self.tool_cursor, key, count, columns) {
+                        self.tool_cursor = Some(at);
+                        self.tool_scroll.scroll_to_item(at / columns);
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                }
+                let query = &mut self.state.tool_query;
+                let res = apply_key_down(field, query, event, clipboard.as_deref());
+                if matches!(res, TextKeyOutcome::Changed) {
+                    // Enter adds the best match, so typing puts the highlight on it.
+                    self.tool_cursor = (!query.trim().is_empty()).then_some(0);
+                    self.tool_scroll.scroll_to_item(0);
+                }
+                res
+            }
             ActiveTextField::ShareLabel => apply_key_down(
                 field,
                 &mut self.share_label_draft,
@@ -1349,6 +1396,9 @@ impl KinoWorkspaceView {
                     self.state.overlay = OverlayState::None;
                 }
                 self.active_field = ActiveTextField::None;
+                if field == ActiveTextField::ToolSearch {
+                    self.close_tools(true);
+                }
                 cx.notify();
             }
             TextKeyOutcome::Submit(submitted) | TextKeyOutcome::SubmitUrgent(submitted) => {
@@ -1387,6 +1437,14 @@ impl KinoWorkspaceView {
                     self.run_palette_command(&cmd_id, cx);
                 } else if !query.trim().is_empty() {
                     self.run_palette_command(query.trim(), cx);
+                }
+            }
+            ActiveTextField::ToolSearch => {
+                let tools = matching_tools(&self.state.tool_query);
+                match self.tool_cursor.and_then(|at| tools.get(at)) {
+                    Some(tool) => self.toggle_tool(tool.id),
+                    // Nothing is highlighted: the person is done here.
+                    None => self.close_tools(true),
                 }
             }
             ActiveTextField::StudioSearch | ActiveTextField::ProjectsSearch => {
@@ -1491,7 +1549,7 @@ impl KinoWorkspaceView {
     }
 
     fn submit_chat(&mut self, _cx: &mut Context<Self>) {
-        let text = self.chat_draft.trim().to_string();
+        let text = message_with_tools(&self.state.chat_tools, self.chat_draft.trim());
         if text.is_empty() {
             return;
         }
@@ -1500,6 +1558,8 @@ impl KinoWorkspaceView {
             return;
         }
         self.chat_draft.clear();
+        self.state.chat_tools.clear();
+        self.close_tools(true);
         let frame_time = self.comment_on_frame.then_some(self.state.playhead_secs);
         let next_id = self.state.chat_messages.len() + 1;
         self.state.chat_messages.push(ChatMessage {
@@ -1515,6 +1575,53 @@ impl KinoWorkspaceView {
         self.state.voice.working = true;
         self.state.voice.headline = "Working on your note...".to_string();
         self.send_bridge_cmd(UiCommand::SendChat { text, frame_time });
+    }
+
+    /// Opens the tool browser over the chat box. Tools go on a note about a video, so on Home
+    /// it says what to do first.
+    fn open_tools(&mut self) {
+        self.state.overlay = OverlayState::None;
+        if self.state.stage_mode == StageMode::NewVideo {
+            self.state.status_flash = Some("Open a video first, then add tools.".to_string());
+            return;
+        }
+        self.state.screen = AppScreen::YourVideo;
+        self.state.drawer_open = true;
+        self.state.drawer_idle_rail = false;
+        self.state.drawer_tab = DrawerTab::Chat;
+        self.state.tools_open = true;
+        self.state.tool_query.clear();
+        self.tool_cursor = None;
+        self.tool_scroll.scroll_to_item(0);
+        self.active_field = ActiveTextField::ToolSearch;
+        self.pending_focus_window = true;
+    }
+
+    /// Closes the tool browser. `to_note` puts the caret back in the note.
+    fn close_tools(&mut self, to_note: bool) {
+        if !self.state.tools_open {
+            return;
+        }
+        self.state.tools_open = false;
+        self.tool_cursor = None;
+        self.tool_hovered = None;
+        if to_note {
+            self.active_field = ActiveTextField::ChatComposer;
+            self.pending_focus_window = true;
+        } else if self.active_field == ActiveTextField::ToolSearch {
+            self.active_field = ActiveTextField::None;
+        }
+    }
+
+    /// Adds a tool to the note, or takes it off.
+    fn toggle_tool(&mut self, id: &str) {
+        let tools = &mut self.state.chat_tools;
+        match tools.iter().position(|added| added == id) {
+            Some(at) => {
+                tools.remove(at);
+            }
+            None => tools.push(id.to_string()),
+        }
     }
 
     fn create_share_link(&mut self, role: String, label: String) {
@@ -1603,7 +1710,7 @@ impl KinoWorkspaceView {
             }
             TopbarEvent::OpenStudio => {
                 self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::Studio(StudioTab::Library);
+                self.state.screen = AppScreen::Studio;
                 self.sync_ambient_player(cx);
             }
             TopbarEvent::HoverControl(key, hovered) => {
@@ -1795,23 +1902,27 @@ impl KinoWorkspaceView {
                 self.comment_on_frame = !self.comment_on_frame;
                 self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
             }
-            DrawerEvent::ToggleStudioPicker => {
-                self.state.studio_picker_open = !self.state.studio_picker_open;
-            }
-            DrawerEvent::InsertStudioPrompt(prompt) => {
-                self.state.studio_picker_open = false;
-                if self.chat_draft.trim().is_empty() {
-                    self.chat_draft = prompt;
+            DrawerEvent::ToggleTools => {
+                // The press that led to this click already closed an open browser.
+                if self.tools_open_at_press.take().unwrap_or(false) || self.state.tools_open {
+                    self.close_tools(true);
+                    self.active_field = ActiveTextField::ChatComposer;
+                    self.pending_focus_window = true;
                 } else {
-                    self.chat_draft.push('\n');
-                    self.chat_draft.push_str(&prompt);
+                    self.open_tools();
                 }
-                self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
             }
-            DrawerEvent::OpenStudio => {
-                self.state.studio_picker_open = false;
-                self.state.screen = AppScreen::Studio(StudioTab::Library);
-                self.sync_ambient_player(cx);
+            DrawerEvent::CloseTools => self.close_tools(false),
+            DrawerEvent::FocusToolSearch => {
+                self.focus_text_field(ActiveTextField::ToolSearch, window, cx);
+            }
+            DrawerEvent::ToggleTool(id) => self.toggle_tool(id),
+            DrawerEvent::HoverTool(id, over) => {
+                if over {
+                    self.tool_hovered = Some(id);
+                } else if self.tool_hovered == Some(id) {
+                    self.tool_hovered = None;
+                }
             }
             DrawerEvent::OpenNeedsItem(item_id) => {
                 if let Some(item) = self
@@ -2639,12 +2750,6 @@ impl KinoWorkspaceView {
 
     fn handle_studio_event(&mut self, event: StudioEvent, cx: &mut Context<Self>) {
         match event {
-            StudioEvent::SelectTab(tab) => {
-                self.state.screen = AppScreen::Studio(tab);
-                if self.active_field == ActiveTextField::StudioSearch {
-                    self.active_field = ActiveTextField::None;
-                }
-            }
             StudioEvent::FocusSearch => {
                 self.active_field = ActiveTextField::StudioSearch;
                 self.pending_focus_window = true;
@@ -2654,84 +2759,6 @@ impl KinoWorkspaceView {
                 if self.active_field == ActiveTextField::StudioSearch {
                     self.active_field = ActiveTextField::None;
                 }
-            }
-            StudioEvent::ToggleInVideoOnly => {
-                self.state.studio_in_video_only = !self.state.studio_in_video_only;
-                if self.active_field == ActiveTextField::StudioSearch {
-                    self.active_field = ActiveTextField::None;
-                }
-            }
-            StudioEvent::TogglePick(id) => {
-                if self.active_field == ActiveTextField::StudioSearch {
-                    self.active_field = ActiveTextField::None;
-                }
-                if let Some(pos) = self.state.studio_picks.iter().position(|p| p == &id) {
-                    self.state.studio_picks.remove(pos);
-                } else {
-                    self.state.studio_picks.push(id);
-                }
-            }
-            StudioEvent::SelectSpecimen(id) => {
-                if self.active_field == ActiveTextField::StudioSearch {
-                    self.active_field = ActiveTextField::None;
-                }
-                self.state.studio_selected_id = Some(id);
-            }
-            StudioEvent::SelectCategory(cat) => {
-                if self.active_field == ActiveTextField::StudioSearch {
-                    self.active_field = ActiveTextField::None;
-                }
-                // Search covers every category, so picking one goes back to browsing.
-                self.state.studio_query.clear();
-                self.state.studio_category = cat;
-            }
-            StudioEvent::SetSpeedPct(pct) => {
-                if self.active_field == ActiveTextField::StudioSearch {
-                    self.active_field = ActiveTextField::None;
-                }
-                self.state.studio_speed_pct = pct.clamp(50, 200);
-            }
-            StudioEvent::AskPicked => {
-                let titles: Vec<String> = self
-                    .state
-                    .studio_picks
-                    .iter()
-                    .filter_map(|id| {
-                        self.state
-                            .studio_library
-                            .iter()
-                            .find(|item| &item.id == id)
-                            .map(|item| item.title.clone())
-                    })
-                    .collect();
-                if !titles.is_empty() {
-                    let prompt = format!("Combine these in the video: {}.", titles.join(", "));
-                    self.chat_draft = prompt.clone();
-                    self.state.new_video_prompt = prompt;
-                    self.state.studio_picks.clear();
-                    self.state.screen = AppScreen::YourVideo;
-                    self.state.stage_mode = StageMode::Live;
-                    self.state.home_vault_open = false;
-                    self.state.drawer_open = true;
-                    self.state.drawer_idle_rail = false;
-                    self.state.drawer_tab = DrawerTab::Chat;
-                    self.active_field = ActiveTextField::ChatComposer;
-                    self.pending_focus_window = true;
-                    self.sync_ambient_player(cx);
-                }
-            }
-            StudioEvent::AskForLibraryItem { starter_prompt, .. } => {
-                self.chat_draft = starter_prompt.clone();
-                self.state.new_video_prompt = starter_prompt;
-                self.state.screen = AppScreen::YourVideo;
-                self.state.stage_mode = StageMode::Live;
-                self.state.home_vault_open = false;
-                self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
-                self.state.drawer_tab = DrawerTab::Chat;
-                self.active_field = ActiveTextField::ChatComposer;
-                self.pending_focus_window = true;
-                self.sync_ambient_player(cx);
             }
             StudioEvent::PreviewReference(id) => {
                 if let Some(item) = self
@@ -3108,12 +3135,8 @@ impl KinoWorkspaceView {
                 *field = (*field as i32 + delta).clamp(64, 65536) as u32;
                 self.send_settings_sync();
             }
-            SettingsEvent::OpenStudio => {
-                self.state.screen = AppScreen::Studio(StudioTab::Library);
-                self.sync_ambient_player(cx);
-            }
             SettingsEvent::OpenReferences => {
-                self.state.screen = AppScreen::Studio(StudioTab::References);
+                self.state.screen = AppScreen::Studio;
                 self.sync_ambient_player(cx);
             }
             SettingsEvent::OpenProjects => {
@@ -3203,7 +3226,7 @@ impl KinoWorkspaceView {
             }
             OverlayEvent::OpenStudio => {
                 self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::Studio(StudioTab::Library);
+                self.state.screen = AppScreen::Studio;
                 self.sync_ambient_player(cx);
             }
             OverlayEvent::OpenProjectBrief => {
@@ -3312,12 +3335,12 @@ impl KinoWorkspaceView {
                 self.state.screen = AppScreen::Settings(SettingsSection::Appearance);
                 self.sync_ambient_player(cx);
             }
-            "library" => {
-                self.state.screen = AppScreen::Studio(StudioTab::Library);
+            "tools" => {
+                self.open_tools();
                 self.sync_ambient_player(cx);
             }
             "inspire" | "references" => {
-                self.state.screen = AppScreen::Studio(StudioTab::References);
+                self.state.screen = AppScreen::Studio;
                 self.sync_ambient_player(cx);
             }
             "crew" | "agents" => {
@@ -3542,16 +3565,14 @@ impl KinoWorkspaceView {
         cx.notify();
     }
 
-    fn on_go_studio_library(
-        &mut self,
-        _: &GoStudioLibrary,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.state.overlay = OverlayState::None;
-        self.state.screen = AppScreen::Studio(StudioTab::Library);
+    fn on_open_tools(&mut self, _: &OpenTools, _: &mut Window, cx: &mut Context<Self>) {
+        if self.state.tools_open {
+            self.close_tools(true);
+        } else {
+            self.open_tools();
+        }
         self.sync_ambient_player(cx);
-        self.focus_text_field(ActiveTextField::StudioSearch, window, cx);
+        cx.notify();
     }
 
     fn on_go_studio_refs(
@@ -3561,7 +3582,7 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.state.overlay = OverlayState::None;
-        self.state.screen = AppScreen::Studio(StudioTab::References);
+        self.state.screen = AppScreen::Studio;
         self.sync_ambient_player(cx);
         self.focus_text_field(ActiveTextField::StudioSearch, window, cx);
     }
@@ -3651,7 +3672,10 @@ impl KinoWorkspaceView {
         if stale_stage_field {
             self.active_field = ActiveTextField::None;
         }
-        if self.active_field.is_active() {
+        if self.state.tools_open {
+            self.close_tools(true);
+            cx.notify();
+        } else if self.active_field.is_active() {
             self.active_field = ActiveTextField::None;
             if matches!(self.state.overlay, OverlayState::Palette { .. }) {
                 self.state.overlay = OverlayState::None;
@@ -3675,9 +3699,6 @@ impl KinoWorkspaceView {
             cx.notify();
         } else if self.state.overlay != OverlayState::None {
             self.state.overlay = OverlayState::None;
-            cx.notify();
-        } else if self.state.screen == AppScreen::YourVideo && self.state.studio_picker_open {
-            self.state.studio_picker_open = false;
             cx.notify();
         } else if self.state.screen == AppScreen::YourVideo
             && self.state.voice.inline_confirm_prompt.is_some()
@@ -3712,15 +3733,15 @@ impl KinoWorkspaceView {
     fn render_gliding_drawer(
         &self,
         theme: &KinoTheme,
-        shown_w: f32,
+        (shown_w, height): (f32, f32),
         full_w: f32,
-        height: f32,
         body_reveal: (f32, f32),
+        window: (f32, f32),
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
         let (layout_w, alpha) = gliding_drawer_layout(shown_w, full_w, rail);
-        let drawer_el = self.render_drawer_interactive(theme, layout_w, body_reveal, cx);
+        let drawer_el = self.render_drawer_interactive(theme, layout_w, body_reveal, window, cx);
         div()
             .w(px(shown_w))
             .h(px(height))
@@ -3743,15 +3764,26 @@ impl KinoWorkspaceView {
         theme: &KinoTheme,
         width: f32,
         body_reveal: (f32, f32),
+        window: (f32, f32),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entity = cx.entity().clone();
+        let tools = BrowserView {
+            search_focused: self.active_field == ActiveTextField::ToolSearch,
+            cursor: self.tool_cursor,
+            hovered: self.tool_hovered,
+            clip: self.tool_clip.as_ref().map(ToolClip::now),
+            scroll: Some(self.tool_scroll.clone()),
+            window,
+            ..BrowserView::at_rest(&self.state)
+        };
         render_drawer_with(
             &self.state,
             theme,
             &self.fonts,
             width,
             DrawerInputState {
+                tools: Some(&tools),
                 composer_text: &self.chat_draft,
                 composer_focused: self.active_field == ActiveTextField::ChatComposer,
                 comment_on_frame: self.comment_on_frame,
@@ -3821,7 +3853,7 @@ impl KinoWorkspaceView {
                 )
                 .into_any_element()
             }
-            AppScreen::Studio(_) => {
+            AppScreen::Studio => {
                 let entity = cx.entity().clone();
                 render_studio_with_focus(
                     &self.state,
@@ -4107,10 +4139,10 @@ impl KinoWorkspaceView {
             let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
             row = row.child(self.render_gliding_drawer(
                 theme,
-                drawer_w,
+                (drawer_w, aligned_row_h),
                 full_drawer_w,
-                aligned_row_h,
                 drawer_reveal,
+                (viewport_w, viewport_h),
                 cx,
             ));
         }
@@ -4300,10 +4332,10 @@ impl KinoWorkspaceView {
                 let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
                 row = row.child(self.render_gliding_drawer(
                     theme,
-                    animated_drawer_w,
+                    (animated_drawer_w, aligned_row_h),
                     full_drawer_w,
-                    aligned_row_h,
                     drawer_reveal,
+                    (viewport_w, viewport_h),
                     cx,
                 ));
             }
@@ -4389,7 +4421,13 @@ impl KinoWorkspaceView {
 
         if stacked_open > 0.0 {
             let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
-            let drawer_el = self.render_drawer_interactive(theme, col_w, drawer_reveal, cx);
+            let drawer_el = self.render_drawer_interactive(
+                theme,
+                col_w,
+                drawer_reveal,
+                (viewport_w, viewport_h),
+                cx,
+            );
             col = col.child(
                 div()
                     .w(px(col_w))
@@ -4525,7 +4563,13 @@ impl KinoWorkspaceView {
 
         if self.state.drawer_open {
             let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
-            let drawer_el = self.render_drawer_interactive(theme, col_w, drawer_reveal, cx);
+            let drawer_el = self.render_drawer_interactive(
+                theme,
+                col_w,
+                drawer_reveal,
+                (viewport_w, viewport_h),
+                cx,
+            );
             scroll_body = scroll_body.child(
                 div()
                     .w(px(col_w))
@@ -4585,6 +4629,57 @@ impl KinoWorkspaceView {
                 }
             }
         }));
+    }
+
+    /// Plays the clip of the one card the pointer or the arrow keys are on. Nothing plays, and no
+    /// clip stays in memory, while the browser is closed or covered, the window is not the active
+    /// one, or Reduce Motion is on.
+    fn sync_tool_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.state.tools_open && self.tool_clip_wanted.is_none() {
+            return;
+        }
+        let chat_box_shows = self.state.screen == AppScreen::YourVideo
+            && self.state.stage_mode != StageMode::NewVideo
+            && self.state.overlay == OverlayState::None
+            && self.state.drawer_open
+            && !(self.state.drawer_idle_rail && !self.state.drawer_pinned)
+            && self.state.drawer_tab == DrawerTab::Chat;
+        if !chat_box_shows {
+            self.close_tools(false);
+        }
+        let playing = self.state.tools_open
+            && !self.state.settings.reduce_motion
+            && window.is_window_active();
+        let wanted = playing
+            .then(|| {
+                let cursor = self
+                    .tool_cursor
+                    .and_then(|at| matching_tools(&self.state.tool_query).get(at).copied());
+                self.tool_hovered.and_then(find_tool).or(cursor)
+            })
+            .flatten();
+        let wanted_id = wanted.map(|tool| tool.id);
+        if wanted_id == self.tool_clip_wanted {
+            return;
+        }
+        self.tool_clip_wanted = wanted_id;
+        if let Some(clip) = self.tool_clip.take() {
+            cx.drop_image(clip.picture, Some(window));
+        }
+        self.tool_clip_task = wanted.map(|tool| {
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(CLIP_REST).await;
+                let read = cx
+                    .background_executor()
+                    .spawn(async move { ToolClip::read(tool) });
+                let Some(clip) = read.await else { return };
+                let mut alive = weak.update(cx, |this, _| this.tool_clip = Some(clip.start()));
+                while alive.is_ok() {
+                    alive = weak.update(cx, |_, cx| cx.notify());
+                    cx.background_executor().timer(CLIP_STEP).await;
+                }
+            })
+        });
     }
 
     /// Asks the engine for the picture of the first video drawn in this pass that has none.
@@ -4686,12 +4781,11 @@ impl Focusable for KinoWorkspaceView {
     }
 }
 
-/// The screen without its section or tab: moving between Settings sections or Studio tabs
+/// The screen without its section: moving between Settings sections
 /// animates only the changed pane (`motion::entrance`), not the whole page.
 fn page_of(screen: AppScreen) -> AppScreen {
     match screen {
         AppScreen::Settings(_) => AppScreen::Settings(SettingsSection::Appearance),
-        AppScreen::Studio(_) => AppScreen::Studio(crate::state::StudioTab::Library),
         other => other,
     }
 }
@@ -4717,6 +4811,7 @@ impl Render for KinoWorkspaceView {
 
         let reduce_motion = self.state.settings.reduce_motion;
         self.sync_meter_ticker(window, cx);
+        self.sync_tool_browser(window, cx);
 
         // Trigger smooth page & sub-view transitions automatically whenever screen, stage mode,
         // section, filter, drawer tab, or stage edition changes.
@@ -4957,12 +5052,14 @@ impl Render for KinoWorkspaceView {
             // Remember which menu was open when the press began (see `overlay_at_press`).
             .capture_any_mouse_down(cx.listener(|view, _, _, _| {
                 view.overlay_at_press = Some(view.state.overlay.clone());
+                view.tools_open_at_press = Some(view.state.tools_open);
                 view.new_video_popover_at_press = Some(view.state.new_video_popover);
             }))
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|view, _, _, _| {
                     view.overlay_at_press = None;
+                    view.tools_open_at_press = None;
                     // Stage events are queued, so the Home menus clear theirs in queue order.
                     let _ = view.signal_tx.send(ShellSignal::PressEnded);
                 }),
@@ -5013,7 +5110,7 @@ impl Render for KinoWorkspaceView {
             .on_action(cx.listener(Self::on_go_your_video))
             .on_action(cx.listener(Self::on_go_crew_or_agents))
             .on_action(cx.listener(Self::on_go_projects))
-            .on_action(cx.listener(Self::on_go_studio_library))
+            .on_action(cx.listener(Self::on_open_tools))
             .on_action(cx.listener(Self::on_go_studio_refs))
             .on_action(cx.listener(Self::on_go_settings))
             .on_action(cx.listener(Self::on_check_for_updates))
@@ -5085,6 +5182,54 @@ fn parse_duration_label_secs(label: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn keys_add_tools_to_the_note(cx: &mut gpui::TestAppContext) {
+        cx.update(register_workspace_keybindings);
+        let mut state = AppState::demo_populated();
+        state.settings.reduce_motion = true;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        cx.focus(&view);
+        let tools = |view: &KinoWorkspaceView| view.state.chat_tools.clone();
+
+        // F4 opens the browser with the caret in its search.
+        cx.simulate_keystrokes("f4");
+        view.read_with(cx, |v, _| {
+            assert!(v.state.tools_open);
+            assert_eq!(v.active_field, ActiveTextField::ToolSearch);
+        });
+        // Arrows highlight a card and Enter adds it. Typing highlights the best match.
+        cx.simulate_keystrokes("down right enter");
+        cx.simulate_keystrokes("c h a r t enter");
+        view.read_with(cx, |v, _| assert_eq!(tools(v), ["type", "chart"]));
+        // Enter again takes it off.
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |v, _| assert_eq!(tools(v), ["type"]));
+
+        // Escape goes back to the note. Without the engine nothing is sent, and the tool stays.
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |v, _| {
+            assert!(!v.state.tools_open);
+            assert_eq!(v.active_field, ActiveTextField::ChatComposer);
+        });
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.status_flash.as_deref(), Some(ENGINE_OFF_NOTICE));
+            assert_eq!(tools(v), ["type"]);
+        });
+
+        // So does closing it with its + button, where the press already closed the browser.
+        view.update_in(cx, |v, window, cx| {
+            v.open_tools();
+            v.tools_open_at_press = Some(true);
+            v.close_tools(false);
+            v.handle_drawer_event(DrawerEvent::ToggleTools, window, cx);
+            assert!(!v.state.tools_open);
+            assert_eq!(v.active_field, ActiveTextField::ChatComposer);
+        });
+    }
 
     #[test]
     fn held_toast_asks_for_no_frames() {

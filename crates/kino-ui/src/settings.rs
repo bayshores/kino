@@ -19,8 +19,8 @@ use crate::components::{
 use crate::motion::{AnimatedChannelMap, MotionSpec, lerp, mix};
 use crate::new_video::load_stage_theme_assets_by_id;
 use crate::state::{
-    AppScreen, AppState, GoStudioLibrary, STAGE_THEMES, SettingsSection, StageBackgroundMode,
-    StageMotionMode, ToggleShortcuts, ToggleTheme,
+    AppScreen, AppState, STAGE_THEMES, SettingsSection, StageBackgroundMode, StageMotionMode,
+    ToggleShortcuts, ToggleTheme,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemePreference, hex, hexa};
 
@@ -91,7 +91,6 @@ pub enum SettingsEvent {
     TogglePreviewCache,
     StepCacheLimitMb { kind: String, delta: i32 },
     // Screens
-    OpenStudio,
     OpenReferences,
     OpenProjects,
     OpenAgentsActivity,
@@ -119,9 +118,6 @@ pub fn render_settings(
         |event, window, cx| match event {
             SettingsEvent::SetThemePreference(_) => {
                 window.dispatch_action(Box::new(ToggleTheme), cx);
-            }
-            SettingsEvent::OpenStudio => {
-                window.dispatch_action(Box::new(GoStudioLibrary), cx);
             }
             SettingsEvent::OpenShortcuts => {
                 window.dispatch_action(Box::new(ToggleShortcuts), cx);
@@ -2679,7 +2675,6 @@ where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let on_ref = on_event.clone();
-    let on_lib = on_event.clone();
     let on_proj = on_event.clone();
     let on_agents = on_event;
 
@@ -2698,16 +2693,6 @@ where
                         .on_click(move |_, window, cx| {
                             on_ref(SettingsEvent::OpenReferences, window, cx);
                         }),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Library",
-                    Some("Explore motion recipes, looks, effects, and studio tools.".into()),
-                    action_pill_button("screens-open-lib", "Open Library", false, theme).on_click(
-                        move |_, window, cx| {
-                            on_lib(SettingsEvent::OpenStudio, window, cx);
-                        },
-                    ),
                     theme,
                 ))
                 .child(setting_row(
