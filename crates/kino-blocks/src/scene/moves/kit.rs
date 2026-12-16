@@ -165,6 +165,13 @@ pub fn effect(name: &str, key: &str, span: Span, easing: Curve, from: Value, to:
     made
 }
 
+/// A color written as #RRGGBB, in either case.
+pub fn is_hex(color: &str) -> bool {
+    color.len() == 7
+        && color.starts_with('#')
+        && color[1..].chars().all(|digit| digit.is_ascii_hexdigit())
+}
+
 /// The same record with one more field, such as keepStill on an effect.
 pub fn with(record: Object, key: &str, value: impl Into<Value>) -> Object {
     let mut record = record;

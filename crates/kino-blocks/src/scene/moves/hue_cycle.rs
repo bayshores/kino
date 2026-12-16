@@ -4,7 +4,7 @@
 //! song's tempo, or `every` gives the seconds between changes.
 use super::backdrop::{Hsl, hex_to_hsl, hsl_to_hex};
 use super::fields::Input;
-use super::kit::{LINEAR, effect, span, with};
+use super::kit::{LINEAR, effect, is_hex, span, with};
 use super::runner::{Behavior, Ctx, Finish, Timing, refuse};
 use crate::BlocksError;
 use crate::scene::values::{Fields, Object, round};
@@ -21,13 +21,6 @@ pub const HUE_CYCLE: Behavior = Behavior::new(hue_cycle).timing(|input, _| Timin
     )),
     shortest: None,
 });
-
-/// A color as #RRGGBB in either case: the only form `auto` reads.
-fn is_hex(color: &str) -> bool {
-    color.len() == 7
-        && color.starts_with('#')
-        && color[1..].chars().all(|digit| digit.is_ascii_hexdigit())
-}
 
 /// The hues "auto" picks from the look's two accents: each accent, then the hue opposite each,
 /// then a quarter turn from each, leaving out any hue closer than 30 degrees to one already taken.

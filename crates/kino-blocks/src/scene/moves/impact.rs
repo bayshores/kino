@@ -9,7 +9,7 @@ use super::backdrop::{FRAME, ShotHue, hsl, hsl_to_hex, shot_hue, shot_tint_of};
 use super::crop::{file_second, subject_in};
 use super::fields::Input;
 use super::kit::{
-    ACCELERATE, Curve, FADE, LINEAR, SETTLE, box_of, effect, hide, motion, show, span, with,
+    ACCELERATE, Curve, FADE, LINEAR, SETTLE, box_of, effect, hide, is_hex, motion, show, span, with,
 };
 use super::motives::{Accent, Found, Measured, Motive, Reason};
 use super::runner::{Behavior, Ctx, Finish, Place, refuse};
@@ -97,11 +97,6 @@ fn impact_accent(ctx: &mut Ctx, input: &Object) -> Result<Finish, BlocksError> {
         }),
         ..Finish::default()
     })
-}
-
-fn is_hex(color: &str) -> bool {
-    let digits = color.strip_prefix('#').unwrap_or_default();
-    digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
 }
 
 /// The shot to accent: the layer given, else the clip the impact or light is in, else the top

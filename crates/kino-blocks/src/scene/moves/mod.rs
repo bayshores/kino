@@ -17,8 +17,10 @@ pub mod hue_cycle;
 pub mod impact;
 pub mod ink;
 pub mod kit;
+pub mod light;
 pub mod lines;
 mod making;
+pub mod mosaic;
 pub mod motives;
 pub mod product;
 pub mod roll;
@@ -67,7 +69,10 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "energy-aura" => energy::ENERGY_AURA,
         "hue-cycle" => hue_cycle::HUE_CYCLE,
         "impact-accent" => impact::IMPACT_ACCENT,
+        "light-shape" => light::LIGHT_SHAPE,
+        "overexpose" => light::OVEREXPOSE,
         "draw-on" => lines::DRAW_ON,
+        "mosaic-reveal" => mosaic::MOSAIC_REVEAL,
         "card-into-device" => product::CARD_INTO_DEVICE,
         "lift-focus" => product::LIFT_FOCUS,
         "window-punch-in" => product::WINDOW_PUNCH_IN,
