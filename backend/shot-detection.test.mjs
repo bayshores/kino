@@ -419,6 +419,26 @@ describe("findShots with FFmpeg", { skip: skipWithoutMediaTools }, () => {
     assert.equal(holdsLine({ repeated: 0, frames: 1, stills: [] }), "", "live footage adds nothing");
   });
 
+  test("a clip with broken bytes or a cut-off end is named damaged with the file seconds; a healthy clip is not", async () => {
+    const good = path.join(folder, "healthy.mp4");
+    await run(ffmpeg, ["-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=6",
+      "-c:v", "libx264", "-g", "30", "-pix_fmt", "yuv420p", "-movflags", "+faststart", good]);
+    assert.equal((await findShots(good, { duration: 6, stated: 6 })).damage, null);
+    // 3,000 bytes overwritten a little past the middle of the file, and the same file cut in half.
+    const bytes = await readFile(good);
+    const broken = Buffer.from(bytes);
+    for (let index = Math.floor(bytes.length * 0.55), end = index + 3000; index < end; index += 1) broken[index] = (index * 31 + 7) % 256;
+    const glitch = path.join(folder, "glitch.mp4"), short = path.join(folder, "short.mp4");
+    await writeFile(glitch, broken);
+    await writeFile(short, bytes.subarray(0, Math.floor(bytes.length / 2)));
+    const { damage, shots, holds } = await findShots(glitch, { duration: 6, stated: 6 });
+    assert.ok(damage.errors > 0 && damage.endsAt === undefined, JSON.stringify(damage));
+    assert.ok(damage.spans[0].start > 1.5 && damage.spans[0].start < 4, `errors start near the middle: ${damage.spans[0].start}`);
+    assert.match(shotsLine({ mime: "video/mp4", shots, holds, damage }), /\ndamaged: \d+ decode errors? around [\d.]+-[\d.]+ s of the file \(first: .+\)\. Look at the file/);
+    const cut = (await findShots(short, { duration: 6, stated: 6 })).damage;
+    assert.ok(cut.endsAt > 2 && cut.endsAt < 4 && cut.stated === 6, JSON.stringify(cut));
+  });
+
   test("a square drawn on 4s over slowly panning bars holds 4 frames; the same square moving every frame holds 1", async () => {
     const clip = async (name, rate) => {
       const file = path.join(folder, name);

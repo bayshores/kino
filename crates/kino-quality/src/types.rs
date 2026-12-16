@@ -1006,6 +1006,72 @@ pub struct PeopleData {
     pub samples: Vec<PeopleSample>,
 }
 
+/// What a file's import found wrong with its picture (`ctx.mediaDamage`, engine/clipDamage.js):
+/// decoder errors with the file seconds around them, and where the picture stops when that is
+/// before the length the file states.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipDamage {
+    pub errors: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<String>,
+    #[serde(default)]
+    pub spans: Vec<DamageSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stated: Option<f64>,
+}
+
+/// File seconds around a run of decoder errors.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DamageSpan {
+    pub start: f64,
+    pub end: f64,
+}
+
+impl ClipDamage {
+    /// The file seconds whose picture is not to be trusted, in order.
+    pub fn damaged_spans(&self) -> Vec<(f64, f64)> {
+        let mut spans: Vec<(f64, f64)> = self.spans.iter().map(|s| (s.start, s.end)).collect();
+        if let Some(ends_at) = self.ends_at {
+            spans.push((ends_at, f64::INFINITY));
+        }
+        spans
+    }
+
+    /// What is wrong, in one sentence part (`damageText` in engine/clipDamage.js).
+    pub fn text(&self) -> String {
+        let seconds = |value: f64| ((value * 100.0).round() / 100.0).to_string();
+        let places = self
+            .spans
+            .iter()
+            .take(4)
+            .map(|s| format!("{}-{} s", seconds(s.start), seconds(s.end)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut text = format!(
+            "{} decode error{}",
+            self.errors,
+            if self.errors == 1 { "" } else { "s" }
+        );
+        if !places.is_empty() {
+            text.push_str(&format!(" around {places} of the file"));
+        }
+        if let Some(first) = self.first.as_deref().filter(|first| !first.is_empty()) {
+            text.push_str(&format!(" (first: {first})"));
+        }
+        if let Some(ends_at) = self.ends_at {
+            text.push_str(&format!(
+                "; the picture stops at {} s of the {} s the file states",
+                seconds(ends_at),
+                seconds(self.stated.unwrap_or(0.0))
+            ));
+        }
+        text
+    }
+}
+
 /// Shot span detected in a raw footage file (`ctx.sourceShots`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SourceShotSpan {
@@ -1151,6 +1217,7 @@ pub struct CheckContext<'a> {
     pub speech: Vec<SpeechEntry>,
     pub people: HashMap<String, PeopleData>,
     pub source_shots: HashMap<String, Vec<SourceShotSpan>>,
+    pub media_damage: HashMap<String, ClipDamage>,
     pub burned_text: HashMap<String, BurnedTextData>,
     pub source_looks: HashMap<String, Vec<f64>>,
     pub song_bands: HashMap<String, SongBandHits>,

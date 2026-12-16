@@ -178,7 +178,7 @@ The native Rust and GPUI rewrite lives in `crates/`, `assets/`, `packaging/`, an
 | `crates/kino-audio-plan/` | Music beat grids, section maps, speech alignment, caption timing, audio ducking, sound placement, and mix plans |
 | `crates/kino-ops/` | Document edit engine: applying scene, layer, animation, grouping, masking, component, SVG, clipboard, and bulk CSV operations |
 | `crates/kino-blocks/` | Creative building blocks: recipes, looks, moves, deck dealing, footage assembly, and format presets |
-| `crates/kino-quality/` | All 153 quality rules (28 errors, 109 warnings, 16 info), parallel `CheckView`, pixel analyzers, waivers, and auto-fixes |
+| `crates/kino-quality/` | All 155 quality rules (28 errors, 111 warnings, 16 info), parallel `CheckView`, pixel analyzers, waivers, and auto-fixes |
 | `crates/kino-store/` | Atomic zero-migration storage for `store.json`, media files, agent state, shares, history, `.kinopiece` zips, and `O(1)` perf budgets |
 | `crates/kino-render-gpu/` | WGPU/Metal GPU compositor, WGSL shaders, LUTs, raster cache, `look` contact sheets, streaming FFmpeg pipe, Lottie, GIF/Gifski, and ZIP export |
 | `crates/kino-audio/` | Audio decoding (Symphonia), resampling (Rubato), EBU R128 loudness analysis, DSP mixing, WAV export, and live `cpal` playback |

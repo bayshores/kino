@@ -1,4 +1,4 @@
-//! `kino-quality`: 153-rule quality engine, parallel `CheckView`, pixel analyzers,
+//! `kino-quality`: 155-rule quality engine, parallel `CheckView`, pixel analyzers,
 //! house-memory signatures, technique detection, waivers, and auto-fix generators.
 //!
 //! Ported 1:1 from `/Users/seane/Code/kino/engine/quality/`.

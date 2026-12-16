@@ -1,4 +1,4 @@
-//! `check` verb: runs the 153-rule `kino_quality` suite with optional `GpuFrameProvider` pixel
+//! `check` verb: runs the 155-rule `kino_quality` suite with optional `GpuFrameProvider` pixel
 //! rules, `scope`, `rules` filtering, compact finding summaries, and optional `autoFix`.
 //!
 //! Strictly read-only on `store.json` unless `autoFix: true` is passed and produces safe fix ops.

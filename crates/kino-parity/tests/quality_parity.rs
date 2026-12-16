@@ -1,5 +1,5 @@
 //! Differential parity tests comparing Node JS `engine/quality/` against the Rust
-//! `kino-quality` crate: exact 153-rule catalog parity + live golden-scene findings,
+//! `kino-quality` crate: exact 155-rule catalog parity + live golden-scene findings,
 //! signatures (`layoutSignature`, `structureSignature`, `typeSignature`), and technique detection.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,7 +42,7 @@ fn bundled_font_registry() -> FontRegistry {
 }
 
 #[test]
-fn quality_rule_catalog_all_153_parity() {
+fn quality_rule_catalog_all_155_parity() {
     let script = r#"
 import { RULES, TASTE_RULES, SILENCED_BY, FINAL_GATES } from "./engine/quality/index.js";
 
@@ -100,7 +100,7 @@ console.log(JSON.stringify({
         rust_silenced.insert(code, sorted);
     }
 
-    assert_eq!(RULES.len(), 153, "expected exact 153 quality rules");
+    assert_eq!(RULES.len(), 155, "expected exact 155 quality rules");
     let rust_out = json!({
         "count": RULES.len(),
         "rules": rust_rules,
@@ -110,7 +110,7 @@ console.log(JSON.stringify({
     });
 
     assert_json_approx_eq(&node_out, &rust_out, 0.0, "quality_catalog")
-        .expect("153-rule catalog parity between engine/quality/index.js and kino-quality");
+        .expect("155-rule catalog parity between engine/quality/index.js and kino-quality");
 }
 
 #[test]

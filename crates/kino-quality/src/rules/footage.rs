@@ -494,6 +494,70 @@ pub fn check_source_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
     out
 }
 
+/// `damaged_clip`: a clip on screen never shows a part of its file whose picture is damaged
+/// (`ctx.media_damage`, measured when the file was imported). One finding a layer: the first
+/// stretch of the scene that shows a damaged part.
+pub fn check_damaged_clip(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    if ctx.media_damage.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for item in &view.items {
+        if item.kind != "video" {
+            continue;
+        }
+        let Some(damage) = item
+            .src
+            .as_deref()
+            .and_then(|src| ctx.media_damage.get(src))
+        else {
+            continue;
+        };
+        let Some(layer) = view.layer_of(&item.id) else {
+            continue;
+        };
+        let spans = damage.damaged_spans();
+        let source_at = |idx: usize| media_frame_state(layer, view.times[idx]).source_time;
+        let shown = |idx: usize| {
+            let at = source_at(idx);
+            item.samples.opacity[idx] >= 0.5
+                && !covered_at(view, item, idx)
+                && spans.iter().any(|&(start, end)| at >= start && at < end)
+        };
+        let Some(from) = (0..view.times.len()).find(|&idx| shown(idx)) else {
+            continue;
+        };
+        let mut to = from;
+        while to + 1 < view.times.len() && shown(to + 1) {
+            to += 1;
+        }
+        let start = sec(view.times[from]);
+        let end = sec(view.duration.min(view.times[to] + 1.0 / view.fps));
+        let file = format!("file {}-{} s", sec(source_at(from)), sec(source_at(to)));
+        out.push(
+            Finding::new(
+                "damaged_clip",
+                Severity::Warn,
+                format!(
+                    "{} shows a damaged part of its file from {start} to {end} s ({file}): the file has {}.",
+                    ctx.format_item_name(Some(&item.name)),
+                    damage.text()
+                ),
+            )
+            .with_item(item.id.clone())
+            .with_span(start, end)
+            .with_measured(
+                format!("{file} on screen"),
+                "a clip plays only the clean parts of its file",
+            )
+            .with_fix(FixSpec::hint(
+                "Look at those file seconds (look {mode:\"source\", layer}). Play a clean part instead (mediaOffset, mediaDuration), or ask the person for a clean copy of the file and replace it (replace_media).",
+            )),
+        );
+    }
+    out
+}
+
 /// `burned_in_mark`: clip shows a burned-in logo or watermark for >=0.3s.
 pub fn check_burned_in_mark(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if ctx.burned_text.is_empty() {

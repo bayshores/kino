@@ -1126,6 +1126,18 @@ How to read it:
   subject boxes; `mark_subject` stores boxes (guide `skills/kino/references/framing.md`). Evidence:
   `backend/look-source.test.mjs`, `engine/sourceView.test.js`, `engine/sceneShots.test.js`,
   `tests/look-source-frames.test.mjs` (goldens in `tests/golden/look-source/`).
+- **damaged clips**: Verified. A video import reads the decoder's errors and the last frame time off the one decode
+  that finds the shots (no second FFmpeg run) and saves `damage` on the media record: the error count, the first error,
+  the file seconds around them, and where the picture stops when that is before the stated length. The import answer and
+  media listing add a `damaged:` line; check names a layer that shows a damaged part (damaged_clip, warning, scene and
+  file seconds), in both engines. 79 saved clips of this workspace: none named. Evidence:
+  `backend/shot-detection.test.mjs` (a clip with 3,000 bytes overwritten, the same clip cut in half, a healthy clip),
+  `engine/qualityRules.test.js`, `crates/kino-quality/src/tests.rs`.
+- **lopsided layouts**: Verified. At rest, check names what is almost but not exactly symmetric (within 3% of the
+  frame): a tile or title a few pixels off the frame's center, a row of pictures off center as a whole, neighbors not
+  level or not one size, three or more with uneven gaps, a caption off its picture's center (lopsided, warning, with the
+  move in pixels; `check {fix:"auto"}` applies it), in both engines. 79 saved scenes of this workspace: 7 findings in 2
+  scenes. Evidence: `engine/qualityRules.test.js`, `crates/kino-quality/src/tests.rs`.
 - **source cuts and edge frames**: Partly verified. The shot finder marks a shot's whip, flash, black or card frames
   (shot.edge, only frames flat or unlike the shot's body); check names a layer whose span holds a file cut or edge
   frames (source_cut, info, with the trim; frames counted on screen, mediaFreeze holds included); spans, board slides
@@ -2757,7 +2769,7 @@ the ten tools and `kino`; the 27 open audit rows above are not counted as passed
 
 ## Rust and GPUI Native Rewrite (branch rust-rewrite)
 
-- **Core engine and differential parity**: Verified. Pure-Rust engine crates (`kino-schema`, `kino-geom`, `kino-text`, `kino-anim`, `kino-audio-plan`, `kino-ops`, `kino-blocks`, and `kino-quality` with all 153 rules: 28 errors, 109 warnings, 16 info) match the JavaScript engine across schema validation, geometry, text shaping, animation evaluation, audio planning, operations, building blocks, and quality checks. Evidence: `crates/kino-parity/tests/*_parity.rs`, `crates/kino-quality/src/tests.rs`.
+- **Core engine and differential parity**: Verified. Pure-Rust engine crates (`kino-schema`, `kino-geom`, `kino-text`, `kino-anim`, `kino-audio-plan`, `kino-ops`, `kino-blocks`, and `kino-quality` with all 155 rules: 28 errors, 111 warnings, 16 info) match the JavaScript engine across schema validation, geometry, text shaping, animation evaluation, audio planning, operations, building blocks, and quality checks. Evidence: `crates/kino-parity/tests/*_parity.rs`, `crates/kino-quality/src/tests.rs`.
 - **Zero-migration storage and perf-budget**: Verified. `kino-store` reads and writes existing Node `store.json` workspaces, media libraries, agent state, share links, history, and `.kinopiece` archives without migration while keeping constant `O(1)` call costs from 1 to 20 projects. Evidence: `crates/kino-store/tests/node_roundtrip.rs`, `crates/kino-store/tests/perf_budget.rs`, `crates/kino-store/tests/store_suite.rs`.
 - **Metal GPU compositor and streaming export**: Verified. `kino-render-gpu` (WGPU/Metal compositor, WGSL shaders, streaming FFmpeg pipe, Lottie, GIF/Gifski, ZIP), `kino-audio` (Symphonia decode, Rubato resample, EBU R128 loudness, live playback), `kino-ml` (ONNX Runtime, voice enhancement, transcription), and `kino-platform` (CoreVideo/IOSurface zero-copy video, macOS helpers, accessibility, updater) replace Chromium rasterization and Node media wrappers. Evidence: `crates/kino-render-gpu/src/tests_gpu.rs`, `crates/kino-audio/src/tests.rs`, `crates/kino-ml/src/voice.rs`, `crates/kino-ml/src/transcribe.rs`, `crates/kino-platform/src/video_surface.rs`.
 - **Agent service, server, MCP and CLI**: Verified. `kino-agent`, `kino-server` (Axum HTTP/SSE/WebSocket), `kino-mcp` (exact 10-tool surface at `5,792 / 5,800` tokens, 12,162 chars, SHA-256 hash `b552bd9d41318fdc` matching the JS catalog), and `kino-cli` run all ten agent verbs plus `serve`, `mcp`, `setup`, `doctor`, and `watch`. Evidence: `crates/kino-mcp/src/tools.rs`, `crates/kino-mcp/src/lib.rs`, `crates/kino-server/src/tests.rs`, `crates/kino-cli/tests/cli_tests.rs`, `crates/kino-cli/tests/e2e_parity.rs`.

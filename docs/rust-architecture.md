@@ -41,7 +41,7 @@ checked against the original JavaScript engine by the `kino-parity` differential
   copy/paste) through strict validation rules.
 - **`kino-blocks`**: Expands high-level creative building blocks (recipes, looks, moves, card
   decks, and footage assembly) into standard edits.
-- **`kino-quality`**: Runs all 153 quality rules (28 errors, 109 warnings, 16 info), parallel
+- **`kino-quality`**: Runs all 155 quality rules (28 errors, 111 warnings, 16 info), parallel
   scene checks, waivers, and automatic fixes.
 
 ### Layer 2: Persistent Storage (1 crate)

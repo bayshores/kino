@@ -7,7 +7,7 @@ import { frozenPicture, lumaJump } from "./motionPixels.js";
 import { addUpscaleBlocks } from "./upscaleBlocks.js";
 import { coveredLayer } from "./rules/covered.js";
 import { typeCovered } from "./rules/typeCovered.js";
-import { accentStripe, cardGrid, centeredRun, glowBlobPill, overlap, safeZone } from "./rules/layout.js";
+import { accentStripe, cardGrid, centeredRun, glowBlobPill, lopsided, overlap, safeZone } from "./rules/layout.js";
 import { defaultFont, gradientBanding, gradientText, neonOnDark, pureFrame, unchosenFont } from "./rules/look.js";
 import { bouncyLayers, durationBand, easingRepeat, exitRatio, firstEntrance, judder, linearMotion, sameMotion, speedJump, springOnFade, staggerLong, staggerOrder } from "./rules/motion.js";
 import { assertions, noRhythm, offBeat, promoBasics, sceneLengths, staticScene, transitionsDense } from "./rules/pacing.js";
@@ -25,7 +25,7 @@ import { bedJump, endOnFade, muteWord, musicHardStop, musicStall, musicTurn, noM
 import { textLoad } from "./rules/load.js";
 import { wordLoad } from "./rules/wordLoad.js";
 import { cutMidMove, edgeLinger, loneZoom, transitionDip } from "./rules/camera.js";
-import { burnedInMark, burnedSubtitles, burnedText, clipReuse, cropNoSubject, frozenFootage, jumpCut, narrowWindow, softUpscale, sourceCut, trackLost } from "./rules/footage.js";
+import { burnedInMark, burnedSubtitles, burnedText, clipReuse, cropNoSubject, damagedClip, frozenFootage, jumpCut, narrowWindow, softUpscale, sourceCut, trackLost } from "./rules/footage.js";
 import { darkUnderTitle, lowFpsMotion, sourceJump } from "./rules/sourcePixels.js";
 import { headCutOff } from "./rules/people.js";
 import { shapeGuess } from "./rules/shape.js";
@@ -88,6 +88,7 @@ export const RULES = [
   rule("clip_reuse", "warn", clipReuse, "with 4+ clips, the same moment of one file fills the frame under 4 times and repeats at most 35% of the video; one file over 60% of the video while an imported file is never played"),
   rule("crop_no_subject", "warn", cropNoSubject, "footage filling the frame and drawn past it (over 8% of the file cut off on a side) has a subject marked (mark_subject); a marked subject less than 85% in the frame is an error; with nothing marked, a face found whole in the file (touching at most one file edge) less than 85% in the frame for 0.2 s is an error, and with a mark that misses it a warning; in a shot with no face found, the largest saliency box (what kino sees, not a face) less than 85% in the frame is an error unless a part mark or a mark holding 85% of it stands for it"),
   rule("source_cut", "info", sourceCut, "a video layer's shown span of its file holds no cut of that file and no edge frame of a shot (whip, flash, black or card frames the shot finder marks); a fact with the trim, never a gate"),
+  rule("damaged_clip", "warn", damagedClip, "a clip on screen shows no part of its file that the import found damaged (decoder errors, or a picture that stops before the file's stated end)"),
   rule("burned_in_mark", "warn", burnedInMark, "a layer's window shows a logo or site name burned into its footage (the finder's scan found it) for 0.3 s: crop it out, cover it or pick a clean clip"),
   rule("burned_subtitles", "warn", burnedSubtitles, "shots whose footage shows its own burned-in subtitle in the frame for 0.2 s: one fix crops the band off, moves the in-point to a clean stretch of the shot or swaps in a clean moment of other footage; waive it when the dialogue is the point"),
   rule("burned_text", "info", burnedText, "a fact: a kino text shown beside a subtitle burned into the clip under it, or a burned-in mark the text reader found held in the frame 0.3 s, with the crop call that takes it out and its cost"),
@@ -149,6 +150,7 @@ export const RULES = [
   rule("rhythm_arc", "warn", rhythmArc, "with a rhythm, not 3 equally busy 2-bar phrases in a row (no hold, stop or doubling)"),
   rule("centered_run", "warn", centeredRun, "not everything centred in 3 sections in a row"),
   rule("card_grid", "warn", cardGrid, "no identical card grids"),
+  rule("lopsided", "warn", lopsided, "at rest, what is almost centered, level, one size or evenly spaced (within 3% of the frame) is exactly so"),
   rule("accent_stripe", "warn", accentStripe, "no left-edge accent stripes"),
   rule("glow_blob_pill", "warn", glowBlobPill, "not glow + blob + pill together"),
   rule("gradient_text", "warn", gradientText, "no gradient text"),

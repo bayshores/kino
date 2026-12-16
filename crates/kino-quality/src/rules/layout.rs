@@ -1,5 +1,5 @@
 //! Layout rules: `overlap`, `safe_zone`, `centered_run`, `card_grid`, `accent_stripe`,
-//! `glow_blob_pill`, `covered_layer`, `type_covered`, `cut_off_at_rest`.
+//! `glow_blob_pill`, `covered_layer`, `type_covered`, `cut_off_at_rest`, `lopsided`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -1159,4 +1159,490 @@ pub fn cut_off_at_rest(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
         );
     }
     findings
+}
+
+// How close to symmetric counts as meant: within 3% of the frame's width and a tenth of the
+// thing's own width. Pictures within 6% of one size are a set, and a set's tiles are at least 4%
+// of the frame's shorter side each way (engine/quality/rules/layout.js).
+const NEAR: f64 = 0.03;
+const NEAR_OWN: f64 = 0.1;
+const SAME: f64 = 0.06;
+const TILE_MIN: f64 = 0.04;
+const LOPSIDED_MOST: usize = 6;
+
+/// `Math.round` as JavaScript does it (a half goes up), so both engines name the same pixels.
+fn js_round(value: f64) -> f64 {
+    (value + 0.5).floor()
+}
+
+/// One judged item at a sample: its seen box, its allowance in pixels and its place.
+struct Piece<'a> {
+    item: &'a ViewItem,
+    order: usize,
+    rect: Rect,
+    allow: f64,
+    w: f64,
+    h: f64,
+    cx: f64,
+    cy: f64,
+}
+
+/// The item's seen box when it is judged for symmetry: fully shown, upright, wholly in the frame
+/// and in the same place a sample before and after.
+fn still_box(view: &CheckView, item: &ViewItem, idx: usize) -> Option<Rect> {
+    if !at_full_opacity(item, idx) || (item.samples.turn[idx] as f64).abs() > 0.01 {
+        return None;
+    }
+    let rect = view.visible_box_at(item, idx);
+    let (w, h) = (rect.x1 - rect.x0, rect.y1 - rect.y0);
+    if w.is_nan() || h.is_nan() || w <= 1.0 || h <= 1.0 {
+        return None;
+    }
+    if rect.x0 < -0.5 || rect.y0 < -0.5 || rect.x1 > view.width + 0.5 || rect.y1 > view.height + 0.5
+    {
+        return None;
+    }
+    let before = idx.checked_sub(1);
+    let after = (idx + 1 < view.times.len()).then_some(idx + 1);
+    for other in [before, after].into_iter().flatten() {
+        let next = view.visible_box_at(item, other);
+        if (next.x0 - rect.x0).abs() > 0.25
+            || (next.x1 - rect.x1).abs() > 0.25
+            || (next.y0 - rect.y0).abs() > 0.25
+            || (next.y1 - rect.y1).abs() > 0.25
+        {
+            return None;
+        }
+    }
+    Some(rect)
+}
+
+/// Pictures of one size side by side: sets of two or more, each left to right.
+fn picture_rows<'p, 'a>(view: &CheckView, pictures: &[&'p Piece<'a>]) -> Vec<Vec<&'p Piece<'a>>> {
+    let mut sorted = pictures.to_vec();
+    sorted.sort_by(|a, b| {
+        a.rect
+            .x0
+            .partial_cmp(&b.rect.x0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.order.cmp(&b.order))
+    });
+    let mut used: HashSet<&str> = HashSet::new();
+    let mut rows = Vec::new();
+    for &first in &sorted {
+        if used.contains(first.item.id.as_str()) {
+            continue;
+        }
+        let mut row = vec![first];
+        for &next in &sorted {
+            if std::ptr::eq(next, first)
+                || used.contains(next.item.id.as_str())
+                || row.iter().any(|piece| std::ptr::eq(*piece, next))
+            {
+                continue;
+            }
+            let alike = (next.w - first.w).abs() <= SAME * next.w.max(first.w)
+                && (next.h - first.h).abs() <= SAME * next.h.max(first.h);
+            let last = row[row.len() - 1];
+            if alike
+                && (next.cy - first.cy).abs() <= NEAR * view.height
+                && next.rect.x0 >= last.rect.x1 - 0.5
+            {
+                row.push(next);
+            }
+        }
+        if row.len() < 2 {
+            continue;
+        }
+        for piece in &row {
+            used.insert(piece.item.id.as_str());
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+/// The findings of one scene, one for each thing that is off (by key), at most `LOPSIDED_MOST`.
+#[derive(Default)]
+struct Lopsided {
+    keys: HashSet<String>,
+    findings: Vec<Finding>,
+}
+
+impl Lopsided {
+    fn full(&self) -> bool {
+        self.findings.len() >= LOPSIDED_MOST
+    }
+
+    fn add(&mut self, key: String, piece: &Piece<'_>, at: f64, finding: Finding) {
+        if self.full() || !self.keys.insert(key) {
+            return;
+        }
+        self.findings.push(
+            finding
+                .with_item(&piece.item.id)
+                .with_time(at)
+                .with_bbox(round_box(piece.rect)),
+        );
+    }
+}
+
+fn side(value: f64) -> &'static str {
+    if value > 0.0 { "right" } else { "left" }
+}
+
+fn whole_px(value: f64) -> i64 {
+    js_round(value.abs()) as i64
+}
+
+fn path_placed(view: &CheckView, item: &ViewItem) -> bool {
+    view.tweens_of(&item.id)
+        .iter()
+        .any(|tw| tw.kind == "custom" && tw.keys.iter().any(|k| k == "x" || k == "y"))
+}
+
+fn move_fix(item: &ViewItem, dx: f64, dy: f64, auto: bool, why: Option<String>) -> FixSpec {
+    FixSpec::Move {
+        item_id: item.id.clone(),
+        dx,
+        dy,
+        auto,
+        why,
+    }
+}
+
+fn judge_row(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    row: &[&Piece<'_>],
+    at: f64,
+    found: &mut Lopsided,
+) {
+    let name = |piece: &Piece<'_>| ctx.format_item_name(Some(&piece.item.name));
+    let allow = 2.0 * view.scale_of();
+    let near = NEAR * view.width;
+    let ids: Vec<String> = row.iter().map(|piece| piece.item.id.clone()).collect();
+    let names = row
+        .iter()
+        .map(|piece| name(piece))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let scene = &view.scene_name;
+    let mut tops: Vec<f64> = row.iter().map(|piece| piece.rect.y0).collect();
+    tops.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let level = if row.len() == 2 {
+        row[0].rect.y0
+    } else {
+        tops[tops.len() / 2]
+    };
+    for piece in row {
+        let off = piece.rect.y0 - level;
+        if off.abs() <= allow {
+            continue;
+        }
+        let word = if off > 0.0 { "lower" } else { "higher" };
+        let finding = Finding::new(
+            "lopsided",
+            Severity::Warn,
+            format!(
+                "{} sits {}px {word} than the rest of its row ({names}) at {at}s in \"{scene}\".",
+                name(piece),
+                whole_px(off)
+            ),
+        )
+        .with_items(ids.clone())
+        .with_measured(
+            format!("{}px {word}", whole_px(off)),
+            format!("level within {}px", js_round(allow) as i64),
+        )
+        .with_fix(move_fix(
+            piece.item,
+            0.0,
+            js_round(-off),
+            !path_placed(view, piece.item),
+            Some("put level with its row".to_string()),
+        ));
+        found.add(format!("level:{}", piece.item.id), piece, at, finding);
+    }
+
+    let pick = |better: fn(&Piece<'_>, &Piece<'_>) -> bool| {
+        row.iter()
+            .copied()
+            .reduce(|a, b| if better(b, a) { b } else { a })
+            .unwrap()
+    };
+    let (widest, narrowest) = (pick(|b, a| b.w > a.w), pick(|b, a| b.w < a.w));
+    let (tallest, shortest) = (pick(|b, a| b.h > a.h), pick(|b, a| b.h < a.h));
+    let (big, small, by, word) = if widest.w - narrowest.w >= tallest.h - shortest.h {
+        (widest, narrowest, widest.w - narrowest.w, "wider")
+    } else {
+        (tallest, shortest, tallest.h - shortest.h, "taller")
+    };
+    if by > allow {
+        let finding = Finding::new(
+            "lopsided",
+            Severity::Warn,
+            format!(
+                "{} is {}px {word} than {} beside it at {at}s in \"{scene}\".",
+                name(big),
+                whole_px(by),
+                name(small)
+            ),
+        )
+        .with_items(ids.clone())
+        .with_other(&small.item.id)
+        .with_measured(
+            format!("{}px {word}", whole_px(by)),
+            format!("one size within {}px", js_round(allow) as i64),
+        )
+        .with_fix(FixSpec::hint(
+            "Give the pictures in the row one width and height, or make one clearly larger.",
+        ));
+        found.add(format!("size:{}", ids.join(",")), big, at, finding);
+    }
+
+    let gaps: Vec<f64> = row
+        .windows(2)
+        .map(|pair| pair[1].rect.x0 - pair[0].rect.x1)
+        .collect();
+    let widest_gap = gaps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let narrowest_gap = gaps.iter().copied().fold(f64::INFINITY, f64::min);
+    if gaps.len() >= 2 && widest_gap - narrowest_gap > allow {
+        let listed = gaps
+            .iter()
+            .map(|gap| (js_round(*gap) as i64).to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let fix = if gaps.len() == 2 {
+            move_fix(
+                row[1].item,
+                js_round((gaps[1] - gaps[0]) / 2.0),
+                0.0,
+                !path_placed(view, row[1].item),
+                Some("evened the gaps".to_string()),
+            )
+        } else {
+            FixSpec::hint(
+                "Keep the first and last where they are and space the ones between evenly.",
+            )
+        };
+        let finding = Finding::new(
+            "lopsided",
+            Severity::Warn,
+            format!("The gaps in the row {names} are {listed}px at {at}s in \"{scene}\"."),
+        )
+        .with_items(ids.clone())
+        .with_measured(
+            format!("gaps of {listed}px"),
+            format!("even gaps within {}px", js_round(allow) as i64),
+        )
+        .with_fix(fix);
+        found.add(format!("gaps:{}", ids.join(",")), row[1], at, finding);
+    }
+
+    let (first, last) = (row[0], row[row.len() - 1]);
+    let off = (first.rect.x0 + last.rect.x1) / 2.0 - view.width / 2.0;
+    if off.abs() > allow && off.abs() <= near {
+        let finding = Finding::new(
+            "lopsided",
+            Severity::Warn,
+            format!(
+                "The row {names} sits {}px {} of the frame's center at {at}s in \"{scene}\": its side margins are {} and {}px.",
+                whole_px(off),
+                side(off),
+                js_round(first.rect.x0) as i64,
+                js_round(view.width - last.rect.x1) as i64
+            ),
+        )
+        .with_items(ids.clone())
+        .with_measured(
+            format!("{}px {} of center", whole_px(off), side(off)),
+            format!(
+                "centered within {}px, or over {}px off",
+                js_round(allow) as i64,
+                js_round(near) as i64
+            ),
+        )
+        .with_fix(FixSpec::Group {
+            changes: row
+                .iter()
+                .map(|piece| move_fix(piece.item, js_round(-off), 0.0, false, None))
+                .collect(),
+            auto: !row.iter().any(|piece| path_placed(view, piece.item)),
+            push: false,
+            why: Some("centered the row".to_string()),
+        });
+        found.add(format!("row:{}", ids.join(",")), first, at, finding);
+    }
+}
+
+/// `lopsided`: at a still moment, what is almost centered, level, the same size or evenly spaced
+/// is exactly so. Left and right only. Left-aligned text is not judged against a center line, and
+/// a text's allowance grows with its size (engine/quality/rules/layout.js has the reasons).
+pub fn lopsided(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let pieces: Vec<&ViewItem> = view
+        .primary_items()
+        .into_iter()
+        .filter(|item| !view.is_helper_layer(item))
+        .collect();
+    if pieces.is_empty() {
+        return Vec::new();
+    }
+    let name = |piece: &Piece<'_>| ctx.format_item_name(Some(&piece.item.name));
+    let has_text = |item: &ViewItem| item.text.as_deref().is_some_and(|text| !text.is_empty());
+    let scale = view.scale_of();
+    let near = NEAR * view.width;
+    let middle = view.width / 2.0;
+    let tile = TILE_MIN * view.width.min(view.height);
+    let scene = &view.scene_name;
+    let mut found = Lopsided::default();
+    let step = (view.fps * 0.5).round().max(1.0) as usize;
+    let mut idx = 0;
+    while idx < view.times.len() && !found.full() {
+        let still: Vec<Piece<'_>> = pieces
+            .iter()
+            .enumerate()
+            .filter_map(|(order, &item)| {
+                let rect = still_box(view, item, idx)?;
+                let type_allow = if has_text(item) {
+                    0.05 * item.font_size.unwrap_or(0.0) * item.samples.scale[idx] as f64
+                } else {
+                    0.0
+                };
+                Some(Piece {
+                    item,
+                    order,
+                    rect,
+                    allow: (2.0 * scale).max(type_allow),
+                    w: rect.x1 - rect.x0,
+                    h: rect.y1 - rect.y0,
+                    cx: (rect.x0 + rect.x1) / 2.0,
+                    cy: (rect.y0 + rect.y1) / 2.0,
+                })
+            })
+            .collect();
+        if still.is_empty() {
+            idx += step;
+            continue;
+        }
+        let at = sec(view.times[idx]);
+        let tiles: Vec<&Piece<'_>> = still
+            .iter()
+            .filter(|piece| {
+                matches!(piece.item.kind.as_str(), "image" | "video")
+                    && piece.w.min(piece.h) >= tile
+            })
+            .collect();
+        let rows = picture_rows(view, &tiles);
+        let in_row: HashSet<&str> = rows
+            .iter()
+            .flatten()
+            .map(|piece| piece.item.id.as_str())
+            .collect();
+        for row in &rows {
+            judge_row(view, ctx, row, at, &mut found);
+        }
+        let mut column_texts: Vec<&Piece<'_>> = Vec::new();
+        for piece in &still {
+            let text = has_text(piece.item);
+            if in_row.contains(piece.item.id.as_str())
+                || (text && piece.item.text_align.as_deref() != Some("center"))
+            {
+                continue;
+            }
+            let off = piece.cx - middle;
+            let reach = near.min(NEAR_OWN * piece.w);
+            if off.abs() > reach {
+                if text {
+                    column_texts.push(piece);
+                }
+                continue;
+            }
+            if off.abs() <= piece.allow {
+                continue;
+            }
+            let finding = Finding::new(
+                "lopsided",
+                Severity::Warn,
+                format!(
+                    "{} is {}px {} of the frame's center at {at}s in \"{scene}\": almost centered reads as a mistake.",
+                    name(piece),
+                    whole_px(off),
+                    side(off)
+                ),
+            )
+            .with_measured(
+                format!("{}px {} of center", whole_px(off), side(off)),
+                format!(
+                    "centered within {}px, or over {}px off",
+                    js_round(piece.allow) as i64,
+                    js_round(reach) as i64
+                ),
+            )
+            .with_fix(move_fix(
+                piece.item,
+                js_round(-off),
+                0.0,
+                !path_placed(view, piece.item),
+                Some("centered in the frame".to_string()),
+            ));
+            found.add(format!("center:{}", piece.item.id), piece, at, finding);
+        }
+        // Centered texts stacked off to one side share one center line too.
+        for (a, &first) in column_texts.iter().enumerate() {
+            for &second in &column_texts[a + 1..] {
+                let shared = first.rect.x1.min(second.rect.x1) - first.rect.x0.max(second.rect.x0);
+                let off = second.cx - first.cx;
+                let allow = first.allow.max(second.allow);
+                if shared < 0.5 * first.w.min(second.w)
+                    || off.abs() <= allow
+                    || off.abs() > near.min(NEAR_OWN * first.w.min(second.w))
+                {
+                    continue;
+                }
+                let (anchor, mover) = if first.h >= second.h {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                let shift = anchor.cx - mover.cx;
+                let finding = Finding::new(
+                    "lopsided",
+                    Severity::Warn,
+                    format!(
+                        "{} is centered {}px {} of {} above or below it at {at}s in \"{scene}\".",
+                        name(mover),
+                        whole_px(shift),
+                        side(-shift),
+                        name(anchor)
+                    ),
+                )
+                .with_other(&anchor.item.id)
+                .with_measured(
+                    format!(
+                        "{}px {} of {}'s center",
+                        whole_px(shift),
+                        side(-shift),
+                        name(anchor)
+                    ),
+                    format!("one center line within {}px", js_round(allow) as i64),
+                )
+                .with_fix(move_fix(
+                    mover.item,
+                    js_round(shift),
+                    0.0,
+                    !path_placed(view, mover.item),
+                    Some(format!("centered on {}", name(anchor))),
+                ));
+                found.add(
+                    format!("stack:{},{}", first.item.id, second.item.id),
+                    mover,
+                    at,
+                    finding,
+                );
+            }
+        }
+        idx += step;
+    }
+    found.findings
 }

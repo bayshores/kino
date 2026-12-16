@@ -171,8 +171,8 @@ fn make_timed_anim(
 // ---------------------------------------------------------------- 1. Catalog parity & counts
 
 #[test]
-fn catalog_matches_exact_153_rule_counts_and_flags() {
-    assert_eq!(RULES.len(), 153, "must register all 153 quality rules");
+fn catalog_matches_exact_155_rule_counts_and_flags() {
+    assert_eq!(RULES.len(), 155, "must register all 155 quality rules");
 
     let mut seen = HashSet::new();
     let mut errors = 0usize;
@@ -214,7 +214,7 @@ fn catalog_matches_exact_153_rule_counts_and_flags() {
     }
 
     assert_eq!(errors, 28, "exact error gate count");
-    assert_eq!(warns, 109, "exact warn rule count");
+    assert_eq!(warns, 111, "exact warn rule count");
     assert_eq!(infos, 16, "exact info rule count");
     assert_eq!(pixels, 13, "exact pixel rule count");
     assert_eq!(finals, 2, "exact final_only gate count");
@@ -708,6 +708,155 @@ fn data_rules_and_auto_fix_op_generation() {
     assert!(!sug.ops.is_empty());
     keep_layouts(&view, &mut fake_finding);
     assert!(fake_finding[0].fix.as_ref().unwrap().is_auto());
+}
+
+/// The same clip and numbers as the `damaged_clip` test in engine/qualityRules.test.js.
+#[test]
+fn damaged_clip_names_the_damaged_part_on_screen() {
+    let run = |offset: f64| {
+        let (mut doc, mut scene) = make_doc_and_scene(2.0);
+        let mut clip = create_layer(LayerType::Video);
+        clip.id = "keeper".to_string();
+        clip.name = "keeper".to_string();
+        clip.src = "/api/media/keeper.mp4".to_string();
+        (clip.x, clip.y, clip.width, clip.height) = (0.0, 0.0, 1920.0, 1080.0);
+        clip.media_source_duration = 10.0;
+        clip.media_offset = offset;
+        clip.media_duration = 2.0;
+        scene.layers.push(clip);
+        doc.scenes = vec![scene.clone()];
+        // Decoder errors around 4-5.5 s of the file, and the picture stops at 8 s of 10.
+        let mut ctx = CheckContext::new();
+        ctx.media_damage.insert(
+            "/api/media/keeper.mp4".to_string(),
+            crate::types::ClipDamage {
+                errors: 3,
+                first: Some("Invalid NAL unit size".to_string()),
+                spans: vec![crate::types::DamageSpan {
+                    start: 4.0,
+                    end: 5.5,
+                }],
+                ends_at: Some(8.0),
+                stated: Some(10.0),
+            },
+        );
+        let opts = CheckOptions {
+            codes: Some(vec!["damaged_clip".to_string()]),
+            ..CheckOptions::default()
+        };
+        check_scene(&doc, &scene, &opts, &ctx).unwrap().findings
+    };
+    // File 3-5 s from scene 0: the damage is on screen from 1 s.
+    let glitch = run(3.0);
+    assert_eq!(glitch.len(), 1);
+    assert_eq!(
+        (glitch[0].at, glitch[0].until, glitch[0].measured.as_deref()),
+        (Some(1.0), Some(2.0), Some("file 4-5 s on screen"))
+    );
+    assert!(
+        glitch[0].message.contains(
+            "3 decode errors around 4-5.5 s of the file (first: Invalid NAL unit size); the picture stops at 8 s of the 10 s the file states"
+        ),
+        "{}",
+        glitch[0].message
+    );
+    // File 7-9 s: the picture stops at 8 s. File 1-3 s: clean.
+    assert_eq!(run(7.0)[0].at, Some(1.0));
+    assert!(run(1.0).is_empty());
+}
+
+/// The same layouts and numbers as the `lopsided` test in engine/qualityRules.test.js.
+#[test]
+fn lopsided_names_what_is_almost_symmetric() {
+    let tile = |id: &str, x: f64, y: f64| {
+        let mut layer = create_layer(LayerType::Image);
+        layer.id = id.to_string();
+        layer.name = id.to_string();
+        layer.src = format!("/api/media/{id}.png");
+        layer.x = x;
+        layer.y = y;
+        layer.width = 480.0;
+        layer.height = 320.0;
+        layer
+    };
+    let lopsided = |layers: Vec<Layer>| {
+        let (mut doc, mut scene) = make_doc_and_scene(3.0);
+        scene.layers = layers;
+        doc.scenes = vec![scene.clone()];
+        let rep = check_scene(
+            &doc,
+            &scene,
+            &CheckOptions::data_only(),
+            &CheckContext::new(),
+        )
+        .unwrap();
+        let found: Vec<Finding> = rep
+            .findings
+            .into_iter()
+            .filter(|f| f.rule == "lopsided")
+            .collect();
+        let fixes: Vec<usize> = rep
+            .auto_fixes
+            .iter()
+            .filter(|fix| fix.rule == "lopsided" && fix.auto)
+            .map(|fix| fix.ops.len())
+            .collect();
+        (found, fixes)
+    };
+    let shift = |finding: &Finding| match finding.fix.as_ref().unwrap() {
+        FixSpec::Move { dx, dy, .. } => vec![(*dx, *dy)],
+        FixSpec::Group { changes, .. } => changes
+            .iter()
+            .map(|change| match change {
+                FixSpec::Move { dx, dy, .. } => (*dx, *dy),
+                _ => panic!("a row moves by move fixes"),
+            })
+            .collect(),
+        _ => panic!("expected a move"),
+    };
+
+    // A picture 18 px right of the center line fires; on the line or clearly off it does not.
+    let (solo, _) = lopsided(vec![tile("solo", 738.0, 300.0)]);
+    assert_eq!(solo.len(), 1);
+    assert_eq!(shift(&solo[0]), vec![(-18.0, 0.0)]);
+    assert!(lopsided(vec![tile("solo", 720.0, 300.0)]).0.is_empty());
+    assert!(lopsided(vec![tile("solo", 200.0, 300.0)]).0.is_empty());
+
+    // A pair with one 12 px lower and the row 20 px left of center: one layer moves up, then
+    // both move right (one edit for each layer).
+    let (pair, fixes) = lopsided(vec![
+        tile("left", 420.0, 300.0),
+        tile("right", 980.0, 312.0),
+    ]);
+    let ids: Vec<&str> = pair.iter().filter_map(|f| f.item_id.as_deref()).collect();
+    assert_eq!(ids, ["right", "left"]);
+    assert_eq!(shift(&pair[0]), vec![(0.0, -12.0)]);
+    assert_eq!(shift(&pair[1]), vec![(20.0, 0.0), (20.0, 0.0)]);
+    assert_eq!(fixes, [1, 2]);
+    assert!(
+        lopsided(vec![
+            tile("left", 440.0, 300.0),
+            tile("right", 1000.0, 300.0)
+        ])
+        .0
+        .is_empty()
+    );
+
+    // Three tiles with gaps of 80 and 120 px fire; 100 and 100 do not.
+    let three = |middle: f64| {
+        lopsided(vec![
+            tile("a", 140.0, 300.0),
+            tile("b", middle, 300.0),
+            tile("c", 1300.0, 300.0),
+        ])
+        .0
+    };
+    let gaps = three(700.0);
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0].item_id.as_deref(), Some("b"));
+    assert_eq!(gaps[0].measured.as_deref(), Some("gaps of 80, 120px"));
+    assert_eq!(shift(&gaps[0]), vec![(20.0, 0.0)]);
+    assert!(three(720.0).is_empty());
 }
 
 #[test]

@@ -44,7 +44,7 @@ made up.
   tool list is capped at 5,800 tokens, and no answer is over about 8,000. Type what you want in
   the app and kino starts your own Claude Code, Codex or Antigravity (no plugin, no setup); the
   crew screen starts Claude Code or Codex helpers within a budget you set.
-- **A quality checker.** 28 errors that block a final render and 109 warnings (reading time,
+- **A quality checker.** 28 errors that block a final render and 111 warnings (reading time,
   contrast, flashing, safe zones, timing), each with a fix the agent can apply.
 - **Building blocks.** One `compose` op builds a whole promo from beats and a brand kit: 24
   recipes, 3 transitions, 5 looks, a 6×6 slot grid, relative timing, variants and templates.

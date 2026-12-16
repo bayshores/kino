@@ -10,6 +10,7 @@ import { coveredAt, plateChanges } from "../techniques.js";
 import { aloneFrames, lookDifference, SAME_FRAMING, SAME_LIGHT } from "./sourcePixels.js";
 import { breakAfter, heardEdges, heardWords } from "./speech.js";
 import { farthestCut, layerSpanChanges, layerSpanCuts } from "../../spanCuts.js";
+import { damageText, damagedSpans } from "../../clipDamage.js";
 
 // Framing this close (size ratio within maxSize, center shift within maxPlace of diagonal) reads as alike.
 function sameFraming(a, b, diagonal, maxSize, maxPlace) {
@@ -476,6 +477,39 @@ export function clipReuse(model, ctx) {
         fix: { kind: "hint", text: `Cut some of its shots to ${unused[0]} (look source shows it).` },
       });
     }
+  }
+  return findings;
+}
+
+// ---------------------------------------------------------------- damaged_clip
+
+/**
+ * damaged_clip: a clip on screen never shows a part of its file whose picture is damaged
+ * (ctx.mediaDamage {src: damage}, measured when the file was imported: engine/clipDamage.js).
+ * One finding a layer: the first stretch of the scene that shows a damaged part.
+ */
+export function damagedClip(model, ctx) {
+  if (!ctx.mediaDamage) return [];
+  const findings = [];
+  for (const item of model.items) {
+    const layer = item.kind === "video" ? layerOf(model, ctx, item) : null;
+    const damage = layer ? ctx.mediaDamage[layer.src] : null;
+    const spans = damagedSpans(damage);
+    if (!spans.length) continue;
+    const sourceAt = (index) => mediaFrameState(layer, model.times[index]).sourceTime;
+    const shown = (index) => onScreen(model, item, index) && spans.some((span) => sourceAt(index) >= span.start && sourceAt(index) < span.end);
+    const from = model.times.findIndex((_, index) => shown(index));
+    if (from < 0) continue;
+    let to = from;
+    while (to + 1 < model.times.length && shown(to + 1)) to += 1;
+    const start = model.times[from], end = Math.min(model.duration, model.times[to] + 1 / model.fps);
+    findings.push({
+      rule: "damaged_clip", severity: "warn", itemId: item.id, at: sec(start), until: sec(end),
+      message: `${ctx.name(item)} shows a damaged part of its file from ${sec(start)} to ${sec(end)} s (file ${sec(sourceAt(from))}-${sec(sourceAt(to))} s): the file has ${damageText(damage)}.`,
+      measured: `file ${sec(sourceAt(from))}-${sec(sourceAt(to))} s on screen`,
+      required: "a clip plays only the clean parts of its file",
+      fix: { kind: "hint", text: "Look at those file seconds (look {mode:\"source\", layer}). Play a clean part instead (mediaOffset, mediaDuration), or ask the person for a clean copy of the file and replace it (replace_media)." },
+    });
   }
   return findings;
 }

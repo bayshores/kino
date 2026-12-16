@@ -1,5 +1,5 @@
 //! Domain-grouped rule evaluation modules covering all 140 non-pixel rules
-//! (paired with the 13 pixel rules in `crate::pixels` for all 153 rules).
+//! (paired with the 13 pixel rules in `crate::pixels` for all 155 rules).
 
 pub mod audio;
 pub mod direction;

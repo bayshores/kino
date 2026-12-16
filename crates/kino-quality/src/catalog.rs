@@ -1,7 +1,7 @@
-//! Complete 153-rule quality catalog and execution runner.
+//! Complete 155-rule quality catalog and execution runner.
 //!
 //! Matches `/Users/seane/Code/kino/engine/quality/index.js` 1:1:
-//! - 153 rules total: 28 `Error`, 109 `Warn`, 16 `Info`
+//! - 155 rules total: 28 `Error`, 111 `Warn`, 16 `Info`
 //! - 13 pixel rules (`needs_pixels: true`)
 //! - 2 `final_only` gates (`signature_missing`, `effect_fit`)
 //! - 1 `ask_only` rule (`source_jump`)
@@ -42,7 +42,7 @@ pub enum RuleEvaluator {
     Pixel(PixelRuleFn),
 }
 
-/// Static catalog entry for one of the 153 quality rules.
+/// Static catalog entry for one of the 155 quality rules.
 #[derive(Clone, Copy)]
 pub struct RuleSpec {
     pub code: &'static str,
@@ -144,7 +144,7 @@ pub const SILENCED_BY: &[(&str, &[&str])] = &[
     ("text_slides", &["hold"]),
 ];
 
-/// Exact 153-rule catalog in the exact order of `/Users/seane/Code/kino/engine/quality/index.js`.
+/// Exact 155-rule catalog in the exact order of `/Users/seane/Code/kino/engine/quality/index.js`.
 pub static RULES: &[RuleSpec] = &[
     // 1..28: Error gates
     data_rule(
@@ -376,7 +376,7 @@ pub static RULES: &[RuleSpec] = &[
         false,
         false,
     ),
-    // 29..153: Warnings and Info rules in exact index.js order
+    // 29..155: Warnings and Info rules in exact index.js order
     data_rule(
         "covered_layer",
         Severity::Warn,
@@ -422,6 +422,14 @@ pub static RULES: &[RuleSpec] = &[
         Severity::Info,
         footage::check_source_cut,
         "video layer's shown span holds no internal source cut",
+        false,
+        false,
+    ),
+    data_rule(
+        "damaged_clip",
+        Severity::Warn,
+        footage::check_damaged_clip,
+        "a clip on screen shows no part of its file that the import found damaged",
         false,
         false,
     ),
@@ -908,6 +916,14 @@ pub static RULES: &[RuleSpec] = &[
         Severity::Warn,
         layout::card_grid,
         "no identical card grids",
+        false,
+        false,
+    ),
+    data_rule(
+        "lopsided",
+        Severity::Warn,
+        layout::lopsided,
+        "at rest, what is almost centered, level, one size or evenly spaced (within 3% of the frame) is exactly so",
         false,
         false,
     ),

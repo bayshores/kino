@@ -467,7 +467,7 @@ mod tests {
         assert_eq!(ins.data["layer"]["name"], "Hero Title");
         assert_eq!(ins.data["at"], 0.5);
 
-        // 4. check (153-rule data quality suite)
+        // 4. check (155-rule data quality suite)
         let chk = svc
             .call(ToolVerb::Check, json!({ "project": pid }), caller.clone())
             .await
