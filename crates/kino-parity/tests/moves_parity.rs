@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// The variations in `tests/moves/*.json`: [move, fields, how it is run]. How: {align, dur, at}, the
-/// measured `facts`, layers to `add` on top of the scene, and `refuses` when the original does.
+/// measured `facts`, layers to `add` on top of the scene, and `refuses` when the original does
+/// (true, or "full motion" when reduced motion makes it after all).
 fn variations() -> Vec<Value> {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/moves");
     let files = std::fs::read_dir(folder).expect("tests/moves");
@@ -388,7 +389,11 @@ fn every_move_makes_what_the_original_makes() {
             how.remove("add");
             let path = format!("{} {} {} {}", place[1], ask[0], ask[1], json!(how));
             let made = plain(made);
-            if original["error"].is_string() != (ask[2]["refuses"] == true) {
+            let refuses = match ask[2]["refuses"].as_str() {
+                Some(_) => place[4] == false,
+                None => ask[2]["refuses"] == true,
+            };
+            if original["error"].is_string() != refuses {
                 wrong.push(format!("{path}: mark what refuses: {}", original["error"]));
             }
             if original["error"] != made["error"] {

@@ -12,5 +12,7 @@
   ["shatter", {"from": "leaver", "to": "clip", "shards": 9, "seed": 3, "point": [50, 50]}, {"at": 0}],
   ["shatter", {"from": "shot-a", "to": "shot-b", "shards": 3, "point": [95, 5]}, {"align": "land", "at": 2.5}],
   ["shatter", {"from": "shot-a", "to": "shot-b", "shards": 12}, {"at": 1, "dur": 1.2}],
-  ["shatter", {"from": "shot-a", "to": "shot-a"}, {"refuses": true}]
+  ["shatter", {"from": "shot-a", "to": "shot-a"}, {"refuses": true}],
+  ["smear", {"from": "app-card", "to": "shot-b"}, {"refuses": "full motion"}],
+  ["shatter", {"from": "app-card", "to": "shot-b"}, {"refuses": "full motion"}]
 ]

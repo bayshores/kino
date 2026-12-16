@@ -13,10 +13,12 @@ pub mod cuts;
 pub mod energy;
 pub mod fields;
 pub mod hue_cycle;
+pub mod impact;
 pub mod ink;
 pub mod kit;
 pub mod lines;
 mod making;
+pub mod motives;
 pub mod roll;
 pub mod runner;
 pub mod split;
@@ -59,6 +61,7 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "zoom-blur" => cuts::ZOOM_BLUR,
         "energy-aura" => energy::ENERGY_AURA,
         "hue-cycle" => hue_cycle::HUE_CYCLE,
+        "impact-accent" => impact::IMPACT_ACCENT,
         "draw-on" => lines::DRAW_ON,
         "roll" => roll::ROLL,
         "split-fields" => split::SPLIT_FIELDS,
