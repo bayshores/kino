@@ -16,8 +16,8 @@ use gpui::{
 
 use crate::components::{
     CrystalTone, OpticalMaterial, compact_button, crystal_button, liquid_glass_sheet,
-    lock_clamp_mark, optical_drop_shadows, optical_surface_backdrop, paint_optical_surface,
-    play_prism_mark, redo_prism_mark, voice_banner,
+    optical_drop_shadows, optical_surface_backdrop, paint_optical_surface, redo_prism_mark,
+    voice_banner,
 };
 use crate::decision::render_decision_with_focus;
 use crate::new_video::render_new_video_with_motion;
@@ -1202,7 +1202,12 @@ pub fn render_stage_transport_with_options(
             .shadow(optical_drop_shadows(play_mat, false, theme))
             .child(optical_surface_backdrop(play_mat, 999.0, theme))
             .child(crate::components::control_wash(999.0, true, theme))
-            .child(play_prism_mark(theme.sapphire_ink, state.playing))
+            .child(crate::components::play_morph_mark(
+                "stage-play-mark",
+                theme.sapphire_ink,
+                state.playing,
+                14.0,
+            ))
     };
 
     // The current time has a fixed width so the scrub rail does not shift while playing.
@@ -1247,10 +1252,15 @@ pub fn render_stage_transport_with_options(
         format!("Lock {beat_time_short}")
     };
     let lock_mat = OpticalMaterial::AuroFlow(CrystalTone::SeaGlass);
-    let lock_ink = match (matte, beat_locked) {
-        (true, true) => theme.ok,
-        (true, false) => theme.fg_mid,
-        _ => hex(0xf4fffb),
+    let (lock_ink_off, lock_ink_on) = if matte {
+        (theme.fg_mid, theme.ok)
+    } else {
+        (hex(0xf4fffb), hex(0xf4fffb))
+    };
+    let lock_ink = if beat_locked {
+        lock_ink_on
+    } else {
+        lock_ink_off
     };
     let redo_ink = if matte { theme.fg_mid } else { hex(0xfff8ef) };
     let lock_btn = div()
@@ -1277,8 +1287,20 @@ pub fn render_stage_transport_with_options(
         })
         .child(optical_surface_backdrop(lock_mat, 999.0, theme))
         .child(crate::components::control_wash(999.0, true, theme))
-        .child(lock_clamp_mark(lock_ink, beat_locked))
-        .child(lock_label);
+        .child(crate::components::lock_clamp_mark_glide(
+            "lock-mark",
+            lock_ink_off,
+            lock_ink_on,
+            beat_locked,
+        ))
+        .child(crate::motion::tween_on("lock-ink", beat_locked, move |t| {
+            let words = div().child(crate::motion::text_swap("lock-label", lock_label));
+            if t > 0.001 && t < 0.999 {
+                words.text_color(crate::motion::mix(lock_ink_off, lock_ink_on, t))
+            } else {
+                words
+            }
+        }));
 
     let redo_cb = on_event.cloned();
     let redo_label = if tight { "Redo" } else { "Redo beat" };
@@ -1356,16 +1378,55 @@ pub fn render_stage_transport_with_options(
                 .flex()
                 .flex_row()
                 .items_center()
-                .child(middle),
+                // The undo question and the scrub rail fade in when they trade places.
+                .child(crate::motion::key_fade(
+                    "stage-middle",
+                    state.voice.inline_confirm_prompt.is_some(),
+                    move |old, _, t| {
+                        if old.is_some() {
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .opacity(t)
+                                .child(middle)
+                                .into_any_element()
+                        } else {
+                            middle
+                        }
+                    },
+                )),
         );
 
     // The render dock on the picture owns Cancel while a render runs.
-    if state.voice.active_render.is_none()
+    let trailing = if state.voice.active_render.is_none()
         && (!tight || state.voice.inline_confirm_prompt.is_some())
-        && let Some(trailing) = build_voice_trailing(state, theme, on_event)
     {
-        bar = bar.child(div().flex_shrink_0().child(trailing));
-    }
+        build_voice_trailing(state, theme, on_event)
+    } else {
+        None
+    };
+    let kind = trailing.as_ref().map(|_| trailing_kind(state));
+    let ghost_theme = *theme;
+    // New buttons fade in; buttons that go away fade out as a quiet copy.
+    bar = bar.child(crate::motion::key_fade("voice-trailing", kind, move |old, _, t| {
+        match (trailing, old.flatten()) {
+            (Some(trailing), _) => div()
+                .flex_shrink_0()
+                .opacity(t)
+                .child(trailing)
+                .into_any_element(),
+            (None, Some(old)) if t < 1.0 => div()
+                .flex_shrink_0()
+                .opacity(1.0 - t)
+                .child(trailing_ghost(old, &ghost_theme))
+                .into_any_element(),
+            // Out of the flow, so the bar's gap does not count it.
+            _ => div().absolute().into_any_element(),
+        }
+    }));
 
     bar.child(
         div()
@@ -1465,6 +1526,50 @@ fn render_redo_popover(
                 .child(format!("Redo around {ts}")),
         )
         .child(chips)
+}
+
+/// Which right-edge buttons the transport shows (see `build_voice_trailing`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrailingKind {
+    CancelRender,
+    Resume,
+    ConfirmUndo,
+    Undo,
+}
+
+fn trailing_kind(state: &AppState) -> TrailingKind {
+    if state.voice.active_render.is_some() {
+        TrailingKind::CancelRender
+    } else if state.held {
+        TrailingKind::Resume
+    } else if state.voice.inline_confirm_prompt.is_some() {
+        TrailingKind::ConfirmUndo
+    } else {
+        TrailingKind::Undo
+    }
+}
+
+/// A copy of right-edge buttons that are going away, drawn while they fade out (no clicks).
+fn trailing_ghost(kind: TrailingKind, theme: &KinoTheme) -> AnyElement {
+    let h = Geometry::BTN_COMPACT_H;
+    match kind {
+        TrailingKind::CancelRender => {
+            compact_button("voice-ghost", "Cancel", false, theme).into_any_element()
+        }
+        TrailingKind::Resume => {
+            crystal_button("voice-ghost", "Resume agent", CrystalTone::Amber, h, theme)
+                .into_any_element()
+        }
+        TrailingKind::ConfirmUndo => div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(Geometry::GAP))
+            .child(crystal_button("voice-ghost", "Undo", CrystalTone::Amber, h, theme))
+            .child(compact_button("voice-ghost-cancel", "Cancel", false, theme))
+            .into_any_element(),
+        TrailingKind::Undo => compact_button("voice-ghost", "Undo", false, theme).into_any_element(),
+    }
 }
 
 /// Builds the inline right-edge button(s) inside `voice_banner` (`Cancel` during render,

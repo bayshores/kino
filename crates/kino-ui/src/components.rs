@@ -12,7 +12,7 @@ use gpui::{
     div, hsla, linear_color_stop, linear_gradient, point, prelude::*, px, size, transparent_black,
 };
 
-use crate::motion::{HoverWash, WashTone, hover_wash};
+use crate::motion::{HoverWash, MotionSpec, Tween, WashTone, hover_wash, mix, tween_on};
 use crate::state::{DockLayout, VoiceState};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
@@ -1069,6 +1069,53 @@ pub fn control_wash(radius: f32, tinted: bool, theme: &KinoTheme) -> HoverWash {
     hover_wash("wash", radius, tone)
 }
 
+/// The backdrop of a two-state control: the `off` and `on` materials cross-fade over
+/// `STATE_TONE` when `active` changes. At rest only one material is drawn.
+pub fn state_backdrop(
+    off: OpticalMaterial,
+    on: OpticalMaterial,
+    active: bool,
+    radius: f32,
+    theme: &KinoTheme,
+) -> Tween {
+    let theme = *theme;
+    tween_on("state-wash", active, move |t| {
+        let mut wash = div().absolute().inset_0();
+        if t < 0.999 {
+            wash = wash.child(optical_surface_backdrop_inner(off, radius, &theme));
+        }
+        if t > 0.001 {
+            wash = wash.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(t)
+                    .child(optical_surface_backdrop_inner(on, radius, &theme)),
+            );
+        }
+        wash
+    })
+}
+
+/// A two-state control's words: while `active` changes, the ink mixes from `off_ink` to
+/// `on_ink` and the weight switches halfway. At rest the words take the control's own style.
+pub fn state_label(
+    label: SharedString,
+    active: bool,
+    ink: (Hsla, Hsla),
+    weight: (FontWeight, FontWeight),
+) -> Tween {
+    tween_on("state-ink", active, move |t| {
+        let mut words = div().child(label);
+        if t > 0.001 && t < 0.999 {
+            words = words
+                .text_color(mix(ink.0, ink.1, t))
+                .font_weight(if t >= 0.5 { weight.1 } else { weight.0 });
+        }
+        words
+    })
+}
+
 /// Quieter animated hover layer for a card or a list row.
 pub fn surface_wash(radius: f32, theme: &KinoTheme) -> HoverWash {
     hover_wash(
@@ -1086,20 +1133,10 @@ pub fn crystal_button(
     height: f32,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
-    let (mat, fg) = match tone {
-        CrystalTone::Neutral => (
-            OpticalMaterial::LiquidGlass {
-                sheet: false,
-                over_stage: false,
-            },
-            theme.fg0,
-        ),
-        CrystalTone::Sapphire => (OpticalMaterial::AuroFlow(tone), theme.sapphire_ink),
-        CrystalTone::SeaGlass => (OpticalMaterial::AuroFlow(tone), theme.lock_ink),
-        CrystalTone::Amber => (OpticalMaterial::AuroFlow(tone), theme.redo_ink),
-        CrystalTone::Crimson => (OpticalMaterial::AuroFlow(tone), theme.on_rec),
-    };
+    let (mat, fg) = crystal_look(tone, theme);
     let tall = height >= Geometry::BTN_PRIMARY_H;
+    let label: SharedString = label.into();
+    let look_theme = *theme;
 
     div()
         .id(id)
@@ -1118,9 +1155,48 @@ pub fn crystal_button(
         .justify_center()
         .gap(px(7.0))
         .cursor_pointer()
-        .child(optical_surface_backdrop_inner(mat, 999.0, theme))
+        .child(crate::motion::key_fade("state-wash", tone, move |old, tone, t| {
+            let mut wash = div().absolute().inset_0();
+            if let Some(old) = old {
+                let old_mat = crystal_look(old, &look_theme).0;
+                wash = wash.child(optical_surface_backdrop_inner(old_mat, 999.0, &look_theme));
+            }
+            let new_mat = crystal_look(tone, &look_theme).0;
+            wash.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(t)
+                    .child(optical_surface_backdrop_inner(new_mat, 999.0, &look_theme)),
+            )
+        }))
         .child(control_wash(999.0, tone != CrystalTone::Neutral, theme))
-        .child(label.into())
+        .child(crate::motion::key_fade("state-ink", tone, move |old, tone, t| {
+            let mut words = div().child(label);
+            if let Some(old) = old {
+                let from = crystal_look(old, &look_theme).1;
+                let to = crystal_look(tone, &look_theme).1;
+                words = words.text_color(mix(from, to, t));
+            }
+            words
+        }))
+}
+
+/// The material and ink of a crystal button in `tone`.
+fn crystal_look(tone: CrystalTone, theme: &KinoTheme) -> (OpticalMaterial, Hsla) {
+    match tone {
+        CrystalTone::Neutral => (
+            OpticalMaterial::LiquidGlass {
+                sheet: false,
+                over_stage: false,
+            },
+            theme.fg0,
+        ),
+        CrystalTone::Sapphire => (OpticalMaterial::AuroFlow(tone), theme.sapphire_ink),
+        CrystalTone::SeaGlass => (OpticalMaterial::AuroFlow(tone), theme.lock_ink),
+        CrystalTone::Amber => (OpticalMaterial::AuroFlow(tone), theme.redo_ink),
+        CrystalTone::Crimson => (OpticalMaterial::AuroFlow(tone), theme.on_rec),
+    }
 }
 
 /// Morphing Liquid Glass control button:
@@ -1143,6 +1219,11 @@ pub fn morphing_glass_control(
     let label_w = (expanded_label_w * t).max(0.0);
     let show_label = t > 0.04;
 
+    let idle_mat = OpticalMaterial::LiquidGlass {
+        sheet: false,
+        over_stage: false,
+    };
+    let idle_fg = if t > 0.05 { theme.fg0 } else { theme.fg_mid };
     let (backdrop_mat, fg) = if active {
         match tone {
             CrystalTone::Sapphire => (
@@ -1177,7 +1258,7 @@ pub fn morphing_glass_control(
                 sheet: false,
                 over_stage: false,
             }),
-            if t > 0.05 { theme.fg0 } else { theme.fg_mid },
+            idle_fg,
         )
     };
 
@@ -1202,21 +1283,28 @@ pub fn morphing_glass_control(
         .cursor_pointer();
 
     if let Some(mat) = backdrop_mat {
+        let on_mat = crystal_look(tone, theme).0;
         btn = btn
             .shadow(optical_drop_shadows(mat, false, theme))
-            .child(optical_surface_backdrop_inner(mat, 999.0, theme));
+            .child(state_backdrop(idle_mat, on_mat, active, 999.0, theme));
     }
 
     btn = btn.child(control_wash(999.0, false, theme)).child(icon);
 
     if show_label {
+        let on_fg = crystal_look(tone, theme).1;
         btn = btn.child(
             div()
                 .w(px(label_w))
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .opacity(((t - 0.12) / 0.88).clamp(0.0, 1.0))
-                .child(label_str),
+                .child(state_label(
+                    label_str,
+                    active,
+                    (idle_fg, on_fg),
+                    (FontWeight::MEDIUM, FontWeight::SEMIBOLD),
+                )),
         );
     }
 
@@ -1248,7 +1336,7 @@ pub fn optical_glass_switch(
         .relative()
         .shadow(optical_drop_shadows(track_mat, false, theme))
         .cursor_pointer()
-        .child(optical_surface_backdrop_inner(track_mat, 999.0, theme))
+        .child(switch_track(t, theme))
         .child(control_wash(999.0, checked, theme))
         .child(
             div()
@@ -1261,6 +1349,29 @@ pub fn optical_glass_switch(
                 .shadow(optical_drop_shadows(thumb_mat, false, theme))
                 .child(optical_surface_backdrop_inner(thumb_mat, 999.0, theme)),
         )
+}
+
+/// A switch's track: brushed metal when off and sea glass when on, cross-faded by how far the
+/// knob has slid (`t`), so the color follows the knob.
+fn switch_track(t: f32, theme: &KinoTheme) -> Div {
+    let mut track = div().absolute().inset_0();
+    if t < 0.999 {
+        track = track.child(optical_surface_backdrop_inner(
+            OpticalMaterial::BrushedMetal,
+            999.0,
+            theme,
+        ));
+    }
+    if t > 0.001 {
+        track = track.child(div().absolute().inset_0().opacity(t).child(
+            optical_surface_backdrop_inner(
+                OpticalMaterial::AuroFlow(CrystalTone::SeaGlass),
+                999.0,
+                theme,
+            ),
+        ));
+    }
+    track
 }
 
 /// Paints Pen S2 continuous recessed brushed-metal slider groove (`10px`), luminous sapphire rail
@@ -1434,17 +1545,23 @@ pub fn optical_glass_slider_interactive(
                 move_cb(next, window, cx);
             }
         })
-        .child(
-            canvas(
-                move |bounds, _window, _cx| {
-                    paint_bounds.set(Some(bounds));
-                },
-                move |bounds, (), window, _cx| {
-                    paint_optical_slider_track(bounds, frac, &theme_copy, window);
-                },
-            )
-            .size_full(),
-        );
+        // A click far from the thumb glides it there; drag steps are small and follow at once.
+        .child(crate::motion::jump_glide(
+            "thumb-glide",
+            frac,
+            0.06,
+            move |frac| {
+                canvas(
+                    move |bounds, _window, _cx| {
+                        paint_bounds.set(Some(bounds));
+                    },
+                    move |bounds, (), window, _cx| {
+                        paint_optical_slider_track(bounds, frac, &theme_copy, window);
+                    },
+                )
+                .size_full()
+            },
+        ));
 
     container = match width {
         Some(w) => container.w(px(w.max(72.0))),
@@ -1525,9 +1642,23 @@ pub fn compact_button(
         })
         .whitespace_nowrap()
         .cursor_pointer()
-        .child(optical_surface_backdrop_inner(mat, 999.0, theme))
+        .child(state_backdrop(
+            OpticalMaterial::LiquidGlass {
+                sheet: false,
+                over_stage: false,
+            },
+            OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
+            active,
+            999.0,
+            theme,
+        ))
         .child(control_wash(999.0, active, theme))
-        .child(label.into())
+        .child(state_label(
+            label.into(),
+            active,
+            (theme.fg0, theme.sapphire_ink),
+            (FontWeight::MEDIUM, FontWeight::SEMIBOLD),
+        ))
 }
 
 /// Optical sapphire crystal primary action button (`Export`, `New video`, `Send`, `Create link`).
@@ -1660,11 +1791,13 @@ pub fn segment_item(
     theme: &KinoTheme,
 ) -> Stateful<Div> {
     // Matte look: the chosen item sits on a quiet fill, so its text is the normal ink.
-    let fg = match (active, crate::theme::matte_look()) {
-        (true, true) => theme.fg0,
-        (true, false) => hex(0xffffff),
-        (false, _) => theme.fg1,
+    let on_fg = if crate::theme::matte_look() {
+        theme.fg0
+    } else {
+        hex(0xffffff)
     };
+    let fg = if active { on_fg } else { theme.fg1 };
+    let off_fg = theme.fg1;
 
     let mut el = div()
         .id(id)
@@ -1697,7 +1830,16 @@ pub fn segment_item(
             .child(control_wash(999.0, false, theme));
     }
 
-    el.child(label.into())
+    // The words change ink and weight along with the sliding pill.
+    el.child(
+        state_label(
+            label.into(),
+            active,
+            (off_fg, on_fg),
+            (FontWeight::MEDIUM, FontWeight::BOLD),
+        )
+        .duration(MotionSpec::SELECT_SLIDE),
+    )
 }
 
 /// Recessed brushed-obsidian metal segmented switcher (`Mine | Tests | Trash`, `Library | References`).
@@ -2466,6 +2608,47 @@ pub fn lock_clamp_mark(color: Hsla, locked: bool) -> Div {
             window.paint_path(path, color);
         }
     })
+}
+
+/// `lock_clamp_mark` whose diamond fills in (and empties) and whose ink mixes from `off` to
+/// `on` over `STATE_TONE` when `locked` changes.
+pub fn lock_clamp_mark_glide(id: impl Into<ElementId>, off: Hsla, on: Hsla, locked: bool) -> Div {
+    div().w(px(14.0)).h(px(14.0)).relative().child(crate::motion::glide_canvas(
+        id,
+        if locked { 1.0 } else { 0.0 },
+        MotionSpec::STATE_TONE,
+        move |bounds, t, window| {
+            let origin = bounds.origin;
+            let color = mix(off, on, t);
+            let diamond = |mut pb: PathBuilder| {
+                pb.move_to(point(origin.x + px(7.0), origin.y + px(1.8)));
+                pb.line_to(point(origin.x + px(10.5), origin.y + px(7.0)));
+                pb.line_to(point(origin.x + px(7.0), origin.y + px(12.2)));
+                pb.line_to(point(origin.x + px(3.5), origin.y + px(7.0)));
+                pb.close();
+                pb.build()
+            };
+            // The outline fades out while the filled diamond fades in.
+            if t < 0.999
+                && let Ok(path) = diamond(PathBuilder::stroke(px(1.4)))
+            {
+                window.paint_path(path, color.opacity(1.0 - t));
+            }
+            if t > 0.001
+                && let Ok(path) = diamond(PathBuilder::fill())
+            {
+                window.paint_path(path, color.opacity(t));
+            }
+            let mut clamps = PathBuilder::stroke(px(1.4));
+            clamps.move_to(point(origin.x + px(1.8), origin.y + px(4.2)));
+            clamps.line_to(point(origin.x + px(1.8), origin.y + px(9.8)));
+            clamps.move_to(point(origin.x + px(12.2), origin.y + px(4.2)));
+            clamps.line_to(point(origin.x + px(12.2), origin.y + px(9.8)));
+            if let Ok(path) = clamps.build() {
+                window.paint_path(path, color);
+            }
+        },
+    ))
 }
 
 /// Bespoke twin notched chevron rewind mark for `Redo beat` (zero cliche circular arrows).

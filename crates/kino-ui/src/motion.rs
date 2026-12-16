@@ -2061,7 +2061,8 @@ pub fn presence<E: IntoElement>(
 ) -> Tween {
     let mut tween = tween_on(id, shown, move |t| {
         if t <= 0.001 {
-            gpui::Empty.into_any_element()
+            // Out of the flow, so a parent's flex gap does not count the gone content.
+            gpui::Styled::absolute(gpui::div()).into_any_element()
         } else {
             build(t).into_any_element()
         }
@@ -2382,5 +2383,267 @@ mod state_change_tests {
             text_swap_progress(start, start + MotionSpec::TEXT_SWAP),
             (1.0, false)
         );
+    }
+}
+
+/// Content that cross-fades when its `key` changes (a tone, a theme, a status). `build` gets the
+/// previous key while the fade runs, the current key, and the eased amount (0 = previous look,
+/// 1 = current look). It adds no box of its own. The first key shown does not animate.
+pub struct KeyFade<K> {
+    id: ElementId,
+    key: K,
+    duration: Duration,
+    build: Option<KeyFadeBuild<K>>,
+}
+
+/// Builds a `KeyFade` from the previous key, the current key and the eased amount.
+type KeyFadeBuild<K> = Box<dyn FnOnce(Option<K>, K, f32) -> AnyElement>;
+
+/// A cross-fade over `STATE_TONE` each time `key` changes.
+pub fn key_fade<K: Clone + PartialEq + 'static, E: IntoElement>(
+    id: impl Into<ElementId>,
+    key: K,
+    build: impl FnOnce(Option<K>, K, f32) -> E + 'static,
+) -> KeyFade<K> {
+    KeyFade {
+        id: id.into(),
+        key,
+        duration: MotionSpec::STATE_TONE,
+        build: Some(Box::new(move |previous, key, t| {
+            build(previous, key, t).into_any_element()
+        })),
+    }
+}
+
+impl<K> KeyFade<K> {
+    pub fn duration(mut self, duration: Duration) -> Self {
+        self.duration = duration;
+        self
+    }
+}
+
+/// The key on screen, the key it replaced, and when the change began.
+#[derive(Clone)]
+struct KeyFadeState<K> {
+    shown: K,
+    previous: Option<K>,
+    started_at: Option<Instant>,
+}
+
+/// How far a fade of `duration` is at `now` (0 = start, 1 = done), and whether it still runs.
+pub fn fade_progress(started_at: Instant, now: Instant, duration: Duration) -> (f32, bool) {
+    let elapsed = now.saturating_duration_since(started_at);
+    if elapsed >= duration || duration.is_zero() {
+        return (1.0, false);
+    }
+    (EASE_OUT.sample(elapsed.as_secs_f32() / duration.as_secs_f32()), true)
+}
+
+impl<K: Clone + PartialEq + 'static> Element for KeyFade<K> {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let reduce_motion = motion_reduced(cx);
+        let key = self.key.clone();
+        let duration = self.duration;
+        let (previous, progress) = match global_id {
+            Some(global_id) => {
+                window.with_element_state(global_id, |state: Option<KeyFadeState<K>>, window| {
+                    let now = Instant::now();
+                    let mut state = state.unwrap_or_else(|| KeyFadeState {
+                        shown: key.clone(),
+                        previous: None,
+                        started_at: None,
+                    });
+                    if state.shown != key {
+                        state.previous = Some(std::mem::replace(&mut state.shown, key.clone()));
+                        state.started_at = (!reduce_motion).then_some(now);
+                    }
+                    let progress = match state.started_at {
+                        Some(started_at) => {
+                            let (progress, running) = fade_progress(started_at, now, duration);
+                            if running {
+                                window.request_animation_frame();
+                            } else {
+                                state.started_at = None;
+                            }
+                            progress
+                        }
+                        None => 1.0,
+                    };
+                    if state.started_at.is_none() {
+                        state.previous = None;
+                    }
+                    ((state.previous.clone(), progress), state)
+                })
+            }
+            None => (None, 1.0),
+        };
+        let build = self.build.take().expect("laid out once");
+        let mut element = build(previous, key, progress);
+        (element.request_layout(window, cx), element)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        element.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        element.paint(window, cx);
+    }
+}
+
+/// Builds its content from a value that glides to `target` when it jumps by more than `jump`
+/// and follows at once otherwise, so a click on a slider glides while a drag tracks the pointer.
+/// It adds no box of its own.
+pub struct JumpGlide {
+    id: ElementId,
+    target: f32,
+    jump: f32,
+    build: Option<Box<dyn FnOnce(f32) -> AnyElement>>,
+}
+
+/// A value that glides over big jumps and follows small steps; `build` gets the value.
+pub fn jump_glide<E: IntoElement>(
+    id: impl Into<ElementId>,
+    target: f32,
+    jump: f32,
+    build: impl FnOnce(f32) -> E + 'static,
+) -> JumpGlide {
+    JumpGlide {
+        id: id.into(),
+        target,
+        jump,
+        build: Some(Box::new(move |t| build(t).into_any_element())),
+    }
+}
+
+impl Element for JumpGlide {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let value = match global_id {
+            Some(id) => glide_jumps(id, self.target, self.jump, window, cx),
+            None => self.target,
+        };
+        let build = self.build.take().expect("laid out once");
+        let mut element = build(value);
+        (element.request_layout(window, cx), element)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        element.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        element.paint(window, cx);
+    }
+}
+
+/// Eases the value kept under `id` toward `target` when it jumps by more than `jump`, and
+/// follows smaller steps at once. Asks for frames only while it moves; snaps under Reduce Motion.
+fn glide_jumps(
+    id: &GlobalElementId,
+    target: f32,
+    jump: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let reduce_motion = motion_reduced(cx);
+    let now = Instant::now();
+    let (value, running) = window.with_element_state(id, |state: Option<AnimatedFloat>, _| {
+        let mut anim = state.unwrap_or_else(|| AnimatedFloat::settled(target, MotionSpec::STATE_TONE));
+        if (target - anim.target()).abs() > jump {
+            anim.animate_to_with_curve(target, MotionSpec::STATE_TONE, EASE_OUT, now, reduce_motion);
+        } else if (target - anim.target()).abs() > f32::EPSILON {
+            anim.snap(target);
+        }
+        let (value, running) = anim.value_at(now, reduce_motion);
+        if !running {
+            anim.snap(target);
+        }
+        ((value, running), anim)
+    });
+    if running {
+        window.request_animation_frame();
+    }
+    value
+}
+
+#[cfg(test)]
+mod key_fade_tests {
+    use super::*;
+
+    #[test]
+    fn fade_progress_runs_for_its_duration() {
+        let start = Instant::now();
+        let d = Duration::from_millis(180);
+        assert_eq!(fade_progress(start, start, d), (0.0, true));
+        assert_eq!(fade_progress(start, start + d, d), (1.0, false));
+        assert_eq!(fade_progress(start, start, Duration::ZERO), (1.0, false));
     }
 }
