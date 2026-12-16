@@ -268,7 +268,7 @@ fn run_ours(
     let style = style_with(place[0].as_str().unwrap(), None, frame, None, None)?;
     let find = |name: &str| match files.get(name) {
         Some(_) => Ok(media_of(files, name)),
-        None => Err(kino_blocks::BlocksError::InvalidInput(format!(
+        None => Err(kino_blocks::BlocksError::Recipe(format!(
             "no picture named {name}"
         ))),
     };

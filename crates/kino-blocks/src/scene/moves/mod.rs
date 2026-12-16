@@ -6,6 +6,7 @@
 pub mod backdrop;
 pub mod breakup;
 pub mod build_in;
+pub mod camera;
 pub mod composite;
 pub mod crop;
 pub mod cursor;
@@ -19,10 +20,12 @@ pub mod kit;
 pub mod lines;
 mod making;
 pub mod motives;
+pub mod product;
 pub mod roll;
 pub mod runner;
 pub mod split;
 pub mod stage;
+pub mod stream;
 pub mod subject;
 pub mod subject_ink;
 pub mod text;
@@ -48,6 +51,8 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "shatter" => breakup::SHATTER,
         "smear" => breakup::SMEAR,
         "build-in" => build_in::BUILD_IN,
+        "punch-in" => camera::PUNCH_IN,
+        "shake" => camera::SHAKE,
         "picture-in-picture" => composite::PICTURE_IN_PICTURE,
         "split-screen" => composite::SPLIT_SCREEN,
         "cursor" => cursor::CURSOR,
@@ -63,8 +68,15 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "hue-cycle" => hue_cycle::HUE_CYCLE,
         "impact-accent" => impact::IMPACT_ACCENT,
         "draw-on" => lines::DRAW_ON,
+        "card-into-device" => product::CARD_INTO_DEVICE,
+        "lift-focus" => product::LIFT_FOCUS,
+        "window-punch-in" => product::WINDOW_PUNCH_IN,
         "roll" => roll::ROLL,
         "split-fields" => split::SPLIT_FIELDS,
+        "assemble" => stream::ASSEMBLE,
+        "decode" => stream::DECODE,
+        "rewrite" => stream::REWRITE,
+        "stream" => stream::STREAM,
         "mask-through-shape" => transitions::MASK_THROUGH_SHAPE,
         "whip-pan" => transitions::WHIP_PAN,
         "zoom-through" => transitions::ZOOM_THROUGH,

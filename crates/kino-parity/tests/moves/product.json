@@ -1,0 +1,24 @@
+[
+  ["window-punch-in", {"layer": "shot-b"}, {"at": 0}],
+  ["window-punch-in", {"layer": "shot-b", "from": 0.3, "size": 0.8, "glow": 0.7}, {"at": 0.5, "dur": 4}],
+  ["window-punch-in", {"layer": "clip", "beats": [1.5, 2.1]}, {"at": 1}],
+  ["window-punch-in", {"layer": "app-card", "glow": 0.4}, {"at": 3.5, "align": "end"}],
+  ["window-punch-in", {"layer": "shot-b", "beats": [1.1, 1.3]}, {"at": 1, "refuses": true}],
+  ["window-punch-in", {"layer": "shot-b", "beats": [3.9]}, {"at": 1, "refuses": true}],
+  ["window-punch-in", {"layer": "shot-b", "from": 0.9, "size": 0.5}, {"at": 0, "refuses": true}],
+
+  ["lift-focus", {"detail": {"layer": "shot-b", "rect": [42, 52, 16, 26]}}, {"at": 0.3}],
+  ["lift-focus", {"detail": {"layer": "app-card"}, "size": 0.5}, {"at": 0.5, "dur": 2.4}],
+  ["lift-focus", {"detail": {"layer": "card-title"}}, {"at": 1}],
+  ["lift-focus", {"detail": {"layer": "clip", "rect": [10, 10, 30, 40]}, "size": 0.2}, {"at": 1.5, "align": "center"}],
+  ["lift-focus", {"detail": {"layer": "prompt-field"}}, {"at": 0}],
+  ["lift-focus", {"detail": {"layer": "app-card", "rect": [0, 0, 50, 50]}}, {"at": 0, "refuses": true}],
+
+  ["card-into-device", {"into": {"layer": "phone", "rect": [7, 19, 86, 34]}, "picture": "screen-a"}, {"at": 0.3}],
+  ["card-into-device", {"into": {"layer": "phone"}, "picture": "screen-a", "tilt": 0, "device": "there", "streaks": 0.8}, {"at": 0.5}],
+  ["card-into-device", {"into": {"layer": "phone", "rect": [10, 10, 80, 60]}, "card": "shot-a", "tilt": 12, "streaks": 0.3}, {"at": 0, "dur": 3}],
+  ["card-into-device", {"into": {"layer": "phone"}, "card": "app-card"}, {"at": 2.8, "align": "end"}],
+  ["card-into-device", {"into": {"layer": "phone"}, "card": "phone"}, {"at": 0, "refuses": true}],
+  ["card-into-device", {"into": {"layer": "phone"}, "picture": "nowhere"}, {"at": 0, "refuses": true}],
+  ["card-into-device", {"into": {"layer": "phone"}}, {"at": 0, "refuses": true}]
+]
