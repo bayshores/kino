@@ -1,0 +1,25 @@
+[
+  ["split-screen", {"layers": ["shot-a", "clip"], "sound": 2, "gap": 0}, {"at": 0.5, "facts": {"subjects": {"clip": [{"t": 2, "faces": [[0.6, 0.2, 0.2, 0.3], [0.1, 0.3, 0.1, 0.1]]}]}}}],
+  ["split-screen", {"layers": ["shot-a", "clip", "leaver"], "layout": "slant", "slant": 20, "entrance": "fade", "sound": 2}, {"at": 1.6, "dur": 4, "facts": {"sizes": {"/api/media/clip": {"width": 3840, "height": 2160}}, "subjects": {"clip": [{"t": 2, "subjects": [{"box": [0.5, 0.5, 0.3, 0.4], "kind": "saliency"}]}]}}}],
+  ["split-screen", {"layers": ["shot-a", "shot-b", "clip", "phone"], "layout": "stacked", "margin": 10, "radius": 12, "color": "#334455", "stagger": 0.3, "sound": 0}, {}],
+  ["split-screen", {"layers": ["shot-a", "shot-b", "leaver", "phone"], "layout": "slant", "gap": 80, "margin": 200, "entrance": "cut"}, {"at": 0}],
+  ["split-screen", {"layers": ["second", "marked"], "sound": 1}, {"at": 1, "dur": 3, "add": [
+    {"type": "video", "id": "second", "name": "second", "src": "/api/media/s", "x": 0, "y": 0, "width": 800, "height": 450, "mediaStart": 2, "mediaOffset": 1, "mediaDuration": 3, "mediaSourceDuration": 2.5, "mediaSpeed": 1.5, "volume": 0.6},
+    {"type": "video", "id": "marked", "name": "marked", "src": "/api/media/m", "x": 0, "y": 0, "width": 800, "height": 450, "mediaStart": 0, "mediaOffset": 0, "mediaDuration": 6, "volume": 1, "subjectBoxes": {"src": "/api/media/m", "boxes": [{"at": 1, "box": [5, 10, 80, 50]}, {"at": 2, "box": [10, 20, 80, 50]}, {"at": 20, "box": [0, 0, 1, 1]}]}}]}],
+  ["split-screen", {"layers": ["shot-a", "holder"]}, {"add": [
+    {"type": "group", "id": "holder", "name": "holder", "x": 0, "y": 0, "width": 800, "height": 450},
+    {"type": "image", "id": "held", "name": "held", "parentId": "holder", "src": "/api/media/h", "x": 0, "y": 0, "width": 800, "height": 450}]}],
+  ["split-screen", {"layers": ["shot-a", "shot-a"]}, {"refuses": true}],
+  ["split-screen", {"layers": ["shot-a", "shot-b"], "sound": 3}, {"refuses": true}],
+  ["split-screen", {"layers": ["shot-a", "app-card"]}, {"refuses": true}],
+  ["split-screen", {"layers": ["shot-a", "prompt"]}, {"refuses": true}],
+  ["picture-in-picture", {"layer": "talk", "corner": "bottom-left", "shape": "square", "sound": true}, {"at": 0.2, "dur": 3, "add": [
+    {"type": "video", "id": "talk", "name": "talk", "src": "/api/media/t", "x": 0, "y": 0, "width": 800, "height": 450, "mediaStart": 1.5, "mediaOffset": 2, "mediaDuration": 2.5, "mediaSourceDuration": 3, "volume": 0.8}]}],
+  ["picture-in-picture", {"layer": "clip", "corner": "top-left", "shape": "tall", "entrance": "slide", "size": 0.6, "border": 0, "facts": {}}, {"refuses": true}],
+  ["picture-in-picture", {"layer": "clip", "corner": "top-left", "shape": "tall", "entrance": "slide", "size": 0.6, "border": 0}, {"at": 2, "facts": {"subjects": {"clip": [{"t": 3, "faces": [[0.1, 0.1, 0.8, 0.8]]}]}}}],
+  ["picture-in-picture", {"layer": "shot-a", "shape": "wide", "entrance": "slide", "margin": 0, "rounded": false, "color": "#ff0000"}, {"at": 0}],
+  ["picture-in-picture", {"layer": "app-card", "entrance": "fade"}, {"refuses": true}],
+  ["picture-in-picture", {"layer": "phone", "entrance": "fade", "border": 7}, {"align": "end", "at": 5}],
+  ["picture-in-picture", {"layer": "phone", "entrance": "cut"}, {"dur": 1}],
+  ["picture-in-picture", {"layer": "shot-b"}, {"align": "center", "at": 3}]
+]

@@ -4,6 +4,8 @@
 //! `making` and `stage` put what it makes in the scene, `kit`, `ink`, `subject` and `text` are what
 //! moves build with, and every other file holds the moves of one family.
 pub mod backdrop;
+pub mod composite;
+pub mod crop;
 pub mod fields;
 pub mod ink;
 pub mod kit;
@@ -30,6 +32,8 @@ pub fn sheet_named(name: &str) -> Option<&'static Sheet> {
 pub fn behavior_of(name: &str) -> Option<Behavior> {
     Some(match name {
         "backdrop-flash" => backdrop::BACKDROP_FLASH,
+        "picture-in-picture" => composite::PICTURE_IN_PICTURE,
+        "split-screen" => composite::SPLIT_SCREEN,
         "zoom-through" => transitions::ZOOM_THROUGH,
         "whip-pan" => transitions::WHIP_PAN,
         "mask-through-shape" => transitions::MASK_THROUGH_SHAPE,
