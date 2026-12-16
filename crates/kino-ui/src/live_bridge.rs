@@ -128,6 +128,9 @@ pub enum UiCommand {
     },
     SaveSettings {
         settings: Box<SettingsState>,
+        /// The window's count of settings changes at this save; syncs carry it back
+        /// (`WorkspaceSyncPayload::settings_rev`).
+        rev: u64,
     },
     InstallStageThemeFolder {
         path: String,
@@ -191,9 +194,22 @@ pub struct WorkspaceSyncPayload {
     pub export_encoder: String,
     pub export_preset: String,
     pub synced_settings: SettingsState,
+    /// The `rev` of the last `UiCommand::SaveSettings` this snapshot includes (0 before any).
+    pub settings_rev: u64,
 }
 
 impl WorkspaceSyncPayload {
+    /// `apply_to`, but keeps the window's own settings when it has changed them since the save
+    /// this snapshot includes (`local_settings_rev` is newer). Without this, the reply to an older
+    /// save would undo what the person just set, for example while dragging a slider.
+    pub fn apply_keeping_newer_settings(&self, state: &mut AppState, local_settings_rev: u64) {
+        let newer_local = (self.settings_rev < local_settings_rev).then(|| state.settings.clone());
+        self.apply_to(state);
+        if let Some(local) = newer_local {
+            state.settings = local;
+        }
+    }
+
     /// Applies this live workspace snapshot onto an existing `AppState` without discarding
     /// local UI navigation state unless a project opened, closed, or entered a decision gate.
     pub fn apply_to(&self, state: &mut AppState) {
@@ -439,6 +455,8 @@ struct BridgeRuntimeState {
     session_share_urls: HashMap<String, String>,
     last_created_share_url: Option<String>,
     active_stage_theme_id: Option<String>,
+    /// `rev` of the last `UiCommand::SaveSettings` handled.
+    settings_rev: u64,
     update_status: String,
     update_ready_version: Option<String>,
     update_error: Option<String>,
@@ -447,6 +465,7 @@ struct BridgeRuntimeState {
 impl BridgeRuntimeState {
     fn new() -> Self {
         Self {
+            settings_rev: 0,
             check_cache: VecDeque::new(),
             project_meta_cache: HashMap::new(),
             storage_cache: None,
@@ -1714,7 +1733,8 @@ async fn handle_ui_command(
             }
         }
 
-        UiCommand::SaveSettings { settings } => {
+        UiCommand::SaveSettings { settings, rev } => {
+            bridge_state.settings_rev = rev;
             let mut next = service.dashboard_state().settings();
             apply_ui_settings_to_schema(&settings, &mut next);
             bridge_state.active_stage_theme_id = Some(settings.stage_theme_id.clone());
@@ -2678,6 +2698,7 @@ async fn build_workspace_snapshot_inner(
         export_encoder,
         export_preset,
         synced_settings,
+        settings_rev: bridge_state.settings_rev,
     };
 
     (payload, active_doc)
@@ -4708,9 +4729,17 @@ mod tests {
             export_encoder: "auto".to_string(),
             export_preset: "Standard MP4 (1080p)".to_string(),
             synced_settings: state.settings.clone(),
+            settings_rev: 3,
         };
 
-        payload.apply_to(&mut state);
+        // The window changed a setting after save 3: this older snapshot must not undo it.
+        let saved_pct = state.settings.scrim_pct;
+        state.settings.scrim_pct = saved_pct + 9;
+        payload.apply_keeping_newer_settings(&mut state, 4);
+        assert_eq!(state.settings.scrim_pct, saved_pct + 9);
+        payload.apply_keeping_newer_settings(&mut state, 3);
+        assert_eq!(state.settings.scrim_pct, saved_pct);
+
         assert!(state.layers[2].selected);
         assert!(!state.layers[0].selected);
         assert!(state.storyboard[1].selected);
@@ -4741,9 +4770,11 @@ mod tests {
 
         bridge.send(UiCommand::SaveSettings {
             settings: Box::new(settings),
+            rev: 7,
         });
         let (patch, _) =
             wait_for_sync_until(&bridge, &mut wake, |p, _| p.stage_theme_id == "mist-pine").await;
+        assert_eq!(patch.settings_rev, 7);
         assert_eq!(patch.stage_theme_id, "mist-pine");
         assert_eq!(patch.synced_settings.stage_theme_id, "mist-pine");
         assert_eq!(patch.synced_settings.pinned_stage_id, "rain-glass");

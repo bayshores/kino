@@ -1388,8 +1388,14 @@ pub fn optical_glass_slider(value_fraction: f32, width: f32, theme: &KinoTheme) 
     )
 }
 
+/// What is being dragged while a slider's thumb is held: the slider's id, so only that slider
+/// follows the pointer.
+struct SliderDrag(ElementId);
+
 /// Interactive `Pen S2` optical glass slider supporting both instant click-to-seek and smooth
-/// pointer drag scrubbing. Pass `width: None` to stretch responsively to `w_full()`.
+/// pointer drag scrubbing. A drag that starts on the slider keeps following the pointer until the
+/// button is released, also when the pointer leaves the track. Pass `width: None` to stretch
+/// responsively to `w_full()`.
 pub fn optical_glass_slider_interactive(
     id: impl Into<ElementId>,
     value_fraction: f32,
@@ -1397,6 +1403,8 @@ pub fn optical_glass_slider_interactive(
     theme: &KinoTheme,
     on_change: impl Fn(f32, &mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
+    let id: ElementId = id.into();
+    let drag_id = id.clone();
     let frac = value_fraction.clamp(0.0, 1.0);
     let theme_copy = *theme;
     let last_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
@@ -1404,12 +1412,11 @@ pub fn optical_glass_slider_interactive(
 
     let paint_bounds = Rc::clone(&last_bounds);
     let down_bounds = Rc::clone(&last_bounds);
-    let move_bounds = Rc::clone(&last_bounds);
     let down_cb = Rc::clone(&on_change);
     let move_cb = Rc::clone(&on_change);
 
     let mut container = div()
-        .id(id)
+        .id(id.clone())
         .h(px(28.0))
         .relative()
         .cursor_pointer()
@@ -1420,11 +1427,10 @@ pub fn optical_glass_slider_interactive(
                 down_cb(next, window, cx);
             }
         })
-        .on_mouse_move(move |event, window, cx| {
-            if event.dragging()
-                && let Some(bounds) = move_bounds.get()
-            {
-                let next = slider_fraction_for_pointer(bounds, event.position.x);
+        .on_drag(SliderDrag(id), |_, _, _, cx| cx.new(|_| gpui::Empty))
+        .on_drag_move::<SliderDrag>(move |drag, window, cx| {
+            if drag.drag(cx).0 == drag_id {
+                let next = slider_fraction_for_pointer(drag.bounds, drag.event.position.x);
                 move_cb(next, window, cx);
             }
         })
@@ -3055,6 +3061,56 @@ mod tests {
         assert!((slider_fraction_for_pointer(b, px(217.0)) - 0.5).abs() < 1e-4);
         assert_eq!(slider_fraction_for_pointer(b, px(317.0)), 1.0);
         assert_eq!(slider_fraction_for_pointer(b, px(500.0)), 1.0);
+    }
+
+    #[gpui::test]
+    fn slider_drag_follows_the_pointer_off_the_track(cx: &mut gpui::TestAppContext) {
+        struct Host(Rc<Cell<f32>>);
+        impl gpui::Render for Host {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                let value = Rc::clone(&self.0);
+                let host = cx.entity();
+                // Track: x 100..334, y 100..128. Thumb 34 wide, so 200px of travel from x=117.
+                div()
+                    .size_full()
+                    .p(px(100.0))
+                    .child(optical_glass_slider_interactive(
+                        "test-slider",
+                        self.0.get(),
+                        Some(234.0),
+                        &KinoTheme::dark(),
+                        move |frac, _window, cx| {
+                            value.set(frac);
+                            host.update(cx, |_, cx| cx.notify());
+                        },
+                    ))
+            }
+        }
+
+        let value = Rc::new(Cell::new(0.0_f32));
+        let held = Rc::clone(&value);
+        let (_host, cx) = cx.add_window_view(|_, _| Host(held));
+        let none = gpui::Modifiers::default();
+        let left = MouseButton::Left;
+
+        cx.simulate_mouse_down(point(px(167.0), px(114.0)), left, none);
+        assert!((value.get() - 0.25).abs() < 1e-3, "a press seeks");
+        cx.simulate_mouse_move(point(px(187.0), px(114.0)), left, none);
+        cx.simulate_mouse_move(point(px(217.0), px(300.0)), left, none);
+        assert!(
+            (value.get() - 0.5).abs() < 1e-3,
+            "the drag goes on below the track"
+        );
+        cx.simulate_mouse_up(point(px(217.0), px(300.0)), left, none);
+        cx.simulate_mouse_move(point(px(317.0), px(114.0)), None, none);
+        assert!(
+            (value.get() - 0.5).abs() < 1e-3,
+            "a released pointer moves nothing"
+        );
     }
 
     #[test]

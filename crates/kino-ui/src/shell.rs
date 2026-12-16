@@ -12,6 +12,7 @@
 //! - Timeline opens automatically on windows `>= 1160 x 760` and starts folded to the
 //!   compact shot strip on Medium windows (`720..1159px`).
 
+use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -142,6 +143,11 @@ pub struct KinoWorkspaceView {
     poster_job_running: bool,
     ambient_task: Option<Task<()>>,
     bridge_task: Option<Task<()>>,
+    /// Counts this window's settings changes. A sync that includes an older save than this does
+    /// not replace the settings on screen (`apply_keeping_newer_settings`).
+    settings_rev: Cell<u64>,
+    /// Saves a slider's value shortly after its last move, instead of once per move.
+    settings_save_task: Option<Task<()>>,
     _signal_task: Task<()>,
     signal_tx: mpsc::UnboundedSender<ShellSignal>,
     preserve_explicit_layout: bool,
@@ -273,6 +279,8 @@ impl KinoWorkspaceView {
             poster_job_running: false,
             ambient_task: None,
             bridge_task: None,
+            settings_rev: Cell::new(0),
+            settings_save_task: None,
             _signal_task: signal_task,
             signal_tx,
             preserve_explicit_layout: false,
@@ -344,6 +352,7 @@ impl KinoWorkspaceView {
     /// deterministic and fast on `poster.webp` + cached `hero.svg`).
     pub fn attach_live_bridge(&mut self, bridge: LiveDesktopBridge, cx: &mut Context<Self>) {
         self.live_bridge = Some(bridge.clone());
+        self.settings_rev.set(0);
         self.live_ambient_enabled = true;
         self.drain_live_events(cx);
         self.sync_ambient_player(cx);
@@ -411,9 +420,27 @@ impl KinoWorkspaceView {
     }
 
     fn send_settings_sync(&self) {
+        let rev = self.settings_rev.get() + 1;
+        self.settings_rev.set(rev);
         self.send_bridge_cmd(UiCommand::SaveSettings {
             settings: Box::new(self.state.settings.clone()),
+            rev,
         });
+    }
+
+    /// Saves the settings once, shortly after the last call: for a value that changes on every
+    /// pointer move (a slider). The screen already shows the new value.
+    fn save_settings_soon(&mut self, cx: &mut Context<Self>) {
+        self.settings_rev.set(self.settings_rev.get() + 1);
+        self.settings_save_task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            let _ = weak.update(cx, |this, _| {
+                this.settings_save_task = None;
+                this.send_settings_sync();
+            });
+        }));
     }
 
     fn set_new_video_popover(&mut self, pop: NewVideoPopover) {
@@ -560,7 +587,8 @@ impl KinoWorkspaceView {
                     state_patch,
                     active_document,
                 } => {
-                    state_patch.apply_to(&mut self.state);
+                    state_patch
+                        .apply_keeping_newer_settings(&mut self.state, self.settings_rev.get());
                     let needs_count = u32::try_from(self.state.needs_items.len()).unwrap_or(999);
                     kino_platform::set_dock_badge((needs_count > 0).then_some(needs_count));
                     if let Some(doc) = active_document {
@@ -2687,8 +2715,11 @@ impl KinoWorkspaceView {
                 self.send_settings_sync();
             }
             SettingsEvent::SetScrimPct(pct) => {
-                self.state.settings.scrim_pct = pct.min(70);
-                self.send_settings_sync();
+                let pct = pct.min(70);
+                if self.state.settings.scrim_pct != pct {
+                    self.state.settings.scrim_pct = pct;
+                    self.save_settings_soon(cx);
+                }
             }
             SettingsEvent::ToggleReduceMotion => {
                 self.state.settings.reduce_motion = !self.state.settings.reduce_motion;
