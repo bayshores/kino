@@ -884,7 +884,18 @@ mod tests {
                 caller,
             )
             .await;
-        assert!(lk.is_ok() || matches!(lk, Err(AgentError::Render(_))));
+        match lk {
+            Ok(answer) => {
+                let image = &answer.data["images"][0];
+                assert_eq!(image["mime"], "image/jpeg");
+                assert!(
+                    image["data"]
+                        .as_str()
+                        .is_some_and(|d| d.starts_with("/9j/"))
+                );
+            }
+            Err(error) => assert!(matches!(error, AgentError::Render(_)), "{error}"),
+        }
 
         // The videos page asks for one small picture per video: kept on disk per revision, so
         // the second ask returns the same file without rendering again.

@@ -7,9 +7,11 @@
 //! `<data_dir>/cache/look` via `kino_store::CachePruner`.
 
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use base64::Engine as _;
 use chrono::Utc;
 use kino_anim::evaluate_scene;
 use kino_audio::{decode_file, extract_waveform_peaks_default};
@@ -192,7 +194,10 @@ fn lower_thread_priority() {
     }
 }
 
-fn cache_png(
+/// High enough that small text stays readable; keeps sheets of footage from growing like PNG.
+const LOOK_JPEG_QUALITY: u8 = 85;
+
+fn cache_picture(
     data_dir: &Path,
     project_id: &str,
     mode: &str,
@@ -202,8 +207,8 @@ fn cache_png(
     let pruner = CachePruner::new(data_dir);
     let dir = pruner.look_dir().join(project_id);
     let stamp = Utc::now().timestamp_millis();
-    let path = dir.join(format!("{mode}-r{rev}-{stamp}.png"));
-    write_still_image(frame, &path, None)?;
+    let path = dir.join(format!("{mode}-r{rev}-{stamp}.jpg"));
+    write_still_image(frame, &path, Some(LOOK_JPEG_QUALITY))?;
     let _ = pruner.prune_look(None, None, stamp.max(0) as u64);
     Ok(path)
 }
@@ -264,7 +269,9 @@ pub async fn handle_look(
         return mode_proxy(svc, &scene, input, &data_dir).await;
     }
     if mode == "audio" {
-        return mode_audio(svc, &project_id, rev, &scene, &data_dir).await;
+        let mut answer = mode_audio(svc, &project_id, rev, &scene, &data_dir).await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
     }
 
     let state = if mode == "review" {
@@ -291,6 +298,7 @@ pub async fn handle_look(
             &input_owned,
             state.as_ref(),
         )?;
+        attach_pictures(&mut answer, &input_owned)?;
         let missing = media.problems();
         if !missing.is_empty() {
             answer.text = format!("{}\nNot drawn: {}.", answer.text, missing.join("; "));
@@ -299,6 +307,29 @@ pub async fn handle_look(
     })
     .await
     .map_err(|e| AgentError::Internal(format!("look worker failed: {e}")))?
+}
+
+/// Put the saved pictures in the answer, so an agent sees them without reading a file.
+/// `inline: false` (the `kino` command) leaves only where they are.
+fn attach_pictures(answer: &mut ToolResponse, input: &Value) -> Result<(), AgentError> {
+    let inline = input.get("inline").and_then(Value::as_bool) != Some(false);
+    let saved = match answer.data.get("pages").and_then(Value::as_array) {
+        Some(pages) => pages.clone(),
+        None => answer.data.get("path").cloned().into_iter().collect(),
+    };
+    let mut images = Vec::with_capacity(saved.len());
+    for path in saved.iter().filter_map(Value::as_str) {
+        let mut image = json!({ "path": path, "mime": "image/jpeg" });
+        if inline {
+            let data = base64::engine::general_purpose::STANDARD.encode(fs::read(path)?);
+            image["data"] = Value::String(data);
+        }
+        images.push(image);
+    }
+    if !images.is_empty() {
+        answer.data["images"] = Value::Array(images);
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -349,7 +380,7 @@ fn run_visual_look(
                 })
                 .collect();
             let img = compose_sheet(&tiles, cols, w, h)?;
-            let path = cache_png(data_dir, project_id, "sheet", rev, &img)?;
+            let path = cache_picture(data_dir, project_id, "sheet", rev, &img)?;
             Ok(ToolResponse::ok(
                 json!({
                     "mode": "sheet",
@@ -377,7 +408,7 @@ fn run_visual_look(
                 .clamp(128, 2048);
             let (frames, _, _) = render_times(media, doc, scene, &[at], edge, false)?;
             let img = &frames[0];
-            let path = cache_png(data_dir, project_id, "frame", rev, img)?;
+            let path = cache_picture(data_dir, project_id, "frame", rev, img)?;
             Ok(ToolResponse::ok(
                 json!({
                     "mode": "frame",
@@ -446,7 +477,7 @@ fn run_visual_look(
                 rows: input.get("rows").and_then(Value::as_u64).unwrap_or(6) as usize,
             });
             let img = compose_zoom(frame, crop, edge, grid)?;
-            let path = cache_png(data_dir, project_id, mode, rev, &img)?;
+            let path = cache_picture(data_dir, project_id, mode, rev, &img)?;
             Ok(ToolResponse::ok(
                 json!({
                     "mode": mode,
@@ -496,7 +527,7 @@ fn run_visual_look(
                 })
                 .collect();
             let img = compose_strip(&tiles, w, h)?;
-            let path = cache_png(data_dir, project_id, mode, rev, &img)?;
+            let path = cache_picture(data_dir, project_id, mode, rev, &img)?;
             Ok(ToolResponse::ok(
                 json!({
                     "mode": mode,
@@ -551,7 +582,7 @@ fn run_visual_look(
             let total_px = (w as usize * h as usize).max(1);
             let pct = (changed as f64 / total_px as f64) * 100.0;
             let label = if is_diff { "diff" } else { "compare" };
-            let path = cache_png(data_dir, project_id, label, rev, &res.image)?;
+            let path = cache_picture(data_dir, project_id, label, rev, &res.image)?;
             Ok(ToolResponse::ok(
                 json!({
                     "mode": label,
@@ -602,7 +633,7 @@ fn run_visual_look(
                 })
                 .collect();
             let img = compose_board_image(&rows)?;
-            let path = cache_png(data_dir, project_id, "board", rev, &img)?;
+            let path = cache_picture(data_dir, project_id, "board", rev, &img)?;
             Ok(ToolResponse::ok(
                 json!({
                     "mode": "board",
@@ -646,7 +677,7 @@ fn run_visual_look(
             let pages = compose_review_pages(&entries, scene.width, scene.height, 640, 2)?;
             let mut paths = Vec::with_capacity(pages.len());
             for (idx, page) in pages.iter().enumerate() {
-                paths.push(cache_png(
+                paths.push(cache_picture(
                     data_dir,
                     project_id,
                     &format!("review-p{}", idx + 1),
@@ -662,9 +693,14 @@ fn run_visual_look(
                     "digests": digests,
                 }),
                 format!(
-                    "Review grid ({} page(s), {} frames) saved.",
+                    "Review grid ({} page(s), {} frames) saved to {}",
                     paths.len(),
-                    times.len()
+                    times.len(),
+                    paths
+                        .iter()
+                        .map(|path| path.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
             ))
         }
@@ -697,7 +733,7 @@ fn run_visual_look(
                 });
             }
             let img = compose_strip(&tiles, w, h)?;
-            let path = cache_png(data_dir, project_id, "motion", rev, &img)?;
+            let path = cache_picture(data_dir, project_id, "motion", rev, &img)?;
             Ok(ToolResponse::ok(
                 json!({
                     "mode": "motion",
@@ -737,7 +773,7 @@ fn run_visual_look(
                 [0xff, 0xd2, 0x3f, 0xff],
             );
             let img = canvas.into_rgba();
-            let path = cache_png(data_dir, project_id, "safe", rev, &img)?;
+            let path = cache_picture(data_dir, project_id, "safe", rev, &img)?;
             Ok(ToolResponse::ok(
                 json!({
                     "mode": "safe",
@@ -771,7 +807,7 @@ fn run_visual_look(
                 *out_px = [a, a, a, 255];
             }
             let alpha_img = RgbaFrameBuffer::new(src.width, src.height, out)?;
-            let path = cache_png(data_dir, project_id, "alpha", rev, &alpha_img)?;
+            let path = cache_picture(data_dir, project_id, "alpha", rev, &alpha_img)?;
             let total = (src.width as usize * src.height as usize).max(1);
             let coverage = (opaque_px as f64 / total as f64) * 100.0;
             Ok(ToolResponse::ok(
@@ -825,7 +861,7 @@ fn run_visual_look(
                 }));
             }
             let img = canvas.into_rgba();
-            let path = cache_png(data_dir, project_id, "bounds", rev, &img)?;
+            let path = cache_picture(data_dir, project_id, "bounds", rev, &img)?;
             Ok(ToolResponse::ok(
                 json!({
                     "mode": "bounds",
@@ -867,7 +903,7 @@ fn run_visual_look(
                 );
             }
             let img = canvas.into_rgba();
-            let path = cache_png(data_dir, project_id, "palette", rev, &img)?;
+            let path = cache_picture(data_dir, project_id, "palette", rev, &img)?;
             let colors: Vec<Value> = swatches
                 .iter()
                 .map(|(hex, _, share)| json!({ "hex": hex, "share": (share * 1000.0).round() / 1000.0 }))
@@ -932,7 +968,7 @@ fn run_visual_look(
                 });
             }
             let sheet = compose_sheet(&tiles, 4, w, h)?;
-            let path = cache_png(data_dir, project_id, "shots", rev, &sheet)?;
+            let path = cache_picture(data_dir, project_id, "shots", rev, &sheet)?;
             Ok(ToolResponse::ok(
                 json!({
                     "mode": "shots",
@@ -1090,7 +1126,7 @@ async fn mode_audio(
         [0xff, 0xff, 0xff, 0xff],
     );
     let img = canvas.into_rgba();
-    let path = cache_png(data_dir, project_id, "waveform", rev, &img)?;
+    let path = cache_picture(data_dir, project_id, "waveform", rev, &img)?;
 
     Ok(ToolResponse::ok(
         json!({

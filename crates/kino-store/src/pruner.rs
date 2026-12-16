@@ -3,7 +3,7 @@
 //!   throttled to at most once per minute, never runs on launch)
 //! - `cache/flow`: 4 GB (`.mkv`, 60 min grace period)
 //! - `cache/check-proxy`: 1 GB (`.mp4`, 10 min grace period)
-//! - `cache/look` (and `agent/out`): 512 MB (`.png`, 10 min grace period)
+//! - `cache/look` (and `agent/out`): 512 MB (every file, 10 min grace period)
 //! - `cache/posters`: 16 MB (`.jpg`, 0 ms grace period)
 //!
 //! Ported 1:1 from `backend/agent/render-prune.mjs`, `backend/media-remap.mjs`,
@@ -484,8 +484,8 @@ impl CachePruner {
         trim_lru_cache_dir(&self.check_proxy_dir(), &opts)
     }
 
-    /// Prune `cache/look` (512 MB cap, `.png`, 10 min grace period; handles both flat and
-    /// one-level `<project>/*.png` layouts).
+    /// Prune `cache/look` (512 MB cap, every file, 10 min grace period; handles both flat and
+    /// one-level `<project>/*` layouts).
     pub fn prune_look(
         &self,
         max_bytes: Option<u64>,
@@ -493,7 +493,6 @@ impl CachePruner {
         now_ms: u64,
     ) -> StoreResult<PruneReport> {
         let mut opts = LruTrimOptions::new(max_bytes.unwrap_or(LOOK_CACHE_LIMIT_BYTES));
-        opts.extension = Some(".png".to_string());
         opts.keep_ms = keep_ms.unwrap_or(10 * 60 * 1000);
         opts.now_ms = now_ms;
         opts.recursive_one_level = true;
