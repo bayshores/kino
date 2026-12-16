@@ -161,6 +161,9 @@ export const logoMatchMove = {
       const height = Math.round(picture.height * fit);
       logo = ctx.add("logo", createLayer("image", { name: "Logo", src: picture.src, x: Math.round(spot.x + (spot.width - width) / 2), y: Math.round(spot.y + (spot.height - height) / 2), width, height, role: "logo" }), { above: into.id });
     }
+    // Your logo layer is animated under the role "logo" (so removing the move takes it back);
+    // one the move made is its own part.
+    const logoTarget = given ? given.id : logo;
     // Where the logo lands: its own box scaled to fit the spot.
     const fit = Math.min(spot.width / logo.width, spot.height / logo.height);
     const landed = centerOf(spot);
@@ -178,23 +181,23 @@ export const logoMatchMove = {
     const flyAt = ctx.start + appear + hold;
     const landAt = flyAt + flight;
     if (ctx.reduced) {
-      ctx.animate(logo, "in", motion({ name: "Fade in", kind: "in", start: ctx.start, duration: 0.5, easing: CURVES.fade, from: { opacity: 0, ...at(landed, fit) }, to: { opacity: 1, ...at(landed, fit) } }), "logo");
+      ctx.animate(logoTarget, "in", motion({ name: "Fade in", kind: "in", start: ctx.start, duration: 0.5, easing: CURVES.fade, from: { opacity: 0, ...at(landed, fit) }, to: { opacity: 1, ...at(landed, fit) } }), "logo");
       ctx.animate(into.id, "in", motion({ name: "Fade in", kind: "in", start: ctx.start, duration: 0.5, easing: CURVES.fade, from: { opacity: 0 }, to: { opacity: 1 } }), "into");
       return { end: ctx.start + 0.6 };
     }
     // 1. Big in the middle, sharpening out of a blur.
-    ctx.animate(logo, "in", motion({ name: "Arrive", kind: "in", start: ctx.start, duration: appear, easing: CURVES.settle,
+    ctx.animate(logoTarget, "in", motion({ name: "Arrive", kind: "in", start: ctx.start, duration: appear, easing: CURVES.settle,
       from: { opacity: 0, blur: Math.round(14 * ctx.scale), ...at(frameCenter, start * 0.86) }, to: { opacity: 1, blur: 0, ...at(frameCenter, start) } }), "logo");
     // 2. The flight: it shrinks into its spot, a little past its size, smeared along the way.
     const overshoot = 1.07;
-    ctx.animate(logo, "fly", motion({ name: "Fly to place", start: flyAt, duration: flight, easing: CURVES.fly,
+    ctx.animate(logoTarget, "fly", motion({ name: "Fly to place", start: flyAt, duration: flight, easing: CURVES.fly,
       from: at(frameCenter, start), to: at(landed, fit * overshoot) }), "logo");
     const angle = round((Math.atan2(landed.y - frameCenter.y, landed.x - frameCenter.x) * 180) / Math.PI);
     const smear = Math.round(Math.hypot(landed.x - frameCenter.x, landed.y - frameCenter.y) * 0.18 / Math.max(0.2, fit));
-    ctx.animate(logo, "smear", effect({ name: "Smear", effect: "directional-blur", start: flyAt, duration: flight / 2, easing: [0.5, 0, 1, 1], from: { length: 0 }, to: { length: smear, angle } }), "logo");
-    ctx.animate(logo, "unsmear", effect({ name: "Unsmear", effect: "directional-blur", start: flyAt + flight / 2, duration: flight / 2, easing: [0, 0, 0.5, 1], to: { length: 0, angle } }), "logo");
+    ctx.animate(logoTarget, "smear", effect({ name: "Smear", effect: "directional-blur", start: flyAt, duration: flight / 2, easing: [0.5, 0, 1, 1], from: { length: 0 }, to: { length: smear, angle } }), "logo");
+    ctx.animate(logoTarget, "unsmear", effect({ name: "Unsmear", effect: "directional-blur", start: flyAt + flight / 2, duration: flight / 2, easing: [0, 0, 0.5, 1], to: { length: 0, angle } }), "logo");
     // 3. It lands and settles to its size.
-    ctx.animate(logo, "settle", motion({ name: "Settle", start: landAt, duration: 0.4, easing: CURVES.settle,
+    ctx.animate(logoTarget, "settle", motion({ name: "Settle", start: landAt, duration: 0.4, easing: CURVES.settle,
       from: { scaleX: round(fit * overshoot), scaleY: round(fit * overshoot) }, to: { scaleX: round(fit), scaleY: round(fit) } }), "logo");
     // The page waits dim and soft behind the big logo, then comes forward into focus as the logo lands.
     const page = scaledAbout(box, landed, 1.12);

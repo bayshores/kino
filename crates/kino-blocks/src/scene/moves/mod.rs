@@ -32,6 +32,7 @@ pub mod plane;
 pub mod product;
 pub mod roll;
 pub mod runner;
+pub mod setpieces;
 pub mod silhouette;
 pub mod split;
 pub mod stage;
@@ -92,6 +93,12 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "headline-write" => launch::HEADLINE_WRITE,
         "logo-settle" => launch::LOGO_SETTLE_MOVE,
         "count-up" => launch::COUNT_UP,
+        "rgb-split-hit" => setpieces::RGB_SPLIT_HIT,
+        "parallax-stack" => setpieces::PARALLAX_STACK,
+        "logo-match-move" => setpieces::LOGO_MATCH_MOVE,
+        "speed-lines-phone" => setpieces::SPEED_LINES_PHONE,
+        "swipe-cards" => setpieces::SWIPE_CARDS,
+        "tile-ring" => setpieces::TILE_RING,
         "accent-hit" => accent::ACCENT_HIT,
         "light-sweep" => accent::LIGHT_SWEEP,
         "light-shape" => light::LIGHT_SHAPE,
