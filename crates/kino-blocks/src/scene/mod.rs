@@ -7,6 +7,7 @@ pub mod backdrop;
 pub mod build;
 pub mod compose;
 pub mod hold;
+pub mod moves;
 pub mod recipes;
 pub mod runner;
 pub mod style;

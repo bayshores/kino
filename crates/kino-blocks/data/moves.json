@@ -1,0 +1,639 @@
+[
+  {"name":"caption-words","about":"captions a phrase at a time as said (never across a sentence's end), one or two balanced lines, low, clear of a phone, card or status line","fits":"speech, a voice or an app talking; a quiet line over footage","tags":["type-words","type-cut"],"length":2,"lasts":"not needed: it lasts until the last word ends","oneOf":[["words","text"]],"example":{"words":[{"text":"so","at":0.4},{"text":"we gave","at":1.2},{"text":"it eyes.","at":2.2,"end":3.4}]},"setup":"none",
+   "fields": [
+    {"key":"words","kind":"timed","ends":true,"most":300,"max":40,"about":"[{text, at, end?}]: words or short phrases and when said (scene s)"},
+    {"key":"text","kind":"text","max":400,"about":"one text, from at (with times, or at a speaking pace)"},
+    {"key":"times","kind":"times","most":300,"about":"with text: one time per word"},
+    {"key":"position","kind":"choice","values":["bottom","middle","top"],"aliases":{"center":"middle"},"about":"bottom (default), middle/center or top"},
+    {"key":"keepCase","kind":"choice","values":[true,false],"about":"false lowercases (default true)"},
+    {"key":"entrance","kind":"choice","values":["cut","rise","pop"],"about":"cut (default, 80 ms fade); rise: up out of a blur; pop: each word grows from 92% as said"},
+    {"key":"highlight","kind":"choice","values":["none","active"],"about":"active: karaoke, the said word in accent; none (default)"},
+    {"key":"scrim","kind":"choice","values":[true,false],"about":"true: a soft dark box behind; false: none (default: only if contrast could fail)"},
+    {"key":"avoid","kind":"layers","most":8,"about":"layers kept clear of (default: pictures, videos, groups partly covering the frame)"},
+    {"key":"energy","kind":"choice","values":["high","talk","calm"],"about":"words a caption: high 2-3, talk 3-5, calm 4-6 (default from pace, music)"},
+    {"key":"group","kind":"number","low":1,"high":6,"about":"most words a caption (over energy); 1: one at a time"},
+    {"key":"size","kind":"choice","values":["small","medium","big"],"about":"big (default, caps 6% of height), medium (75%) or small (55%)"},
+    {"key":"fontFamily","kind":"text","max":100,"knob":true,"about":"default the brand's, project's or look's"},
+    {"key":"fontWeight","kind":"number","low":100,"high":900,"whole":true,"knob":true,"about":"100-900 (default the font's, or 600)"},
+    {"key":"fill","kind":"color","knob":true,"about":"text color (default the look's)"},
+    {"key":"accent","kind":"color","shared":true,"about":"said word's color under highlight active (default the look's)"},
+    {"key":"activeScale","kind":"number","low":1,"high":2,"knob":true,"about":"1-2: the said word's size (default 1)"},
+    {"key":"saidOpacity","kind":"number","low":0,"high":1,"knob":true,"about":"0-1: said words (default 0.7 if highlight active, else 1)"},
+    {"key":"unsaidOpacity","kind":"number","low":0,"high":1,"knob":true,"about":"0-1: unsaid words (default 0.7 if highlight active or pop, else 1)"},
+    {"key":"activeBackground","kind":"text","max":9,"knob":true,"about":"\"none\" (default) or hex: a box behind the said word"}
+   ]},
+  {"name":"zoom-through","needsAt":true,"about":"the camera pushes into a point of one shot, faster and faster, with a zoom blur, and lands on the next shot settling out of the same blur; reverse:true pulls back out of a part of a shot to the whole shot","fits":"a cut that should feel like going inside: into a screen, a face, a sign, a detail","tags":["zoom-through","speed-ramp"],"length":0.9,"anyOf":[["to","target","reverse"]],"lasts":"default 0.9 (0.4 with reverse); at least 0.3 (0.2 with reverse or target)","example":{"from":"shot-a","to":"shot-b","at":1,"point":[62,40]},"setup":"shot-a and shot-b, two full-frame pictures or videos","lands":{"on":"the cut"},
+   "fields": [
+    {"key":"from","kind":"layer","required":true,"about":"the shot to push into"},
+    {"key":"to","kind":"layer","about":"the shot it lands on (needed unless target is given); a clip starts playing when it is shown"},
+    {"key":"point","kind":"point","about":"[x, y] in % of from's box to push into (default its center)"},
+    {"key":"amount","kind":"number","low":2,"high":12,"about":"how far the push goes, as a scale (default 5; 3 with reverse)"},
+    {"key":"target","kind":"target","about":"{layer, rect?}: push until this layer (inside from, such as a phone's screen in its group) or the part rect ([x, y, w, h] in % of it) fills the frame exactly; without to, the shot stays there"},
+    {"key":"reverse","kind":"choice","values":[true],"about":"true pulls back instead, expo-out: from target (or point and amount, or where an earlier push left from) to the whole shot; with to, from cuts and to is pulled back on"},
+    {"key":"blur","kind":"choice","values":["auto",false],"aliases":{"true":"auto"},"about":"auto (default) zoom-blurs only the fast part; false keeps every frame sharp"},
+    {"key":"flash","kind":"choice","values":["white","none"],"about":"white flashes the frame at the cut (the landing, or the start of a pull); default none"},
+    {"key":"title","kind":"layer","about":"with reverse: a title layer that rises in as the pull settles"},
+    {"key":"color","kind":"color","shared":true,"about":"the flash color, hex; flashes unless flash:none (default #FFFFFF)"},
+    {"key":"ease","kind":"ease","shared":true,"about":"the push's (or pull's) curve: linear, accelerate, settle, whip, fly, arrive, drift, leave, fade, [x1, y1, x2, y2] or steps-n"},
+    {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"how quick its beats run about the cut, 0.5 to 4 (default 1)"}
+   ]},
+  {"name":"whip-pan","needsAt":true,"about":"both shots fly across together like a fast camera pan, smeared by a directional blur that peaks in the middle","fits":"jumping between places or moments with energy; a beat drop; side-by-side ideas","tags":["whip-pan","motion-blur"],"length":0.5,"lasts":"default 0.5, down to one frame; frames:n gives it in frames","example":{"from":"shot-a","to":"shot-b","at":1,"direction":"left"},"setup":"shot-a and shot-b, two full-frame pictures or videos","lands":{"on":"the cut, its fastest and most smeared frame","share":0.5},
+   "fields": [
+    {"key":"from","kind":"layer","required":true,"about":"the shot that leaves"},
+    {"key":"to","kind":"layer","required":true,"about":"the shot that arrives"},
+    {"key":"direction","kind":"choice","values":["left","right","up","down"],"about":"where the picture moves: left, right, up or down (default a seeded left or right)"},
+    {"key":"smear","kind":"number","low":0,"high":1,"about":"the blur at the fastest moment, a share of the travel (default 0.24)"},
+    {"key":"frames","kind":"number","low":1,"high":60,"whole":true,"knob":true,"about":"its length in frames instead of dur: 2 = a two-frame whip starting at at, every frame smeared"},
+    {"key":"holdEnds","kind":"choice","knob":true,"values":[true,false],"about":"true (default): a clip whose play ends or starts inside the whip holds its edge frame; false shows the background there"},
+    {"key":"angle","kind":"number","low":-180,"high":180,"shared":true,"about":"instead of direction, any way the picture moves in degrees: 0 right, 90 down; off the axes, copies of the shots fill the corners"},
+    {"key":"ease","kind":"ease","shared":true,"about":"the pan's curve (default whip): linear, accelerate, settle, whip, fly, arrive, drift, leave, fade, [x1, y1, x2, y2] or steps-n"},
+    {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"how quick its motion runs inside dur, about its key moment: 2 = twice as quick, then still; below 1 its short beats last longer, never past dur (default 1)"}
+   ]},
+  {"name":"push-through-type","about":"a big glossy word (or your text, logo, path, shape or group) fades in and drifts closer while a sheen slides down it, then the camera pushes into it, faster all the time, the colors splitting as it starts, until the next shot, seen inside it, fills the frame","fits":"an opening title, name or logo that leads into the first shot","tags":["type-giant","zoom-through","rgb-split"],"length":2.6,"shortest":1.8,"oneOf":[["text","layer"]],"example":{"text":"acme.","next":"shot-a","at":0.2},"setup":"shot-a, a full-frame picture or video",
+   "fields": [
+    {"key":"text","kind":"text","max":24,"about":"the word (one short line), or give layer"},
+    {"key":"layer","kind":"layer","about":"your layer to push into: a text (keeps its look and place), a picture logo (its see-through parts are measured), a filled path or shape, or a group"},
+    {"key":"next","kind":"layer","about":"the shot seen inside it, then revealed (put just above it)"},
+    {"key":"letter","kind":"number","low":1,"high":200,"whole":true,"about":"words and text: which letter, from 1 (default the one that fills the frame soonest)"},
+    {"key":"point","kind":"point","about":"where to push, [x, y] in % of its box, on what it draws (default the spot that fills the frame soonest)"},
+    {"key":"font","kind":"text","max":80,"about":"words only: a font family (default the brand's or project's, else Noto Serif)"},
+    {"key":"size","kind":"number","low":0.1,"high":0.9,"about":"words only: width as a share of the frame (default 0.5, tall 0.7)"},
+    {"key":"fill","kind":"text","max":7,"about":"\"chrome\" (sheen; words' default), a color like \"#F4F2EE\", or \"none\" (a layer's default: as it is); not on pictures or groups"},
+    {"key":"sheenColor","kind":"text","max":7,"about":"the chrome sheen's color (default #8E95A3)"},
+    {"key":"entrance","kind":"choice","values":["fade","sharpen"],"about":"fade (default) or sharpen (out of a blur, letters closing)"},
+    {"key":"typeIn","kind":"number","low":0,"high":2,"about":"seconds to come in (default 0.55; 0 if already on screen)"},
+    {"key":"push","kind":"number","low":0.3,"high":4,"about":"seconds of the fast push (default 0.9; whole beats with music)"},
+    {"key":"spacing","kind":"number","low":1,"high":4,"about":"sharpen only: how far open the letters start (default 2.2)"},
+    {"key":"split","kind":"number","low":0,"high":40,"about":"the color split as the push starts, px on a 1080-high frame (default 10; 0 none)"}
+   ]},
+  {"name":"logo-match-move","about":"the logo arrives big in the middle over a blurred, dimmed page, then flies into its place in that page while the page comes into focus, and lands with a small settle","fits":"tying a brand mark to the product: a site, an app screen, a sign where the logo lives","tags":["logo-match-move","screen-zoom"],"length":1.8,"shortest":1.2,"example":{"into":"shot-b","spot":[44,40,12,22],"at":0.3},"setup":"shot-b, a picture of a page or sign, and set_brand with a logo picture (or give picture)",
+   "fields": [
+    {"key":"into","kind":"layer","required":true,"about":"the screenshot or layer the logo lands in"},
+    {"key":"spot","kind":"box","about":"[x, y, width, height] in % of into's box: where the logo sits in it (default: where the logo layer already is)"},
+    {"key":"logo","kind":"layer","about":"your logo layer (default: a new one from picture or the brand's logo)"},
+    {"key":"picture","kind":"picture","about":"an uploaded picture of the logo (default the brand's logo)"}
+   ]},
+  {"name":"speed-lines-phone","about":"a device or layer holds the center while light streaks rush out from behind it toward the edges, like hyperspace, and it eases a little closer","fits":"showing an app on a phone with energy; a product moment that needs speed without a cut","tags":["speed-lines","particles","slow-push"],"length":3,"shortest":1,"example":{"layer":"phone","at":0.2,"dur":3},"setup":"phone, a picture or video of a phone screen in the middle of the frame",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the device or layer in the middle; the streaks come from its center"},
+    {"key":"density","kind":"choice","values":["low","medium","high"],"about":"how many streaks: low, medium or high (default medium)"}
+   ]},
+  {"name":"status-line","untilEnd":true,"lasts":"default: to the end of the scene, or until a quiet end already in the scene (a dip to black or a logo alone in the last 30%) starts","about":"a big app icon tile (the icon picture itself, rounded) sits in the left (or right) third with a large status line under it that changes its words (\"is listening…\", \"is speaking…\"), each change a plain cut","fits":"what an app or agent is doing over footage of it; a narrator that is the product","tags":["status-line","type-swap"],"length":4,"example":{"at":0.3,"label":"acme","lines":[{"text":"is listening…","at":0.6},{"text":"is speaking…","at":2.4}]},"setup":"none (label names the app; give icon, or set_brand with a logo picture, for its icon)",
+   "fields": [
+    {"key":"lines","kind":"timed","required":true,"most":12,"max":32,"about":"[{text, at}]: each status and when it starts (scene seconds); the first one shows from at"},
+    {"key":"icon","kind":"picture","about":"an uploaded picture for the icon (default the brand's logo)"},
+    {"key":"label","kind":"text","max":16,"about":"the app's name, written in a white tile under the icon (default: none when icon is given)"},
+    {"key":"side","kind":"choice","values":["left","right"],"about":"which third of a wide frame it sits in (default left); pick the side away from the person on screen"},
+    {"key":"scrim","kind":"choice","values":[true,false],"about":"true puts a dark pill behind the status line, false never (default: only when the shadowed words could fail contrast)"},
+    {"key":"place","kind":"choice","values":["middle","bottom-left","bottom-right"],"about":"middle (default): the big tile in the side's third; bottom-left or bottom-right: a small badge low in that corner with the line under it, aligned to its edge (like an app's 'is listening…' badge)"},
+    {"key":"size","kind":"choice","values":["small","big"],"about":"big: tile 20% of the frame's height; small: 11% (default: small in a bottom corner, big in the middle)"},
+    {"key":"swap","kind":"choice","values":["blur","cut"],"about":"how the words come and change: cut (default: a plain switch, the first line rising on) or blur (blur out, slide up)"}
+   ]},
+  {"name":"swipe-cards","about":"a stack of cards: the top one is dragged aside and tilts while a fill of the brand color rises over it with a big YES or NO, then it flies off right for yes or left for no as the next card settles up","fits":"choices, matches, rating things, a quick run through options or screens","tags":["swipe-cards"],"length":4,"oneOf":[["cards","pictures"]],"example":{"pictures":["screen-a","screen-b","screen-c"],"at":0.3,"answers":["no","yes"]},"setup":"three uploaded pictures named screen-a, screen-b and screen-c",
+   "fields": [
+    {"key":"cards","kind":"layers","min":2,"most":6,"about":"your card layers, top card first (all at the same place)"},
+    {"key":"pictures","kind":"pictures","min":2,"most":6,"about":"uploaded pictures to make the cards from, top card first"},
+    {"key":"answers","kind":"choices","values":["yes","no"],"most":6,"about":"yes or no for each card that leaves (default seeded; the last card stays unless it has one)"},
+    {"key":"labels","kind":"texts","min":2,"most":2,"max":8,"about":"the words for yes and no (default [\"YES\", \"NO\"])"},
+    {"key":"every","kind":"number","low":1.6,"high":4,"about":"seconds from one card to the next (default 2); with ramp, the first gap"},
+    {"key":"ramp","kind":"choice","values":["expo","linear","none"],"about":"the gaps shrink from every to last: expo or linear (default none: every gap is every)"},
+    {"key":"last","kind":"number","low":1,"high":4,"about":"with ramp, the last gap in seconds (default 1); a fast card's drag and fling shrink to fit, its answer holds 0.75 s"}
+   ]},
+  {"name":"rgb-split-hit","needsAt":true,"about":"on a beat the layer's colors split into red, green and blue and snap back while it kicks a few percent larger with a short zoom blur and settles","fits":"a beat drop, a word that lands, a logo that hits; a cut that needs a jolt without a flash","tags":["rgb-split","beat-kick","glitch-hit"],"length":0.4,"lasts":"not needed: it ends just after the last hit","example":{"layer":"shot-a","at":1,"beats":[2.2]},"setup":"shot-a, any layer",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the layer that is hit (a shot, a word, a logo or a group)"},
+    {"key":"beats","kind":"times","most":32,"about":"more hits: scene seconds, each at least 0.36 s after the one before (at is the first)"},
+    {"key":"strength","kind":"number","low":0.2,"high":1,"about":"how far the colors split and the layer kicks (default 0.5)"},
+    {"key":"kick","kind":"number","low":0,"high":1,"about":"how far the layer kicks larger (default strength); 0 leaves its scale alone (no beat-kick)"}
+   ]},
+  {"name":"parallax-stack","about":"two to four layers drift the same way at different speeds, the near ones faster and a little closer, while the far ones fall softly out of focus, so a flat frame gets depth","fits":"a still picture, a cut-out or UI cards over a backdrop that should still breathe","tags":["parallax","depth-blur","drift"],"length":3,"shortest":0.5,"lasts":"default 3; at least 0.5 (under 1.5 s the drift moves proportionally less)","example":{"layers":["shot-a","phone"],"at":0.5,"dur":3},"setup":"shot-a (a full-frame picture) and phone (a smaller layer over it)",
+   "fields": [
+    {"key":"layers","kind":"layers","required":true,"min":2,"most":4,"about":"the layers from the farthest to the nearest"},
+    {"key":"direction","kind":"choice","values":["left","right","up","down"],"about":"where the layers drift (default a seeded left or right)"},
+    {"key":"amount","kind":"number","low":0.5,"high":3,"about":"how far they drift, 1 = the near layer moves 7% of the frame (default 1)"}
+   ]},
+  {"name":"mask-through-shape","needsAt":true,"about":"a shape grows from a point as a mask, revealing the next shot inside it, with a thin accent ring riding its edge; the old shot pushes in a little underneath","fits":"opening a new idea from a detail (a button, an icon, a face); a softer change than a cut that still moves","tags":["mask-wipe"],"length":0.9,"shortest":0.5,"example":{"to":"shot-b","from":"shot-a","at":1,"shape":"circle","point":[70,45]},"setup":"shot-a and shot-b, two full-frame pictures or videos",
+   "fields": [
+    {"key":"to","kind":"layer","required":true,"about":"the shot revealed inside the shape"},
+    {"key":"from","kind":"layer","about":"the shot underneath (it pushes in a little while the shape grows)"},
+    {"key":"shape","kind":"choice","values":["circle","rounded","diamond"],"about":"circle, rounded or diamond (default a seeded circle or rounded)"},
+    {"key":"point","kind":"point","about":"[x, y] in % of to's box where the shape grows from (default the center)"},
+    {"key":"ring","kind":"number","low":0,"high":40,"about":"the ring's width, px at 1080 tall; 0 = none (default 5)"},
+    {"key":"accent","kind":"color","shared":true,"about":"the ring's color, hex (default the look's accent)"},
+    {"key":"ease","kind":"ease","shared":true,"about":"the shape's growth curve (default fly): linear, accelerate, settle, whip, fly, arrive, drift, leave, fade, [x1, y1, x2, y2] or steps-n"},
+    {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"how quick its motion runs inside dur, about its key moment: 2 = twice as quick, then still; below 1 its short beats last longer, never past dur (default 1)"}
+   ]},
+  {"name":"tile-ring","about":"one shot shrinks to the middle and breaks into a ring of tiles (of itself and of your other pictures) that fills most of the frame, seen a little from above, soft at the back, over a dim soft copy of the shot; the ring turns, then breaks outward into a field of tiles that covers the whole frame","fits":"showing that there is a lot of footage or many moments; a transition into a montage","tags":["tile-ring","depth-blur"],"length":3.2,"shortest":2.2,"example":{"layer":"shot-a","pictures":["screen-a","screen-b"],"at":0.5},"setup":"shot-a, a picture or video layer, and uploaded pictures named screen-a and screen-b",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the picture or video layer that breaks into tiles"},
+    {"key":"pictures","kind":"pictures","min":1,"most":16,"about":"more uploaded pictures or clips for the tiles, used in turn after the layer's own (default only the layer's)"},
+    {"key":"count","kind":"number","low":6,"high":24,"whole":true,"about":"how many tiles (default 18, overlapping into a dense ring)"},
+    {"key":"spin","kind":"number","low":-90,"high":90,"about":"degrees the ring turns while it is up (default 30)"},
+    {"key":"ending","kind":"choice","values":["field","fade"],"about":"field: the ring breaks into tiles across the frame that stay to the end (default); fade: they scatter and fade"}
+   ]},
+  {"name":"window-punch-in","about":"a product window or screen recording grows from about 60% to 92% of the frame's width, most of the way in the first 0.2 s, settles, then keeps pushing in slowly; it gets rounded corners and a soft shadow","fits":"showing the product: a screen recording, a site or an app window arriving big and alive","tags":["screen-zoom","slow-push"],"length":3,"shortest":1.2,"example":{"layer":"shot-b","at":0},"setup":"shot-b, a picture or video of a product window or page",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the window: a screen recording, a screenshot or a group"},
+    {"key":"from","kind":"number","low":0.15,"high":0.9,"about":"how wide it starts, a share of the frame's width (default 0.6; with beats, a third of size)"},
+    {"key":"size","kind":"number","low":0.4,"high":1,"about":"how wide it ends (default 0.92); a tall window stops at that share of the height"},
+    {"key":"beats","kind":"times","most":4,"about":"stepped: scene seconds of more steps after at; it jumps about 1.5x on each instead of one grow"},
+    {"key":"glow","kind":"number","low":0,"high":1,"about":"an accent glow around the window that switches on at peak speed (default 0: off)"}
+   ]},
+  {"name":"lift-focus","about":"one detail (a layer, or a part of a picture) lifts out of its place and grows to about a third of the frame's width in the middle while everything behind it dims to a quarter and softens; at the end it goes back","fits":"pointing at one thing in a busy UI, page or shot: a card, a button, a number, a face","tags":["screen-zoom","depth-blur"],"length":3,"shortest":1.8,"example":{"detail":{"layer":"shot-b","rect":[42,52,16,26]},"at":0.3},"setup":"shot-b, a picture of a page or UI (the example lifts the round badge on it)",
+   "fields": [
+    {"key":"detail","kind":"target","required":true,"about":"{layer, rect?}: the layer to lift, or the part rect ([x, y, w, h] in % of it) of a picture, video or shape, which is copied and lifted"},
+    {"key":"size","kind":"number","low":0.15,"high":0.8,"about":"how wide it gets, a share of the frame's width (default 0.3; 0.6 in a tall frame); at most 60% of the height"}
+   ]},
+  {"name":"card-into-device","about":"a big card or picture, turned a little away, turns flat with a thin light frame, then shrinks about 3x into its slot on a phone's screen while the phone fades in around it","fits":"taking a picture or result into the app: a photo becoming a post, a result landing in the UI","tags":["device-in-scene"],"length":2.4,"shortest":1.8,"oneOf":[["picture","card"]],"example":{"into":{"layer":"phone","rect":[7,19,86,34]},"picture":"screen-a","at":0.3},"setup":"phone, a picture of a phone screen, and an uploaded picture named screen-a",
+   "fields": [
+    {"key":"into","kind":"target","required":true,"about":"{layer, rect?}: the slot: a phone or its screen (a layer inside its group too) and the part rect ([x, y, w, h] in % of it); default the whole layer"},
+    {"key":"picture","kind":"picture","about":"an uploaded picture or clip to make the card from (cropped to the slot's shape)"},
+    {"key":"card","kind":"layer","about":"your card layer instead (it lands as big as fits the slot)"},
+    {"key":"tilt","kind":"number","low":0,"high":15,"about":"degrees the card leans at first (default 5; 0: flat)"},
+    {"key":"device","kind":"choice","values":["appear","there"],"about":"appear: the phone fades in around the card as it lands (default); there: it is on screen already"},
+    {"key":"streaks","kind":"number","low":0,"high":1,"about":"speed streaks that burst behind the phone as the card lands (default 0: off)"}
+   ]},
+  {"name":"headline-write","about":"a section title: the headline writes on word by word, 4 words a second, each word arriving gray and darkening to full in 0.2 s, centered","fits":"the title of each section of a launch or explainer video; a quiet, typographic way to say what comes next","tags":["type-words"],"length":2.2,"oneOf":[["headline","layer"]],"example":{"headline":"Set it up in seconds","at":0.3},"setup":"none",
+   "fields": [
+    {"key":"headline","kind":"text","max":60,"about":"the headline, one short line (4 to 7 words reads best), or give layer"},
+    {"key":"layer","kind":"layer","about":"your own text layer instead: it writes on in its own font, size, color and place"},
+    {"key":"kicker","kind":"text","max":80,"retired":true,"about":"retired: accepted and left out"},
+    {"key":"exit","kind":"choice","values":["stay","dim","fade"],"about":"at the end: stay (default), dim (fades to 20% so the next section builds over it) or fade (out and gone)"}
+   ]},
+  {"name":"logo-settle","about":"a logo mark lands from 2.6x its size (no overshoot, 0.45 s), then its name types on beside it letter by letter, each letter from faint to full, while the lockup slides to stay centered; header:true then shrinks it and lifts it into a small header","fits":"the open or the end card of a launch video: the brand's mark and name, calm and precise","tags":["type-letters"],"length":2.2,"example":{"wordmark":"acme","at":0.3},"setup":"set_brand with a logo picture (or give picture or logo)",
+   "fields": [
+    {"key":"wordmark","kind":"text","max":24,"about":"the name typed on beside the mark (default the brand's name)"},
+    {"key":"picture","kind":"picture","about":"an uploaded picture of the mark (default the brand's logo)"},
+    {"key":"logo","kind":"layer","about":"your own mark layer instead (it lands where it is; the name types on to its right)"},
+    {"key":"header","kind":"choice","values":[true,false],"about":"true: after the name, the lockup shrinks to 40% and moves up 12% of the frame, a header for what follows"}
+   ]},
+  {"name":"count-up","about":"a big number in the accent color counts up to your stat (quart-out: most of the count early, the last digits slow; digits all one width so it never jitters), then a label writes on under it word by word, gray to full","fits":"one stat worth a beat of its own: a percentage, a price, a multiple","tags":["type-counter","type-words"],"length":2.6,"oneOf":[["value","layer"]],"example":{"value":"98%","label":"codebase context","at":0.3},"setup":"none",
+   "fields": [
+    {"key":"value","kind":"text","max":16,"about":"the stat as it should read at the end, with its prefix and suffix: 98%, $1.2M, 3x, 10,000+; or give layer"},
+    {"key":"layer","kind":"layer","about":"your own text layer holding the stat (its text, such as 98%): it counts up in its own font, size, color and place"},
+    {"key":"label","kind":"text","max":40,"about":"the words under it, such as codebase context"},
+    {"key":"from","kind":"number","low":-1000000000,"high":1000000000,"about":"where the count starts (default 0)"},
+    {"key":"count","kind":"number","low":0.4,"high":3,"about":"seconds the count takes (default 1)"}
+   ]},
+  {"name":"draw-on","needsAt":true,"about":"a line, outline or route draws itself on along its stroke (strokeEnd 0 to 1) with the look's smooth ease, in 0.4 to 1.2 s by its length; a fill fades in over the last 40%","fits":"an underline under a word, a circle around a number, a map route, a signature, a diagram's arrows and boxes","tags":["draw-on"],"length":0.8,"example":{"layer":"underline","at":0.5},"setup":"underline, a path layer with a stroke",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the rectangle, ellipse, star or path layer to draw; it needs a stroke (strokeWidth above 0)"}
+   ]},
+  {"name":"perceive-insert","about":"a detail of the footage (a region or the marked subject) fills the frame for about 1 s, hard cut in and back; optional label","fits":"a voice or app naming what it sees: cut to the thing it names","tags":["cut","screen-zoom"],"length":1,"shortest":0.6,"needsAt":true,"example":{"layer":"shot-a","at":0.3,"region":[40,30,25,25]},"setup":"shot-a, a video (or picture) filling the frame",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the clip on screen (a video or picture); the insert plays its footage in sync"},
+    {"key":"of","kind":"layer","about":"another video layer to take the detail from instead (its footage at the same moment, else its first frame)"},
+    {"key":"region","kind":"box","about":"[x, y, width, height] in % of the clip (look source's grid); default: the subject box marked nearest this moment"},
+    {"key":"entry","kind":"choice","values":["cut","push"],"about":"cut (default): a hard cut to the detail; push: a fast 0.24 s push in from the wide shot"},
+    {"key":"label","kind":"text","max":40,"about":"a thin label on the insert, such as what the app read"}
+   ]},
+  {"name":"voice-type","about":"one spoken line set big, each word cutting on as it is said; the last word holds","fits":"the key spoken line, set once like a trailer line","tags":["type-words","type-giant"],"length":2,"lasts":"not needed: it lasts until the last word ends, plus hold","anyOf":[["words","speech"]],"example":{"words":[{"text":"I","at":0.3},{"text":"can","at":0.45},{"text":"see","at":0.7},{"text":"again.","at":1,"end":1.6}]},"setup":"none",
+   "fields": [
+    {"key":"words","kind":"timed","ends":true,"most":14,"max":30,"about":"[{text, at, end?}]: each word and when it is said, in scene seconds"},
+    {"key":"speech","kind":"layer","about":"the voice (an audio or video layer); with line, the words and times come from its transcript"},
+    {"key":"line","kind":"text","max":120,"about":"with speech: the words to set, as said (found in the transcript)"},
+    {"key":"over","kind":"choice","values":["footage","plate"],"about":"footage (default): over the picture, a soft shade behind the line; plate: cut to the look's background color"},
+    {"key":"hold","kind":"number","low":0.3,"high":3,"about":"seconds the whole line stays after the last word ends (default 0.8)"},
+    {"key":"accent","kind":"choice","values":[true,false],"about":"true sets the last word in the accent color (default: on a plate only; over footage an accent can fail contrast)"},
+    {"key":"layer","kind":"layer","about":"your own text layer holding the line: its words cut on as said, in its own font, size, color and place (with speech, line defaults to its text)"}
+   ]},
+  {"name":"freeze-shutter","needsAt":true,"about":"the footage stops on a beat with a one-frame shutter, holds 0.6 to 1.5 s leaning in with an optional label, then plays again","fits":"a moment to point at: a photo taken, a name, a punchline","tags":["freeze-frame","flash"],"needs":["video"],"length":1.5,"lasts":"not needed: hold and release set it","example":{"layer":"clip","at":1,"hold":1.2,"shutter":"black","label":"crosswalk ahead"},"setup":"clip, a full-frame video",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the footage (a video layer) that freezes"},
+    {"key":"hold","kind":"number","low":0.6,"high":1.5,"about":"seconds the frame is held (default 1)"},
+    {"key":"shutter","kind":"choice","values":["white","black","kick"],"about":"white or black: a one-frame blink; kick: a quick scale bump, no blink (default white)"},
+    {"key":"label","kind":"text","max":32,"about":"a short label drawn on while the frame is held (a name, a place, what the app saw)"},
+    {"key":"release","kind":"choice","values":["ramp","cut"],"about":"ramp: the speed comes back over 0.5 s; cut: it plays at once (default ramp)"},
+    {"key":"point","kind":"point","about":"[x, y] in % of the layer's box the shot leans toward (default the center)"}
+   ]},
+  {"name":"masked-type","needsAt":true,"about":"one big word made of the footage: the shot falls away to the background around it while the word's letters close up and keep playing the clip, then the shot comes back; with subject (a cut_out layer) the word stands behind the person instead, rising plainly or cutting on (reveal)","fits":"a title that belongs to the shot: a place, one word over the moment it names","tags":["type-giant"],"needs":["video"],"length":2.4,"shortest":1.6,"oneOf":[["text","textLayer"]],"example":{"layer":"clip","text":"WALK","at":0.5,"dur":2.4},"setup":"clip, a full-frame video (for subject: cut_out {layer: clip, output: subject})",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the footage (a video layer)"},
+    {"key":"text","kind":"text","max":14,"about":"the word (one short word fills best), or give textLayer"},
+    {"key":"textLayer","kind":"layer","about":"your own text layer instead: the footage plays through it in its own font, size and place (with subject it keeps its color too); it is hidden while the move draws it"},
+    {"key":"subject","kind":"layer","cutout":{"of":"layer"},"about":"the subject cut out of the footage (cut_out output subject, above the footage; a plain clip given here is cut out in the same edit): the word goes between them"},
+    {"key":"place","kind":"choice","values":["middle","top"],"about":"where the word sits (default middle; top puts it behind a head)"},
+    {"key":"reveal","kind":"choice","values":["rise","cut"],"about":"with subject: how the word comes on (default rise: it lifts and fades in; cut: it appears at once). No blur"}
+   ]},
+  {"name":"roll","about":"words, pictures or clips cut faster and faster in one place, then land on one and hold (or turn as a wheel)","fits":"a list that builds to the product's name; a montage into the payoff","tags":["roll"],"length":4,"oneOf":[["items","layers"]],"example":{"items":["LAUNCHER","HOTKEYS","AI CHAT","FILE SEARCH","CLOUD SYNC","NOTES"],"land":"KINO","lead":"NEW","first":1,"at":0.3},"setup":"nothing",
+   "fields": [
+    {"key":"items","kind":"texts","min":2,"most":24,"max":60,"about":"words, or names of uploaded pictures, in the order they roll"},
+    {"key":"layers","kind":"layers","min":2,"most":24,"about":"your own layers (clips, pictures, groups) shown in turn where they are (swap only)"},
+    {"key":"land","kind":"text","max":60,"about":"the word, picture or layer it lands on and holds (default the last one)"},
+    {"key":"lead","kind":"text","max":40,"about":"a word that stays left of the rolling words (\"NEW\"); on the land the two slide together into one line (swap, words)"},
+    {"key":"layout","kind":"choice","values":["swap","wheel"],"about":"swap: each item cuts to the next in one place (default); wheel: a vertical list turns one item a step, its neighbors small and dim"},
+    {"key":"first","kind":"number","low":0.05,"high":3,"about":"seconds the first item shows (default 1.4)"},
+    {"key":"last","kind":"number","low":0.05,"high":3,"about":"seconds the last item before the land shows (default 0.1)"},
+    {"key":"ramp","kind":"choice","values":["expo","linear","none"],"about":"how the time per item goes from first to last: expo (default), linear, or none (every item first)"},
+    {"key":"hold","kind":"number","low":0.6,"high":6,"about":"seconds the land holds (default 2); with dur, the roll lands at dur minus hold"}
+   ]},
+  {"name":"type-on","nested":["layer","field"],"about":"your text layer is typed on letter by letter with a caret after the last letter; an input box can grow with it","fits":"a prompt typed into a search bar, chat or command box; a name typed into a field","tags":["type-letters"],"length":2,"example":{"layer":"prompt","field":"prompt-field","cps":14,"at":0.3},"setup":"a left-aligned text layer (the prompt) on top of a rounded box (the field); set role:\"ui\" on the prompt text (it is the product's own UI, so type_min allows small type); type-on hides the letters until they are typed",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"your text layer to type (left-aligned types like a real field)"},
+    {"key":"cps","kind":"number","low":2,"high":200,"about":"letters a second (default 12; launch films 10 to 20; fast lines about 100)"},
+    {"key":"plain","kind":"choice","values":[true,false],"about":"plain letters: no caret, wait, hold or key cues; the text stays to the scene end"},
+    {"key":"wordPause","kind":"number","low":0,"high":1,"about":"extra seconds after each space (default 0.08, at most two keystrokes)"},
+    {"key":"caret","kind":"choice","values":[true,false],"about":"a thin caret after the last letter, solid while typing, blinking before and after (default true)"},
+    {"key":"field","kind":"layer","about":"your box under the text (a search bar, a chat input): it widens and deepens as the text needs room"},
+    {"key":"keyCues","kind":"choice","values":[true,false],"about":"a cue at each word (<id>.1, <id>.2, ...) and <id>.typed at the last letter, for key sounds (default true)"},
+    {"key":"wait","kind":"number","low":0,"high":3,"about":"seconds the caret blinks in the empty field before the first letter (default 0.5)"},
+    {"key":"hold","kind":"number","low":0,"high":6,"about":"seconds the caret blinks after the last letter (default 1.6: solid, off, on)"},
+    {"key":"until","kind":"number","low":0,"high":600,"about":"scene seconds the typed text and caret go (default: the text stays, the caret goes after the hold)"},
+    {"key":"highlight","kind":"color","about":"the newest letter lands in this color, then turns to its own fill after highlightFor (off by default)"},
+    {"key":"highlightFor","kind":"number","low":0.02,"high":1,"about":"seconds a letter stays highlighted (default 0.07)"}
+   ]},
+  {"name":"stream","about":"your text streams in word by word, the newest words hot, settling to the text's color","fits":"an AI answer or a line being written live","tags":["type-words"],"length":2,"example":{"layer":"prompt","from":"accent","at":0.3},"setup":"a text layer in its final place and color; stream hides its words until each one arrives",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"your text layer (any font; its own fill is the settled color)"},
+    {"key":"from","kind":"text","max":9,"about":"the color the newest units carry: accent (default), accent2, dim (part opacity, gray over any background) or a #RRGGBB color"},
+    {"key":"unit","kind":"choice","values":["words","letters"],"about":"what streams in: words (default) or letters"},
+    {"key":"rate","kind":"number","low":1,"high":80,"about":"units a second (default 4 for words, 30 for letters)"}
+   ]},
+  {"name":"rewrite","about":"your text blurs out and new words stream in where it stood","fits":"a title renamed, a draft replaced by the final line","tags":["type-swap","type-words"],"length":2.4,"example":{"layer":"prompt","new":"Optimistic loading refactor","unit":"letters","at":0.3},"setup":"a text layer with the old words; the new words take a copy of it (same font, size, color and alignment)",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"your text layer showing the old words"},
+    {"key":"new","kind":"text","required":true,"max":120,"about":"the new words"},
+    {"key":"old","kind":"text","max":120,"about":"old words to show first; default: the layer's own text (either is held long enough to read)"},
+    {"key":"from","kind":"text","max":9,"about":"the color the newest units carry: accent (default), accent2, dim (part opacity, gray over any background) or a #RRGGBB color"},
+    {"key":"unit","kind":"choice","values":["words","letters"],"about":"what streams in: words (default) or letters"},
+    {"key":"rate","kind":"number","low":1,"high":80,"about":"units a second (default 4 for words, 30 for letters)"}
+   ]},
+  {"name":"decode","about":"your text decodes from random letters left to right (in), or switches off into them (out)","fits":"a mono label, heading or wordmark that should feel computed","tags":["type-letters","type-swap"],"length":0.6,"example":{"layer":"prompt","mode":"in","at":0.3},"setup":"a text layer in its final place; the random letters are a decor copy above it, so the gates read your layer, not the noise",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"your text layer (any font; letters keep their case, so the random ones are glyphs the font has)"},
+    {"key":"mode","kind":"choice","values":["in","out"],"about":"in (default): settles into the words; out: switches off into random letters and goes"},
+    {"key":"from","kind":"choice","values":["letters","dots"],"about":"what the unsettled letters show: letters (default, random ones) or dots (dots and dashes that grow into the letters)"}
+   ]},
+  {"name":"build-in","about":"the parts of a real UI (split_image pieces) come in one by one, each resolving from a soft blur as it rises into place","fits":"a screenshot built up row by row","tags":["ui-build"],"length":1.4,"example":{"layers":["shot-a","phone"],"order":"top-down","stagger":0.2,"finish":"resolve","empty":0.6,"at":0.3},"setup":"split_image {layer, boxes:[{name, rect}]} first; the pieces are <layer>-<name>",
+   "fields": [
+    {"key":"layers","kind":"layers","min":1,"most":40,"about":"the pieces, such as split_image's <layer>-<name> layers (inside a group too)"},
+    {"key":"order","kind":"choice","values":["top-down","left-right","given"],"about":"who comes first: top-down (default, by each piece's top edge), left-right, or the order given"},
+    {"key":"stagger","kind":"number","low":0,"high":2,"about":"seconds between one piece and the next (default 0.2)"},
+    {"key":"finish","kind":"choice","values":["resolve","fade"],"about":"resolve: blur 6 to 0, opacity 0.3 to 1, a 1% rise, expo-out (default); fade: opacity only"},
+    {"key":"each","kind":"number","low":0.1,"high":2,"about":"seconds each piece takes (default 0.4)"},
+    {"key":"empty","kind":"number","low":0,"high":3,"about":"seconds of empty frame after at before the first piece (a beat after a cut, 0.6); default 0"}
+   ]},
+  {"name":"carry","about":"one layer becomes the next: its box, corner radius, fill and turn travel into the second layer's on one fast-then-soft curve while their contents crossfade in the middle third","fits":"one idea into the next, no cut","tags":["match-cut"],"length":0.5,"shortest":0.2,"example":{"from":"app-card","to":"phone","toRect":[6,12,88,40],"at":0.5},"setup":"app-card (a rectangle) and phone, a picture of a phone",
+   "fields": [
+    {"key":"from","kind":"layer","required":true,"about":"the layer the shot starts on"},
+    {"key":"to","kind":"layer","required":true,"about":"the layer it becomes (hidden until the carry; its radius, fill and turn are where it lands); a split_image piece inside a group lands at its place on screen"},
+    {"key":"fromRect","kind":"box","about":"[x, y, width, height] in % of from: the part that is carried (default the whole layer); from zooms with it"},
+    {"key":"toRect","kind":"box","about":"[x, y, width, height] in % of to: where it lands, such as a phone's screen (default the whole layer); from stays there on top, and a later carry out of to takes it along"}
+   ]},
+  {"name":"ui-plane","about":"real UI (a screenshot, recording or split_image group) lies on a plane tilted 25 to 35 degrees in perspective, in a dark void: its far edges fall off into the dark, a vignette closes the frame and the camera drifts slowly over it; flat swings it flat to the frame for the hero moment","fits":"showing a product's real screens in a calm, premium launch film: a document, a dashboard, a list","tags":["orbit-3d","drift"],"length":4,"shortest":1.5,"untilEnd":true,"example":{"layer":"shot-b","at":0,"flat":2.6},"setup":"shot-b, a picture of an app window or page",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the UI: a picture, a video or a group (split_image pieces)"},
+    {"key":"angle","kind":"choice","values":["linear","soft","flat"],"about":"linear (default): 32 degrees back, turned away to the right, bigger than the frame; soft: 18 degrees; flat: no tilt, only the void, vignette and drift"},
+    {"key":"void","kind":"text","max":7,"about":"the void's color, a dark #hex (default #060708, near black)"},
+    {"key":"flat","kind":"number","low":0,"high":600,"about":"scene seconds when the plane swings flat to 90% of the frame, less when its pixels would pass 1.3x (0.45 s, fast then soft) and pushes in slowly"}
+   ]},
+  {"name":"accent-hit","needsAt":true,"nested":["layer"],"about":"a word, shape or picture flashes to one color with a glow that blooms and decays back in a few frames (a verb as it is said): color only where it means something","fits":"the one word that matters in a line, a verb as it is said, a button pressed, a status that turns on","tags":["accent-hit"],"length":0.367,"lasts":"not needed: flash, hold and decay (each repeat)","example":{"layer":"prompt","word":"issues","color":"#FF4F9A","at":1},"setup":"prompt, a text layer",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the layer that is hit: text, shape, path, picture, clip or group (a picture takes the color only where it is not see-through)"},
+    {"key":"word","kind":"text","max":60,"about":"only this word (or words) of a text layer is hit (default the whole layer)"},
+    {"key":"color","kind":"text","max":7,"about":"the hit color, hex (default the brand accent)"},
+    {"key":"glow","kind":"number","low":0,"high":80,"about":"the glow's radius in px at 1080p (default 30; 0: no glow)"},
+    {"key":"hold","kind":"number","low":0,"high":10,"about":"seconds the color holds at full (default 0.1)"},
+    {"key":"decay","kind":"number","low":0.1,"high":2,"about":"seconds back to the layer's own color (default 0.2)"},
+    {"key":"ease","kind":"choice","values":["linear","accelerate","settle","whip","fly","arrive","drift","leave","fade"],"about":"the curve of the flash, decay and glow (default arrive)"},
+    {"key":"repeat","kind":"number","low":1,"high":6,"whole":true,"about":"hits one after another (default 1)"}
+   ]},
+  {"name":"light-sweep","needsAt":true,"nested":["layer"],"about":"a band of light in one color, with a soft halo, travels once across a word, a shape or a picture's solid part, left to right by default (a sign-off)","fits":"a name, wordmark or logo just landed; once, not on every line","tags":["light-sweep"],"length":1.2,"shortest":0.4,"example":{"layer":"prompt","at":1},"setup":"prompt, a text layer",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the layer the light crosses: text, shape, path, picture, clip or group"},
+    {"key":"color","kind":"text","max":7,"about":"the light's color, hex (default the brand accent)"},
+    {"key":"width","kind":"text","max":12,"about":"the band's width: \"2ch\" (characters; default for text and shapes going sideways), \"30%\" of the layer (25% default for pictures, clips and groups; up or down, a quarter of the lines' height), or \"120px\""},
+    {"key":"direction","kind":"choice","values":["right","down","left","up"],"about":"the way the light travels (default right)"},
+    {"key":"angle","kind":"number","low":-60,"high":60,"about":"degrees the band leans from straight across its path (default 0; 20 is a classic sheen)"},
+    {"key":"ease","kind":"choice","values":["linear","accelerate","settle","whip","fly","arrive","drift","leave","fade"],"about":"the band's speed across (default linear: a passing light never slows)"},
+    {"key":"repeat","kind":"number","low":1,"high":6,"whole":true,"about":"times the light crosses (default 1), each taking the same time"}
+   ]},
+  {"name":"impact-accent","needsAt":true,"needsCue":true,"deal":false,"nested":["layer"],"about":"one flash, shake, impact frame, dip or strobe on a shot, only at a cue that motivates it (light, an impact, a seam, a rest, a fill), sized by the cue's weight; hit: several parts one frame apart (light, blur, recolor, particles, shake), as many and as strong as the cue's weight","fits":"a measured hit, light, seam, rest or fill; most moments need none","tags":["flash","shake"],"length":0.2,"example":{"kind":"flash","at":"cue:song-drop-1"},"setup":"a clip on screen; song-drop-1, a cue fit_music writes","lands":{"on":"its cue (it builds itself around it)","share":0},
+   "fields": [
+    {"key":"kind","kind":"choice","values":["flash","shake","impact-frame","dip","strobe","hit"],"required":true,"about":"flash (light, a seam or a top accent), shake (an impact in the footage, a seam or a top accent), impact-frame (an impact in the footage), dip (a rest), strobe (a drum fill before the cue), hit: several parts one frame apart, as many and as strong as the cue's weight (any cue or time; a weak one gets 2 small parts)"},
+    {"key":"layer","kind":"layer","about":"the shot (default the clip the impact or light is in, else the top shot on screen)"},
+    {"key":"color","kind":"text","max":7,"about":"impact-frame: the silhouette's ink, hex (default near black)"},
+    {"key":"weight","kind":"number","low":0.1,"high":1,"about":"hit: how strong the moment is, for one kino did not measure (default the cue's weight; 0.3 without one)"},
+    {"key":"parts","kind":"choices","values":["light","blur","recolor","particles","shake","strobe"],"most":6,"about":"hit: these parts in this order (default by the cue: as many as its weight asks, each needs something in the shot)"},
+    {"key":"particles","kind":"choice","values":["sparks","dust","embers","snow","bokeh"],"about":"hit: the particle look (default sparks, dust or embers by seed)"}
+   ]},
+  {"name":"cursor","about":"a crisp macOS pointer glides on an eased arc to a real button in your screenshot and clicks it (the pointer squishes, the button presses), or grabs a layer and drags it","fits":"a click on a real button, or a card dragged","tags":["cursor"],"length":2,"example":{"to":"app-card","at":0.5},"setup":"a screenshot cut with split_image so each real button is its own piece; the pointer clicks the piece's own pixels (no invented buttons)",
+   "fields": [
+    {"key":"to","kind":"stops","required":true,"about":"where the pointer goes: a layer (a split_image piece such as app-find), [x, y] in scene pixels, {layer, point}, or a list of these visited in turn"},
+    {"key":"point","kind":"point","about":"where in a layer it points, [x, y] in % of the box (default [50, 50], the middle)"},
+    {"key":"click","kind":"choice","values":[true,false],"about":"click each layer it reaches (default true; the last one only when dragging)"},
+    {"key":"drag","kind":"layer","about":"a layer (a piece inside a group too) the pointer grabs first and drags to the last stop; it follows a beat behind"},
+    {"key":"state","kind":"choice","values":["arrow","hand","grab"],"about":"the pointer's shape (default arrow; hand while it drags)"},
+    {"key":"from","kind":"stops","most":1,"about":"where the pointer comes in: [x, y] in scene pixels or a layer (default below and right of the first stop)"},
+    {"key":"size","kind":"number","low":12,"high":400,"about":"the pointer's height in pixels (default 6% of the frame's shorter side)"},
+    {"key":"hold","kind":"number","low":0,"high":10,"about":"seconds the pointer stays after the last stop before it fades (default 0.6)"}
+   ]},
+  {"name":"assemble","about":"your text's letters fly together from scattered places into the word, or apart (out)","fits":"a short word or line coming together: a name, a promise, \"Move it.\"","tags":["type-letters"],"length":1,"example":{"layer":"prompt","spread":{"x":60,"y":80,"angle":30,"scale":0.5},"at":0.3},"setup":"a text layer in its final place; the move's seed picks the scatter (another seed, another one)",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"your text layer in its final place (any font; best under about 20 letters)"},
+    {"key":"spread","kind":"amounts","keys":{"x":{"low":0,"high":2000},"y":{"low":0,"high":2000},"angle":{"low":0,"high":180},"scale":{"low":0,"high":1.5}},"about":"how far apart the letters start: {x, y} pixels (default about one letter height), angle degrees (default 25), scale (default 0.5: from half to 1.5 times)"},
+    {"key":"mode","kind":"choice","values":["in","out"],"about":"in (default): flies together; out: flies apart and goes"}
+   ]},
+  {"name":"zoom-blur","needsAt":true,"about":"a quick punch into the shot with a radial zoom blur that peaks on the cut; the next shot lands out of the same blur, a little close, and settles","fits":"a quick cut on a beat","tags":["zoom-through"],"length":0.4,"shortest":0.24,"example":{"from":"shot-a","to":"shot-b","at":1},"setup":"shot-a and shot-b, two full-frame pictures or videos","lands":{"on":"the cut, the top of its push and blur","share":0.5},
+   "fields": [
+    {"key":"from","kind":"layer","required":true,"about":"the shot that leaves"},
+    {"key":"to","kind":"layer","required":true,"about":"the shot that arrives"},
+    {"key":"point","kind":"point","about":"[x, y] in % of from's box the zoom aims at (default its center)"},
+    {"key":"punch","kind":"number","low":1,"high":2.5,"about":"how far the shot pushes in before the cut, as a scale (default 1.25)"},
+    {"key":"blur","kind":"number","low":0,"high":1,"about":"the zoom blur at the cut (default 0.75); the next shot lands from about 3/4 of it"},
+    {"key":"settle","kind":"number","low":1,"high":1.6,"about":"how close the next shot lands before it settles, as a scale (default 1.15)"},
+    {"key":"ease","kind":"ease","shared":true,"about":"the curve of both halves (default speeding into the cut, easing out after): linear, accelerate, settle, whip, fly, arrive, drift, leave, fade, [x1, y1, x2, y2] or steps-n"},
+    {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"how quick its motion runs inside dur, about its key moment: 2 = twice as quick, then still; below 1 its short beats last longer, never past dur (default 1)"}
+   ]},
+  {"name":"flash","needsAt":true,"about":"the frame flashes to white (or a color) for a moment and the cut happens under the flash; the next shot eases back from a touch close","fits":"a hit, impact, a photo flash","tags":["flash"],"length":0.3,"shortest":0.15,"example":{"from":"shot-a","to":"shot-b","at":1},"setup":"shot-a and shot-b, two full-frame pictures or videos","lands":{"on":"its peak, the cut under it"},
+   "fields": [
+    {"key":"from","kind":"layer","required":true,"about":"the shot that leaves"},
+    {"key":"to","kind":"layer","required":true,"about":"the shot that arrives"},
+    {"key":"frames","kind":"number","low":1,"high":12,"whole":true,"knob":true,"about":"flat frames at full opacity, no ramp, in the project's rate: 1 = one frame; the cut sits under the first (default: the ramp)"},
+    {"key":"color","kind":"color","shared":true,"about":"the flash color, hex (default #FFFFFF), or \"auto\": a pale tint of the next shot's hue","auto":"asked"},
+    {"key":"ease","kind":"ease","shared":true,"about":"the curve of the flash's fall and the settle (default a strong ease-out): linear, accelerate, settle, whip, fly, arrive, drift, leave, fade, [x1, y1, x2, y2] or steps-n"},
+    {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"how quick its motion runs inside dur, about its key moment: 2 = twice as quick, then still; below 1 its short beats last longer, never past dur (default 1)"}
+   ]},
+  {"name":"light-leak","needsAt":true,"about":"a warm, soft light blooms across the frame from one side (screen blend), the shots cross under its brightest moment and the light drifts off","fits":"warm, filmic changes; not UI","tags":["flash"],"length":0.6,"shortest":0.4,"example":{"from":"shot-a","to":"shot-b","at":1,"side":"left"},"setup":"shot-a and shot-b, two full-frame pictures or videos","lands":{"on":"its brightest moment (the bloom), the cut under it","share":0.45},
+   "fields": [
+    {"key":"from","kind":"layer","required":true,"about":"the shot that leaves"},
+    {"key":"to","kind":"layer","required":true,"about":"the shot that arrives"},
+    {"key":"color","kind":"color","shared":true,"about":"the light's color, hex (default warm amber #FFA04D)"},
+    {"key":"accent","kind":"color","shared":true,"about":"the short wash at its brightest moment, hex (default #FFF3E0)"},
+    {"key":"side","kind":"choice","values":["left","right"],"about":"where the light comes from (default a seeded left or right)"},
+    {"key":"ease","kind":"ease","shared":true,"about":"the curve of the light's drift (default drift): linear, accelerate, settle, whip, fly, arrive, drift, leave, fade, [x1, y1, x2, y2] or steps-n"},
+    {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"how quick its motion runs inside dur, about its key moment: 2 = twice as quick, then still; below 1 its short beats last longer, never past dur (default 1)"}
+   ]},
+  {"name":"slice","needsAt":true,"about":"bands of color slide in from alternate sides to cover the frame, the cut happens under them, and they slide on out the other side","fits":"graphic section changes","tags":["mask-wipe"],"length":0.6,"shortest":0.4,"example":{"from":"shot-a","to":"shot-b","at":1,"count":4},"setup":"shot-a and shot-b, two full-frame pictures or videos",
+   "fields": [
+    {"key":"from","kind":"layer","required":true,"about":"the shot that leaves"},
+    {"key":"to","kind":"layer","required":true,"about":"the shot that arrives"},
+    {"key":"count","kind":"number","low":2,"high":8,"whole":true,"about":"how many bands (default 4)"},
+    {"key":"color","kind":"color","shared":true,"about":"the bands' color, hex (default the look's surface color)"},
+    {"key":"accent","kind":"color","shared":true,"about":"every other band's color, hex (default the same as color)"},
+    {"key":"axis","kind":"choice","values":["across","down"],"about":"across: horizontal bands moving sideways (default); down: vertical bands moving up and down"},
+    {"key":"ease","kind":"ease","shared":true,"about":"the curve of the bands covering the frame (default a strong ease-out): linear, accelerate, settle, whip, fly, arrive, drift, leave, fade, [x1, y1, x2, y2] or steps-n"},
+    {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"how quick its motion runs inside dur, about its key moment: 2 = twice as quick, then still; below 1 its short beats last longer, never past dur (default 1)"}
+   ]},
+  {"name":"glitch","needsAt":true,"about":"a short, subtle digital glitch on the cut: the colors split and the picture jumps a few pixels sideways for two frames, then the next shot snaps back into register (blocks:N tears N bands of the picture sideways: slice displacement)","fits":"tech; a hard accent, rarely","tags":["glitch-hit"],"length":0.3,"shortest":0.16,"example":{"from":"shot-a","to":"shot-b","at":1},"setup":"shot-a and shot-b, two full-frame pictures or videos",
+   "fields": [
+    {"key":"from","kind":"layer","required":true,"about":"the shot that leaves"},
+    {"key":"to","kind":"layer","required":true,"about":"the shot that arrives"},
+    {"key":"strength","kind":"number","low":0.2,"high":1,"about":"how far the colors split and the picture jumps (default 0.5)"},
+    {"key":"split","kind":"number","low":0,"high":1,"about":"how far the colors split, 0 to 1 (default 0.9 x strength)"},
+    {"key":"blocks","kind":"number","low":0,"high":8,"whole":true,"about":"bands of the picture torn sideways for the two frames before the cut, placed by seed (default 0)"},
+    {"key":"angle","kind":"number","low":-180,"high":180,"shared":true,"about":"the direction of the split, the jump and the torn bands in degrees: 0 sideways, 90 down (default 0)"},
+    {"key":"ease","kind":"ease","shared":true,"about":"the curve of the split growing (default speeding into the cut): linear, accelerate, settle, whip, fly, arrive, drift, leave, fade, [x1, y1, x2, y2] or steps-n"},
+    {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"how quick its motion runs inside dur, about its key moment: 2 = twice as quick, then still; below 1 its short beats last longer, never past dur (default 1)"}
+   ]},
+  {"name":"blur-dissolve","needsAt":true,"about":"the shot softens out of focus while the next one dissolves in, already soft, and sharpens","fits":"soft changes, time passing","tags":["blur-through"],"length":0.5,"shortest":0.3,"example":{"from":"shot-a","to":"shot-b","at":1},"setup":"shot-a and shot-b, two full-frame pictures or videos",
+   "fields": [
+    {"key":"from","kind":"layer","required":true,"about":"the shot that leaves"},
+    {"key":"to","kind":"layer","required":true,"about":"the shot that arrives"},
+    {"key":"blur","kind":"number","low":0,"high":120,"about":"how soft both shots get, px at 1080 tall (default 28)"},
+    {"key":"overlap","kind":"number","low":0.2,"high":0.9,"about":"share of the move the new shot takes to dissolve in over the old one; the old fades in the rest (default 0.55)"},
+    {"key":"ease","kind":"ease","shared":true,"about":"the curve of the new shot sharpening (default a strong ease-out): linear, accelerate, settle, whip, fly, arrive, drift, leave, fade, [x1, y1, x2, y2] or steps-n"},
+    {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"how quick its motion runs inside dur, about its key moment: 2 = twice as quick, then still; below 1 its short beats last longer, never past dur (default 1)"}
+   ]},
+  {"name":"card-tilt","needsAt":true,"about":"the shot turns away in 3D like a card and slides off to one side as the next turns in from the other side and lands flat with a small spring","fits":"products or cards in a row","tags":["push-transition"],"length":0.55,"shortest":0.35,"example":{"from":"shot-a","to":"shot-b","at":1,"direction":"left"},"setup":"shot-a and shot-b, two full-frame pictures or videos",
+   "fields": [
+    {"key":"from","kind":"layer","required":true,"about":"the shot that leaves"},
+    {"key":"to","kind":"layer","required":true,"about":"the shot that arrives"},
+    {"key":"direction","kind":"choice","values":["left","right","up","down"],"about":"where the picture moves (default a seeded left or right)"},
+    {"key":"turn","kind":"number","low":5,"high":85,"about":"how far each card turns, degrees (default 50)"},
+    {"key":"shift","kind":"number","low":0,"high":1,"about":"how far each card slides, a share of the frame (default 0.32)"},
+    {"key":"scale","kind":"number","low":0.3,"high":1,"about":"how small each card gets while turned (default 0.82)"},
+    {"key":"ease","kind":"ease","shared":true,"about":"the curve of both cards' turn; replaces the landing spring (default leaving fast, landing with a spring): linear, accelerate, settle, whip, fly, arrive, drift, leave, fade, [x1, y1, x2, y2] or steps-n"},
+    {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"how quick its motion runs inside dur, about its key moment: 2 = twice as quick, then still; below 1 its short beats last longer, never past dur (default 1)"}
+   ]},
+  {"name":"shape-wipe","needsAt":true,"about":"a shape in the accent color grows from a point to cover the frame, and the next shot opens inside it in the same shape, a beat behind (edge:\"brush\" roughens a shape that grows from one point and can cover the frame a frame early: for an edge that sweeps across the picture, a color field each side, use split-fields travel:-1)","fits":"graphic, brand-color changes","tags":["mask-wipe"],"length":0.6,"shortest":0.4,"example":{"from":"shot-a","to":"shot-b","at":1,"shape":"circle"},"setup":"shot-a and shot-b, two full-frame pictures or videos",
+   "fields": [
+    {"key":"from","kind":"layer","required":true,"about":"the shot that leaves"},
+    {"key":"to","kind":"layer","required":true,"about":"the shot that arrives"},
+    {"key":"shape","kind":"choice","values":["circle","rounded","diamond","clock"],"about":"circle, rounded, diamond, or clock (a hand sweeps around the point) (default circle)"},
+    {"key":"angle","kind":"number","low":-360,"high":360,"about":"clock only: where the hand starts, degrees (default -90, 12 o'clock)"},
+    {"key":"color","kind":"color","shared":true,"about":"the shape's color, hex (default the brand accent)"},
+    {"key":"point","kind":"point","about":"[x, y] in % of to's box where the shape grows from (default the center)"},
+    {"key":"edge","kind":"choice","values":["clean","brush"],"about":"clean (default) or brush: a rough dry-brush edge that boils on twos (the roughen shape modifier)"},
+    {"key":"ease","kind":"ease","shared":true,"about":"the curve of the shape and the opening growing (default a strong ease-out): linear, accelerate, settle, whip, fly, arrive, drift, leave, fade, [x1, y1, x2, y2] or steps-n"},
+    {"key":"speed","kind":"number","low":0.5,"high":4,"shared":true,"about":"how quick its motion runs inside dur, about its key moment: 2 = twice as quick, then still; below 1 its short beats last longer, never past dur (default 1)"}
+   ]},
+  {"name":"screen-recording","about":"a screen recording kino made gets its edit from its own pointer and click data: zooms that follow each click and the pointer, kino's smooth pointer landing on every click, click rings, optional faster typing","fits":"a screen recording from project {action:\"record\"}: make it read like a designed product demo","tags":["screen-zoom","cursor"],"length":2,"untilEnd":true,"example":{"layer":"clip","zoom":2},"setup":"a video layer whose src came from project {action:\"record\", options:{step:\"stop\"}} (kino adds its recording data when the layer is added)",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the video layer playing a recording from project {action:\"record\"} (it keeps the recording's pointer and clicks)"},
+    {"key":"zoom","kind":"number","low":1,"high":4,"about":"how far each click zooms in (default 2; 1 = no zooms)"},
+    {"key":"pointer","kind":"choice","values":[true,false],"about":"draw kino's pointer on the smoothed path (default true)"},
+    {"key":"size","kind":"number","low":0.5,"high":4,"about":"the pointer's size as a share of the real one (default 1.5)"},
+    {"key":"clicks","kind":"choice","values":["ring","none"],"about":"what a click shows (default ring)"},
+    {"key":"typing","kind":"number","low":1,"high":8,"about":"play typing runs of 1.5 s or more this many times faster (default 1, real time)"},
+    {"key":"hold","kind":"number","low":0.8,"high":10,"about":"seconds a zoom stays after its click (default 2.5)"}
+   ]},
+  {"name":"speed-ramp","needsAt":true,"deal":false,"about":"a clip runs at one speed into a cue and another after it (slows into a hit and releases, or the reverse), on the clip's own speed so sound and beats follow; land:\"moment\" keeps the file moment on the cue","fits":"a hit on a drop, beat or impact","tags":["speed-ramp"],"length":1.2,"lasts":"not needed: before, after and over set it","example":{"layer":"clip","at":1.5,"before":0.35,"after":1.5},"setup":"clip, a full-frame video playing at the cue","lands":{"on":"the speed change, on its at","share":0},
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the footage (a video layer) that changes speed"},
+    {"key":"before","kind":"number","low":0.05,"high":16,"about":"speed into the cue (default 0.35: slow motion)"},
+    {"key":"after","kind":"number","low":0.05,"high":16,"about":"speed from the cue (default the clip's own); swap with before to speed into it and slow after"},
+    {"key":"over","kind":"number","low":0.2,"high":3,"about":"seconds at before ahead of the cue, and at after behind it (default 0.6)"},
+    {"key":"land","kind":"choice","values":["speed","moment"],"about":"speed (default): the footage after a slow stretch runs later than before; moment: mediaOffset moves so the file moment the clip showed on the cue still shows on it"}
+   ]},
+  {"name":"beat-repeat","needsAt":true,"deal":false,"about":"one moment of a clip replayed on several beats or cues (a stutter), each replay a muted copy that can grow a step or flip","fits":"a moment worth seeing again on the beat","tags":["beat-cut"],"length":1.5,"lasts":"not needed: the times and length set it","example":{"layer":"clip","at":1,"count":4,"every":0.5,"length":0.3,"scaleStep":0.05},"setup":"clip, a full-frame video","lands":{"on":"each replay's cut","share":0},
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the footage (a video layer) whose moment is replayed"},
+    {"key":"from","kind":"number","low":0,"high":36000,"about":"file second the moment starts (default the second the clip shows at at)"},
+    {"key":"length","kind":"number","low":0.05,"high":2,"about":"seconds of the moment each replay shows (default 0.3; never past the next replay)"},
+    {"key":"times","kind":"times","most":16,"about":"more replays: scene seconds after at (at is the first)"},
+    {"key":"count","kind":"number","low":2,"high":16,"whole":true,"about":"or: this many replays, every `every` seconds from at"},
+    {"key":"every","kind":"number","low":0.1,"high":4,"about":"with count: seconds between replays (default one beat of the song's tempo)"},
+    {"key":"scaleStep","kind":"number","low":0,"high":0.3,"knob":true,"about":"each replay this much bigger than the one before (0.05 is 5%; default 0; none in reduced motion)"},
+    {"key":"flip","kind":"choice","values":["none","alternate"],"knob":true,"about":"alternate mirrors every other replay (default none; none in reduced motion)"}
+   ]},
+  {"name":"velocity","needsAt":true,"deal":false,"about":"clip speed keys on beats after at, eased between: fast, slow on the hit, fast again; slow keys get in-betweens, blur adds footage motion blur","fits":"a velocity edit over a drop","tags":["speed-ramp"],"length":2,"lasts":"not needed: the keys set it","example":{"layer":"clip","at":1,"speeds":[3,0.3,3,0.3],"times":[0,0.5,1,1.5],"blur":180},"setup":"clip, a full-frame video","readsHolds":true,
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the footage (a video layer) whose speed follows the graph"},
+    {"key":"speeds","kind":"numbers","low":0.05,"high":16,"min":2,"most":16,"required":true,"about":"the clip's speed at each key, such as [3, 0.3, 3, 0.25, 2.5]"},
+    {"key":"beats","kind":"numbers","low":0,"high":64,"min":2,"most":16,"about":"where each key sits, in beats of the song's tempo after at (0 is at), such as [0, 1, 1.5, 2, 3]; needs a tempo"},
+    {"key":"times","kind":"times","min":2,"most":16,"about":"or: seconds after at for each key; with a tempo they snap to the nearest half beat (snap)"},
+    {"key":"snap","kind":"choice","values":["half","beat","none"],"about":"with times and a tempo: snap each key to the nearest half beat (default), whole beat, or not"},
+    {"key":"blur","kind":"number","low":0,"high":360,"about":"footage motion blur as a shutter angle (180 a film camera's; default none); stronger where faster, made once when the clip is exported"},
+    {"key":"inbetween","kind":"choice","values":["flow","blend","hold"],"about":"how slow keys get pictures between file frames: flow makes new frames, blend cross-fades, hold shows each frame whole; default: hold for drawn footage (on twos or threes), else flow"},
+    {"key":"sound","kind":"choice","values":["follow","mute"],"about":"the clip's own sound follows the speed (default; pitch by mediaPitch) or is muted"}
+   ]},
+  {"name":"split-screen","about":"2 to 4 clips in panes at once (side by side, stacked, or slanted dividers) with a gap of the divider color; each pane is cropped on its clip's marked or measured subject and they arrive one after another","fits":"two places or people at once, before and after, a reaction beside its cause","tags":["split-screen"],"length":3,"shortest":0.8,"example":{"layers":["shot-a","shot-b"],"at":0.3},"setup":"shot-a and shot-b, two pictures (or clips) filling the frame",
+   "fields": [
+    {"key":"layers","kind":"layers","min":2,"most":4,"required":true,"about":"the clips (or pictures), one per pane: left to right, or top to bottom"},
+    {"key":"layout","kind":"choice","values":["side","stacked","slant"],"aliases":{"columns":"side","rows":"stacked","diagonal":"slant"},"about":"side (columns), stacked (rows) or slant (columns with leaning dividers); default side in a wide frame, stacked in a tall one"},
+    {"key":"gap","kind":"number","low":0,"high":80,"knob":true,"about":"px between panes (default 1% of the frame's short side)"},
+    {"key":"color","kind":"color","knob":true,"about":"the divider color showing in the gaps, hex (default #0B0B0C)"},
+    {"key":"slant","kind":"number","low":3,"high":30,"knob":true,"about":"slant: degrees the dividers lean (default 12)"},
+    {"key":"margin","kind":"number","low":0,"high":200,"knob":true,"about":"px of divider color around the panes (default 0: the panes reach the frame's edge; a nonzero margin is raised to the safe area on each side it is under)"},
+    {"key":"radius","kind":"number","low":0,"high":80,"knob":true,"about":"corner radius of each pane in px (default 0; side and stacked)"},
+    {"key":"entrance","kind":"choice","values":["slide","fade","cut"],"about":"slide (default): each pane slides in from alternate sides; fade; cut: all at once"},
+    {"key":"stagger","kind":"number","low":0,"high":0.5,"knob":true,"about":"seconds between one pane's entrance and the next (default 0.12)"},
+    {"key":"sound","kind":"number","low":0,"high":4,"whole":true,"about":"the pane whose clip is heard, 1 to 4, or 0 for none (default 1; a clip already playing under the panes keeps its own sound)"}
+   ]},
+  {"name":"picture-in-picture","about":"one clip as an inset in a corner over the full-frame shot: a border, rounded or square corners and a soft shadow; cropped on the clip's subject; it pops in","fits":"a reaction, source or second angle over the main shot","tags":["split-screen"],"length":3,"shortest":0.8,"example":{"layer":"shot-b","at":0.3},"setup":"shot-a filling the frame, and shot-b, a second picture (or clip) shown in the inset",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the clip (or picture) shown in the inset; the shot under it stays as it is"},
+    {"key":"corner","kind":"choice","values":["top-right","top-left","bottom-right","bottom-left"],"about":"where the inset sits (default top-right)"},
+    {"key":"size","kind":"number","low":0.15,"high":0.6,"about":"its width as a share of the frame's width (default 0.3; 0.45 in a tall frame)"},
+    {"key":"shape","kind":"choice","values":["clip","wide","square","tall"],"about":"clip (default): the clip's own shape; wide 16:9, square or tall 9:16, cropped on its subject"},
+    {"key":"border","kind":"number","low":0,"high":40,"knob":true,"about":"border width in px (default 0.5% of the frame's short side; 0 for none)"},
+    {"key":"color","kind":"color","knob":true,"about":"the border color, hex (default #FFFFFF)"},
+    {"key":"rounded","kind":"choice","knob":true,"values":[true,false],"about":"true (default) rounds the corners; false keeps them square"},
+    {"key":"margin","kind":"number","low":0,"high":300,"knob":true,"about":"px from the frame's edges (default: the safe area's edge)"},
+    {"key":"entrance","kind":"choice","values":["pop","slide","fade","cut"],"about":"pop (default): grows from 88% as it fades in; slide in from its side; fade; cut"},
+    {"key":"sound","kind":"choice","values":[true,false],"about":"true lets the inset's clip be heard (default false: the shot under it keeps the sound)"}
+   ]},
+  {"name":"punch-in","needsAt":true,"nested":["layer"],"about":"the frame snaps closer on a point in a few frames (a digital zoom), holds, then eases back, cuts back or stays; any picture, clip, text or group","fits":"a hit, a reaction, a line that lands; one per moment","tags":["punch-in"],"length":0.85,"lasts":"not needed: snap, hold and out","example":{"layer":"shot-a","scale":1.1,"point":[50,40],"at":1},"setup":"shot-a, a full-frame picture","lands":{"on":"the end of its snap"},
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the layer the frame punches into (usually the full-frame clip; it must not move its own place or size meanwhile)"},
+    {"key":"scale","kind":"number","low":1.02,"high":3,"about":"how much closer, times its size now (default 1.2)"},
+    {"key":"point","kind":"point","about":"[x, y] in % of the layer's box that stays still (default its center; give the face or the subject)"},
+    {"key":"in","kind":"number","low":0.03,"high":1,"about":"seconds of the snap (default 0.1: 3 frames)"},
+    {"key":"hold","kind":"number","low":0,"high":10,"about":"seconds it holds close (default 0.5)"},
+    {"key":"out","kind":"choice","values":["back","cut","stay"],"about":"back (eases out, default), cut (jumps back) or stay (holds close to the layer's end)"},
+    {"key":"blur","kind":"number","low":0,"high":1,"about":"zoom blur on the snap (default 0.12; 0 none)"}
+   ]},
+  {"name":"shake","needsAt":true,"nested":["layer"],"about":"a shake: random (noise that dies down), impact (a jolt along direction that springs back and settles: weight on a hit) or handheld (slow drift for a long stretch of a shot); in a music edit put a random or impact one on a cue (at \"cue:<name>\")","fits":"impact on a hit; handheld under a shot","tags":["shake"],"length":0.5,"shortest":0.1,"example":{"layer":"shot-a","strength":24,"at":1,"dur":0.5},"setup":"shot-a, a full-frame picture","lands":{"on":"its jolt, at its start","share":0},
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the layer that shakes (usually the full-frame clip; one that fills the frame is scaled up a little meanwhile so no edge shows; it must not move its own place or size meanwhile)"},
+    {"key":"style","kind":"choice","values":["random","impact","handheld"],"about":"random (default), impact (jolt, decaying swing, turn and scale kick; 0.4 s) or handheld (slow drift in place, turn and scale; 3 s)"},
+    {"key":"strength","kind":"number","low":1,"high":200,"about":"the largest offset in px at 1080p (default 18; impact 36, handheld 10)"},
+    {"key":"frequency","kind":"number","low":0.2,"high":30,"about":"shakes a second (default 8; impact 10, handheld 0.7; above 14 reads as jitter at 30 fps)"},
+    {"key":"rotation","kind":"number","low":0,"high":15,"about":"the largest turn in degrees (default 0.8; handheld 0.3; 0 none)"},
+    {"key":"direction","kind":"number","low":0,"high":360,"about":"impact: the hit's direction in degrees (0 right, 90 down, the default)"},
+    {"key":"kick","kind":"number","low":0,"high":0.2,"about":"impact: the scale kick (default 0.03, 3%); handheld: the breath of scale (default 0.006)"},
+    {"key":"axis","kind":"choice","values":["both","x","y"],"about":"both (default), x (side to side) or y (up and down)"},
+    {"key":"decay","kind":"number","low":0,"high":1,"about":"how much it dies down by the end (default 0.85; impact 0.99; handheld 0 keeps it even)"}
+   ]},
+  {"name":"split-fields","needsAt":true,"nested":["layer"],"about":"the shot splits into two one-hue fields (a dark and a light duotone of the same picture) divided by a rough brush edge that drifts a little; a two-color split, opposed color fields (travel:-1 sweeps the edge left to right across the whole frame, a wipe; edge:\"straight\" for a clean line)","fits":"a clash, a turn, two sides of one moment; 0.3 to 1 s on a full-frame shot","tags":["mask-wipe"],"length":0.5,"shortest":0.1,"example":{"layer":"shot-a","at":1,"colors":["#3BEA7A","#E0308F"]},"setup":"shot-a, a full-frame picture",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the shot (a full-frame clip or picture); two graded copies of it are drawn over it while the move plays"},
+    {"key":"colors","kind":"colors","min":2,"most":2,"about":"[left, right] field colors, hex: the left is a dark field (its color in the highlights), the right a light one (its color in the shadows) (default [\"#3BEA7A\", \"#E0308F\"])"},
+    {"key":"edge","kind":"choice","values":["brush","straight"],"about":"brush (a rough, boiling dry-brush edge, default) or straight"},
+    {"key":"split","kind":"number","low":0,"high":100,"about":"where the edge sits halfway through, % of the frame width (default 50)"},
+    {"key":"travel","kind":"number","low":-1,"high":1,"about":"how far the edge drifts over the move, share of the frame width; above 0 it moves left, below 0 right (default 0.15)"},
+    {"key":"angle","kind":"number","low":-45,"high":45,"about":"the edge's tilt from vertical, degrees (default 8)"},
+    {"key":"roughness","kind":"number","low":0,"high":200,"about":"how far the brush teeth reach, px at 1080 tall (default 72)"},
+    {"key":"boil","kind":"number","low":0,"high":30,"about":"new teeth this many times a second (default 12: on twos; 0 holds them still)"}
+   ]},
+  {"name":"overexpose","needsAt":true,"nested":["layer","into"],"about":"the shot burns out to a soft near-white wash and settles back (exposure with a highlight roll-off and bloom, so faces keep their features); with into, a flash hand-off whose cut lands on the peak","fits":"a cut into a new section, a reveal, a hit; out of one shot and into the next","tags":["flash"],"length":0.4,"shortest":0.1,"example":{"layer":"shot-a","into":"shot-b","at":1},"setup":"shot-a and shot-b, two full-frame pictures","lands":{"on":"its peak (with into, the cut)"},
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the shot that burns out (alone: it also settles back)"},
+    {"key":"into","kind":"layer","about":"the next shot: hidden until the peak, then it settles out of the wash (the cut lands on the peak)"},
+    {"key":"amount","kind":"number","low":0.1,"high":1,"about":"how far it burns out (default 1: 2 stops at the peak)"},
+    {"key":"peak","kind":"number","low":0,"high":1,"about":"where the peak sits in dur, 0 to 1 (default 0.3; 0.5 with into; 0 starts washed out)"},
+    {"key":"shoulder","kind":"number","low":0,"high":1,"about":"highlight roll-off: 0 clips hard, 1 the softest (default 1)"},
+    {"key":"bloom","kind":"number","low":0,"high":1,"about":"soft glow of the bright parts at the peak (default 0.3; 0 none)"},
+    {"key":"color","kind":"text","max":7,"about":"tint of the bloom, hex (default none: the shot's own colors)"},
+    {"key":"saturation","kind":"number","low":0,"high":3,"about":"color at the peak: 1 lets the wash go milky, above 1 keeps colors rich (default 1.4)"}
+   ]},
+  {"name":"smear","needsAt":true,"about":"datamosh-look pixel drag: the old shot's colors drag into streaks under the next shot's lines, on twos, then it lands with flicks back","fits":"a glitch transition, a drop","tags":["glitch-hit","motion-blur"],"length":0.8,"shortest":0.3,"example":{"from":"shot-a","to":"shot-b","at":1},"setup":"shot-a and shot-b, two full-frame pictures or videos",
+   "fields": [
+    {"key":"from","kind":"layer","required":true,"about":"the shot whose colors are dragged (a picture or clip)"},
+    {"key":"to","kind":"layer","required":true,"about":"the shot that arrives; its lines show through the smear (a picture or clip)"},
+    {"key":"amount","kind":"number","low":0.1,"high":2,"about":"how far the colors drag and warp (default 1: a 320 px streak and 120 px warp at 1080 tall)"},
+    {"key":"angle","kind":"number","low":-180,"high":180,"about":"the drag's direction in degrees, 0 right, 90 down (default -25)"},
+    {"key":"flicker","kind":"number","low":0,"high":4,"whole":true,"about":"how many times the smear flicks back for 2 frames after the next shot lands (default 2; 0 lands clean)"},
+    {"key":"fps","kind":"number","low":6,"high":60,"about":"the smear's frame rate (default 15: on twos)"}
+   ]},
+  {"name":"shatter","needsAt":true,"about":"the old shot breaks like glass into shards that carry its picture, crack, then fly apart to reveal the next shot","fits":"a shock, a hard turn","tags":["glitch-hit","mask-wipe"],"length":0.7,"shortest":0.3,"example":{"from":"shot-a","to":"shot-b","at":1,"shards":12},"setup":"shot-a and shot-b, two full-frame pictures or videos",
+   "fields": [
+    {"key":"from","kind":"layer","required":true,"about":"the shot that breaks (a picture or clip; the shards keep playing it)"},
+    {"key":"to","kind":"layer","required":true,"about":"the shot revealed behind the shards"},
+    {"key":"shards","kind":"number","low":3,"high":40,"whole":true,"about":"how many pieces (default 12)"},
+    {"key":"point","kind":"point","about":"[x, y] in % of the frame where it breaks; small shards gather there and the rest fly away from it (default [50, 45])"},
+    {"key":"spread","kind":"number","low":0.1,"high":2,"about":"how far the shards fly, a share of the frame's diagonal (default 0.6)"},
+    {"key":"seed","kind":"number","low":0,"high":100000,"whole":true,"about":"another whole number gives another break pattern (default the move's seed)"},
+    {"key":"fringe","kind":"number","low":0,"high":1,"about":"the color fringe on the shards (rgb shift amount; default 0.12, 0 none)"},
+    {"key":"edge","kind":"number","low":0,"high":12,"about":"a light edge on each shard, px at 1080 tall (default 2; 0 none)"},
+    {"key":"color","kind":"color","shared":true,"about":"the shard edges' color, hex (default white)"}
+   ]},
+  {"name":"backdrop-flash","needsAt":true,"about":"for a few frames the background behind the subject becomes a flat color field (a color flash behind a person), with falling streaks, a rim light on the subject and a small punch-in; kino cuts the subject out of the clip itself","fits":"a hit, a beat, a line that lands: 2 to 6 frames on a full-frame clip with a clear subject","tags":["flash","punch-in"],"length":0.13333333333333333,"shortest":0.03333333333333333,"example":{"layer":"shot-a","at":0.3},"setup":"shot-a, a full-frame picture or clip with a clear subject (the edit cuts it out)","lands":{"on":"its first flash frame","share":0},
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the clip or picture (full frame); its subject cut-out is made or reused in the same edit"},
+    {"key":"subject","kind":"layer","cutout":{"of":"layer","auto":true,"own":true},"about":"the subject cut-out (default: kino makes one for the flash, shown only on its frames and without the clip's glow, or reuses a cut_out of layer; a plain clip given here is cut out too)"},
+    {"key":"frames","kind":"flags","most":24,"about":"the flash's frames at 30 fps, 1 on and 0 off (default [1, 1, 0, 1])"},
+    {"key":"color","kind":"color","auto":true,"about":"the field's color (default auto: the shot's grade or picture hue turned -35°)"},
+    {"key":"texture","kind":"choice","values":["streaks","none"],"about":"streaks (default: faint falling light streaks on the field) or none (a flat field)"},
+    {"key":"tone","kind":"choice","values":["field","own"],"about":"field (default: on the flash frames the subject is toned in the field's colors, like the shot's grade) or own (it keeps its own colors)"},
+    {"key":"rim","kind":"choice","values":[true,false],"about":"a rim light on the subject while the field shows (default true)"},
+    {"key":"punch","kind":"number","low":1,"high":1.5,"about":"how much closer the frame is during the flash (default 1.06; 1 none)"}
+   ]},
+  {"name":"energy-aura","needsAt":true,"about":"an aura of colored energy (power, fire, flame, smoke or electric) that rises from the subject's outline, behind the subject with a little spill on it, stepping on twos; kino cuts the subject out of the clip itself","fits":"a figure powering up, a climb, a grin, a turn: a full-frame clip or picture with a clear subject, on a dark or graded shot","tags":["particles"],"length":2,"shortest":0.2,"nested":["layer","subject"],"example":{"layer":"shot-a","at":0.3},"setup":"shot-a, a full-frame picture or clip with a clear subject (the edit cuts it out)",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the clip or picture (full frame); its subject cut-out is made or reused in the same edit"},
+    {"key":"subject","kind":"layer","cutout":{"of":"layer","auto":true,"own":true},"about":"the subject cut-out (default: kino makes one, shown only during the aura, or reuses a cut_out of layer)"},
+    {"key":"color","kind":"color","auto":true,"about":"the energy's color (default auto: the shot's grade or picture hue, bright)"},
+    {"key":"style","kind":"choice","values":["flame","smoke","electric"],"about":"flame (default: tongues rise and break up, embers), smoke (slow, soft, wide) or electric (a thin crackling edge, sparks)"},
+    {"key":"height","kind":"number","low":0,"high":1,"about":"how far the energy climbs, as a share of the frame height (default 0.22 of the frame's shorter side; 0 stays on the outline)"},
+    {"key":"strength","kind":"number","low":0,"high":3,"about":"how bright and dense (default 1)"},
+    {"key":"frameRate","kind":"number","low":1,"high":60,"about":"pictures a second the energy is drawn at (default 12, on twos; smoke 8)"},
+    {"key":"seed","kind":"number","low":0,"high":100000,"whole":true,"about":"another whole number gives other tongues and lobes (default the move's seed)"}
+   ]},
+  {"name":"light-shape","needsAt":true,"about":"soft added light: streak (light bar), plate (glow plate), ring (halo)","fits":"glow plates, light bars, floor streaks, halos","tags":["light-sweep"],"length":0.6,"shortest":0.04,"example":{"shape":"streak","at":0.5,"y":0.75},"setup":"any scene",
+   "fields": [
+    {"key":"shape","kind":"choice","values":["streak","plate","ring","halo"],"about":"streak (default: a light bar with tapered ends), plate (lit see-through bar with an edge line) or ring (halo, the same)"},
+    {"key":"x","kind":"number","low":-0.5,"high":1.5,"about":"its middle across the frame, 0 left to 1 right (default 0.5)"},
+    {"key":"y","kind":"number","low":-0.5,"high":1.5,"about":"its middle down the frame, 0 top to 1 bottom (default 0.5)"},
+    {"key":"width","kind":"number","low":0.005,"high":3,"about":"length as a share of the frame width (default streak 1.2, full width; plate 0.5; ring as tall as it is wide)"},
+    {"key":"height","kind":"number","low":0.002,"high":3,"about":"thickness as a share of the frame height (default streak 0.03, plate 0.08; ring: its size across, 0.3)"},
+    {"key":"angle","kind":"number","low":-360,"high":360,"about":"turn in degrees (default 0, level)"},
+    {"key":"color","kind":"text","max":7,"about":"the light's color, hex (default #FFFFFF)"},
+    {"key":"intensity","kind":"number","low":0,"high":3,"about":"how bright (default 1)"},
+    {"key":"softness","kind":"number","low":0,"high":1,"about":"how far the glow falls off around it, 0 crisp to 1 the widest (default 0.6)"},
+    {"key":"motion","kind":"choice","values":["sweep","pulse","hold"],"about":"sweep grows out from its middle, pulse flares up and fades, hold fades in, stays and fades out (default streak sweep, ring pulse, plate hold)"},
+    {"key":"blend","kind":"choice","values":["add","screen"],"about":"how it lights the picture under it (default add)"}
+   ]},
+  {"name":"mosaic-reveal","needsAt":true,"about":"a picture builds out of flat-colored cells that merge into blocks and resolve to it","fits":"a photo appearing beside spec text, a reveal out of pixels","tags":["mask-wipe"],"length":4,"shortest":0.3,"example":{"layer":"shot-a","at":0.5},"setup":"shot-a, a full-frame picture",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the picture or clip that builds out of cells"},
+    {"key":"cell","kind":"number","low":4,"high":128,"whole":true,"about":"cell pitch in px (default 30 on a 1080p frame; cell, gap and radius scale with the frame's short side)"},
+    {"key":"gap","kind":"number","low":0,"high":64,"about":"gap between cells and blocks in px (default 9; 0 no gaps)"},
+    {"key":"order","kind":"choice","values":["clusters","random","sweep","center"],"aliases":{"center-out":"center","clustered":"clusters"},"about":"the order cells arrive: clusters (default: clumps that grow), random, sweep (along angle) or center (out from the middle)"},
+    {"key":"angle","kind":"number","low":-180,"high":180,"shared":true,"about":"the sweep direction in degrees for order sweep: 0 left to right, 90 top to bottom (default 0)"},
+    {"key":"ease","kind":"ease","shared":true,"about":"how progress runs over dur (default linear): linear, accelerate, settle, whip, fly, arrive, drift, leave, fade, [x1, y1, x2, y2] or steps-n"},
+    {"key":"radius","kind":"number","low":0,"high":64,"about":"cell corner radius in px (default 2)"},
+    {"key":"merges","kind":"number","low":0,"high":2,"whole":true,"about":"merge steps before the picture resolves: 2 (default: 2x2 then 4x4 blocks), 1, or 0 (cells resolve straight to the picture)"},
+    {"key":"dots","kind":"number","low":0,"high":4,"whole":true,"about":"small dots per cell side shown just before a cell arrives (default 2; 0 none)"},
+    {"key":"outline","kind":"color","about":"fill the gaps of shown cells with this hex color (default none: what is behind shows)"},
+    {"key":"mode","kind":"choice","values":["in","out"],"about":"in (default: builds from nothing to the picture) or out (the picture breaks into cells and goes)"},
+    {"key":"seed","kind":"number","low":0,"high":100000,"whole":true,"about":"another whole number gives another cell order (default the move's seed)"}
+   ]},
+  {"name":"word-panel","needsAt":true,"about":"your word set on a made object: a turned box, a sign with a border or a strip across the frame, sized from the word's own box and turned with it as one group; with subject it stands behind the person (the clip's cut-out, made or reused) and the receipt gives each letter's covered share","fits":"a hook word that belongs to the shot as a thing (a sign, a label, a plate, a word behind the subject), not a caption over it","tags":["type-cut"],"length":1.2,"shortest":0.2,"example":{"textLayer":"prompt","shape":"sign","at":0.5,"dur":1.2},"setup":"prompt, a text layer (for subject: layer, a full-frame clip, and subject: the clip)",
+   "fields": [
+    {"key":"textLayer","kind":"layer","required":true,"about":"your text layer: its words, font, size and place; hidden while the move draws it on the panel"},
+    {"key":"shape","kind":"choice","values":["box","sign","strip"],"about":"box: a filled box; sign: a box with a border in the word's color; strip: a band across the frame through the word (default: the seed picks)"},
+    {"key":"turn","kind":"number","low":-90,"high":90,"about":"degrees the word and panel turn together (default: the seed picks 3 to 9 either way, a starting guess)"},
+    {"key":"pad","kind":"number","low":0,"high":2,"about":"room around the word's box in font sizes across (up and down is 0.6 of it; default 0.3, a starting guess)"},
+    {"key":"color","kind":"color","auto":true,"about":"the panel's color (default auto: the hue measured on layer's picture or its grade, else the look's accent)"},
+    {"key":"ink","kind":"color","about":"the word's color on the panel (default: of your text's color and the look's text and background colors, the one with the most contrast on the panel)"},
+    {"key":"layer","kind":"layer","about":"the shot the panel belongs to: its measured hue colors the panel, and with no dur the panel leaves when the shot does"},
+    {"key":"subject","kind":"layer","cutout":{"of":"layer"},"about":"the subject cut-out of layer (or the clip itself: the edit cuts it out or reuses its cut-out): the panel goes between them"},
+    {"key":"enter","kind":"choice","values":["cut","slam"],"about":"cut: on at once with the move (default); slam: lands from 1.25x over 0.18 s. Reduced motion fades it on"}
+   ]},
+  {"name":"impact-silhouette","needsAt":true,"about":"a made impact frame: the subject's cut-out inked flat or two-tone on a plate, with optional rays, tick ring and speed lines; the note prints whether the matte reads as a figure","fits":"a drop or hit on a figure shot: 1 or 2 frames","tags":["flash"],"length":0.06666666666666667,"shortest":0.03333333333333333,"example":{"layer":"shot-a","at":0.3},"setup":"shot-a, a full-frame clip or picture with a clear figure (the edit cuts it out)",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the clip or picture (full frame); its subject cut-out is made or reused in the same edit"},
+    {"key":"subject","kind":"layer","knob":true,"cutout":{"of":"layer","auto":true,"own":true},"about":"the subject cut-out (default: kino makes one, shown only on the impact frames, or reuses a cut_out of layer)"},
+    {"key":"frames","kind":"number","low":1,"high":6,"whole":true,"about":"frames at 30 fps (default 2: about one and a half 24 fps frames, the studied impact frames were 1)"},
+    {"key":"tone","kind":"choice","knob":true,"values":["flat","two-tone"],"about":"flat (default: one ink) or two-tone (the subject's own light and dark split into ink and a darker ink)"},
+    {"key":"ink","kind":"color","knob":true,"auto":true,"about":"the silhouette's and parts' color (default auto: the shot's hue, light; white without one)"},
+    {"key":"plate","kind":"color","knob":true,"auto":true,"about":"the plate's color (default auto: the shot's hue, near black; black without one)"},
+    {"key":"rays","kind":"number","low":0,"high":64,"whole":true,"about":"rays from the subject's center (default 12, a guess; 0 none)"},
+    {"key":"rayLength","kind":"number","knob":true,"low":0.05,"high":1,"about":"how far a ray reaches past the subject, share of the frame's shorter side (default 0.45)"},
+    {"key":"ticks","kind":"number","low":0,"high":96,"whole":true,"about":"ticks in a ring around the subject's box (default 0; 24 in the studied ring)"},
+    {"key":"tickLength","kind":"number","knob":true,"low":0.01,"high":0.3,"about":"a tick's length, share of the shorter side (default 0.04)"},
+    {"key":"lines","kind":"number","low":0,"high":80,"whole":true,"about":"speed lines along the subject's measured motion (default 0)"},
+    {"key":"lineLength","kind":"number","knob":true,"low":0.05,"high":1,"about":"a speed line's length, share of the frame's width (default 0.35)"},
+    {"key":"seed","kind":"number","knob":true,"low":0,"high":100000,"whole":true,"about":"another whole number gives other ray, tick and line spacing (default the move's seed)"}
+   ]},
+  {"name":"hue-cycle","needsAt":true,"nested":["layer"],"about":"recolors a shot to a new hue on each beat (one colorize per beat, snapping on the beat) from the song's tempo; hues \"auto\" fits the project's palette","fits":"hype sections, 4 to 16 beats","tags":["hue-cycle"],"length":4,"lasts":"not needed: beats and the tempo (or every) set it","example":{"layer":"shot-a","at":1,"beats":6,"every":0.5,"hues":["#E8B53A","#2BC4D9","#D63FA0"]},"setup":"shot-a, a full-frame picture",
+   "fields": [
+    {"key":"layer","kind":"layer","required":true,"about":"the clip or picture that changes color"},
+    {"key":"beats","kind":"number","low":2,"high":64,"whole":true,"about":"how many beats it cycles, one hue each (default 8)"},
+    {"key":"hues","kind":"colors","auto":true,"most":12,"about":"the hex colors in order, repeated as needed, or \"auto\" (default: from the look's accents)"},
+    {"key":"every","kind":"number","low":0.05,"high":4,"about":"seconds between changes (default one beat of the song's tempo; needed without a tempo)"},
+    {"key":"strength","kind":"number","low":0.2,"high":1,"about":"how much of the shot takes the hue (default 0.85; 1 is fully one hue)"}
+   ]}
+]

@@ -85,7 +85,8 @@ pub fn apply_json_patch_to_layer(
 // Text layout bridge, fitNewText, patchTextLayer, style_text_range, outline_text
 // ---------------------------------------------------------------------------
 
-pub(crate) fn schema_to_text_input(layer: &Layer) -> TextLayoutInput {
+/// What the text engine needs to lay out a text layer.
+pub fn schema_to_text_input(layer: &Layer) -> TextLayoutInput {
     let font_style = match layer.font_style {
         kino_schema::FontStyle::Normal => kino_text::FontStyle::Normal,
         kino_schema::FontStyle::Italic => kino_text::FontStyle::Italic,
