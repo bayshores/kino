@@ -824,24 +824,25 @@ where
     let scrim_pct = state.settings.scrim_pct;
     let frame_theme = *theme;
     let frame_fonts = fonts.clone();
-    let stage_frame = crate::motion::key_fade("apr-preview-look", look_key, move |previous, key, t| {
-        let current = preview_stage_frame(&key.0, key.1, scrim_pct, &frame_theme, &frame_fonts);
-        match previous {
-            Some(previous) if t < 1.0 => div()
-                .w_full()
-                .relative()
-                .child(preview_stage_frame(
-                    &previous.0,
-                    previous.1,
-                    scrim_pct,
-                    &frame_theme,
-                    &frame_fonts,
-                ))
-                .child(div().absolute().inset_0().opacity(t).child(current))
-                .into_any_element(),
-            _ => current.into_any_element(),
-        }
-    });
+    let stage_frame =
+        crate::motion::key_fade("apr-preview-look", look_key, move |previous, key, t| {
+            let current = preview_stage_frame(&key.0, key.1, scrim_pct, &frame_theme, &frame_fonts);
+            match previous {
+                Some(previous) if t < 1.0 => div()
+                    .w_full()
+                    .relative()
+                    .child(preview_stage_frame(
+                        &previous.0,
+                        previous.1,
+                        scrim_pct,
+                        &frame_theme,
+                        &frame_fonts,
+                    ))
+                    .child(div().absolute().inset_0().opacity(t).child(current))
+                    .into_any_element(),
+                _ => current.into_any_element(),
+            }
+        });
 
     let on_pin = on_event;
     let theme_id = state.settings.stage_theme_id.clone();
@@ -937,12 +938,8 @@ fn preview_stage_frame(
                 .child(img(poster).size_full().object_fit(ObjectFit::Cover)),
         );
         if scrim_pct > 0 {
-            stage_frame = stage_frame.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(theme.scrim_color(scrim_pct)),
-            );
+            stage_frame =
+                stage_frame.child(div().absolute().inset_0().bg(theme.scrim_color(scrim_pct)));
         }
     }
 
@@ -1300,48 +1297,48 @@ where
                 .gap(px(8.0))
                 .child(thumb)
                 .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.fg0)
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .child(item.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(7.0))
-                                    .py(px(2.0))
-                                    .rounded(px(999.0))
-                                    .bg(theme.dock_pill_bg)
-                                    .font_family(fonts.display.clone())
-                                    .text_size(px(10.5))
-                                    .text_color(theme.fg1)
-                                    .child(item.badge_label.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(theme.fg1)
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(item.tagline.clone()),
-                    )
-                    .child(actions);
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.fg0)
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(item.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(7.0))
+                                .py(px(2.0))
+                                .rounded(px(999.0))
+                                .bg(theme.dock_pill_bg)
+                                .font_family(fonts.display.clone())
+                                .text_size(px(10.5))
+                                .text_color(theme.fg1)
+                                .child(item.badge_label.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.fg1)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(item.tagline.clone()),
+                )
+                .child(actions);
             // The chosen pack's outline (or matte fill) eases in and out.
             row = row.child(crate::motion::tween_on(
                 SharedString::from(format!("pack-card-{}", item.id)),
@@ -2490,12 +2487,10 @@ where
                         .flex()
                         .flex_row()
                         .gap(px(8.0))
-                        .child(
-                            copy_path_button(theme).on_click(move |_, window, cx| {
-                                note_path_copied(window, cx);
-                                on_copy(SettingsEvent::CopyStoragePath, window, cx);
-                            }),
-                        )
+                        .child(copy_path_button(theme).on_click(move |_, window, cx| {
+                            note_path_copied(window, cx);
+                            on_copy(SettingsEvent::CopyStoragePath, window, cx);
+                        }))
                         .child(
                             action_pill_button("storage-reveal", "Reveal in Finder", false, theme)
                                 .on_click(move |_, window, cx| {

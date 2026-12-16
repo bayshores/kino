@@ -523,8 +523,7 @@ where
         .h(px(38.0))
         .px(px(14.0))
         .when(t > 0.001, |el| {
-            el.border_1()
-                .border_color(mix(rim.opacity(0.0), rim, t))
+            el.border_1().border_color(mix(rim.opacity(0.0), rim, t))
         })
         .flex()
         .flex_row()
@@ -1184,14 +1183,11 @@ where
                 ThemeMode::Dark => hex(0x080c15),
                 ThemeMode::Light => hex(0xfafafb),
             };
-            let title_fade = div()
-                .h_full()
-                .w(px(36.0))
-                .bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(footer_solid.opacity(0.0), 0.0),
-                    linear_color_stop(footer_solid, 1.0),
-                ));
+            let title_fade = div().h_full().w(px(36.0)).bg(linear_gradient(
+                90.0,
+                linear_color_stop(footer_solid.opacity(0.0), 0.0),
+                linear_color_stop(footer_solid, 1.0),
+            ));
             // Copy and Trash show while the pointer is over the card. Open stays on the open video.
             let links = div()
                 .h_full()

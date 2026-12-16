@@ -19,6 +19,7 @@ use crate::components::{
     morphing_glass_control, optical_drop_shadows, optical_surface_backdrop, pause_blades_mark,
     settings_sliders_mark, stage_edition_mark, theme_half_mark, timeline_tracks_mark,
 };
+use crate::motion::{key_fade, mix, presence, tween, tween_on};
 use crate::new_video::load_stage_theme_assets_by_id;
 use crate::state::{
     ActiveRender, AppScreen, AppState, GoProjects, GoSettings, GoStudioLibrary, GoYourVideo,
@@ -26,7 +27,6 @@ use crate::state::{
     ToggleTheme, ToggleTimeline,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
-use crate::motion::{key_fade, mix, presence, tween, tween_on};
 
 /// Standard floating pod height matching Pen Final App v3 (`h=38px` inside `TOPBAR_H=52px`).
 const POD_H: f32 = 38.0;
@@ -461,8 +461,10 @@ where
         }))
         .child(palette.wash(999.0))
         .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleProjectSwitcher, window, cx))
-        .child(key_fade("switcher-words", title, move |previous, title, t| {
-            match previous.filter(|_| t < 1.0) {
+        .child(key_fade(
+            "switcher-words",
+            title,
+            move |previous, title, t| match previous.filter(|_| t < 1.0) {
                 None => words(title),
                 Some(previous) => div()
                     .flex_1()
@@ -476,8 +478,8 @@ where
                             .opacity(1.0 - t)
                             .child(words(previous)),
                     ),
-            }
-        }))
+            },
+        ))
         .child(chevron_down_mark(palette.fg1))
 }
 

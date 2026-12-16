@@ -1155,31 +1155,39 @@ pub fn crystal_button(
         .justify_center()
         .gap(px(7.0))
         .cursor_pointer()
-        .child(crate::motion::key_fade("state-wash", tone, move |old, tone, t| {
-            let mut wash = div().absolute().inset_0();
-            if let Some(old) = old {
-                let old_mat = crystal_look(old, &look_theme).0;
-                wash = wash.child(optical_surface_backdrop_inner(old_mat, 999.0, &look_theme));
-            }
-            let new_mat = crystal_look(tone, &look_theme).0;
-            wash.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .opacity(t)
-                    .child(optical_surface_backdrop_inner(new_mat, 999.0, &look_theme)),
-            )
-        }))
+        .child(crate::motion::key_fade(
+            "state-wash",
+            tone,
+            move |old, tone, t| {
+                let mut wash = div().absolute().inset_0();
+                if let Some(old) = old {
+                    let old_mat = crystal_look(old, &look_theme).0;
+                    wash = wash.child(optical_surface_backdrop_inner(old_mat, 999.0, &look_theme));
+                }
+                let new_mat = crystal_look(tone, &look_theme).0;
+                wash.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(t)
+                        .child(optical_surface_backdrop_inner(new_mat, 999.0, &look_theme)),
+                )
+            },
+        ))
         .child(control_wash(999.0, tone != CrystalTone::Neutral, theme))
-        .child(crate::motion::key_fade("state-ink", tone, move |old, tone, t| {
-            let mut words = div().child(label);
-            if let Some(old) = old {
-                let from = crystal_look(old, &look_theme).1;
-                let to = crystal_look(tone, &look_theme).1;
-                words = words.text_color(mix(from, to, t));
-            }
-            words
-        }))
+        .child(crate::motion::key_fade(
+            "state-ink",
+            tone,
+            move |old, tone, t| {
+                let mut words = div().child(label);
+                if let Some(old) = old {
+                    let from = crystal_look(old, &look_theme).1;
+                    let to = crystal_look(tone, &look_theme).1;
+                    words = words.text_color(mix(from, to, t));
+                }
+                words
+            },
+        ))
 }
 
 /// The material and ink of a crystal button in `tone`.
@@ -2607,42 +2615,46 @@ pub fn lock_clamp_mark(color: Hsla, locked: bool) -> Div {
 /// `lock_clamp_mark` whose diamond fills in (and empties) and whose ink mixes from `off` to
 /// `on` over `STATE_TONE` when `locked` changes.
 pub fn lock_clamp_mark_glide(id: impl Into<ElementId>, off: Hsla, on: Hsla, locked: bool) -> Div {
-    div().w(px(14.0)).h(px(14.0)).relative().child(crate::motion::glide_canvas(
-        id,
-        if locked { 1.0 } else { 0.0 },
-        MotionSpec::STATE_TONE,
-        move |bounds, t, window| {
-            let origin = bounds.origin;
-            let color = mix(off, on, t);
-            let diamond = |mut pb: PathBuilder| {
-                pb.move_to(point(origin.x + px(7.0), origin.y + px(1.8)));
-                pb.line_to(point(origin.x + px(10.5), origin.y + px(7.0)));
-                pb.line_to(point(origin.x + px(7.0), origin.y + px(12.2)));
-                pb.line_to(point(origin.x + px(3.5), origin.y + px(7.0)));
-                pb.close();
-                pb.build()
-            };
-            // The outline fades out while the filled diamond fades in.
-            if t < 0.999
-                && let Ok(path) = diamond(PathBuilder::stroke(px(1.4)))
-            {
-                window.paint_path(path, color.opacity(1.0 - t));
-            }
-            if t > 0.001
-                && let Ok(path) = diamond(PathBuilder::fill())
-            {
-                window.paint_path(path, color.opacity(t));
-            }
-            let mut clamps = PathBuilder::stroke(px(1.4));
-            clamps.move_to(point(origin.x + px(1.8), origin.y + px(4.2)));
-            clamps.line_to(point(origin.x + px(1.8), origin.y + px(9.8)));
-            clamps.move_to(point(origin.x + px(12.2), origin.y + px(4.2)));
-            clamps.line_to(point(origin.x + px(12.2), origin.y + px(9.8)));
-            if let Ok(path) = clamps.build() {
-                window.paint_path(path, color);
-            }
-        },
-    ))
+    div()
+        .w(px(14.0))
+        .h(px(14.0))
+        .relative()
+        .child(crate::motion::glide_canvas(
+            id,
+            if locked { 1.0 } else { 0.0 },
+            MotionSpec::STATE_TONE,
+            move |bounds, t, window| {
+                let origin = bounds.origin;
+                let color = mix(off, on, t);
+                let diamond = |mut pb: PathBuilder| {
+                    pb.move_to(point(origin.x + px(7.0), origin.y + px(1.8)));
+                    pb.line_to(point(origin.x + px(10.5), origin.y + px(7.0)));
+                    pb.line_to(point(origin.x + px(7.0), origin.y + px(12.2)));
+                    pb.line_to(point(origin.x + px(3.5), origin.y + px(7.0)));
+                    pb.close();
+                    pb.build()
+                };
+                // The outline fades out while the filled diamond fades in.
+                if t < 0.999
+                    && let Ok(path) = diamond(PathBuilder::stroke(px(1.4)))
+                {
+                    window.paint_path(path, color.opacity(1.0 - t));
+                }
+                if t > 0.001
+                    && let Ok(path) = diamond(PathBuilder::fill())
+                {
+                    window.paint_path(path, color.opacity(t));
+                }
+                let mut clamps = PathBuilder::stroke(px(1.4));
+                clamps.move_to(point(origin.x + px(1.8), origin.y + px(4.2)));
+                clamps.line_to(point(origin.x + px(1.8), origin.y + px(9.8)));
+                clamps.move_to(point(origin.x + px(12.2), origin.y + px(4.2)));
+                clamps.line_to(point(origin.x + px(12.2), origin.y + px(9.8)));
+                if let Ok(path) = clamps.build() {
+                    window.paint_path(path, color);
+                }
+            },
+        ))
 }
 
 /// Bespoke twin notched chevron rewind mark for `Redo beat` (zero cliche circular arrows).

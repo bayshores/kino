@@ -1423,63 +1423,67 @@ where
         let arrive = ("ruler-lock-in", (beat_t * 1000.0).round().max(0.0) as usize);
         if matte {
             // A locked beat is its mark on the guide line: no pill, the ruler gives the time.
-            lane = lane.child(crate::motion::entrance(
+            lane = lane.child(
+                crate::motion::entrance(
+                    arrive,
+                    div()
+                        .id(("ruler-lock-pill", bidx))
+                        .absolute()
+                        .left(px(left))
+                        .top(px(36.0))
+                        .w(px(lock_w))
+                        .h(px(14.0))
+                        .bg(panel_fill(theme))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(lock_clamp_mark(theme.ok, true)),
+                )
+                .rise(0.0)
+                .duration(crate::motion::MotionSpec::ITEM_ENTER),
+            );
+            continue;
+        }
+        lane = lane.child(
+            crate::motion::entrance(
                 arrive,
                 div()
                     .id(("ruler-lock-pill", bidx))
                     .absolute()
                     .left(px(left))
-                    .top(px(36.0))
+                    .top(px(33.0))
                     .w(px(lock_w))
-                    .h(px(14.0))
-                    .bg(panel_fill(theme))
+                    .h(px(20.0))
+                    .rounded(px(999.0))
+                    .bg(if dark {
+                        hexa(0x0e3328e6)
+                    } else {
+                        hex(0xd9f5ea)
+                    })
+                    .border_1()
+                    .border_color(if dark {
+                        hexa(0x5ce8b9aa)
+                    } else {
+                        hexa(0x13885c88)
+                    })
                     .flex()
+                    .flex_row()
                     .items_center()
                     .justify_center()
-                    .child(lock_clamp_mark(theme.ok, true)),
+                    .gap(px(3.0))
+                    .font_family(fonts.display.clone())
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(if dark { hex(0xebfff8) } else { hex(0x0b5c3e) })
+                    .child(lock_clamp_mark(
+                        if dark { hex(0xebfff8) } else { hex(0x0b5c3e) },
+                        true,
+                    ))
+                    .child(format_short_time(beat_t)),
             )
             .rise(0.0)
-            .duration(crate::motion::MotionSpec::ITEM_ENTER));
-            continue;
-        }
-        lane = lane.child(crate::motion::entrance(
-            arrive,
-            div()
-                .id(("ruler-lock-pill", bidx))
-                .absolute()
-                .left(px(left))
-                .top(px(33.0))
-                .w(px(lock_w))
-                .h(px(20.0))
-                .rounded(px(999.0))
-                .bg(if dark {
-                    hexa(0x0e3328e6)
-                } else {
-                    hex(0xd9f5ea)
-                })
-                .border_1()
-                .border_color(if dark {
-                    hexa(0x5ce8b9aa)
-                } else {
-                    hexa(0x13885c88)
-                })
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap(px(3.0))
-                .font_family(fonts.display.clone())
-                .text_size(px(9.5))
-                .font_weight(FontWeight::BOLD)
-                .text_color(if dark { hex(0xebfff8) } else { hex(0x0b5c3e) })
-                .child(lock_clamp_mark(
-                    if dark { hex(0xebfff8) } else { hex(0x0b5c3e) },
-                    true,
-                ))
-                .child(format_short_time(beat_t)),
-        )
-        .rise(0.0)
-        .duration(crate::motion::MotionSpec::ITEM_ENTER));
+            .duration(crate::motion::MotionSpec::ITEM_ENTER),
+        );
     }
 
     if let Some((span_left, span_w)) = decision_span {
@@ -1530,7 +1534,10 @@ where
                 })
                 .when(matte, |d| d.text_color(theme.accent))
                 .child(crate::components::control_wash(999.0, !matte, theme))
-                .child(crate::motion::text_swap("timeline-new-words", format!("{unread} new")))
+                .child(crate::motion::text_swap(
+                    "timeline-new-words",
+                    format!("{unread} new"),
+                ))
         },
     ));
 
@@ -1631,37 +1638,41 @@ where
         let on_fit = on_event;
         let pan_step = (state.project.duration_secs / (zoom.max(1.0) as f64) * 0.35).max(0.25);
         let theme = *theme;
-        corner = corner.child(crate::motion::presence("timeline-pan-row", zoomed, move |t| {
-            let theme = &theme;
-            div()
-                .h(px(20.0 * t))
-                .mt(px(-4.0 * (1.0 - t)))
-                .when(t < 1.0, |el| el.overflow_hidden().opacity(t))
-                .flex()
-                .flex_row()
-                .gap(px(2.0))
-                .child(
-                    ruler_button("timeline-pan-left", "‹", 18.0, theme).on_click(
-                        move |_, window, cx| {
-                            on_pan_l(TimelineEvent::PanBy(-pan_step), window, cx);
-                        },
-                    ),
-                )
-                .child(
-                    ruler_button("timeline-zoom-fit", "Fit", 26.0, theme).on_click(
-                        move |_, window, cx| {
-                            on_fit(TimelineEvent::ZoomFit, window, cx);
-                        },
-                    ),
-                )
-                .child(
-                    ruler_button("timeline-pan-right", "›", 18.0, theme).on_click(
-                        move |_, window, cx| {
-                            on_pan_r(TimelineEvent::PanBy(pan_step), window, cx);
-                        },
-                    ),
-                )
-        }));
+        corner = corner.child(crate::motion::presence(
+            "timeline-pan-row",
+            zoomed,
+            move |t| {
+                let theme = &theme;
+                div()
+                    .h(px(20.0 * t))
+                    .mt(px(-4.0 * (1.0 - t)))
+                    .when(t < 1.0, |el| el.overflow_hidden().opacity(t))
+                    .flex()
+                    .flex_row()
+                    .gap(px(2.0))
+                    .child(
+                        ruler_button("timeline-pan-left", "‹", 18.0, theme).on_click(
+                            move |_, window, cx| {
+                                on_pan_l(TimelineEvent::PanBy(-pan_step), window, cx);
+                            },
+                        ),
+                    )
+                    .child(
+                        ruler_button("timeline-zoom-fit", "Fit", 26.0, theme).on_click(
+                            move |_, window, cx| {
+                                on_fit(TimelineEvent::ZoomFit, window, cx);
+                            },
+                        ),
+                    )
+                    .child(
+                        ruler_button("timeline-pan-right", "›", 18.0, theme).on_click(
+                            move |_, window, cx| {
+                                on_pan_r(TimelineEvent::PanBy(pan_step), window, cx);
+                            },
+                        ),
+                    )
+            },
+        ));
     }
 
     div()
@@ -1766,45 +1777,45 @@ where
                 SharedString::from(format!("shot-strip-sel-{}", shot.id)),
                 selected,
                 move |sel| {
-                let theme = &theme;
-                div()
-                    .id(SharedString::from(format!("shot-strip-{shot_id}")))
-                    .w(px(seg_w))
-                    .h(px(24.0))
-                    .px(px(8.0))
-                    .rounded(px(7.0))
-                    .relative()
-                    .when(sel > 0.001 && !matte, |el| {
-                        el.border_1().border_color(fade(theme.sapphire_rim, sel))
-                    })
-                    .when(sel > 0.001 && matte, |el| {
-                        el.rounded(px(5.0)).bg(theme.fg0.opacity(0.15 * sel))
-                    })
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| {
-                        on_shot(TimelineEvent::SelectShot(idx), window, cx);
-                        on_shot(TimelineEvent::SeekTo(shot_start.min(duration)), window, cx);
-                    })
-                    .child(optical_surface_backdrop(clip_mat, 7.0, theme))
-                    .child(crate::components::control_wash(7.0, true, theme))
-                    .child(
-                        div()
-                            .w_full()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(px(11.0))
-                            .font_weight(if selected {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(mix(theme.fg_mid, theme.fg0, sel))
-                            .child(title),
-                    )
+                    let theme = &theme;
+                    div()
+                        .id(SharedString::from(format!("shot-strip-{shot_id}")))
+                        .w(px(seg_w))
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .rounded(px(7.0))
+                        .relative()
+                        .when(sel > 0.001 && !matte, |el| {
+                            el.border_1().border_color(fade(theme.sapphire_rim, sel))
+                        })
+                        .when(sel > 0.001 && matte, |el| {
+                            el.rounded(px(5.0)).bg(theme.fg0.opacity(0.15 * sel))
+                        })
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            on_shot(TimelineEvent::SelectShot(idx), window, cx);
+                            on_shot(TimelineEvent::SeekTo(shot_start.min(duration)), window, cx);
+                        })
+                        .child(optical_surface_backdrop(clip_mat, 7.0, theme))
+                        .child(crate::components::control_wash(7.0, true, theme))
+                        .child(
+                            div()
+                                .w_full()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_size(px(11.0))
+                                .font_weight(if selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(mix(theme.fg_mid, theme.fg0, sel))
+                                .child(title),
+                        )
                 },
             ));
         }

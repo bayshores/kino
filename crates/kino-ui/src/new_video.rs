@@ -665,31 +665,33 @@ pub fn render_new_video_with_motion(
                 .top(px(top_limit))
                 .flex()
                 .justify_center()
-                .child(entrance(
-                    "nv-unlock-in",
-                    div()
-                        .id("nv-unlock-banner")
-                        .relative()
-                        .h(px(32.0))
-                        .px(px(14.0))
-                        .rounded(px(999.0))
-                        .flex()
-                        .items_center()
-                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.ink)
-                        .cursor_pointer()
-                        .on_click(move |_, _, _| {
-                            if let Some(h) = &cb {
-                                h(StageEvent::DismissUnlockBanner);
-                            }
-                        })
-                        .child(optical_surface_backdrop(chip_mat, 999.0, theme))
-                        .child(crate::components::control_wash(999.0, true, theme))
-                        .child(banner.clone()),
-                )
-                .duration(MotionSpec::ITEM_ENTER)
-                .rise(MotionSpec::ITEM_RISE_PX)),
+                .child(
+                    entrance(
+                        "nv-unlock-in",
+                        div()
+                            .id("nv-unlock-banner")
+                            .relative()
+                            .h(px(32.0))
+                            .px(px(14.0))
+                            .rounded(px(999.0))
+                            .flex()
+                            .items_center()
+                            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.ink)
+                            .cursor_pointer()
+                            .on_click(move |_, _, _| {
+                                if let Some(h) = &cb {
+                                    h(StageEvent::DismissUnlockBanner);
+                                }
+                            })
+                            .child(optical_surface_backdrop(chip_mat, 999.0, theme))
+                            .child(crate::components::control_wash(999.0, true, theme))
+                            .child(banner.clone()),
+                    )
+                    .duration(MotionSpec::ITEM_ENTER)
+                    .rise(MotionSpec::ITEM_RISE_PX),
+                ),
         );
     }
 
@@ -703,17 +705,21 @@ pub fn render_new_video_with_motion(
         fonts,
         on_event,
     );
-    root = root.child(presence("home-vault-pill", !state.home_vault_open, move |t| {
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom(px(vault_bottom))
-            .flex()
-            .justify_center()
-            .when(t < 1.0, |el| el.opacity(t))
-            .child(pill)
-    }));
+    root = root.child(presence(
+        "home-vault-pill",
+        !state.home_vault_open,
+        move |t| {
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(vault_bottom))
+                .flex()
+                .justify_center()
+                .when(t < 1.0, |el| el.opacity(t))
+                .child(pill)
+        },
+    ));
 
     // Format, frame rate and agent pickers drop from the prompt card's control row, under the
     // control that opened them. On a window too short for that they open above the card.
@@ -1131,9 +1137,17 @@ fn picked_fill(
         );
     }
     if t > 0.0 {
-        layer = layer.child(div().absolute().inset_0().opacity(t).child(
-            optical_surface_backdrop(OpticalMaterial::AuroFlow(CrystalTone::Sapphire), radius, &theme),
-        ));
+        layer = layer.child(
+            div()
+                .absolute()
+                .inset_0()
+                .opacity(t)
+                .child(optical_surface_backdrop(
+                    OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
+                    radius,
+                    &theme,
+                )),
+        );
     }
     layer
 }
@@ -1334,9 +1348,14 @@ fn fps_pill(
     let cb = on_event.cloned();
     let active = state.new_video_popover == NewVideoPopover::Fps;
     let words = format!("{} fps", state.new_video_fps);
-    card_chip("nv-fps-pill", active, popover_t, palette, theme, move |_| {
-        vec![text_swap("nv-fps-words", words).into_any_element()]
-    })
+    card_chip(
+        "nv-fps-pill",
+        active,
+        popover_t,
+        palette,
+        theme,
+        move |_| vec![text_swap("nv-fps-words", words).into_any_element()],
+    )
     .on_click(move |_, _, _| {
         if let Some(h) = &cb {
             h(StageEvent::ToggleNewVideoPopover(NewVideoPopover::Fps));
@@ -1575,34 +1594,36 @@ fn attachments_row(
         let cb = on_event.cloned();
         // Each chip fades and rises in once, when its file is added.
         let arrival = ElementId::Name(SharedString::from(format!("nv-att-in-{name}")));
-        row = row.child(entrance(
-            arrival,
-            div()
-                .id(ElementId::Name(SharedString::from(format!("nv-att-{idx}"))))
-                .h(px(28.0))
-                .px(px(10.0))
-                .rounded(px(999.0))
-                .bg(palette.pill_bg)
-                .border_1()
-                .border_color(palette.pill_border)
-                .text_color(palette.ink)
-                .text_size(px(11.5))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .cursor_pointer()
-                .child(palette.wash(999.0))
-                .on_click(move |_, _, _| {
-                    if let Some(h) = &cb {
-                        h(StageEvent::RemoveAttachment(idx));
-                    }
-                })
-                .child(name.clone())
-                .child(div().text_color(palette.ink_muted).child("×")),
-        )
-        .duration(MotionSpec::ITEM_ENTER)
-        .rise(MotionSpec::ITEM_RISE_PX));
+        row = row.child(
+            entrance(
+                arrival,
+                div()
+                    .id(ElementId::Name(SharedString::from(format!("nv-att-{idx}"))))
+                    .h(px(28.0))
+                    .px(px(10.0))
+                    .rounded(px(999.0))
+                    .bg(palette.pill_bg)
+                    .border_1()
+                    .border_color(palette.pill_border)
+                    .text_color(palette.ink)
+                    .text_size(px(11.5))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .cursor_pointer()
+                    .child(palette.wash(999.0))
+                    .on_click(move |_, _, _| {
+                        if let Some(h) = &cb {
+                            h(StageEvent::RemoveAttachment(idx));
+                        }
+                    })
+                    .child(name.clone())
+                    .child(div().text_color(palette.ink_muted).child("×")),
+            )
+            .duration(MotionSpec::ITEM_ENTER)
+            .rise(MotionSpec::ITEM_RISE_PX),
+        );
     }
     Some(row)
 }
@@ -1925,13 +1946,11 @@ fn render_active_popover(
                         }
                     });
                 item = picked_option(item, active, true, palette, theme);
-                row = row.child(item.child(option_words(
-                    active,
-                    0.0,
-                    palette,
-                    theme,
-                    move |_| vec![format!("{fps} fps").into_any_element()],
-                )));
+                row = row.child(
+                    item.child(option_words(active, 0.0, palette, theme, move |_| {
+                        vec![format!("{fps} fps").into_any_element()]
+                    })),
+                );
             }
             Some(menu_shell(theme, palette, 18.0).p(px(12.0)).child(row))
         }

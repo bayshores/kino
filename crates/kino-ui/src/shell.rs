@@ -4690,48 +4690,47 @@ impl Render for KinoWorkspaceView {
         } else {
             None
         };
-        let (closing_overlay_el, clear_closing) = if let Some((closing_state, started)) =
-            self.closing_overlay.clone()
-        {
-            let is_dialog = matches!(
-                closing_state,
-                OverlayState::Palette { .. }
-                    | OverlayState::Shortcuts
-                    | OverlayState::Confirm { .. }
-                    | OverlayState::DropTarget
-            );
-            let (motion, done) =
-                sample_overlay_motion(Some(started), true, is_dialog, window, reduce_motion);
-            if done {
-                (None, true)
+        let (closing_overlay_el, clear_closing) =
+            if let Some((closing_state, started)) = self.closing_overlay.clone() {
+                let is_dialog = matches!(
+                    closing_state,
+                    OverlayState::Palette { .. }
+                        | OverlayState::Shortcuts
+                        | OverlayState::Confirm { .. }
+                        | OverlayState::DropTarget
+                );
+                let (motion, done) =
+                    sample_overlay_motion(Some(started), true, is_dialog, window, reduce_motion);
+                if done {
+                    (None, true)
+                } else {
+                    let mut temp_state = self.state.clone();
+                    temp_state.overlay = closing_state;
+                    let rendered = render_overlay_with_fullscreen(
+                        &temp_state,
+                        &theme,
+                        &self.fonts,
+                        viewport_w,
+                        viewport_h,
+                        self.fullscreen,
+                        &self.share_label_draft,
+                        false,
+                        self.palette_selected_index,
+                        motion.offset_y,
+                        move |_, _, _| {},
+                    )
+                    .map(|el| {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .opacity(motion.surface_alpha)
+                            .child(el)
+                    });
+                    (rendered, false)
+                }
             } else {
-                let mut temp_state = self.state.clone();
-                temp_state.overlay = closing_state;
-                let rendered = render_overlay_with_fullscreen(
-                    &temp_state,
-                    &theme,
-                    &self.fonts,
-                    viewport_w,
-                    viewport_h,
-                    self.fullscreen,
-                    &self.share_label_draft,
-                    false,
-                    self.palette_selected_index,
-                    motion.offset_y,
-                    move |_, _, _| {},
-                )
-                .map(|el| {
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .opacity(motion.surface_alpha)
-                        .child(el)
-                });
-                (rendered, false)
-            }
-        } else {
-            (None, false)
-        };
+                (None, false)
+            };
         if clear_closing {
             self.closing_overlay = None;
         }

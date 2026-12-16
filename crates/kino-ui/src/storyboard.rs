@@ -191,20 +191,27 @@ pub fn render_storyboard_with_draft(
             // The picked look eases in and out on each card.
             let (shot, width, theme, fonts) = (shot.clone(), widths[idx], *theme, fonts.clone());
             let select_cb = on_event.cloned();
-            div().w(px(width)).h_full().flex().flex_col().child(
-                crate::motion::tween_on(("board-shot-pick", idx), shot.selected, move |sel| {
-                    render_shot_card(
-                        idx,
-                        &shot,
-                        width,
-                        preview_h,
-                        sel,
-                        &theme,
-                        &fonts,
-                        select_cb.as_ref(),
-                    )
-                }),
-            )
+            div()
+                .w(px(width))
+                .h_full()
+                .flex()
+                .flex_col()
+                .child(crate::motion::tween_on(
+                    ("board-shot-pick", idx),
+                    shot.selected,
+                    move |sel| {
+                        render_shot_card(
+                            idx,
+                            &shot,
+                            width,
+                            preview_h,
+                            sel,
+                            &theme,
+                            &fonts,
+                            select_cb.as_ref(),
+                        )
+                    },
+                ))
         }));
 
     let note_bar = render_inline_shot_note(

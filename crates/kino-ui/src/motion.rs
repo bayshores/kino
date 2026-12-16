@@ -2324,16 +2324,15 @@ impl Element for HoverTween {
         element.paint(window, cx);
         let Some(global_id) = global_id else { return };
         let hovered = hitbox.is_hovered(window);
-        let changed =
-            window.with_element_state(global_id, |state: Option<HoverTweenState>, _| {
-                let mut state = state.unwrap_or(HoverTweenState {
-                    amount: AnimatedFloat::settled(0.0, MotionSpec::HOVER_IN),
-                    hovered: false,
-                });
-                let changed = state.hovered != hovered;
-                state.hovered = hovered;
-                (changed, state)
+        let changed = window.with_element_state(global_id, |state: Option<HoverTweenState>, _| {
+            let mut state = state.unwrap_or(HoverTweenState {
+                amount: AnimatedFloat::settled(0.0, MotionSpec::HOVER_IN),
+                hovered: false,
             });
+            let changed = state.hovered != hovered;
+            state.hovered = hovered;
+            (changed, state)
+        });
         let view = window.current_view();
         if changed {
             cx.notify(view);
@@ -2499,7 +2498,10 @@ pub fn fade_progress(started_at: Instant, now: Instant, duration: Duration) -> (
     if elapsed >= duration || duration.is_zero() {
         return (1.0, false);
     }
-    (EASE_OUT.sample(elapsed.as_secs_f32() / duration.as_secs_f32()), true)
+    (
+        EASE_OUT.sample(elapsed.as_secs_f32() / duration.as_secs_f32()),
+        true,
+    )
 }
 
 impl<K: Clone + PartialEq + 'static> Element for KeyFade<K> {
@@ -2647,11 +2649,13 @@ impl<T: Clone + 'static> Element for PresenceKeep<T> {
         // The value to draw: the current one, or the last one while the content leaves.
         // Content that arrives after the first frame eases in from nothing.
         let (kept, seen_before) = match global_id {
-            Some(global_id) => window.with_element_state(global_id, |last: Option<Option<T>>, _| {
-                let seen_before = last.is_some();
-                let kept = current.or(last.flatten());
-                ((kept.clone(), seen_before), kept)
-            }),
+            Some(global_id) => {
+                window.with_element_state(global_id, |last: Option<Option<T>>, _| {
+                    let seen_before = last.is_some();
+                    let kept = current.or(last.flatten());
+                    ((kept.clone(), seen_before), kept)
+                })
+            }
             None => (current, false),
         };
         let build = self.build.take().expect("laid out once");

@@ -522,7 +522,8 @@ where
                 10.0,
                 theme,
             );
-            let hover_wash = (!selected).then(|| crate::components::control_wash(10.0, false, theme));
+            let hover_wash =
+                (!selected).then(|| crate::components::control_wash(10.0, false, theme));
             let surface = crate::components::surface_wash(10.0, theme);
             let quiet_keys = cmd
                 .keys

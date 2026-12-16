@@ -143,8 +143,20 @@ pub fn render_reference(
             if t <= 0.0 || t >= 1.0 {
                 return mark.child(play_prism_mark(ink, t >= 1.0));
             }
-            mark.child(div().absolute().inset_0().opacity(1.0 - t).child(play_prism_mark(ink, false)))
-                .child(div().absolute().inset_0().opacity(t).child(play_prism_mark(ink, true)))
+            mark.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(1.0 - t)
+                    .child(play_prism_mark(ink, false)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(t)
+                    .child(play_prism_mark(ink, true)),
+            )
         })
     })
     .on_click(move |_ev, _window, _cx| {
@@ -414,18 +426,14 @@ fn render_waveform_panel(
                         .text_color(theme.fg0)
                         .child(format_short_time(reference.playhead_secs)),
                 )
-                .child(
-                    div()
-                        .text_color(theme.fg1)
-                        .child(crate::motion::text_swap(
-                            "ref-beats-marked",
-                            if reference.beat_markers.is_empty() {
-                                String::new()
-                            } else {
-                                format!("{} beats marked", reference.beat_markers.len())
-                            },
-                        )),
-                )
+                .child(div().text_color(theme.fg1).child(crate::motion::text_swap(
+                    "ref-beats-marked",
+                    if reference.beat_markers.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{} beats marked", reference.beat_markers.len())
+                    },
+                )))
                 .child(
                     div()
                         .text_color(theme.fg1)

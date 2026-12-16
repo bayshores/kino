@@ -644,7 +644,10 @@ mod tests {
     fn caret_fades_in_pulses_then_rests() {
         let ms = Duration::from_millis;
         assert_eq!(caret_pulse(ms(0), ms(0)), (0.0, CaretWake::Frame));
-        assert_eq!(caret_pulse(ms(200), ms(200)), (1.0, CaretWake::After(ms(250))));
+        assert_eq!(
+            caret_pulse(ms(200), ms(200)),
+            (1.0, CaretWake::After(ms(250)))
+        );
         assert_eq!(caret_pulse(ms(700), ms(700)).0, CaretPulse::LOW);
         assert_eq!(caret_pulse(ms(950), ms(950)).1, CaretWake::Frame);
         let idle = CaretPulse::cycle() * CaretPulse::CYCLES;

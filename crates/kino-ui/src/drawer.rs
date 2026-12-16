@@ -132,13 +132,7 @@ where
         shell = shell.child(
             crate::motion::entrance(
                 SharedString::from(format!("needs-you-{}", first_need.id)),
-                render_needs_you_card(
-                    first_need,
-                    state.needs_items.len(),
-                    theme,
-                    fonts,
-                    on_event,
-                ),
+                render_needs_you_card(first_need, state.needs_items.len(), theme, fonts, on_event),
             )
             .duration(crate::motion::MotionSpec::ITEM_ENTER)
             .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
@@ -546,7 +540,11 @@ where
     let show_status = state.held || any_working;
     // The status chip fades in and out, and its words cross-fade between Working and Paused.
     // The gap after it travels with it, so an empty slot adds no space.
-    let status_gap = if state.locked_beats.is_empty() { 0.0 } else { row_gap };
+    let status_gap = if state.locked_beats.is_empty() {
+        0.0
+    } else {
+        row_gap
+    };
     let status_chip = note_chip(0, theme, fonts)
         .when(matte, |d| d.text_color(theme.fg_mid))
         .mr(px(status_gap))
@@ -557,11 +555,16 @@ where
         .flex_row()
         .items_center()
         .gap(px(row_gap))
-        .child(div().flex().mr(px(-status_gap)).child(crate::motion::presence(
-            "chat-status",
-            show_status,
-            move |t| status_chip.opacity(t),
-        )));
+        .child(
+            div()
+                .flex()
+                .mr(px(-status_gap))
+                .child(crate::motion::presence(
+                    "chat-status",
+                    show_status,
+                    move |t| status_chip.opacity(t),
+                )),
+        );
     if !state.locked_beats.is_empty() {
         let sea_fg = if matte {
             theme.ok
@@ -611,11 +614,9 @@ where
         .child("Stop");
     let stop_gap = if show_filter { 4.0 } else { 0.0 };
     let stop_chip = stop_chip.ml(px(stop_gap));
-    header_right = header_right.child(div().flex().ml(px(-stop_gap)).child(crate::motion::presence(
-        "chat-stop",
-        any_working,
-        move |t| stop_chip.opacity(t),
-    )));
+    header_right = header_right.child(div().flex().ml(px(-stop_gap)).child(
+        crate::motion::presence("chat-stop", any_working, move |t| stop_chip.opacity(t)),
+    ));
 
     let header_has_content =
         show_status || show_filter || any_working || !state.locked_beats.is_empty();

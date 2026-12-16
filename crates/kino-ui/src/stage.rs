@@ -450,13 +450,12 @@ pub fn render_live_stage(
     }
 
     // Kept in the tree while hidden so the caption can ease in and out.
-    let caption = (options.show_voice_caption && !state.voice.headline.is_empty()).then(|| {
-        VoiceCaption {
+    let caption =
+        (options.show_voice_caption && !state.voice.headline.is_empty()).then(|| VoiceCaption {
             headline: state.voice.headline.clone().into(),
             working: state.voice.working,
             held: state.held,
-        }
-    });
+        });
     panel = panel.child(crate::motion::presence_keep(
         "voice-caption",
         caption,
@@ -951,32 +950,32 @@ fn render_pinned_notes_overlay(
             ("stage-pin-in", note_idx),
             pin,
             move |(idx, text), t| {
-            let theme = &theme;
-            div()
-                .id(("stage-pin", idx))
-                .absolute()
-                .left(px(left_px))
-                .top(px(top_px))
-                .when(t < 1.0, |el| el.opacity(t))
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(999.0))
-                .relative()
-                .shadow(optical_drop_shadows(
-                    OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
-                    false,
-                    theme,
-                ))
-                .text_color(theme.sapphire_ink)
-                .font_family(ui_sans)
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(optical_surface_backdrop(
-                    OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
-                    999.0,
-                    theme,
-                ))
-                .child(format!("{} {}", idx + 1, text))
+                let theme = &theme;
+                div()
+                    .id(("stage-pin", idx))
+                    .absolute()
+                    .left(px(left_px))
+                    .top(px(top_px))
+                    .when(t < 1.0, |el| el.opacity(t))
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(999.0))
+                    .relative()
+                    .shadow(optical_drop_shadows(
+                        OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
+                        false,
+                        theme,
+                    ))
+                    .text_color(theme.sapphire_ink)
+                    .font_family(ui_sans)
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(optical_surface_backdrop(
+                        OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
+                        999.0,
+                        theme,
+                    ))
+                    .child(format!("{} {}", idx + 1, text))
             },
         ));
     }
@@ -1510,22 +1509,26 @@ pub fn render_stage_transport_with_options(
     let kind = trailing.as_ref().map(|_| trailing_kind(state));
     let ghost_theme = *theme;
     // New buttons fade in; buttons that go away fade out as a quiet copy.
-    bar = bar.child(crate::motion::key_fade("voice-trailing", kind, move |old, _, t| {
-        match (trailing, old.flatten()) {
-            (Some(trailing), _) => div()
-                .flex_shrink_0()
-                .opacity(t)
-                .child(trailing)
-                .into_any_element(),
-            (None, Some(old)) if t < 1.0 => div()
-                .flex_shrink_0()
-                .opacity(1.0 - t)
-                .child(trailing_ghost(old, &ghost_theme))
-                .into_any_element(),
-            // Out of the flow, so the bar's gap does not count it.
-            _ => div().absolute().into_any_element(),
-        }
-    }));
+    bar = bar.child(crate::motion::key_fade(
+        "voice-trailing",
+        kind,
+        move |old, _, t| {
+            match (trailing, old.flatten()) {
+                (Some(trailing), _) => div()
+                    .flex_shrink_0()
+                    .opacity(t)
+                    .child(trailing)
+                    .into_any_element(),
+                (None, Some(old)) if t < 1.0 => div()
+                    .flex_shrink_0()
+                    .opacity(1.0 - t)
+                    .child(trailing_ghost(old, &ghost_theme))
+                    .into_any_element(),
+                // Out of the flow, so the bar's gap does not count it.
+                _ => div().absolute().into_any_element(),
+            }
+        },
+    ));
 
     bar.child(
         div()
@@ -1664,10 +1667,18 @@ fn trailing_ghost(kind: TrailingKind, theme: &KinoTheme) -> AnyElement {
             .flex_row()
             .items_center()
             .gap(px(Geometry::GAP))
-            .child(crystal_button("voice-ghost", "Undo", CrystalTone::Amber, h, theme))
+            .child(crystal_button(
+                "voice-ghost",
+                "Undo",
+                CrystalTone::Amber,
+                h,
+                theme,
+            ))
             .child(compact_button("voice-ghost-cancel", "Cancel", false, theme))
             .into_any_element(),
-        TrailingKind::Undo => compact_button("voice-ghost", "Undo", false, theme).into_any_element(),
+        TrailingKind::Undo => {
+            compact_button("voice-ghost", "Undo", false, theme).into_any_element()
+        }
     }
 }
 
