@@ -2923,7 +2923,9 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
     await browser.key("+");
     await browser.waitFor(`!!document.querySelector('.pane.is-zoomed[data-pane="1"]')`, { what: "the stage zoomed" });
     await browser.waitFor(`(() => { const frame = ${exactFrame}; return frame && new URL(frame.src, location.href).searchParams.get("w") === "1920"; })()`, { what: "the 1920-wide exact frame of the zoomed stage" });
-    const stage = await browser.evaluate(stageBox);
+    // The stage's room grows with the zoom at once (CSS); the stage is sized to it a frame or two
+    // later (the room is measured, then the stage drawn), so wait until it fills the room.
+    const stage = await browser.waitFor(`(() => { const box = ${stageBox}; const room = ${q(".stage-wrap")}.getBoundingClientRect(); return box.height >= room.height - 2 || box.width >= room.width - 2 ? box : null; })()`, { what: "the stage filling the zoomed room" });
     const room = await browser.evaluate(`(() => { const box = ${q(".stage-wrap")}.getBoundingClientRect(); return { top: box.top, height: box.height }; })()`);
     assert.ok(stage.width * 2 * stage.height * 2 > 2 * 1280 * 720, `the stage is ${stage.width}×${stage.height} CSS pixels at 2×`);
     // The stage in a window 180 pixels shorter, for the resize while playing (at 800 high the
