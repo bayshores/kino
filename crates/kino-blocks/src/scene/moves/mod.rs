@@ -3,10 +3,12 @@
 //! `fields` reads what each move is called and takes from `data/moves.json`, `runner` times a move,
 //! `making` and `stage` put what it makes in the scene, `kit`, `ink`, `subject` and `text` are what
 //! moves build with, and every other file holds the moves of one family.
+pub mod accent;
 pub mod backdrop;
 pub mod breakup;
 pub mod build_in;
 pub mod camera;
+pub mod carry;
 pub mod composite;
 pub mod crop;
 pub mod cursor;
@@ -69,6 +71,9 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "energy-aura" => energy::ENERGY_AURA,
         "hue-cycle" => hue_cycle::HUE_CYCLE,
         "impact-accent" => impact::IMPACT_ACCENT,
+        "carry" => carry::CARRY,
+        "accent-hit" => accent::ACCENT_HIT,
+        "light-sweep" => accent::LIGHT_SWEEP,
         "light-shape" => light::LIGHT_SHAPE,
         "overexpose" => light::OVEREXPOSE,
         "draw-on" => lines::DRAW_ON,
