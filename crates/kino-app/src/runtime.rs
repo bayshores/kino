@@ -34,6 +34,16 @@ impl DesktopRuntime {
 
     /// Opens `AgentService` using an explicit `ServiceConfig` (useful for offline tests).
     pub fn start_with_config(config: ServiceConfig) -> Result<Self, String> {
+        Self::start_inner(config, true)
+    }
+
+    /// Opens the workspace for an offscreen check (`--snapshot --drive --data-dir`): no local
+    /// server, so the address file of a kino that is already open stays untouched.
+    pub fn start_offscreen(data_dir: PathBuf) -> Result<Self, String> {
+        Self::start_inner(ServiceConfig::new(data_dir), false)
+    }
+
+    fn start_inner(config: ServiceConfig, serve: bool) -> Result<Self, String> {
         let service = Arc::new(
             AgentService::open(config)
                 .map_err(|err| format!("open kino workspace failed: {err}"))?,
@@ -55,15 +65,19 @@ impl DesktopRuntime {
             ..ServerOptions::default()
         };
 
-        let server = match tokio_rt.block_on(kino_server::spawn_server(
-            Arc::clone(&service),
-            server_cfg,
-            server_opts,
-        )) {
-            Ok(running) => Some(running),
-            Err(err) => {
-                eprintln!("kino-app: local loopback server warning: {err}");
-                None
+        let server = if !serve {
+            None
+        } else {
+            match tokio_rt.block_on(kino_server::spawn_server(
+                Arc::clone(&service),
+                server_cfg,
+                server_opts,
+            )) {
+                Ok(running) => Some(running),
+                Err(err) => {
+                    eprintln!("kino-app: local loopback server warning: {err}");
+                    None
+                }
             }
         };
 

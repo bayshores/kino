@@ -17,10 +17,10 @@ use kino_blocks::safe_area;
 use kino_render_gpu::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer, write_still_image};
 use kino_render_gpu::look::{
     BoardRowInput, CheckProxyManager, ComparisonPair, CropRect, LookCanvas, LookTile,
-    POSTER_CACHE_BYTES, POSTER_SAMPLES, PosterGenerator, ReviewEntry, SHEET_FRAMES, STRIP_TILES,
-    TILE_LONG_EDGE, VERSUS_EDGE, ZOOM_EDGE, ZoomGridSpec, build_review_thumb, changed_pixels,
-    compose_board_image, compose_review_pages, compose_sheet, compose_strip, compose_zoom,
-    even_times, middle_times, render_single_frame, sheet_times, tile_size,
+    POSTER_CACHE_BYTES, POSTER_SAMPLES, POSTER_WIDTH, PosterGenerator, ReviewEntry, SHEET_FRAMES,
+    STRIP_TILES, TILE_LONG_EDGE, VERSUS_EDGE, ZOOM_EDGE, ZoomGridSpec, build_review_thumb,
+    changed_pixels, compose_board_image, compose_review_pages, compose_sheet, compose_strip,
+    compose_zoom, even_times, middle_times, render_single_frame, sheet_times, tile_size,
 };
 use kino_render_gpu::shot_detect::{ShotDetectionOptions, StreamingShotDetector};
 use kino_render_gpu::{
@@ -199,6 +199,64 @@ fn render_times(
         frames.push(fallback.render_frame(t, w, h)?);
     }
     Ok((frames, w, h, false))
+}
+
+/// The picture of a video in the app's videos list: one 320 px JPEG per project revision in
+/// the posters cache (16 MiB, oldest files deleted first). The cached file is returned when
+/// it exists, so only the first request for a revision renders. The render runs on its own
+/// low-priority thread, because the list asks in the background while the person looks at
+/// it. `None`: the project has no scene, or every sampled frame is blank.
+pub async fn list_poster(
+    svc: &AgentService,
+    project_id: &str,
+) -> Result<Option<PathBuf>, AgentError> {
+    // The cache file name keeps 80 characters: a longer id could share a file with another.
+    if project_id.len() > 60 {
+        return Ok(None);
+    }
+    let entry = svc
+        .store()
+        .get_project_readonly(project_id)
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
+    let pruner = CachePruner::new(&svc.config().data_dir);
+    let generator = PosterGenerator::new(pruner.posters_dir(), POSTER_CACHE_BYTES);
+    let key = format!("list-r{}-{project_id}", entry.revision);
+    let cached = generator.poster_path(&key);
+    if std::fs::metadata(&cached).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        return Ok(Some(cached));
+    }
+    let doc = Arc::clone(&entry.document);
+    let Some(scene) = doc.scenes.first().cloned() else {
+        return Ok(None);
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("kino-list-poster".to_string())
+        .spawn(move || {
+            lower_thread_priority();
+            let times = middle_times(scene.duration.max(0.1), POSTER_SAMPLES);
+            let made = render_times(&doc, &scene, &times, POSTER_WIDTH, false)
+                .and_then(|(frames, ..)| {
+                    let candidates: Vec<(f64, RgbaFrameBuffer)> =
+                        times.iter().copied().zip(frames).collect();
+                    generator.make_from_frames(&key, &candidates)
+                })
+                .map_err(AgentError::from);
+            let _ = tx.send(made);
+        })
+        .map_err(|e| AgentError::Internal(format!("poster thread failed to start: {e}")))?;
+    rx.await
+        .map_err(|e| AgentError::Internal(format!("poster worker failed: {e}")))?
+}
+
+/// Background pictures must not compete with the preview or an export for the fast cores.
+fn lower_thread_priority() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: changes the scheduling class of the calling thread only.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
 }
 
 fn cache_png(

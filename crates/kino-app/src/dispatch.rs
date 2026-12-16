@@ -59,6 +59,8 @@ pub struct SnapshotOptions {
     pub fixture: Option<String>,
     /// Interaction script to play before saving frames (`--drive <file>`).
     pub drive: Option<PathBuf>,
+    /// With `--drive`: play the script on this workspace folder's real videos, not a fixture.
+    pub data_dir: Option<PathBuf>,
 }
 
 /// Options parsed for interactive GUI desktop launch.
@@ -201,6 +203,7 @@ fn parse_snapshot_args(args: &[String]) -> Result<SnapshotOptions, String> {
     let mut height = 800.0_f32;
     let mut fixture: Option<String> = None;
     let mut drive: Option<PathBuf> = None;
+    let mut data_dir: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -265,6 +268,12 @@ fn parse_snapshot_args(args: &[String]) -> Result<SnapshotOptions, String> {
                 .ok_or_else(|| "Missing file after --drive".to_string())?;
             drive = Some(PathBuf::from(val));
             i += 2;
+        } else if arg == "--data-dir" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "Missing folder after --data-dir".to_string())?;
+            data_dir = Some(PathBuf::from(val));
+            i += 2;
         } else {
             return Err(format!("Unknown snapshot option \"{arg}\""));
         }
@@ -279,6 +288,7 @@ fn parse_snapshot_args(args: &[String]) -> Result<SnapshotOptions, String> {
         height,
         fixture,
         drive,
+        data_dir,
     })
 }
 
@@ -354,6 +364,7 @@ mod tests {
                 height: 800.0,
                 fixture: None,
                 drive: None,
+                data_dir: None,
             })
         );
     }

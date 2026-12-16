@@ -376,6 +376,13 @@ pub enum LiveEvent {
         message: String,
     },
     ErrorFlash(String),
+    /// The picture for a video in the videos list is ready (`path` is `None` when it has no
+    /// picture: every sampled frame was blank, or it could not be made).
+    ListPoster {
+        project_id: String,
+        rev: u64,
+        path: Option<PathBuf>,
+    },
 }
 
 /// Lightweight persisted UI preference file (`<data_dir>/agent/ui-prefs.json`) for fields
@@ -603,6 +610,30 @@ impl LiveDesktopBridge {
     /// Sends a `UiCommand` to the background Tokio bridge (non-blocking, safe on GPUI main thread).
     pub fn send(&self, cmd: UiCommand) {
         let _ = self.cmd_tx.send(cmd);
+    }
+
+    /// Asks for the picture of one video in the videos list. It runs beside the command
+    /// queue, so a slow render never holds up a click; the answer is `LiveEvent::ListPoster`.
+    /// The shell sends one request at a time, for videos on screen only.
+    pub fn request_list_poster(&self, project_id: String, rev: u64) {
+        let service = Arc::clone(&self.service);
+        let queue = Arc::clone(&self.event_rx);
+        let notify = self.notify_tx.clone();
+        self.rt.spawn(async move {
+            let path = kino_agent::look::list_poster(&service, &project_id)
+                .await
+                .ok()
+                .flatten();
+            push_event(
+                &queue,
+                &notify,
+                LiveEvent::ListPoster {
+                    project_id,
+                    rev,
+                    path,
+                },
+            );
+        });
     }
 
     /// Drains all pending `LiveEvent`s accumulated since the last UI wake.
@@ -1695,13 +1726,9 @@ async fn handle_ui_command(
                 Some(&settings.stage_theme_id),
             );
             match (save_dashboard, save_theme) {
+                // No toast on success: the changed setting on screen is the confirmation.
                 (Ok(_), Ok(())) => {
                     emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash("Saved settings.".to_string()),
-                    );
                 }
                 (Err(err), _) => {
                     push_event(
@@ -2343,7 +2370,7 @@ async fn build_workspace_snapshot_inner(
             fps: 30,
             duration_secs: 1.0,
             rev: summary.revision,
-            updated_label: format_iso_short(&summary.updated_at),
+            updated_label: friendly_updated_label(&summary.updated_at, now_epoch_ms() / 1000),
             aspect_label: "16:9 1080p".to_string(),
             trashed: false,
         };
@@ -2385,7 +2412,7 @@ async fn build_workspace_snapshot_inner(
             fps: 30,
             duration_secs: 1.0,
             rev: summary.revision,
-            updated_label: format_iso_short(&summary.updated_at),
+            updated_label: friendly_updated_label(&summary.updated_at, now_epoch_ms() / 1000),
             aspect_label: "16:9 1080p".to_string(),
             trashed: true,
         });
@@ -4105,13 +4132,50 @@ fn format_iso_hhmm(iso: &str) -> String {
     iso.chars().take(16).collect()
 }
 
-fn format_iso_short(iso: &str) -> String {
-    if iso.len() >= 10 {
-        iso[..10].to_string()
-    } else if iso.is_empty() {
-        "Just now".to_string()
-    } else {
-        iso.to_string()
+/// Seconds since 1970 for a UTC timestamp such as `2026-12-11T15:27:03.120Z`.
+fn iso_epoch_secs(iso: &str) -> Option<u64> {
+    let num = |range: std::ops::Range<usize>| iso.get(range)?.parse::<i64>().ok();
+    let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (hour, minute, second) = (
+        num(11..13).unwrap_or(0),
+        num(14..16).unwrap_or(0),
+        num(17..19).unwrap_or(0),
+    );
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second).ok()
+}
+
+/// When a video last changed, in words ("Just now", "3 hours ago", "Yesterday", "2 weeks
+/// ago"). The videos list sorts by these, so every label is one `updated_recency_secs` reads.
+fn friendly_updated_label(iso: &str, now_secs: u64) -> String {
+    let Some(then) = iso_epoch_secs(iso) else {
+        return "Just now".to_string();
+    };
+    let count = |n: u64, unit: &str| {
+        if n == 1 {
+            format!("1 {unit} ago")
+        } else {
+            format!("{n} {unit}s ago")
+        }
+    };
+    match now_secs.saturating_sub(then) {
+        0..=59 => "Just now".to_string(),
+        age @ 60..=3_599 => format!("{} min ago", age / 60),
+        age @ 3_600..=86_399 => count(age / 3_600, "hour"),
+        86_400..=172_799 => "Yesterday".to_string(),
+        age @ 172_800..=604_799 => count(age / 86_400, "day"),
+        age @ 604_800..=2_591_999 => count(age / 604_800, "week"),
+        age @ 2_592_000..=31_535_999 => count(age / 2_592_000, "month"),
+        age => count(age / 31_536_000, "year"),
     }
 }
 
@@ -4234,6 +4298,22 @@ mod tests {
             let _ = tokio::time::timeout(Duration::from_millis(150), wake.recv()).await;
         }
         panic!("timed out waiting for matching WorkspaceSynced event");
+    }
+
+    #[test]
+    fn updated_labels_are_relative_words() {
+        let now = iso_epoch_secs("2026-12-15T12:00:00.000Z").unwrap();
+        assert_eq!(iso_epoch_secs("1970-01-02T00:00:01Z"), Some(86_401));
+        let label = |iso: &str| friendly_updated_label(iso, now);
+        assert_eq!(label("2026-12-15T11:59:30.000Z"), "Just now");
+        assert_eq!(label("2026-12-15T11:15:00.000Z"), "45 min ago");
+        assert_eq!(label("2026-12-15T09:00:00.000Z"), "3 hours ago");
+        assert_eq!(label("2026-12-14T10:00:00.000Z"), "Yesterday");
+        assert_eq!(label("2026-12-11T12:00:00.000Z"), "4 days ago");
+        assert_eq!(label("2026-11-30T12:00:00.000Z"), "2 weeks ago");
+        assert_eq!(label("2026-09-01T12:00:00.000Z"), "3 months ago");
+        assert_eq!(label("2025-06-01T12:00:00.000Z"), "1 year ago");
+        assert_eq!(label("not a date"), "Just now");
     }
 
     #[test]

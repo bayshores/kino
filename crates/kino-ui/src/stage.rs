@@ -502,12 +502,47 @@ pub fn render_live_stage(
     panel.child(bar_slot).into_any_element()
 }
 
-/// The agent's current line as a small glass caption in the stage's top-left corner.
+/// The agent's current line in the stage's top-left corner: plain text on a flat dark block
+/// with the working meter in the matte look, a glass caption in the glass look.
 fn render_voice_caption(state: &AppState, theme: &KinoTheme, stage_w: f32, inset: f32) -> Div {
     let mat = OpticalMaterial::LiquidGlass {
         sheet: false,
         over_stage: true,
     };
+    if crate::theme::matte_look() {
+        let mut line = div()
+            .absolute()
+            .left(px(inset))
+            .top(px(inset))
+            .max_w(px((stage_w * 0.62).max(180.0)))
+            .h(px(26.0))
+            .px(px(9.0))
+            .rounded(px(6.0))
+            .bg(hexa(0x00000099))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0));
+        if state.voice.working {
+            let mode = if state.held {
+                crate::components::MeterMode::Paused
+            } else {
+                crate::components::MeterMode::Working
+            };
+            line = line.child(crate::components::status_meter(mode, hex(0xf3f5f9)));
+        }
+        return line.child(
+            div()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(hexa(0xf3f5f9d9))
+                .child(state.voice.headline.clone()),
+        );
+    }
     let mut chip = div()
         .absolute()
         .left(px(inset))

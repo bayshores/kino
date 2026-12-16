@@ -138,6 +138,8 @@ pub struct KinoWorkspaceView {
     /// Steps the working meter in Director notes (see `sync_meter_ticker`).
     meter_task: Option<Task<()>>,
     meter_live: bool,
+    /// A video picture is being made for the videos list (one at a time).
+    poster_job_running: bool,
     ambient_task: Option<Task<()>>,
     bridge_task: Option<Task<()>>,
     _signal_task: Task<()>,
@@ -268,6 +270,7 @@ impl KinoWorkspaceView {
             ambient_player: None,
             ambient_theme_id: None,
             playback_task: None,
+            poster_job_running: false,
             ambient_task: None,
             bridge_task: None,
             _signal_task: signal_task,
@@ -570,6 +573,16 @@ impl KinoWorkspaceView {
                 }
                 LiveEvent::StatusFlash(msg) => {
                     self.state.status_flash = Some(msg);
+                }
+                LiveEvent::ListPoster {
+                    project_id,
+                    rev,
+                    path,
+                } => {
+                    self.poster_job_running = false;
+                    for image in crate::projects::store_poster(&project_id, rev, path.as_deref()) {
+                        cx.drop_image(image, None);
+                    }
                 }
                 LiveEvent::RenderProgress(render) => {
                     self.state.voice.active_render = Some(render);
@@ -4254,14 +4267,14 @@ impl KinoWorkspaceView {
     /// faded. An expired message is cleared, so the same text can show again later.
     /// The working meter in Director notes steps a few times a second. Nothing else moves on
     /// an otherwise still screen, so this redraws the workspace at that low rate, and only
-    /// while the meter is on screen and moving: an agent is working and not paused, the notes
-    /// panel is open, the window is the active one, and Reduce Motion is off.
+    /// while the meter is on screen and moving: an agent is working and not paused, a project
+    /// is on screen (the meter is in the notes panel, or in the stage caption when that panel
+    /// is closed), the window is the active one, and Reduce Motion is off.
     fn sync_meter_ticker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let working =
             self.state.voice.working || self.state.crew.iter().any(|member| member.working);
         self.meter_live = working
             && !self.state.held
-            && self.state.drawer_open
             && self.state.screen == AppScreen::YourVideo
             && self.state.stage_mode != StageMode::NewVideo
             && !self.state.settings.reduce_motion
@@ -4288,6 +4301,20 @@ impl KinoWorkspaceView {
                 }
             }
         }));
+    }
+
+    /// Asks the engine for the picture of the first video drawn in this pass that has none.
+    /// One request at a time, and only for videos on screen: the list of wanted pictures is
+    /// filled while the videos page and Home's dock are drawn, and emptied here.
+    fn request_wanted_poster(&mut self) {
+        let wanted = crate::projects::take_wanted_poster();
+        if self.poster_job_running {
+            return;
+        }
+        if let (Some((project_id, rev)), Some(bridge)) = (wanted, &self.live_bridge) {
+            bridge.request_list_poster(project_id, rev);
+            self.poster_job_running = true;
+        }
     }
 
     fn sample_status_toast(&mut self, window: &mut Window) -> Option<(String, f32)> {
@@ -4679,6 +4706,8 @@ impl Render for KinoWorkspaceView {
         } else {
             root = root.child(topbar).child(body);
         }
+
+        self.request_wanted_poster();
 
         if let Some((text, alpha)) = toast {
             let on_home = self.state.screen == AppScreen::YourVideo

@@ -880,6 +880,19 @@ mod tests {
             )
             .await;
         assert!(lk.is_ok() || matches!(lk, Err(AgentError::Render(_))));
+
+        // The videos page asks for one small picture per video: kept on disk per revision, so
+        // the second ask returns the same file without rendering again.
+        match look::list_poster(&svc, &pid).await {
+            Ok(Some(path)) => {
+                assert!(path.starts_with(ws.dir.join("cache").join("posters")));
+                assert!(std::fs::metadata(&path).is_ok_and(|m| m.len() > 0));
+                let again = look::list_poster(&svc, &pid).await.expect("kept poster");
+                assert_eq!(again, Some(path));
+            }
+            Ok(None) | Err(AgentError::Render(_)) => {}
+            Err(err) => panic!("list poster: {err}"),
+        }
     }
 
     #[tokio::test]

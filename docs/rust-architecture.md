@@ -99,6 +99,8 @@ Inside `kino.app/Contents/MacOS/kino` (built by `kino-app`), a single dispatcher
    `scroll x y dx dy`, `keys cmd-k`, `type text`, `wait ms`, `shot name`,
    `strip name frames every_ms`), coordinates in points. `strip` saves timed frames, which is
    how hover, press and transition motion is checked.
+   Add `--data-dir <folder>` to play the script on that folder's real videos through the engine
+   link (no local server is started, so an open kino is not disturbed); without it a fixture is used.
 
 ## Consolidated 1 + 1 + 3 desktop UX
 

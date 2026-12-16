@@ -157,13 +157,40 @@ fn run_drive(opts: &SnapshotOptions, script_path: &std::path::Path) {
         .into_iter()
         .next()
         .unwrap_or(ThemeMode::Dark);
-    let mut state = build_fixture(opts.fixture.as_deref().unwrap_or("populated"));
+    // With --data-dir the script plays on that folder's real videos through the engine link.
+    let runtime = opts
+        .data_dir
+        .clone()
+        .map(|dir| DesktopRuntime::start_offscreen(dir).unwrap_or_else(|err| fail(err)));
+    let (mut state, active_doc) = match &runtime {
+        Some(rt) => rt.build_initial_state(Default::default(), Some(theme_mode)),
+        None => (
+            build_fixture(opts.fixture.as_deref().unwrap_or("populated")),
+            None,
+        ),
+    };
     state.settings.theme_mode = theme_mode;
     state.settings.theme_preference = match theme_mode {
         ThemeMode::Dark => ThemePreference::Dark,
         ThemeMode::Light => ThemePreference::Light,
     };
-    match kino_ui::drive_workspace(state, opts.width, opts.height, &steps, &opts.output) {
+    let bridge = runtime.as_ref().map(|rt| rt.live_bridge.clone());
+    let played = kino_ui::drive_workspace_with(
+        state,
+        opts.width,
+        opts.height,
+        &steps,
+        &opts.output,
+        move |view, cx| {
+            if let Some(doc) = active_doc {
+                view.set_active_document(doc);
+            }
+            if let Some(bridge) = bridge {
+                view.attach_live_bridge(bridge, cx);
+            }
+        },
+    );
+    match played {
         Ok(files) => println!(
             "drive saved {} frames in {}",
             files.len(),

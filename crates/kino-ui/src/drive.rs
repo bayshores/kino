@@ -94,6 +94,19 @@ pub fn drive_workspace(
     steps: &[DriveStep],
     out_dir: &Path,
 ) -> Result<Vec<String>, String> {
+    drive_workspace_with(state, width, height, steps, out_dir, |_, _| {})
+}
+
+/// The same, with a step that prepares the view before the first frame (for example attaching
+/// the engine link, so the script plays on a real workspace folder).
+pub fn drive_workspace_with(
+    state: AppState,
+    width: f32,
+    height: f32,
+    steps: &[DriveStep],
+    out_dir: &Path,
+    prepare: impl FnOnce(&mut KinoWorkspaceView, &mut gpui::Context<KinoWorkspaceView>) + 'static,
+) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(out_dir).map_err(|err| format!("create output folder: {err}"))?;
     let text_system = gpui_platform::current_platform(true).text_system();
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
@@ -104,7 +117,9 @@ pub fn drive_workspace(
             let fonts = register_bundled_fonts(cx);
             cx.new(|cx| {
                 register_workspace_keybindings(cx);
-                KinoWorkspaceView::new(state, fonts, None, cx)
+                let mut view = KinoWorkspaceView::new(state, fonts, None, cx);
+                prepare(&mut view, cx);
+                view
             })
         })
         .map_err(|err| format!("open headless window: {err}"))?

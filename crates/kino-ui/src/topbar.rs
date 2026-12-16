@@ -376,10 +376,14 @@ fn render_context_switcher<F>(
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let bg = if active {
-        palette.active_bg
-    } else {
+    let matte = crate::theme::matte_look();
+    let bg = if !active {
         hsla(0.0, 0.0, 0.0, 0.0)
+    } else if matte {
+        // Matte look: the open menu's button is a quiet neutral block, not a blue pill.
+        palette.fg0.opacity(0.10)
+    } else {
+        palette.active_bg
     };
 
     div()
@@ -387,7 +391,7 @@ where
         .h(px(28.0))
         .max_w(px(max_w))
         .px(px(9.0))
-        .rounded(px(999.0))
+        .rounded(px(if matte { 7.0 } else { 999.0 }))
         .flex()
         .flex_row()
         .items_center()
@@ -612,27 +616,32 @@ where
             .child(settings_sliders_mark(palette.fg0));
     }
 
+    // Home over its photo looks the same in the dark and the light theme, so the theme
+    // button is left out there: a button that changes nothing on screen reads as broken.
+    let show_theme = !palette.over_stage;
     palette
         .pod(theme)
-        .w(px(UTILITY_POD_W))
+        .w(px(if show_theme { UTILITY_POD_W } else { POD_H }))
         .px(px(5.0))
         .gap(px(4.0))
         .justify_center()
         .flex_shrink_0()
-        .child(
-            div()
-                .id("topbar-theme")
-                .w(px(28.0))
-                .h(px(28.0))
-                .rounded(px(999.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .child(palette.wash(999.0))
-                .on_click(move |_, window, cx| on_theme(TopbarEvent::ToggleTheme, window, cx))
-                .child(theme_half_mark(palette.fg0)),
-        )
+        .when(show_theme, |pod| {
+            pod.child(
+                div()
+                    .id("topbar-theme")
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .rounded(px(999.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(palette.wash(999.0))
+                    .on_click(move |_, window, cx| on_theme(TopbarEvent::ToggleTheme, window, cx))
+                    .child(theme_half_mark(palette.fg0)),
+            )
+        })
         .child(settings_btn)
 }
 

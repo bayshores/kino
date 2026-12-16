@@ -50,7 +50,7 @@ pub use decision::{render_decision, render_decision_with_focus};
 pub use drawer::{
     DrawerEvent, DrawerInputState, render_drawer, render_drawer_rail, render_drawer_with,
 };
-pub use drive::{DriveStep, drive_workspace, parse_drive_script};
+pub use drive::{DriveStep, drive_workspace, drive_workspace_with, parse_drive_script};
 pub use input::{
     ActiveTextField, TextKeyOutcome, apply_key_down, input_border_color, render_editable_line,
     render_editable_multiline, text_caret,

@@ -226,7 +226,7 @@ pub fn locate_stage_theme_loop_path(theme_id: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-fn decode_poster_image(path: &Path) -> Option<Arc<RenderImage>> {
+pub(crate) fn decode_poster_image(path: &Path) -> Option<Arc<RenderImage>> {
     let bytes = fs::read(path).ok()?;
     let format = match path
         .extension()
@@ -529,6 +529,33 @@ pub fn render_new_video_with_motion(
     let group_top = top_limit + ((room - group_h) * 0.4).max(0.0);
     let composer_top = group_top + if show_hero { hero_h + hero_gap } else { 0.0 };
 
+    // A soft dark band behind the prompt and the starters: bright streaks in a photo must
+    // not cross the words. It fades to nothing above and below, so it has no edge.
+    if has_backdrop {
+        let band_top = composer_top - 70.0;
+        let band_h = below_h + 140.0;
+        let dark = hexa(0x05070c8c);
+        let clear = hexa(0x05070c00);
+        let half = |top: f32, from: Hsla, to: Hsla| {
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(top))
+                .h(px(band_h * 0.5))
+                .bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(from, 0.0),
+                    linear_color_stop(to, 1.0),
+                ))
+        };
+        root = root.child(half(band_top, clear, dark)).child(half(
+            band_top + band_h * 0.5,
+            dark,
+            clear,
+        ));
+    }
+
     let mut group = div()
         .absolute()
         .left(px(pad_x))
@@ -774,30 +801,50 @@ fn render_vault_pull_pill(
     };
 
     let fh = (pill_h - 24.0).clamp(22.0, 36.0);
-    let frame = |left: f32, inset: f32, fill: Hsla, rim: Hsla| {
+    // The three frames show the newest videos' real pictures (front: the newest). A frame
+    // with no picture yet, or no video behind it, stays a plain block.
+    let newest = crate::projects::newest_videos(state, 3);
+    let frame = |left: f32, inset: f32, fill: Hsla, rim: Hsla, slot: usize| {
+        let (w, h) = ((fh - inset * 2.0) * 1.5, fh - inset * 2.0);
+        let radius = if matte { 4.0 } else { 7.0 };
+        let picture = newest
+            .get(slot)
+            .and_then(|video| crate::projects::poster_on_screen(video));
         div()
             .absolute()
             .left(px(left))
             .top(px(inset))
-            .w(px((fh - inset * 2.0) * 1.5))
-            .h(px(fh - inset * 2.0))
-            .rounded(px(if matte { 4.0 } else { 7.0 }))
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(radius))
             .bg(fill)
             .border_1()
             .border_color(rim)
+            .when_some(picture, |el, image| {
+                el.bg(hex(0x0c0c0d)).child(
+                    img(image)
+                        .size_full()
+                        .rounded(px(radius))
+                        .object_fit(ObjectFit::Cover),
+                )
+            })
     };
     let stepped_frames = div()
         .w(px(fh * 1.5 + 40.0))
         .h(px(fh))
         .relative()
         .flex_shrink_0()
-        .child(frame(0.0, 4.0, back_fill, rim_back))
-        .child(frame(18.0, 2.0, mid_fill, rim_mid))
-        .child(frame(40.0, 0.0, front_bot, rim_front).bg(linear_gradient(
-            160.0,
-            linear_color_stop(front_top, 0.0),
-            linear_color_stop(front_bot, 1.0),
-        )));
+        .child(frame(0.0, 4.0, back_fill, rim_back, 2))
+        .child(frame(18.0, 2.0, mid_fill, rim_mid, 1))
+        .child(
+            frame(40.0, 0.0, front_bot, rim_front, 0).when(newest.is_empty(), |el| {
+                el.bg(linear_gradient(
+                    160.0,
+                    linear_color_stop(front_top, 0.0),
+                    linear_color_stop(front_bot, 1.0),
+                ))
+            }),
+        );
 
     div()
         .id("home-vault-pull-pill")
@@ -1263,12 +1310,19 @@ fn start_video_button(
         .font_weight(FontWeight::BOLD)
         .text_color(ink)
         .whitespace_nowrap();
-    btn = if matte {
-        btn.bg(if enabled {
-            palette.ink
-        } else {
-            palette.ink.opacity(0.09)
-        })
+    btn = if matte && enabled {
+        btn.bg(palette.ink)
+    } else if matte {
+        // Not ready: the prompt card's own solid surface, so the photo never shows through
+        // the label.
+        btn.child(optical_surface_backdrop(
+            OpticalMaterial::LiquidGlass {
+                sheet: true,
+                over_stage: palette.over_stage,
+            },
+            radius,
+            theme,
+        ))
     } else {
         btn.child(optical_surface_backdrop(start_mat, radius, theme))
     };

@@ -2583,6 +2583,11 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   used longest ago deleted first), loaded only for cards on screen; a project with neither stays a plain tile. A
   video's frame is one of 5 across its middle third, nearest the median brightness and color, never a near-black
   or near-white one, so a fade or a flash is not the poster. Evidence: `backend/posters.test.mjs`.
+- **Video card pictures in the native app**: Test-verified and seen offscreen on a real workspace folder. The
+  videos page and the Home dock show a 320 px picture per video (5 frames across the middle, the same pick as
+  above), made once a revision in cache/posters, one at a time at low priority, only for cards on screen, 96 kept
+  in memory. Gap: the native renderer draws no text or footage layers yet, so those are missing from the picture.
+  Evidence: `crates/kino-agent/src/lib.rs` (`all_ten_verbs_dispatch_cleanly`).
 - **Log rows merge only when they say the same**: Test-verified. Calls in a row merge into one counted row only
   when their verb, words, why and result match; three song moves of one edit verb stay three rows. Evidence:
   `frontend/dashboardAgentView.test.js`.

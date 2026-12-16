@@ -1,12 +1,18 @@
 //! "Your videos": the panel that rises over Home, and the same panel as its own screen.
 //!
-//! One rounded panel holds the title, a name filter, the Mine / Trash switch, New video and a
-//! grid of video cards. The open video's card carries the blue rim and its actions; other cards
-//! show their actions when the pointer is over them.
+//! The page holds the title, a name filter, the Mine / Trash switch, New video and a grid of
+//! video cards. A card shows a real frame of its video (made in the background for the cards
+//! on screen), its name, when it changed and its length; Copy and Trash take the place of
+//! that line while the pointer is over the card.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+use std::sync::Arc;
 
 use gpui::{
-    App, Div, FontWeight, Hsla, SharedString, Stateful, Window, div, linear_color_stop,
-    linear_gradient, prelude::*, px,
+    App, Div, FontWeight, Hsla, ObjectFit, RenderImage, ScrollHandle, SharedString, Stateful,
+    Window, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 
 use crate::components::{
@@ -103,6 +109,131 @@ where
         )
 }
 
+/// Most video pictures kept in memory at once (each is 320 px wide, about 230 KB).
+const POSTER_MEMORY_LIMIT: usize = 96;
+
+/// Pictures of videos, keyed by project id. Each entry remembers which revision it shows; a
+/// revision with no picture (every frame blank) is remembered too, so it is not asked for
+/// again. The oldest entry is dropped past `POSTER_MEMORY_LIMIT`.
+#[derive(Default)]
+struct PosterMemory {
+    entries: HashMap<String, (u64, Option<Arc<RenderImage>>)>,
+    order: VecDeque<String>,
+    /// Videos drawn in the last pass whose current revision has no picture yet.
+    wanted: Vec<(String, u64)>,
+}
+
+thread_local! {
+    static POSTERS: RefCell<PosterMemory> = RefCell::new(PosterMemory::default());
+    /// Scroll position of the videos grid: tells which cards are on screen.
+    static VAULT_SCROLL: ScrollHandle = ScrollHandle::new();
+}
+
+/// The picture kept for a video, of any revision: an older picture stays up until the new
+/// one is made.
+pub fn cached_poster(project_id: &str) -> Option<Arc<RenderImage>> {
+    POSTERS.with(|m| {
+        m.borrow()
+            .entries
+            .get(project_id)
+            .and_then(|(_, image)| image.clone())
+    })
+}
+
+/// The picture for a video that is being drawn on screen. If none is kept for its current
+/// revision, the video joins the wanted list that `take_wanted_poster` hands to the shell.
+pub fn poster_on_screen(project: &ProjectMeta) -> Option<Arc<RenderImage>> {
+    POSTERS.with(|m| {
+        let mut memory = m.borrow_mut();
+        let kept = memory.entries.get(&project.id).cloned();
+        let current = kept.as_ref().is_some_and(|(rev, _)| *rev == project.rev);
+        if !current && !memory.wanted.iter().any(|(id, _)| id == &project.id) {
+            memory.wanted.push((project.id.clone(), project.rev));
+        }
+        kept.and_then(|(_, image)| image)
+    })
+}
+
+/// The first video on screen that still needs a picture. Clears the list, which the next
+/// drawing pass fills again, so only videos the person can see are ever asked for.
+pub fn take_wanted_poster() -> Option<(String, u64)> {
+    POSTERS.with(|m| {
+        let mut memory = m.borrow_mut();
+        let first = memory.wanted.first().cloned();
+        memory.wanted.clear();
+        first
+    })
+}
+
+/// Keeps the picture at `path` for a video revision (`None`: there is no picture for it).
+/// Returns the images that left memory, for the caller to release from the window's atlas.
+pub fn store_poster(project_id: &str, rev: u64, path: Option<&Path>) -> Vec<Arc<RenderImage>> {
+    let decoded = path.and_then(crate::new_video::decode_poster_image);
+    POSTERS.with(|m| {
+        let mut memory = m.borrow_mut();
+        let mut released = Vec::new();
+        let previous = memory
+            .entries
+            .remove(project_id)
+            .and_then(|(_, image)| image);
+        let image = match (decoded, previous) {
+            (Some(new), old) => {
+                released.extend(old);
+                Some(new)
+            }
+            // No new picture: keep showing the older one.
+            (None, old) => old,
+        };
+        memory.entries.insert(project_id.to_string(), (rev, image));
+        memory.order.retain(|id| id != project_id);
+        memory.order.push_back(project_id.to_string());
+        while memory.order.len() > POSTER_MEMORY_LIMIT {
+            if let Some(oldest) = memory.order.pop_front()
+                && let Some((_, Some(image))) = memory.entries.remove(&oldest)
+            {
+                released.push(image);
+            }
+        }
+        released
+    })
+}
+
+/// Videos of the Mine list, newest first: the open one, then by how recently each changed.
+pub fn newest_videos(state: &AppState, count: usize) -> Vec<&ProjectMeta> {
+    let mut mine: Vec<&ProjectMeta> = state
+        .projects
+        .iter()
+        .filter(|p| !p.trashed && !is_test_project(p))
+        .collect();
+    sort_videos(&mut mine, &state.project.id);
+    mine.truncate(count);
+    mine
+}
+
+/// Projects made by kino's own checks, kept out of the Mine list.
+fn is_test_project(p: &ProjectMeta) -> bool {
+    let low = p.title.trim().to_ascii_lowercase();
+    low == "verification"
+        || low.ends_with(" verification")
+        || low == "motion study"
+        || low.contains("smoke")
+        || low.contains("fixture")
+}
+
+fn sort_videos(videos: &mut [&ProjectMeta], open_id: &str) {
+    videos.sort_by(|a, b| {
+        let a_curr = !a.trashed && a.id == open_id;
+        let b_curr = !b.trashed && b.id == open_id;
+        b_curr
+            .cmp(&a_curr)
+            .then_with(|| {
+                updated_recency_secs(&a.updated_label).cmp(&updated_recency_secs(&b.updated_label))
+            })
+            .then_with(|| b.rev.cmp(&a.rev))
+            .then_with(|| a.title.cmp(&b.title))
+    });
+}
+
 /// Side margin of the videos panel: 44 px on a wide window, the page margin on a narrow one.
 fn vault_margin(window_w: f32) -> f32 {
     if window_w >= 1100.0 {
@@ -178,7 +309,11 @@ where
 
     // High-opacity frosted backdrop scrim tied to `vault_t` so hero SVG & bottom dock fade out
     // completely as the Vault rises (zero ghosting in both Dark and Light modes).
+    // Matte look: the videos take the whole window as a page in the window color, so there
+    // is no boxed sheet, shadow or haze over the photo.
+    let matte = crate::theme::matte_look();
     let scrim_color = match theme.mode {
+        _ if matte => theme.bg0.opacity(t),
         ThemeMode::Dark => hexa(0x05070ce6).opacity(t),
         ThemeMode::Light => hexa(0xe8ecf4eb).opacity(t),
     };
@@ -208,7 +343,9 @@ where
                 .w(px(sheet_w))
                 .h(px(sheet_h))
                 .mt(px(rise_px))
-                .shadow(optical_drop_shadows(sheet_mat, true, theme))
+                .when(!matte, |el| {
+                    el.shadow(optical_drop_shadows(sheet_mat, true, theme))
+                })
                 .opacity(t)
                 .on_click(|_, _, cx| {
                     cx.stop_propagation();
@@ -304,15 +441,6 @@ where
     let showing_trash = filter == ProjectsFilter::Trash;
     let query = state.projects_query.trim().to_ascii_lowercase();
 
-    let is_test_project = |p: &ProjectMeta| {
-        let low = p.title.trim().to_ascii_lowercase();
-        low == "verification"
-            || low.ends_with(" verification")
-            || low == "motion study"
-            || low.contains("smoke")
-            || low.contains("fixture")
-    };
-
     let test_count = state
         .projects
         .iter()
@@ -330,17 +458,7 @@ where
         .filter(|p| query.is_empty() || p.title.to_ascii_lowercase().contains(&query))
         .collect();
 
-    visible.sort_by(|a, b| {
-        let a_curr = !a.trashed && a.id == state.project.id;
-        let b_curr = !b.trashed && b.id == state.project.id;
-        b_curr
-            .cmp(&a_curr)
-            .then_with(|| {
-                updated_recency_secs(&a.updated_label).cmp(&updated_recency_secs(&b.updated_label))
-            })
-            .then_with(|| b.rev.cmp(&a.rev))
-            .then_with(|| a.title.cmp(&b.title))
-    });
+    sort_videos(&mut visible, &state.project.id);
 
     let on_mine = on_event.clone();
     let on_tests = on_event.clone();
@@ -469,10 +587,15 @@ where
         heading_group = heading_group.child(
             div()
                 .id("projects-close-vault")
+                .relative()
                 .h(px(32.0))
                 .pl(px(10.0))
                 .pr(px(13.0))
-                .rounded(px(999.0))
+                .rounded(px(if crate::theme::matte_look() {
+                    7.0
+                } else {
+                    999.0
+                }))
                 .bg(chip_fill)
                 .border_1()
                 .border_color(chip_rim)
@@ -490,7 +613,7 @@ where
                     on_close(ProjectsEvent::CloseVault, window, cx);
                 })
                 .child(chevron_down_mark(chip_ink))
-                .child("Back to stage"),
+                .child("Close"),
         );
     }
 
@@ -531,12 +654,24 @@ where
     let card_w = (container_w - gutter * 2.0 - card_gap * (cols as f32 - 1.0)) / cols as f32;
     let poster_h = (card_w * 0.54).clamp(150.0, 224.0);
 
+    // Rows on screen (one more above and below) ask for their pictures; the rest wait.
+    let scroll = VAULT_SCROLL.with(|handle| handle.clone());
+    let scroll_top = -f32::from(scroll.offset().y);
+    let view_h = match f32::from(scroll.bounds().size.height) {
+        h if h > 1.0 => h,
+        _ => 900.0,
+    };
+    let row_h = poster_h + CARD_FOOTER_H + card_gap;
+
     let body = if visible.is_empty() {
         render_empty_state(showing_trash, theme, fonts, on_event)
     } else {
         let mut grid = div().w_full().flex().flex_col().gap(px(card_gap));
         let mut card_index = 0usize;
-        for chunk in visible.chunks(cols) {
+        for (row_index, chunk) in visible.chunks(cols).enumerate() {
+            let row_top = row_index as f32 * row_h;
+            let on_screen =
+                row_top + row_h * 2.0 >= scroll_top && row_top <= scroll_top + view_h + row_h;
             let mut row = div()
                 .w_full()
                 .flex()
@@ -554,6 +689,7 @@ where
                         render_project_card(
                             project,
                             is_current,
+                            on_screen,
                             poster_h,
                             theme,
                             fonts,
@@ -588,6 +724,7 @@ where
                 .min_h(px(0.0))
                 .w_full()
                 .overflow_y_scroll()
+                .track_scroll(&scroll)
                 .px(px(gutter))
                 .pb(px(28.0))
                 .child(body),
@@ -681,9 +818,57 @@ fn cinema_poster_palette(id: &str, is_current: bool) -> (Hsla, Hsla, Hsla) {
 
 /// One video card: poster on top, then the name, when it was last edited, and its actions.
 /// The poster is a soft gradient with the video's shape drawn in it (no frame is cached yet).
+/// Height of a card under its picture (name, date line and spacing), for working out which
+/// rows are on screen.
+const CARD_FOOTER_H: f32 = 72.0;
+
+/// Matte look: the picture block of a card. A real frame of the video when one is kept
+/// (landscape fills the block, portrait and square stand whole in its middle), else a plain
+/// neutral block.
+fn matte_poster(
+    project: &ProjectMeta,
+    picture: Option<Arc<RenderImage>>,
+    poster_h: f32,
+    radius: f32,
+    theme: &KinoTheme,
+) -> Stateful<Div> {
+    let block = div()
+        .id(SharedString::from(format!("proj-poster-{}", project.id)))
+        .w_full()
+        .h(px(poster_h))
+        .rounded(px(radius))
+        .relative()
+        .overflow_hidden()
+        .bg(theme.fg0.opacity(0.06))
+        .flex()
+        .items_center()
+        .justify_center();
+    let Some(image) = picture else {
+        return block;
+    };
+    if project.width > project.height {
+        block.child(
+            img(image)
+                .size_full()
+                .rounded(px(radius))
+                .object_fit(ObjectFit::Cover),
+        )
+    } else {
+        let aspect = project.width.max(1) as f32 / project.height.max(1) as f32;
+        block.child(
+            img(image)
+                .h(px(poster_h))
+                .w(px(poster_h * aspect))
+                .object_fit(ObjectFit::Cover),
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_project_card<F>(
     project: &ProjectMeta,
     is_current: bool,
+    on_screen: bool,
     poster_h: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
@@ -693,7 +878,13 @@ where
     F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let duration_text = format_short_time(project.duration_secs);
-    let meta_text = project.updated_label.clone();
+    let matte = crate::theme::matte_look();
+    // Matte look: the length sits beside the date, so nothing is printed over the picture.
+    let meta_text = if matte {
+        format!("{}  \u{b7}  {}", project.updated_label, duration_text)
+    } else {
+        project.updated_label.clone()
+    };
     let group_name = SharedString::from(format!("proj-card-{}", project.id));
 
     let is_portrait = project.height > project.width;
@@ -711,7 +902,6 @@ where
         sheet: false,
         over_stage: false,
     };
-    let matte = crate::theme::matte_look();
     let clear = gpui::transparent_black();
     let poster_r = if matte { 9.0 } else { 19.0 };
     let card_bg = match theme.mode {
@@ -736,29 +926,16 @@ where
     let on_poster_open = on_event.clone();
     let can_click_open = !project.trashed;
 
-    let poster = div()
-        .id(SharedString::from(format!("proj-poster-{}", project.id)))
-        .w_full()
-        .h(px(poster_h))
-        .rounded_t(px(poster_r))
-        .when(matte, |el| el.rounded(px(poster_r)))
-        .relative()
-        .overflow_hidden()
-        .bg(linear_gradient(
-            155.0,
-            linear_color_stop(grad_top, 0.0),
-            linear_color_stop(grad_bot, 1.0),
-        ))
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(can_click_open, |el| {
+    let poster = if matte {
+        // Only cards on screen ask for a picture to be made.
+        let picture = if on_screen {
+            poster_on_screen(project)
+        } else {
+            cached_poster(&project.id)
+        };
+        matte_poster(project, picture, poster_h, poster_r, theme).when(can_click_open, |el| {
             el.cursor_pointer()
-                .child(if matte {
-                    crate::components::surface_wash(poster_r, theme)
-                } else {
-                    crate::components::surface_wash(19.0, theme).square_bottom()
-                })
+                .child(crate::components::surface_wash(poster_r, theme))
                 .on_click(move |_, window, cx| {
                     on_poster_open(
                         ProjectsEvent::OpenProject(open_poster_id.clone()),
@@ -767,89 +944,122 @@ where
                     );
                 })
         })
-        // Soft diagonal atmospheric cinema light sweep
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded_t(px(poster_r))
-                .bg(linear_gradient(
-                    135.0,
-                    linear_color_stop(aura_tint, 0.0),
-                    linear_color_stop(hexa(0x00000000), 0.72),
-                )),
-        )
-        // Clean framed cinema aspect-ratio viewfinder (zero wireframe skeleton bars)
-        .child(
-            div()
-                .w(px(frame_w))
-                .h(px(frame_h))
-                .rounded(px(if matte { 4.0 } else { 10.0 }))
-                .bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(hexa(0xffffff10), 0.0),
-                    linear_color_stop(
-                        if matte {
-                            hexa(0xffffff10)
-                        } else {
-                            hexa(0x04070d66)
-                        },
-                        1.0,
-                    ),
-                ))
-                .border_1()
-                .border_color(match (matte, is_current) {
-                    (true, _) => clear,
-                    (false, true) => hexa(0x90ceff88),
-                    (false, false) => hexa(0xffffff28),
-                }),
-        )
-        // Bottom gradient fade grounding the poster cleanly into the glass footer
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(px(56.0))
-                .bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(hexa(0x090d1600), 0.0),
-                    linear_color_stop(poster_fade_bottom, 1.0),
-                )),
-        )
-        // Floating top-right mono duration pill
-        .child(
-            div()
-                .absolute()
-                .right(px(12.0))
-                // Matte look: the length is plain text in the poster's corner, not a pill.
-                .when(matte, |el| el.bottom(px(8.0)))
-                .when(!matte, |el| {
-                    el.top(px(12.0))
-                        .px(px(9.0))
-                        .rounded(px(999.0))
-                        .bg(hexa(0x06080dd8))
-                        .border_1()
-                        .border_color(hexa(0xffffff2e))
-                })
-                .h(px(24.0))
-                .flex()
-                .items_center()
-                .font_family(fonts.display.clone())
-                .text_size(px(11.5))
-                .font_weight(if matte {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::BOLD
-                })
-                .text_color(if matte {
-                    hexa(0xffffffb0)
-                } else {
-                    hex(0xf4f7fc)
-                })
-                .child(duration_text),
-        );
+    } else {
+        div()
+            .id(SharedString::from(format!("proj-poster-{}", project.id)))
+            .w_full()
+            .h(px(poster_h))
+            .rounded_t(px(poster_r))
+            .when(matte, |el| el.rounded(px(poster_r)))
+            .relative()
+            .overflow_hidden()
+            .bg(linear_gradient(
+                155.0,
+                linear_color_stop(grad_top, 0.0),
+                linear_color_stop(grad_bot, 1.0),
+            ))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(can_click_open, |el| {
+                el.cursor_pointer()
+                    .child(if matte {
+                        crate::components::surface_wash(poster_r, theme)
+                    } else {
+                        crate::components::surface_wash(19.0, theme).square_bottom()
+                    })
+                    .on_click(move |_, window, cx| {
+                        on_poster_open(
+                            ProjectsEvent::OpenProject(open_poster_id.clone()),
+                            window,
+                            cx,
+                        );
+                    })
+            })
+            // Soft diagonal atmospheric cinema light sweep
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_t(px(poster_r))
+                    .bg(linear_gradient(
+                        135.0,
+                        linear_color_stop(aura_tint, 0.0),
+                        linear_color_stop(hexa(0x00000000), 0.72),
+                    )),
+            )
+            // Clean framed cinema aspect-ratio viewfinder (zero wireframe skeleton bars)
+            .child(
+                div()
+                    .w(px(frame_w))
+                    .h(px(frame_h))
+                    .rounded(px(if matte { 4.0 } else { 10.0 }))
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(hexa(0xffffff10), 0.0),
+                        linear_color_stop(
+                            if matte {
+                                hexa(0xffffff10)
+                            } else {
+                                hexa(0x04070d66)
+                            },
+                            1.0,
+                        ),
+                    ))
+                    .border_1()
+                    .border_color(match (matte, is_current) {
+                        (true, _) => clear,
+                        (false, true) => hexa(0x90ceff88),
+                        (false, false) => hexa(0xffffff28),
+                    }),
+            )
+            // Bottom gradient fade grounding the poster cleanly into the glass footer
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(56.0))
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(hexa(0x090d1600), 0.0),
+                        linear_color_stop(poster_fade_bottom, 1.0),
+                    )),
+            )
+            // Floating top-right mono duration pill
+            .child(
+                div()
+                    .absolute()
+                    .right(px(12.0))
+                    // Matte look: the length is plain text in the poster's corner, not a pill.
+                    .when(matte, |el| el.bottom(px(8.0)))
+                    .when(!matte, |el| {
+                        el.top(px(12.0))
+                            .px(px(9.0))
+                            .rounded(px(999.0))
+                            .bg(hexa(0x06080dd8))
+                            .border_1()
+                            .border_color(hexa(0xffffff2e))
+                    })
+                    .h(px(24.0))
+                    .flex()
+                    .items_center()
+                    .font_family(fonts.display.clone())
+                    .text_size(px(11.5))
+                    .font_weight(if matte {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::BOLD
+                    })
+                    .text_color(if matte {
+                        hexa(0xffffffb0)
+                    } else {
+                        hex(0xf4f7fc)
+                    })
+                    .child(duration_text),
+            )
+    };
 
     let id = project.id.clone();
     let hover_fg = theme.fg0;
@@ -922,80 +1132,107 @@ where
                 .hover(move |s| s.text_color(hover_fg).bg(hover_bg))
                 .child(label)
         };
-        // The actions sit on the footer's own color, and the title fades out under their
-        // left edge, so a long title is never cut mid-letter or drawn under a label.
-        let footer_solid = match theme.mode {
-            _ if matte => theme.bg0,
-            ThemeMode::Dark => hex(0x080c15),
-            ThemeMode::Light => hex(0xfafafb),
-        };
-        let title_fade = div()
-            .h_full()
-            .w(px(36.0))
-            .bg(linear_gradient(
-                90.0,
-                linear_color_stop(footer_solid.opacity(0.0), 0.0),
-                linear_color_stop(footer_solid, 1.0),
-            ))
-            .opacity(0.0)
-            .group_hover(group_name.clone(), |s| s.opacity(1.0));
-        // Copy and Trash show while the pointer is over the card. Open stays on the open video.
-        let links = div()
-            .h_full()
-            .pl(px(12.0))
-            .bg(footer_solid)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(2.0))
-            .opacity(0.0)
-            .group_hover(group_name.clone(), |s| s.opacity(1.0))
-            .child(
-                quiet_link(format!("proj-dup-{id}"), "Copy").on_click(move |_, window, cx| {
-                    on_dup(ProjectsEvent::DuplicateProject(dup_id.clone()), window, cx);
-                }),
-            )
-            .child(quiet_link(format!("proj-trash-{id}"), "Trash").on_click(
-                move |_, window, cx| {
-                    on_trash(ProjectsEvent::TrashProject(trash_id.clone()), window, cx);
-                },
-            ));
-        let open = div()
-            .h_full()
-            .pl(px(6.0))
-            .bg(footer_solid)
-            .flex()
-            .items_center()
-            .when(!is_current, |el| {
-                el.opacity(0.0)
-                    .group_hover(group_name.clone(), |s| s.opacity(1.0))
-            })
-            .child(
-                crystal_button(
-                    SharedString::from(format!("proj-open-{id}")),
-                    "Open",
-                    CrystalTone::Sapphire,
-                    Geometry::BTN_H,
-                    theme,
-                )
-                .px(px(16.0))
-                .on_click(move |_, window, cx| {
-                    on_open(ProjectsEvent::OpenProject(open_id.clone()), window, cx);
-                }),
-            );
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .right(px(if matte { 0.0 } else { 14.0 }))
-            .flex()
-            .flex_row()
-            .items_center()
-            .child(title_fade)
-            .child(links)
-            .child(open)
+        if matte {
+            // Matte look: Copy and Trash take the place of the date line while the pointer is
+            // over the card, so the name is never covered or cut. A click on the picture opens.
+            div()
+                .absolute()
+                .left(px(-8.0))
+                .bottom(px(12.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .opacity(0.0)
+                .group_hover(group_name.clone(), |s| s.opacity(1.0))
+                .child(quiet_link(format!("proj-dup-{id}"), "Copy").on_click(
+                    move |_, window, cx| {
+                        on_dup(ProjectsEvent::DuplicateProject(dup_id.clone()), window, cx);
+                    },
+                ))
+                .child(quiet_link(format!("proj-trash-{id}"), "Trash").on_click(
+                    move |_, window, cx| {
+                        on_trash(ProjectsEvent::TrashProject(trash_id.clone()), window, cx);
+                    },
+                ))
+        } else {
+            // The actions sit on the footer's own color, and the title fades out under their
+            // left edge, so a long title is never cut mid-letter or drawn under a label.
+            let footer_solid = match theme.mode {
+                _ if matte => theme.bg0,
+                ThemeMode::Dark => hex(0x080c15),
+                ThemeMode::Light => hex(0xfafafb),
+            };
+            let title_fade = div()
+                .h_full()
+                .w(px(36.0))
+                .bg(linear_gradient(
+                    90.0,
+                    linear_color_stop(footer_solid.opacity(0.0), 0.0),
+                    linear_color_stop(footer_solid, 1.0),
+                ))
+                .opacity(0.0)
+                .group_hover(group_name.clone(), |s| s.opacity(1.0));
+            // Copy and Trash show while the pointer is over the card. Open stays on the open video.
+            let links = div()
+                .h_full()
+                .pl(px(12.0))
+                .bg(footer_solid)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .opacity(0.0)
+                .group_hover(group_name.clone(), |s| s.opacity(1.0))
+                .child(quiet_link(format!("proj-dup-{id}"), "Copy").on_click(
+                    move |_, window, cx| {
+                        on_dup(ProjectsEvent::DuplicateProject(dup_id.clone()), window, cx);
+                    },
+                ))
+                .child(quiet_link(format!("proj-trash-{id}"), "Trash").on_click(
+                    move |_, window, cx| {
+                        on_trash(ProjectsEvent::TrashProject(trash_id.clone()), window, cx);
+                    },
+                ));
+            let open = div()
+                .h_full()
+                .pl(px(6.0))
+                .bg(footer_solid)
+                .flex()
+                .items_center()
+                .when(!is_current, |el| {
+                    el.opacity(0.0)
+                        .group_hover(group_name.clone(), |s| s.opacity(1.0))
+                })
+                .child(
+                    crystal_button(
+                        SharedString::from(format!("proj-open-{id}")),
+                        "Open",
+                        CrystalTone::Sapphire,
+                        Geometry::BTN_H,
+                        theme,
+                    )
+                    .px(px(16.0))
+                    .on_click(move |_, window, cx| {
+                        on_open(ProjectsEvent::OpenProject(open_id.clone()), window, cx);
+                    }),
+                );
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(px(if matte { 0.0 } else { 14.0 }))
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(title_fade)
+                .child(links)
+                .child(open)
+        }
     };
 
+    let swap_meta = matte && !project.trashed;
+    let meta_group = group_name.clone();
     div()
         .group(group_name)
         .flex_1()
@@ -1007,8 +1244,8 @@ where
         .border_color(card_border)
         .when(!matte, |el| {
             el.shadow(optical_drop_shadows(card_mat, is_current, theme))
+                .overflow_hidden()
         })
-        .overflow_hidden()
         .flex()
         .flex_col()
         .child(poster)
@@ -1029,7 +1266,7 @@ where
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .when(is_current, |el| el.pr(px(82.0)))
+                        .when(is_current && !matte, |el| el.pr(px(82.0)))
                         .flex()
                         .flex_col()
                         .gap(px(5.0))
@@ -1053,6 +1290,9 @@ where
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
+                                .when(swap_meta, |el| {
+                                    el.group_hover(meta_group, |s| s.opacity(0.0))
+                                })
                                 .child(meta_text),
                         ),
                 )
@@ -1063,6 +1303,18 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn poster_memory_keeps_a_limited_number_of_videos() {
+        for n in 0..POSTER_MEMORY_LIMIT + 10 {
+            store_poster(&format!("video-{n}"), 1, None);
+        }
+        let kept = POSTERS.with(|m| m.borrow().entries.len());
+        assert_eq!(kept, POSTER_MEMORY_LIMIT);
+        // The oldest were forgotten, the newest are known.
+        assert!(POSTERS.with(|m| !m.borrow().entries.contains_key("video-0")));
+        assert!(POSTERS.with(|m| m.borrow().entries.contains_key("video-100")));
+    }
 
     #[test]
     fn recency_parser_orders_human_timestamps_chronologically() {
