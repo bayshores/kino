@@ -171,6 +171,8 @@ pub struct KinoWorkspaceView {
     timeline_height_anim: AnimatedFloat,
     /// The zoom the timeline is drawn at. It glides to `timeline_zoom`, so a zoom is not a jump.
     timeline_zoom_anim: AnimatedFloat,
+    /// How open the side panel under the stage is in a narrow window (0 to 1); set on first use.
+    stacked_drawer_anim: Option<AnimatedFloat>,
     vault_anim: AnimatedFloat,
     redo_popover_anim: AnimatedFloat,
     new_video_popover_anim: AnimatedFloat,
@@ -317,6 +319,7 @@ impl KinoWorkspaceView {
                 MotionSpec::PANEL_GLIDE,
             ),
             timeline_zoom_anim: AnimatedFloat::settled(1.0, MotionSpec::PANEL_GLIDE),
+            stacked_drawer_anim: None,
             vault_anim: AnimatedFloat::settled(
                 if initial_home_vault { 1.0 } else { 0.0 },
                 MotionSpec::VAULT_ENTER,
@@ -4126,16 +4129,16 @@ impl KinoWorkspaceView {
         // Compact Medium (`720..819px`): single centered column, consistent order:
         // Stage -> ShotStrip/Timeline -> Drawer, all locked to one exact column width.
         let show_stacked_drawer = show_drawer && !idle_rail;
-        let gaps_total = if show_stacked_drawer {
-            stack_gap * 2.0
-        } else {
-            stack_gap
-        };
-        let drawer_h = if show_stacked_drawer {
-            (inner_h * 0.42).clamp(240.0, 290.0)
-        } else {
-            0.0
-        };
+        // The panel under the stage opens and closes by height, at its full layout.
+        let stacked_target = if show_stacked_drawer { 1.0 } else { 0.0 };
+        let stacked_anim = self
+            .stacked_drawer_anim
+            .get_or_insert_with(|| AnimatedFloat::settled(stacked_target, MotionSpec::PANEL_GLIDE));
+        stacked_anim.animate_to(stacked_target, Instant::now(), reduce_motion);
+        let stacked_open = stacked_anim.sample(window, reduce_motion);
+        let full_drawer_h = (inner_h * 0.42).clamp(240.0, 290.0);
+        let gaps_total = stack_gap * (1.0 + stacked_open);
+        let drawer_h = full_drawer_h * stacked_open;
         let (col_w, stage_h) = (
             inner_w,
             (inner_h - timeline_h - drawer_h - gaps_total).max(180.0),
@@ -4186,7 +4189,7 @@ impl KinoWorkspaceView {
                     .child(timeline_el),
             );
 
-        if show_stacked_drawer {
+        if stacked_open > 0.0 {
             let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
             let drawer_el = self.render_drawer_interactive(theme, col_w, drawer_reveal, cx);
             col = col.child(
@@ -4195,7 +4198,14 @@ impl KinoWorkspaceView {
                     .h(px(drawer_h))
                     .flex_shrink_0()
                     .overflow_hidden()
-                    .child(drawer_el),
+                    .opacity(stacked_open)
+                    .child(
+                        div()
+                            .w(px(col_w))
+                            .h(px(full_drawer_h))
+                            .flex_shrink_0()
+                            .child(drawer_el),
+                    ),
             );
         }
 
