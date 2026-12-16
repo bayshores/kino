@@ -1724,3 +1724,663 @@ impl Element for SlideThumb {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// State changes: tween and wipe
+// ---------------------------------------------------------------------------
+//
+// A control that looks different in two states (ready or not, picked or not, open or closed)
+// should travel between them, not jump. `tween` hands the eased amount to the code that builds
+// the control; `wipe` uncovers a second layer over the first, edge to edge.
+
+impl MotionSpec {
+    /// A control changing tone between two states (picked, open, focused).
+    pub const STATE_TONE: Duration = Duration::from_millis(180);
+    /// The Start button filling up when it becomes ready, and emptying when it no longer is.
+    pub const ARM_FILL: Duration = Duration::from_millis(420);
+    pub const ARM_EMPTY: Duration = Duration::from_millis(240);
+    /// A small item (a chip, a row, a line of words) arriving in a list.
+    pub const ITEM_ENTER: Duration = Duration::from_millis(200);
+    pub const ITEM_RISE_PX: f32 = 4.0;
+}
+
+/// Mixes two colors (0 = `a`, 1 = `b`). The mix runs in RGB weighted by alpha, so a fade to or
+/// from a transparent color keeps its hue instead of passing through gray.
+pub fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return a;
+    }
+    if t >= 1.0 {
+        return b;
+    }
+    let (from, to) = (gpui::Rgba::from(a), gpui::Rgba::from(b));
+    let alpha = from.a + (to.a - from.a) * t;
+    if alpha <= 0.0001 {
+        return gpui::transparent_black();
+    }
+    let channel = |x: f32, y: f32| (x * from.a * (1.0 - t) + y * to.a * t) / alpha;
+    Hsla::from(gpui::Rgba {
+        r: channel(from.r, to.r),
+        g: channel(from.g, to.g),
+        b: channel(from.b, to.b),
+        a: alpha,
+    })
+}
+
+/// Number between `a` and `b` (0 = `a`, 1 = `b`).
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// One duration and curve for each direction of a state change.
+type Leg = (Duration, CubicBezier);
+
+/// Eases the value kept under `id` toward `target` and returns where it is now. The first time
+/// an element is seen it starts at `start` (or already at `target` when `start` is `None`).
+/// Asks for another frame only while the value moves.
+fn glide_state(
+    id: Option<&GlobalElementId>,
+    target: f32,
+    start: Option<f32>,
+    rise: Leg,
+    fall: Leg,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let Some(id) = id else { return target };
+    let reduce_motion = motion_reduced(cx);
+    let now = Instant::now();
+    let (value, running) = window.with_element_state(id, |state: Option<AnimatedFloat>, _| {
+        let mut anim =
+            state.unwrap_or_else(|| AnimatedFloat::settled(start.unwrap_or(target), rise.0));
+        let (duration, curve) = if target >= anim.target() { rise } else { fall };
+        anim.animate_to_with_curve(target, duration, curve, now, reduce_motion);
+        let (value, running) = anim.value_at(now, reduce_motion);
+        if !running {
+            anim.snap(target);
+        }
+        ((value, running), anim)
+    });
+    if running {
+        window.request_animation_frame();
+    }
+    value
+}
+
+/// Builds its content from a value that eases toward `target`. Use it where a control has two
+/// looks: pass `1.0` or `0.0` for the state and mix colors, sizes or opacity with the value the
+/// builder receives. It adds no box of its own: the content is laid out in its place.
+pub struct Tween {
+    id: ElementId,
+    target: f32,
+    start: Option<f32>,
+    rise: Leg,
+    fall: Leg,
+    build: Option<Box<dyn FnOnce(f32) -> AnyElement>>,
+}
+
+/// A state change eased over `STATE_TONE`. `build` gets the eased value.
+pub fn tween<E: IntoElement>(
+    id: impl Into<ElementId>,
+    target: f32,
+    build: impl FnOnce(f32) -> E + 'static,
+) -> Tween {
+    Tween {
+        id: id.into(),
+        target,
+        start: None,
+        rise: (MotionSpec::STATE_TONE, EASE_OUT),
+        fall: (MotionSpec::STATE_TONE, EASE_OUT),
+        build: Some(Box::new(move |t| build(t).into_any_element())),
+    }
+}
+
+/// A tween for an on/off state: `1.0` when `on`, `0.0` when not.
+pub fn tween_on<E: IntoElement>(
+    id: impl Into<ElementId>,
+    on: bool,
+    build: impl FnOnce(f32) -> E + 'static,
+) -> Tween {
+    tween(id, if on { 1.0 } else { 0.0 }, build)
+}
+
+impl Tween {
+    /// One duration for both directions.
+    pub fn duration(mut self, duration: Duration) -> Self {
+        self.rise.0 = duration;
+        self.fall.0 = duration;
+        self
+    }
+
+    /// A duration for the value going up and another for it coming down.
+    pub fn durations(mut self, rise: Duration, fall: Duration) -> Self {
+        self.rise.0 = rise;
+        self.fall.0 = fall;
+        self
+    }
+
+    /// Where the value starts the first time the element is on screen, so new content can
+    /// ease in (for example `from(0.0)` with a target of `1.0`).
+    pub fn from(mut self, start: f32) -> Self {
+        self.start = Some(start);
+        self
+    }
+}
+
+impl Element for Tween {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let value = glide_state(
+            global_id,
+            self.target,
+            self.start,
+            self.rise,
+            self.fall,
+            window,
+            cx,
+        );
+        let build = self.build.take().expect("laid out once");
+        let mut element = build(value);
+        (element.request_layout(window, cx), element)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        element.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        element.paint(window, cx);
+    }
+}
+
+/// Both looks of a control, built for one frame of a wipe: the look underneath and the look
+/// that is uncovered over it.
+type WipeLayers = (AnyElement, AnyElement);
+
+/// Uncovers one look of a control over another, left edge to right edge, like a film wipe: the
+/// words and marks change color exactly where the edge passes. It fills its parent, so add it as
+/// a child of the control and make both layers fill it too.
+pub struct Wipe {
+    id: ElementId,
+    shown: bool,
+    enter: Duration,
+    exit: Duration,
+    build: Option<Box<dyn FnOnce(f32) -> WipeLayers>>,
+}
+
+/// A wipe that covers the control when `shown`. `build` gets the eased amount (0 = only the
+/// first layer, 1 = only the second) and returns `(under, over)`.
+pub fn wipe<A: IntoElement, B: IntoElement>(
+    id: impl Into<ElementId>,
+    shown: bool,
+    build: impl FnOnce(f32) -> (A, B) + 'static,
+) -> Wipe {
+    Wipe {
+        id: id.into(),
+        shown,
+        enter: MotionSpec::ARM_FILL,
+        exit: MotionSpec::ARM_EMPTY,
+        build: Some(Box::new(move |t| {
+            let (under, over) = build(t);
+            (under.into_any_element(), over.into_any_element())
+        })),
+    }
+}
+
+/// The part of `bounds` a wipe has uncovered at `amount` (0 = nothing, 1 = all of it).
+pub fn wipe_bounds(bounds: Bounds<Pixels>, amount: f32) -> Bounds<Pixels> {
+    Bounds {
+        origin: bounds.origin,
+        size: Size {
+            width: bounds.size.width * amount.clamp(0.0, 1.0),
+            height: bounds.size.height,
+        },
+    }
+}
+
+impl Element for Wipe {
+    /// The eased amount, and the layers that are on screen at that amount.
+    type RequestLayoutState = (f32, Option<AnyElement>, Option<AnyElement>);
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let amount = glide_state(
+            global_id,
+            if self.shown { 1.0 } else { 0.0 },
+            None,
+            (self.enter, EASE_OUT),
+            (self.exit, EASE_IN),
+            window,
+            cx,
+        );
+        let build = self.build.take().expect("laid out once");
+        let (under, over) = build(amount);
+        // A layer that is fully covered, or not uncovered yet, is left out of the frame.
+        let mut under = (amount < 0.999).then_some(under);
+        let mut over = (amount > 0.001).then_some(over);
+        let children: Vec<LayoutId> = [under.as_mut(), over.as_mut()]
+            .into_iter()
+            .flatten()
+            .map(|layer| layer.request_layout(window, cx))
+            .collect();
+        let layout_id = window.request_layout(fill_parent_style(), children, cx);
+        (layout_id, (amount, under, over))
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        (_, under, over): &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        for layer in [under, over].into_iter().flatten() {
+            layer.prepaint(window, cx);
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (amount, under, over): &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(under) = under {
+            under.paint(window, cx);
+        }
+        if let Some(over) = over {
+            let mask = gpui::ContentMask {
+                bounds: wipe_bounds(bounds, *amount),
+            };
+            window.with_content_mask(Some(mask), |window| over.paint(window, cx));
+        }
+    }
+}
+
+/// Content that eases in when `shown` turns on and eases out when it turns off. `build` gets
+/// the eased amount (0 = gone, 1 = fully there) and is not called once the content is gone, so
+/// the content must still be buildable while it leaves.
+pub fn presence<E: IntoElement>(
+    id: impl Into<ElementId>,
+    shown: bool,
+    build: impl FnOnce(f32) -> E + 'static,
+) -> Tween {
+    let mut tween = tween_on(id, shown, move |t| {
+        if t <= 0.001 {
+            gpui::Empty.into_any_element()
+        } else {
+            build(t).into_any_element()
+        }
+    })
+    .durations(MotionSpec::ITEM_ENTER, MotionSpec::POP_LEAVE);
+    tween.fall.1 = EASE_IN;
+    tween
+}
+
+/// Words that cross-fade when they change: the old words lift away while the new ones settle
+/// in. Text style comes from the parent. The first words shown do not animate.
+pub struct TextSwap {
+    id: ElementId,
+    text: gpui::SharedString,
+}
+
+/// A label whose words change with state (a count, a status, a name).
+pub fn text_swap(id: impl Into<ElementId>, text: impl Into<gpui::SharedString>) -> TextSwap {
+    TextSwap {
+        id: id.into(),
+        text: text.into(),
+    }
+}
+
+/// The words on screen, the words they replaced, and when the change began.
+#[derive(Clone)]
+struct TextSwapState {
+    shown: gpui::SharedString,
+    previous: Option<gpui::SharedString>,
+    started_at: Option<Instant>,
+}
+
+impl MotionSpec {
+    /// Words replacing other words in a label.
+    pub const TEXT_SWAP: Duration = Duration::from_millis(200);
+    pub const TEXT_SWAP_PX: f32 = 5.0;
+}
+
+/// How far a text swap is at `now` (0 = old words, 1 = new words), and whether it still runs.
+pub fn text_swap_progress(started_at: Instant, now: Instant) -> (f32, bool) {
+    let elapsed = now.saturating_duration_since(started_at);
+    if elapsed >= MotionSpec::TEXT_SWAP {
+        return (1.0, false);
+    }
+    let raw = elapsed.as_secs_f32() / MotionSpec::TEXT_SWAP.as_secs_f32();
+    (EASE_OUT.sample(raw), true)
+}
+
+impl Element for TextSwap {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        use gpui::{ParentElement, Styled};
+
+        let reduce_motion = motion_reduced(cx);
+        let text = self.text.clone();
+        let (previous, progress) = match global_id {
+            Some(global_id) => {
+                window.with_element_state(global_id, |state: Option<TextSwapState>, window| {
+                    let now = Instant::now();
+                    let mut state = state.unwrap_or_else(|| TextSwapState {
+                        shown: text.clone(),
+                        previous: None,
+                        started_at: None,
+                    });
+                    if state.shown != text {
+                        state.previous = Some(std::mem::replace(&mut state.shown, text.clone()));
+                        state.started_at = (!reduce_motion).then_some(now);
+                    }
+                    let progress = match state.started_at {
+                        Some(started_at) => {
+                            let (progress, running) = text_swap_progress(started_at, now);
+                            if running {
+                                window.request_animation_frame();
+                            } else {
+                                state.started_at = None;
+                            }
+                            progress
+                        }
+                        None => 1.0,
+                    };
+                    if state.started_at.is_none() {
+                        state.previous = None;
+                    }
+                    ((state.previous.clone(), progress), state)
+                })
+            }
+            None => (None, 1.0),
+        };
+
+        let travel = MotionSpec::TEXT_SWAP_PX;
+        let mut label = gpui::div().relative().whitespace_nowrap();
+        label = match previous {
+            Some(previous) if progress < 1.0 => label
+                .child(
+                    gpui::div()
+                        .absolute()
+                        .left_0()
+                        .top(gpui::px(-travel * progress))
+                        .opacity(1.0 - progress)
+                        .child(previous),
+                )
+                .child(
+                    gpui::div()
+                        .relative()
+                        .top(gpui::px(travel * (1.0 - progress)))
+                        .opacity(progress)
+                        .child(text),
+                ),
+            _ => label.child(text),
+        };
+        let mut element = label.into_any_element();
+        (element.request_layout(window, cx), element)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        element.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        element.paint(window, cx);
+    }
+}
+
+/// Builds its content from how far the pointer's hover over that content has eased in
+/// (0 = away, 1 = over it). Use it for parts that show only under the pointer, such as a card's
+/// buttons. It adds no box of its own. The value follows the pointer one frame behind.
+pub struct HoverTween {
+    id: ElementId,
+    build: Option<Box<dyn FnOnce(f32) -> AnyElement>>,
+}
+
+/// Content that reacts to the pointer being over it. `build` gets the eased hover amount.
+pub fn hover_tween<E: IntoElement>(
+    id: impl Into<ElementId>,
+    build: impl FnOnce(f32) -> E + 'static,
+) -> HoverTween {
+    HoverTween {
+        id: id.into(),
+        build: Some(Box::new(move |t| build(t).into_any_element())),
+    }
+}
+
+/// The eased hover amount of one `HoverTween` and whether the pointer was over it last frame.
+#[derive(Clone, Copy)]
+struct HoverTweenState {
+    amount: AnimatedFloat,
+    hovered: bool,
+}
+
+impl Element for HoverTween {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let reduce_motion = motion_reduced(cx);
+        let value = match global_id {
+            Some(global_id) => {
+                window.with_element_state(global_id, |state: Option<HoverTweenState>, window| {
+                    let now = Instant::now();
+                    let mut state = state.unwrap_or(HoverTweenState {
+                        amount: AnimatedFloat::settled(0.0, MotionSpec::HOVER_IN),
+                        hovered: false,
+                    });
+                    let (target, duration) = if state.hovered {
+                        (1.0, MotionSpec::HOVER_IN)
+                    } else {
+                        (0.0, MotionSpec::HOVER_OUT)
+                    };
+                    state
+                        .amount
+                        .animate_to_with_duration(target, duration, now, reduce_motion);
+                    let (value, running) = state.amount.value_at(now, reduce_motion);
+                    if running {
+                        window.request_animation_frame();
+                    } else {
+                        state.amount.snap(target);
+                    }
+                    (value, state)
+                })
+            }
+            None => 0.0,
+        };
+        let build = self.build.take().expect("laid out once");
+        let mut element = build(value);
+        (element.request_layout(window, cx), element)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        element.prepaint(window, cx);
+        hitbox
+    }
+
+    fn paint(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        hitbox: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        element.paint(window, cx);
+        let Some(global_id) = global_id else { return };
+        let hovered = hitbox.is_hovered(window);
+        let changed =
+            window.with_element_state(global_id, |state: Option<HoverTweenState>, _| {
+                let mut state = state.unwrap_or(HoverTweenState {
+                    amount: AnimatedFloat::settled(0.0, MotionSpec::HOVER_IN),
+                    hovered: false,
+                });
+                let changed = state.hovered != hovered;
+                state.hovered = hovered;
+                (changed, state)
+            });
+        let view = window.current_view();
+        if changed {
+            cx.notify(view);
+        }
+        let hitbox = hitbox.clone();
+        window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && hitbox.is_hovered(window) != hovered {
+                cx.notify(view);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod state_change_tests {
+    use super::*;
+
+    #[test]
+    fn mix_keeps_the_hue_when_fading_from_transparent() {
+        let white = gpui::hsla(0.0, 0.0, 1.0, 1.0);
+        let half = gpui::Rgba::from(mix(gpui::transparent_black(), white, 0.5));
+        assert!((half.a - 0.5).abs() < 0.01);
+        assert!(half.r > 0.99 && half.g > 0.99 && half.b > 0.99);
+        assert_eq!(mix(white, gpui::transparent_black(), 0.0), white);
+    }
+
+    #[test]
+    fn wipe_uncovers_from_the_left_edge() {
+        let bounds = Bounds {
+            origin: gpui::point(gpui::px(20.0), gpui::px(8.0)),
+            size: gpui::size(gpui::px(100.0), gpui::px(60.0)),
+        };
+        let half = wipe_bounds(bounds, 0.5);
+        assert_eq!(half.origin, bounds.origin);
+        assert_eq!(half.size.width, gpui::px(50.0));
+        assert_eq!(half.size.height, bounds.size.height);
+        assert_eq!(wipe_bounds(bounds, 2.0), bounds);
+    }
+
+    #[test]
+    fn text_swap_runs_once_and_ends() {
+        let start = Instant::now();
+        assert_eq!(text_swap_progress(start, start), (0.0, true));
+        let (mid, running) = text_swap_progress(start, start + MotionSpec::TEXT_SWAP / 2);
+        assert!(running && mid > 0.5 && mid < 1.0);
+        assert_eq!(
+            text_swap_progress(start, start + MotionSpec::TEXT_SWAP),
+            (1.0, false)
+        );
+    }
+}

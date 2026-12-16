@@ -2295,13 +2295,28 @@ pub fn start_shutter_mark(color: Hsla) -> Div {
 
 /// Solid diamond used on the Home Start button.
 pub fn start_diamond_mark(size: f32, color: Hsla) -> Div {
+    start_diamond_mark_turned(size, color, 0.0)
+}
+
+/// The Start diamond turned about its center. `quarter` counts quarter turns: at 0 and at 1 the
+/// mark looks the same, so easing from one to the other spins it once into place.
+pub fn start_diamond_mark_turned(size: f32, color: Hsla, quarter: f32) -> Div {
     vector_mark(size, size, move |origin, window| {
         let half = size / 2.0;
+        let angle = quarter * std::f32::consts::FRAC_PI_2;
+        let (sin, cos) = angle.sin_cos();
+        // The four tips start at top, right, bottom and left, `half` away from the center.
+        let tip = |dx: f32, dy: f32| {
+            point(
+                origin.x + px(half + (dx * cos - dy * sin) * half),
+                origin.y + px(half + (dx * sin + dy * cos) * half),
+            )
+        };
         let mut pb = PathBuilder::fill();
-        pb.move_to(point(origin.x + px(half), origin.y));
-        pb.line_to(point(origin.x + px(size), origin.y + px(half)));
-        pb.line_to(point(origin.x + px(half), origin.y + px(size)));
-        pb.line_to(point(origin.x, origin.y + px(half)));
+        pb.move_to(tip(0.0, -1.0));
+        pb.line_to(tip(1.0, 0.0));
+        pb.line_to(tip(0.0, 1.0));
+        pb.line_to(tip(-1.0, 0.0));
         pb.close();
         if let Ok(path) = pb.build() {
             window.paint_path(path, color);

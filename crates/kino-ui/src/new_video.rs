@@ -20,9 +20,10 @@ use serde::Deserialize;
 
 use crate::components::{
     CrystalTone, OpticalMaterial, agent_signal_mark, aspect_icon_mark, chevron_down_mark,
-    chevron_up_mark, optical_surface_backdrop, start_diamond_mark,
+    chevron_up_mark, optical_surface_backdrop, start_diamond_mark_turned,
 };
 use crate::input::render_editable_multiline;
+use crate::motion::wipe;
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
     AppState, NewVideoPopover, StageBackgroundMode, StageMotionMode, stage_theme_by_id,
@@ -1324,22 +1325,65 @@ fn start_video_button(
         (false, true) => 999.0,
         (false, false) => 26.0,
     };
-    // Matte look: a flat block in the surface's ink color (light over the photo or a dark
-    // window, dark on a light window). Not ready yet: a faint block with quiet ink.
-    let on_ink = if palette.dark_surface {
-        hex(0x0c0c0d)
-    } else {
-        hex(0xffffff)
-    };
-    let ink = match (matte, enabled) {
-        (true, true) => on_ink,
-        (true, false) => palette.ink_muted,
-        _ => hex(0xffffff),
-    };
-    let start_mat = match (matte, enabled) {
-        (true, true) => OpticalMaterial::SoftCapLens { sapphire: false },
-        (true, false) => OpticalMaterial::AuroFlow(CrystalTone::Neutral),
-        _ => OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
+    let theme = *theme;
+
+    // One look of the button: `ready` is the filled block, the other the quiet one. The button
+    // travels between them with a wipe, and the diamond makes a quarter turn on the way.
+    let look = move |ready: bool, amount: f32| {
+        // Matte look: a flat block in the surface's ink color (light over the photo or a dark
+        // window, dark on a light window). Not ready yet: a faint block with quiet ink.
+        let on_ink = if palette.dark_surface {
+            hex(0x0c0c0d)
+        } else {
+            hex(0xffffff)
+        };
+        let ink = match (matte, ready) {
+            (true, true) => on_ink,
+            (true, false) => palette.ink_muted,
+            _ => hex(0xffffff),
+        };
+        let mut layer = div()
+            .absolute()
+            .inset_0()
+            .rounded(px(radius))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(ink);
+        layer = if matte && ready {
+            layer.bg(palette.ink)
+        } else if matte {
+            // Not ready: the prompt card's own solid surface, so the photo never shows through
+            // the label.
+            layer.child(optical_surface_backdrop(
+                OpticalMaterial::LiquidGlass {
+                    sheet: true,
+                    over_stage: palette.over_stage,
+                },
+                radius,
+                &theme,
+            ))
+        } else {
+            layer
+                .child(optical_surface_backdrop(
+                    OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
+                    radius,
+                    &theme,
+                ))
+                .when(!ready, |layer| layer.opacity(0.62))
+        };
+        layer = if in_row {
+            layer
+                .flex_row()
+                .gap(px(10.0))
+                .child(start_diamond_mark_turned(14.0, ink, amount))
+        } else {
+            layer
+                .flex_col()
+                .gap(px(12.0))
+                .child(start_diamond_mark_turned(22.0, ink, amount))
+        };
+        layer.child("Start video")
     };
 
     let mut btn = div()
@@ -1348,46 +1392,17 @@ fn start_video_button(
         .w(px(w))
         .h(px(h))
         .rounded(px(radius))
-        .flex()
-        .items_center()
-        .justify_center()
         .font_family(fonts.display.clone())
         .text_size(px(15.0))
         .font_weight(FontWeight::BOLD)
-        .text_color(ink)
-        .whitespace_nowrap();
-    btn = if matte && enabled {
-        btn.bg(palette.ink)
-    } else if matte {
-        // Not ready: the prompt card's own solid surface, so the photo never shows through
-        // the label.
-        btn.child(optical_surface_backdrop(
-            OpticalMaterial::LiquidGlass {
-                sheet: true,
-                over_stage: palette.over_stage,
-            },
-            radius,
-            theme,
-        ))
-    } else {
-        btn.child(optical_surface_backdrop(start_mat, radius, theme))
-    };
-    btn = if in_row {
-        btn.flex_row()
-            .gap(px(10.0))
-            .child(start_diamond_mark(14.0, ink))
-    } else {
-        btn.flex_col()
-            .gap(px(12.0))
-            .child(start_diamond_mark(22.0, ink))
-    };
-    btn = btn.child("Start video");
+        .whitespace_nowrap()
+        .child(wipe("nv-submit-arm", enabled, move |amount| {
+            (look(false, amount), look(true, amount))
+        }));
     if enabled {
         btn = btn
             .cursor_pointer()
-            .child(crate::components::control_wash(radius, true, theme));
-    } else if !matte {
-        btn = btn.opacity(0.62);
+            .child(crate::components::control_wash(radius, true, &theme));
     }
     btn.on_click(move |_, _, _| {
         // Guard blank submissions at click time so an empty prompt never starts a project.
