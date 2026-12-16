@@ -1,18 +1,21 @@
 //! Moves made of type: caption-words, push-through-type (an app trailer's opening) and
 //! status-line (an app icon with a line that changes its words).
 use super::fields::Input;
+use super::ink::{InkPoint, cover_scale, glyph_inside, ink_point};
 use super::kit::{
-    ARRIVE, Curve, FADE, LEAVE, Point, SETTLE, TextChange, box_of, change_text, entering,
-    frame_share, hide, leaving, luminance, motion, scaled_about, span,
+    ACCELERATE, ARRIVE, Curve, DRIFT, FADE, LEAVE, Point, SETTLE, TextChange, box_of, change_text,
+    effect, entering, frame_share, hide, leaving, luminance, mix, motion, scaled_about, span, with,
 };
-use super::runner::{Behavior, Ctx, Finish, Place, refuse};
-use super::text::lay_out_made;
+use super::runner::{Behavior, Ctx, Finish, Part, Place, refuse};
+use super::subject::{Seen, Subject};
+use super::subject_ink::{Surroundings, subject_ink};
+use super::text::{lay_out, lay_out_made};
 use crate::BlocksError;
 use crate::formats::{RectBox, safe_area};
 use crate::scene::build::{TextSpec, read_seconds, text_layer};
 use crate::scene::style::{Face, Frame};
 use crate::scene::values::{Fields, Object, create_layer, object, round, round_to, whole};
-use kino_schema::LayerType;
+use kino_schema::{LayerType, Paint};
 use kino_text::{FontRegistry, TextUnitMode, text_units};
 use serde_json::{Value, json};
 
@@ -1832,6 +1835,823 @@ fn status_line(ctx: &mut Ctx, input: &Object) -> Result<Finish, BlocksError> {
     }
     Ok(Finish {
         end: Some(end),
+        ..Finish::default()
+    })
+}
+
+// ---- push-through-type ------------------------------------------------------------------
+const TYPE_IN: f64 = 0.55;
+// The fast part of the push, after the word has been read.
+const PUSH: f64 = 0.9;
+// How much wider the letters are spaced at the start of the sharpen entrance (they close up to 1).
+const OPEN_SPACING: f64 = 2.2;
+const SHEEN: &str = "#8E95A3";
+// The color split's size on screen, in pixels on a 1080-high frame.
+const SPLIT: f64 = 10.0;
+
+fn is_hex6(color: &str) -> bool {
+    color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Glossy type: the text color with a soft band of the sheen color, like light on chrome. The
+/// band sits at `at` (0 top, 1 bottom).
+fn chrome(text: &str, at: f64, sheen: &str) -> Value {
+    json!({ "type": "linear", "angle": 90, "stops": [
+        { "offset": 0, "color": text },
+        { "offset": round((at - 0.2).max(0.01)), "color": text },
+        { "offset": round(at), "color": mix(text, sheen, 0.5) },
+        { "offset": round((at + 0.2).min(0.99)), "color": text },
+        { "offset": 1, "color": text },
+    ] })
+}
+
+fn percent(value: f64) -> f64 {
+    round_to(value * 100.0, 1)
+}
+
+/// What the push goes into: the move's own word, or one of your layers.
+struct Pushed<'a> {
+    name: String,
+    text: Option<String>,
+    word: Option<Part>,
+    layer: Option<&'a Object>,
+    seen: Option<Seen<'a>>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    scale_x: f64,
+    scale_y: f64,
+    opacity: f64,
+    letters: Option<Vec<Option<InkPoint>>>,
+    best: Option<InkPoint>,
+    inside: Box<dyn Fn(f64, f64) -> bool>,
+    measured: bool,
+    sheen_base: Option<String>,
+    solid: Option<String>,
+    spacing: Option<(f64, f64)>,
+    shown: bool,
+}
+
+fn widest(layer: &Object, frame: Frame, fonts: &FontRegistry) -> Result<(f64, f64), BlocksError> {
+    let layout = lines_at(layer, frame.width * 8.0, fonts)?;
+    let width = layout
+        .lines
+        .iter()
+        .map(|line| line.width)
+        .fold(f64::NEG_INFINITY, f64::max);
+    Ok((width, layout.height))
+}
+
+/// The plain word: laid out by the move in the brand's, the project's or the asked font.
+fn word_subject<'a>(
+    ctx: &mut Ctx<'a>,
+    input: &Object,
+    next: Option<&'a Object>,
+    fill: &str,
+    sheen: &str,
+    open: f64,
+) -> Result<Pushed<'a>, BlocksError> {
+    let text = input.string("text").to_string();
+    // The brand's or the project's display font; without one, the bundled serif at a weight it
+    // ships (700), so it never falls back to another face.
+    let asked = match input.text("font") {
+        Some(family) => match ctx.facts.faces.get(family) {
+            Some(face) => Some(face.clone()),
+            None => {
+                return refuse(format!(
+                    "push-through-type font: no font \"{family}\"; give a family kino has (library {{topic:\"fonts\"}})."
+                ));
+            }
+        },
+        None => None,
+    };
+    let serif = match asked {
+        Some(face) => Some(
+            json!({ "fontFamily": face.family, "fontSource": face.source,
+            "fontWeight": face.weight, "fontStyle": face.style }),
+        ),
+        None if !ctx.brand_fonts => Some(json!({ "fontFamily": "Noto Serif", "fontSource": "",
+            "fontWeight": 700, "fontStyle": "normal" })),
+        None => None,
+    };
+    let frame = ctx.frame;
+    let safe = safe_area(frame.width, frame.height);
+    // Big type: the word is about half of a wide frame (most of a tall one).
+    let target = frame.width
+        * input
+            .amount("size")
+            .unwrap_or(if frame.portrait() { 0.7 } else { 0.5 });
+    let area = RectBox::new(safe.x, safe.y, frame.width * 4.0, safe.height);
+    let mut spec = TextSpec::new("word", &text, "headline", "display", area);
+    spec.size = Some(100.0);
+    spec.align = "center";
+    spec.max_lines = 1;
+    spec.name = Some(&text);
+    let mut probe = text_layer(ctx, spec)?;
+    if let Some(serif) = &serif {
+        probe.extend(object(serif.clone()));
+    }
+    let spacing = |size: f64| round(size * 0.06);
+    let mut at_100 = probe.clone();
+    at_100.put("fontSize", 100.0);
+    at_100.put("letterSpacing", spacing(100.0));
+    let (width_100, height_100) = widest(&at_100, frame, ctx.fonts)?;
+    let font_size =
+        whole((100.0 * target / width_100).min(frame.height * 0.42 * 100.0 / height_100));
+    let ink = ctx.style.paint("text").to_string();
+    let paint = match fill {
+        "chrome" => chrome(&ink, 0.2, sheen),
+        "none" => json!(ink),
+        color => json!(color),
+    };
+    let mut word = probe;
+    word.put("fontSize", font_size);
+    word.put("letterSpacing", spacing(font_size));
+    word.put("fill", paint);
+    // The box is as wide as the word with its letters spaced open (the entrance), plus room, so
+    // the word stays on one line the whole time.
+    let (width, height) = widest(&word, frame, ctx.fonts)?;
+    let mut opened = word.clone();
+    opened.put("letterSpacing", spacing(font_size) * open);
+    let (opened_width, _) = widest(&opened, frame, ctx.fonts)?;
+    let width = (width.max(opened_width) + font_size * 0.6).ceil();
+    let height = height.ceil();
+    word.put("width", width);
+    word.put("height", height);
+    word.put("x", whole((frame.width - width) / 2.0));
+    word.put("y", whole((frame.height - height) / 2.0));
+    let place = match next {
+        Some(next) => Place::Below(next.string("id").to_string()),
+        None => Place::Top,
+    };
+    let made = ctx.add_at("word", word, place, None);
+    let word = ctx.made(made).clone();
+    let layout = lay_out_made(&word, ctx.fonts)?;
+    if layout.lines.len() != 1 {
+        return refuse(format!(
+            "push-through-type: \"{text}\" does not fit on one line; shorten it."
+        ));
+    }
+    let units: Vec<_> = text_units(&layout, TextUnitMode::Letters)
+        .into_iter()
+        .filter(|unit| !unit.text.trim().is_empty())
+        .collect();
+    let letters = units
+        .iter()
+        .map(|unit| {
+            unit.glyphs
+                .iter()
+                .filter_map(|glyph| ink_point(glyph, frame))
+                .min_by(|a, b| a.need.total_cmp(&b.need))
+        })
+        .collect();
+    let tests: Vec<_> = units
+        .iter()
+        .flat_map(|unit| &unit.glyphs)
+        .map(glyph_inside)
+        .collect();
+    Ok(Pushed {
+        name: format!("\"{text}\""),
+        text: Some(text),
+        word: Some(made),
+        layer: None,
+        seen: None,
+        x: word.number("x"),
+        y: word.number("y"),
+        width,
+        height,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        opacity: 1.0,
+        letters: Some(letters),
+        best: None,
+        inside: Box::new(move |x, y| tests.iter().any(|test| test(x, y))),
+        measured: true,
+        sheen_base: (fill == "chrome").then_some(ink),
+        solid: None,
+        spacing: Some((spacing(font_size) * open, spacing(font_size))),
+        shown: false,
+    })
+}
+
+/// One of your layers: it keeps its own font, size, color and place; the move animates it.
+fn layer_subject<'a>(
+    ctx: &mut Ctx<'a>,
+    input: &Object,
+    next: Option<&'a Object>,
+    fill: &str,
+    open: f64,
+) -> Result<Pushed<'a>, BlocksError> {
+    let asked = input.get("layer").cloned().unwrap_or(Value::Null);
+    for key in ["font", "size"] {
+        if input.get(key).is_some_and(|value| !value.is_null()) {
+            let named = asked
+                .as_str()
+                .map_or_else(|| asked.to_string(), str::to_string);
+            return refuse(format!(
+                "push-through-type {key}: for words only; {named} keeps its own (leave {key} out)."
+            ));
+        }
+    }
+    let start = ctx.start;
+    let Subject::Layer(seen) = ctx.subject(&asked, "layer", start)? else {
+        return ctx.refuse("layer: give one of your layers.");
+    };
+    let seen = *seen;
+    let layer = seen.layer;
+    let id = layer.string("id").to_string();
+    let kind = layer.string("type").to_string();
+    if layer
+        .get("parentId")
+        .is_some_and(|parent| !parent.is_null())
+    {
+        return refuse(format!(
+            "push-through-type layer: {id} is inside a group; give the group."
+        ));
+    }
+    if next.is_some_and(|next| next.string("id") == id) {
+        return refuse("push-through-type: layer and next must be two layers.".to_string());
+    }
+    if input.has("letter") && kind != "text" {
+        return refuse(format!(
+            "push-through-type letter: for words and text layers; {id} is a {kind}, give point instead."
+        ));
+    }
+    let grids = &ctx.facts.grids;
+    let alpha = |src: &str| grids.get(src);
+    let Some(typed) = ctx.typed(&id) else {
+        return ctx.refuse(format!("layer: no layer \"{id}\" in this scene."));
+    };
+    let ink = subject_ink(
+        typed,
+        &Surroundings {
+            layers: &ctx.typed,
+            time: start,
+            fonts: ctx.fonts,
+            frame: ctx.frame,
+            alpha: &alpha,
+        },
+    )?;
+    let paintable = matches!(
+        kind.as_str(),
+        "text" | "path" | "rectangle" | "ellipse" | "star"
+    );
+    if fill != "none" && !paintable {
+        return refuse(format!(
+            "push-through-type fill: chrome or a color is for words, text, paths and shapes; {id} is a {kind} (leave fill out)."
+        ));
+    }
+    let own = match &ink.state.fill {
+        Paint::Solid(color) if color.len() >= 7 && is_hex6(&color[..7]) => {
+            Some(color[..7].to_string())
+        }
+        _ => None,
+    };
+    if fill == "chrome" && own.is_none() {
+        return refuse(format!(
+            "push-through-type fill: chrome needs {id} to have one solid color; give a color instead."
+        ));
+    }
+    let spacing = if kind == "text" && open > 1.0 {
+        // The letters open by the same share of the size as plain words do, if the line still fits.
+        let base = ink.state.letter_spacing;
+        let from = round(base + round(ink.state.font_size * 0.06) * (open - 1.0));
+        let lines = |spaced: f64| -> Result<usize, BlocksError> {
+            let mut state = ink.state.clone();
+            state.letter_spacing = spaced;
+            Ok(lay_out(&state, ctx.fonts)?.lines.len())
+        };
+        if lines(from)? != lines(base)? {
+            ctx.note(format!(
+                "{id}'s letters do not open: its box is too narrow for them"
+            ));
+            None
+        } else {
+            Some((from, base))
+        }
+    } else {
+        None
+    };
+    let shown = ctx.shown_at(&id, (start - 1.0 / 30.0).max(0.0)) && start > 0.0;
+    let opacity = layer
+        .get("opacity")
+        .and_then(Value::as_f64)
+        .filter(|value| *value > 0.0)
+        .unwrap_or(1.0);
+    let state = &ink.state;
+    let (x, y, width, height, scale_x, scale_y) = (
+        state.x,
+        state.y,
+        state.width,
+        state.height,
+        state.scale_x,
+        state.scale_y,
+    );
+    let text = (kind == "text").then(|| state.text.clone());
+    let letters = (kind == "text").then(|| ink.letters.clone());
+    let (best, measured) = (ink.best, ink.measured);
+    Ok(Pushed {
+        name: id,
+        text,
+        word: None,
+        layer: Some(layer),
+        seen: Some(seen),
+        x,
+        y,
+        width,
+        height,
+        scale_x,
+        scale_y,
+        opacity,
+        letters,
+        best,
+        inside: Box::new(move |x, y| ink.inside(x, y)),
+        measured,
+        sheen_base: if fill == "chrome" { own } else { None },
+        solid: is_hex6(fill).then(|| fill.to_string()),
+        spacing,
+        shown,
+    })
+}
+
+/// Puts an animation on what the push goes into: the move's own word, or your layer (role layer).
+fn animate_it(ctx: &mut Ctx, it: &Pushed, name: &str, animation: Object) {
+    match (it.word, it.layer) {
+        (Some(word), _) => ctx.animate(word, name, animation),
+        (None, Some(layer)) => ctx.animate_layer(layer, "layer", name, animation),
+        (None, None) => {}
+    }
+}
+
+pub const PUSH_THROUGH_TYPE: Behavior = Behavior::new(push_through_type);
+
+fn push_through_type(ctx: &mut Ctx, input: &Object) -> Result<Finish, BlocksError> {
+    let next = match input.text("next") {
+        Some(id) => Some(ctx.layer(id, "next")?),
+        None => None,
+    };
+    let fill = input
+        .text("fill")
+        .unwrap_or(if input.has("layer") { "none" } else { "chrome" })
+        .to_string();
+    if fill != "chrome" && fill != "none" && !is_hex6(&fill) {
+        return refuse(
+            "push-through-type fill is \"chrome\", \"none\" or a color such as \"#F4F2EE\"."
+                .to_string(),
+        );
+    }
+    if let Some(color) = input.get("sheenColor")
+        && !color.as_str().is_some_and(is_hex6)
+    {
+        return refuse("push-through-type sheenColor is a color such as \"#8E95A3\".".to_string());
+    }
+    let sheen = input.text("sheenColor").unwrap_or(SHEEN).to_string();
+    // Only the sharpen entrance blurs and opens the letters; the default is a plain fade.
+    let sharpen = input.text("entrance") == Some("sharpen");
+    let open = if sharpen {
+        input.amount("spacing").unwrap_or(OPEN_SPACING)
+    } else {
+        1.0
+    };
+    let it = if input.has("layer") {
+        layer_subject(ctx, input, next, &fill, open)?
+    } else {
+        word_subject(ctx, input, next, &fill, &sheen, open)?
+    };
+    let (x, y, width, height) = (it.x, it.y, it.width, it.height);
+    let (sx, sy) = (it.scale_x, it.scale_y);
+    let least = match sx.abs().min(sy.abs()) {
+        0.0 => 1.0,
+        least => least,
+    };
+    let frame = ctx.frame;
+    // Where to push: the point asked for, else the letter (or spot) that fills the frame soonest.
+    let ink = if let Some([px, py]) = input.pair("point") {
+        let at = Point {
+            x: width * px / 100.0,
+            y: height * py / 100.0,
+        };
+        let whole_box = |bx: f64, by: f64| bx >= 0.0 && by >= 0.0 && bx <= width && by <= height;
+        let inside: &dyn Fn(f64, f64) -> bool = if it.measured { &it.inside } else { &whole_box };
+        let need = cover_scale(inside, at.x, at.y, frame, 1.0);
+        let best = it.best.or_else(|| {
+            it.letters.as_ref().and_then(|letters| {
+                letters
+                    .iter()
+                    .flatten()
+                    .min_by(|a, b| a.need.total_cmp(&b.need))
+                    .copied()
+            })
+        });
+        let Some(need) = need.filter(|need| need.is_finite()) else {
+            let hint = best.map_or(String::new(), |best| {
+                format!(
+                    "; try [{}, {}]",
+                    percent(best.x / width),
+                    percent(best.y / height)
+                )
+            });
+            return refuse(format!(
+                "push-through-type point: [{px}, {py}] is not on what {} draws{hint}.",
+                it.name
+            ));
+        };
+        InkPoint {
+            x: at.x,
+            y: at.y,
+            width: 0.0,
+            height: 0.0,
+            need,
+        }
+    } else if let Some(letters) = &it.letters {
+        let chosen: i64 = match input.amount("letter") {
+            Some(letter) => (letters.len() as f64).min(letter) as i64 - 1,
+            None => {
+                let mut best: i64 = -1;
+                for (index, entry) in letters.iter().enumerate() {
+                    if let Some(entry) = entry
+                        && (best < 0 || entry.need < letters[best as usize].unwrap().need)
+                    {
+                        best = index as i64;
+                    }
+                }
+                best
+            }
+        };
+        let found = usize::try_from(chosen)
+            .ok()
+            .and_then(|index| letters.get(index).copied().flatten());
+        let Some(found) = found else {
+            return refuse(format!(
+                "push-through-type: letter {} of {} has no ink wide enough to push into; choose another letter.",
+                chosen + 1,
+                it.name
+            ));
+        };
+        found
+    } else {
+        let Some(best) = it.best else {
+            return refuse(format!(
+                "push-through-type: {} has no part wide enough to push into; give point.",
+                it.name
+            ));
+        };
+        best
+    };
+    if !it.measured {
+        ctx.note(format!(
+            "{}'s see-through parts were not measured, so the push aims as if its whole box were solid",
+            it.name
+        ));
+    }
+    let type_in = input
+        .amount("typeIn")
+        .unwrap_or(if it.shown { 0.0 } else { TYPE_IN });
+    let read = it
+        .text
+        .as_deref()
+        .filter(|text| !text.is_empty())
+        .map_or(0.0, read_time);
+    let hold = (read + 0.15).max(0.8);
+    let needs = round(type_in + hold + 0.5);
+    if ctx.duration + 1e-6 < needs {
+        return refuse(format!(
+            "push-through-type needs dur of at least {needs} s to show {} long enough to read.",
+            it.name
+        ));
+    }
+    let (start, cut) = (ctx.start, ctx.end);
+    // With music, the push lasts whole beats, so a cut on a beat starts the push on one too.
+    let push_for = input.amount("push").unwrap_or(PUSH);
+    let push = match ctx.facts.bpm.filter(|bpm| *bpm != 0.0) {
+        Some(bpm) => {
+            let period = 60.0 / bpm;
+            whole(push_for / period).max(1.0) * period
+        }
+        None => push_for,
+    };
+    let push_at = round((start + type_in + hold).max(cut - push));
+    let opacity = it.opacity;
+    // 1. The subject fades in (or sharpens); a sheen slides down it while it is read, or it holds
+    // its asked color.
+    let color = match (&it.sheen_base, &it.solid) {
+        (Some(base), _) => Some((
+            "sheen",
+            motion(
+                "Sheen",
+                span(start, round(push_at - start)),
+                DRIFT,
+                json!({ "fill": chrome(base, 0.2, &sheen) }),
+                json!({ "fill": chrome(base, 0.8, &sheen) }),
+            ),
+        )),
+        (None, Some(solid)) => Some((
+            "color",
+            motion(
+                "Color",
+                span(start, round(push_at - start)),
+                DRIFT,
+                json!({ "fill": solid }),
+                json!({ "fill": solid }),
+            ),
+        )),
+        _ => None,
+    };
+    let fade_in = |name: &str| {
+        (type_in > 0.0).then(|| {
+            entering(
+                name,
+                span(start, type_in),
+                FADE,
+                json!({ "opacity": 0 }),
+                json!({ "opacity": opacity }),
+            )
+        })
+    };
+    if ctx.reduced {
+        if let Some(entrance) = fade_in("Fade in") {
+            animate_it(ctx, &it, "in", entrance);
+        }
+        if let Some((name, color)) = color {
+            animate_it(ctx, &it, name, color);
+        }
+        animate_it(
+            ctx,
+            &it,
+            "out",
+            leaving(
+                "Fade out",
+                span(push_at, 0.4),
+                FADE,
+                json!({ "opacity": opacity }),
+                json!({ "opacity": 0 }),
+            ),
+        );
+        animate_it(ctx, &it, "hide", hide(push_at + 0.4));
+        if let Some(next) = next {
+            ctx.animate_layer(
+                next,
+                "next",
+                "in",
+                entering(
+                    "Fade in",
+                    span(push_at + 0.2, 0.4),
+                    FADE,
+                    json!({ "opacity": 0 }),
+                    json!({ "opacity": 1 }),
+                ),
+            );
+        }
+        return Ok(Finish {
+            end: Some(round(ctx.end.max(push_at + 0.6))),
+            ..Finish::default()
+        });
+    }
+    if let (Some(next), Some(layer)) = (next, it.layer) {
+        let (next_id, own_id) = (next.string("id"), layer.string("id"));
+        if ctx.order(next_id) < ctx.order(own_id) {
+            ctx.raise(next_id, own_id);
+        }
+    }
+    // One push from the first frame to the cut, in two parts that meet at the same speed: a slow
+    // drift closer while it is read, then faster and faster into the chosen ink, which ends
+    // centered at twice the scale where it first covers the frame.
+    let area = RectBox::new(x, y, width, height);
+    let point = Point {
+        x: x + width / 2.0 + (ink.x - width / 2.0) * sx,
+        y: y + height / 2.0 + (ink.y - height / 2.0) * sy,
+    };
+    let creep = 1.3;
+    let last = round_to((ink.need / least * 2.2).min(400.0), 2);
+    let landed = Point {
+        x: round_to(
+            frame.width / 2.0 - width / 2.0 - (ink.x - width / 2.0) * sx * last,
+            1,
+        ),
+        y: round_to(
+            frame.height / 2.0 - height / 2.0 - (ink.y - height / 2.0) * sy * last,
+            1,
+        ),
+    };
+    // It moves along one straight line as it grows, so the creep and the push meet at the same speed.
+    let along = |scale: f64| Point {
+        x: round_to(x + (landed.x - x) * (scale - 1.0) / (last - 1.0), 1),
+        y: round_to(y + (landed.y - y) * (scale - 1.0) / (last - 1.0), 1),
+    };
+    let crept = if last.is_finite() && last > creep {
+        along(creep)
+    } else {
+        scaled_about(area, point, creep)
+    };
+    let creep_time = push_at - start;
+    let push_time = cut - push_at;
+    // The creep ends moving at (creep - 1) / creepTime a second; the push starts at that speed.
+    let start_slope = ((creep - 1.0) / creep_time * (push_time / (last - creep))).max(0.0005);
+    let push_ease = Curve::Bezier([0.5, round_to(0.5 * start_slope, 5), 0.9, 0.22]);
+    let creep_in = motion(
+        "Creep in",
+        span(start, creep_time),
+        Curve::Bezier([0.2, 0.1, 0.7, 0.7]),
+        json!({ "x": x, "y": y, "scaleX": sx, "scaleY": sy }),
+        json!({ "x": crept.x, "y": crept.y, "scaleX": creep * sx, "scaleY": creep * sy }),
+    );
+    let push_in = motion(
+        "Push into the letter",
+        span(push_at, push_time),
+        push_ease,
+        json!({ "x": crept.x, "y": crept.y, "scaleX": creep * sx, "scaleY": creep * sy }),
+        json!({ "x": landed.x, "y": landed.y, "scaleX": last * sx, "scaleY": last * sy }),
+    );
+    // The letters open only as part of an entrance.
+    let opens = sharpen && it.spacing.is_some() && (type_in > 0.0 || !it.shown);
+    if input.has("spacing") && !sharpen {
+        ctx.note("spacing opens the letters only with entrance sharpen");
+    } else if it.spacing.is_some() && !opens && input.has("spacing") {
+        ctx.note(format!(
+            "{} is on screen before the move, so its letters stay closed; give typeIn to open them",
+            it.name
+        ));
+    }
+    let (spaced_from, spaced_to) = match it.spacing {
+        Some((from, to)) if opens => (
+            json!({ "letterSpacing": from }),
+            json!({ "letterSpacing": to }),
+        ),
+        _ => (json!({}), json!({})),
+    };
+    let joined_with = |base: Value, more: &Value| {
+        let mut base = object(base);
+        base.extend(object(more.clone()));
+        Value::Object(base)
+    };
+    if type_in > 0.0 && !sharpen {
+        if let Some(entrance) = fade_in("Fade in") {
+            animate_it(ctx, &it, "in", entrance);
+        }
+    } else if type_in > 0.0 {
+        let blur = whole(14.0 * frame.scale());
+        animate_it(
+            ctx,
+            &it,
+            "in",
+            entering(
+                "Sharpen",
+                span(start, type_in),
+                SETTLE,
+                joined_with(json!({ "opacity": 0, "blur": blur }), &spaced_from),
+                joined_with(json!({ "opacity": opacity, "blur": 0 }), &spaced_to),
+            ),
+        );
+    } else if opens {
+        animate_it(
+            ctx,
+            &it,
+            "in",
+            entering(
+                "Close up",
+                span(start, TYPE_IN),
+                SETTLE,
+                spaced_from.clone(),
+                spaced_to.clone(),
+            ),
+        );
+    }
+    if let Some((name, color)) = color {
+        animate_it(ctx, &it, name, color);
+    }
+    animate_it(ctx, &it, "creep", creep_in.clone());
+    animate_it(ctx, &it, "push", push_in.clone());
+    // 2. The colors split as the push sets off and close again before the next shot shows.
+    let show_at = round(push_at + push_time * 0.15);
+    let split_peak = round(push_at - 0.25_f64.min(creep_time * 0.3));
+    let split_px = input.amount("split").unwrap_or(SPLIT);
+    if split_px > 0.0 {
+        let amount = round_to(
+            0.4_f64.min(split_px * frame.scale() / (0.1 * width.min(height) * least * creep)),
+            3,
+        );
+        let still = |made: Object| with(made, "keepStill", "off");
+        animate_it(
+            ctx,
+            &it,
+            "split",
+            still(effect(
+                "RGB split",
+                "rgb-shift",
+                span(split_peak - 0.2, 0.2),
+                ACCELERATE,
+                json!({ "amount": 0 }),
+                json!({ "amount": amount, "direction": 0 }),
+            )),
+        );
+        animate_it(
+            ctx,
+            &it,
+            "unsplit",
+            still(effect(
+                "RGB split closes",
+                "rgb-shift",
+                span(split_peak, round(show_at - split_peak)),
+                SETTLE,
+                json!({ "amount": amount }),
+                json!({ "amount": 0, "direction": 0 }),
+            )),
+        );
+    }
+    let Some(next) = next else {
+        animate_it(
+            ctx,
+            &it,
+            "out",
+            leaving(
+                "Fade out",
+                span(cut - push_time * 0.4, push_time * 0.4),
+                FADE,
+                json!({ "opacity": opacity }),
+                json!({ "opacity": 0 }),
+            ),
+        );
+        animate_it(ctx, &it, "hide", hide(cut));
+        return Ok(Finish {
+            end: Some(cut),
+            ..Finish::default()
+        });
+    };
+    // 3. The next shot shows inside the subject (a white copy of it masks it) and comes forward.
+    let below = Place::Below(next.string("id").to_string());
+    let window = match (&it.seen, it.word) {
+        (Some(seen), _) => ctx.mask_of(seen, "window", below, None)?,
+        (None, Some(word)) => {
+            let mut copy = ctx.made(word).clone();
+            copy.put("fill", "#FFFFFF");
+            copy.put("isMask", true);
+            copy.put("role", "decor");
+            copy.put("animations", json!([]));
+            ctx.add_at("window", copy, below, None)
+        }
+        (None, None) => unreachable!("a subject is a word or a layer"),
+    };
+    if opens {
+        let length = if type_in > 0.0 { type_in } else { TYPE_IN };
+        ctx.animate(
+            window,
+            "in",
+            entering(
+                "Sharpen",
+                span(start, length),
+                SETTLE,
+                spaced_from,
+                spaced_to,
+            ),
+        );
+    }
+    ctx.animate(window, "creep", creep_in);
+    ctx.animate(window, "push", push_in);
+    let show_for = round(push_time * 0.35);
+    ctx.animate_layer(
+        next,
+        "next",
+        "in",
+        entering(
+            "Show in the letter",
+            span(show_at, show_for),
+            FADE,
+            json!({ "opacity": 0 }),
+            json!({ "opacity": 1 }),
+        ),
+    );
+    animate_it(
+        ctx,
+        &it,
+        "out",
+        leaving(
+            "Fade out",
+            span(show_at, show_for),
+            FADE,
+            json!({ "opacity": opacity }),
+            json!({ "opacity": 0 }),
+        ),
+    );
+    let settle = 0.5;
+    let next_scale = |key: &str| next.get(key).and_then(Value::as_f64).unwrap_or(1.0);
+    let (nsx, nsy) = (next_scale("scaleX"), next_scale("scaleY"));
+    ctx.animate_layer(
+        next,
+        "next",
+        "settle",
+        motion(
+            "Come forward",
+            span(show_at, round(cut + settle - show_at)),
+            SETTLE,
+            json!({ "scaleX": 1.3 * nsx, "scaleY": 1.3 * nsy }),
+            json!({ "scaleX": nsx, "scaleY": nsy }),
+        ),
+    );
+    animate_it(ctx, &it, "hide", hide(round(show_at + show_for)));
+    ctx.animate(window, "hide", hide(cut));
+    Ok(Finish {
+        end: Some(round(cut + settle)),
         ..Finish::default()
     })
 }
