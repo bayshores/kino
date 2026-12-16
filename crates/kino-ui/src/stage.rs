@@ -449,9 +449,19 @@ pub fn render_live_stage(
         );
     }
 
-    if options.show_voice_caption && !state.voice.headline.is_empty() {
-        panel = panel.child(render_voice_caption(state, &dark_theme, stage_w, inset));
-    }
+    // Kept in the tree while hidden so the caption can ease in and out.
+    let caption = (options.show_voice_caption && !state.voice.headline.is_empty()).then(|| {
+        VoiceCaption {
+            headline: state.voice.headline.clone().into(),
+            working: state.voice.working,
+            held: state.held,
+        }
+    });
+    panel = panel.child(crate::motion::presence_keep(
+        "voice-caption",
+        caption,
+        move |caption, t| render_voice_caption(caption, &dark_theme, stage_w, inset, t),
+    ));
 
     if state.redo_popover_open {
         // Click-outside catcher: tapping anywhere outside the Redo popover closes it.
@@ -504,16 +514,62 @@ pub fn render_live_stage(
 
 /// The agent's current line in the stage's top-left corner: plain text on a flat dark block
 /// with the working meter in the matte look, a glass caption in the glass look.
-fn render_voice_caption(state: &AppState, theme: &KinoTheme, stage_w: f32, inset: f32) -> Div {
+/// What the voice caption shows; kept while the caption fades out.
+#[derive(Clone)]
+struct VoiceCaption {
+    headline: gpui::SharedString,
+    working: bool,
+    held: bool,
+}
+
+/// A mark at the start of the caption that eases in and out, taking its room and the row gap
+/// with it so the words slide over instead of jumping.
+fn caption_mark(
+    id: &'static str,
+    shown: bool,
+    mark_w: f32,
+    mark: impl FnOnce() -> Div + 'static,
+) -> impl IntoElement {
+    crate::motion::presence(id, shown, move |t| {
+        div()
+            .flex_shrink_0()
+            .w(px(mark_w * t))
+            .mr(px(-8.0 * (1.0 - t)))
+            .overflow_hidden()
+            .opacity(t)
+            .child(mark())
+    })
+}
+
+fn render_voice_caption(
+    caption: VoiceCaption,
+    theme: &KinoTheme,
+    stage_w: f32,
+    inset: f32,
+    t: f32,
+) -> Div {
+    let VoiceCaption {
+        headline,
+        working,
+        held,
+    } = caption;
     let mat = OpticalMaterial::LiquidGlass {
         sheet: false,
         over_stage: true,
     };
+    // Eases in with a small drop from above and leaves the same way.
+    let top = inset - crate::motion::MotionSpec::ITEM_RISE_PX * (1.0 - t);
     if crate::theme::matte_look() {
-        let mut line = div()
+        let mode = if held {
+            crate::components::MeterMode::Paused
+        } else {
+            crate::components::MeterMode::Working
+        };
+        return div()
             .absolute()
             .left(px(inset))
-            .top(px(inset))
+            .top(px(top))
+            .opacity(t)
             .max_w(px((stage_w * 0.62).max(180.0)))
             .h(px(26.0))
             .px(px(9.0))
@@ -522,31 +578,27 @@ fn render_voice_caption(state: &AppState, theme: &KinoTheme, stage_w: f32, inset
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0));
-        if state.voice.working {
-            let mode = if state.held {
-                crate::components::MeterMode::Paused
-            } else {
-                crate::components::MeterMode::Working
-            };
-            line = line.child(crate::components::status_meter(mode, hex(0xf3f5f9)));
-        }
-        return line.child(
-            div()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(hexa(0xf3f5f9d9))
-                .child(state.voice.headline.clone()),
-        );
+            .gap(px(8.0))
+            .child(caption_mark("voice-meter", working, 14.0, move || {
+                crate::components::status_meter(mode, hex(0xf3f5f9))
+            }))
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(hexa(0xf3f5f9d9))
+                    .child(crate::motion::text_swap("voice-words", headline)),
+            );
     }
-    let mut chip = div()
+    div()
         .absolute()
         .left(px(inset))
-        .top(px(inset))
+        .top(px(top))
+        .opacity(t)
         .max_w(px((stage_w * 0.62).max(180.0)))
         .h(px(34.0))
         .px(px(13.0))
@@ -556,28 +608,26 @@ fn render_voice_caption(state: &AppState, theme: &KinoTheme, stage_w: f32, inset
         .flex_row()
         .items_center()
         .gap(px(8.0))
-        .child(optical_surface_backdrop(mat, 999.0, theme));
-    if state.voice.working {
-        chip = chip.child(
+        .child(optical_surface_backdrop(mat, 999.0, theme))
+        .child(caption_mark("voice-dot", working, 6.0, || {
             div()
                 .w(px(6.0))
                 .h(px(6.0))
                 .flex_shrink_0()
                 .rounded(px(999.0))
-                .bg(hex(0x80c8ff)),
-        );
-    }
-    chip.child(
-        div()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .text_ellipsis()
-            .whitespace_nowrap()
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(hex(0xe5ecf6))
-            .child(state.voice.headline.clone()),
-    )
+                .bg(hex(0x80c8ff))
+        }))
+        .child(
+            div()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(hex(0xe5ecf6))
+                .child(crate::motion::text_swap("voice-words", headline)),
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -602,42 +652,73 @@ fn render_video_canvas(
         .items_center()
         .justify_center();
 
+    // The first real frame fades in once over the stand-in, which fades out on top of it.
+    let has_image = video_image.is_some();
     if let Some(image) = video_image {
         frame = frame.child(
-            img(image)
-                .size_full()
-                .rounded(px(radius))
-                .object_fit(ObjectFit::Contain),
+            crate::motion::entrance(
+                "stage-first-frame",
+                img(image)
+                    .size_full()
+                    .rounded(px(radius))
+                    .object_fit(ObjectFit::Contain),
+            )
+            .rise(0.0),
         );
-    } else {
-        frame = frame.child(render_synthetic_preview(
-            state, fonts, frame_w, frame_h, radius,
-        ));
     }
+    let stand_in = render_synthetic_preview(state, fonts, frame_w, frame_h, radius);
+    frame = frame.child(crate::motion::presence(
+        "stage-stand-in",
+        !has_image,
+        move |t| {
+            let stand_in = if has_image {
+                stand_in.absolute().inset_0()
+            } else {
+                stand_in
+            };
+            stand_in.when(t < 1.0, |el| el.opacity(t))
+        },
+    ));
 
-    if options.show_grid {
-        frame = frame.child(render_grid_overlay());
-    }
-    if options.show_safe_area {
-        frame = frame.child(render_safe_area_overlay(frame_w, frame_h));
-    }
-    if options.show_bounds {
-        frame = frame.child(render_bounds_overlay(state, theme, fonts, frame_w, frame_h));
-    }
+    // Guides ease in and out when switched; each is built while hidden so it can leave.
+    let grid = render_grid_overlay();
+    frame = frame.child(crate::motion::presence(
+        "stage-grid",
+        options.show_grid,
+        move |t| grid.when(t < 1.0, |el| el.opacity(t)),
+    ));
+    let safe_area = render_safe_area_overlay(frame_w, frame_h);
+    frame = frame.child(crate::motion::presence(
+        "stage-safe-area",
+        options.show_safe_area,
+        move |t| safe_area.when(t < 1.0, |el| el.opacity(t)),
+    ));
+    let bounds = render_bounds_overlay(state, theme, fonts, frame_w, frame_h);
+    frame = frame.child(crate::motion::presence(
+        "stage-bounds",
+        options.show_bounds,
+        move |t| bounds.when(t < 1.0, |el| el.opacity(t)),
+    ));
     if !state.stage_notes.is_empty() {
         frame = frame.child(render_pinned_notes_overlay(
             state, theme, fonts, frame_w, frame_h,
         ));
     }
-    if let Some(active_render) = &state.voice.active_render {
-        frame = frame.child(render_stage_render_dock(
-            active_render.format_label.as_str(),
-            active_render.progress_pct,
-            theme,
-            fonts,
-            options.on_event.as_ref(),
-        ));
-    }
+    let dock = state
+        .voice
+        .active_render
+        .as_ref()
+        .map(|render| (render.format_label.clone(), render.progress_pct));
+    let (dock_theme, dock_fonts) = (*theme, fonts.clone());
+    let dock_cb = options.on_event.clone();
+    frame = frame.child(crate::motion::presence_keep(
+        "stage-render-dock",
+        dock,
+        move |(label, pct), t| {
+            render_stage_render_dock(&label, pct, &dock_theme, &dock_fonts, dock_cb.as_ref())
+                .when(t < 1.0, |el| el.opacity(t))
+        },
+    ));
 
     frame
 }
@@ -854,21 +935,29 @@ fn render_pinned_notes_overlay(
     frame_h: f32,
 ) -> Div {
     let mut container = div().absolute().inset_0();
-    for (idx, note) in state
-        .stage_notes
-        .iter()
-        .filter(|n| (n.time_secs - state.playhead_secs).abs() <= 1.2)
-        .take(6)
-        .enumerate()
-    {
+    // Every note stays in the tree so it can fade in and out as the playhead passes; the first
+    // six near the playhead are shown, numbered in order.
+    let mut shown_count = 0usize;
+    for (note_idx, note) in state.stage_notes.iter().enumerate() {
+        let near = (note.time_secs - state.playhead_secs).abs() <= 1.2 && shown_count < 6;
+        let pin = near.then(|| {
+            shown_count += 1;
+            (shown_count - 1, note.text.clone())
+        });
         let left_px = (note.x_norm.clamp(0.05, 0.92) * frame_w).round();
         let top_px = (note.y_norm.clamp(0.08, 0.90) * frame_h).round();
-        container = container.child(
+        let (theme, ui_sans) = (*theme, fonts.ui_sans.clone());
+        container = container.child(crate::motion::presence_keep(
+            ("stage-pin-in", note_idx),
+            pin,
+            move |(idx, text), t| {
+            let theme = &theme;
             div()
                 .id(("stage-pin", idx))
                 .absolute()
                 .left(px(left_px))
                 .top(px(top_px))
+                .when(t < 1.0, |el| el.opacity(t))
                 .px(px(8.0))
                 .py(px(3.0))
                 .rounded(px(999.0))
@@ -879,7 +968,7 @@ fn render_pinned_notes_overlay(
                     theme,
                 ))
                 .text_color(theme.sapphire_ink)
-                .font_family(fonts.ui_sans.clone())
+                .font_family(ui_sans)
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(optical_surface_backdrop(
@@ -887,8 +976,9 @@ fn render_pinned_notes_overlay(
                     999.0,
                     theme,
                 ))
-                .child(format!("{} {}", idx + 1, note.text)),
-        );
+                .child(format!("{} {}", idx + 1, text))
+            },
+        ));
     }
     container
 }
@@ -942,13 +1032,22 @@ fn render_stage_render_dock(
                         .rounded(px(999.0))
                         .bg(theme.bg2)
                         .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .rounded(px(999.0))
-                                .w(px(120.0 * (pct_clamped as f32 / 100.0)))
-                                .bg(theme.accent),
-                        ),
+                        .child({
+                            // The fill glides between progress steps instead of jumping.
+                            let accent = theme.accent;
+                            crate::motion::tween(
+                                "stage-render-dock-fill",
+                                pct_clamped as f32 / 100.0,
+                                move |done| {
+                                    div()
+                                        .h_full()
+                                        .rounded(px(999.0))
+                                        .w(px(120.0 * done))
+                                        .bg(accent)
+                                },
+                            )
+                            .duration(crate::motion::MotionSpec::STATE_TONE)
+                        }),
                 ),
         )
         .child(

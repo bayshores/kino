@@ -16,6 +16,7 @@ use crate::components::{
     CrystalTone, OpticalMaterial, lock_clamp_mark, machined_well, optical_surface_backdrop,
     paint_optical_surface,
 };
+use crate::motion::{lerp, mix};
 use crate::state::{AppState, LayerKind, TimelineLayer, format_short_time, format_timecode};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
@@ -70,19 +71,30 @@ pub fn render_timeline_with<F>(
 where
     F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    // Each view fades in when the timeline opens or folds, while the shell glides its height.
     if state.timeline_open {
-        render_open_timeline(
-            state,
-            theme,
-            fonts,
-            available_w,
-            window_w,
-            panel_h,
-            zoom.clamp(1.0, 32.0),
-            on_event,
+        crate::motion::entrance(
+            "timeline-open-body",
+            render_open_timeline(
+                state,
+                theme,
+                fonts,
+                available_w,
+                window_w,
+                panel_h,
+                zoom.clamp(1.0, 32.0),
+                on_event,
+            ),
         )
+        .rise(0.0)
+        .into_any_element()
     } else {
-        render_shot_strip(state, theme, fonts, available_w, on_event)
+        crate::motion::entrance(
+            "timeline-strip-body",
+            render_shot_strip(state, theme, fonts, available_w, on_event),
+        )
+        .rise(0.0)
+        .into_any_element()
     }
 }
 
@@ -255,7 +267,7 @@ fn render_open_timeline<F>(
     total_h: f32,
     zoom: f32,
     on_event: F,
-) -> AnyElement
+) -> Div
 where
     F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -548,7 +560,6 @@ where
         .overflow_hidden()
         .child(ruler)
         .child(rows_container)
-        .into_any_element()
 }
 
 /// `(left, width)` in track pixels for the part of a span inside the visible window.
@@ -654,7 +665,6 @@ fn render_film_lane<F>(
 where
     F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let dark = theme.mode == ThemeMode::Dark;
     let duration = state.project.duration_secs.max(0.1);
     let mut spans: Vec<(usize, f64, f64)> = Vec::new();
     let mut cursor = 0.0_f64;
@@ -686,6 +696,55 @@ where
             continue;
         };
         let card_w = (width - 2.0).max(8.0);
+        let card = FilmCard {
+            idx,
+            title: shot.title.clone().into(),
+            duration_secs: shot.duration_secs,
+            left,
+            card_w,
+            height,
+            tall,
+            theme: *theme,
+            display: fonts.display.clone(),
+        };
+        lane = lane.child(crate::motion::tween_on(
+            SharedString::from(format!("film-sel-{}", shot.id)),
+            shot.selected,
+            move |sel| card.build(sel),
+        ));
+    }
+    lane
+}
+
+/// What one Film card needs to be drawn at any selection amount.
+struct FilmCard {
+    idx: usize,
+    title: SharedString,
+    duration_secs: f64,
+    left: f32,
+    card_w: f32,
+    height: f32,
+    tall: bool,
+    theme: KinoTheme,
+    display: SharedString,
+}
+
+impl FilmCard {
+    /// The card at selection amount `sel` (0 = not selected, 1 = selected).
+    fn build(self, sel: f32) -> Div {
+        let FilmCard {
+            idx,
+            title,
+            duration_secs,
+            left,
+            card_w,
+            height,
+            tall,
+            theme,
+            display,
+        } = self;
+        let theme = &theme;
+        let dark = theme.mode == ThemeMode::Dark;
         let cell_w = (height * 16.0 / 9.0).max(24.0);
         let cell_line = if dark {
             hexa(0xffffff0c)
@@ -725,7 +784,7 @@ where
             .h(px(height))
             .rounded(px(if matte { 5.0 } else { 10.0 }))
             .bg(if matte {
-                theme.fg0.opacity(if shot.selected { 0.15 } else { 0.06 })
+                mix(theme.fg0.opacity(0.06), theme.fg0.opacity(0.15), sel)
             } else if dark {
                 hex(0x0a0d14)
             } else {
@@ -734,21 +793,18 @@ where
             .border_1()
             .border_color(if matte {
                 transparent_black()
-            } else if shot.selected {
-                if dark {
-                    hexa(0x84ccffbb)
-                } else {
-                    theme.sapphire_rim
-                }
-            } else if dark {
-                hexa(0xffffff28)
             } else {
-                hexa(0x12161f24)
+                let (rest, picked) = if dark {
+                    (hexa(0xffffff28), hexa(0x84ccffbb))
+                } else {
+                    (hexa(0x12161f24), theme.sapphire_rim)
+                };
+                mix(rest, picked, sel)
             })
             .overflow_hidden()
             .child(frame_cells);
 
-        if shot.selected && card_w >= 40.0 {
+        if sel > 0.001 && card_w >= 40.0 {
             let bar = if matte {
                 theme.fg0.opacity(0.7)
             } else if dark {
@@ -756,6 +812,7 @@ where
             } else {
                 theme.sapphire_rim
             };
+            let bar = fade(bar, sel);
             for at_left in [true, false] {
                 let mut end_bar = div()
                     .absolute()
@@ -782,7 +839,7 @@ where
             card = card.child(
                 div()
                     .absolute()
-                    .left(px(if shot.selected { 11.0 } else { 7.0 }))
+                    .left(px(lerp(7.0, 11.0, sel)))
                     .top(px(tag_top))
                     .h(px(18.0))
                     .max_w(px((card_w - 16.0).max(24.0)))
@@ -805,17 +862,18 @@ where
                     .items_center()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .font_family(fonts.display.clone())
+                    .font_family(display.clone())
                     .text_size(px(9.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if matte && !shot.selected {
-                        theme.fg_mid
-                    } else if dark {
-                        hex(0xf2f6fc)
-                    } else {
-                        theme.fg0
+                    .text_color({
+                        let picked = if dark { hex(0xf2f6fc) } else { theme.fg0 };
+                        if matte {
+                            mix(theme.fg_mid, picked, sel)
+                        } else {
+                            picked
+                        }
                     })
-                    .child(format!("{:02}  {}", idx + 1, shot.title)),
+                    .child(format!("{:02}  {}", idx + 1, title)),
             );
         }
         if tall && card_w >= 96.0 {
@@ -824,19 +882,30 @@ where
                     .absolute()
                     .right(px(10.0))
                     .bottom(px(7.0))
-                    .font_family(fonts.display.clone())
+                    .font_family(display)
                     .text_size(px(10.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(quiet_label_color(theme))
-                    .child(format!("{:.1}s", shot.duration_secs)),
+                    .child(format!("{:.1}s", duration_secs)),
             );
         }
-        lane = lane.child(card);
+        card
     }
-    lane
+}
+
+/// `color` with its alpha scaled by `amount`.
+fn fade(color: Hsla, amount: f32) -> Hsla {
+    if amount >= 1.0 {
+        return color;
+    }
+    Hsla {
+        a: color.a * amount.clamp(0.0, 1.0),
+        ..color
+    }
 }
 
 /// A picture layer clip: glass body, top highlight, trim grips, name and length.
+/// The rim, grips and name ease when the clip is picked or let go.
 fn render_layer_clip(
     layer: &TimelineLayer,
     left_px: f32,
@@ -844,8 +913,25 @@ fn render_layer_clip(
     height: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
+) -> impl IntoElement {
+    let (layer, theme, fonts) = (layer.clone(), *theme, fonts.clone());
+    crate::motion::tween_on(
+        SharedString::from(format!("layer-sel-{}", layer.id)),
+        layer.selected,
+        move |sel| layer_clip_at(&layer, left_px, width_px, height, &theme, &fonts, sel),
+    )
+}
+
+/// A picture layer clip at selection amount `sel` (0 = not selected, 1 = selected).
+fn layer_clip_at(
+    layer: &TimelineLayer,
+    left_px: f32,
+    width_px: f32,
+    height: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    sel: f32,
 ) -> Div {
-    let selected = layer.selected;
     let theme_copy = *theme;
     let dark = theme.mode == ThemeMode::Dark;
     let dur_secs = (layer.end_secs - layer.start_secs).max(0.1);
@@ -869,7 +955,11 @@ fn render_layer_clip(
             }
             if matte {
                 // Flat clip: a quiet fill, brighter when selected, grips only when selected.
-                let fill = theme_copy.fg0.opacity(if selected { 0.16 } else { 0.07 });
+                let fill = mix(
+                    theme_copy.fg0.opacity(0.07),
+                    theme_copy.fg0.opacity(0.16),
+                    sel,
+                );
                 window.paint_quad(PaintQuad {
                     bounds,
                     corner_radii: Corners::all(px(radius)),
@@ -878,7 +968,7 @@ fn render_layer_clip(
                     border_color: transparent_black(),
                     border_style: BorderStyle::Solid,
                 });
-                if selected {
+                if sel > 0.001 {
                     let grip_h = 12.0_f32.min(h - 10.0);
                     let grip_y = bounds.origin.y + px((h - grip_h) * 0.5);
                     for gx in [5.0_f32, (w - 7.0).max(5.0)] {
@@ -888,7 +978,7 @@ fn render_layer_clip(
                                 size(px(2.0), px(grip_h)),
                             ),
                             corner_radii: Corners::all(px(1.0)),
-                            background: theme_copy.fg0.opacity(0.7).into(),
+                            background: fade(theme_copy.fg0.opacity(0.7), sel).into(),
                             border_widths: Edges::all(px(0.0)),
                             border_color: transparent_black(),
                             border_style: BorderStyle::Solid,
@@ -925,32 +1015,28 @@ fn render_layer_clip(
                 border_color: transparent_black(),
                 border_style: BorderStyle::Solid,
             });
-            if selected {
+            if sel > 0.001 {
+                let rim = if dark {
+                    hexa(0x84ccffcc)
+                } else {
+                    theme_copy.sapphire_rim
+                };
                 window.paint_quad(PaintQuad {
                     bounds,
                     corner_radii: Corners::all(px(radius)),
                     background: transparent_black().into(),
                     border_widths: Edges::all(px(1.3)),
-                    border_color: if dark {
-                        hexa(0x84ccffcc)
-                    } else {
-                        theme_copy.sapphire_rim
-                    },
+                    border_color: fade(rim, sel),
                     border_style: BorderStyle::Solid,
                 });
             }
             // Trim grips
-            let grip_col = if selected {
-                if dark {
-                    hexa(0x9ed0ffcc)
-                } else {
-                    theme_copy.sapphire_rim
-                }
-            } else if dark {
-                hexa(0xffffff34)
+            let (grip_rest, grip_picked) = if dark {
+                (hexa(0xffffff34), hexa(0x9ed0ffcc))
             } else {
-                hexa(0x12161f3a)
+                (hexa(0x12161f3a), theme_copy.sapphire_rim)
             };
+            let grip_col = mix(grip_rest, grip_picked, sel);
             let grip_h = 12.0_f32.min(h - 10.0);
             let grip_y = bounds.origin.y + px((h - grip_h) * 0.5);
             for gx in [5.0_f32, (w - 6.5).max(5.0)] {
@@ -995,13 +1081,11 @@ fn render_layer_clip(
                 .font_family(fonts.display.clone())
                 .text_size(px(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if selected {
-                    theme.fg0
-                } else if dark {
-                    hex(0xd3dcea)
-                } else {
-                    theme.fg_mid
-                })
+                .text_color(mix(
+                    if dark { hex(0xd3dcea) } else { theme.fg_mid },
+                    theme.fg0,
+                    sel,
+                ))
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
@@ -1033,11 +1117,41 @@ fn render_sound_clip(
     local_playhead_x: f32,
     local_lock_xs: Vec<f32>,
     theme: &KinoTheme,
+) -> impl IntoElement {
+    let (layer, theme) = (layer.clone(), *theme);
+    crate::motion::tween_on(
+        SharedString::from(format!("sound-sel-{}", layer.id)),
+        layer.selected,
+        move |sel| {
+            sound_clip_at(
+                &layer,
+                left_px,
+                width_px,
+                height,
+                local_playhead_x,
+                local_lock_xs,
+                &theme,
+                sel,
+            )
+        },
+    )
+}
+
+/// A sound clip at selection amount `sel` (0 = not selected, 1 = selected).
+#[allow(clippy::too_many_arguments)]
+fn sound_clip_at(
+    layer: &TimelineLayer,
+    left_px: f32,
+    width_px: f32,
+    height: f32,
+    local_playhead_x: f32,
+    local_lock_xs: Vec<f32>,
+    theme: &KinoTheme,
+    sel: f32,
 ) -> Div {
     let seed: u64 = layer.id.bytes().fold(0x9e37_79b9_u64, |acc, b| {
         acc.wrapping_mul(31).wrapping_add(b as u64)
     });
-    let selected = layer.selected;
     let dark = theme.mode == ThemeMode::Dark;
 
     let played_col: Hsla = if dark {
@@ -1073,7 +1187,7 @@ fn render_sound_clip(
         .w(px(width_px))
         .h(px(height))
         .rounded(px(9.0))
-        .when(selected, |el| el.bg(selected_bg))
+        .when(sel > 0.001, |el| el.bg(fade(selected_bg, sel)))
         .when(layer.muted, |el| el.opacity(0.38))
         .child(
             canvas(
@@ -1305,9 +1419,12 @@ where
             continue;
         }
         lock_spans.push((left, left + lock_w));
+        // A newly locked beat (or one scrolled into view) fades in, keyed by its time.
+        let arrive = ("ruler-lock-in", (beat_t * 1000.0).round().max(0.0) as usize);
         if matte {
             // A locked beat is its mark on the guide line: no pill, the ruler gives the time.
-            lane = lane.child(
+            lane = lane.child(crate::motion::entrance(
+                arrive,
                 div()
                     .id(("ruler-lock-pill", bidx))
                     .absolute()
@@ -1320,10 +1437,13 @@ where
                     .items_center()
                     .justify_center()
                     .child(lock_clamp_mark(theme.ok, true)),
-            );
+            )
+            .rise(0.0)
+            .duration(crate::motion::MotionSpec::ITEM_ENTER));
             continue;
         }
-        lane = lane.child(
+        lane = lane.child(crate::motion::entrance(
+            arrive,
             div()
                 .id(("ruler-lock-pill", bidx))
                 .absolute()
@@ -1357,7 +1477,9 @@ where
                     true,
                 ))
                 .child(format_short_time(beat_t)),
-        );
+        )
+        .rise(0.0)
+        .duration(crate::motion::MotionSpec::ITEM_ENTER));
     }
 
     if let Some((span_left, span_w)) = decision_span {
@@ -1373,19 +1495,26 @@ where
         );
     }
 
-    if unread > 0 {
-        let on_seen = on_event.clone();
-        let mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
-        lane = lane.child(
+    // Kept in the tree at zero so the chip can ease in and out.
+    let on_seen = on_event.clone();
+    let chip_theme = *theme;
+    let chip_font = fonts.display.clone();
+    lane = lane.child(crate::motion::presence_keep(
+        "timeline-new-chip",
+        (unread > 0).then_some(unread),
+        move |unread, t| {
+            let theme = &chip_theme;
+            let mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
             div()
                 .id("timeline-mark-seen")
                 .absolute()
                 .right(px(0.0))
                 .top(px(7.0))
+                .opacity(t)
                 .h(px(22.0))
                 .px(px(10.0))
                 .rounded(px(999.0))
-                .font_family(fonts.display.clone())
+                .font_family(chip_font)
                 .text_color(theme.sapphire_ink)
                 .text_size(px(10.5))
                 .font_weight(FontWeight::BOLD)
@@ -1401,9 +1530,9 @@ where
                 })
                 .when(matte, |d| d.text_color(theme.accent))
                 .child(crate::components::control_wash(999.0, !matte, theme))
-                .child(format!("{unread} new")),
-        );
-    }
+                .child(crate::motion::text_swap("timeline-new-words", format!("{unread} new")))
+        },
+    ));
 
     // Playhead: needle below the pill, timecode pill on top.
     let needle = if dark {
@@ -1479,26 +1608,35 @@ where
                 .flex()
                 .flex_row()
                 .gap(px(3.0))
-                .child(
-                    ruler_button("timeline-zoom-out", "-", 24.0, theme)
-                        .when(!zoomed, |el| el.opacity(0.45))
-                        .on_click(move |_, window, cx| {
-                            on_out(TimelineEvent::ZoomOut, window, cx);
-                        }),
-                )
+                .child({
+                    let theme = *theme;
+                    crate::motion::tween_on("timeline-zoom-out-dim", zoomed, move |t| {
+                        ruler_button("timeline-zoom-out", "-", 24.0, &theme)
+                            .when(t < 1.0, |el| el.opacity(lerp(0.45, 1.0, t)))
+                            .on_click(move |_, window, cx| {
+                                on_out(TimelineEvent::ZoomOut, window, cx);
+                            })
+                    })
+                })
                 .child(ruler_button("timeline-zoom-in", "+", 24.0, theme).on_click(
                     move |_, window, cx| {
                         on_in(TimelineEvent::ZoomIn, window, cx);
                     },
                 )),
         );
-    if zoomed {
+    // Pan and Fit open below the zoom buttons while zoomed in, and fold away after Fit.
+    {
         let on_pan_l = on_event.clone();
         let on_pan_r = on_event.clone();
         let on_fit = on_event;
         let pan_step = (state.project.duration_secs / (zoom.max(1.0) as f64) * 0.35).max(0.25);
-        corner = corner.child(
+        let theme = *theme;
+        corner = corner.child(crate::motion::presence("timeline-pan-row", zoomed, move |t| {
+            let theme = &theme;
             div()
+                .h(px(20.0 * t))
+                .mt(px(-4.0 * (1.0 - t)))
+                .when(t < 1.0, |el| el.overflow_hidden().opacity(t))
                 .flex()
                 .flex_row()
                 .gap(px(2.0))
@@ -1522,8 +1660,8 @@ where
                             on_pan_r(TimelineEvent::PanBy(pan_step), window, cx);
                         },
                     ),
-                ),
-        );
+                )
+        }));
     }
 
     div()
@@ -1546,7 +1684,7 @@ fn render_shot_strip<F>(
     fonts: &BundledFonts,
     available_w: f32,
     on_event: F,
-) -> AnyElement
+) -> Div
 where
     F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -1615,28 +1753,32 @@ where
         let mut cursor = 0.0_f64;
         for (idx, shot) in state.storyboard.iter().enumerate() {
             let seg_w = ((shot.duration_secs.max(0.1) / total_secs) as f32 * inner_w).max(36.0);
-            let fg = if shot.selected {
-                theme.fg0
-            } else {
-                theme.fg_mid
-            };
+            let selected = shot.selected;
             let shot_start = cursor;
             cursor += shot.duration_secs.max(0.1);
             let on_shot = on_event.clone();
+            let shot_id = shot.id.clone();
+            let title = shot.title.clone();
+            let theme = *theme;
+            let matte = crate::theme::matte_look();
 
-            shots_row = shots_row.child(
+            shots_row = shots_row.child(crate::motion::tween_on(
+                SharedString::from(format!("shot-strip-sel-{}", shot.id)),
+                selected,
+                move |sel| {
+                let theme = &theme;
                 div()
-                    .id(SharedString::from(format!("shot-strip-{}", shot.id)))
+                    .id(SharedString::from(format!("shot-strip-{shot_id}")))
                     .w(px(seg_w))
                     .h(px(24.0))
                     .px(px(8.0))
                     .rounded(px(7.0))
                     .relative()
-                    .when(shot.selected && !crate::theme::matte_look(), |el| {
-                        el.border_1().border_color(theme.sapphire_rim)
+                    .when(sel > 0.001 && !matte, |el| {
+                        el.border_1().border_color(fade(theme.sapphire_rim, sel))
                     })
-                    .when(shot.selected && crate::theme::matte_look(), |el| {
-                        el.rounded(px(5.0)).bg(theme.fg0.opacity(0.15))
+                    .when(sel > 0.001 && matte, |el| {
+                        el.rounded(px(5.0)).bg(theme.fg0.opacity(0.15 * sel))
                     })
                     .flex()
                     .items_center()
@@ -1655,15 +1797,16 @@ where
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .text_size(px(11.0))
-                            .font_weight(if shot.selected {
+                            .font_weight(if selected {
                                 FontWeight::SEMIBOLD
                             } else {
                                 FontWeight::MEDIUM
                             })
-                            .text_color(fg)
-                            .child(shot.title.clone()),
-                    ),
-            );
+                            .text_color(mix(theme.fg_mid, theme.fg0, sel))
+                            .child(title),
+                    )
+                },
+            ));
         }
     }
 
@@ -1754,9 +1897,7 @@ where
         );
     }
 
-    strip
-        .child(playhead_line(playhead_x, theme))
-        .into_any_element()
+    strip.child(playhead_line(playhead_x, theme))
 }
 
 fn playhead_line(playhead_x: f32, theme: &KinoTheme) -> Div {

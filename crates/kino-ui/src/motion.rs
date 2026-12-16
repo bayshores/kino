@@ -2601,3 +2601,92 @@ mod key_fade_tests {
         assert_eq!(fade_progress(start, start, Duration::ZERO), (1.0, false));
     }
 }
+
+/// Content shown while `value` is `Some`, eased in and out like `presence`. While it leaves,
+/// `build` gets the last value it was shown with, so it keeps its words as it fades away.
+pub struct PresenceKeep<T> {
+    id: ElementId,
+    value: Option<T>,
+    build: Option<Box<dyn FnOnce(T, f32) -> AnyElement>>,
+}
+
+/// A `presence` for content whose data is gone once it is hidden (a caption, a progress dock).
+pub fn presence_keep<T: Clone + 'static, E: IntoElement>(
+    id: impl Into<ElementId>,
+    value: Option<T>,
+    build: impl FnOnce(T, f32) -> E + 'static,
+) -> PresenceKeep<T> {
+    PresenceKeep {
+        id: id.into(),
+        value,
+        build: Some(Box::new(move |value, t| build(value, t).into_any_element())),
+    }
+}
+
+impl<T: Clone + 'static> Element for PresenceKeep<T> {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let current = self.value.take();
+        let shown = current.is_some();
+        // The value to draw: the current one, or the last one while the content leaves.
+        // Content that arrives after the first frame eases in from nothing.
+        let (kept, seen_before) = match global_id {
+            Some(global_id) => window.with_element_state(global_id, |last: Option<Option<T>>, _| {
+                let seen_before = last.is_some();
+                let kept = current.or(last.flatten());
+                ((kept.clone(), seen_before), kept)
+            }),
+            None => (current, false),
+        };
+        let build = self.build.take().expect("laid out once");
+        let start = if seen_before { 0.0 } else { 1.0 };
+        let mut element = match kept {
+            Some(value) => presence("keep", shown, move |t| build(value, t))
+                .from(start)
+                .into_any_element(),
+            None => gpui::Styled::absolute(gpui::div()).into_any_element(),
+        };
+        (element.request_layout(window, cx), element)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        element.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        element.paint(window, cx);
+    }
+}
