@@ -3,6 +3,7 @@
 //! `receiptId`, revision history snapshots + 3-way merge on concurrent edits, and crew lock checks.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use chrono::Utc;
 use kino_ops::{OperationContext, apply_operations};
@@ -20,7 +21,9 @@ use crate::stage_media::StageMedia;
 use crate::translate::translate_operations;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
-const MAX_REFUSED_CACHED: usize = 64;
+/// How many refused edits are kept, and how large their file may grow: the oldest go first.
+const MAX_REFUSED_KEPT: usize = 32;
+const MAX_REFUSED_BYTES: usize = 2_000_000;
 
 fn resolve_project_id(
     svc: &AgentService,
@@ -45,6 +48,32 @@ fn resolve_project_id(
 /// How long a refused edit can be sent again.
 const REFUSED_KEPT_MINUTES: i64 = 30;
 
+/// Refused edits live in one small file, so `retry` also works from the `kino` command, where
+/// every call is a new process.
+fn refused_edits_path(svc: &AgentService) -> PathBuf {
+    svc.config()
+        .data_dir
+        .join("agent")
+        .join("refused-edits.json")
+}
+
+/// The refused edits that can still be sent again, oldest first, as `{code, projectId, input, cachedAt}`.
+fn read_refused_edits(svc: &AgentService) -> Vec<Value> {
+    let Ok(bytes) = std::fs::read(refused_edits_path(svc)) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<Value> = serde_json::from_slice(&bytes).unwrap_or_default();
+    entries.retain(|entry| {
+        entry["cachedAt"]
+            .as_str()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .is_some_and(|at| {
+                Utc::now().signed_duration_since(at).num_minutes() < REFUSED_KEPT_MINUTES
+            })
+    });
+    entries
+}
+
 /// Save a refused edit under a code (E1, E2, ...). Its ops are kept as `ops`, so a later `fix`
 /// can name them by number.
 async fn cache_refused_edit(svc: &AgentService, project_id: &str, mut payload: Value) -> String {
@@ -56,38 +85,37 @@ async fn cache_refused_edit(svc: &AgentService, project_id: &str, mut payload: V
         }
         obj.insert("ops".to_string(), Value::Array(ops));
     }
-    let mut cache = svc.refused_edits().write().await;
-    if cache.len() >= MAX_REFUSED_CACHED {
-        let oldest = cache
-            .iter()
-            .min_by_key(|(_, entry)| {
-                entry
-                    .get("cachedAt")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string()
-            })
-            .map(|(key, _)| key.clone());
-        if let Some(key) = oldest {
-            cache.remove(&key);
-        }
+    let _one_writer = svc.refused_edits().lock().await;
+    let mut entries = read_refused_edits(svc);
+    let last = entries
+        .iter()
+        .filter_map(|entry| {
+            entry["code"]
+                .as_str()?
+                .strip_prefix('E')?
+                .parse::<u64>()
+                .ok()
+        })
+        .max()
+        .unwrap_or(0);
+    let code = format!("E{}", last + 1);
+    entries.push(json!({
+        "code": code,
+        "projectId": project_id,
+        "input": payload,
+        "cachedAt": Utc::now().to_rfc3339(),
+    }));
+    let surplus = entries.len().saturating_sub(MAX_REFUSED_KEPT);
+    entries.drain(..surplus);
+    let mut bytes = serde_json::to_vec(&entries).unwrap_or_default();
+    while bytes.len() > MAX_REFUSED_BYTES && entries.len() > 1 {
+        entries.remove(0);
+        bytes = serde_json::to_vec(&entries).unwrap_or_default();
     }
-    let next_num = cache.len() + 1;
-    let mut key = format!("E{next_num}");
-    let mut bump = next_num;
-    while cache.contains_key(&key) {
-        bump += 1;
-        key = format!("E{bump}");
-    }
-    cache.insert(
-        key.clone(),
-        json!({
-            "projectId": project_id,
-            "input": payload,
-            "cachedAt": Utc::now().to_rfc3339(),
-        }),
-    );
-    key
+    // On a failed write (a full disk) the retry answers that the code is gone and to send the
+    // operations again, so the edit itself is never lost.
+    let _ = kino_store::write_atomic(&refused_edits_path(svc), &bytes);
+    code
 }
 
 /// What an agent sends next after a refusal.
@@ -113,7 +141,7 @@ fn refusal(code: &str, kind: &str, number: usize, op_type: &str, why: &str) -> T
     resp
 }
 
-/// A refused edit can be sent again only for the project it was refused on, for 30 minutes.
+/// A refused edit can be sent again only for the project it was refused on.
 fn check_retry_entry(
     svc: &AgentService,
     entry: &Value,
@@ -128,17 +156,6 @@ fn check_retry_entry(
     {
         return Err(AgentError::NotFound(format!(
             "{key} was refused on project \"{saved_project}\", not \"{now_project}\". Send the operations directly."
-        )));
-    }
-    let cached_at = entry
-        .get("cachedAt")
-        .and_then(Value::as_str)
-        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
-    if let Some(at) = cached_at
-        && Utc::now().signed_duration_since(at).num_minutes() >= REFUSED_KEPT_MINUTES
-    {
-        return Err(AgentError::NotFound(format!(
-            "{key} was refused more than {REFUSED_KEPT_MINUTES} minutes ago and is gone. Send the operations directly."
         )));
     }
     Ok(())
@@ -339,10 +356,12 @@ pub async fn handle_edit(
         .and_then(Value::as_str)
     {
         let key = retry_id.trim().to_ascii_uppercase();
-        let cached = svc.refused_edits().read().await.get(&key).cloned();
-        let Some(entry) = cached else {
+        let kept = read_refused_edits(svc)
+            .into_iter()
+            .find(|entry| entry["code"] == key.as_str());
+        let Some(entry) = kept else {
             return Err(AgentError::NotFound(format!(
-                "No cached refused edit \"{retry_id}\". Send the operations directly."
+                "No refused edit \"{retry_id}\" to send again (they are kept {REFUSED_KEPT_MINUTES} minutes). Send the operations directly."
             )));
         };
         check_retry_entry(svc, &entry, &key, input, caller)?;

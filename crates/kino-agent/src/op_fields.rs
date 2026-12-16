@@ -191,6 +191,17 @@ const HIDING_WORDS: &[&str] = &[
     "off",
 ];
 
+/// Words for when a layer starts or ends, which is not a field either.
+const TIMING_WORDS: &[&str] = &[
+    "start",
+    "starttime",
+    "end",
+    "endtime",
+    "in",
+    "out",
+    "duration",
+];
+
 /// Shorthands the JavaScript engine drew that this app does not: named, so the refusal says so.
 const NOT_HERE_YET: &[(&str, &str)] = &[
     (
@@ -249,8 +260,11 @@ pub fn layer_property_problem(props: &Map<String, Value>) -> Option<(String, Vec
     let hiding = unknown
         .iter()
         .any(|key| HIDING_WORDS.contains(&key.to_ascii_lowercase().as_str()));
+    let timing = TIMING_WORDS.contains(&first.to_ascii_lowercase().as_str());
     let suggestions = if hiding {
         vec!["visible".to_string()]
+    } else if timing {
+        vec!["animations".to_string()]
     } else {
         closest(first, &names, 3)
     };
@@ -272,6 +286,9 @@ pub fn layer_property_problem(props: &Map<String, Value>) -> Option<(String, Vec
     }
     if hiding {
         message.push_str(" To hide a layer (its animations cannot show it): {\"visible\":false}; true shows it again.");
+    }
+    if timing {
+        message.push_str(" A layer has no start or end of its own: an entrance animation hides it until then, such as {op:\"add_animation\", layer, preset:\"preset-fade\", start:3, duration:0.4}, and an exit animation ends it.");
     }
     Some((message, suggestions))
 }
@@ -358,6 +375,9 @@ mod tests {
             layer_property_problem(&object(json!({ "hidden": true }))).expect("refused");
         assert_eq!(near, vec!["visible".to_string()]);
         assert!(hidden.contains("visible"));
+        let (timed, _) =
+            layer_property_problem(&object(json!({ "startTime": 3 }))).expect("refused");
+        assert!(timed.contains("entrance animation"), "{timed}");
     }
 
     #[test]

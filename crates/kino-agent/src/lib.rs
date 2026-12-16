@@ -46,7 +46,7 @@ use kino_store::{
     PieceStore, ShareStore, Store, TasteLog,
 };
 use serde_json::Value;
-use tokio::sync::{RwLock, broadcast};
+use tokio::sync::{Mutex, RwLock, broadcast};
 
 pub use types::{AgentError, CallerContext, ServiceConfig, ToolResponse, ToolVerb};
 
@@ -116,7 +116,7 @@ pub struct AgentService {
     event_tx: broadcast::Sender<Value>,
     app_streams: Arc<AtomicUsize>,
     app_seen_ms: Arc<AtomicI64>,
-    refused_edits: Arc<RwLock<HashMap<String, Value>>>,
+    refused_edits: Arc<Mutex<()>>,
     render_jobs: Arc<RwLock<HashMap<String, Value>>>,
     check_cache: Arc<StdMutex<BoundedCheckCache>>,
 }
@@ -164,7 +164,7 @@ impl AgentService {
             event_tx,
             app_streams: Arc::new(AtomicUsize::new(0)),
             app_seen_ms: Arc::new(AtomicI64::new(i64::MIN)),
-            refused_edits: Arc::new(RwLock::new(HashMap::new())),
+            refused_edits: Arc::new(Mutex::new(())),
             render_jobs: Arc::new(RwLock::new(HashMap::new())),
             check_cache: Arc::new(StdMutex::new(BoundedCheckCache::default())),
         })
@@ -293,8 +293,8 @@ impl AgentService {
         let _ = self.event_tx.send(event);
     }
 
-    /// Access the runtime registry of refused edits for `edit { retry }`.
-    pub fn refused_edits(&self) -> &Arc<RwLock<HashMap<String, Value>>> {
+    /// Held while the file of refused edits (`edit { retry }`) is rewritten.
+    pub fn refused_edits(&self) -> &Arc<Mutex<()>> {
         &self.refused_edits
     }
 
@@ -726,8 +726,9 @@ mod tests {
         assert_eq!(bad.data["opIndex"], 1);
         let code = bad.data["retryId"].as_str().expect("retryId").to_string();
         assert!(bad.next.as_deref().unwrap_or("").contains("fix"));
+        // The `kino` command is a new process for every call, so the retry uses a new service.
         let fixed = edit_call(
-            &svc,
+            &ws.service(),
             json!({ "retry": code, "fix": { "1": { "properties": { "opacity": 0.5 } } } }),
         )
         .await;
@@ -1191,6 +1192,7 @@ mod tests {
 
     #[tokio::test]
     async fn look_honors_its_fields_and_shows_what_changed_since() {
+        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("look-frames");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Look").await;
