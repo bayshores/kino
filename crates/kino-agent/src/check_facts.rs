@@ -97,11 +97,14 @@ impl CheckFacts {
             }
             style
         });
-        if is_video {
-            ctx.asks = self.asks.clone();
-            ctx.length = self.length.clone();
-            ctx.deck = self.deck.clone();
-        }
+        // One context serves every scene in turn, so a scene that is not the video clears these.
+        ctx.asks = if is_video {
+            self.asks.clone()
+        } else {
+            Vec::new()
+        };
+        ctx.length = self.length.clone().filter(|_| is_video);
+        ctx.deck = self.deck.clone().filter(|_| is_video);
         ctx.notes_text = self.notes_text.clone();
         ctx.board = self.board.clone();
         ctx.plays_on_by_you = self.plays_on_by_you;
@@ -653,6 +656,24 @@ fn house_entry(record: &HouseMemoryRecord) -> Option<HouseMemoryEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_brief_length_belongs_to_the_video_scene_only() {
+        let facts = CheckFacts {
+            video_scene: Some("main".to_string()),
+            length: Some(LengthSpec {
+                seconds: 10.0,
+                tolerance: 1.0,
+                video: 4.0,
+            }),
+            ..CheckFacts::default()
+        };
+        let mut ctx = CheckContext::default();
+        facts.apply(&mut ctx, "main");
+        assert!(ctx.length.is_some());
+        facts.apply(&mut ctx, "badge");
+        assert!(ctx.length.is_none());
+    }
 
     #[test]
     fn a_font_after_a_no_is_not_named() {
