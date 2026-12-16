@@ -4650,7 +4650,7 @@ impl Render for KinoWorkspaceView {
                 window,
                 reduce_motion,
             );
-            let rendered = render_overlay_with_fullscreen(
+            render_overlay_with_fullscreen(
                 &self.state,
                 &theme,
                 &self.fonts,
@@ -4676,8 +4676,7 @@ impl Render for KinoWorkspaceView {
                     .inset_0()
                     .opacity(motion.surface_alpha)
                     .child(el)
-            });
-            rendered
+            })
         } else {
             None
         };
