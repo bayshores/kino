@@ -1545,23 +1545,17 @@ pub fn optical_glass_slider_interactive(
                 move_cb(next, window, cx);
             }
         })
-        // A click far from the thumb glides it there; drag steps are small and follow at once.
-        .child(crate::motion::jump_glide(
-            "thumb-glide",
-            frac,
-            0.06,
-            move |frac| {
-                canvas(
-                    move |bounds, _window, _cx| {
-                        paint_bounds.set(Some(bounds));
-                    },
-                    move |bounds, (), window, _cx| {
-                        paint_optical_slider_track(bounds, frac, &theme_copy, window);
-                    },
-                )
-                .size_full()
-            },
-        ));
+        .child(
+            canvas(
+                move |bounds, _window, _cx| {
+                    paint_bounds.set(Some(bounds));
+                },
+                move |bounds, (), window, _cx| {
+                    paint_optical_slider_track(bounds, frac, &theme_copy, window);
+                },
+            )
+            .size_full(),
+        );
 
     container = match width {
         Some(w) => container.w(px(w.max(72.0))),
