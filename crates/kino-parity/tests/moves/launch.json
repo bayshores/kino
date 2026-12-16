@@ -1,0 +1,22 @@
+[
+  ["headline-write", {"headline": "Every change checked first", "exit": "dim"}, {"at": 0.5}],
+  ["headline-write", {"headline": "Ship faster", "exit": "fade", "kicker": "NEW"}, {"at": 0.2, "dur": 3}],
+  ["headline-write", {"layer": "prompt", "exit": "dim"}, {"at": 0.4}],
+  ["headline-write", {"layer": "soft", "exit": "fade"}, {"at": 0.4, "add": [
+    {"type": "text", "id": "soft", "name": "soft", "x": 300, "y": 200, "width": 900, "height": 90, "text": "Built for the long run", "fontSize": 64, "fontFamily": "Inter", "fill": "#FFFFFF", "opacity": 0.7, "scaleX": 1.2}]}],
+  ["headline-write", {"layer": "phone"}, {"at": 0.4, "refuses": true}],
+  ["logo-settle", {}, {"at": 0.3}],
+  ["logo-settle", {"wordmark": "northwind", "header": true}, {"at": 0.3}],
+  ["logo-settle", {"picture": "logo", "wordmark": "north wind"}, {"at": 0.5, "dur": 3}],
+  ["logo-settle", {"logo": "phone", "wordmark": "pocket"}, {"at": 0.5}],
+  ["logo-settle", {"logo": "phone", "header": true}, {"at": 0.5}],
+  ["count-up", {"value": "$1.25M", "label": "raised this year", "from": 100, "count": 1.6}, {"at": 0.4}],
+  ["count-up", {"value": "3x"}, {"at": 0.2, "dur": 4}],
+  ["count-up", {"layer": "stat", "label": "faster builds"}, {"at": 0.5, "add": [
+    {"type": "text", "id": "stat", "name": "stat", "x": 600, "y": 300, "width": 500, "height": 160, "text": "98.5%", "fontSize": 140, "fontFamily": "Inter", "fill": "#FFFFFF", "opacity": 0.9}]}],
+  ["count-up", {"layer": "stat2"}, {"at": 0.5, "add": [
+    {"type": "text", "id": "stat2", "name": "stat2", "x": 600, "y": 300, "width": 500, "height": 160, "text": "10,000+", "fontSize": 120, "fontFamily": "Inter", "fill": "#FFFFFF", "tabularNumbers": true}]}],
+  ["count-up", {"value": "lots"}, {"at": 0.4, "refuses": true}],
+  ["count-up", {"layer": "prompt"}, {"at": 0.4, "refuses": true}],
+  ["count-up", {"layer": "shot-a"}, {"at": 0.4, "refuses": true}]
+]

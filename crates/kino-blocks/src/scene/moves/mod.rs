@@ -21,6 +21,7 @@ pub mod hue_cycle;
 pub mod impact;
 pub mod ink;
 pub mod kit;
+pub mod launch;
 pub mod light;
 pub mod lines;
 mod making;
@@ -88,6 +89,9 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "speed-ramp" => music_time::SPEED_RAMP,
         "velocity" => music_time::VELOCITY,
         "beat-repeat" => music_time::BEAT_REPEAT,
+        "headline-write" => launch::HEADLINE_WRITE,
+        "logo-settle" => launch::LOGO_SETTLE_MOVE,
+        "count-up" => launch::COUNT_UP,
         "accent-hit" => accent::ACCENT_HIT,
         "light-sweep" => accent::LIGHT_SWEEP,
         "light-shape" => light::LIGHT_SHAPE,
