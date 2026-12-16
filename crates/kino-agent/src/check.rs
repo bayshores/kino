@@ -7,16 +7,17 @@ use std::sync::Arc;
 
 use kino_ops::{OperationContext, apply_operations};
 use kino_quality::{
-    CheckContext, CheckOptions, CheckReport, CheckViewOptions, Finding, Severity, check_document,
-    check_scene, create_check_view, fix_ops_for,
+    CheckContext, CheckOptions, CheckReport, CheckViewOptions, Finding, Severity, check_scene,
+    create_check_view, fix_ops_for,
 };
 use kino_render_gpu::GpuFrameProvider;
-use kino_schema::Document;
+use kino_schema::{Document, Scene};
 use kino_store::UpdateProjectOptions;
 use kino_text::FontRegistry;
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::check_facts::{self, CheckFacts};
 use crate::refs::{RefKind, RefResolver, assign_codes, code_of};
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
@@ -66,6 +67,7 @@ fn run_reports(
     options: &CheckOptions,
     fonts: &FontRegistry,
     gpu_provider: Option<&GpuFrameProvider>,
+    facts: &CheckFacts,
 ) -> Result<Vec<CheckReport>, AgentError> {
     let mut ctx = CheckContext {
         output_fps: doc.fps.map(|f| f.as_f64()).unwrap_or(30.0),
@@ -77,18 +79,160 @@ fn run_reports(
         ctx.frame_provider = Some(provider);
     }
 
-    if let Some(sid) = scene_id {
-        let scene = doc
-            .scenes
-            .iter()
-            .find(|s| s.id == sid)
-            .ok_or_else(|| AgentError::NotFound(format!("Scene \"{sid}\" not found.")))?;
-        let report = check_scene(doc, scene, options, &ctx)
-            .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))?;
-        Ok(vec![report])
-    } else {
-        check_document(doc, options, &ctx)
-            .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))
+    let scenes: Vec<&Scene> = match scene_id {
+        Some(sid) => vec![
+            doc.scenes
+                .iter()
+                .find(|s| s.id == sid)
+                .ok_or_else(|| AgentError::NotFound(format!("Scene \"{sid}\" not found.")))?,
+        ],
+        None => doc.scenes.iter().collect(),
+    };
+    // The facts are per scene: the brief's length, deck and asks belong to the video scene only.
+    scenes
+        .into_iter()
+        .map(|scene| {
+            facts.apply(&mut ctx, &scene.id);
+            check_scene(doc, scene, options, &ctx)
+                .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))
+        })
+        .collect()
+}
+
+/// Most fixes tried in one `autoFix` call (each trial is one data check of the scene).
+const MAX_FIX_TRIALS: usize = 12;
+
+/// What a finding is: its rule and the thing it is about.
+fn finding_key(f: &Finding) -> (String, Option<String>) {
+    (
+        f.rule.clone(),
+        f.item_id.clone().or_else(|| f.layer_id.clone()),
+    )
+}
+
+fn severity_rank(severity: Severity) -> u8 {
+    match severity {
+        Severity::Error => 0,
+        Severity::Warn => 1,
+        Severity::Info => 2,
+    }
+}
+
+/// A fix op with its `op` name also under `type` and the scene it fixes under `sceneId`
+/// (what `kino_ops::apply_operations` reads).
+fn canonical_fix_op(op: &Value, scene_id: &str) -> Value {
+    let mut op = op.clone();
+    if let Some(map) = op.as_object_mut() {
+        if !map.contains_key("type")
+            && let Some(name) = map.get("op").cloned()
+        {
+            map.insert("type".to_string(), name);
+        }
+        map.entry("sceneId").or_insert_with(|| json!(scene_id));
+    }
+    op
+}
+
+/// The document after the fixes that held up, and how many ops those fixes hold.
+struct FixTrial {
+    document: Document,
+    kept_ops: usize,
+}
+
+/// Try each safe auto-fix on a copy of `doc`. A fix is kept only when its finding is gone and
+/// no new finding as bad or worse appeared (`backend/agent/quality-fixes.mjs`).
+fn trial_fixes(
+    doc: &Document,
+    scene_ids: &[String],
+    sample_fps: Option<f64>,
+    fonts: &FontRegistry,
+    facts: &CheckFacts,
+) -> FixTrial {
+    let options = CheckOptions {
+        codes: None,
+        pixels: false,
+        sample_fps,
+        reuse_still: true,
+    };
+    let view_opts = CheckViewOptions {
+        fps: sample_fps,
+        reuse: true,
+        fonts: Some(fonts),
+    };
+    let op_ctx = OperationContext::default();
+    let mut current = doc.clone();
+    let mut kept_ops = 0usize;
+    let mut tried = 0usize;
+    for scene_id in scene_ids {
+        let Ok(mut base) = run_reports(&current, Some(scene_id), &options, fonts, None, facts)
+        else {
+            continue;
+        };
+        let Some(mut base) = base.pop() else {
+            continue;
+        };
+        for finding in base.findings.clone() {
+            if tried >= MAX_FIX_TRIALS {
+                break;
+            }
+            let Some(spec) = &finding.fix else {
+                continue;
+            };
+            let Ok(view) = create_check_view(&current, scene_id, &view_opts) else {
+                continue;
+            };
+            let suggestion = fix_ops_for(spec, &finding, &view, &current);
+            if !suggestion.auto || suggestion.ops.is_empty() {
+                continue;
+            }
+            tried += 1;
+            // The fix writes `op`; the document engine reads `type`.
+            let ops: Vec<Value> = suggestion
+                .ops
+                .iter()
+                .map(|op| canonical_fix_op(op, scene_id))
+                .collect();
+            let Ok(applied) = apply_operations(&current, &ops, &op_ctx) else {
+                continue;
+            };
+            let Ok(mut next) = run_reports(
+                &applied.document,
+                Some(scene_id),
+                &options,
+                fonts,
+                None,
+                facts,
+            ) else {
+                continue;
+            };
+            let Some(next) = next.pop() else {
+                continue;
+            };
+            let before = base
+                .findings
+                .iter()
+                .filter(|f| finding_key(f) == finding_key(&finding))
+                .count();
+            let after = next
+                .findings
+                .iter()
+                .filter(|f| finding_key(f) == finding_key(&finding))
+                .count();
+            let known: Vec<_> = base.findings.iter().map(finding_key).collect();
+            let worse = next.findings.iter().any(|f| {
+                !known.contains(&finding_key(f))
+                    && severity_rank(f.severity) <= severity_rank(finding.severity)
+            });
+            if after < before && !worse {
+                current = applied.document;
+                kept_ops += suggestion.ops.len();
+                base = next;
+            }
+        }
+    }
+    FixTrial {
+        document: current,
+        kept_ops,
     }
 }
 
@@ -183,6 +327,7 @@ pub async fn handle_check(
     let media = Arc::new(StageMedia::new(svc.media()));
     let mut fonts = FontRegistry::with_bundled();
     media.register_fonts(&mut fonts, &doc);
+    let mut facts = check_facts::gather(svc, &project_id, &doc, &state, Some(&fonts));
     let mut pixel_note: Option<String> = None;
     let gpu_provider = if want_pixels {
         match media.compositor(&doc) {
@@ -213,7 +358,7 @@ pub async fn handle_check(
         && let Some(sid) = target_scene_id.as_deref()
         && let Some(scene) = doc.scenes.iter().find(|s| s.id == sid)
     {
-        vec![svc.cached_data_check(&project_id, rev, &doc, scene, options.sample_fps)?]
+        vec![svc.cached_data_check(&project_id, rev, &doc, scene, options.sample_fps, &facts)?]
     } else {
         run_reports(
             &doc,
@@ -221,55 +366,46 @@ pub async fn handle_check(
             &options,
             &fonts,
             gpu_provider.as_ref(),
+            &facts,
         )?
     };
 
-    // Optional `autoFix`: collect safe auto-fix ops and apply them atomically.
+    // Optional `autoFix`: try each safe fix on a copy first and keep only the ones that remove
+    // a finding without adding a worse one, then save the kept fixes in one revision.
     let mut applied_fixes = 0usize;
     if auto_fix {
-        let mut fix_ops: Vec<Value> = Vec::new();
-        for report in &reports {
-            let view_opts = CheckViewOptions {
-                fps: options.sample_fps,
-                reuse: true,
-                fonts: Some(&fonts),
+        let scene_ids: Vec<String> = reports.iter().map(|r| r.scene_id.clone()).collect();
+        let trial = trial_fixes(&doc, &scene_ids, options.sample_fps, &fonts, &facts);
+        if trial.kept_ops > 0 {
+            applied_fixes = trial.kept_ops;
+            let updated = svc
+                .store()
+                .update_project(
+                    &project_id,
+                    trial.document,
+                    rev,
+                    UpdateProjectOptions::with_ops_merge(),
+                )
+                .await?;
+            doc = updated.entry.document;
+            rev = updated.entry.revision;
+            // Re-run data checks after auto-fix to show remaining issues.
+            let rerun_opts = CheckOptions {
+                codes: rule_filter,
+                pixels: false,
+                sample_fps: options.sample_fps,
+                reuse_still: true,
             };
-            if let Ok(view) = create_check_view(&doc, &report.scene_id, &view_opts) {
-                for finding in &report.findings {
-                    if let Some(fix_spec) = &finding.fix {
-                        let suggestion = fix_ops_for(fix_spec, finding, &view, &doc);
-                        if suggestion.auto && !suggestion.ops.is_empty() {
-                            fix_ops.extend(suggestion.ops);
-                        }
-                    }
-                }
-            }
-        }
-
-        if !fix_ops.is_empty() {
-            let op_ctx = OperationContext::default();
-            if let Ok(applied) = apply_operations(&doc, &fix_ops, &op_ctx) {
-                applied_fixes = fix_ops.len();
-                let updated = svc
-                    .store()
-                    .update_project(
-                        &project_id,
-                        applied.document,
-                        rev,
-                        UpdateProjectOptions::with_ops_merge(),
-                    )
-                    .await?;
-                doc = updated.entry.document;
-                rev = updated.entry.revision;
-                // Re-run data checks after auto-fix to show remaining issues.
-                let rerun_opts = CheckOptions {
-                    codes: rule_filter,
-                    pixels: false,
-                    sample_fps: options.sample_fps,
-                    reuse_still: true,
-                };
-                reports = run_reports(&doc, target_scene_id.as_deref(), &rerun_opts, &fonts, None)?;
-            }
+            // The media and the brief do not change with a fix; the video's length can.
+            facts.remeasure_video(&doc);
+            reports = run_reports(
+                &doc,
+                target_scene_id.as_deref(),
+                &rerun_opts,
+                &fonts,
+                None,
+                &facts,
+            )?;
         }
     }
 

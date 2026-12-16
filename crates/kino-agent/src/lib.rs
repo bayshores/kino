@@ -7,6 +7,7 @@ pub mod board;
 pub mod brief;
 pub mod chat;
 pub mod check;
+pub mod check_facts;
 pub mod crew;
 mod doc_ops;
 pub mod edit;
@@ -65,6 +66,9 @@ struct CheckCacheKey {
     revision: u64,
     scene_id: String,
     sample_fps_bits: u64,
+    /// [`check_facts::CheckFacts::fingerprint`]: the brief, notes and media records can change
+    /// without a new revision.
+    facts: u64,
 }
 
 #[derive(Default)]
@@ -216,7 +220,8 @@ impl AgentService {
         &self.pieces
     }
 
-    /// Run a deterministic data-only scene quality check cached by `(project_id, revision, scene_id, sample_fps)`.
+    /// Run a deterministic data-only scene quality check cached by `(project_id, revision,
+    /// scene_id, sample_fps, facts fingerprint)`. At most 64 entries, oldest dropped first.
     pub(crate) fn cached_data_check(
         &self,
         project_id: &str,
@@ -224,12 +229,14 @@ impl AgentService {
         doc: &Document,
         scene: &Scene,
         sample_fps: Option<f64>,
+        facts: &check_facts::CheckFacts,
     ) -> Result<CheckReport, AgentError> {
         let key = CheckCacheKey {
             project_id: project_id.to_string(),
             revision,
             scene_id: scene.id.clone(),
             sample_fps_bits: sample_fps.unwrap_or(-1.0).to_bits(),
+            facts: facts.fingerprint(),
         };
         if let Ok(guard) = self.check_cache.lock()
             && let Some(hit) = guard.get(&key)
@@ -238,12 +245,13 @@ impl AgentService {
         }
         let mut fonts = kino_text::FontRegistry::with_bundled();
         stage_media::StageMedia::new(self.media()).register_fonts(&mut fonts, doc);
-        let ctx = CheckContext {
+        let mut ctx = CheckContext {
             fonts: Some(&fonts),
             output_fps: doc.fps.map(|f| f.as_f64()).unwrap_or(30.0),
             real_edit: doc.scenes.iter().any(|s| !s.layers.is_empty()),
             ..CheckContext::default()
         };
+        facts.apply(&mut ctx, &scene.id);
         let opts = CheckOptions {
             codes: None,
             pixels: false,
@@ -1329,6 +1337,107 @@ mod tests {
             "edit wrote agent state {} times (budget <= 2)",
             edit_delta.state_writes
         );
+    }
+
+    async fn check_rules(svc: &AgentService, pid: &str) -> Vec<String> {
+        let resp = svc
+            .call(
+                ToolVerb::Check,
+                json!({ "project": pid }),
+                CallerContext::for_channel("test"),
+            )
+            .await
+            .expect("check");
+        assert!(resp.ok);
+        resp.data["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .filter_map(|f| f["rule"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn check_knows_the_media_size_from_its_record() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("check-media");
+        let svc = ws.service();
+        let mut doc = create_document();
+        doc.scenes[0].width = 1280.0;
+        doc.scenes[0].height = 720.0;
+        let mut image = kino_schema::create_layer(kino_schema::LayerType::Image);
+        image.src = "/api/media/ab12cd34.png".to_string();
+        image.width = 1280.0;
+        image.height = 720.0;
+        doc.scenes[0].layers.push(image);
+        let pid = svc
+            .store()
+            .create_project(doc, None)
+            .await
+            .expect("create project")
+            .document
+            .id;
+
+        // No record yet: the size is unknown, so the rule has nothing to measure.
+        assert!(
+            !check_rules(&svc, &pid)
+                .await
+                .contains(&"soft_upscale".into())
+        );
+
+        // The record (as the importer writes it) says the file is 400 x 300: same revision, new answer.
+        let record =
+            json!({ "id": "ab12cd34.png", "name": "small.png", "width": 400, "height": 300 });
+        let file = ws.dir.join("media/ab12cd34.png.json");
+        std::fs::write(file, record.to_string()).expect("record");
+        let after = check_rules(&svc, &pid).await;
+        assert!(after.contains(&"soft_upscale".into()), "{after:?}");
+    }
+
+    #[tokio::test]
+    async fn check_holds_the_video_to_the_brief_length() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("check-length");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Length").await;
+        assert!(!check_rules(&svc, &pid).await.contains(&"assertions".into()));
+
+        // The brief promises 30 s; the scene is 5 s.
+        svc.agent_state()
+            .update(&pid, |state| {
+                state.brief = Some(json!({ "length": { "seconds": 30.0 } }));
+            })
+            .await
+            .expect("brief");
+        assert!(check_rules(&svc, &pid).await.contains(&"assertions".into()));
+    }
+
+    #[tokio::test]
+    async fn check_auto_fix_keeps_a_fix_that_removes_its_finding() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("check-autofix");
+        let svc = ws.service();
+        // A new scene has a pure white background: `pure_frame`, with a safe fix.
+        let pid = create_sample_project(&svc, "Fixes").await;
+        let caller = CallerContext::for_channel("test");
+        let before = check_rules(&svc, &pid).await;
+        assert!(before.contains(&"pure_frame".into()), "{before:?}");
+        let fixed = svc
+            .call(
+                ToolVerb::Check,
+                json!({ "project": pid, "fix": "auto" }),
+                caller,
+            )
+            .await
+            .expect("check");
+        assert!(fixed.ok);
+        assert!(
+            fixed.data["appliedFixes"].as_u64().unwrap() > 0,
+            "{}",
+            fixed.text
+        );
+        let after = check_rules(&svc, &pid).await;
+        assert!(!after.contains(&"pure_frame".into()), "{after:?}");
     }
 
     #[test]

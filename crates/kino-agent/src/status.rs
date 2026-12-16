@@ -104,8 +104,9 @@ pub async fn handle_status(
     let full = input.get("full").and_then(Value::as_bool).unwrap_or(false);
 
     // Quick data-only quality summary cached by (project_id, revision, scene_id).
+    let facts = crate::check_facts::gather(svc, &project_id, doc, &state, None);
     let report = svc
-        .cached_data_check(&project_id, entry.revision, doc, focus, None)
+        .cached_data_check(&project_id, entry.revision, doc, focus, None, &facts)
         .ok();
     let (err_count, warn_count) = report
         .as_ref()
