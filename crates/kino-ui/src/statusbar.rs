@@ -16,12 +16,15 @@ pub fn render_status_toast(text: &str, alpha: f32, bottom: f32, theme: &KinoThem
         sheet: true,
         over_stage: false,
     };
+    // The caller's fade is linear in time; curve it so the toast settles in and drifts out.
+    let alpha = toast_ease(alpha);
+    let rise = (1.0 - alpha) * 6.0;
     if crate::theme::matte_look() {
         return div()
             .absolute()
             .left_0()
             .right_0()
-            .bottom(px(bottom - (1.0 - alpha) * 6.0))
+            .bottom(px(bottom - rise))
             .flex()
             .flex_row()
             .justify_center()
@@ -53,7 +56,7 @@ pub fn render_status_toast(text: &str, alpha: f32, bottom: f32, theme: &KinoThem
         .absolute()
         .left_0()
         .right_0()
-        .bottom(px(bottom))
+        .bottom(px(bottom - rise))
         .flex()
         .flex_row()
         .justify_center()
@@ -82,4 +85,11 @@ pub fn render_status_toast(text: &str, alpha: f32, bottom: f32, theme: &KinoThem
                 ),
         )
         .into_any_element()
+}
+
+/// Curves a linear fade amount: quick to arrive, slow to start leaving. The same mapping works
+/// both ways because the fade out runs the amount backward (ease out in, ease in out).
+fn toast_ease(alpha: f32) -> f32 {
+    let alpha = alpha.clamp(0.0, 1.0);
+    1.0 - crate::motion::EASE_IN.sample(1.0 - alpha)
 }

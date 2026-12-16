@@ -15,7 +15,7 @@ use crate::components::{
     solid_button, top_button,
 };
 use crate::input::{FOCUS_RING, input_border_color, render_editable_line};
-use crate::motion::{mix, tween_on};
+use crate::motion::{MotionSpec, mix, tween_on};
 use crate::state::{
     AppState, CloseOverlay, GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences,
     GoYourVideo, OverlayState, ProjectMeta, ShareLinkItem, StartRender, ToggleFollowAgent,
@@ -252,6 +252,17 @@ fn menu_row_entrance<E: gpui::Styled + IntoElement + 'static>(
         .delay(delay)
 }
 
+/// A row or box that fades and rises a little when it first shows (a link just made, a row
+/// added to a list).
+fn item_entrance<E: gpui::Styled + IntoElement + 'static>(
+    id: impl Into<gpui::ElementId>,
+    item: E,
+) -> crate::motion::Entrance<E> {
+    crate::motion::entrance(id, item)
+        .duration(MotionSpec::ITEM_ENTER)
+        .rise(MotionSpec::ITEM_RISE_PX)
+}
+
 /// How much a small menu dims the app behind it. None in the matte look: the menu's own
 /// surface and shadow separate it, and a dim flash on every menu click reads as heavy.
 fn menu_dim() -> f32 {
@@ -447,6 +458,9 @@ where
     }
 }
 
+/// How long the palette's highlight takes to move to another row (quick, for held arrow keys).
+const PALETTE_PICK: std::time::Duration = std::time::Duration::from_millis(140);
+
 #[allow(clippy::too_many_arguments)]
 fn render_palette<F>(
     state: &AppState,
@@ -502,82 +516,83 @@ where
             let cmd_id = cmd.id.to_string();
             let on_run = on_event.clone();
             let selected = idx == active_idx;
-            let title_fg = if selected {
-                theme.sapphire_ink
-            } else {
-                theme.fg0
-            };
-            let hint_fg = if selected {
-                theme.sapphire_ink.opacity(0.84)
-            } else {
-                theme.fg1
-            };
-
-            let mut row = div()
-                .id(SharedString::from(format!("palette-cmd-{}", cmd.id)))
-                .relative()
-                .w_full()
-                .h(px(row_h))
-                .flex_shrink_0()
-                .px(px(12.0))
-                .rounded(px(10.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .cursor_pointer()
-                .child(crate::components::surface_wash(10.0, theme))
-                .on_click(move |_, window, cx| {
-                    on_run(OverlayEvent::RunCommand(cmd_id.clone()), window, cx);
-                });
-
-            if selected {
-                row = row.child(optical_surface_backdrop(
-                    OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
-                    10.0,
-                    theme,
-                ));
-            } else {
-                row = row.child(crate::components::control_wash(10.0, false, theme));
-            }
-
-            row = row.child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
+            // Pieces of both looks, so the row can ease between them.
+            let lit_fill = optical_surface_backdrop(
+                OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
+                10.0,
+                theme,
+            );
+            let hover_wash = (!selected).then(|| crate::components::control_wash(10.0, false, theme));
+            let surface = crate::components::surface_wash(10.0, theme);
+            let quiet_keys = cmd
+                .keys
+                .map(|keys| badge_chip(keys, ChipTone::Neutral, theme, fonts));
+            let (ink, lit_ink, hint, keys_font) = (
+                theme.fg0,
+                theme.sapphire_ink,
+                theme.fg1,
+                fonts.display.clone(),
+            );
+            let row_id = SharedString::from(format!("palette-cmd-{}", cmd.id));
+            // The highlight fades from the old row to the new one (arrow keys or pointer).
+            let eased_row = tween_on("palette-pick", selected, move |t| {
+                let lit = t >= 0.5;
+                let mut row = div()
+                    .id(row_id)
+                    .relative()
+                    .w_full()
+                    .h(px(row_h))
+                    .flex_shrink_0()
+                    .px(px(12.0))
+                    .rounded(px(10.0))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .text_size(px(Geometry::TEXT_BODY))
-                            .font_weight(if selected {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(title_fg)
-                            .whitespace_nowrap()
-                            .child(cmd.words),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                            .text_color(hint_fg)
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(cmd.hint),
-                    ),
-            );
-
-            if let Some(keys) = cmd.keys {
-                if selected {
-                    row = row.child(
+                    .justify_between()
+                    .gap(px(12.0))
+                    .cursor_pointer()
+                    .child(surface)
+                    .on_click(move |_, window, cx| {
+                        on_run(OverlayEvent::RunCommand(cmd_id.clone()), window, cx);
+                    })
+                    .when(t > 0.001, |row| {
+                        row.child(div().absolute().inset_0().opacity(t).child(lit_fill))
+                    })
+                    .children(hover_wash);
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_size(px(Geometry::TEXT_BODY))
+                                .font_weight(if lit {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(mix(ink, lit_ink, t))
+                                .whitespace_nowrap()
+                                .child(cmd.words),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                                .text_color(mix(hint, lit_ink.opacity(0.84), t))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(cmd.hint),
+                        ),
+                );
+                match (cmd.keys, quiet_keys) {
+                    (Some(keys), _) if lit => row.child(
                         div()
                             .px(px(8.0))
                             .py(px(2.5))
@@ -585,18 +600,27 @@ where
                             .bg(hsla(0.0, 0.0, 1.0, 0.16))
                             .border_1()
                             .border_color(hsla(0.0, 0.0, 1.0, 0.28))
-                            .font_family(fonts.display.clone())
+                            .font_family(keys_font)
                             .text_size(px(Geometry::TEXT_MONO_CHIP))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.sapphire_ink)
+                            .text_color(lit_ink)
                             .whitespace_nowrap()
                             .child(keys),
-                    );
-                } else {
-                    row = row.child(badge_chip(keys, ChipTone::Neutral, theme, fonts));
+                    ),
+                    (_, Some(chip)) => row.child(chip),
+                    _ => row,
                 }
-            }
-            list = list.child(row);
+            })
+            .duration(PALETTE_PICK);
+            // A row that newly matches the typed words fades in; rows that stay keep still.
+            list = list.child(
+                crate::motion::entrance(
+                    SharedString::from(format!("palette-enter-{}", cmd.id)),
+                    div().w_full().flex_shrink_0().child(eased_row),
+                )
+                .rise(0.0)
+                .duration(MotionSpec::ITEM_ENTER),
+            );
         }
     }
 
@@ -1070,7 +1094,9 @@ where
     if let Some(created_url) = &state.share_last_created_url {
         let copy_url = created_url.clone();
         let on_copy_new = on_event.clone();
-        panel = panel.child(
+        // The new link's box settles in when the link is made (keyed by the link).
+        panel = panel.child(item_entrance(
+            SharedString::from(format!("share-created-{created_url}")),
             machined_well(theme, 12.0)
                 .w_full()
                 .p(px(12.0))
@@ -1109,7 +1135,7 @@ where
                         on_copy_new(OverlayEvent::CopyShareLink(copy_url.clone()), window, cx);
                     }),
                 ),
-        );
+        ));
     }
 
     if !state.settings.share_links.is_empty() {
@@ -1122,8 +1148,11 @@ where
             .flex_col()
             .gap(px(8.0));
         for link in &state.settings.share_links {
-            links_col =
-                links_col.child(render_share_link_row(link, theme, fonts, on_event.clone()));
+            // A link added to the list settles in; the others keep still.
+            links_col = links_col.child(item_entrance(
+                SharedString::from(format!("share-link-{}", link.id)),
+                render_share_link_row(link, theme, fonts, on_event.clone()),
+            ));
         }
         panel = panel.child(links_col);
     }

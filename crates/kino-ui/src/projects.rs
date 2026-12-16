@@ -20,7 +20,7 @@ use crate::components::{
     optical_drop_shadows, segment_item, segmented_control,
 };
 use crate::input::{FOCUS_RING, render_editable_line};
-use crate::motion::{mix, tween_on};
+use crate::motion::{MotionSpec, mix, tween_on};
 use crate::state::{AppState, GoYourVideo, ProjectMeta, ProjectsFilter, format_short_time};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
@@ -675,7 +675,11 @@ where
     let row_h = poster_h + CARD_FOOTER_H + card_gap;
 
     let body = if visible.is_empty() {
-        render_empty_state(showing_trash, theme, fonts, on_event)
+        // The empty note fades in (again when switching between Mine and Trash).
+        div().w_full().child(crate::motion::entrance(
+            SharedString::from(format!("proj-empty-{showing_trash}")),
+            render_empty_state(showing_trash, theme, fonts, on_event),
+        ))
     } else {
         let mut grid = div().w_full().flex().flex_col().gap(px(card_gap));
         let mut card_index = 0usize;
@@ -691,8 +695,8 @@ where
                 .gap(px(card_gap));
             for project in chunk {
                 let is_current = !project.trashed && project.id == state.project.id;
-                // Cards arrive one after another (40 ms apart, the wait capped at 240 ms).
-                let wait_ms = (card_index.min(6) * 40) as u64;
+                // Cards arrive one after another (40 ms apart, the wait capped at 120 ms).
+                let wait_ms = (card_index.min(3) * 40) as u64;
                 card_index += 1;
                 row = row.child(
                     crate::motion::entrance(
@@ -857,21 +861,27 @@ fn matte_poster(
     let Some(image) = picture else {
         return block;
     };
+    // The picture fades in over the gray block when it arrives.
+    let fade_in = |picture| {
+        crate::motion::entrance("proj-picture", picture)
+            .rise(0.0)
+            .duration(MotionSpec::STATE_TONE)
+    };
     if project.width > project.height {
-        block.child(
+        block.child(fade_in(
             img(image)
                 .size_full()
                 .rounded(px(radius))
                 .object_fit(ObjectFit::Cover),
-        )
+        ))
     } else {
         let aspect = project.width.max(1) as f32 / project.height.max(1) as f32;
-        block.child(
+        block.child(fade_in(
             img(image)
                 .h(px(poster_h))
                 .w(px(poster_h * aspect))
                 .object_fit(ObjectFit::Cover),
-        )
+        ))
     }
 }
 
@@ -896,7 +906,6 @@ where
     } else {
         project.updated_label.clone()
     };
-    let group_name = SharedString::from(format!("proj-card-{}", project.id));
 
     let is_portrait = project.height > project.width;
     let frame_h = poster_h * 0.58;
@@ -1076,12 +1085,13 @@ where
     let hover_fg = theme.fg0;
     let hover_bg = theme.dock_pill_hover;
 
-    let footer_actions = if project.trashed {
+    // The actions are built from the eased hover amount (0 = pointer away, 1 = over the card).
+    let footer_actions: Box<dyn FnOnce(f32) -> gpui::AnyElement> = if project.trashed {
         let restore_id = id.clone();
         let delete_id = id.clone();
         let on_restore = on_event.clone();
         let on_delete = on_event;
-        div()
+        let actions = div()
             .flex()
             .flex_row()
             .items_center()
@@ -1120,7 +1130,8 @@ where
                         cx,
                     );
                 }),
-            )
+            );
+        Box::new(move |_| actions.into_any_element())
     } else {
         let open_id = id.clone();
         let dup_id = id.clone();
@@ -1146,7 +1157,7 @@ where
         if matte {
             // Matte look: Copy and Trash take the place of the date line while the pointer is
             // over the card, so the name is never covered or cut. A click on the picture opens.
-            div()
+            let links = div()
                 .absolute()
                 .left(px(-8.0))
                 .bottom(px(12.0))
@@ -1154,8 +1165,6 @@ where
                 .flex_row()
                 .items_center()
                 .gap(px(2.0))
-                .opacity(0.0)
-                .group_hover(group_name.clone(), |s| s.opacity(1.0))
                 .child(quiet_link(format!("proj-dup-{id}"), "Copy").on_click(
                     move |_, window, cx| {
                         on_dup(ProjectsEvent::DuplicateProject(dup_id.clone()), window, cx);
@@ -1165,7 +1174,8 @@ where
                     move |_, window, cx| {
                         on_trash(ProjectsEvent::TrashProject(trash_id.clone()), window, cx);
                     },
-                ))
+                ));
+            Box::new(move |t| links.opacity(t).into_any_element())
         } else {
             // The actions sit on the footer's own color, and the title fades out under their
             // left edge, so a long title is never cut mid-letter or drawn under a label.
@@ -1181,9 +1191,7 @@ where
                     90.0,
                     linear_color_stop(footer_solid.opacity(0.0), 0.0),
                     linear_color_stop(footer_solid, 1.0),
-                ))
-                .opacity(0.0)
-                .group_hover(group_name.clone(), |s| s.opacity(1.0));
+                ));
             // Copy and Trash show while the pointer is over the card. Open stays on the open video.
             let links = div()
                 .h_full()
@@ -1193,8 +1201,6 @@ where
                 .flex_row()
                 .items_center()
                 .gap(px(2.0))
-                .opacity(0.0)
-                .group_hover(group_name.clone(), |s| s.opacity(1.0))
                 .child(quiet_link(format!("proj-dup-{id}"), "Copy").on_click(
                     move |_, window, cx| {
                         on_dup(ProjectsEvent::DuplicateProject(dup_id.clone()), window, cx);
@@ -1211,10 +1217,6 @@ where
                 .bg(footer_solid)
                 .flex()
                 .items_center()
-                .when(!is_current, |el| {
-                    el.opacity(0.0)
-                        .group_hover(group_name.clone(), |s| s.opacity(1.0))
-                })
                 .child(
                     crystal_button(
                         SharedString::from(format!("proj-open-{id}")),
@@ -1228,24 +1230,95 @@ where
                         on_open(ProjectsEvent::OpenProject(open_id.clone()), window, cx);
                     }),
                 );
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right(px(if matte { 0.0 } else { 14.0 }))
-                .flex()
-                .flex_row()
-                .items_center()
-                .child(title_fade)
-                .child(links)
-                .child(open)
+            Box::new(move |t| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(if matte { 0.0 } else { 14.0 }))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(title_fade.opacity(t))
+                    .child(links.opacity(t))
+                    // Open stays on the open video.
+                    .child(if is_current { open } else { open.opacity(t) })
+                    .into_any_element()
+            })
         }
     };
 
     let swap_meta = matte && !project.trashed;
-    let meta_group = group_name.clone();
+    let shadows = optical_drop_shadows(card_mat, is_current, theme);
+    let title_font = fonts.display.clone();
+    let title_ink = theme.fg0;
+    let meta_ink = theme.fg2;
+    let title = project.title.clone();
+    // Copy, Trash and Open ease in over HOVER_IN while the pointer is over the card.
+    let card = crate::motion::hover_tween(
+        SharedString::from(format!("proj-hover-{}", project.id)),
+        move |t| {
+            render_card_body(CardBody {
+                matte,
+                poster_r,
+                card_bg,
+                card_border,
+                shadows,
+                poster,
+                title_font,
+                title_ink,
+                meta_ink,
+                title,
+                meta_text,
+                swap_meta,
+                is_current,
+                footer_actions: footer_actions(t),
+                hover: t,
+            })
+        },
+    );
+    div().flex_1().min_w(px(0.0)).flex().child(card)
+}
+
+/// Everything a card needs once its pieces are built, for drawing it at one hover amount.
+struct CardBody {
+    matte: bool,
+    poster_r: f32,
+    card_bg: Hsla,
+    card_border: Hsla,
+    shadows: Vec<gpui::BoxShadow>,
+    poster: Stateful<Div>,
+    title_font: SharedString,
+    title_ink: Hsla,
+    meta_ink: Hsla,
+    title: String,
+    meta_text: String,
+    swap_meta: bool,
+    is_current: bool,
+    footer_actions: gpui::AnyElement,
+    hover: f32,
+}
+
+/// A card at one hover amount: the date line fades out as Copy and Trash fade in (matte look).
+fn render_card_body(card: CardBody) -> Div {
+    let CardBody {
+        matte,
+        poster_r,
+        card_bg,
+        card_border,
+        shadows,
+        poster,
+        title_font,
+        title_ink,
+        meta_ink,
+        title,
+        meta_text,
+        swap_meta,
+        is_current,
+        footer_actions,
+        hover,
+    } = card;
     div()
-        .group(group_name)
         .flex_1()
         .min_w(px(0.0))
         .relative()
@@ -1253,10 +1326,7 @@ where
         .bg(card_bg)
         .border_1()
         .border_color(card_border)
-        .when(!matte, |el| {
-            el.shadow(optical_drop_shadows(card_mat, is_current, theme))
-                .overflow_hidden()
-        })
+        .when(!matte, |el| el.shadow(shadows).overflow_hidden())
         .flex()
         .flex_col()
         .child(poster)
@@ -1284,26 +1354,24 @@ where
                         .child(
                             div()
                                 .w_full()
-                                .font_family(fonts.display.clone())
+                                .font_family(title_font)
                                 .text_size(px(16.0))
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(theme.fg0)
+                                .text_color(title_ink)
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
-                                .child(project.title.clone()),
+                                .child(title),
                         )
                         .child(
                             div()
                                 .w_full()
                                 .text_size(px(12.5))
-                                .text_color(theme.fg2)
+                                .text_color(meta_ink)
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
-                                .when(swap_meta, |el| {
-                                    el.group_hover(meta_group, |s| s.opacity(0.0))
-                                })
+                                .when(swap_meta, |el| el.opacity(1.0 - hover))
                                 .child(meta_text),
                         ),
                 )
