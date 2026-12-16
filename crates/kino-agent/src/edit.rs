@@ -14,9 +14,11 @@ use serde_json::{Value, json};
 use crate::AgentService;
 use crate::blocks_bridge::{expand_block_op, is_block_op};
 use crate::board::settle_board;
+use crate::brief::load_brief;
 use crate::crew::{ClaimResult, LockMode, changed_parts_documents};
 use crate::doc_ops::{expand_doc_op, is_doc_op};
 use crate::refs::{RefKind, RefResolver, assign_codes, code_of};
+use crate::scene_ops::{SceneBuilder, is_scene_op, picked_families};
 use crate::stage_media::StageMedia;
 use crate::translate::translate_operations;
 use crate::types::{AgentError, CallerContext, ToolResponse};
@@ -485,20 +487,39 @@ pub async fn handle_edit(
     let mut block_meta: Vec<Value> = Vec::new();
     let mut all_reports: Vec<Value> = Vec::new();
     let op_ctx = OperationContext::default();
-    // The fonts set_font may use are only gathered when an op asks for them.
+    // The fonts, and the media library's list, are only read when an op asks for them.
     let mut font_registry: Option<kino_text::FontRegistry> = None;
+    let media_records = std::cell::OnceCell::new();
+    let look_told = std::cell::Cell::new(false);
+    let brief = load_brief(&state);
+    let style_spec = brief.style.as_ref();
 
     for (idx, op) in translated.operations.iter().enumerate() {
         let op_type = op.get("type").and_then(Value::as_str).unwrap_or("");
         // The number the agent used for this op, from 0, as a `fix` key counts them.
         let number = translated.sources.get(idx).copied().unwrap_or(idx);
-        if is_doc_op(op_type) {
-            if op_type == "set_font" && font_registry.is_none() {
+        if is_doc_op(op_type) || is_scene_op(op_type) {
+            if op_type != "pick_variant" && font_registry.is_none() {
                 let mut fonts = kino_text::FontRegistry::with_bundled();
-                StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
+                let media = StageMedia::new(svc.media());
+                media.register_fonts(&mut fonts, &working_doc);
+                media.register_families(&mut fonts, picked_families(&working_doc, style_spec));
                 font_registry = Some(fonts);
             }
-            let applied = expand_doc_op(&working_doc, op, font_registry.as_ref()).and_then(|e| {
+            let expanded = match font_registry.as_ref().filter(|_| is_scene_op(op_type)) {
+                Some(fonts) => SceneBuilder {
+                    doc: &working_doc,
+                    fonts,
+                    library: svc.media(),
+                    style: style_spec,
+                    resolver: &resolver,
+                    look_told: &look_told,
+                    records: &media_records,
+                }
+                .expand(op),
+                None => expand_doc_op(&working_doc, op, font_registry.as_ref()),
+            };
+            let applied = expanded.and_then(|e| {
                 apply_operations(&working_doc, &e.operations, &op_ctx)
                     .map(|a| (e, a))
                     .map_err(|err| err.to_string())

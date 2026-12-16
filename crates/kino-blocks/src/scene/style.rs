@@ -1,0 +1,318 @@
+//! Looks, motion timing and the style a recipe draws with.
+//!
+//! A look sets a type scale, the color roles, the motion feel and the background treatment. A
+//! brand can replace the colors, the fonts and the feel; the look fills in the rest. Type sizes
+//! are pixels in a frame whose short side is 1080.
+use super::values::{round, round_to, whole};
+use crate::BlocksError;
+use crate::formats::{frame_scale, is_portrait_frame};
+use serde_json::Value;
+
+/// The frame a scene is drawn in, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Frame {
+    pub fn portrait(self) -> bool {
+        is_portrait_frame(self.width, self.height)
+    }
+    pub fn scale(self) -> f64 {
+        frame_scale(self.width, self.height)
+    }
+}
+
+/// The steps of a type scale, largest first.
+pub const TYPE_STEPS: [&str; 6] = ["display", "h1", "h2", "body", "label", "caption"];
+/// The color roles a look or a brand fills.
+pub const COLOR_ROLES: [&str; 5] = ["bg", "surface", "text", "accent", "accent2"];
+
+/// One ready-made style.
+pub struct Look {
+    pub name: &'static str,
+    /// (family, weight) of headlines.
+    display: (&'static str, f64),
+    /// (family, weight) of everything else.
+    body: (&'static str, f64),
+    /// Sizes in the order of `TYPE_STEPS`, for wide and square frames.
+    sizes: [f64; 6],
+    /// The same for tall frames.
+    portrait: [f64; 6],
+    /// Colors in the order of `COLOR_ROLES`.
+    colors: [&'static str; 5],
+    feel: &'static str,
+    /// How sharp its motion is, when not its feel's own.
+    intensity: Option<f64>,
+    background: &'static str,
+    tracking: f64,
+}
+
+pub const LOOKS: [Look; 5] = [
+    Look {
+        name: "crisp",
+        display: ("Inter", 700.0),
+        body: ("Inter", 500.0),
+        sizes: [136.0, 96.0, 72.0, 40.0, 32.0, 30.0],
+        portrait: [150.0, 112.0, 96.0, 44.0, 36.0, 34.0],
+        colors: ["#0E0F11", "#1B1D21", "#F4F2EE", "#FF6B4A", "#F2C14E"],
+        feel: "snappy",
+        intensity: None,
+        background: "solid",
+        tracking: -0.02,
+    },
+    Look {
+        name: "editorial",
+        display: ("Noto Serif", 700.0),
+        body: ("Inter", 400.0),
+        sizes: [128.0, 92.0, 70.0, 38.0, 30.0, 30.0],
+        portrait: [140.0, 108.0, 94.0, 42.0, 36.0, 34.0],
+        colors: ["#17130F", "#262019", "#F1E9DC", "#E8A25C", "#B9C9B0"],
+        feel: "smooth",
+        intensity: None,
+        background: "rule",
+        tracking: -0.01,
+    },
+    Look {
+        name: "bold",
+        display: ("Montserrat", 700.0),
+        body: ("Montserrat", 500.0),
+        sizes: [156.0, 112.0, 80.0, 42.0, 34.0, 30.0],
+        portrait: [164.0, 124.0, 100.0, 46.0, 38.0, 34.0],
+        colors: ["#141414", "#232323", "#FAFAF7", "#FFD23F", "#FF6B4A"],
+        feel: "snappy",
+        intensity: Some(0.9),
+        background: "block",
+        tracking: -0.03,
+    },
+    Look {
+        name: "calm",
+        display: ("Noto Serif", 400.0),
+        body: ("Inter", 400.0),
+        sizes: [120.0, 88.0, 68.0, 38.0, 30.0, 30.0],
+        portrait: [132.0, 104.0, 92.0, 42.0, 36.0, 34.0],
+        colors: ["#13201F", "#1D2E2C", "#E7EFEC", "#8FD3C1", "#F0C9A0"],
+        feel: "calm",
+        intensity: None,
+        background: "glow",
+        tracking: 0.0,
+    },
+    Look {
+        name: "data",
+        display: ("Inter", 700.0),
+        body: ("Inter", 400.0),
+        sizes: [128.0, 88.0, 68.0, 38.0, 30.0, 30.0],
+        portrait: [140.0, 104.0, 92.0, 42.0, 36.0, 34.0],
+        colors: ["#0F1720", "#1A2531", "#E6EDF3", "#4FB0FF", "#FFB547"],
+        feel: "smooth",
+        intensity: None,
+        background: "band",
+        tracking: -0.01,
+    },
+];
+
+/// The look a project gets when nothing names one: its seed picks among them.
+pub fn look_for_seed(seed: f64) -> &'static str {
+    let seed = if seed.is_finite() {
+        seed.trunc() as i64 as u32
+    } else {
+        0
+    };
+    let mut hash = (seed ^ 0x9e37_79b9).wrapping_mul(0x85eb_ca6b);
+    hash = (hash ^ (hash >> 15)).wrapping_mul(0xc2b2_ae35);
+    LOOKS[((hash ^ (hash >> 13)) as usize) % LOOKS.len()].name
+}
+
+/// A look by name.
+pub fn look_named(name: &str) -> Result<&'static Look, BlocksError> {
+    LOOKS.iter().find(|look| look.name == name).ok_or_else(|| {
+        let names: Vec<&str> = LOOKS.iter().map(|look| look.name).collect();
+        BlocksError::Recipe(format!(
+            "Unknown look \"{name}\". Looks: {}.",
+            names.join(", ")
+        ))
+    })
+}
+
+/// The smallest headline and body sizes the recipes draw at in this frame.
+#[derive(Debug, Clone, Copy)]
+pub struct TypeFloor {
+    pub headline: f64,
+    pub body: f64,
+}
+
+pub fn type_floor(frame: Frame) -> TypeFloor {
+    let (headline, body) = if frame.portrait() {
+        (90.0, 32.0)
+    } else {
+        (64.0, 36.0)
+    };
+    TypeFloor {
+        headline: (headline * frame.scale()).ceil(),
+        body: (body * frame.scale()).ceil(),
+    }
+}
+
+/// A font a recipe writes with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Face {
+    pub family: String,
+    pub source: String,
+    pub weight: f64,
+    pub style: String,
+}
+
+/// The headline font and the font of everything else.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Faces {
+    pub display: Face,
+    pub body: Face,
+}
+
+/// Where in each duration band a style sits (0 shortest, 1 longest) and how strong its easing is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Feel {
+    pub name: String,
+    pub position: f64,
+    pub intensity: f64,
+}
+
+/// The motion feels a composition may name.
+pub const FEELS: [&str; 3] = ["snappy", "smooth", "calm"];
+
+fn feel_named(name: &str) -> Feel {
+    let (position, intensity) = match name {
+        "snappy" => (0.25, 0.75),
+        "calm" => (0.6, 0.35),
+        _ => (0.5, 0.5),
+    };
+    Feel {
+        name: name.to_string(),
+        position,
+        intensity,
+    }
+}
+
+/// What a recipe draws with: the look with the brand on top, sized for the frame.
+#[derive(Debug, Clone)]
+pub struct Style {
+    pub look: &'static str,
+    pub brand: Option<String>,
+    pub frame: Frame,
+    pub scale: f64,
+    sizes: [f64; 6],
+    colors: [String; 5],
+    pub faces: Faces,
+    pub feel: Feel,
+    pub background: &'static str,
+    pub tracking: f64,
+}
+
+impl Style {
+    /// The size of a type step, in pixels.
+    pub fn size(&self, step: &str) -> f64 {
+        let index = TYPE_STEPS.iter().position(|name| *name == step);
+        self.sizes[index.unwrap_or(3)]
+    }
+
+    /// A color role as hex, or the hex itself.
+    pub fn paint<'a>(&'a self, color: &'a str) -> &'a str {
+        match COLOR_ROLES.iter().position(|role| *role == color) {
+            Some(index) => &self.colors[index],
+            None => color,
+        }
+    }
+}
+
+/// The style for `look`. `brand` is a brand of the document; `faces` are the fonts prepared for
+/// it; `feel` replaces the motion feel.
+pub fn style_with(
+    look: &str,
+    brand: Option<&Value>,
+    frame: Frame,
+    faces: Option<Faces>,
+    feel: Option<&str>,
+) -> Result<Style, BlocksError> {
+    let base = look_named(look)?;
+    let floor = type_floor(frame);
+    let steps = if frame.portrait() {
+        base.portrait
+    } else {
+        base.sizes
+    };
+    let mut sizes = [0.0; 6];
+    for (index, size) in sizes.iter_mut().enumerate() {
+        let least = if index < 3 {
+            floor.headline
+        } else {
+            floor.body
+        };
+        *size = whole(steps[index] * frame.scale()).max(least);
+    }
+    let of_brand = |path: &str| {
+        brand
+            .and_then(|brand| brand.pointer(path))
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+    };
+    let colors = std::array::from_fn(|index| {
+        of_brand(&format!("/colors/{}", COLOR_ROLES[index]))
+            .unwrap_or(base.colors[index])
+            .to_string()
+    });
+    let face = |(family, weight): (&str, f64)| Face {
+        family: family.to_string(),
+        source: String::new(),
+        weight,
+        style: "normal".to_string(),
+    };
+    let brand_feel = of_brand("/motion");
+    let mut motion = feel_named(feel.or(brand_feel).unwrap_or(base.feel));
+    if let (Some(intensity), None, None) = (base.intensity, feel, brand_feel) {
+        motion.intensity = intensity;
+    }
+    Ok(Style {
+        look: base.name,
+        brand: of_brand("/name").map(str::to_string),
+        frame,
+        scale: frame.scale(),
+        sizes,
+        colors,
+        faces: faces.unwrap_or_else(|| Faces {
+            display: face(base.display),
+            body: face(base.body),
+        }),
+        feel: motion,
+        background: base.background,
+        tracking: base.tracking,
+    })
+}
+
+/// Seconds for a named duration band; `position` from 0 to 1 picks a point in it.
+pub fn duration_of(band: &str, position: f64) -> f64 {
+    let (low, high) = match band {
+        "micro" => (0.15, 0.3),
+        "emphasis" => (0.7, 1.0),
+        "hero" => (1.0, 2.0),
+        _ => (0.5, 0.9),
+    };
+    round_to(low + (high - low) * position.clamp(0.0, 1.0), 2)
+}
+
+/// The curve of an easing name (enter, exit, move, hero) at a strength from 0 to 1.
+pub fn easing_of(name: &str, intensity: f64) -> [f64; 4] {
+    let curve = match name {
+        "exit" => [0.3, 0.0, 0.8, 0.15],
+        "hero" => [0.4, 0.14, 0.3, 1.0],
+        _ => [0.5, 0.0, 0.0, 1.0],
+    };
+    let level = intensity.clamp(0.0, 1.0);
+    if level == 0.5 {
+        return curve;
+    }
+    let strength = 0.4 + 1.2 * level;
+    let bend = |x: f64, y: f64| round((x + strength * (y - x)).clamp(0.0, 1.0));
+    let [x1, y1, x2, y2] = curve;
+    [x1, bend(x1, y1), x2, bend(x2, y2)]
+}

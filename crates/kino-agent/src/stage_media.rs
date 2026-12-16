@@ -200,6 +200,11 @@ impl StageMedia {
                 .and_then(|record| record.name);
             self.register_font(fonts, &media.id, name.as_deref());
         }
+        self.register_families(fonts, families);
+    }
+
+    /// Adds the uploaded files of `families`, looked up by name in the library.
+    pub fn register_families(&self, fonts: &mut FontRegistry, mut families: BTreeSet<String>) {
         let known = |fonts: &FontRegistry, family: &str| {
             fonts.entries().iter().any(|entry| {
                 std::iter::once(&entry.family)

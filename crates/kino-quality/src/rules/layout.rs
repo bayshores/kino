@@ -1558,7 +1558,12 @@ pub fn lopsided(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 }
                 continue;
             }
-            if off.abs() <= piece.allow {
+            // Words that rested on the center line and drift off it slowly were meant to.
+            let rested = |earlier: usize| {
+                still_box(view, piece.item, earlier)
+                    .is_some_and(|rect| ((rect.x0 + rect.x1) / 2.0 - middle).abs() <= piece.allow)
+            };
+            if off.abs() <= piece.allow || (0..idx).any(rested) {
                 continue;
             }
             let finding = Finding::new(

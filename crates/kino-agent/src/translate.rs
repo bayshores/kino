@@ -21,6 +21,7 @@ use crate::op_fields::{
     LAYER_PROPERTY_NAMES, layer_property_problem, not_in_app_message, op_field_problem,
 };
 use crate::refs::{RefKind, RefResolver, closest};
+use crate::scene_ops::{self, SCENE_OP_TYPES, is_scene_op};
 
 /// A refusal for layer properties kino has no field for.
 fn unknown_properties_error(
@@ -113,6 +114,7 @@ fn all_known_ops() -> Vec<String> {
         .iter()
         .chain(BLOCK_OP_TYPES.iter())
         .chain(DOC_OP_TYPES.iter())
+        .chain(SCENE_OP_TYPES.iter())
         .map(|s| (*s).to_string())
         .collect();
     ops.sort();
@@ -952,6 +954,13 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
     };
     let mut obj = orig.clone();
 
+    // `compose {type}` is the kind of video; the op's own name takes `type`.
+    if obj.get("op").and_then(Value::as_str) == Some("compose")
+        && let Some(kind) = obj.remove("type")
+    {
+        obj.entry("videoType").or_insert(kind);
+    }
+
     // Normalize `op` -> `type`.
     if let Some(op_val) = obj.remove("op")
         && !obj.contains_key("type")
@@ -1229,6 +1238,21 @@ pub fn translate_operations(
                 && let Some(val) = obj.remove("animation")
             {
                 obj.insert("animationId".to_string(), val);
+            }
+
+            if is_scene_op(&op_type) {
+                scene_ops::prepare(&mut obj, doc, resolver, default_scene_id).map_err(
+                    |(message, suggestions)| TranslationError {
+                        index: raw_idx,
+                        op_type: Some(op_type.clone()),
+                        message,
+                        fix_hint: None,
+                        suggestions,
+                        example: None,
+                    },
+                )?;
+                out_ops.push(Value::Object(obj));
+                continue;
             }
 
             // Lift top-level scene properties on `add_scene` / `update_scene`.

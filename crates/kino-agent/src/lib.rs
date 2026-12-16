@@ -27,10 +27,12 @@ pub mod reactions;
 pub mod ready;
 pub mod refs;
 pub mod render;
+mod scene_ops;
 pub mod service;
 pub mod stage_media;
 pub mod status;
 pub mod stops;
+mod times;
 pub mod translate;
 pub mod tries;
 pub mod types;
@@ -499,7 +501,7 @@ mod tests {
                 json!({
                     "project": pid,
                     "ops": [
-                        { "op": "recipe", "name": "headline-reveal", "title": "Rust Engine" },
+                        { "op": "recipe", "name": "headline-reveal", "text": "Rust Engine" },
                         { "op": "doodle", "kind": "underline", "width": 200, "height": 24 }
                     ]
                 }),
@@ -840,7 +842,7 @@ mod tests {
             &svc,
             json!({ "project": pid, "ops": [{
                 "op": "compose", "format": "16:9", "look": "crisp", "seed": 11,
-                "beats": [{ "recipe": "hook-slam", "duration": 2.0, "params": { "title": "Stop guessing" } }]
+                "beats": [{ "recipe": "hook-slam", "dur": 2.5, "text": "Stop guessing" }]
             }] }),
         )
         .await;
@@ -885,23 +887,135 @@ mod tests {
             .collect();
         assert_eq!(marks, vec![None, None, Some(true)]);
 
-        // A scene that is itself a variant has no variants of its own, and timing is not here yet.
+        // The layouts differ, the timing and size variants change what they name, and a scene
+        // that is itself a variant has no variants of its own.
+        assert_ne!(doc.scenes[0].layers, doc.scenes[1].layers);
+        let more = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "variants", "scene": "s1", "vary": "timing", "count": 1 },
+                { "op": "variants", "scene": "s1", "vary": "format", "formats": ["9:16"] },
+            ] }),
+        )
+        .await;
+        assert!(more.ok, "{}", more.text);
+        let doc = svc.store().get_project(&pid).await.unwrap().unwrap();
+        // New variants go right after the scene they come from.
+        assert_eq!(doc.document.scenes[1].width, 1080.0);
+        let label = |at: usize| doc.document.scenes[at].variant.clone().unwrap().label;
+        assert_eq!(label(1), "Format 9:16");
+        assert!(label(2).starts_with("Feel: "), "{}", label(2));
         let nested = edit_call(
             &svc,
             json!({ "project": pid, "ops": [{ "op": "variants", "scene": picked_id }] }),
         )
         .await;
-        assert!(!nested.ok);
-        let timing = edit_call(
+        assert!(nested.text.contains("is a variant of"), "{}", nested.text);
+    }
+
+    #[tokio::test]
+    async fn compose_draws_the_text_it_is_given_and_changes_only_what_is_named() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("compose");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Compose").await;
+        let scene = async || {
+            let saved = svc.store().get_project(&pid).await.unwrap().unwrap();
+            saved.document.scenes[0].clone()
+        };
+        let text = |scene: &kino_schema::Scene, id: &str| {
+            let layer = scene.layers.iter().find(|layer| layer.id == id);
+            layer.map(|layer| layer.text.clone())
+        };
+        // Two beats, and a layer of the agent's own in the same edit, timed on a beat's name.
+        let made = edit_call(
             &svc,
-            json!({ "project": pid, "ops": [{ "op": "variants", "scene": "s1", "vary": "timing" }] }),
+            json!({ "project": pid, "ops": [
+                { "op": "compose", "type": "explainer", "duration": 8, "beats": [
+                    { "recipe": "headline-reveal", "id": "open", "text": "Plan less" },
+                    { "recipe": "hook-slam", "id": "slam", "text": "Make more", "transition": "push" },
+                ] },
+                { "op": "add_layer", "layerType": "rectangle", "id": "mine" },
+            ] }),
         )
         .await;
-        assert!(
-            timing.text.contains("not in this app yet"),
-            "{}",
-            timing.text
-        );
+        assert!(made.ok, "{}", made.text);
+        let first = scene().await;
+        assert_eq!(first.duration, 8.0);
+        assert_eq!(text(&first, "open").as_deref(), Some("Plan less"));
+        assert_eq!(text(&first, "slam").as_deref(), Some("Make more"));
+        assert!(first.layers.iter().any(|layer| layer.id == "mine"));
+
+        // A beat changed by its name composes the scene again; the rest stays.
+        let changed = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "recipe", "name": "hook-slam", "id": "slam", "text": "Ship more" },
+                { "op": "recipe", "name": "headline-reveal", "id": "late", "at": "with:slam+0.5", "text": "Right now" },
+            ] }),
+        )
+        .await;
+        assert!(changed.ok, "{}", changed.text);
+        let second = scene().await;
+        assert_eq!(text(&second, "open").as_deref(), Some("Plan less"));
+        assert_eq!(text(&second, "slam").as_deref(), Some("Ship more"));
+        assert!(second.layers.iter().any(|layer| layer.id == "mine"));
+        assert!(second.layers.iter().any(|layer| layer.id == "late"));
+
+        // A field the recipe does not have is refused by name, and nothing is saved.
+        let wrong = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "recipe", "name": "hook-slam", "title": "No" }] }),
+        )
+        .await;
+        assert!(wrong.text.contains("no field \"title\""), "{}", wrong.text);
+        assert_eq!(scene().await, second);
+
+        // On an empty white scene a recipe brings the background its text is read on; a push
+        // moves between two recipes, and another look changes the background again.
+        let plain = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "add_scene", "id": "plain" },
+                { "op": "recipe", "name": "headline-reveal", "id": "a", "scene": "plain", "at": 0, "text": "First point" },
+                { "op": "recipe", "name": "headline-reveal", "id": "b", "scene": "plain", "at": 2, "text": "Second point" },
+                { "op": "recipe", "name": "push", "scene": "plain", "out": "a", "in": "b" },
+            ] }),
+        )
+        .await;
+        assert!(plain.ok, "{}", plain.text);
+        assert!(plain.text.contains("background #"), "{}", plain.text);
+        assert!(plain.text.contains("push: a \u{2192} b"), "{}", plain.text);
+        let looked = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "apply_look", "scene": "plain", "look": "bold" }] }),
+        )
+        .await;
+        assert!(looked.text.contains("#141414"), "{}", looked.text);
+    }
+
+    #[tokio::test]
+    async fn format_fills_a_whole_video_from_its_slots() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("format");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Format").await;
+        let format = kino_blocks::scene::video_formats::video_format("testimonial").unwrap();
+        let slots: serde_json::Map<String, Value> = format
+            .slots()
+            .filter(|slot| slot.required || slot.key == "name")
+            .map(|slot| (slot.key.to_string(), json!("Two words")))
+            .collect();
+        let made = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "format", "name": "testimonial", "slots": slots }] }),
+        )
+        .await;
+        assert!(made.ok, "{}", made.text);
+        let saved = svc.store().get_project(&pid).await.unwrap().unwrap();
+        assert!(!saved.document.cues.unwrap_or_default().is_empty());
+        let words = |layer: &kino_schema::Layer| layer.text.contains("Two words");
+        assert!(saved.document.scenes[0].layers.iter().any(words));
     }
 
     #[tokio::test]

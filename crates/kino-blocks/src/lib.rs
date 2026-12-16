@@ -1,7 +1,6 @@
 //! `kino-blocks`: motion-design formats, looks, recipes, moves, composition builder,
 //! automated footage edit planner, creative deck/style/board utilities, and procedural drawing ops.
 
-pub mod compose;
 pub mod creative;
 pub mod deck;
 pub mod draw;
@@ -9,7 +8,7 @@ pub mod footage;
 pub mod formats;
 pub mod looks;
 pub mod moves;
-pub mod recipes;
+pub mod scene;
 
 #[cfg(test)]
 mod tests;
@@ -28,6 +27,28 @@ pub enum BlocksError {
     #[error("unknown recipe: {0}")]
     UnknownRecipe(String),
 
+    /// What a recipe refuses, said to the agent that asked.
+    #[error("{0}")]
+    Recipe(String),
+
+    /// A text that does not fit its slot at the smallest size allowed.
+    #[error("{0}")]
+    TextTooLong(String),
+
+    /// A beat too short to read; `needs` is the shortest that works, in seconds.
+    #[error("{message}")]
+    BeatTooShort { message: String, needs: f64 },
+
+    /// What keeps a composition from being built: the beat at fault (from 0), the shortest `dur`
+    /// that works for it, and the shortest duration that fits every beat.
+    #[error("{message}")]
+    Compose {
+        message: String,
+        beat: Option<usize>,
+        least: Option<f64>,
+        needed: Option<f64>,
+    },
+
     #[error("schema error: {0}")]
     Schema(#[from] kino_schema::SchemaError),
 
@@ -35,11 +56,6 @@ pub enum BlocksError {
     Ops(#[from] kino_ops::OpsError),
 }
 
-pub use compose::{
-    BeatInput, ComposedBeat, CompositionInput, CompositionResult, VIDEO_FORMATS,
-    VideoFormatBlueprint, compose, compose_to_ops, deck_composition, deck_finish,
-    expand_video_format, read_composition,
-};
 pub use creative::{
     BeatCutFacts, DirectionLock, PaceFacts, SceneShot, ShotMeasure, ShotMeasureInput,
     SignatureRanges, StyleContext, SubjectRoom, ask_line, ask_matches, ask_words, beat_line,
@@ -91,8 +107,4 @@ pub use moves::{
     TypingRun, ZoomSegment, auto_zooms, clamp_zoom_offset, compact_recording, cursor_hidden,
     list_moves, move_info, place_move_ops, pointer_path, remove_move_ops, resolve_move_name,
     run_move, smooth_cursor, spring_ease, spring_seconds, thin_path, typing_runs,
-};
-pub use recipes::{
-    ALL_RECIPE_NAMES, BEAT_RECIPE_NAMES, RecipeContext, RecipeInfo, RecipeResult, TRANSITION_NAMES,
-    apply_transition, list_recipes, recipe_info, recipe_to_ops, run_recipe,
 };

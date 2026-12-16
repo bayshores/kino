@@ -4,7 +4,6 @@ use kino_ops::{OperationContext, apply_operations};
 use kino_schema::{Document, create_document, parse_document, serialize_document};
 use serde_json::{Map, Value, json};
 
-use crate::compose::{BeatInput, CompositionInput, compose, expand_video_format};
 use crate::creative::{
     ShotMeasureInput, ask_line, ask_matches, ask_words, beat_line, board_picks, crop_on_source,
     cut_facts, cut_lines, cuts_on_beats, direction_lock, edit_kind, inside_share, kind_faces,
@@ -38,10 +37,6 @@ use crate::moves::{
     RESOLVED_MOVE_COUNT, RecordingData, auto_zooms, compact_recording, list_moves, move_info,
     place_move_ops, remove_move_ops, resolve_move_name, run_move, smooth_cursor, spring_ease,
     spring_seconds, typing_runs,
-};
-use crate::recipes::{
-    ALL_RECIPE_NAMES, BEAT_RECIPE_NAMES, RecipeContext, TRANSITION_NAMES, list_recipes,
-    recipe_info, run_recipe,
 };
 
 fn base_doc() -> (Document, String) {
@@ -287,84 +282,6 @@ fn screen_recording_move_zooms_cursor_rings_and_typing() {
             .iter()
             .any(|l| l.name == "Pointer Cursor")
     );
-}
-
-#[test]
-fn all_27_recipes_apply_and_roundtrip_without_eyebrows() {
-    assert_eq!(BEAT_RECIPE_NAMES.len(), 24);
-    assert_eq!(TRANSITION_NAMES.len(), 3);
-    assert_eq!(ALL_RECIPE_NAMES.len(), 27);
-    assert_eq!(list_recipes().len(), 27);
-
-    for &name in &ALL_RECIPE_NAMES {
-        assert!(recipe_info(name).is_some());
-        let (doc, scene_id) = base_doc();
-        let ctx = RecipeContext::default_for(&scene_id, 1920.0, 1080.0, Some("editorial"), 2026)
-            .expect("RecipeContext");
-        let mut params = BTreeMap::new();
-        params.insert("title".to_string(), json!("Kino Studio"));
-        params.insert("body".to_string(), json!("Motion graphics built by agents"));
-        params.insert("kicker".to_string(), json!("NO EYEBROW ALLOWED"));
-
-        let res =
-            run_recipe(name, &params, &ctx).unwrap_or_else(|e| panic!("recipe {name} failed: {e}"));
-        assert!(!res.operations.is_empty(), "recipe {name} must produce ops");
-        for l in &res.layers {
-            if let Some(t) = l.get("text").and_then(Value::as_str) {
-                assert_ne!(t, "NO EYEBROW ALLOWED");
-            }
-        }
-        let next = apply_and_roundtrip(&doc, &res.operations);
-        assert!(!next.scenes[0].layers.is_empty());
-    }
-}
-
-#[test]
-fn compose_and_video_formats_apply_cleanly() {
-    let (doc, scene_id) = base_doc();
-    let mut input = expand_video_format("product-launch", "Kino 2.0", Some("Try Kino")).unwrap();
-    input.scene_id = Some(scene_id.clone());
-
-    let result = compose(&input).expect("compose product-launch");
-    assert_eq!(result.beats.len(), 5);
-    assert!(result.duration > 8.0);
-    let next = apply_and_roundtrip(&doc, &result.operations);
-    assert_eq!(next.scenes[0].width, 1920.0);
-    assert_eq!(next.scenes[0].height, 1080.0);
-    assert!(next.scenes[0].composition.is_some());
-
-    // Custom vertical composition with explicit beats
-    let custom = CompositionInput {
-        scene_id: Some(scene_id),
-        name: Some("Vertical Teaser".to_string()),
-        format: Some("1080x1920".to_string()),
-        look: Some("bold".to_string()),
-        video_format: None,
-        seed: Some(77),
-        brand: None,
-        backdrop: Some(true),
-        default_transition: Some("mask-wipe".to_string()),
-        beats: vec![
-            BeatInput {
-                recipe: "hook-slam".to_string(),
-                slot: None,
-                duration: Some(2.0),
-                transition: None,
-                params: BTreeMap::from([("title".to_string(), json!("Stop guessing"))]),
-            },
-            BeatInput {
-                recipe: "follow-cta".to_string(),
-                slot: None,
-                duration: Some(2.2),
-                transition: None,
-                params: BTreeMap::from([("handle".to_string(), json!("@kino"))]),
-            },
-        ],
-    };
-    let vres = compose(&custom).unwrap();
-    let vdoc = apply_and_roundtrip(&doc, &vres.operations);
-    assert_eq!(vdoc.scenes[0].width, 1080.0);
-    assert_eq!(vdoc.scenes[0].height, 1920.0);
 }
 
 #[test]
@@ -747,7 +664,6 @@ fn procedural_drawing_ops_are_deterministic_and_valid() {
 
 #[test]
 fn brand_overrides_timing_anchors_and_error_paths() {
-    use crate::compose::{VIDEO_FORMATS, deck_composition, deck_finish};
     use crate::looks::with_alpha;
     use crate::moves::{clamp_zoom_offset, cursor_hidden};
     use kino_schema::{Brand, BrandColors, BrandFont, Cue, CueKind, MotionFeel};
@@ -811,18 +727,6 @@ fn brand_overrides_timing_anchors_and_error_paths() {
         10.5
     );
 
-    // All 5 video formats expand cleanly
-    for vf in VIDEO_FORMATS {
-        let inp = expand_video_format(vf.name, "Launch", Some("Start")).unwrap();
-        let res = compose(&inp).unwrap();
-        assert!(!res.beats.is_empty());
-        let var = deck_composition(&inp, Some("calm"), 5);
-        assert_eq!(var.look.as_deref(), Some("calm"));
-    }
-    assert!(deck_finish("film-grain").is_some());
-    assert!(deck_finish("halation").is_some());
-    assert!(deck_finish("vintage").is_some());
-
     // Screen recording cursor idle and zoom clamping
     let idle_samples = vec![
         CursorSample {
@@ -846,11 +750,9 @@ fn brand_overrides_timing_anchors_and_error_paths() {
     let (zx, zy) = clamp_zoom_offset(box_rect, 0.0, 0.0, 2.0);
     assert!(zx.abs() <= 960.0 && zy.abs() <= 540.0);
 
-    // Unknown move / recipe / format / look error cleanly
+    // Unknown move / format / look error cleanly
     let ctx = MoveContext::default_for("s1", 1920.0, 1080.0, None, 1).unwrap();
     assert!(run_move("does-not-exist", &BTreeMap::new(), &ctx).is_err());
-    let rctx = RecipeContext::default_for("s1", 1920.0, 1080.0, None, 1).unwrap();
-    assert!(run_recipe("does-not-exist", &BTreeMap::new(), &rctx).is_err());
     assert!(parse_format(Some("not-a-format")).is_err());
     assert!(look_of(Some("nonexistent-look")).is_err());
 }

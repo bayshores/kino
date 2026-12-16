@@ -455,7 +455,7 @@ pub async fn handle_check(
     }
 
     let next = if total_errors > 0 {
-        "Fix errors with `edit` or run `check {autoFix:true}`.".to_string()
+        "Fix errors with `edit` or run `check {fix:\"auto\"}`.".to_string()
     } else if total_warns > 0 {
         "Review warnings or inspect with `look {mode:\"sheet\"}`.".to_string()
     } else {

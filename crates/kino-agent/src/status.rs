@@ -274,7 +274,7 @@ pub async fn handle_status(
     } else if focus.layers.is_empty() {
         "edit {ops:[{op:\"recipe\", name:\"headline-reveal\", title:\"Hello\"}]}".to_string()
     } else if err_count > 0 {
-        "check {autoFix:true} to fix quality errors".to_string()
+        "check {fix:\"auto\"} to fix quality errors".to_string()
     } else {
         "look {mode:\"sheet\"} or render {format:\"mp4\"}".to_string()
     };

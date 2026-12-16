@@ -54,7 +54,7 @@ pub fn run_content_move(
             let words: Vec<&str> = text.split_whitespace().collect();
             let count = words.len().max(1);
             let step = round_n((dur / count as f64).clamp(0.14, 0.55), 3);
-            let cols = split_columns(ctx.target_box("caption"), &vec![1.0; count], 12.0);
+            let cols = split_columns(ctx.target_box("bottom"), &vec![1.0; count], 12.0);
             for (i, w) in words.iter().enumerate() {
                 let st = round_n(t0 + (i as f64) * step, 3);
                 layers.push(text_layer_val(
@@ -200,7 +200,7 @@ pub fn run_content_move(
             ));
         }
         "status-line" => {
-            let bar = ctx.target_box("top-bar");
+            let bar = ctx.target_box("A1:F1");
             layers.push(text_layer_val(
                 &format!("{pfx}-status"),
                 "Status Line",

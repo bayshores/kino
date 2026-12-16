@@ -19,10 +19,13 @@ The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.0-m
 - `look` in the native app sends agents the picture itself, not only the path of a file.
 - `look` in the native app has `frames`, `changed`, `variants` and `source`, and follows its fields: `layer`, `anim`, `rev`, `times`, `every`, `grid`, `width` and `page`.
 - `edit` in the native app refuses fields an op does not have and names them, honors `retry` with `fix` (also from the `kino` command), and has `set_font`, `variants` and `pick_variant`.
+- `compose`, `recipe`, `transition`, `format`, `variants` and `apply_look` in the native app build the scenes the JavaScript engine builds: your text, pictures, brand and fonts in all 24 recipes, 3 transitions and 5 whole-video formats (before, a recipe drew placeholder text). A recipe on an empty scene brings a background its text can be read on.
+- `library` in the native app lists each recipe's fields with their limits, each video format's slots with an example, and the fields of the ops that build scenes.
 - `check` in the native app knows media sizes, the brief's length, style and requests, and the house memory; `fix: "auto"` applies its fixes.
 - Redo (Cmd Shift Z, and Edit, Redo) in the native app, and the standard Mac menus: About, Hide, Window, Help and Full Screen.
 
 ### Fixed
+- `check` no longer calls words `lopsided` that rest on the center line and then drift off it slowly.
 - The share link the native app copies now opens the shared video.
 - Named animations and effects play as themselves in the native app; they were all plain fades.
 - An export that needs something kino cannot draw or hear stops and names the layer.

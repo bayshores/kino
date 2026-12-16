@@ -1,19 +1,14 @@
-//! Edit ops that read the document before they know what to change: `set_font`, `variants`
-//! and `pick_variant`. Each turns into plain engine ops (`update_layer`, `add_scene`,
-//! `update_scene`, `add_layer`) that `kino_ops::apply_operations` applies.
-//! Port of `set_font` in `backend/agent/service-edit.mjs` and of `variants` and `pick_variant`
-//! in `backend/agent/blocks.mjs`.
+//! Edit ops that read the document before they know what to change: `set_font` and
+//! `pick_variant`. Each turns into plain engine ops that `kino_ops::apply_operations` applies.
+//! Port of `set_font` in `backend/agent/service-edit.mjs` and of `pick_variant` in
+//! `backend/agent/blocks.mjs`.
 
-use kino_blocks::{CompositionInput, LOOK_NAMES};
 use kino_schema::{Document, Layer, LayerType, Scene};
 use kino_text::{FontRegistry, FontStyle};
 use serde_json::{Value, json};
 
-use crate::blocks_bridge::compose_keeping_input;
-use crate::refs::closest;
-
 /// The ops this module expands.
-pub const DOC_OP_TYPES: &[&str] = &["set_font", "variants", "pick_variant"];
+pub const DOC_OP_TYPES: &[&str] = &["set_font", "pick_variant"];
 
 pub fn is_doc_op(op_type: &str) -> bool {
     DOC_OP_TYPES.contains(&op_type)
@@ -26,7 +21,7 @@ pub struct DocExpansion {
     pub notes: Vec<String>,
 }
 
-/// Expand one `set_font`, `variants` or `pick_variant` op against the document as it is now.
+/// Expand one `set_font` or `pick_variant` op against the document as it is now.
 /// `fonts` is only read for `set_font`.
 pub fn expand_doc_op(
     doc: &Document,
@@ -35,7 +30,6 @@ pub fn expand_doc_op(
 ) -> Result<DocExpansion, String> {
     match op.get("type").and_then(Value::as_str).unwrap_or("") {
         "set_font" => set_font(doc, op, fonts),
-        "variants" => variants(doc, op),
         "pick_variant" => pick_variant(doc, op),
         other => Err(format!("Unsupported operation \"{other}\".")),
     }
@@ -239,194 +233,6 @@ fn font_op(
         "layerId": layer_id,
         "properties": Value::Object(props),
     })
-}
-
-// ---- variants ----
-
-const MAX_LAYOUTS: usize = 5;
-const MAX_LOOKS: usize = 4;
-
-/// `variants {scene, vary?, count?, formats?}`: compose the scene again, once per option, into
-/// new scenes beside it. Only a scene made by `compose` has the input to vary.
-fn variants(doc: &Document, op: &Value) -> Result<DocExpansion, String> {
-    let source = find_scene(doc, op)?;
-    if let Some(v) = &source.variant
-        && v.of != source.id
-    {
-        return Err(format!(
-            "{} is a variant of {}; make variants of {}.",
-            label_of(&source.name, &source.id),
-            v.of,
-            v.of
-        ));
-    }
-    let vary = op
-        .get("vary")
-        .and_then(Value::as_str)
-        .unwrap_or("layout")
-        .trim()
-        .to_ascii_lowercase();
-    if vary == "timing" || vary == "deck" {
-        return Err(format!(
-            "variants with vary:\"{vary}\" is not in this app yet. Use vary:\"layout\" (other seeds), \"look\" or \"format\"."
-        ));
-    }
-    if !["layout", "look", "format"].contains(&vary.as_str()) {
-        let choices: Vec<String> = ["layout", "look", "format"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        return Err(format!(
-            "variants vary \"{vary}\" is not a choice. Did you mean {}?",
-            closest(&vary, &choices, 2).join(", ")
-        ));
-    }
-    let base: CompositionInput = source
-        .composition
-        .as_ref()
-        .and_then(|c| c.get("input"))
-        .cloned()
-        .and_then(|v| serde_json::from_value(v).ok())
-        .ok_or_else(|| {
-            format!(
-                "{} was not made by compose (or before kino kept the compose input), so there is nothing to vary. Run compose on a scene to make it.",
-                label_of(&source.name, &source.id)
-            )
-        })?;
-    let base_seed = base.seed.unwrap_or(1);
-    let current_look = source
-        .composition
-        .as_ref()
-        .and_then(|c| c.get("look"))
-        .and_then(Value::as_str)
-        .map(String::from)
-        .or_else(|| base.look.clone());
-    let count = op
-        .get("count")
-        .and_then(Value::as_u64)
-        .map(|n| n as usize)
-        .filter(|n| *n >= 1);
-
-    // (label, input) for each new scene. Every one gets its own seed, so layer ids stay unique.
-    let mut plans: Vec<(String, CompositionInput)> = Vec::new();
-    match vary.as_str() {
-        "layout" => {
-            for i in 1..=count.unwrap_or(3).min(MAX_LAYOUTS) {
-                let mut input = base.clone();
-                input.seed = Some(base_seed.wrapping_add(7 * i as u32));
-                plans.push((format!("Layout {}", letter(i)), input));
-            }
-        }
-        "look" => {
-            let others: Vec<&str> = LOOK_NAMES
-                .iter()
-                .copied()
-                .filter(|l| Some(*l) != current_look.as_deref())
-                .collect();
-            for (i, look) in others
-                .iter()
-                .take(count.unwrap_or(3).min(MAX_LOOKS))
-                .enumerate()
-            {
-                let mut input = base.clone();
-                input.look = Some((*look).to_string());
-                input.seed = Some(base_seed.wrapping_add(7 * (i as u32 + 1)));
-                plans.push(((*look).to_string(), input));
-            }
-        }
-        _ => {
-            let formats: Vec<String> = match op.get("formats").and_then(Value::as_array) {
-                Some(list) => list
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(String::from)
-                    .collect(),
-                None => vec!["9:16".into(), "1:1".into(), "4:5".into()],
-            };
-            if formats.is_empty() {
-                return Err(
-                    "variants formats is empty. Pass formats such as [\"9:16\",\"1:1\"].".into(),
-                );
-            }
-            for (i, format) in formats.iter().enumerate() {
-                let mut input = base.clone();
-                input.format = Some(format.clone());
-                input.seed = Some(base_seed.wrapping_add(7 * (i as u32 + 1)));
-                plans.push((format.clone(), input));
-            }
-        }
-    }
-
-    let set_id = next_set_id(doc, &source.id);
-    let mut operations = vec![json!({
-        "type": "update_scene",
-        "sceneId": source.id,
-        "properties": { "variant": {
-            "of": source.id, "set": set_id, "label": "Original", "vary": vary,
-        }},
-    })];
-    let mut made = Vec::new();
-    for (i, (label, mut input)) in plans.into_iter().enumerate() {
-        let new_id = unique_scene_id(doc, &source.id, i + 1, &made);
-        let name = format!("{} \u{b7} {label}", label_of(&source.name, &source.id));
-        input.scene_id = Some(new_id.clone());
-        input.name = Some(name.clone());
-        let composed = compose_keeping_input(&input)
-            .map_err(|e| format!("variant \"{label}\" could not be composed: {e}"))?;
-        operations.push(json!({
-            "type": "add_scene",
-            "properties": {
-                "id": new_id,
-                "name": name,
-                "variant": { "of": source.id, "set": set_id, "label": label, "vary": vary },
-            },
-        }));
-        operations.extend(composed.operations);
-        made.push((new_id, label));
-    }
-    let list: Vec<String> = made.iter().map(|(id, l)| format!("{id} ({l})")).collect();
-    let first = made.first().map(|(id, _)| id.clone()).unwrap_or_default();
-    Ok(DocExpansion {
-        operations,
-        notes: vec![format!(
-            "variants {set_id}: {}. look {{mode:\"variants\", scene:\"{first}\"}} shows them beside the original; pick_variant {{scene}} marks the one to keep.",
-            list.join(", ")
-        )],
-    })
-}
-
-fn letter(i: usize) -> char {
-    // 1 -> B, 2 -> C: A is the original.
-    (b'A' + i as u8) as char
-}
-
-fn next_set_id(doc: &Document, source_id: &str) -> String {
-    let taken = |id: &str| {
-        doc.scenes
-            .iter()
-            .any(|s| s.variant.as_ref().is_some_and(|v| v.set == id))
-    };
-    let mut n = 1;
-    while taken(&format!("{source_id}-set{n}")) {
-        n += 1;
-    }
-    format!("{source_id}-set{n}")
-}
-
-fn unique_scene_id(
-    doc: &Document,
-    source_id: &str,
-    start: usize,
-    made: &[(String, String)],
-) -> String {
-    let mut n = start;
-    loop {
-        let id = format!("{source_id}-v{n}");
-        if !doc.scenes.iter().any(|s| s.id == id) && !made.iter().any(|(m, _)| *m == id) {
-            return id;
-        }
-        n += 1;
-    }
 }
 
 // ---- pick_variant ----

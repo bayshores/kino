@@ -821,6 +821,14 @@ fn lopsided_names_what_is_almost_symmetric() {
     assert_eq!(shift(&solo[0]), vec![(-18.0, 0.0)]);
     assert!(lopsided(vec![tile("solo", 720.0, 300.0)]).0.is_empty());
     assert!(lopsided(vec![tile("solo", 200.0, 300.0)]).0.is_empty());
+    // Centered at rest, then a slow drift to 18 px right: meant.
+    let mut drifts = tile("solo", 720.0, 300.0);
+    drifts.animations = serde_json::from_value(json!([{
+        "kind": "custom", "id": "drift", "name": "Drift", "start": 0.6, "duration": 1.2,
+        "easing": "linear", "from": { "x": 720.0 }, "to": { "x": 738.0 },
+    }]))
+    .unwrap();
+    assert!(lopsided(vec![drifts]).0.is_empty());
 
     // A pair with one 12 px lower and the row 20 px left of center: one layer moves up, then
     // both move right (one edit for each layer).

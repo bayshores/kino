@@ -514,6 +514,14 @@ export function lopsided(model, ctx) {
       fix: { kind: "group", changes: ids.map((itemId) => ({ kind: "move", itemId, dx: Math.round(-off), dy: 0 })), auto: !row.some((piece) => placed(piece.item)), why: "centered the row" },
     });
   };
+  // Words that rested on the center line and drift off it slowly were meant to.
+  const restedCentered = (piece, index) => {
+    for (let earlier = 0; earlier < index; earlier += 1) {
+      const box = stillBox(model, piece.item, earlier);
+      if (box && Math.abs((box.x0 + box.x1) / 2 - middle) <= piece.allow) return true;
+    }
+    return false;
+  };
   const step = Math.max(1, Math.round(model.fps / 2));
   for (let index = 0; index < model.times.length && found.size < LOPSIDED_MOST; index += step) {
     const still = [];
@@ -535,7 +543,7 @@ export function lopsided(model, ctx) {
       const off = piece.cx - middle;
       const reach = Math.min(near, NEAR_OWN * piece.w);
       if (Math.abs(off) > reach) { if (piece.item.text) columnTexts.push(piece); continue; }
-      if (Math.abs(off) <= piece.allow) continue;
+      if (Math.abs(off) <= piece.allow || restedCentered(piece, index)) continue;
       add(`center:${piece.item.id}`, piece, at, {
         measured: `${pixels(off)}px ${side(off)} of center`, required: `centered within ${Math.round(piece.allow)}px, or over ${Math.round(reach)}px off`,
         message: `${ctx.name(piece.item)} is ${pixels(off)}px ${side(off)} of the frame's center at ${at}s in ${ctx.sceneName}: almost centered reads as a mistake.`,
