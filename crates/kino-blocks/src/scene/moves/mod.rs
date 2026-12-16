@@ -15,6 +15,7 @@ pub mod cursor;
 pub mod cuts;
 pub mod energy;
 pub mod fields;
+pub mod freeze;
 pub mod hue_cycle;
 pub mod impact;
 pub mod ink;
@@ -78,6 +79,8 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "ui-plane" => plane::UI_PLANE,
         "impact-silhouette" => silhouette::IMPACT_SILHOUETTE,
         "word-panel" => word_panel::WORD_PANEL,
+        "freeze-shutter" => freeze::FREEZE_SHUTTER,
+        "masked-type" => freeze::MASKED_TYPE,
         "accent-hit" => accent::ACCENT_HIT,
         "light-sweep" => accent::LIGHT_SWEEP,
         "light-shape" => light::LIGHT_SHAPE,

@@ -212,7 +212,7 @@ export const maskedType = {
       // No blur and no closing letters: a plain rise (opacity and a short lift), or a cut-on.
       if (ctx.reduced) ctx.animate(made, "in", motion({ name: "Fade in", kind: "in", start: t, duration: TYPE_IN, easing: CURVES.fade, from: { opacity: 0 }, to: { opacity: 1 } }));
       else {
-        if (input.reveal === "cut") ctx.animate(made, "in", motion({ name: "Cut on", kind: "in", start: t, duration: 0.04, easing: "linear", from: { opacity: 0 }, to: { opacity: 1 } }));
+        if (input.reveal === "cut") ctx.animate(made, "in", motion({ name: "Cut on", kind: "in", start: t, duration: 0.04, easing: [0, 0, 1, 1], from: { opacity: 0 }, to: { opacity: 1 } }));
         else ctx.animate(made, "in", motion({ name: "Rise", kind: "in", start: t, duration: TYPE_IN, easing: CURVES.settle,
           from: { opacity: 0, y: word.y + Math.round(word.height * 0.35) }, to: { opacity: 1, y: word.y } }));
         drift(made);

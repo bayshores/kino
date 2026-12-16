@@ -1,0 +1,32 @@
+[
+  ["freeze-shutter", {"layer": "clip", "hold": 1.2, "shutter": "black", "label": "crosswalk ahead"}, {"at": 2.2}],
+  ["freeze-shutter", {"layer": "clip"}, {"at": 2.5}],
+  ["freeze-shutter", {"layer": "clip", "shutter": "kick", "release": "cut", "point": [30, 40], "hold": 0.8}, {"at": 2.2}],
+  ["freeze-shutter", {"layer": "mover", "shutter": "kick"}, {"at": 1, "add": [
+    {"type": "video", "id": "mover", "name": "mover", "src": "/api/media/clip", "x": 0, "y": 0, "width": 1920, "height": 1080, "mediaStart": 0, "mediaDuration": 5, "mediaSpeed": 0.5,
+     "animations": [{"id": "mover.pan", "name": "Pan", "kind": "custom", "start": 0, "duration": 3, "easing": [0.4, 0, 0.6, 1], "from": {"x": 0}, "to": {"x": -60}}]}]}],
+  ["freeze-shutter", {"layer": "slow", "label": "Lisbon"}, {"at": 0.5, "add": [
+    {"type": "video", "id": "slow", "name": "slow", "src": "/api/media/clip", "x": 0, "y": 0, "width": 1920, "height": 1080, "mediaStart": 0, "mediaDuration": 5, "mediaSpeed": 0.5}]}],
+  ["freeze-shutter", {"layer": "shot-a"}, {"at": 1, "refuses": true}],
+  ["freeze-shutter", {"layer": "prompt"}, {"at": 1, "refuses": true}],
+  ["freeze-shutter", {"layer": "clip"}, {"at": 0.5, "refuses": true}],
+  ["freeze-shutter", {"layer": "clip", "hold": 0.6, "label": "the long way round the bay"}, {"at": 2.2, "refuses": true}],
+  ["masked-type", {"layer": "clip", "text": "WALK"}, {"at": 2, "dur": 2.4}],
+  ["masked-type", {"layer": "mover", "text": "City", "place": "top"}, {"at": 1, "dur": 2.4, "add": [
+    {"type": "video", "id": "mover", "name": "mover", "src": "/api/media/clip", "x": 0, "y": 0, "width": 1920, "height": 1920, "mediaStart": 0, "mediaDuration": 5,
+     "animations": [{"id": "mover.pan", "name": "Pan", "kind": "custom", "start": 0, "duration": 3, "easing": [0.4, 0, 0.6, 1], "from": {"x": 0}, "to": {"x": -60}}]}]}],
+  ["masked-type", {"layer": "clip", "textLayer": "styled"}, {"at": 2, "dur": 2.4, "add": [
+    {"type": "text", "id": "styled", "name": "styled", "x": 300, "y": 300, "width": 900, "height": 200, "text": "GO NOW", "fontSize": 160, "fontFamily": "Inter", "fontWeight": 800, "fill": "#F5F5F5", "letterSpacing": 4,
+     "textStyleRanges": [{"start": 0, "end": 2, "style": {"fill": "#FF0000", "fontWeight": 900}}],
+     "animations": [{"id": "styled.hide", "name": "Hide", "kind": "hide", "start": 6, "duration": 0.001}]}]}],
+  ["masked-type", {"layer": "clip", "text": "RUN", "subject": "cut"}, {"at": 2, "dur": 2.2, "add": [
+    {"type": "video", "id": "cut", "name": "cut", "src": "/api/media/clip", "cutoutOf": "clip", "x": 0, "y": 0, "width": 1920, "height": 1080, "mediaStart": 1.5, "mediaOffset": 2.0, "mediaDuration": 2.5}]}],
+  ["masked-type", {"layer": "clip", "textLayer": "prompt", "subject": "cut", "reveal": "cut"}, {"at": 1.5, "dur": 3, "add": [
+    {"type": "video", "id": "cut", "name": "cut", "src": "/api/media/clip", "cutoutOf": "clip", "x": 0, "y": 0, "width": 1920, "height": 1080, "mediaStart": 1.5, "mediaOffset": 2.0, "mediaDuration": 2.5}]}],
+  ["masked-type", {"layer": "phone", "text": "WALK"}, {"at": 1, "refuses": true}],
+  ["masked-type", {"layer": "small", "text": "WALK"}, {"at": 1, "refuses": true, "add": [
+    {"type": "video", "id": "small", "name": "small", "src": "/api/media/clip", "x": 100, "y": 100, "width": 400, "height": 300, "mediaStart": 0, "mediaDuration": 5}]}],
+  ["masked-type", {"layer": "clip", "text": "WALK", "subject": "shot-b"}, {"at": 2, "refuses": true}],
+  ["masked-type", {"layer": "clip", "textLayer": "shot-a"}, {"at": 2, "refuses": true}],
+  ["masked-type", {"layer": "clip", "text": "WALKING"}, {"at": 2, "dur": 1.2, "refuses": true}]
+]

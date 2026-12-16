@@ -326,6 +326,9 @@ fn run_ours(
     )
 }
 
+/// Moves whose library example asks for the clip before it shows in the base scene.
+const EXAMPLE_REFUSES: [&str; 1] = ["freeze-shutter"];
+
 /// Every ported move's example, then the variations. KINO_MOVE=name runs one move alone.
 fn asks() -> Vec<Value> {
     let only = std::env::var("KINO_MOVE").ok();
@@ -338,6 +341,10 @@ fn asks() -> Vec<Value> {
             {
                 how.insert(key.into(), value);
             }
+        }
+        // The base scene's clip starts at 2 s, so an example placed earlier on it refuses.
+        if EXAMPLE_REFUSES.contains(&sheet.name.as_ref()) {
+            how.insert("refuses".into(), json!(true));
         }
         json!([sheet.name, fields, how])
     });
