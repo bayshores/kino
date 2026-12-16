@@ -1395,21 +1395,22 @@ impl KinoWorkspaceView {
                 self.state.screen = AppScreen::YourVideo;
                 self.sync_ambient_player(cx);
             }
-            TopbarEvent::GoProjects => {
+            // The kino name always leads to one place: Home, with the videos panel closed.
+            // The videos panel has its own way in (the bar at the bottom of Home).
+            TopbarEvent::GoHome => {
                 self.state.overlay = OverlayState::None;
-                if self.state.screen == AppScreen::YourVideo
-                    && self.state.stage_mode == StageMode::NewVideo
-                {
-                    self.state.home_vault_open = !self.state.home_vault_open;
+                let on_home = self.state.screen == AppScreen::YourVideo
+                    && self.state.stage_mode == StageMode::NewVideo;
+                if on_home {
+                    self.state.home_vault_open = false;
+                    self.vault_anim.animate_vault(
+                        false,
+                        Instant::now(),
+                        self.state.settings.reduce_motion,
+                    );
                 } else {
                     self.enter_new_video(cx);
-                    self.state.home_vault_open = true;
                 }
-                self.vault_anim.animate_vault(
-                    self.state.home_vault_open,
-                    Instant::now(),
-                    self.state.settings.reduce_motion,
-                );
                 self.sync_ambient_player(cx);
             }
             TopbarEvent::OpenStudio => {

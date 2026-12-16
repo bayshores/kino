@@ -102,7 +102,8 @@ pub struct TopbarHoverState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TopbarEvent {
     GoYourVideo,
-    GoProjects,
+    /// The kino name in the corner: always the Home screen.
+    GoHome,
     OpenStudio,
     ToggleProjectSwitcher,
     ToggleTimeline,
@@ -150,7 +151,7 @@ pub fn render_topbar_with_fullscreen(
         fullscreen,
         |event, window, cx| match event {
             TopbarEvent::GoYourVideo => window.dispatch_action(Box::new(GoYourVideo), cx),
-            TopbarEvent::GoProjects | TopbarEvent::ToggleProjectSwitcher => {
+            TopbarEvent::GoHome | TopbarEvent::ToggleProjectSwitcher => {
                 window.dispatch_action(Box::new(GoProjects), cx);
             }
             TopbarEvent::OpenStudio => window.dispatch_action(Box::new(GoStudioLibrary), cx),
@@ -354,7 +355,7 @@ where
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .child(palette.wash(999.0))
-                .on_click(move |_, window, cx| on_brand(TopbarEvent::GoProjects, window, cx))
+                .on_click(move |_, window, cx| on_brand(TopbarEvent::GoHome, window, cx))
                 .child("kino"),
         )
         .child(render_context_switcher(

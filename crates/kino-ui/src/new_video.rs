@@ -511,7 +511,6 @@ pub fn render_new_video_with_motion(
     let hero_size = (width * 0.054)
         .min(avail_w / (tagline_chars * 0.58))
         .clamp(30.0, 78.0);
-    let hero_h = hero_size * 1.3;
 
     // Vertical placement: the group sits a little above the middle of the free area.
     let top_limit = Geometry::TOPBAR_H + 16.0;
@@ -519,6 +518,28 @@ pub fn render_new_video_with_motion(
     let room = bottom_limit - top_limit;
     let show_chips = room >= composer_h + chips_gap + chips_h;
     let below_h = composer_h + if show_chips { chips_gap + chips_h } else { 0.0 };
+
+    // The theme's drawn lettering, when it has one and a backdrop to sit on (its ink is
+    // light). It takes the height the window can spare; too little room falls back to type.
+    let lettering = assets
+        .hero
+        .clone()
+        .filter(|_| has_backdrop)
+        .and_then(|image| {
+            let size = image.size(0);
+            let (w, h) = lettering_size(
+                size.width.0 as f32,
+                size.height.0 as f32,
+                height,
+                room - below_h - 20.0,
+                avail_w,
+            )?;
+            Some((image, w, h))
+        });
+    let hero_h = match &lettering {
+        Some((_, _, h)) => *h,
+        None => hero_size * 1.3,
+    };
     let show_hero = room >= below_h + hero_h + 20.0;
     let hero_gap = if room >= below_h + hero_h + 62.0 {
         (height * 0.069).clamp(20.0, 62.0)
@@ -566,17 +587,21 @@ pub fn render_new_video_with_motion(
         .items_center();
 
     if show_hero {
-        group = group.child(
-            render_hero_wording(
+        let hero_el = match lettering {
+            Some((image, w, h)) => div()
+                .w(px(w))
+                .h(px(h))
+                .child(img(image).size_full().object_fit(ObjectFit::Contain)),
+            None => render_hero_wording(
                 &assets.tagline,
                 hero_size,
                 hero_h,
                 has_backdrop,
                 theme,
                 fonts,
-            )
-            .mb(px(hero_gap)),
-        );
+            ),
+        };
+        group = group.child(hero_el.mb(px(hero_gap)));
     }
 
     let card = render_prompt_card(
@@ -713,6 +738,27 @@ pub fn render_new_video_with_motion(
     }
 
     root.into_any_element()
+}
+
+/// Width and height to draw a theme's lettering at: a quarter of the window's height, never
+/// more than the free height or the free width allow. `None` when it would be too small to
+/// read, so plain type is used instead.
+fn lettering_size(
+    image_w: f32,
+    image_h: f32,
+    window_h: f32,
+    free_h: f32,
+    free_w: f32,
+) -> Option<(f32, f32)> {
+    if image_w < 1.0 || image_h < 1.0 {
+        return None;
+    }
+    let aspect = image_w / image_h;
+    let h = (window_h * 0.25)
+        .clamp(110.0, 210.0)
+        .min(free_h)
+        .min(free_w / aspect);
+    (h >= 84.0).then_some((h * aspect, h))
 }
 
 fn render_hero_wording(
@@ -1805,6 +1851,20 @@ fn render_active_popover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lettering_fits_the_free_room_or_gives_way_to_type() {
+        // A roomy window: a quarter of its height, the picture's shape kept.
+        let (w, h) = lettering_size(1880.0, 520.0, 800.0, 400.0, 1200.0).unwrap();
+        assert_eq!(h, 200.0);
+        assert!((w / h - 1880.0 / 520.0).abs() < 0.001);
+        // Little free height: it shrinks to what is left.
+        let (_, h) = lettering_size(1880.0, 520.0, 800.0, 120.0, 1200.0).unwrap();
+        assert_eq!(h, 120.0);
+        // A narrow window limits it by width; too small to read means plain type.
+        assert_eq!(lettering_size(1880.0, 520.0, 800.0, 400.0, 280.0), None);
+        assert_eq!(lettering_size(1880.0, 520.0, 800.0, 60.0, 1200.0), None);
+    }
 
     #[test]
     fn a_starter_keeps_typed_words_and_swaps_another_starter() {

@@ -2599,6 +2599,10 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   the open one and only the view under them fades. All three views share one 20 px edge. Activity rows read
   "3 changes, 2 hr ago" with Undo on the newest change only; checks show plain names and media names, not code
   names or addresses. Evidence: `crates/kino-ui/src/live_bridge.rs` (`activity_and_check_wording_is_plain`).
+- **Home lettering and the kino name in the native app**: Test-verified and seen offscreen. Home shows each
+  theme's drawn lettering again, sized to the free room, with plain type when there is no backdrop or no room.
+  The kino name in the corner always opens Home with the videos panel closed. Evidence:
+  `crates/kino-ui/src/new_video.rs` (`lettering_fits_the_free_room_or_gives_way_to_type`).
 - **Log rows merge only when they say the same**: Test-verified. Calls in a row merge into one counted row only
   when their verb, words, why and result match; three song moves of one edit verb stay three rows. Evidence:
   `frontend/dashboardAgentView.test.js`.
