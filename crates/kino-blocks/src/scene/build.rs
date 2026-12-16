@@ -234,6 +234,8 @@ pub struct TextSpec<'a> {
     pub name: Option<&'a str>,
     /// The look's face to use, "display" or "body"; by role and step when left out.
     pub face: Option<&'a str>,
+    /// A font to use in place of the look's face (one the move asked for by family).
+    pub font: Option<&'a Face>,
 }
 
 impl<'a> TextSpec<'a> {
@@ -254,6 +256,7 @@ impl<'a> TextSpec<'a> {
             uppercase: false,
             name: None,
             face: None,
+            font: None,
         }
     }
 }
@@ -368,7 +371,9 @@ pub fn text_layer(ctx: &Context, spec: TextSpec) -> Result<Object, BlocksError> 
     let headline = matches!(spec.role, "headline" | "hero");
     let large_step = matches!(spec.step, "display" | "h1" | "h2");
     let minimum = if headline { floor.headline } else { floor.body };
-    let font: &Face = if let Some(face) = spec.face {
+    let font: &Face = if let Some(font) = spec.font {
+        font
+    } else if let Some(face) = spec.face {
         if face == "display" {
             &style.faces.display
         } else {

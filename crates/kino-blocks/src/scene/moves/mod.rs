@@ -41,6 +41,7 @@ pub mod subject;
 pub mod subject_ink;
 pub mod text;
 pub mod transitions;
+pub mod type_moves;
 pub mod typing;
 pub mod word_panel;
 
@@ -99,6 +100,7 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "speed-lines-phone" => setpieces::SPEED_LINES_PHONE,
         "swipe-cards" => setpieces::SWIPE_CARDS,
         "tile-ring" => setpieces::TILE_RING,
+        "caption-words" => type_moves::CAPTION_WORDS,
         "accent-hit" => accent::ACCENT_HIT,
         "light-sweep" => accent::LIGHT_SWEEP,
         "light-shape" => light::LIGHT_SHAPE,

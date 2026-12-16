@@ -1,0 +1,20 @@
+[
+  ["caption-words", {"text": "we built this for people who ship every single day", "times": [0.5, 0.7, 0.9, 1.1, 1.3, 1.5, 1.8, 2.0, 2.2, 2.6], "group": 1, "entrance": "pop", "highlight": "active", "activeScale": 1.2}, {"at": 0.5}],
+  ["caption-words", {"words": [{"text": "so", "at": 0.4}, {"text": "we gave", "at": 1.2}, {"text": "it eyes.", "at": 2.2, "end": 3.0}, {"text": "Then it", "at": 3.1}, {"text": "looked back!", "at": 3.6, "end": 4.4}], "entrance": "rise", "scrim": true, "position": "top", "size": "medium"}, {"at": 0.4}],
+  ["caption-words", {"text": "The fastest way to cut a launch film with your whole team", "keepCase": false, "highlight": "active", "accent": "#FFB000", "activeBackground": "#ff6b4a", "saidOpacity": 0.5}, {"at": 0.3}],
+  ["caption-words", {"text": "quiet words over a quiet shot", "avoid": ["phone"], "position": "middle", "energy": "calm", "fill": "#202020"}, {"at": 1}],
+  ["caption-words", {"text": "talk to it like a friend and it listens", "times": [0.6, 0.9, 1.1, 1.3, 1.5, 1.8, 2.1, 2.4, 2.7]}, {"at": 0.6, "facts": {"bpm": 140}}],
+  ["caption-words", {"text": "talk to it like a friend and it listens", "times": [0.6, 0.9, 1.1, 1.3, 1.5, 1.8, 2.1, 2.4, 2.7], "group": 2, "fontWeight": 800, "unsaidOpacity": 0.4}, {"at": 0.6, "facts": {"bpm": 80}}],
+  ["caption-words", {"text": "the badge stays clear of these words", "activeBackground": "#FFFFFF", "activeScale": 1.1, "entrance": "rise"}, {"at": 0.5, "add": [
+    {"type": "rectangle", "id": "badge", "name": "badge", "x": 120, "y": 900, "width": 900, "height": 120, "fill": "#000000", "move": {"name": "status-line", "instance": "m1", "part": "pill"}}]}],
+  ["caption-words", {"text": "words beside the phone in the frame", "position": "bottom", "size": "small"}, {"at": 0.5, "add": [
+    {"type": "image", "id": "tall", "name": "tall", "src": "/api/media/screen-a", "x": 700, "y": 100, "width": 520, "height": 1700}]}],
+  ["caption-words", {"text": "remarkable transformations happening constantly everywhere", "times": [0.3, 1.05, 1.8, 2.55, 3.3], "energy": "calm"}, {"at": 0.3}],
+  ["caption-words", {"words": [{"text": "go", "at": 0.5}, {"text": "on", "at": 0.8}, {"text": "we", "at": 1.1}, {"text": "run", "at": 1.4}, {"text": "now", "at": 1.7}, {"text": "so", "at": 2.0}, {"text": "fast", "at": 2.3}, {"text": "it", "at": 2.6}, {"text": "is", "at": 2.9}, {"text": "here", "at": 3.2, "end": 3.6}]}, {"at": 0.5}],
+  ["caption-words", {"words": [{"text": "Stop.", "at": 1}, {"text": "Look", "at": 1.6}, {"text": "closer.", "at": 1.8}, {"text": "now", "at": 2.6}]}, {"at": 1}],
+  ["caption-words", {"text": "one two three", "times": [1, 2]}, {"at": 1, "refuses": true}],
+  ["caption-words", {"words": [{"text": "late", "at": 2}, {"text": "early", "at": 1}]}, {"at": 1, "refuses": true}],
+  ["caption-words", {"words": [{"text": "too late", "at": 5.5}]}, {"at": 1, "refuses": true}],
+  ["caption-words", {"text": "a font we lack", "fontFamily": "Nope Sans"}, {"at": 1, "refuses": true}],
+  ["caption-words", {"text": "a bad box", "activeBackground": "red"}, {"at": 1, "refuses": true}]
+]
