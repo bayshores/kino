@@ -4392,13 +4392,25 @@ impl KinoWorkspaceView {
         }
     }
 
-    fn sample_status_toast(&mut self, window: &mut Window) -> Option<(String, f32)> {
+    fn sample_status_toast(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, f32)> {
         let text = self.state.status_flash.clone().filter(|t| !t.is_empty())?;
         let now = Instant::now();
         let started = match &self.toast_shown {
             Some((shown, at)) if *shown == text => *at,
             _ => {
                 self.toast_shown = Some((text.clone(), now));
+                // One wake-up when the hold ends, so the held toast needs no frames.
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_secs_f32(TOAST_HOLD_SECS))
+                        .await;
+                    weak.update(cx, |_, cx| cx.notify()).ok();
+                })
+                .detach();
                 now
             }
         };
@@ -4408,11 +4420,13 @@ impl KinoWorkspaceView {
             self.toast_shown = None;
             return None;
         }
-        window.request_animation_frame();
+        if toast_needs_frames(age) {
+            window.request_animation_frame();
+        }
         let alpha = if self.state.settings.reduce_motion {
             1.0
-        } else if age < 0.16 {
-            age / 0.16
+        } else if age < TOAST_ARRIVE_SECS {
+            age / TOAST_ARRIVE_SECS
         } else if age > TOAST_HOLD_SECS {
             1.0 - (age - TOAST_HOLD_SECS) / TOAST_FADE_SECS
         } else {
@@ -4420,6 +4434,15 @@ impl KinoWorkspaceView {
         };
         Some((text, alpha.clamp(0.0, 1.0)))
     }
+}
+
+/// How long the toast takes to arrive.
+const TOAST_ARRIVE_SECS: f32 = 0.16;
+
+/// True while a toast of this age is arriving or leaving. While it is held it does not change,
+/// so it asks for no frames; a timer wakes the window when the hold ends.
+fn toast_needs_frames(age: f32) -> bool {
+    age < TOAST_ARRIVE_SECS || age >= TOAST_HOLD_SECS - 0.05
 }
 
 /// Shown when an action needs kino's engine and the app started without it.
@@ -4567,7 +4590,7 @@ impl Render for KinoWorkspaceView {
         // No bottom status band: project facts and checks live in Director notes, and short
         // confirmations show as a toast that leaves on its own.
         let body_h = (viewport_h - Geometry::TOPBAR_H).max(200.0);
-        let toast = self.sample_status_toast(window);
+        let toast = self.sample_status_toast(window, cx);
 
         let hover_state = TopbarHoverState {
             pause: self
@@ -4955,6 +4978,13 @@ fn parse_duration_label_secs(label: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_toast_asks_for_no_frames() {
+        assert!(toast_needs_frames(0.0));
+        assert!(!toast_needs_frames(TOAST_HOLD_SECS / 2.0));
+        assert!(toast_needs_frames(TOAST_HOLD_SECS));
+    }
 
     #[test]
     fn gliding_side_panel_keeps_its_full_layout_width() {
