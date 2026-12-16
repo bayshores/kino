@@ -18,6 +18,8 @@ The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.0-m
 - Exports carry the full sound mix: volume moves, fades, filters and speed changes.
 - `look` in the native app sends agents the picture itself, not only the path of a file.
 - `look` in the native app has `frames`, `changed`, `variants` and `source`, and follows its fields: `layer`, `anim`, `rev`, `times`, `every`, `grid`, `width` and `page`.
+- `edit` in the native app refuses fields an op does not have and names them, honors `retry` with `fix` (also from the `kino` command), and has `set_font`, `variants` and `pick_variant`.
+- `check` in the native app knows media sizes, the brief's length, style and requests, and the house memory; `fix: "auto"` applies its fixes.
 - Redo (Cmd Shift Z, and Edit, Redo) in the native app, and the standard Mac menus: About, Hide, Window, Help and Full Screen.
 
 ### Fixed
