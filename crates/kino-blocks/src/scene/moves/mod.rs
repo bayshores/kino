@@ -15,6 +15,7 @@ pub mod cursor;
 pub mod cuts;
 pub mod energy;
 pub mod fields;
+pub mod footage;
 pub mod freeze;
 pub mod hue_cycle;
 pub mod impact;
@@ -81,6 +82,8 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "word-panel" => word_panel::WORD_PANEL,
         "freeze-shutter" => freeze::FREEZE_SHUTTER,
         "masked-type" => freeze::MASKED_TYPE,
+        "perceive-insert" => footage::PERCEIVE_INSERT,
+        "voice-type" => footage::VOICE_TYPE,
         "accent-hit" => accent::ACCENT_HIT,
         "light-sweep" => accent::LIGHT_SWEEP,
         "light-shape" => light::LIGHT_SHAPE,

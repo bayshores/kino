@@ -1,0 +1,21 @@
+[
+  ["perceive-insert", {"layer": "clip", "region": [40, 30, 25, 25], "entry": "push", "label": "Cross here"}, {"at": 2.2, "facts": {"sizes": {"/api/media/clip": {"width": 3840, "height": 2160}}}}],
+  ["perceive-insert", {"layer": "clip", "region": [10, 10, 10, 10], "label": "Ducks"}, {"at": 2.5, "dur": 0.8, "facts": {"sizes": {"/api/media/clip": {"width": 640, "height": 360}}}}],
+  ["perceive-insert", {"layer": "marked", "entry": "push"}, {"at": 1, "add": [{"type": "video", "id": "marked", "name": "marked", "src": "/api/media/clip", "x": 0, "y": 0, "width": 1920, "height": 1080, "mediaStart": 0, "mediaDuration": 5, "mediaSpeed": 2, "subjectBoxes": {"src": "/api/media/clip", "boxes": [{"at": 9, "box": [5, 5, 30, 30]}, {"at": 3.5, "box": [50, 40, 20, 30]}]}}]}],
+  ["perceive-insert", {"layer": "shot-a", "of": "clip", "region": [20, 20, 40, 40]}, {"at": 1}],
+  ["perceive-insert", {"layer": "shot-a", "of": "clip", "region": [20, 20, 40, 40], "entry": "push"}, {"at": 2.5}],
+  ["perceive-insert", {"layer": "clip", "region": [40, 30, 25, 25]}, {"at": 2.2, "dur": 2, "refuses": true}],
+  ["perceive-insert", {"layer": "prompt", "region": [40, 30, 25, 25]}, {"at": 1, "refuses": true}],
+  ["perceive-insert", {"layer": "clip", "region": [40, 30, 25, 25]}, {"at": 0.5, "refuses": true}],
+  ["perceive-insert", {"layer": "shot-a"}, {"at": 1, "refuses": true}],
+  ["perceive-insert", {"layer": "far"}, {"at": 0.2, "refuses": true, "add": [{"type": "video", "id": "far", "name": "far", "src": "/api/media/clip", "x": 0, "y": 0, "width": 1920, "height": 1080, "mediaStart": 0, "mediaDuration": 5, "subjectBoxes": {"src": "/api/media/clip", "boxes": [{"at": 9, "box": [5, 5, 30, 30]}]}}]}],
+  ["voice-type", {"words": [{"text": "Every", "at": 0.4}, {"text": "street", "at": 0.6}, {"text": "is", "at": 0.9}, {"text": "waiting", "at": 1.1}, {"text": "for", "at": 1.4}, {"text": "you.", "at": 1.6, "end": 2.1}], "over": "plate", "hold": 1.2}, {}],
+  ["voice-type", {"words": [{"text": "Now", "at": 0}, {"text": "go.", "at": 0.3}], "accent": true}, {}],
+  ["voice-type", {"words": [{"text": "Fix", "at": 0.5}, {"text": "the", "at": 0.7}, {"text": "loading", "at": 0.9}, {"text": "issues", "at": 1.2, "end": 1.8}], "layer": "prompt", "over": "plate", "accent": true}, {}],
+  ["voice-type", {"words": [{"text": "Soft", "at": 0.2}, {"text": "light", "at": 0.5}], "layer": "dim"}, {"add": [{"type": "text", "id": "dim", "name": "dim", "x": 400, "y": 300, "width": 600, "height": 90, "text": "Soft light", "fontSize": 72, "fontFamily": "Inter", "fill": "#FFFFFF", "opacity": 0.8}]}],
+  ["voice-type", {"speech": "clip", "line": "fix it"}, {"refuses": true}],
+  ["voice-type", {"words": [{"text": "Late", "at": 1}, {"text": "early", "at": 0.5}]}, {"refuses": true}],
+  ["voice-type", {"words": [{"text": "Too", "at": 5.2}, {"text": "late", "at": 5.6}]}, {"refuses": true}],
+  ["voice-type", {"words": [{"text": "A", "at": 0.2}], "layer": "shot-a"}, {"refuses": true}],
+  ["voice-type", {"words": [{"text": "Fix", "at": 0.2}, {"text": "it", "at": 0.5}], "layer": "prompt"}, {"refuses": true}]
+]
