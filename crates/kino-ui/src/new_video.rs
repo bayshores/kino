@@ -23,7 +23,7 @@ use crate::components::{
     chevron_up_mark, optical_surface_backdrop, start_diamond_mark_turned,
 };
 use crate::input::render_editable_multiline;
-use crate::motion::wipe;
+use crate::motion::{mix, text_swap, tween_on, wipe};
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
     AppState, NewVideoPopover, StageBackgroundMode, StageMotionMode, stage_theme_by_id,
@@ -983,12 +983,12 @@ fn render_starters_rail(
         let cb = on_event.cloned();
         let chosen = (*label).to_string();
         let matte = crate::theme::matte_look();
-        let (fill, rim, fg) = match (palette.over_stage, active) {
+        let look = |active: bool| match (palette.over_stage, active) {
             _ if matte => (
                 if active {
                     palette.ink.opacity(0.14)
                 } else {
-                    gpui::transparent_black()
+                    palette.ink.opacity(0.0)
                 },
                 gpui::transparent_black(),
                 if active { palette.ink } else { palette.ink_mid },
@@ -998,8 +998,12 @@ fn render_starters_rail(
             (false, true) => (palette.pill_hover, theme.fg2, theme.fg0),
             (false, false) => (palette.pill_bg, palette.pill_border, palette.ink_mid),
         };
+        let (off, on) = (look(false), look(true));
+        let ui_sans = fonts.ui_sans.clone();
+        let words: &'static str = label;
 
-        rail = rail.child(
+        // The picked chip's fill, rim and ink ease between the two looks.
+        rail = rail.child(tween_on(("nv-starter-tone", idx), active, move |t| {
             div()
                 .id(ElementId::Name(SharedString::from(format!(
                     "nv-starter-{idx}"
@@ -1007,11 +1011,11 @@ fn render_starters_rail(
                 .h(px(if matte { 30.0 } else { 34.0 }))
                 .px(px(if matte { 11.0 } else { 15.0 }))
                 .rounded(px(if matte { 7.0 } else { 999.0 }))
-                .bg(fill)
+                .bg(mix(off.0, on.0, t))
                 .border_1()
-                .border_color(rim)
-                .text_color(fg)
-                .font_family(fonts.ui_sans.clone())
+                .border_color(mix(off.1, on.1, t))
+                .text_color(mix(off.2, on.2, t))
+                .font_family(ui_sans)
                 .text_size(px(12.5))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
@@ -1028,8 +1032,8 @@ fn render_starters_rail(
                         handler(StageEvent::SelectStarter(chosen.clone()));
                     }
                 })
-                .child(*label),
-        );
+                .child(words)
+        }));
     }
 
     rail
@@ -1187,10 +1191,10 @@ fn format_pill(
             }
         })
         .child(aspect_icon_mark(&state.new_video_aspect, icon_fg))
-        .child(format!(
+        .child(text_swap("nv-format-words", format!(
             "{} {}",
             state.new_video_aspect, state.new_video_resolution
-        ))
+        )))
 }
 
 fn fps_pill(
@@ -1207,7 +1211,7 @@ fn fps_pill(
                 h(StageEvent::ToggleNewVideoPopover(NewVideoPopover::Fps));
             }
         })
-        .child(format!("{} fps", state.new_video_fps))
+        .child(text_swap("nv-fps-words", format!("{} fps", state.new_video_fps)))
 }
 
 fn agent_pill(
@@ -1238,7 +1242,7 @@ fn agent_pill(
                 h(StageEvent::ToggleNewVideoPopover(NewVideoPopover::Agent));
             }
         })
-        .child(agent_name)
+        .child(text_swap("nv-agent-words", agent_name))
         .child(chevron_down_mark(chevron_fg))
 }
 

@@ -19,7 +19,8 @@ use crate::components::{
     CrystalTone, OpticalMaterial, chevron_down_mark, compact_button, crystal_button, machined_well,
     optical_drop_shadows, segment_item, segmented_control,
 };
-use crate::input::render_editable_line;
+use crate::input::{FOCUS_RING, render_editable_line};
+use crate::motion::{mix, tween_on};
 use crate::state::{AppState, GoYourVideo, ProjectMeta, ProjectsFilter, format_short_time};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
@@ -503,47 +504,57 @@ where
 
     // Plain name filter well (zero magnifying-glass icon, crisp focus rim & live caret).
     let has_query = !state.projects_query.trim().is_empty();
-    let mut search_box = machined_well(
-        theme,
-        if crate::theme::matte_look() {
-            8.0
-        } else {
-            999.0
-        },
-    )
-    .id("projects-search-box")
-    .w(px(if narrow { 170.0 } else { 240.0 }))
-    .h(px(38.0))
-    .px(px(14.0))
-    .when(search_focused, |el| {
-        el.border_1().border_color(theme.auro_sapphire_rim)
+    let search_query = state.projects_query.clone();
+    let search_theme = *theme;
+    // The focus rim eases in and out; the box keeps its rim until the rim has faded.
+    let search_box = tween_on("projects-search-rim", search_focused, move |t| {
+        let theme = &search_theme;
+        let rim = theme.auro_sapphire_rim;
+        let mut search_box = machined_well(
+            theme,
+            if crate::theme::matte_look() {
+                8.0
+            } else {
+                999.0
+            },
+        )
+        .id("projects-search-box")
+        .w(px(if narrow { 170.0 } else { 240.0 }))
+        .h(px(38.0))
+        .px(px(14.0))
+        .when(t > 0.001, |el| {
+            el.border_1()
+                .border_color(mix(rim.opacity(0.0), rim, t))
+        })
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
+        .cursor_text()
+        .on_click(move |_, window, cx| {
+            on_search(ProjectsEvent::FocusSearch, window, cx);
+        })
+        .child(render_editable_line(
+            &search_query,
+            "Filter by name...",
+            search_focused,
+            theme.fg2,
+            theme,
+        ));
+        if has_query {
+            search_box = search_box.child(
+                compact_button("projects-search-clear", "Clear", false, theme)
+                    .h(px(24.0))
+                    .px(px(8.0))
+                    .on_click(move |_, window, cx| {
+                        on_clear_search(ProjectsEvent::ClearSearch, window, cx);
+                    }),
+            );
+        }
+        search_box
     })
-    .flex()
-    .flex_row()
-    .items_center()
-    .justify_between()
-    .gap(px(6.0))
-    .cursor_text()
-    .on_click(move |_, window, cx| {
-        on_search(ProjectsEvent::FocusSearch, window, cx);
-    })
-    .child(render_editable_line(
-        &state.projects_query,
-        "Filter by name...",
-        search_focused,
-        theme.fg2,
-        theme,
-    ));
-    if has_query {
-        search_box = search_box.child(
-            compact_button("projects-search-clear", "Clear", false, theme)
-                .h(px(24.0))
-                .px(px(8.0))
-                .on_click(move |_, window, cx| {
-                    on_clear_search(ProjectsEvent::ClearSearch, window, cx);
-                }),
-        );
-    }
+    .duration(FOCUS_RING);
 
     let controls_group = div()
         .flex()

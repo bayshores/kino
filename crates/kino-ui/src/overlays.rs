@@ -14,7 +14,8 @@ use crate::components::{
     liquid_glass_sheet, machined_well, optical_surface_backdrop, segment_item, segmented_control,
     solid_button, top_button,
 };
-use crate::input::{input_border_color, render_editable_line};
+use crate::input::{FOCUS_RING, input_border_color, render_editable_line};
+use crate::motion::{mix, tween_on};
 use crate::state::{
     AppState, CloseOverlay, GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences,
     GoYourVideo, OverlayState, ProjectMeta, ShareLinkItem, StartRender, ToggleFollowAgent,
@@ -1015,30 +1016,36 @@ where
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(
-                    machined_well(theme, 12.0)
-                        .id("share-label-input")
-                        .w_full()
-                        .h(px(38.0))
-                        .px(px(12.0))
-                        .when(share_label_focused, |el| {
-                            el.border_1()
-                                .border_color(input_border_color(share_label_focused, theme))
-                        })
-                        .flex()
-                        .items_center()
-                        .cursor_text()
-                        .on_click(move |_, window, cx| {
-                            on_focus_label(OverlayEvent::FocusShareLabel, window, cx);
-                        })
-                        .child(render_editable_line(
-                            share_label,
-                            "Label (optional, for example Client review)",
-                            share_label_focused,
-                            theme.fg2,
-                            theme,
-                        )),
-                )
+                .child({
+                    let label = share_label.to_string();
+                    let theme = *theme;
+                    // The focus rim eases in and out; the field keeps its rim until it has faded.
+                    tween_on("share-label-rim", share_label_focused, move |t| {
+                        let rim = input_border_color(true, &theme);
+                        machined_well(&theme, 12.0)
+                            .id("share-label-input")
+                            .w_full()
+                            .h(px(38.0))
+                            .px(px(12.0))
+                            .when(t > 0.001, |el| {
+                                el.border_1().border_color(mix(rim.opacity(0.0), rim, t))
+                            })
+                            .flex()
+                            .items_center()
+                            .cursor_text()
+                            .on_click(move |_, window, cx| {
+                                on_focus_label(OverlayEvent::FocusShareLabel, window, cx);
+                            })
+                            .child(render_editable_line(
+                                &label,
+                                "Label (optional, for example Client review)",
+                                share_label_focused,
+                                theme.fg2,
+                                &theme,
+                            ))
+                    })
+                    .duration(FOCUS_RING)
+                })
                 .child(
                     crystal_button(
                         "share-create-link",
