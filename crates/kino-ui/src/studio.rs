@@ -18,7 +18,8 @@ use crate::components::{
     liquid_glass_stage_pod, machined_well, optical_drop_shadows, optical_glass_slider_interactive,
     optical_surface_backdrop, play_prism_mark, segment_item, segmented_control, start_diamond_mark,
 };
-use crate::input::render_editable_line;
+use crate::input::{FOCUS_RING, render_editable_line};
+use crate::motion::{lerp, mix};
 use crate::state::{
     AppScreen, AppState, GoStudioLibrary, GoStudioReferences, GoYourVideo, StudioLibraryItem,
     StudioReferenceItem, StudioTab,
@@ -51,6 +52,8 @@ struct SpecimenPlayback {
 
 thread_local! {
     static STUDIO_PLAYBACK: RefCell<Option<SpecimenPlayback>> = const { RefCell::new(None) };
+    /// The last number of picks the picks bar showed, kept for the bar's way out.
+    static LAST_PICK_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
 }
 
 fn trigger_specimen_replay(specimen_id: &str) {
@@ -339,14 +342,28 @@ where
         .child(header)
         .child(body);
 
-    if picked_count > 0 {
-        let picked_label = if picked_count == 1 {
-            "1 pick ready".to_string()
-        } else {
-            format!("{picked_count} picks ready")
-        };
-        root = root.child(
-            div().w_full().px(px(margin)).pb(px(20.0)).child(
+    // The picks bar grows in from the bottom edge and shrinks away; while it leaves it keeps
+    // the last count it showed.
+    let shown_count = if picked_count > 0 {
+        LAST_PICK_COUNT.with(|cell| cell.set(picked_count));
+        picked_count
+    } else {
+        LAST_PICK_COUNT.with(|cell| cell.get()).max(1)
+    };
+    let bar_theme = *theme;
+    let bar_font = fonts.display.clone();
+    root = root.child(crate::motion::presence(
+        "studio-picks-bar",
+        picked_count > 0,
+        move |t| {
+            let theme = &bar_theme;
+            let picked_count = shown_count;
+            let picked_label = if picked_count == 1 {
+                "1 pick ready".to_string()
+            } else {
+                format!("{picked_count} picks ready")
+            };
+            let bar = div().w_full().px(px(margin)).pb(px(20.0)).child(
                 studio_panel(theme, 22.0)
                     .w_full()
                     .h(px(62.0))
@@ -358,11 +375,11 @@ where
                     .justify_between()
                     .child(
                         div()
-                            .font_family(fonts.display.clone())
+                            .font_family(bar_font)
                             .text_size(px(14.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.fg0)
-                            .child(picked_label),
+                            .child(crate::motion::text_swap("studio-picks-count", picked_label)),
                     )
                     .child(
                         crystal_button(
@@ -377,9 +394,21 @@ where
                             on_ask_picked(StudioEvent::AskPicked, window, cx);
                         }),
                     ),
-            ),
-        );
-    }
+            );
+            if t >= 0.999 {
+                return bar.into_any_element();
+            }
+            // Height and opacity follow the eased amount; the bar is 62 px plus 20 px below.
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .h(px(82.0 * t))
+                .overflow_hidden()
+                .opacity(t)
+                .child(bar)
+                .into_any_element()
+        },
+    ));
 
     root
 }
@@ -429,42 +458,61 @@ where
     let has_query = !raw_query.trim().is_empty();
 
     let on_focus = on_event.clone();
-    let mut well = machined_well(theme, 999.0)
-        .id("studio-search-well")
-        .w(px(if narrow { 200.0 } else { 240.0 }))
-        .h(px(38.0))
-        .px(px(14.0))
-        .when(focused, |el| {
-            el.border_1().border_color(theme.auro_sapphire_rim)
-        })
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(6.0))
-        .cursor_text()
-        .on_click(move |_, window, cx| {
-            on_focus(StudioEvent::FocusSearch, window, cx);
-            window.refresh();
-        })
-        .child(render_editable_line(
-            raw_query,
-            placeholder,
-            focused,
-            theme.fg2,
-            theme,
-        ));
-
-    if has_query {
-        well = well.child(
-            compact_button("studio-search-clear", "Clear", false, theme)
-                .h(px(24.0))
-                .px(px(8.0))
-                .on_click(move |_, window, cx| {
-                    on_event(StudioEvent::ClearQuery, window, cx);
-                }),
-        );
-    }
+    let theme = *theme;
+    let raw_query = raw_query.to_string();
+    // The focus ring lights up and goes out over `FOCUS_RING` instead of in one frame.
+    let well = crate::motion::tween_on("studio-search-ring", focused, move |t| {
+        let rim = theme.auro_sapphire_rim;
+        let clear_theme = theme;
+        let theme = &theme;
+        let on_clear = on_event.clone();
+        machined_well(theme, 999.0)
+            .id("studio-search-well")
+            .w(px(if narrow { 200.0 } else { 240.0 }))
+            .h(px(38.0))
+            .px(px(14.0))
+            .when(t > 0.001, |el| {
+                el.border_1().border_color(mix(rim.opacity(0.0), rim, t))
+            })
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .cursor_text()
+            .on_click(move |_, window, cx| {
+                on_focus(StudioEvent::FocusSearch, window, cx);
+                window.refresh();
+            })
+            .child(render_editable_line(
+                &raw_query,
+                placeholder,
+                focused,
+                theme.fg2,
+                theme,
+            ))
+            // "Clear" fades in with the first typed letter and out when the field empties.
+            .child(crate::motion::presence(
+                "studio-search-clear-in",
+                has_query,
+                move |t| {
+                    div()
+                        .flex_shrink_0()
+                        .relative()
+                        .left(px(lerp(4.0, 0.0, t)))
+                        .opacity(t)
+                        .child(
+                            compact_button("studio-search-clear", "Clear", false, &clear_theme)
+                                .h(px(24.0))
+                                .px(px(8.0))
+                                .on_click(move |_, window, cx| {
+                                    on_clear(StudioEvent::ClearQuery, window, cx);
+                                }),
+                        )
+                },
+            ))
+    })
+    .duration(FOCUS_RING);
 
     div().child(well)
 }
@@ -662,32 +710,27 @@ where
         let on_sel = on_event.clone();
         let dur_label = format!("{:.2}s", specimen_duration_secs(item));
 
-        let title_color = if is_selected {
-            theme.sapphire_ink
-        } else {
-            theme.fg0.opacity(0.84)
-        };
-        let meta_color = if is_selected {
+        // Off and on inks: they mix along with the sliding pill instead of snapping.
+        let title_inks = (theme.fg0.opacity(0.84), theme.sapphire_ink);
+        let meta_inks = (
+            theme.fg2,
             if dark {
                 hex(0x9ed0ff)
             } else {
                 theme.sapphire_ink.opacity(0.86)
-            }
-        } else {
-            theme.fg2
-        };
+            },
+        );
         let matte = crate::theme::matte_look();
         let clear = gpui::transparent_black();
-        let curve_color = match (matte, is_selected) {
-            (true, true) => theme.fg0,
-            (true, false) => theme.fg1,
-            (false, true) => hex(0x84ceff),
-            (false, false) => hexa(0x9ec5ebcc),
+        let curve_inks = if matte {
+            (theme.fg1, theme.fg0)
+        } else {
+            (hexa(0x9ec5ebcc), hex(0x84ceff))
         };
-        let thumb_border = match (matte, is_selected) {
-            (true, _) => clear,
-            (false, true) => hexa(0x7bc4ff66),
-            (false, false) => hexa(0xffffff1a),
+        let thumb_borders = if matte {
+            (clear, clear)
+        } else {
+            (hexa(0xffffff1a), hexa(0x7bc4ff66))
         };
         let (rest_bg, rest_rim) = if matte {
             (clear, clear)
@@ -725,74 +768,96 @@ where
                 .child(crate::components::surface_wash(20.0, theme))
         };
 
+        let display = fonts.display.clone();
+        let picked_badge = badge_chip("Picked", ChipTone::Ok, theme, fonts);
         let mut right_meta = div()
             .flex_shrink_0()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.0));
-        if picked {
-            right_meta = right_meta.child(badge_chip("Picked", ChipTone::Ok, theme, fonts));
-        }
+            .gap(px(10.0))
+            // The "Picked" badge fades in and out instead of popping.
+            .child(crate::motion::presence("picked-badge", picked, move |t| {
+                picked_badge.opacity(t)
+            }));
+        let meta_font = display.clone();
         right_meta = right_meta.child(
-            div()
-                .font_family(fonts.display.clone())
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(meta_color)
-                .whitespace_nowrap()
-                .child(dur_label),
+            crate::motion::tween_on("meta-ink", is_selected, move |t| {
+                div()
+                    .font_family(meta_font)
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(mix(meta_inks.0, meta_inks.1, t))
+                    .whitespace_nowrap()
+                    .child(dur_label)
+            })
+            .duration(crate::motion::MotionSpec::SELECT_SLIDE),
         );
 
+        let thumb_bg = if matte {
+            theme.fg0.opacity(0.06)
+        } else if dark {
+            hexa(0x07090fd8)
+        } else {
+            hexa(0x0c1320e8)
+        };
+        let canvas_id = item.id.clone();
+        let title = item.title.clone();
         specimen_list = specimen_list.child(
-            row.child(
-                div()
-                    .w(px(124.0))
-                    .h(px(40.0))
-                    .flex_shrink_0()
-                    .rounded(px(if matte { 6.0 } else { 11.0 }))
-                    .bg(if matte {
-                        theme.fg0.opacity(0.06)
-                    } else if dark {
-                        hexa(0x07090fd8)
-                    } else {
-                        hexa(0x0c1320e8)
+            crate::motion::entrance(
+                SharedString::from(format!("studio-row-in-{}", item.id)),
+                row.child(
+                    crate::motion::tween_on("curve-ink", is_selected, move |t| {
+                        div()
+                            .w(px(124.0))
+                            .h(px(40.0))
+                            .flex_shrink_0()
+                            .rounded(px(if matte { 6.0 } else { 11.0 }))
+                            .bg(thumb_bg)
+                            .border_1()
+                            .border_color(mix(thumb_borders.0, thumb_borders.1, t))
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(render_specimen_canvas(
+                                &canvas_id,
+                                idx,
+                                mix(curve_inks.0, curve_inks.1, t),
+                                false,
+                                0.72,
+                                false,
+                                124.0,
+                                40.0,
+                            ))
                     })
-                    .border_1()
-                    .border_color(thumb_border)
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(render_specimen_canvas(
-                        &item.id,
-                        idx,
-                        curve_color,
-                        false,
-                        0.72,
-                        false,
-                        124.0,
-                        40.0,
-                    )),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .font_family(fonts.display.clone())
-                    .text_size(px(15.5))
-                    .font_weight(if is_selected {
-                        FontWeight::BOLD
-                    } else {
-                        FontWeight::MEDIUM
+                    .duration(crate::motion::MotionSpec::SELECT_SLIDE),
+                )
+                .child(
+                    crate::motion::tween_on("title-ink", is_selected, move |t| {
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .font_family(display)
+                            .text_size(px(15.5))
+                            .font_weight(if t >= 0.5 {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(mix(title_inks.0, title_inks.1, t))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(title)
                     })
-                    .text_color(title_color)
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .child(item.title.clone()),
+                    .duration(crate::motion::MotionSpec::SELECT_SLIDE),
+                )
+                .child(right_meta),
             )
-            .child(right_meta),
+            .duration(crate::motion::MotionSpec::ITEM_ENTER)
+            .rise(crate::motion::MotionSpec::ITEM_RISE_PX)
+            .delay(std::time::Duration::from_millis((idx as u64 * 20).min(120))),
         );
     }
 
@@ -972,11 +1037,14 @@ where
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(hex(0xf4f8ff))
                 .whitespace_nowrap()
-                .child(if is_playing {
-                    "Playing"
-                } else {
-                    "Replay preview"
-                }),
+                .child(crate::motion::text_swap(
+                    "studio-replay-words",
+                    if is_playing {
+                        "Playing"
+                    } else {
+                        "Replay preview"
+                    },
+                )),
         );
 
     let pad = if fill { 36.0 } else { 22.0 };

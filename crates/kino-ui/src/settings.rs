@@ -16,7 +16,7 @@ use crate::components::{
     optical_drop_shadows, optical_glass_slider_interactive, optical_glass_switch,
     optical_surface_backdrop, segment_item, segmented_control, setting_row,
 };
-use crate::motion::{AnimatedChannelMap, MotionSpec};
+use crate::motion::{AnimatedChannelMap, MotionSpec, lerp, mix};
 use crate::new_video::load_stage_theme_assets_by_id;
 use crate::state::{
     AppScreen, AppState, GoStudioLibrary, STAGE_THEMES, SettingsSection, StageBackgroundMode,
@@ -267,11 +267,12 @@ where
     for section in SettingsSection::ALL {
         let is_active = section == active;
         let on_pick = on_event.clone();
-        let fg = match (is_active, crate::theme::matte_look()) {
-            (true, true) => theme.fg0,
-            (true, false) => hex(0xffffff),
-            (false, _) => theme.fg1,
+        let on_fg = if crate::theme::matte_look() {
+            theme.fg0
+        } else {
+            hex(0xffffff)
         };
+        let fg = if is_active { on_fg } else { theme.fg1 };
         let hover_fg = theme.fg0;
 
         let mut row = div()
@@ -309,7 +310,18 @@ where
             row = row.hover(move |s| s.text_color(hover_fg));
         }
 
-        items = items.child(row.child(section.label()));
+        // The words change ink and weight along with the sliding pill.
+        items = items.child(
+            row.child(
+                crate::components::state_label(
+                    section.label().into(),
+                    is_active,
+                    (theme.fg1, on_fg),
+                    (FontWeight::MEDIUM, FontWeight::BOLD),
+                )
+                .duration(MotionSpec::SELECT_SLIDE),
+            ),
+        );
     }
     items = items.child(nav_collector);
 
@@ -422,6 +434,66 @@ fn action_pill_button(
     theme: &KinoTheme,
 ) -> Stateful<Div> {
     compact_button(id, label, active, theme)
+}
+
+/// How long "Copy path" reads "Copied" after a click.
+const COPIED_HOLD: std::time::Duration = std::time::Duration::from_millis(1200);
+
+thread_local! {
+    /// When "Copy path" was last clicked.
+    static PATH_COPIED_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// The "Copy path" button: the same look as `action_pill_button`, with words that cross-fade
+/// to "Copied" for `COPIED_HOLD` after a click and back again.
+fn copy_path_button(theme: &KinoTheme) -> Stateful<Div> {
+    let copied = PATH_COPIED_AT
+        .with(|cell| cell.get())
+        .is_some_and(|at| at.elapsed() < COPIED_HOLD);
+    let glass = OpticalMaterial::LiquidGlass {
+        sheet: false,
+        over_stage: false,
+    };
+    div()
+        .id("storage-copy")
+        .h(px(Geometry::BTN_COMPACT_H))
+        .px(px(12.0))
+        .rounded(px(999.0))
+        .relative()
+        .shadow(optical_drop_shadows(glass, false, theme))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(Geometry::GAP))
+        .text_color(theme.fg0)
+        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .child(crate::components::state_backdrop(
+            glass,
+            OpticalMaterial::AuroFlow(crate::components::CrystalTone::Sapphire),
+            false,
+            999.0,
+            theme,
+        ))
+        .child(crate::components::control_wash(999.0, false, theme))
+        .child(crate::motion::text_swap(
+            "copy-words",
+            if copied { "Copied" } else { "Copy path" },
+        ))
+}
+
+/// Marks the path as copied now and redraws once the "Copied" words are due to go back.
+fn note_path_copied(window: &mut Window, cx: &mut App) {
+    PATH_COPIED_AT.with(|cell| cell.set(Some(Instant::now())));
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor().timer(COPIED_HOLD).await;
+            let _ = cx.update(|window, _| window.refresh());
+        })
+        .detach();
 }
 
 /// Spacious open editorial Settings group (zero stacked boxes, zero thin 1px dividers).
@@ -737,13 +809,111 @@ fn render_live_preview_card<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let is_plain = state.settings.stage_mode == StageBackgroundMode::Plain;
     let assets = load_stage_theme_assets_by_id(&state.settings.stage_theme_id);
     let badge_label = match state.settings.stage_mode {
         StageBackgroundMode::Plain => "Plain",
         StageBackgroundMode::Pinned => "Pinned",
         StageBackgroundMode::Rotate => "Rotating",
     };
+
+    // A new stage look or mode cross-fades over the old one instead of swapping in one frame.
+    let look_key = (
+        state.settings.stage_theme_id.clone(),
+        state.settings.stage_mode,
+    );
+    let scrim_pct = state.settings.scrim_pct;
+    let frame_theme = *theme;
+    let frame_fonts = fonts.clone();
+    let stage_frame = crate::motion::key_fade("apr-preview-look", look_key, move |previous, key, t| {
+        let current = preview_stage_frame(&key.0, key.1, scrim_pct, &frame_theme, &frame_fonts);
+        match previous {
+            Some(previous) if t < 1.0 => div()
+                .w_full()
+                .relative()
+                .child(preview_stage_frame(
+                    &previous.0,
+                    previous.1,
+                    scrim_pct,
+                    &frame_theme,
+                    &frame_fonts,
+                ))
+                .child(div().absolute().inset_0().opacity(t).child(current))
+                .into_any_element(),
+            _ => current.into_any_element(),
+        }
+    });
+
+    let on_pin = on_event;
+    let theme_id = state.settings.stage_theme_id.clone();
+
+    apr_card(theme)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.fg0)
+                        .child("Preview"),
+                )
+                .child(badge_chip(badge_label, ChipTone::Neutral, theme, fonts)),
+        )
+        .child(stage_frame)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.fg0)
+                                .child(crate::motion::text_swap("apr-preview-name", assets.name)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(theme.fg1)
+                                .child(format!("{}% dark layer", state.settings.scrim_pct)),
+                        ),
+                )
+                .child(
+                    action_pill_button("apr-preview-pin", "Pin", false, theme).on_click(
+                        move |_, window, cx| {
+                            on_pin(SettingsEvent::PinStageTheme(theme_id.clone()), window, cx);
+                        },
+                    ),
+                ),
+        )
+}
+
+/// The small stage inside the Appearance preview: the backdrop of one stage look and mode,
+/// with a miniature Home screen over it.
+fn preview_stage_frame(
+    theme_id: &str,
+    mode: StageBackgroundMode,
+    scrim_pct: u8,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+) -> Div {
+    let is_plain = mode == StageBackgroundMode::Plain;
+    let assets = load_stage_theme_assets_by_id(theme_id);
 
     let mut stage_frame = div()
         .w_full()
@@ -766,12 +936,12 @@ where
                 .inset_0()
                 .child(img(poster).size_full().object_fit(ObjectFit::Cover)),
         );
-        if state.settings.scrim_pct > 0 {
+        if scrim_pct > 0 {
             stage_frame = stage_frame.child(
                 div()
                     .absolute()
                     .inset_0()
-                    .bg(theme.scrim_color(state.settings.scrim_pct)),
+                    .bg(theme.scrim_color(scrim_pct)),
             );
         }
     }
@@ -904,64 +1074,7 @@ where
             .child(mini_composer),
     );
 
-    let on_pin = on_event;
-    let theme_id = state.settings.stage_theme_id.clone();
-
-    apr_card(theme)
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg0)
-                        .child("Preview"),
-                )
-                .child(badge_chip(badge_label, ChipTone::Neutral, theme, fonts)),
-        )
-        .child(stage_frame)
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg0)
-                                .child(assets.name),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme.fg1)
-                                .child(format!("{}% dark layer", state.settings.scrim_pct)),
-                        ),
-                )
-                .child(
-                    action_pill_button("apr-preview-pin", "Pin", false, theme).on_click(
-                        move |_, window, cx| {
-                            on_pin(SettingsEvent::PinStageTheme(theme_id.clone()), window, cx);
-                        },
-                    ),
-                ),
-        )
+    stage_frame
 }
 
 fn render_stage_packs_card<F>(
@@ -1107,20 +1220,22 @@ where
             if let Some(poster) = assets.poster.clone() {
                 thumb = thumb.child(img(poster).size_full().object_fit(ObjectFit::Cover));
             }
-            if is_pinned {
-                thumb = thumb.child(
-                    liquid_glass_stage_pod(theme, 999.0)
-                        .absolute()
-                        .top(px(6.0))
-                        .right(px(6.0))
-                        .h(px(22.0))
-                        .px(px(8.0))
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(hex(0xf4f8ff))
-                        .child("Pinned"),
-                );
-            }
+            // The "Pinned" badge fades in and out instead of popping.
+            let pinned_pod = liquid_glass_stage_pod(theme, 999.0)
+                .absolute()
+                .top(px(6.0))
+                .right(px(6.0))
+                .h(px(22.0))
+                .px(px(8.0))
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(hex(0xf4f8ff))
+                .child("Pinned");
+            thumb = thumb.child(crate::motion::presence(
+                SharedString::from(format!("pinned-badge-{}", item.id)),
+                is_pinned,
+                move |t| pinned_pod.opacity(t),
+            ));
 
             let on_preview = on_event.clone();
             let id_preview = item.id.clone();
@@ -1172,29 +1287,19 @@ where
                 );
             }
 
-            row = row.child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .rounded(px(16.0))
-                    .relative()
-                    .shadow(optical_drop_shadows(card_mat, false, theme))
-                    .when(
-                        (is_pinned || is_preview) && !crate::theme::matte_look(),
-                        |el| el.border_1().border_color(theme.sapphire_rim),
-                    )
-                    // Matte look: the chosen pack sits on a quiet fill instead of an outline.
-                    .when(
-                        (is_pinned || is_preview) && crate::theme::matte_look(),
-                        |el| el.rounded(px(10.0)).bg(theme.fg0.opacity(0.08)),
-                    )
-                    .p(px(11.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(optical_surface_backdrop(card_mat, 16.0, theme))
-                    .child(thumb)
-                    .child(
+            let chosen = is_pinned || is_preview;
+            let matte = crate::theme::matte_look();
+            let card_shadow = optical_drop_shadows(card_mat, false, theme);
+            let card_backdrop = optical_surface_backdrop(card_mat, 16.0, theme);
+            let rim = theme.sapphire_rim;
+            let fill = theme.fg0.opacity(0.08);
+            let body = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(thumb)
+                .child(
                         div()
                             .w_full()
                             .flex()
@@ -1236,8 +1341,33 @@ where
                             .whitespace_nowrap()
                             .child(item.tagline.clone()),
                     )
-                    .child(actions),
-            );
+                    .child(actions);
+            // The chosen pack's outline (or matte fill) eases in and out.
+            row = row.child(crate::motion::tween_on(
+                SharedString::from(format!("pack-card-{}", item.id)),
+                chosen,
+                move |t| {
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .rounded(px(16.0))
+                        .relative()
+                        .shadow(card_shadow)
+                        .when(t > 0.001 && !matte, |el| {
+                            el.border_1().border_color(mix(rim.opacity(0.0), rim, t))
+                        })
+                        // Matte look: the chosen pack sits on a quiet fill instead of an outline.
+                        .when(t > 0.001 && matte, |el| {
+                            el.rounded(px(lerp(16.0, 10.0, t)))
+                                .bg(mix(fill.opacity(0.0), fill, t))
+                        })
+                        .p(px(11.0))
+                        .flex()
+                        .flex_col()
+                        .child(card_backdrop)
+                        .child(body)
+                },
+            ));
         }
         // Pad partial final row so the 10th Stage Pack card keeps uniform 1/3 width.
         for _ in chunk.len()..cols {
@@ -1248,7 +1378,7 @@ where
 
     let mut card = apr_card(theme).child(header);
 
-    if browse_packs_open {
+    {
         let mut drawer = div()
             .w_full()
             .rounded(px(16.0))
@@ -1342,7 +1472,21 @@ where
             drawer = drawer.child(r);
         }
 
-        card = card.child(drawer);
+        // The pack browser fades and settles in when opened and fades out when hidden.
+        card = card.child(crate::motion::presence(
+            "apr-browse-drawer",
+            browse_packs_open,
+            move |t| {
+                if t >= 0.999 {
+                    return drawer.into_any_element();
+                }
+                drawer
+                    .relative()
+                    .top(px(lerp(MotionSpec::ITEM_RISE_PX, 0.0, t)))
+                    .opacity(t)
+                    .into_any_element()
+            },
+        ));
     }
 
     card.child(grid)
@@ -2347,11 +2491,10 @@ where
                         .flex_row()
                         .gap(px(8.0))
                         .child(
-                            action_pill_button("storage-copy", "Copy path", false, theme).on_click(
-                                move |_, window, cx| {
-                                    on_copy(SettingsEvent::CopyStoragePath, window, cx);
-                                },
-                            ),
+                            copy_path_button(theme).on_click(move |_, window, cx| {
+                                note_path_copied(window, cx);
+                                on_copy(SettingsEvent::CopyStoragePath, window, cx);
+                            }),
                         )
                         .child(
                             action_pill_button("storage-reveal", "Reveal in Finder", false, theme)
