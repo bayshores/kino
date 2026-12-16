@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-15
+
+Signed and notarized macOS Apple silicon disk image (`kino-0.1.2-arm64.dmg`), with the zip and `latest-mac.yml` that in-app updates read.
+
+### Added
+- `check` names lopsided layouts (`lopsided`): what is almost centered, level, one size or evenly spaced, with the move in pixels that makes it exact; `check {fix:"auto"}` applies it.
+- A video import says when the file is damaged (decoder errors, or a picture that stops before the stated length) with the file seconds, and `check` names a layer that shows a damaged part (`damaged_clip`).
+- In-app updates on macOS from GitHub Releases, with a Settings section.
+- Stage Themes: backdrop packs for the first screen, with an Appearance section in Settings.
+- Recent videos with posters on the home screen, and videos grouped by folder on the Projects screen.
+- Drag the playhead to scrub, slide a pointed range and comment on it.
+- A Rust and GPUI rewrite of the engine and a native Mac app under `crates/` (built from source; this release is the Electron app).
+
+### Changed
+- The side panel is one Last activity feed, and stops, approvals and questions are also asked in the agent's chat.
+- An agent asks for the real app before it draws an app's interface.
+
+### Fixed
+- A project switch is kept when the project list reloads during it.
+- The interface fonts are no longer offered as fonts for videos.
+
 ## [0.1.1] - 2026-12-12
 
 Signed and notarized macOS Apple silicon disk image (`kino-0.1.1-arm64.dmg`).
