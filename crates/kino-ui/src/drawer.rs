@@ -6,9 +6,7 @@
 //! - Strictly omits every empty section inside `Project` (never draws a heading over empty text).
 //! - No duplicate Render button inside `Project`.
 
-use gpui::{
-    AnyElement, App, Div, FontWeight, Hsla, SharedString, Stateful, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, App, Div, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
 
 use crate::components::{
     ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
@@ -29,7 +27,13 @@ pub struct DrawerInputState<'a> {
     pub composer_text: &'a str,
     pub composer_focused: bool,
     pub comment_on_frame: bool,
+    /// Fade (0 to 1) and rise in pixels of the view under the tabs while it changes; the tabs
+    /// themselves stay still. `None` shows the view at rest.
+    pub body_reveal: Option<(f32, f32)>,
 }
+
+/// One left and right edge for everything in the panel.
+const PANEL_INSET: f32 = 20.0;
 
 /// Interactive events emitted by controls inside the 3-View Drawer.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,7 +59,6 @@ pub enum DrawerEvent {
     CrewHold(String),
     CrewStop(String),
     AddFiles,
-    MessageAgent,
     SeekToTime(f64),
     RevealRender(String),
 }
@@ -134,7 +137,20 @@ where
         ));
     }
 
-    shell.child(body).into_any_element()
+    let (body_alpha, body_rise) = input.body_reveal.unwrap_or((1.0, 0.0));
+    shell
+        .child(
+            div()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .flex()
+                .flex_col()
+                .opacity(body_alpha)
+                .mt(px(body_rise))
+                .child(body),
+        )
+        .into_any_element()
 }
 
 fn render_needs_you_card<F>(
@@ -376,7 +392,8 @@ fn note_chip(tone: u8, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
         .whitespace_nowrap()
 }
 
-/// Panel header: the open view's name as the title, the other views as quiet links beside it.
+/// Panel header: the three views, always in the same order and the same place. The open one
+/// is bright and carries a line that slides to the next pick.
 fn render_tab_bar<F>(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts, on_event: F) -> Div
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
@@ -386,39 +403,49 @@ where
         .checks
         .iter()
         .any(|c| c.severity == CheckSeverity::Error);
-    let dark = theme.mode == ThemeMode::Dark;
     let quiet = quiet_ink(theme);
     let hover_fg = theme.fg0;
+    let line_color = theme.fg0;
+    let tab_line = move || {
+        div()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .child(div().w_full().h(px(2.0)).bg(line_color))
+    };
+    let (thumb, collector) = crate::motion::sliding_thumb("drawer-tab-line", move |size| {
+        tab_line().w(size.width).h(size.height).into_any_element()
+    });
 
-    let mut others = div().flex().flex_row().items_center().gap(px(16.0));
-    let mut title: Option<Stateful<Div>> = None;
+    let mut tabs = div()
+        .relative()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(22.0))
+        .child(thumb);
 
     for tab in DrawerTab::ALL {
         let active = state.drawer_tab == tab;
-        let label = match (tab, active) {
-            (DrawerTab::Chat, true) => "Director notes",
-            (DrawerTab::Chat, false) => "Notes",
+        let label = match tab {
+            DrawerTab::Chat => "Notes",
             _ => tab.label(),
         };
         let on_tab = on_event.clone();
         let mut item = div()
             .id(SharedString::from(format!("drawer-tab-{}", tab.label())))
-            .h(px(28.0))
+            .relative()
+            .h(px(34.0))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(5.0))
             .font_family(fonts.display.clone())
-            .text_size(px(if active { 16.0 } else { 12.5 }))
-            .font_weight(if active {
-                FontWeight::BOLD
-            } else {
-                FontWeight::MEDIUM
-            })
+            .text_size(px(14.0))
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(if active { theme.fg0 } else { quiet })
             .whitespace_nowrap()
             .cursor_pointer()
-            .child(crate::components::control_wash(8.0, false, theme))
             .when(!active, |el| el.hover(move |s| s.text_color(hover_fg)))
             .on_click(move |_, window, cx| on_tab(DrawerEvent::SelectTab(tab), window, cx))
             .child(label);
@@ -431,63 +458,35 @@ where
             None
         };
         if let Some((n, tone)) = count {
-            let (bg, rim, fg) = match (tone, dark) {
-                (2, _) => (theme.err.opacity(0.16), theme.err.opacity(0.6), theme.err),
-                (1, true) => (hexa(0x5c3d1a80), hexa(0xf5b87466), hex(0xffe6c7)),
-                (1, false) => (hexa(0xbd64181f), hexa(0xbd641866), hex(0x9a4b0b)),
-                (_, true) => (hexa(0xffffff0c), hexa(0xffffff22), hex(0xaeb8c8)),
-                (_, false) => (hexa(0x12161f0a), hexa(0x12161f1c), theme.fg_mid),
-            };
-            let matte = crate::theme::matte_look();
-            let (bg, rim, fg) = if matte {
-                let clear = gpui::hsla(0.0, 0.0, 0.0, 0.0);
-                let ink = match tone {
-                    2 => theme.err,
-                    1 => theme.needs_orange,
-                    _ => theme.fg2,
-                };
-                (clear, clear, ink)
-            } else {
-                (bg, rim, fg)
+            let ink = match tone {
+                2 => theme.err,
+                1 => theme.needs_orange,
+                _ => theme.fg2,
             };
             item = item.child(
                 div()
-                    .when(!matte, |d| d.min_w(px(18.0)).px(px(5.0)))
-                    .h(px(18.0))
-                    .rounded(px(999.0))
-                    .bg(bg)
-                    .border_1()
-                    .border_color(rim)
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .text_size(px(10.5))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(fg)
+                    .text_color(ink)
                     .child(n.to_string()),
             );
         }
-
         if active {
-            title = Some(item);
-        } else {
-            others = others.child(item);
+            item = item.child(crate::motion::slide_probe(tab_line().absolute().inset_0()));
         }
+        tabs = tabs.child(item);
     }
 
     div()
         .w_full()
         .flex_shrink_0()
-        .px(px(20.0))
-        .pt(px(16.0))
-        .pb(px(4.0))
+        .px(px(PANEL_INSET))
+        .pt(px(10.0))
+        .pb(px(6.0))
         .flex()
         .flex_row()
         .items_center()
-        .justify_between()
-        .gap(px(12.0))
-        .children(title)
-        .child(others)
+        .child(tabs.child(collector))
 }
 
 // ============================================================================
@@ -530,17 +529,21 @@ where
         div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(dot)
     };
     let row_gap = if matte { 16.0 } else { 4.0 };
+    // An idle panel says nothing: the status shows only while working or paused.
+    let show_status = state.held || any_working;
     let mut header_left = div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(row_gap))
-        .child(
-            note_chip(0, theme, fonts)
-                .when(matte, |d| d.text_color(theme.fg_mid))
-                .child(status_mark)
-                .child(status_text),
-        );
+        .when(show_status, |d| {
+            d.child(
+                note_chip(0, theme, fonts)
+                    .when(matte, |d| d.text_color(theme.fg_mid))
+                    .child(status_mark)
+                    .child(status_text),
+            )
+        });
     if !state.locked_beats.is_empty() {
         let sea_fg = if matte {
             theme.ok
@@ -558,17 +561,27 @@ where
 
     let on_notes = on_event.clone();
     let notes_only = state.chat_notes_only;
-    let mut header_right = div().flex().flex_row().items_center().gap(px(4.0)).child(
-        note_chip(if notes_only { 1 } else { 0 }, theme, fonts)
-            .id("chat-filter-notes")
-            .when(matte, |d| d.px(px(8.0)))
-            .cursor_pointer()
-            .child(crate::components::control_wash(999.0, false, theme))
-            .on_click(move |_, window, cx| {
-                on_notes(DrawerEvent::SetChatNotesOnly(!notes_only), window, cx);
-            })
-            .child("Frame notes"),
-    );
+    // The filter is offered only when there is a frame note to filter to.
+    let show_filter = notes_only || state.chat_messages.iter().any(|m| m.is_frame_note);
+    let mut header_right =
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .when(show_filter, |d| {
+                d.child(
+                    note_chip(if notes_only { 1 } else { 0 }, theme, fonts)
+                        .id("chat-filter-notes")
+                        .when(matte, |d| d.px(px(8.0)))
+                        .cursor_pointer()
+                        .child(crate::components::control_wash(6.0, false, theme))
+                        .on_click(move |_, window, cx| {
+                            on_notes(DrawerEvent::SetChatNotesOnly(!notes_only), window, cx);
+                        })
+                        .child("Frame notes"),
+                )
+            });
     if any_working {
         let on_stop = on_event.clone();
         header_right = header_right.child(
@@ -576,18 +589,19 @@ where
                 .id("chat-stop-agent")
                 .when(matte, |d| d.px(px(8.0)))
                 .cursor_pointer()
-                .child(crate::components::control_wash(999.0, false, theme))
+                .child(crate::components::control_wash(6.0, false, theme))
                 .on_click(move |_, window, cx| on_stop(DrawerEvent::StopAgent, window, cx))
                 .child("Stop"),
         );
     }
 
+    let header_has_content =
+        show_status || show_filter || any_working || !state.locked_beats.is_empty();
     let header = div()
         .w_full()
         .flex_shrink_0()
-        .px(px(20.0))
-        .pt(px(6.0))
-        .pb(px(8.0))
+        .px(px(PANEL_INSET))
+        .when(header_has_content, |d| d.pt(px(6.0)).pb(px(8.0)))
         .flex()
         .flex_row()
         .flex_wrap()
@@ -609,7 +623,7 @@ where
         .min_h(px(72.0))
         .w_full()
         .overflow_y_scroll()
-        .px(px(20.0))
+        .px(px(PANEL_INSET))
         .py(px(8.0))
         .flex()
         .flex_col()
@@ -641,8 +655,10 @@ where
     }
 
     // What the agent is doing now, or what it suggests next, closes the feed.
+    // The idle line ("Ready when you are.") is not a suggestion, so it is left out.
     let headline = state.voice.headline.trim();
-    if !state.chat_notes_only && !headline.is_empty() {
+    let idle_line = !any_working && headline == "Ready when you are.";
+    if !state.chat_notes_only && !headline.is_empty() && !idle_line {
         list = list.child(
             div()
                 .w_full()
@@ -807,7 +823,11 @@ where
         let mut steps_box = div()
             .w_full()
             .mt(px(6.0))
-            .p(px(14.0))
+            .p(px(if crate::theme::matte_look() {
+                0.0
+            } else {
+                14.0
+            }))
             .rounded(px(18.0))
             .relative()
             .shadow(optical_drop_shadows(proof_mat, false, theme))
@@ -1218,39 +1238,7 @@ fn render_activity_view<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let count_text = match state.activity_turns.len() {
-        0 => "No edits yet".to_string(),
-        1 => "1 edit".to_string(),
-        n => format!("{n} edits"),
-    };
-
-    let on_raw = on_event.clone();
-    let controls_header = div()
-        .w_full()
-        .flex_shrink_0()
-        .px(px(Geometry::INSET))
-        .py(px(8.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(Geometry::GAP))
-        .child(
-            div()
-                .font_family(fonts.display.clone())
-                .text_size(px(Geometry::TEXT_MONO_META))
-                .text_color(theme.fg1)
-                .child(count_text),
-        )
-        .child(
-            compact_button(
-                "activity-raw-toggle",
-                "Raw calls",
-                state.activity_raw_calls,
-                theme,
-            )
-            .on_click(move |_, window, cx| on_raw(DrawerEvent::ToggleRawCalls, window, cx)),
-        );
+    let matte = crate::theme::matte_look();
 
     let mut container = div().flex_1().min_h(px(0.0)).w_full().flex().flex_col();
 
@@ -1263,27 +1251,27 @@ where
         ));
     }
 
-    container = container.child(controls_header);
-
     let mut list = div()
         .id("drawer-activity-scroll")
         .flex_1()
         .min_h(px(0.0))
         .w_full()
         .overflow_y_scroll()
-        .px(px(12.0))
+        .px(px(if matte { PANEL_INSET } else { 12.0 }))
+        .pt(px(if matte { 4.0 } else { 0.0 }))
         .pb(px(12.0))
         .flex()
         .flex_col()
-        .gap(px(10.0));
+        .gap(px(if matte { 0.0 } else { 10.0 }));
 
     if state.activity_turns.is_empty() {
         list = list.child(
             div()
-                .p(px(Geometry::INSET))
-                .text_size(px(Geometry::TEXT_BODY))
+                .py(px(12.0))
+                .when(!matte, |d| d.px(px(8.0)))
+                .text_size(px(13.5))
                 .text_color(theme.fg1)
-                .child("Edits and frame checks appear here as the agent works."),
+                .child("Edits appear here as the agent works."),
         );
     } else {
         for turn in &state.activity_turns {
@@ -1311,10 +1299,11 @@ where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let total = crew.len();
+    let matte = crate::theme::matte_look();
     let mut strip = div()
         .w_full()
         .flex_shrink_0()
-        .px(px(14.0))
+        .px(px(if matte { PANEL_INSET } else { 14.0 }))
         .pt(px(4.0))
         .pb(px(4.0))
         .flex()
@@ -1385,17 +1374,26 @@ where
         } else {
             (hexa(0x12161f08), hexa(0x12161f1a))
         };
+        // Matte: a plain row on the panel's edge, closed by a hairline. No box.
         let row = div()
             .w_full()
-            .rounded(px(16.0))
-            .bg(row_bg)
-            .border_1()
-            .border_color(row_rim)
-            .px(px(12.0))
-            .py(px(10.0))
+            .when(!matte, |d| {
+                d.rounded(px(16.0))
+                    .bg(row_bg)
+                    .border_1()
+                    .border_color(row_rim)
+                    .px(px(12.0))
+                    .py(px(10.0))
+            })
+            .when(matte, |d| {
+                d.pt(px(6.0))
+                    .pb(px(4.0))
+                    .border_b_1()
+                    .border_color(theme.line_soft.opacity(0.6))
+            })
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(px(if matte { 2.0 } else { 10.0 }))
             .child(
                 div()
                     .w_full()
@@ -1421,7 +1419,7 @@ where
                             .child(member.status.clone()),
                     ),
             )
-            .child(actions);
+            .child(actions.when(matte, |d| d.ml(px(-12.0))));
 
         strip = strip.child(row);
     }
@@ -1440,29 +1438,52 @@ fn render_activity_turn<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let mut header_right = div()
+    let matte = crate::theme::matte_look();
+    // What happened and when read as one line from the left; the one action sits at the right.
+    let changed = !turn.calls.is_empty();
+    let mut turn_header = div()
+        .w_full()
+        .min_h(px(if matte {
+            36.0
+        } else {
+            Geometry::ACTIVITY_ROW_MIN_H
+        }))
+        .px(px(if matte { 0.0 } else { 12.0 }))
+        .py(px(if matte { 4.0 } else { 8.0 }))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(8.0))
-        .flex_shrink_0()
+        .gap(px(10.0))
         .child(
             div()
-                .font_family(fonts.display.clone())
-                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                .flex_shrink_0()
+                .text_size(px(13.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if changed { theme.fg0 } else { theme.fg1 })
+                .child(turn.summary.clone()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_size(px(Geometry::TEXT_MONO_META))
                 .text_color(theme.fg2)
                 .child(turn.timestamp_label.clone()),
         );
 
     if turn.can_undo {
         let on_undo = on_event.clone();
-        header_right = header_right.child(
+        turn_header = turn_header.child(
             compact_button(
                 SharedString::from(format!("turn-undo-{}", turn.id)),
                 "Undo",
                 false,
                 theme,
             )
+            .when(matte, |b| b.mr(px(-12.0)))
             .on_click(move |_, window, cx| on_undo(DrawerEvent::UndoTurn, window, cx)),
         );
     }
@@ -1471,28 +1492,6 @@ where
         sheet: false,
         over_stage: false,
     };
-
-    let turn_header = div()
-        .w_full()
-        .min_h(px(Geometry::ACTIVITY_ROW_MIN_H))
-        .px(px(12.0))
-        .py(px(8.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(10.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .font_family(fonts.display.clone())
-                .text_size(px(14.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg0)
-                .child(turn.summary.clone()),
-        )
-        .child(header_right);
 
     let mut section = div()
         .w_full()
@@ -1516,6 +1515,22 @@ where
                 fonts,
                 on_event.clone(),
             ));
+        }
+        // "Details" adds each save's tool and timing. It sits with the saves it explains.
+        if !turn.calls.is_empty() {
+            let on_raw = on_event.clone();
+            section = section.child(
+                div().w_full().flex().justify_start().child(
+                    compact_button(
+                        "activity-raw-toggle",
+                        if raw_calls { "Hide details" } else { "Details" },
+                        false,
+                        theme,
+                    )
+                    .when(matte, |b| b.ml(px(-12.0)))
+                    .on_click(move |_, window, cx| on_raw(DrawerEvent::ToggleRawCalls, window, cx)),
+                ),
+            );
         }
     }
 
@@ -1579,13 +1594,18 @@ where
         );
     }
 
-    // How long a call took is a detail for the "Raw calls" view only.
+    // How long a call took is shown with "Details" only. A trailing text button lines its
+    // word up with the panel's right edge.
+    let ends_in_button = call.can_see || (show_call_undo && call.can_undo);
     let mut trailing = div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(Geometry::GAP))
         .flex_shrink_0()
+        .when(crate::theme::matte_look() && ends_in_button, |d| {
+            d.mr(px(-12.0))
+        })
         .when(raw_calls, |el| {
             el.child(
                 div()
@@ -1628,7 +1648,11 @@ where
     let top_row = div()
         .w_full()
         .min_h(px(Geometry::ACTIVITY_ROW_MIN_H))
-        .px(px(12.0))
+        .px(px(if crate::theme::matte_look() {
+            0.0
+        } else {
+            12.0
+        }))
         .py(px(6.0))
         .flex()
         .flex_row()
@@ -1758,57 +1782,45 @@ where
         format_short_time(state.project.duration_secs)
     );
 
+    let matte = crate::theme::matte_look();
     let on_add_files = on_event.clone();
-    let on_msg_agent = on_event.clone();
 
+    // The video's full name (the top bar may cut it), its facts, and the one action.
     let facts_header = div()
         .w_full()
         .flex()
-        .flex_col()
-        .gap(px(8.0))
+        .flex_row()
+        .items_start()
+        .justify_between()
+        .gap(px(12.0))
         .child(
             div()
-                .font_family(fonts.display.clone())
-                .text_size(px(Geometry::TEXT_SECTION))
-                .font_weight(FontWeight::BOLD)
-                .text_color(theme.fg0)
-                .child(state.project.title.clone()),
-        )
-        .child(
-            div()
-                .w_full()
+                .flex_1()
+                .min_w(px(0.0))
                 .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
+                .flex_col()
+                .gap(px(4.0))
                 .child(
                     div()
-                        .font_family(fonts.display.clone())
-                        .text_size(px(Geometry::TEXT_MONO_META))
-                        .text_color(theme.fg1)
-                        .child(facts_line),
+                        .text_size(px(Geometry::TEXT_ROW_TITLE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.fg0)
+                        .child(state.project.title.clone()),
                 )
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(Geometry::GAP))
-                        .child(
-                            compact_button("project-add-files", "Add files", false, theme)
-                                .on_click(move |_, window, cx| {
-                                    on_add_files(DrawerEvent::AddFiles, window, cx);
-                                }),
-                        )
-                        .child(
-                            compact_button("project-message-agent", "Message agent", false, theme)
-                                .on_click(move |_, window, cx| {
-                                    on_msg_agent(DrawerEvent::MessageAgent, window, cx);
-                                }),
-                        ),
+                        .text_size(px(Geometry::TEXT_MONO_META))
+                        .text_color(theme.fg1)
+                        .child(facts_line),
                 ),
+        )
+        .child(
+            compact_button("project-add-files", "Add files", false, theme)
+                .flex_shrink_0()
+                .when(matte, |b| b.mt(px(-5.0)).mr(px(-12.0)))
+                .on_click(move |_, window, cx| {
+                    on_add_files(DrawerEvent::AddFiles, window, cx);
+                }),
         );
 
     let mut scroll = div()
@@ -1817,7 +1829,9 @@ where
         .min_h(px(0.0))
         .w_full()
         .overflow_y_scroll()
-        .p(px(Geometry::INSET))
+        .px(px(PANEL_INSET))
+        .pt(px(8.0))
+        .pb(px(16.0))
         .flex()
         .flex_col()
         .gap(px(14.0))
@@ -1889,7 +1903,11 @@ where
                 fonts,
             ))
         };
-        let mut col = div().w_full().flex().flex_col().gap(px(8.0));
+        let mut col = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(if matte { 14.0 } else { 8.0 }));
         for chk in open_checks {
             col = col.child(render_check_row(chk, theme, fonts, on_event.clone()));
         }
@@ -1897,7 +1915,7 @@ where
         if passed_count > 0 {
             col = col.child(
                 div()
-                    .px(px(4.0))
+                    .when(!matte, |d| d.px(px(4.0)))
                     .font_family(fonts.display.clone())
                     .text_size(px(Geometry::TEXT_MONO_CHIP))
                     .text_color(theme.fg2)
@@ -2006,6 +2024,9 @@ where
         CheckSeverity::Warning => (ChipTone::Yellow, "Warning"),
         CheckSeverity::Error => (ChipTone::Error, "Issue"),
     };
+    let matte = crate::theme::matte_look();
+    // Most open checks are warnings: only an issue is worth a word on every row.
+    let show_label = !matte || chk.severity == CheckSeverity::Error;
     let secs = chk.frame_time_secs;
     let chk_id = chk.id.clone();
     let on_seek = on_event.clone();
@@ -2018,13 +2039,13 @@ where
     };
     let mut card = div()
         .w_full()
-        .p(px(12.0))
+        .p(px(if matte { 0.0 } else { 12.0 }))
         .rounded(px(14.0))
         .relative()
         .shadow(optical_drop_shadows(card_mat, false, theme))
         .flex()
         .flex_col()
-        .gap(px(5.0))
+        .gap(px(if matte { 3.0 } else { 5.0 }))
         .child(optical_surface_backdrop(card_mat, 14.0, theme))
         .child(
             div()
@@ -2042,12 +2063,14 @@ where
                         .flex_row()
                         .items_center()
                         .gap(px(Geometry::GAP))
-                        .child(badge_chip(label, tone, theme, fonts))
+                        .when(show_label, |d| {
+                            d.child(badge_chip(label, tone, theme, fonts))
+                        })
                         .child(
                             div()
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                                .text_size(px(13.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.fg0)
                                 .child(chk.title.clone()),
@@ -2078,13 +2101,14 @@ where
 
     if can_fix {
         card = card.child(
-            div().w_full().pt(px(2.0)).flex().justify_end().child(
+            div().w_full().flex().justify_start().child(
                 compact_button(
                     SharedString::from(format!("check-fix-{chk_id}")),
                     "Ask to fix",
                     false,
                     theme,
                 )
+                .when(matte, |b| b.ml(px(-12.0)))
                 .on_click(move |_, window, cx| {
                     on_fix(DrawerEvent::AskToFixCheck(chk_id.clone()), window, cx);
                 }),
@@ -2107,7 +2131,8 @@ where
     let (tone, label) = if stop.reached {
         (ChipTone::Ok, "Done")
     } else if stop.enabled {
-        (ChipTone::Yellow, "On")
+        // Orange is kept for things that need the person; a stop that is on is just a fact.
+        (ChipTone::Neutral, "On")
     } else {
         (ChipTone::Neutral, "Off")
     };
@@ -2128,6 +2153,7 @@ where
                 false,
                 theme,
             )
+            .when(crate::theme::matte_look(), |b| b.mr(px(-12.0)))
             .on_click(move |_, window, cx| {
                 on_event(DrawerEvent::ReopenStop(stop_id.clone()), window, cx);
             }),
@@ -2137,10 +2163,11 @@ where
     div()
         .w_full()
         .min_h(px(Geometry::BTN_COMPACT_H))
-        .px(px(4.0))
+        .px(px(if crate::theme::matte_look() { 0.0 } else { 4.0 }))
         .py(px(6.0))
-        .border_b_1()
-        .border_color(theme.line_soft.opacity(0.6))
+        .when(!crate::theme::matte_look(), |d| {
+            d.border_b_1().border_color(theme.line_soft.opacity(0.6))
+        })
         .flex()
         .flex_row()
         .items_center()
@@ -2148,7 +2175,7 @@ where
         .gap(px(Geometry::GAP))
         .child(
             div()
-                .text_size(px(Geometry::TEXT_BODY))
+                .text_size(px(13.5))
                 .text_color(theme.fg0)
                 .child(stop.label.clone()),
         )
@@ -2207,9 +2234,10 @@ where
         over_stage: false,
     };
 
+    let matte = crate::theme::matte_look();
     div()
         .w_full()
-        .p(px(12.0))
+        .p(px(if matte { 0.0 } else { 12.0 }))
         .rounded(px(14.0))
         .relative()
         .shadow(optical_drop_shadows(card_mat, false, theme))
@@ -2225,13 +2253,14 @@ where
                 .child(comment.text.clone()),
         )
         .child(
-            div().w_full().flex().justify_end().child(
+            div().w_full().flex().justify_start().child(
                 compact_button(
                     SharedString::from(format!("comment-send-{cid}")),
                     "Send to agent",
                     false,
                     theme,
                 )
+                .when(matte, |b| b.ml(px(-12.0)))
                 .on_click(move |_, window, cx| {
                     on_send(DrawerEvent::SendCommentToAgent(cid.clone()), window, cx);
                 }),
@@ -2240,16 +2269,19 @@ where
 }
 
 fn render_media_row(item: &MediaItem, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
-    let meta = format!(
-        "{}, {}, {}",
-        item.kind_label, item.duration_label, item.size_label
-    );
+    let meta = [&item.kind_label, &item.duration_label, &item.size_label]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
     div()
         .w_full()
-        .px(px(4.0))
+        .px(px(if crate::theme::matte_look() { 0.0 } else { 4.0 }))
         .py(px(7.0))
-        .border_b_1()
-        .border_color(theme.line_soft.opacity(0.6))
+        .when(!crate::theme::matte_look(), |d| {
+            d.border_b_1().border_color(theme.line_soft.opacity(0.6))
+        })
         .flex()
         .flex_col()
         .gap(px(2.0))
@@ -2259,8 +2291,7 @@ fn render_media_row(item: &MediaItem, theme: &KinoTheme, fonts: &BundledFonts) -
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(13.5))
                 .text_color(theme.fg0)
                 .child(item.name.clone()),
         )
@@ -2293,9 +2324,10 @@ where
         over_stage: false,
     };
 
+    let matte = crate::theme::matte_look();
     let mut row = div()
         .w_full()
-        .p(px(12.0))
+        .p(px(if matte { 0.0 } else { 12.0 }))
         .rounded(px(14.0))
         .relative()
         .shadow(optical_drop_shadows(card_mat, false, theme))
@@ -2345,6 +2377,7 @@ where
                 false,
                 theme,
             )
+            .when(matte, |b| b.mr(px(-12.0)))
             .on_click(move |_, window, cx| {
                 on_event(DrawerEvent::RevealRender(out_path.clone()), window, cx);
             }),

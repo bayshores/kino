@@ -1780,10 +1780,6 @@ impl KinoWorkspaceView {
             DrawerEvent::AddFiles => {
                 self.open_native_project_files_dialog(cx);
             }
-            DrawerEvent::MessageAgent => {
-                self.state.drawer_tab = DrawerTab::Chat;
-                self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
-            }
             DrawerEvent::SeekToTime(secs) => {
                 self.seek_to(secs);
             }
@@ -3462,10 +3458,12 @@ impl KinoWorkspaceView {
         })
     }
 
+    /// `body_reveal` is the fade and rise of the view under the tabs while it changes.
     fn render_drawer_interactive(
         &self,
         theme: &KinoTheme,
         width: f32,
+        body_reveal: (f32, f32),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entity = cx.entity().clone();
@@ -3478,6 +3476,7 @@ impl KinoWorkspaceView {
                 composer_text: &self.chat_draft,
                 composer_focused: self.active_field == ActiveTextField::ChatComposer,
                 comment_on_frame: self.comment_on_frame,
+                body_reveal: Some(body_reveal),
             },
             move |event, window, cx| {
                 entity.update(cx, |view, cx| {
@@ -3821,16 +3820,14 @@ impl KinoWorkspaceView {
             .child(left_column);
 
         if drawer_w > 1.0 {
-            let (drawer_alpha, drawer_y) = self.drawer_reveal.sample(window, reduce_motion);
-            let drawer_el = self.render_drawer_interactive(theme, drawer_w, cx);
+            let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
+            let drawer_el = self.render_drawer_interactive(theme, drawer_w, drawer_reveal, cx);
             row = row.child(
                 div()
                     .w(px(drawer_w))
                     .h(px(aligned_row_h))
                     .flex_shrink_0()
                     .overflow_hidden()
-                    .opacity(drawer_alpha)
-                    .mt(px(drawer_y))
                     .child(drawer_el),
             );
         }
@@ -4015,16 +4012,15 @@ impl KinoWorkspaceView {
                 .child(left_column);
 
             if animated_drawer_w > 1.0 {
-                let (drawer_alpha, drawer_y) = self.drawer_reveal.sample(window, reduce_motion);
-                let drawer_el = self.render_drawer_interactive(theme, animated_drawer_w, cx);
+                let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
+                let drawer_el =
+                    self.render_drawer_interactive(theme, animated_drawer_w, drawer_reveal, cx);
                 row = row.child(
                     div()
                         .w(px(animated_drawer_w))
                         .h(px(aligned_row_h))
                         .flex_shrink_0()
                         .overflow_hidden()
-                        .opacity(drawer_alpha)
-                        .mt(px(drawer_y))
                         .child(drawer_el),
                 );
             }
@@ -4108,16 +4104,14 @@ impl KinoWorkspaceView {
             );
 
         if show_stacked_drawer {
-            let (drawer_alpha, drawer_y) = self.drawer_reveal.sample(window, reduce_motion);
-            let drawer_el = self.render_drawer_interactive(theme, col_w, cx);
+            let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
+            let drawer_el = self.render_drawer_interactive(theme, col_w, drawer_reveal, cx);
             col = col.child(
                 div()
                     .w(px(col_w))
                     .h(px(drawer_h))
                     .flex_shrink_0()
                     .overflow_hidden()
-                    .opacity(drawer_alpha)
-                    .mt(px(drawer_y))
                     .child(drawer_el),
             );
         }
@@ -4238,16 +4232,14 @@ impl KinoWorkspaceView {
             );
 
         if self.state.drawer_open {
-            let (drawer_alpha, drawer_y) = self.drawer_reveal.sample(window, reduce_motion);
-            let drawer_el = self.render_drawer_interactive(theme, col_w, cx);
+            let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
+            let drawer_el = self.render_drawer_interactive(theme, col_w, drawer_reveal, cx);
             scroll_body = scroll_body.child(
                 div()
                     .w(px(col_w))
                     .h(px(340.0))
                     .flex_shrink_0()
                     .overflow_hidden()
-                    .opacity(drawer_alpha)
-                    .mt(px(drawer_y))
                     .child(drawer_el),
             );
         }

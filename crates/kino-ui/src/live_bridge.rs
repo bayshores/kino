@@ -2510,6 +2510,16 @@ async fn build_workspace_snapshot_inner(
 
         // Media records used in this project.
         media = project_media_items(service, &pid);
+        // A check that points at a file says the file's name, not its internal address.
+        if checks.iter().any(|c| c.detail.contains("/api/media/")) {
+            let names: Vec<(String, String)> = media
+                .iter()
+                .map(|m| (m.id.clone(), m.name.clone()))
+                .collect();
+            for check in &mut checks {
+                check.detail = plain_check_detail(&check.detail, &names);
+            }
+        }
 
         // Render jobs for this project.
         let (job_records, running_render) = project_renders(service, &pid).await;
@@ -2704,7 +2714,7 @@ async fn run_readonly_checks(service: &AgentService, project_id: &str) -> Vec<Qu
             QualityCheck {
                 id: format!("chk-{idx}-{rule}"),
                 severity,
-                title: rule.replace('-', " "),
+                title: plain_rule_title(rule),
                 detail: message.to_string(),
                 frame_time_secs: at,
             }
@@ -2964,7 +2974,28 @@ fn project_chat_messages(
     out
 }
 
+/// One plain line for a turn: how much it changed, or that it only looked.
+fn turn_summary(changes: u64, saves: usize, reverted: bool) -> String {
+    let line = match (changes, saves) {
+        (0, 0) => "Looked, no changes".to_string(),
+        (0, 1) | (1, _) => "1 change".to_string(),
+        (0, n) => format!("{n} changes"),
+        (n, _) => format!("{n} changes"),
+    };
+    if reverted {
+        format!("{line}, undone")
+    } else {
+        line
+    }
+}
+
 fn project_activity_turns(agent_state: &AgentState) -> Vec<ActivityTurn> {
+    let now = now_epoch_ms() / 1000;
+    // Undo takes back the newest turn that changed the video, so only that row offers it.
+    let undo_idx = agent_state
+        .turns
+        .iter()
+        .rposition(|t| !t.edits.is_empty() && t.reverted != Some(true));
     agent_state
         .turns
         .iter()
@@ -2972,6 +3003,11 @@ fn project_activity_turns(agent_state: &AgentState) -> Vec<ActivityTurn> {
         .rev()
         .take(24)
         .map(|(idx, turn)| {
+            let changes: u64 = turn
+                .edits
+                .iter()
+                .filter_map(|e| e.get("ops").and_then(Value::as_u64))
+                .sum();
             let calls: Vec<ToolCallItem> = turn
                 .edits
                 .iter()
@@ -2981,8 +3017,12 @@ fn project_activity_turns(agent_state: &AgentState) -> Vec<ActivityTurn> {
                         .get("summary")
                         .or_else(|| edit.get("verb"))
                         .and_then(Value::as_str)
-                        .unwrap_or("Updated project")
-                        .to_string();
+                        .map(str::to_string)
+                        .unwrap_or_else(|| match edit.get("ops").and_then(Value::as_u64) {
+                            Some(1) => "Saved 1 change".to_string(),
+                            Some(n) => format!("Saved {n} changes"),
+                            None => "Saved the video".to_string(),
+                        });
                     let tool_name = edit
                         .get("verb")
                         .and_then(Value::as_str)
@@ -3010,10 +3050,12 @@ fn project_activity_turns(agent_state: &AgentState) -> Vec<ActivityTurn> {
             ActivityTurn {
                 id: turn.id.clone(),
                 number: (idx + 1) as u32,
-                summary: format!("Edit {} ({} call(s))", idx + 1, turn.calls),
-                timestamp_label: format_iso_hhmm(&turn.last_call_at),
-                expanded: idx + 1 == agent_state.turns.len(),
-                can_undo: turn.reverted != Some(true),
+                summary: turn_summary(changes, turn.edits.len(), turn.reverted == Some(true)),
+                timestamp_label: friendly_updated_label(&turn.last_call_at, now),
+                // Open only a turn whose saves say what they did; a bare count adds nothing.
+                expanded: idx + 1 == agent_state.turns.len()
+                    && turn.edits.iter().any(|e| e.get("summary").is_some()),
+                can_undo: undo_idx == Some(idx),
                 calls,
             }
         })
@@ -3078,10 +3120,12 @@ fn project_media_items(service: &AgentService, project_id: &str) -> Vec<MediaIte
             } else {
                 "Media".to_string()
             };
+            // A picture has no length, and a length under a second is not worth a "0:00".
             let dur = rec
                 .extra
                 .get("duration")
                 .and_then(Value::as_f64)
+                .filter(|d| *d >= 1.0 && kind_label != "Image")
                 .map(format_short_time)
                 .unwrap_or_default();
             let size_label = rec.size.map(format_bytes).unwrap_or_default();
@@ -4179,6 +4223,55 @@ fn friendly_updated_label(iso: &str, now_secs: u64) -> String {
     }
 }
 
+/// A check's code name as plain words: `music_hard_stop` reads "Music hard stop".
+fn plain_rule_title(rule: &str) -> String {
+    let words: Vec<String> = rule
+        .split(['_', '-', ' '])
+        .filter(|w| !w.is_empty())
+        .enumerate()
+        .map(|(i, w)| match w {
+            "sfx" => "SFX".to_string(),
+            "fps" => "FPS".to_string(),
+            _ if i == 0 => {
+                let mut c = w.chars();
+                c.next()
+                    .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                    .unwrap_or_default()
+            }
+            _ => w.to_string(),
+        })
+        .collect();
+    if words.is_empty() {
+        "Check".to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
+/// A check's message with each internal media address (`/api/media/<id>.<ext>`) replaced by
+/// the file's own name, or "a file" when the name is not known.
+fn plain_check_detail(message: &str, media_names: &[(String, String)]) -> String {
+    const PREFIX: &str = "/api/media/";
+    let mut out = String::with_capacity(message.len());
+    let mut rest = message;
+    while let Some(pos) = rest.find(PREFIX) {
+        out.push_str(&rest[..pos]);
+        let tail = &rest[pos + PREFIX.len()..];
+        let end = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+            .unwrap_or(tail.len());
+        let file = tail[..end].trim_end_matches('.');
+        let id = file.split('.').next().unwrap_or(file);
+        match media_names.iter().find(|(mid, _)| mid == id || mid == file) {
+            Some((_, name)) => out.push_str(name),
+            None => out.push_str("a file"),
+        }
+        rest = &tail[file.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn truncate_line(raw: &str, max_chars: usize) -> String {
     let single: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if single.chars().count() > max_chars {
@@ -4298,6 +4391,24 @@ mod tests {
             let _ = tokio::time::timeout(Duration::from_millis(150), wake.recv()).await;
         }
         panic!("timed out waiting for matching WorkspaceSynced event");
+    }
+
+    #[test]
+    fn activity_and_check_wording_is_plain() {
+        assert_eq!(turn_summary(0, 0, false), "Looked, no changes");
+        assert_eq!(turn_summary(1, 1, false), "1 change");
+        assert_eq!(turn_summary(26, 8, true), "26 changes, undone");
+        assert_eq!(plain_rule_title("music_hard_stop"), "Music hard stop");
+        assert_eq!(plain_rule_title("sfx-restraint"), "SFX restraint");
+        let names = vec![("5d2c".to_string(), "toggle-1.ogg".to_string())];
+        assert_eq!(
+            plain_check_detail("Sound \"/api/media/5d2c.mp3\" repeats 8 times.", &names),
+            "Sound \"toggle-1.ogg\" repeats 8 times."
+        );
+        assert_eq!(
+            plain_check_detail("Clip /api/media/zz.mp4 is long", &names),
+            "Clip a file is long"
+        );
     }
 
     #[test]

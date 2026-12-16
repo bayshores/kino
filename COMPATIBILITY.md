@@ -2594,6 +2594,11 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   above), made once a revision in cache/posters, one at a time at low priority, only for cards on screen, 96 kept
   in memory. Gap: the native renderer draws no text or footage layers yet, so those are missing from the picture.
   Evidence: `crates/kino-agent/src/lib.rs` (`all_ten_verbs_dispatch_cleanly`).
+- **One side panel layout in the native app**: Test-verified and seen offscreen in dark and light on a real
+  workspace folder. Notes, Activity and Project are three tabs that keep their order and place; a line slides to
+  the open one and only the view under them fades. All three views share one 20 px edge. Activity rows read
+  "3 changes, 2 hr ago" with Undo on the newest change only; checks show plain names and media names, not code
+  names or addresses. Evidence: `crates/kino-ui/src/live_bridge.rs` (`activity_and_check_wording_is_plain`).
 - **Log rows merge only when they say the same**: Test-verified. Calls in a row merge into one counted row only
   when their verb, words, why and result match; three song moves of one edit verb stay three rows. Evidence:
   `frontend/dashboardAgentView.test.js`.
