@@ -81,9 +81,9 @@ pub use stage::{
     render_stage_with_options,
 };
 pub use state::{
-    ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckSeverity, CloseOverlay,
-    CrewMember, DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab, GoProjects,
-    GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo, InspectedFrame,
+    ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckForUpdates, CheckSeverity,
+    CloseOverlay, CrewMember, DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab,
+    GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo, InspectedFrame,
     InstalledStagePack, LayerKind, MediaItem, NeedsItem, NewVideoPopover, OpenPalette,
     OverlayState, PinnedStageNote, ProjectMeta, ProjectsFilter, QualityCheck, ReactionKind,
     ReactionMark, ReferencePayload, RenderRecord, STAGE_THEMES, SceneSummary, SettingsSection,

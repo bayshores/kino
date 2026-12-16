@@ -2744,25 +2744,80 @@ fn render_updates_section<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    use kino_platform::UpdateStatus;
+
     let reduce_motion = state.settings.reduce_motion;
     let on_auto = on_event.clone();
-    let on_check = on_event.clone();
+    let on_action = on_event.clone();
     let on_release = on_event;
+    let settings = &state.settings;
+    let version = settings.update_ready_version.clone().unwrap_or_default();
+    let problem = settings.update_error.clone();
 
-    let mut actions = div().flex().flex_row().gap(px(8.0)).child(
-        action_pill_button("updates-check", "Check for updates", false, theme).on_click(
-            move |_, window, cx| {
-                on_check(SettingsEvent::CheckForUpdates, window, cx);
-            },
-        ),
+    // One line that says where the update is, and the one button that moves it on.
+    let check = (
+        "updates-check",
+        "Check for updates",
+        SettingsEvent::CheckForUpdates,
     );
-    if state.settings.update_ready_version.is_some() {
+    let (status_desc, action) = match settings.update_status {
+        UpdateStatus::Disabled => (problem.unwrap_or_default(), None),
+        UpdateStatus::Idle => (format!("kino {}", state.app_version), Some(check)),
+        UpdateStatus::Checking => ("Checking...".to_string(), None),
+        UpdateStatus::UpToDate => (
+            format!("kino {} is the newest version.", state.app_version),
+            Some(check),
+        ),
+        UpdateStatus::Available => (
+            format!("kino {version} is available."),
+            Some((
+                "updates-download",
+                "Download",
+                SettingsEvent::DownloadUpdate,
+            )),
+        ),
+        UpdateStatus::Downloading => (
+            format!(
+                "Downloading kino {version}: {}%",
+                settings.update_progress_pct
+            ),
+            None,
+        ),
+        UpdateStatus::ReadyToRestart => (
+            format!("kino {version} is downloaded."),
+            Some((
+                "updates-restart",
+                "Restart to update",
+                SettingsEvent::RestartToUpdate,
+            )),
+        ),
+        UpdateStatus::Error => (
+            problem.unwrap_or_else(|| "The update failed.".to_string()),
+            Some(check),
+        ),
+    };
+
+    let mut actions = div().flex().flex_row().gap(px(8.0));
+    if let Some((id, label, event)) = action {
+        let primary = !matches!(event, SettingsEvent::CheckForUpdates);
+        actions = actions.child(action_pill_button(id, label, primary, theme).on_click(
+            move |_, window, cx| {
+                on_action(event.clone(), window, cx);
+            },
+        ));
+    }
+    // The download page stays one click away when the app cannot finish the update itself.
+    if matches!(
+        settings.update_status,
+        UpdateStatus::Available | UpdateStatus::Error
+    ) && !version.is_empty()
+    {
         actions = actions.child(
-            action_pill_button("updates-open-release", "Open release", true, theme).on_click(
+            action_pill_button("updates-open-release", "Open release", false, theme).on_click(
                 move |_, window, cx| {
                     on_release(
                         SettingsEvent::OpenExternalInstall(
-                            "https://github.com/bayshores/kino/releases".to_string(),
+                            "https://github.com/bayshores/kino/releases/latest".to_string(),
                         ),
                         window,
                         cx,
@@ -2771,17 +2826,6 @@ where
             ),
         );
     }
-
-    let status_desc = if let Some(err) = &state.settings.update_error {
-        err.clone()
-    } else if let Some(ver) = &state.settings.update_ready_version {
-        format!("Version {ver} is available.")
-    } else {
-        format!(
-            "Current version: {} (status: {})",
-            state.app_version, state.settings.update_status
-        )
-    };
 
     div()
         .w_full()

@@ -29,6 +29,7 @@ actions!(
         GoStudioLibrary,
         GoStudioReferences,
         GoSettings,
+        CheckForUpdates,
         CloseOverlay,
     ]
 );
@@ -898,7 +899,7 @@ pub struct SettingsState {
     pub frame_cache_used_bytes: u64,
     // Updates & sharing
     pub auto_check_updates: bool,
-    pub update_status: String,
+    pub update_status: kino_platform::UpdateStatus,
     pub update_progress_pct: u8,
     pub update_error: Option<String>,
     pub update_ready_version: Option<String>,
@@ -975,7 +976,7 @@ impl Default for SettingsState {
             frame_cache_mb: 512,
             frame_cache_used_bytes: 0,
             auto_check_updates: true,
-            update_status: "idle".to_string(),
+            update_status: kino_platform::UpdateStatus::Idle,
             update_progress_pct: 0,
             update_error: None,
             update_ready_version: None,

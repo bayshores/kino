@@ -59,7 +59,7 @@ checked against the original JavaScript engine by the `kino-parity` differential
 - **`kino-ml`**: Runs on-device models (ONNX Runtime, `nnnoiseless` voice cleanup, speech
   transcription, and embeddings) locally with no cloud upload.
 - **`kino-platform`**: Wraps macOS system APIs for zero-copy CoreVideo/IOSurface video frames,
-  bundled font registration, accessibility, native helpers, and consent-first Sparkle updates.
+  bundled font registration, accessibility, native helpers, and consent-first app updates (release feed, signature check, swap on restart).
 
 ### Layer 4: Agent Service, Server, MCP and CLI (4 crates)
 

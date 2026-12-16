@@ -22,7 +22,8 @@ use kino_agent::stops::{StopDecision, answer_stop, parse_stops, waiting_stop};
 use kino_agent::tries::list_tries;
 use kino_agent::{AgentService, CallerContext, ToolVerb};
 use kino_platform::{
-    DisplayAccessibilityState, SparkleFeedConfig, SparkleUpdater, UpdateStatus, UpdaterBackend,
+    AppUpdater, AppUpdaterState, DEFAULT_STARTUP_DELAY_MS, DisplayAccessibilityState,
+    PlatformError, UpdateStatus,
 };
 use kino_schema::{
     AgentTools, ApprovalPolicy, DockLayoutId, Document, ExportFormat, FrameRate, FramesAtOnce,
@@ -151,6 +152,10 @@ pub enum UiCommand {
         target: String,
     },
     CheckForUpdates,
+    /// The person asked for the update the last check found.
+    DownloadUpdate,
+    /// The person asked to quit, install the downloaded update and open kino again.
+    RestartToUpdate,
     RefreshAll,
 }
 
@@ -392,6 +397,10 @@ pub enum LiveEvent {
         message: String,
     },
     ErrorFlash(String),
+    /// The updater moved on (a check ended, a download percent, an error).
+    UpdateChanged(AppUpdaterState),
+    /// The downloaded update installs as soon as this app has quit: quit now.
+    QuitForUpdate,
     /// The picture for a video in the videos list is ready (`path` is `None` when it has no
     /// picture: every sampled frame was blank, or it could not be made).
     ListPoster {
@@ -412,6 +421,9 @@ struct UiPrefsFile {
     theme_preference: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     active_stage_theme_id: Option<String>,
+    /// The "Check automatically" switch for updates; on when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_check_updates: Option<bool>,
 }
 
 /// Live event-driven bridge between GPUI (`KinoWorkspaceView`) and `AgentService`.
@@ -457,9 +469,8 @@ struct BridgeRuntimeState {
     active_stage_theme_id: Option<String>,
     /// `rev` of the last `UiCommand::SaveSettings` handled.
     settings_rev: u64,
-    update_status: String,
-    update_ready_version: Option<String>,
-    update_error: Option<String>,
+    /// The app's updater; `None` for a one-off snapshot that never checks.
+    updater: Option<Arc<AppUpdater>>,
 }
 
 impl BridgeRuntimeState {
@@ -473,9 +484,7 @@ impl BridgeRuntimeState {
             session_share_urls: HashMap::new(),
             last_created_share_url: None,
             active_stage_theme_id: None,
-            update_status: "idle".to_string(),
-            update_ready_version: None,
-            update_error: None,
+            updater: None,
         }
     }
 
@@ -569,6 +578,8 @@ impl LiveDesktopBridge {
             svc_bg.app_seen(1);
             let mut agent_events = svc_bg.subscribe_events();
             let mut bridge_state = BridgeRuntimeState::new();
+            let updater = start_updater(&svc_bg, &rt_bg, &queue_bg, &notify_bg);
+            bridge_state.updater = Some(updater);
 
             loop {
                 tokio::select! {
@@ -929,11 +940,19 @@ fn read_persisted_stage_theme_id(data_dir: &Path) -> Option<String> {
         .filter(|id| !id.trim().is_empty())
 }
 
+/// The saved "Check automatically" switch for updates (on unless the person turned it off).
+fn read_persisted_auto_check(data_dir: &Path) -> bool {
+    read_ui_prefs_file(data_dir)
+        .and_then(|prefs| prefs.auto_check_updates)
+        .unwrap_or(true)
+}
+
 fn write_persisted_ui_prefs(
     data_dir: &Path,
     mode: ThemeMode,
     pref: ThemePreference,
     active_stage_theme_id: Option<&str>,
+    auto_check_updates: Option<bool>,
 ) -> Result<(), String> {
     let path = data_dir.join("agent").join("ui-prefs.json");
     let existing = read_ui_prefs_file(data_dir).unwrap_or_default();
@@ -953,11 +972,101 @@ fn write_persisted_ui_prefs(
             ThemePreference::System => "system".to_string(),
         }),
         active_stage_theme_id: stage_id,
+        auto_check_updates: auto_check_updates.or(existing.auto_check_updates),
     };
     let bytes = serde_json::to_vec(&prefs).map_err(|e| format!("encode ui-prefs failed: {e}"))?;
     write_atomic_fast(&path, &bytes, FILE_MODE)
         .map_err(|e| format!("save ui-prefs failed: {e}"))?;
     Ok(())
+}
+
+/// Copies the updater's state into the settings the Updates section shows.
+pub fn apply_update_state(settings: &mut SettingsState, update: &AppUpdaterState) {
+    settings.update_status = update.status;
+    settings.update_progress_pct = update.download_percent.unwrap_or(0);
+    settings.update_ready_version = update.available_version.clone();
+    settings.update_error = match update.status {
+        UpdateStatus::Disabled if update.is_packaged => {
+            Some("Updates are off in this session.".to_string())
+        }
+        UpdateStatus::Disabled => Some("Updates work in the installed app.".to_string()),
+        _ => update.error.clone(),
+    };
+}
+
+fn update_error_text(err: PlatformError) -> String {
+    match err {
+        PlatformError::Unavailable(text) | PlatformError::NotAllowed(text) => text,
+        other => other.to_string(),
+    }
+}
+
+/// How often a running app looks for an update again after the check at launch.
+const UPDATE_RECHECK: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Creates the updater, picks up or deletes what the last run left in its folder, reports a
+/// failed install, and starts the automatic check: 8 s after launch, then once a day, only
+/// while the switch is on.
+fn start_updater(
+    service: &AgentService,
+    rt: &tokio::runtime::Handle,
+    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &broadcast::Sender<()>,
+) -> Arc<AppUpdater> {
+    let data_dir = &service.config().data_dir;
+    let updater = Arc::new(AppUpdater::for_this_app(
+        env!("CARGO_PKG_VERSION"),
+        data_dir.join("updates"),
+        service.config().no_outside,
+        read_persisted_auto_check(data_dir),
+    ));
+    {
+        let queue = Arc::clone(queue);
+        let notify = notify.clone();
+        updater.set_listener(move |update| {
+            push_event(&queue, &notify, LiveEvent::UpdateChanged(update.clone()));
+        });
+    }
+    let checker = Arc::clone(&updater);
+    let queue = Arc::clone(queue);
+    let notify = notify.clone();
+    rt.spawn(async move {
+        if checker.state().can_check() {
+            if let Some(failure) = checker.resume_or_clear().await {
+                push_event(&queue, &notify, LiveEvent::ErrorFlash(failure));
+            } else if checker.state().status == UpdateStatus::ReadyToRestart {
+                push_event(
+                    &queue,
+                    &notify,
+                    LiveEvent::StatusFlash(
+                        "An update is downloaded: Settings, Updates.".to_string(),
+                    ),
+                );
+            }
+        }
+        let mut wait = Duration::from_millis(DEFAULT_STARTUP_DELAY_MS);
+        loop {
+            tokio::time::sleep(wait).await;
+            wait = UPDATE_RECHECK;
+            if !checker.state().should_schedule_startup_check() {
+                continue;
+            }
+            // A failed automatic check stays quiet: the Updates section shows why.
+            if let Ok(update) = checker.check_for_updates().await
+                && update.status == UpdateStatus::Available
+            {
+                let version = update.available_version.unwrap_or_default();
+                push_event(
+                    &queue,
+                    &notify,
+                    LiveEvent::StatusFlash(format!(
+                        "kino {version} is available: Settings, Updates."
+                    )),
+                );
+            }
+        }
+    });
+    updater
 }
 
 fn push_event(
@@ -1709,6 +1818,7 @@ async fn handle_ui_command(
                 theme_mode,
                 pref,
                 Some(&stage_theme_id),
+                None,
             );
 
             match (save_dashboard, save_theme) {
@@ -1744,7 +1854,11 @@ async fn handle_ui_command(
                 settings.theme_mode,
                 settings.theme_preference,
                 Some(&settings.stage_theme_id),
+                Some(settings.auto_check_updates),
             );
+            if let Some(updater) = &bridge_state.updater {
+                updater.set_auto_check(settings.auto_check_updates);
+            }
             match (save_dashboard, save_theme) {
                 // No toast on success: the changed setting on screen is the confirmation.
                 (Ok(_), Ok(())) => {
@@ -1954,56 +2068,60 @@ async fn handle_ui_command(
             push_event(queue, notify, LiveEvent::StatusFlash(msg));
         }
 
+        // The three update commands run beside the command queue, so a slow network never
+        // holds up a click. The updater reports each step as `LiveEvent::UpdateChanged`.
         UiCommand::CheckForUpdates => {
-            let is_packaged = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.to_str().map(|s| s.contains(".app/Contents/MacOS")))
-                .unwrap_or(false);
-            let updater = SparkleUpdater::new(
-                env!("CARGO_PKG_VERSION"),
-                is_packaged,
-                service.config().no_outside,
-                true,
-                SparkleFeedConfig::default(),
-            );
-            match updater.check_for_updates().await {
-                Ok(st) => {
-                    bridge_state.update_error = None;
-                    let msg = match st.status {
-                        UpdateStatus::UpToDate => {
-                            bridge_state.update_status = "up to date".to_string();
-                            bridge_state.update_ready_version = None;
-                            format!("kino {} is up to date.", st.current_version)
-                        }
-                        UpdateStatus::Available => {
-                            bridge_state.update_status = "available".to_string();
-                            bridge_state.update_ready_version = st.available_version.clone();
-                            format!(
-                                "Update {} is available.",
-                                st.available_version.as_deref().unwrap_or("ready")
-                            )
-                        }
-                        UpdateStatus::ReadyToRestart => {
-                            bridge_state.update_status = "ready".to_string();
-                            bridge_state.update_ready_version = st.available_version.clone();
-                            "Update downloaded and ready to restart.".to_string()
-                        }
-                        _ => {
-                            bridge_state.update_status = "checked".to_string();
-                            "Update check completed.".to_string()
-                        }
-                    };
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(queue, notify, LiveEvent::StatusFlash(msg));
-                }
-                Err(err) => {
-                    let err_msg = err.to_string();
-                    bridge_state.update_status = "error".to_string();
-                    bridge_state.update_error = Some(err_msg.clone());
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(queue, notify, LiveEvent::StatusFlash(err_msg));
-                }
-            }
+            let Some(updater) = bridge_state.updater.clone() else {
+                return;
+            };
+            let queue = Arc::clone(queue);
+            let notify = notify.clone();
+            rt.spawn(async move {
+                let event = match updater.check_for_updates().await {
+                    Ok(update) => {
+                        let version = update.available_version.unwrap_or_default();
+                        LiveEvent::StatusFlash(match update.status {
+                            UpdateStatus::UpToDate => {
+                                format!("kino {} is the newest version.", update.current_version)
+                            }
+                            UpdateStatus::Available => format!("kino {version} is available."),
+                            UpdateStatus::Downloading => format!("Downloading kino {version}."),
+                            _ => format!("kino {version} is downloaded."),
+                        })
+                    }
+                    Err(err) => LiveEvent::ErrorFlash(update_error_text(err)),
+                };
+                push_event(&queue, &notify, event);
+            });
+        }
+
+        UiCommand::DownloadUpdate => {
+            let Some(updater) = bridge_state.updater.clone() else {
+                return;
+            };
+            let queue = Arc::clone(queue);
+            let notify = notify.clone();
+            rt.spawn(async move {
+                let event = match updater.download_update().await {
+                    Ok(update) => LiveEvent::StatusFlash(format!(
+                        "kino {} is downloaded. Restart to update.",
+                        update.available_version.unwrap_or_default()
+                    )),
+                    Err(err) => LiveEvent::ErrorFlash(update_error_text(err)),
+                };
+                push_event(&queue, &notify, event);
+            });
+        }
+
+        UiCommand::RestartToUpdate => {
+            let Some(updater) = bridge_state.updater.clone() else {
+                return;
+            };
+            let event = match updater.install_and_restart() {
+                Ok(()) => LiveEvent::QuitForUpdate,
+                Err(err) => LiveEvent::ErrorFlash(update_error_text(err)),
+            };
+            push_event(queue, notify, event);
         }
 
         UiCommand::RefreshAll => {
@@ -2656,9 +2774,10 @@ async fn build_workspace_snapshot_inner(
         persisted_theme_preference,
         &share_links,
     );
-    synced_settings.update_status = bridge_state.update_status.clone();
-    synced_settings.update_ready_version = bridge_state.update_ready_version.clone();
-    synced_settings.update_error = bridge_state.update_error.clone();
+    synced_settings.auto_check_updates = read_persisted_auto_check(data_dir);
+    if let Some(updater) = &bridge_state.updater {
+        apply_update_state(&mut synced_settings, &updater.state());
+    }
 
     let payload = WorkspaceSyncPayload {
         projects,

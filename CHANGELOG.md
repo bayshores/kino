@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.0-mac-arm64.dmg`, with the zip and `kino-update.json` that in-app updates read.
+
+### Added
+- The native app updates itself: it finds a new release, downloads and verifies it after a click, and installs it on Restart to update (Settings, Updates, and kino, Check for Updates).
+- `scripts/release-macos-app.sh` builds the signed and notarized release files.
+
+### Changed
+- The Rust crates share one version number, the app's.
+
 ## [0.1.2] - 2026-12-15
 
 Signed and notarized macOS Apple silicon disk image (`kino-0.1.2-arm64.dmg`), with the zip and `latest-mac.yml` that in-app updates read.

@@ -3602,7 +3602,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kino-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -3634,7 +3634,7 @@ dependencies = [
 
 [[package]]
 name = "kino-anim"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kino-geom",
  "kino-schema",
@@ -3646,7 +3646,7 @@ dependencies = [
 
 [[package]]
 name = "kino-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap 4.6.10",
  "gpui",
@@ -3662,7 +3662,7 @@ dependencies = [
 
 [[package]]
 name = "kino-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "ebur128",
@@ -3678,7 +3678,7 @@ dependencies = [
 
 [[package]]
 name = "kino-audio-plan"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kino-anim",
  "kino-geom",
@@ -3690,7 +3690,7 @@ dependencies = [
 
 [[package]]
 name = "kino-blocks"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kino-anim",
  "kino-audio-plan",
@@ -3705,7 +3705,7 @@ dependencies = [
 
 [[package]]
 name = "kino-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -3730,7 +3730,7 @@ dependencies = [
 
 [[package]]
 name = "kino-geom"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kino-schema",
  "kurbo",
@@ -3743,7 +3743,7 @@ dependencies = [
 
 [[package]]
 name = "kino-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -3762,7 +3762,7 @@ dependencies = [
 
 [[package]]
 name = "kino-ml"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "image",
@@ -3779,7 +3779,7 @@ dependencies = [
 
 [[package]]
 name = "kino-ops"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kino-anim",
  "kino-audio-plan",
@@ -3794,7 +3794,7 @@ dependencies = [
 
 [[package]]
 name = "kino-parity"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kino-agent",
  "kino-anim",
@@ -3814,7 +3814,7 @@ dependencies = [
 
 [[package]]
 name = "kino-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui",
  "kino-schema",
@@ -3827,6 +3827,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-io-surface",
  "objc2-metal 0.3.2",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3836,7 +3837,7 @@ dependencies = [
 
 [[package]]
 name = "kino-quality"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kino-anim",
  "kino-audio-plan",
@@ -3851,7 +3852,7 @@ dependencies = [
 
 [[package]]
 name = "kino-render-gpu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "bytemuck",
@@ -3885,7 +3886,7 @@ dependencies = [
 
 [[package]]
 name = "kino-schema"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "regex-lite",
  "serde",
@@ -3896,7 +3897,7 @@ dependencies = [
 
 [[package]]
 name = "kino-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3934,7 +3935,7 @@ dependencies = [
 
 [[package]]
 name = "kino-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "kino-ops",
@@ -3951,7 +3952,7 @@ dependencies = [
 
 [[package]]
 name = "kino-text"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "kino-geom",
@@ -3972,7 +3973,7 @@ dependencies = [
 
 [[package]]
 name = "kino-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -6707,7 +6708,7 @@ dependencies = [
 
 [[package]]
 name = "spike-a11y"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -6718,7 +6719,7 @@ dependencies = [
 
 [[package]]
 name = "spike-gpui-video"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -6735,7 +6736,7 @@ dependencies = [
 
 [[package]]
 name = "spike-wgpu-surface"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui",
  "gpui_platform",

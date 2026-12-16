@@ -11,6 +11,7 @@ pub mod fonts;
 pub mod helpers;
 pub mod script_host;
 pub mod shell;
+pub mod update_package;
 pub mod updater;
 pub mod video_surface;
 
@@ -66,9 +67,8 @@ pub use shell::{
     set_dock_badge, supports_liquid_glass, write_agent_sign_in_script,
 };
 pub use updater::{
-    AUTO_CHECK_SETTING_KEY, DEFAULT_STARTUP_DELAY_MS, SparkleFeedConfig, SparkleUpdater,
-    SparkleUpdaterState, UpdateStatus, UpdaterBackend, format_update_error,
-    is_sparkle_framework_loaded,
+    AppUpdater, AppUpdaterState, DEFAULT_STARTUP_DELAY_MS, UpdateStatus, UpdaterConfig,
+    format_update_error, running_app_bundle,
 };
 pub use video_surface::{
     AmbientLoopPlayer, ClipVideoPlayer, DecodeStats, SurfaceFrame, VideoSurfaceProvider,

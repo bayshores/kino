@@ -126,6 +126,6 @@ verifies that bundle and builds an ad-hoc signed app at `release/mac-arm64/kino.
 media tools, their license texts and complete corresponding source (**Help → Bundled media
 licenses** and **Help → Bundled media source**). It is not notarized.
 
-`npm run desktop:release` builds the files to publish on GitHub Releases: `release/kino-<version>-arm64.dmg` (first-time install), `release/kino-<version>-arm64.zip`, `release/latest-mac.yml` and `.blockmap` files (in-app auto-updates), all signed with your Developer ID Application certificate and the hardened runtime, notarized by Apple and stapled. It needs that certificate in the keychain and notary credentials saved once with
-`xcrun notarytool store-credentials kino` (another profile name: `KINO_NOTARY_PROFILE`).
-`--no-notarize` stops after signing. First launch and a live update upgrade on a fresh Mac are unverified.
+`bash scripts/release-macos-app.sh` builds the files to publish on GitHub Releases under `target/release-files/`: `kino-<version>-mac-arm64.dmg` (first-time install), `kino-<version>-mac-arm64.zip` and `kino-update.json` (what the app's updater reads), signed with your Developer ID Application certificate and the hardened runtime, notarized by Apple and stapled. It needs that certificate in the keychain and notary credentials saved once with
+`xcrun notarytool store-credentials kino` (another profile name: `--notary-profile`).
+`--skip-notarize` stops after signing (for testing the updater on this Mac). The version is the one in the root `Cargo.toml`. To test an update without publishing, serve the zip and the feed from a local folder and start the app with `KINO_UPDATE_FEED=<feed url>`.

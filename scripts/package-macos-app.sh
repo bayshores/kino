@@ -113,6 +113,7 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 PLIST_SRC="${REPO_ROOT}/packaging/Info.plist"
+ENTITLEMENTS_SRC="${REPO_ROOT}/packaging/entitlements.plist"
 MCPB_SRC="${REPO_ROOT}/packaging/mcpb-manifest.json"
 NOTICES_SRC="${REPO_ROOT}/THIRD_PARTY_NOTICES.md"
 ICON_SRC="${REPO_ROOT}/assets/kino-icon.icns"
@@ -144,12 +145,12 @@ if [[ ! -x "${APP_BIN}" ]]; then
   exit 1
 fi
 
-# Resolve bundle version from --version or crates/kino-app/Cargo.toml.
+# Resolve bundle version from --version or the workspace Cargo.toml.
 if [[ -n "${VERSION_OVERRIDE}" ]]; then
   BUNDLE_VERSION="${VERSION_OVERRIDE}"
 else
-  BUNDLE_VERSION="$(awk -F'"' '/^version[[:space:]]*=[[:space:]]*"/ { print $2; exit }' "${REPO_ROOT}/crates/kino-app/Cargo.toml")"
-  BUNDLE_VERSION="${BUNDLE_VERSION:-0.1.0}"
+  BUNDLE_VERSION="$(awk -F'"' '/^version[[:space:]]*=[[:space:]]*"/ { print $2; exit }' "${REPO_ROOT}/Cargo.toml")"
+  BUNDLE_VERSION="${BUNDLE_VERSION:-0.0.0}"
 fi
 
 CONTENTS_DIR="${OUT_PATH}/Contents"
@@ -295,9 +296,9 @@ sign_item() {
   local deep_flag="${2:-}"
   if [[ "${SIGN_IDENTITY}" != "-" ]]; then
     if [[ -n "${deep_flag}" ]]; then
-      codesign --force --deep --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${target}"
+      codesign --force --deep --options runtime --timestamp --entitlements "${ENTITLEMENTS_SRC}" --sign "${SIGN_IDENTITY}" "${target}"
     else
-      codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${target}"
+      codesign --force --options runtime --timestamp --entitlements "${ENTITLEMENTS_SRC}" --sign "${SIGN_IDENTITY}" "${target}"
     fi
   else
     if [[ -n "${deep_flag}" ]]; then

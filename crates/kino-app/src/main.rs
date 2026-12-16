@@ -21,11 +21,12 @@ use gpui::{
 use kino_platform::{InstanceLock, parse_desktop_link, set_dock_badge, sync_gpui_reduce_motion};
 use kino_ui::live_bridge::build_clean_empty_state;
 use kino_ui::{
-    AppScreen, AppState, DockLayout, DrawerTab, Geometry, GoProjects, GoSettings, GoStudioLibrary,
-    GoStudioReferences, GoYourVideo, KinoWorkspaceView, OpenPalette, OverlayState, SettingsSection,
-    StageMode, StartRender, StepBack, StepForward, StudioTab, ThemeMode, ThemePreference,
-    ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
-    UndoTurn, capture_workspace_png, register_bundled_fonts, register_workspace_keybindings,
+    AppScreen, AppState, CheckForUpdates, DockLayout, DrawerTab, Geometry, GoProjects, GoSettings,
+    GoStudioLibrary, GoStudioReferences, GoYourVideo, KinoWorkspaceView, OpenPalette, OverlayState,
+    SettingsSection, StageMode, StartRender, StepBack, StepForward, StudioTab, ThemeMode,
+    ThemePreference, ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme,
+    ToggleTimeline, UndoTurn, capture_workspace_png, register_bundled_fonts,
+    register_workspace_keybindings,
 };
 
 actions!(kino_app, [QuitApp]);
@@ -379,6 +380,7 @@ fn build_app_menus() -> Vec<Menu> {
             name: "kino".into(),
             items: vec![
                 MenuItem::action("Settings...", GoSettings),
+                MenuItem::action("Check for Updates...", CheckForUpdates),
                 MenuItem::separator(),
                 MenuItem::action("Quit kino", QuitApp),
             ],

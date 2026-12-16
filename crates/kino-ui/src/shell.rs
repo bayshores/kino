@@ -47,12 +47,12 @@ use crate::stage::{
     StageEvent, StageEventHandler, StageOptions, TRANSPORT_BELOW_H, render_stage_with_options,
 };
 use crate::state::{
-    ActiveRender, AppScreen, AppState, ChatMessage, CloseOverlay, DecisionKind, DrawerTab,
-    GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo, NewVideoPopover,
-    OpenPalette, OverlayState, ReactionKind, ReactionMark, ReferencePayload, SettingsSection,
-    StageBackgroundMode, StageMode, StageMotionMode, StartRender, StepBack, StepForward, StudioTab,
-    ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
-    UndoTurn, VoiceState, format_short_time,
+    ActiveRender, AppScreen, AppState, ChatMessage, CheckForUpdates, CloseOverlay, DecisionKind,
+    DrawerTab, GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo,
+    NewVideoPopover, OpenPalette, OverlayState, ReactionKind, ReactionMark, ReferencePayload,
+    SettingsSection, StageBackgroundMode, StageMode, StageMotionMode, StartRender, StepBack,
+    StepForward, StudioTab, ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts,
+    ToggleTheme, ToggleTimeline, UndoTurn, VoiceState, format_short_time,
 };
 use crate::statusbar::render_status_toast;
 use crate::studio::{StudioEvent, render_studio_with_focus};
@@ -644,6 +644,10 @@ impl KinoWorkspaceView {
                 LiveEvent::ErrorFlash(msg) => {
                     self.state.status_flash = Some(msg);
                 }
+                LiveEvent::UpdateChanged(update) => {
+                    crate::live_bridge::apply_update_state(&mut self.state.settings, &update);
+                }
+                LiveEvent::QuitForUpdate => cx.quit(),
             }
         }
     }
@@ -3010,14 +3014,18 @@ impl KinoWorkspaceView {
                 self.send_settings_sync();
             }
             SettingsEvent::CheckForUpdates => {
-                self.state.status_flash = Some("Checking for updates...".to_string());
                 self.send_bridge_cmd(UiCommand::CheckForUpdates);
             }
             SettingsEvent::DownloadUpdate => {
-                self.state.status_flash = Some("Downloading update...".to_string());
+                self.send_bridge_cmd(UiCommand::DownloadUpdate);
             }
             SettingsEvent::RestartToUpdate => {
-                self.state.status_flash = Some("Ready to restart and install update.".to_string());
+                if self.state.voice.active_render.is_some() {
+                    self.state.status_flash =
+                        Some("A render is running. Restart when it is done.".to_string());
+                } else {
+                    self.send_bridge_cmd(UiCommand::RestartToUpdate);
+                }
             }
         }
     }
@@ -3441,6 +3449,20 @@ impl KinoWorkspaceView {
         self.state.overlay = OverlayState::None;
         self.state.screen = AppScreen::Settings(SettingsSection::Appearance);
         self.sync_ambient_player(cx);
+        cx.notify();
+    }
+
+    /// The "Check for Updates..." menu item: shows the Updates section and checks.
+    fn on_check_for_updates(
+        &mut self,
+        _: &CheckForUpdates,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.overlay = OverlayState::None;
+        self.state.screen = AppScreen::Settings(SettingsSection::Updates);
+        self.sync_ambient_player(cx);
+        self.send_bridge_cmd(UiCommand::CheckForUpdates);
         cx.notify();
     }
 
@@ -4810,6 +4832,7 @@ impl Render for KinoWorkspaceView {
             .on_action(cx.listener(Self::on_go_studio_library))
             .on_action(cx.listener(Self::on_go_studio_refs))
             .on_action(cx.listener(Self::on_go_settings))
+            .on_action(cx.listener(Self::on_check_for_updates))
             .on_action(cx.listener(Self::on_close_overlay))
             .w_full()
             .h_full()
