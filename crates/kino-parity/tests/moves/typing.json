@@ -1,0 +1,16 @@
+[
+  ["type-on", {"layer": "prompt", "field": "prompt-field", "highlight": "#FFCC00", "highlightFor": 0.1, "hold": 0.5, "wait": 0.8}, {"at": 0.3}],
+  ["type-on", {"layer": "prompt", "plain": true, "cps": 40}, {"at": 0.5}],
+  ["type-on", {"layer": "prompt", "caret": false, "keyCues": false, "wordPause": 0.3, "cps": 8}, {"at": 0.5}],
+  ["type-on", {"layer": "prompt", "field": "prompt-field", "wait": 0.5}, {"at": 0.5, "dur": 1.2}],
+  ["type-on", {"layer": "prompt", "cps": 30}, {"at": 5, "dur": 3, "align": "end"}],
+  ["type-on", {"layer": "card-title", "field": "card-panel", "cps": 20}, {"at": 0.4}],
+  ["type-on", {"layer": "prompt", "field": "prompt-field", "until": 4}, {"at": 0.3}],
+  ["type-on", {"layer": "prompt", "cps": 20}, {"at": 0.3, "add": [{"type": "text", "id": "cap", "name": "cap", "text": "Done", "role": "caption", "x": 100, "y": 900, "width": 500, "height": 80, "animations": [{"id": "cap.hide", "name": "Hide", "kind": "hide", "start": 0, "duration": 0.001}, {"id": "cap.show", "name": "Show", "kind": "show", "start": 2.5, "duration": 0.001}]}]}],
+  ["type-on", {"layer": "long", "field": "long-field", "cps": 30}, {"at": 0.3, "add": [{"type": "rectangle", "id": "long-field", "name": "long-field", "x": 80, "y": 280, "width": 340, "height": 90}, {"type": "text", "id": "long", "name": "long", "text": "Fix the loading issues on the dashboard and ship it to everyone tonight", "role": "ui", "x": 100, "y": 300, "width": 300, "height": 50, "fontSize": 40}]}],
+  ["type-on", {"layer": "shot-a"}, {"refuses": true}],
+  ["type-on", {"layer": "missing"}, {"refuses": true}],
+  ["type-on", {"layer": "prompt", "until": 0.5}, {"refuses": true}],
+  ["type-on", {"layer": "blank"}, {"refuses": true, "add": [{"type": "text", "id": "blank", "name": "blank", "text": "   ", "x": 100, "y": 300, "width": 300, "height": 50}]}],
+  ["type-on", {"layer": "wall"}, {"refuses": true, "add": [{"type": "text", "id": "wall", "name": "wall", "text": "aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa", "x": 20, "y": 20, "width": 1000, "height": 500}]}]
+]

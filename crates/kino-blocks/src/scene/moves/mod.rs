@@ -5,8 +5,10 @@
 //! moves build with, and every other file holds the moves of one family.
 pub mod backdrop;
 pub mod breakup;
+pub mod build_in;
 pub mod composite;
 pub mod crop;
+pub mod cursor;
 pub mod cuts;
 pub mod energy;
 pub mod fields;
@@ -15,11 +17,15 @@ pub mod ink;
 pub mod kit;
 pub mod lines;
 mod making;
+pub mod roll;
 pub mod runner;
+pub mod split;
 pub mod stage;
 pub mod subject;
+pub mod subject_ink;
 pub mod text;
 pub mod transitions;
+pub mod typing;
 
 use fields::{SHEETS, Sheet};
 use runner::{Behavior, MadeMove, MoveOptions};
@@ -37,24 +43,29 @@ pub fn sheet_named(name: &str) -> Option<&'static Sheet> {
 pub fn behavior_of(name: &str) -> Option<Behavior> {
     Some(match name {
         "backdrop-flash" => backdrop::BACKDROP_FLASH,
+        "shatter" => breakup::SHATTER,
+        "smear" => breakup::SMEAR,
+        "build-in" => build_in::BUILD_IN,
         "picture-in-picture" => composite::PICTURE_IN_PICTURE,
         "split-screen" => composite::SPLIT_SCREEN,
-        "draw-on" => lines::DRAW_ON,
-        "smear" => breakup::SMEAR,
-        "shatter" => breakup::SHATTER,
-        "energy-aura" => energy::ENERGY_AURA,
-        "zoom-blur" => cuts::ZOOM_BLUR,
-        "flash" => cuts::FLASH_CUT,
-        "light-leak" => cuts::LIGHT_LEAK,
-        "slice" => cuts::SLICE,
-        "glitch" => cuts::GLITCH,
+        "cursor" => cursor::CURSOR,
         "blur-dissolve" => cuts::BLUR_DISSOLVE,
         "card-tilt" => cuts::CARD_TILT,
+        "flash" => cuts::FLASH_CUT,
+        "glitch" => cuts::GLITCH,
+        "light-leak" => cuts::LIGHT_LEAK,
         "shape-wipe" => cuts::SHAPE_WIPE,
+        "slice" => cuts::SLICE,
+        "zoom-blur" => cuts::ZOOM_BLUR,
+        "energy-aura" => energy::ENERGY_AURA,
         "hue-cycle" => hue_cycle::HUE_CYCLE,
-        "zoom-through" => transitions::ZOOM_THROUGH,
-        "whip-pan" => transitions::WHIP_PAN,
+        "draw-on" => lines::DRAW_ON,
+        "roll" => roll::ROLL,
+        "split-fields" => split::SPLIT_FIELDS,
         "mask-through-shape" => transitions::MASK_THROUGH_SHAPE,
+        "whip-pan" => transitions::WHIP_PAN,
+        "zoom-through" => transitions::ZOOM_THROUGH,
+        "type-on" => typing::TYPE_ON,
         _ => return None,
     })
 }

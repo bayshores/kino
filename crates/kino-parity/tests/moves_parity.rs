@@ -4,8 +4,11 @@
 #![recursion_limit = "512"]
 use kino_blocks::scene::build::{Logo, Media};
 use kino_blocks::scene::moves::fields::{SHEETS, read_input};
+use kino_blocks::scene::moves::ink::{AlphaGrid, InkPoint};
 use kino_blocks::scene::moves::runner::{Align, Facts, MoveOptions, Place};
 use kino_blocks::scene::moves::stage::MoveScene;
+use kino_blocks::scene::moves::subject_ink::{Surroundings, subject_ink};
+use kino_blocks::scene::moves::text::typed_layer;
 use kino_blocks::scene::moves::{behavior_of, run_named, sheet_named};
 use kino_blocks::scene::style::{Frame, style_with};
 use kino_blocks::scene::values::{Object, create_layer, object};
@@ -13,6 +16,7 @@ use kino_parity::{assert_json_approx_eq, eval_node_json_with_stdin};
 use kino_schema::LayerType;
 use kino_text::FontRegistry;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// The variations in `tests/moves/*.json`: [move, fields, how it is run]. How: {align, dur, at}, the
 /// measured `facts`, layers to `add` on top of the scene, and `refuses` when the original does.
@@ -205,7 +209,7 @@ places.forEach(([look, width, height, seed, reduced], index) => {
       const input = readMoveInput(definition, raw);
       const facts = how.facts ?? {};
       const result = runMove(definition, { id: "it", input, scene, style, fonts, start: how.at ?? 1, align: how.align ?? "start", dur: how.dur ?? null,
-        media: (ref) => files[ref], logo: { media: files.logo, text: "acme" }, reduced, seed, fps: 30, bpm: facts.bpm ?? null, cueFacts: facts.cue ?? null,
+        media: (ref) => { if (!files[ref]) throw new Error(`no picture named ${ref}`); return files[ref]; }, logo: { media: files.logo, text: "acme" }, reduced, seed, fps: 30, bpm: facts.bpm ?? null, cueFacts: facts.cue ?? null,
         fileSize: (src) => facts.sizes?.[src] ?? null, samples: (id) => facts.subjects?.[id] ?? [], shotColor: (id) => facts.colors?.[id] ?? null,
         holds: (src) => facts.holds?.[src] ?? null });
       const added = result.added.map(({ layer, place }) => [layer.id, place]);
@@ -261,7 +265,12 @@ fn run_ours(
         height: scene.height,
     };
     let style = style_with(place[0].as_str().unwrap(), None, frame, None, None)?;
-    let find = |name: &str| Ok(media_of(files, name));
+    let find = |name: &str| match files.get(name) {
+        Some(_) => Ok(media_of(files, name)),
+        None => Err(kino_blocks::BlocksError::InvalidInput(format!(
+            "no picture named {name}"
+        ))),
+    };
     let facts = facts_of(how);
     let sheet = sheet_named(name).unwrap();
     let made = run_named(
@@ -396,4 +405,141 @@ fn every_move_makes_what_the_original_makes() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// Layers of every kind subject_ink treats differently, with the group's parts at the end.
+fn ink_layers() -> Vec<Value> {
+    let part = |kind: LayerType, fields: Value| Value::Object(create_layer(kind, fields));
+    vec![
+        part(
+            LayerType::Text,
+            json!({ "id": "title", "name": "title", "text": "Hi", "fontSize": 160, "x": 10, "y": 10 }),
+        ),
+        part(
+            LayerType::Rectangle,
+            json!({ "id": "box", "name": "box", "x": 0, "y": 0, "width": 300, "height": 200, "radius": 40 }),
+        ),
+        part(
+            LayerType::Ellipse,
+            json!({ "id": "disc", "name": "disc", "x": 0, "y": 0, "width": 280, "height": 220 }),
+        ),
+        part(
+            LayerType::Star,
+            json!({ "id": "burst", "name": "burst", "x": 0, "y": 0, "width": 300, "height": 300 }),
+        ),
+        part(
+            LayerType::Path,
+            json!({ "id": "blob", "name": "blob", "x": 0, "y": 0, "width": 300, "height": 200,
+            "path": "M0 0 L150 0 L150 100 L0 100 Z", "pathBounds": { "x": 0, "y": 0, "width": 150, "height": 100 } }),
+        ),
+        part(
+            LayerType::Path,
+            json!({ "id": "line", "name": "line", "x": 0, "y": 0, "width": 300, "height": 200,
+            "path": "M0 0 L150 100", "fillEnabled": false }),
+        ),
+        part(
+            LayerType::Image,
+            json!({ "id": "photo", "name": "photo", "src": "grid-pic", "x": 0, "y": 0, "width": 400, "height": 300 }),
+        ),
+        part(
+            LayerType::Image,
+            json!({ "id": "plain", "name": "plain", "src": "no-grid", "x": 0, "y": 0, "width": 400, "height": 300 }),
+        ),
+        part(
+            LayerType::Video,
+            json!({ "id": "film", "name": "film", "src": "film.mp4", "x": 0, "y": 0, "width": 400, "height": 300 }),
+        ),
+        part(
+            LayerType::Group,
+            json!({ "id": "folder", "name": "folder", "x": 0, "y": 0, "width": 500, "height": 400 }),
+        ),
+        part(
+            LayerType::Rectangle,
+            json!({ "id": "inner", "name": "inner", "parentId": "folder", "x": 20, "y": 30, "width": 200, "height": 160, "scaleX": 1.5, "scaleY": 1.25 }),
+        ),
+        part(
+            LayerType::Rectangle,
+            json!({ "id": "tilted", "name": "tilted", "parentId": "folder", "x": 100, "y": 100, "width": 300, "height": 200, "rotation": 30 }),
+        ),
+        part(
+            LayerType::Ellipse,
+            json!({ "id": "hidden", "name": "hidden", "parentId": "folder", "x": 0, "y": 0, "width": 500, "height": 400, "visible": false }),
+        ),
+    ]
+}
+
+const RUN_INK: &str = r#"
+import fs from "node:fs";
+import { loadBundledFonts } from "./backend/fonts.mjs";
+import { subjectInk } from "./engine/blocks/moves/subjectInk.js";
+const { layers, frame, grids, probes } = JSON.parse(fs.readFileSync(0, "utf8"));
+const fonts = await loadBundledFonts();
+const alpha = (src) => grids[src] ?? null;
+const point = (found) => (found ? [found.x, found.y, found.need] : null);
+console.log(JSON.stringify(layers.map((layer) => {
+  const ink = subjectInk(layer, { layers, time: 0.5, fonts, frame, alpha });
+  const { x, y, width, height } = ink.state;
+  return { id: layer.id, state: [x, y, width, height], best: point(ink.best), letters: (ink.letters ?? []).map(point),
+    measured: ink.measured, inside: probes.map(([px, py]) => ink.inside(px, py)) };
+})));
+"#;
+
+#[test]
+fn subject_ink_finds_what_the_original_finds() {
+    let layers = ink_layers();
+    let frame = Frame {
+        width: 200.0,
+        height: 120.0,
+    };
+    let solid = [0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 0];
+    let table = BTreeMap::from([(
+        "grid-pic".to_string(),
+        AlphaGrid {
+            columns: 4,
+            rows: 3,
+            solid: solid.iter().map(|cell| *cell == 1).collect(),
+        },
+    )]);
+    let grids = json!({ "grid-pic": { "columns": 4, "rows": 3, "solid": solid } });
+    let probes: Vec<[f64; 2]> = (0..30)
+        .flat_map(|across| {
+            (0..24).map(move |down| {
+                [
+                    f64::from(across) * 17.0 - 20.0,
+                    f64::from(down) * 13.0 - 15.0,
+                ]
+            })
+        })
+        .collect();
+    let input = json!({ "layers": layers, "frame": { "width": 200, "height": 120 }, "grids": grids, "probes": probes });
+    let expected = eval_node_json_with_stdin(RUN_INK, &input).expect("the original runs");
+
+    let fonts = FontRegistry::with_bundled();
+    let typed: Vec<_> = layers
+        .iter()
+        .map(|layer| typed_layer(&object(layer.clone())).unwrap())
+        .collect();
+    let alpha = |src: &str| table.get(src);
+    let around = Surroundings {
+        layers: &typed,
+        time: 0.5,
+        fonts: &fonts,
+        frame,
+        alpha: &alpha,
+    };
+    let point = |found: Option<InkPoint>| {
+        found.map_or(Value::Null, |found| json!([found.x, found.y, found.need]))
+    };
+    let ours: Vec<Value> = typed
+        .iter()
+        .map(|layer| {
+            let ink = subject_ink(layer, &around).unwrap();
+            let state = &ink.state;
+            json!({ "id": layer.id, "state": [state.x, state.y, state.width, state.height], "best": point(ink.best),
+                "letters": ink.letters.iter().map(|found| point(*found)).collect::<Vec<_>>(),
+                "measured": ink.measured, "inside": probes.iter().map(|spot| ink.inside(spot[0], spot[1])).collect::<Vec<_>>() })
+        })
+        .collect();
+    let wrong = assert_json_approx_eq(&expected, &json!(ours), 0.0011, "subject ink");
+    assert!(wrong.is_ok(), "{}", wrong.err().unwrap_or_default());
 }
