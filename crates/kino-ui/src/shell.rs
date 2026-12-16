@@ -169,6 +169,8 @@ pub struct KinoWorkspaceView {
     drawer_reveal: SurfaceReveal,
     drawer_width_anim: AnimatedFloat,
     timeline_height_anim: AnimatedFloat,
+    /// The zoom the timeline is drawn at. It glides to `timeline_zoom`, so a zoom is not a jump.
+    timeline_zoom_anim: AnimatedFloat,
     vault_anim: AnimatedFloat,
     redo_popover_anim: AnimatedFloat,
     new_video_popover_anim: AnimatedFloat,
@@ -185,6 +187,17 @@ pub struct KinoWorkspaceView {
     /// The same, for the Home screen's small menus (frame size, frame rate, agent).
     new_video_popover_at_press: Option<NewVideoPopover>,
     closing_overlay: Option<(OverlayState, Instant)>,
+}
+
+/// How the side panel is drawn while its box is `shown_w` wide: the width to lay it out at
+/// and its opacity. The rail keeps the box's own width; the full panel keeps `full_w` and
+/// fades with how much of it shows.
+fn gliding_drawer_layout(shown_w: f32, full_w: f32, rail: bool) -> (f32, f32) {
+    if rail || full_w <= shown_w {
+        (shown_w, 1.0)
+    } else {
+        (full_w, (shown_w / full_w).clamp(0.0, 1.0))
+    }
 }
 
 impl KinoWorkspaceView {
@@ -303,6 +316,7 @@ impl KinoWorkspaceView {
                 SHOT_STRIP_TOTAL_H,
                 MotionSpec::PANEL_GLIDE,
             ),
+            timeline_zoom_anim: AnimatedFloat::settled(1.0, MotionSpec::PANEL_GLIDE),
             vault_anim: AnimatedFloat::settled(
                 if initial_home_vault { 1.0 } else { 0.0 },
                 MotionSpec::VAULT_ENTER,
@@ -444,6 +458,11 @@ impl KinoWorkspaceView {
     }
 
     fn set_new_video_popover(&mut self, pop: NewVideoPopover) {
+        let open_now = self.state.new_video_popover;
+        if pop != NewVideoPopover::None && open_now != NewVideoPopover::None && pop != open_now {
+            // One menu replaces another: the new one opens from closed instead of popping in.
+            self.new_video_popover_anim.snap(0.0);
+        }
         if pop != NewVideoPopover::None {
             self.last_new_video_popover = pop;
         }
@@ -3490,6 +3509,36 @@ impl KinoWorkspaceView {
         })
     }
 
+    /// The side panel in a box whose width glides. The panel is laid out at `full_w`, the width
+    /// it opens to, and the box clips and fades it, so its text does not re-wrap on the way.
+    fn render_gliding_drawer(
+        &self,
+        theme: &KinoTheme,
+        shown_w: f32,
+        full_w: f32,
+        height: f32,
+        body_reveal: (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
+        let (layout_w, alpha) = gliding_drawer_layout(shown_w, full_w, rail);
+        let drawer_el = self.render_drawer_interactive(theme, layout_w, body_reveal, cx);
+        div()
+            .w(px(shown_w))
+            .h(px(height))
+            .flex()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .w(px(layout_w))
+                    .h_full()
+                    .flex_shrink_0()
+                    .opacity(alpha)
+                    .child(drawer_el),
+            )
+    }
+
     /// `body_reveal` is the fade and rise of the view under the tabs while it changes.
     fn render_drawer_interactive(
         &self,
@@ -3535,7 +3584,9 @@ impl KinoWorkspaceView {
             available_w,
             viewport_w,
             panel_h,
-            self.timeline_zoom,
+            self.timeline_zoom_anim
+                .value_at(Instant::now(), self.state.settings.reduce_motion)
+                .0,
             move |event, _window, cx| {
                 entity.update(cx, |view, cx| {
                     view.handle_timeline_event(event);
@@ -3757,12 +3808,14 @@ impl KinoWorkspaceView {
         // The stage takes every pixel the timeline leaves: panels fill the page frame.
         let stage_h = (inner_h - timeline_h - gap).max(200.0);
 
+        let full_drawer_w =
+            Geometry::drawer_width_for_inner(inner_w).min((inner_w - gap - 480.0).max(320.0));
         let target_drawer_w = if !show_drawer {
             0.0
         } else if idle_rail {
             Geometry::DRAWER_RAIL_W
         } else {
-            Geometry::drawer_width_for_inner(inner_w).min((inner_w - gap - 480.0).max(320.0))
+            full_drawer_w
         };
 
         let drawer_state = (show_drawer, idle_rail);
@@ -3853,15 +3906,14 @@ impl KinoWorkspaceView {
 
         if drawer_w > 1.0 {
             let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
-            let drawer_el = self.render_drawer_interactive(theme, drawer_w, drawer_reveal, cx);
-            row = row.child(
-                div()
-                    .w(px(drawer_w))
-                    .h(px(aligned_row_h))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .child(drawer_el),
-            );
+            row = row.child(self.render_gliding_drawer(
+                theme,
+                drawer_w,
+                full_drawer_w,
+                aligned_row_h,
+                drawer_reveal,
+                cx,
+            ));
         }
 
         div()
@@ -3941,12 +3993,13 @@ impl KinoWorkspaceView {
         // mismatched stacked widths cleanly while locking every control to video frame edges).
         if viewport_w >= 820.0 {
             let side_gap = stack_gap;
+            let full_drawer_w = (inner_w * 0.39).clamp(328.0, 368.0);
             let target_drawer_w = if !show_drawer {
                 0.0
             } else if idle_rail {
                 Geometry::DRAWER_RAIL_W
             } else {
-                (inner_w * 0.39).clamp(328.0, 368.0)
+                full_drawer_w
             };
 
             let drawer_state = (show_drawer, idle_rail);
@@ -4045,16 +4098,14 @@ impl KinoWorkspaceView {
 
             if animated_drawer_w > 1.0 {
                 let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
-                let drawer_el =
-                    self.render_drawer_interactive(theme, animated_drawer_w, drawer_reveal, cx);
-                row = row.child(
-                    div()
-                        .w(px(animated_drawer_w))
-                        .h(px(aligned_row_h))
-                        .flex_shrink_0()
-                        .overflow_hidden()
-                        .child(drawer_el),
-                );
+                row = row.child(self.render_gliding_drawer(
+                    theme,
+                    animated_drawer_w,
+                    full_drawer_w,
+                    aligned_row_h,
+                    drawer_reveal,
+                    cx,
+                ));
             }
 
             return div()
@@ -4483,7 +4534,9 @@ impl Render for KinoWorkspaceView {
                 }
                 self.overlay_enter_at = None;
             } else {
-                self.closing_overlay = None;
+                // One overlay replaces another: the old one fades out under the new one.
+                self.closing_overlay =
+                    (!matches!(prev, OverlayState::None)).then(|| (prev, Instant::now()));
                 self.overlay_enter_at = Some(Instant::now());
                 self.overlay_enter_fresh = true;
             }
@@ -4494,6 +4547,10 @@ impl Render for KinoWorkspaceView {
                 self.overlay_enter_at = Some(Instant::now());
             }
         }
+
+        self.timeline_zoom_anim
+            .animate_to(self.timeline_zoom, Instant::now(), reduce_motion);
+        self.timeline_zoom_anim.sample(window, reduce_motion);
 
         let (page_alpha, page_offset_y) = self.page_reveal.sample(window, reduce_motion);
         let theme_mode = self.state.settings.theme_mode;
@@ -4555,7 +4612,7 @@ impl Render for KinoWorkspaceView {
             .child(raw_body);
 
         let overlay_entity = cx.entity().clone();
-        let (overlay_el, clear_closing) = if !matches!(self.state.overlay, OverlayState::None) {
+        let active_overlay_el = if !matches!(self.state.overlay, OverlayState::None) {
             let is_dialog = matches!(
                 self.state.overlay,
                 OverlayState::Palette { .. }
@@ -4597,8 +4654,13 @@ impl Render for KinoWorkspaceView {
                     .opacity(motion.surface_alpha)
                     .child(el)
             });
-            (rendered, false)
-        } else if let Some((closing_state, started)) = self.closing_overlay.clone() {
+            rendered
+        } else {
+            None
+        };
+        let (closing_overlay_el, clear_closing) = if let Some((closing_state, started)) =
+            self.closing_overlay.clone()
+        {
             let is_dialog = matches!(
                 closing_state,
                 OverlayState::Palette { .. }
@@ -4641,7 +4703,12 @@ impl Render for KinoWorkspaceView {
         if clear_closing {
             self.closing_overlay = None;
         }
-        let overlay = overlay_el;
+        let overlay = match (closing_overlay_el, active_overlay_el) {
+            (Some(closing), Some(active)) => {
+                Some(div().absolute().inset_0().child(closing).child(active))
+            }
+            (closing, active) => active.or(closing),
+        };
 
         let key_ctx = if self.active_field.is_active() {
             "KinoTextInput"
@@ -4888,6 +4955,14 @@ fn parse_duration_label_secs(label: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gliding_side_panel_keeps_its_full_layout_width() {
+        // Half open: laid out at the full width, half faded. The rail keeps the box width.
+        assert_eq!(gliding_drawer_layout(180.0, 360.0, false), (360.0, 0.5));
+        assert_eq!(gliding_drawer_layout(360.0, 360.0, false), (360.0, 1.0));
+        assert_eq!(gliding_drawer_layout(120.0, 360.0, true), (120.0, 1.0));
+    }
 
     #[test]
     fn rgba_to_render_image_swaps_red_and_blue_for_gpui_bgra() {
