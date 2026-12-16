@@ -207,6 +207,7 @@ places.forEach(([look, width, height, seed, reduced], index) => {
       const definition = moveOf(name);
       const scene = structuredClone(scenes[index]);
       scene.layers.push(...structuredClone(how.add ?? []));
+      scene.moves = [...(scene.moves ?? []), ...structuredClone(how.moves ?? [])];
       const input = readMoveInput(definition, raw);
       const facts = how.facts ?? {};
       const result = runMove(definition, { id: "it", input, scene, style, fonts, start: how.at ?? 1, align: how.align ?? "start", dur: how.dur ?? null,
@@ -259,6 +260,9 @@ fn run_ours(
     let mut scene = scene.clone();
     let more = how["add"].as_array().into_iter().flatten();
     scene.layers.extend(more.map(|layer| object(layer.clone())));
+    scene
+        .moves
+        .extend(how["moves"].as_array().into_iter().flatten().cloned());
     let name = ask[0].as_str().unwrap();
     let settings: &Object = ask[1].as_object().unwrap();
     let frame = Frame {

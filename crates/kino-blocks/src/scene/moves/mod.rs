@@ -37,6 +37,7 @@ pub mod subject_ink;
 pub mod text;
 pub mod transitions;
 pub mod typing;
+pub mod word_panel;
 
 use fields::{SHEETS, Sheet};
 use runner::{Behavior, MadeMove, MoveOptions};
@@ -76,6 +77,7 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "carry" => carry::CARRY,
         "ui-plane" => plane::UI_PLANE,
         "impact-silhouette" => silhouette::IMPACT_SILHOUETTE,
+        "word-panel" => word_panel::WORD_PANEL,
         "accent-hit" => accent::ACCENT_HIT,
         "light-sweep" => accent::LIGHT_SWEEP,
         "light-shape" => light::LIGHT_SHAPE,
