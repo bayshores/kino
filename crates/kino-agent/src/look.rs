@@ -145,6 +145,66 @@ fn render_times(
     Ok((frames, w, h))
 }
 
+/// What the app shows for a sound or video reference: its real waveform, tempo and beats.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeardMedia {
+    pub duration: f64,
+    /// Peaks in `0.0..=1.0`, at most 160.
+    pub peaks: Vec<f32>,
+    pub bpm: Option<f64>,
+    /// Beat times as a share of the duration (`0.0..=1.0`).
+    pub beats: Vec<f32>,
+}
+
+/// Decodes one media file and measures its waveform, tempo and beats. A media file never
+/// changes under its id, so the last 16 answers are kept by id. `None`: no such file, or
+/// no sound in it.
+pub async fn hear_media(svc: &AgentService, media_id: &str) -> Option<HeardMedia> {
+    static HEARD: std::sync::Mutex<Vec<(String, HeardMedia)>> = std::sync::Mutex::new(Vec::new());
+    if let Some((_, kept)) = HEARD.lock().ok()?.iter().find(|(id, _)| id == media_id) {
+        return Some(kept.clone());
+    }
+    let path = svc.media().media_path(media_id);
+    if !kino_store::is_valid_media_id(media_id) || !path.is_file() {
+        return None;
+    }
+    let heard = tokio::task::spawn_blocking(move || {
+        let stereo = decode_file(&path, Some(22_050)).ok()?;
+        let rate = f64::from(stereo.sample_rate.max(1));
+        let duration = stereo.left.len() as f64 / rate;
+        if duration <= 0.0 {
+            return None;
+        }
+        let mono: Vec<f32> = stereo
+            .left
+            .iter()
+            .zip(&stereo.right)
+            .map(|(l, r)| (l + r) * 0.5)
+            .collect();
+        let peaks = kino_audio::extract_waveform_peaks(&stereo, 8, 160).peaks;
+        let beats = kino_audio_plan::beats::analyze_beats(&mono, rate);
+        Some(HeardMedia {
+            duration,
+            peaks,
+            bpm: beats.bpm.filter(|bpm| bpm.is_finite() && *bpm > 0.0),
+            beats: beats
+                .beats
+                .iter()
+                .map(|t| (t / duration).clamp(0.0, 1.0) as f32)
+                .collect(),
+        })
+    })
+    .await
+    .ok()??;
+    if let Ok(mut kept) = HEARD.lock() {
+        if kept.len() >= 16 {
+            kept.remove(0);
+        }
+        kept.push((media_id.to_string(), heard.clone()));
+    }
+    Some(heard)
+}
+
 /// The picture of a video in the app's videos list: one 320 px JPEG per project revision in
 /// the posters cache (16 MiB, oldest files deleted first). The cached file is returned when
 /// it exists, so only the first request for a revision renders. The render runs on its own

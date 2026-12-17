@@ -683,6 +683,22 @@ impl KinoWorkspaceView {
                 LiveEvent::StatusFlash(msg) => {
                     self.state.status_flash = Some(msg);
                 }
+                LiveEvent::ReferenceHeard { media_id, heard } => {
+                    if let Some(reference) = self.state.reference.as_mut()
+                        && reference.media_id == media_id
+                    {
+                        reference.measured = true;
+                        if let Some(heard) = heard {
+                            reference.duration_secs = heard.duration;
+                            reference.waveform_peaks = heard.peaks;
+                            reference.beat_markers = heard.beats;
+                            reference.tempo_label = heard
+                                .bpm
+                                .map(|bpm| format!("{} BPM", bpm.round()))
+                                .unwrap_or_default();
+                        }
+                    }
+                }
                 LiveEvent::ListPoster {
                     project_id,
                     rev,
@@ -2774,47 +2790,24 @@ impl KinoWorkspaceView {
                     .cloned()
                 {
                     let duration_secs = parse_duration_label_secs(&item.duration_label);
-                    let seed = item
-                        .id
-                        .bytes()
-                        .fold(17u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
-                    let waveform_peaks: Vec<f32> = (0..36)
-                        .map(|idx| {
-                            let phase = ((idx as u32).wrapping_mul(17).wrapping_add(seed)) % 13;
-                            let wave = ((idx as f32) * 0.28).sin().abs();
-                            let frac = (idx as f32) / 36.0;
-                            let env = if (0.25..=0.75).contains(&frac) {
-                                0.95
-                            } else {
-                                0.62
-                            };
-                            ((0.20 + (phase as f32) * 0.048 + wave * 0.24) * env).clamp(0.16, 0.96)
-                        })
-                        .collect();
-                    let tempo_label = if item.title.to_ascii_uppercase().contains("BPM") {
-                        item.title
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .windows(2)
-                            .find(|w| w[1].eq_ignore_ascii_case("BPM"))
-                            .map(|w| format!("{} BPM", w[0]))
-                            .unwrap_or_else(|| "120 BPM".to_string())
-                    } else {
-                        "120 BPM".to_string()
-                    };
                     let title = item.title.clone();
                     self.state.reference = Some(ReferencePayload {
                         title: item.title,
                         source_label: item.kind_label,
                         duration_secs,
-                        tempo_label,
+                        tempo_label: String::new(),
                         mood_label: "Saved Studio reference".to_string(),
                         reason: item.note,
                         playing: true,
                         playhead_secs: 0.0,
-                        waveform_peaks,
-                        beat_markers: vec![0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875],
+                        waveform_peaks: Vec::new(),
+                        beat_markers: Vec::new(),
+                        media_id: item.id.clone(),
+                        measured: false,
                     });
+                    if let Some(bridge) = self.live_bridge.as_ref() {
+                        bridge.hear_reference(item.id);
+                    }
                     self.state.screen = AppScreen::YourVideo;
                     self.state.stage_mode = StageMode::Reference;
                     self.state.home_vault_open = false;

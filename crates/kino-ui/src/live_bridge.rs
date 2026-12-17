@@ -421,6 +421,11 @@ pub enum LiveEvent {
     ConnectionsChanged(Connections),
     /// The downloaded update installs as soon as this app has quit: quit now.
     QuitForUpdate,
+    /// A reference's real waveform, tempo and beats were measured (`None`: no sound in it).
+    ReferenceHeard {
+        media_id: String,
+        heard: Option<kino_agent::look::HeardMedia>,
+    },
     /// The picture for a video in the videos list is ready (`path` is `None` when it has no
     /// picture: every sampled frame was blank, or it could not be made).
     ListPoster {
@@ -688,6 +693,22 @@ impl LiveDesktopBridge {
                     rev,
                     path,
                 },
+            );
+        });
+    }
+
+    /// Measures a reference's waveform, tempo and beats beside the command queue; the answer
+    /// is `LiveEvent::ReferenceHeard`.
+    pub fn hear_reference(&self, media_id: String) {
+        let service = Arc::clone(&self.service);
+        let queue = Arc::clone(&self.event_rx);
+        let notify = self.notify_tx.clone();
+        self.rt.spawn(async move {
+            let heard = kino_agent::look::hear_media(&service, &media_id).await;
+            push_event(
+                &queue,
+                &notify,
+                LiveEvent::ReferenceHeard { media_id, heard },
             );
         });
     }
@@ -3908,7 +3929,7 @@ fn project_studio_references(service: &AgentService, project_id: &str) -> Vec<St
                 .get("duration")
                 .and_then(Value::as_f64)
                 .map(format_short_time)
-                .unwrap_or_else(|| "0:05".to_string()),
+                .unwrap_or_default(),
         })
         .collect()
 }

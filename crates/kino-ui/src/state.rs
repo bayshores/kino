@@ -772,6 +772,12 @@ pub struct ReferencePayload {
     pub waveform_peaks: Vec<f32>,
     /// Normalized beat marker positions in `0.0..=1.0`.
     pub beat_markers: Vec<f32>,
+    /// The media file the waveform, tempo and beats are measured from.
+    #[serde(default)]
+    pub media_id: String,
+    /// The file was measured: empty peaks then mean it has no sound.
+    #[serde(default)]
+    pub measured: bool,
 }
 
 /// Shot tile inside Morphing Stage -> `Storyboard` mode.
@@ -1629,6 +1635,8 @@ impl AppState {
                 0.40, 0.32, 0.25, 0.16,
             ],
             beat_markers: vec![0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875],
+            media_id: String::new(),
+            measured: true,
         });
         state
     }

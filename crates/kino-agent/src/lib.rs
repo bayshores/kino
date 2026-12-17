@@ -1038,6 +1038,37 @@ mod tests {
         assert!(looked.text.contains("#141414"), "{}", looked.text);
     }
 
+    #[tokio::test]
+    async fn hear_media_measures_a_real_waveform_tempo_and_beats() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("hear-media");
+        let svc = ws.service();
+        // Eight seconds of clicks at 100 beats a minute.
+        let rate = 22_050u32;
+        let mut left = vec![0.0f32; rate as usize * 8];
+        for beat in 0..13 {
+            let at = (beat as f64 * 0.6 * f64::from(rate)) as usize;
+            for (i, sample) in left.iter_mut().skip(at).take(400).enumerate() {
+                *sample = 0.9 * (1.0 - i as f32 / 400.0) * if i % 2 == 0 { 1.0 } else { -1.0 };
+            }
+        }
+        let audio = kino_audio::StereoAudio::new(left.clone(), left, rate, rate, 2);
+        let wav = ws.dir.join("clicks.wav");
+        kino_audio::write_wav_file(&wav, &audio, kino_audio::WavSampleFormat::Pcm16).expect("wav");
+        let made = crate::media_import::import_for_project(&svc, &wav, None, None)
+            .await
+            .expect("import");
+        let heard = crate::look::hear_media(&svc, &made.record.id)
+            .await
+            .expect("heard");
+        assert!((heard.duration - 8.0).abs() < 0.05, "{heard:?}");
+        assert!(heard.peaks.iter().any(|&p| p > 0.5), "{heard:?}");
+        let bpm = heard.bpm.expect("bpm");
+        assert!((bpm - 100.0).abs() < 3.0, "{bpm}");
+        assert!(heard.beats.len() >= 8, "{heard:?}");
+        assert!(crate::look::hear_media(&svc, "missing.wav").await.is_none());
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn record_keeps_the_video_with_its_pointer_and_clicks() {
