@@ -480,6 +480,7 @@ pub async fn apply(
         "import_svg" => import_svg(doc, op),
         "trace_image" => crate::trace_op::apply(&svc.media().media_path(""), doc, op).await,
         "frame" => crate::frame_op::apply(svc, doc, op, fonts).await,
+        "mark_subject" => crate::subject_op::apply(doc, op),
         kit if crate::kit_ops::KIT_OP_TYPES.contains(&kit) => crate::kit_ops::apply(svc, doc, op),
         other => Err(format!("Unknown operation {other}.")),
     }

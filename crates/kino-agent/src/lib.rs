@@ -45,6 +45,7 @@ pub mod setup;
 pub mod stage_media;
 pub mod status;
 pub mod stops;
+pub mod subject_op;
 mod times;
 pub mod trace_op;
 pub mod translate;
@@ -1580,6 +1581,46 @@ done
             moved["to"]["scaleX"].as_f64().unwrap_or(0.0) > 1.0,
             "{moved}"
         );
+        // mark_subject keeps the agent's subject box on a video layer; box:null removes it.
+        let marked = edit(
+            &pics,
+            json!([
+                { "op": "add_layer", "layerType": "video", "name": "Clip", "properties": { "src": "clip.mp4", "width": 640, "height": 360 } },
+                { "op": "mark_subject", "layer": "Clip", "t": 1, "box": [40, 10, 25, 80], "part": "face" },
+            ]),
+        )
+        .await;
+        assert!(marked.ok, "{}", marked.text);
+        let clip_doc = doc_of(pics.clone()).await;
+        let clip = clip_doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Clip")
+            .expect("clip");
+        assert_eq!(clip.extra["subjectBoxes"]["boxes"][0]["part"], "face");
+        let wrong = edit(
+            &pics,
+            json!([{ "op": "mark_subject", "layer": "Clip", "t": 1, "box": [0.4, 0.1, 0.2, 0.8] }]),
+        )
+        .await;
+        assert!(
+            !wrong.ok && wrong.text.contains("not 0-1"),
+            "{}",
+            wrong.text
+        );
+        let unmarked = edit(
+            &pics,
+            json!([{ "op": "mark_subject", "layer": "Clip", "t": 1, "box": null }]),
+        )
+        .await;
+        assert!(unmarked.ok, "{}", unmarked.text);
+        let clip_doc = doc_of(pics.clone()).await;
+        let clip = clip_doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Clip")
+            .expect("clip");
+        assert!(!clip.extra.contains_key("subjectBoxes"));
         let gone = edit(
             &pics,
             json!([{ "op": "remove_brand", "name": "Acme" }, { "op": "source", "name": "readme", "text": null }]),
