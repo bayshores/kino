@@ -2300,16 +2300,26 @@ done
                 )
                 .await;
                 assert!(added.ok, "{}", added.text);
+                // The grey clip: "Clip", or the board's shot once compose {from:"board"} replaced it.
+                let grey = if doc_of(clips.clone()).await.scenes[0]
+                    .layers
+                    .iter()
+                    .any(|l| l.name == "Clip")
+                {
+                    "Clip"
+                } else {
+                    "board-S1"
+                };
                 let matched = edit(
                     &clips,
-                    json!([{ "op": "match_color", "layer": "Clip", "to": "Warm" }]),
+                    json!([{ "op": "match_color", "layer": grey, "to": "Warm" }]),
                 )
                 .await;
                 assert!(
                     matched.ok
                         && matched
                             .text
-                            .contains("Clip matched to Warm: color distance"),
+                            .contains(&format!("{grey} matched to Warm: color distance")),
                     "{}",
                     matched.text
                 );
