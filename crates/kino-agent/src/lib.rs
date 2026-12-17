@@ -775,12 +775,84 @@ mod tests {
         let you = CallerContext::for_channel("desktop");
         let agent = CallerContext::for_channel("mcp");
         let pid = create_sample_project(&svc, "Needs").await;
-        svc.agent_state()
-            .update(&pid, |s| {
-                s.stopped.push(json!({ "id": "S1", "noteId": "N1", "layers": ["logo"], "summary": "delete logo" }));
-            })
+        // An always note keeps the logo: the agent's edit that deletes it is stopped as S1.
+        let call = |verb: ToolVerb, input: serde_json::Value, caller: CallerContext| {
+            let svc = &svc;
+            let mut input = input;
+            input["project"] = json!(pid);
+            async move { svc.call(verb, input, caller).await }
+        };
+        call(
+            ToolVerb::Edit,
+            json!({ "ops": [{ "op": "add_rect", "name": "Logo", "width": 200, "height": 100 }] }),
+            agent.clone(),
+        )
+        .await
+        .expect("add logo");
+        call(
+            ToolVerb::Notes,
+            json!({ "action": "add", "text": "Keep the logo" }),
+            you.clone(),
+        )
+        .await
+        .expect("note");
+        let early = call(
+            ToolVerb::Notes,
+            json!({ "action": "keep", "id": "N1", "layers": ["Logo"] }),
+            agent.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            early
+                .to_string()
+                .contains("does not hold for the whole video")
+        );
+        call(
+            ToolVerb::Notes,
+            json!({ "action": "always", "id": "N1", "on": true }),
+            you.clone(),
+        )
+        .await
+        .expect("always");
+        let linked = call(
+            ToolVerb::Notes,
+            json!({ "action": "keep", "id": "N1", "layers": ["Logo"] }),
+            agent.clone(),
+        )
+        .await
+        .expect("keep");
+        assert!(
+            linked.text.lines().any(|l| l == "N1 keeps L1 Logo"),
+            "{}",
+            linked.text
+        );
+        let delete = json!({ "ops": [{ "op": "delete_layer", "layer": "Logo" }] });
+        let mut dry = delete.clone();
+        dry["dryRun"] = json!(true);
+        let dry = call(ToolVerb::Edit, dry, agent.clone()).await.expect("dry");
+        assert_eq!(dry.error_code.as_deref(), Some("kept"), "{}", dry.text);
+        assert!(
+            svc.agent_state()
+                .read(&pid)
+                .await
+                .unwrap()
+                .stopped
+                .is_empty()
+        );
+        let stopped = call(ToolVerb::Edit, delete.clone(), agent.clone())
             .await
-            .expect("stopped");
+            .expect("stopped edit");
+        assert!(
+            stopped.text.starts_with(
+                "Not saved: L1 Logo is kept by N1 \"Keep the logo\", which holds for the whole video. The person was asked (S1);"
+            ),
+            "{}",
+            stopped.text
+        );
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(state.stopped[0]["summary"], "delete Logo");
+        assert_eq!(state.next_stopped, 2);
         let kept = svc
             .call(
                 ToolVerb::Notes,
@@ -803,7 +875,7 @@ mod tests {
             .expect("needs");
         // The agent's call also hears the person's answer to S1 from its inbox.
         assert!(
-            asked.text.contains("[inbox] you asked to keep logo"),
+            asked.text.contains("[inbox] you asked to keep L1 Logo"),
             "{}",
             asked.text
         );
@@ -3548,7 +3620,12 @@ done
         assert!(compare.data["differing"][0].as_f64() >= Some(3.0));
 
         let missing = look(json!({ "mode": "versus" })).await.unwrap_err();
-        assert!(missing.to_string().contains("not in this app yet"));
+        assert!(
+            missing
+                .to_string()
+                .contains("look versus is not in this app yet: it sets your frames beside saved reference edits"),
+            "{missing}"
+        );
     }
 
     #[tokio::test]

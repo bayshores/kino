@@ -140,6 +140,7 @@ pub async fn handle_notes(
         "resolve" => action_resolve(svc, &project_id, input, caller).await,
         "reopen" => action_reopen(svc, &project_id, input, caller).await,
         "always" => action_always(svc, &project_id, input, caller).await,
+        "keep" => action_keep(svc, &project_id, input, caller).await,
         "stopped" => action_stopped(svc, &project_id, input, caller).await,
         "needs" => action_needs(svc, &project_id, input, caller).await,
         "dismiss" => {
@@ -685,7 +686,9 @@ async fn action_always(
             let nid = note.get("id").and_then(Value::as_str).unwrap_or(id);
             let words = note.get("text").and_then(Value::as_str).unwrap_or("");
             let said = if on {
-                format!("{nid} \"{words}\" now holds for the whole video")
+                format!(
+                    "{nid} \"{words}\" now holds for the whole video. Link layers to keep: notes {{action:\"keep\", id:\"{nid}\", layers:[\"L2\"]}}"
+                )
             } else {
                 format!("{nid} \"{words}\" no longer holds for the whole video")
             };
@@ -712,6 +715,266 @@ async fn action_always(
     .with_events(vec![event]))
 }
 
+/// Layer ids as the person reads them: "L2 Logo" with codes, the plain name without.
+fn kept_names(
+    ids: &[String],
+    doc: &kino_schema::Document,
+    codes: Option<&kino_store::AgentCodes>,
+) -> String {
+    ids.iter()
+        .map(|id| {
+            let name = doc
+                .scenes
+                .iter()
+                .flat_map(|s| s.layers.iter())
+                .find(|l| &l.id == id)
+                .map(|l| l.name.as_str())
+                .filter(|n| !n.is_empty());
+            match codes {
+                None => name.unwrap_or(id).to_string(),
+                Some(codes) => {
+                    let code = crate::refs::code_of(id, codes).unwrap_or(id);
+                    match name {
+                        Some(name) if name != code => format!("{code} {name}"),
+                        _ => code.to_string(),
+                    }
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `keep {id, layers}` (agent): links layers to an always note; an agent edit that would remove
+/// one is stopped (kept_layers_check) and waits in state.stopped for the person.
+async fn action_keep(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    if by_person(caller) {
+        return Err(AgentError::InvalidInput(
+            "The agent links the layers an always note keeps.".to_string(),
+        ));
+    }
+    let id = input
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AgentError::InvalidInput("keep needs id (such as N2).".to_string()))?
+        .to_ascii_uppercase();
+    let raw: Vec<String> = match input.get("layers").or_else(|| input.get("layer")) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| match v {
+                Value::String(s) => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Some(Value::String(s)) if !s.is_empty() => vec![s.clone()],
+        _ => Vec::new(),
+    };
+    if raw.is_empty() {
+        return Err(AgentError::InvalidInput(
+            "keep needs layers, such as notes {action:\"keep\", id:\"N2\", layers:[\"logo\"]}."
+                .to_string(),
+        ));
+    }
+    let entry = svc
+        .store()
+        .get_project_readonly(project_id)
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
+    let state = svc.agent_state().read(project_id).await?;
+    let codes = crate::refs::assign_codes(&state.codes, &entry.document, &Default::default());
+    let resolver = crate::refs::RefResolver::new(&entry.document, &codes);
+    let layer_ids = raw
+        .iter()
+        .map(|r| {
+            resolver
+                .resolve(r, crate::refs::RefKind::Layer)
+                .map_err(|e| AgentError::InvalidInput(e.message))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let outcome = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let note = find_note(&mut state.notes, &id)?;
+            if note.get("always").and_then(Value::as_bool) != Some(true) {
+                return Some(Err(()));
+            }
+            let mut kept: Vec<String> = note
+                .get("keep")
+                .and_then(Value::as_array)
+                .map(|l| {
+                    l.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for layer in &layer_ids {
+                if !kept.contains(layer) {
+                    kept.push(layer.clone());
+                }
+            }
+            note["keep"] = json!(kept);
+            note["updatedAt"] = json!(Utc::now().to_rfc3339());
+            Some(Ok(note.clone()))
+        })
+        .await?;
+    let note = match outcome {
+        None => return Err(AgentError::NotFound(format!("No note \"{id}\"."))),
+        Some(Err(())) => {
+            return Err(AgentError::InvalidInput(format!(
+                "{id} does not hold for the whole video: only the person turns \"always\" on."
+            )));
+        }
+        Some(Ok(note)) => note,
+    };
+    let kept: Vec<String> = note["keep"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(ToString::to_string)
+        .collect();
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "note", "projectId": project_id, "note": note }),
+    )
+    .await;
+    let nid = note["id"].as_str().unwrap_or(&id).to_string();
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "note": note }),
+        format!(
+            "{nid} keeps {}",
+            kept_names(&kept, &entry.document, Some(&codes))
+        ),
+    )
+    .with_events(vec![event]))
+}
+
+/// Before an agent edit is saved: the layers it removes that an always note keeps. Answers the
+/// refusal (code "kept", nothing saved) and records a stopped item the person answers in the app;
+/// a dry run only refuses. The person's own edits are never stopped. `notes` are the state's
+/// notes the edit already read.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn kept_layers_check(
+    svc: &AgentService,
+    caller: &CallerContext,
+    project_id: &str,
+    notes: &[Value],
+    before: &kino_schema::Document,
+    after: &kino_schema::Document,
+    codes: &kino_store::AgentCodes,
+    dry_run: bool,
+) -> Result<Option<ToolResponse>, AgentError> {
+    if by_person(caller) || caller.approved.is_some() {
+        return Ok(None);
+    }
+    let has = |doc: &kino_schema::Document, id: &str| {
+        doc.scenes
+            .iter()
+            .any(|s| s.layers.iter().any(|l| l.id == id))
+    };
+    for note in notes {
+        if note.get("always").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        let gone: Vec<String> = note
+            .get("keep")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|id| !has(after, id) && has(before, id))
+            .map(ToString::to_string)
+            .collect();
+        if gone.is_empty() {
+            continue;
+        }
+        let note_id = note["id"].as_str().unwrap_or("").to_string();
+        let note_text = note["text"].as_str().unwrap_or("").to_string();
+        let names = kept_names(&gone, before, Some(codes));
+        let mut stopped_id = None;
+        let mut events = Vec::new();
+        if !dry_run {
+            let summary = format!("delete {}", kept_names(&gone, before, None));
+            let agent = caller.agent_name.clone();
+            let (item_id, left) = svc
+                .agent_state()
+                .update(project_id, |draft| {
+                    let joined = gone.join(",");
+                    let same = draft.stopped.iter().find(|e| {
+                        e["noteId"] == note_id.as_str()
+                            && e["layers"]
+                                .as_array()
+                                .map(|l| {
+                                    l.iter()
+                                        .filter_map(Value::as_str)
+                                        .collect::<Vec<_>>()
+                                        .join(",")
+                                })
+                                .as_deref()
+                                == Some(joined.as_str())
+                    });
+                    if let Some(same) = same {
+                        let sid = same["id"].as_str().unwrap_or("").to_string();
+                        return (sid, draft.stopped.clone());
+                    }
+                    let sid = format!("S{}", draft.next_stopped.max(1));
+                    let mut item = json!({
+                        "id": sid, "noteId": note_id, "layers": gone, "summary": summary,
+                        "at": Utc::now().to_rfc3339(),
+                    });
+                    if let Some(agent) = agent.as_deref().filter(|a| !a.is_empty()) {
+                        item["agent"] = json!(agent);
+                    }
+                    draft.next_stopped = draft.next_stopped.max(1) + 1;
+                    draft.stopped.push(item);
+                    (sid, draft.stopped.clone())
+                })
+                .await?;
+            events.push(
+                emit_project_event(
+                    svc,
+                    project_id,
+                    json!({ "type": "stopped", "projectId": project_id, "stopped": left }),
+                )
+                .await,
+            );
+            stopped_id = Some(item_id);
+        }
+        let asked = stopped_id
+            .as_deref()
+            .map(|sid| format!(" The person was asked ({sid}); keep working on other things, the answer arrives in your inbox."))
+            .unwrap_or_default();
+        let text = format!(
+            "Not saved: {names} {} kept by {note_id} \"{note_text}\", which holds for the whole video.{asked}",
+            if gone.len() == 1 { "is" } else { "are" }
+        );
+        let mut refused = ToolResponse::error("kept", text);
+        refused.data["note"] = json!(note_id);
+        refused.data["layers"] = json!(
+            gone.iter()
+                .map(|id| crate::refs::ref_name(id, codes))
+                .collect::<Vec<_>>()
+        );
+        if let Some(sid) = stopped_id {
+            refused.data["stopped"] = json!(sid);
+        }
+        refused.data["safeToRetry"] = json!(false);
+        return Ok(Some(refused.with_events(events)));
+    }
+    Ok(None)
+}
+
 /// `stopped {id:"S1", answer:"keep"|"let"}` (you): answers an edit that was stopped because it
 /// would remove what an always note keeps.
 async fn action_stopped(
@@ -732,6 +995,17 @@ async fn action_stopped(
             ));
         }
     };
+    // The layers as the person reads them ("L2 Logo"), as the stopped item named them.
+    let saved_codes = svc.agent_state().read(project_id).await?.codes;
+    let named = svc
+        .store()
+        .get_project_readonly(project_id)
+        .await?
+        .map(|entry| {
+            let codes =
+                crate::refs::assign_codes(&saved_codes, &entry.document, &Default::default());
+            (entry.document, codes)
+        });
     let outcome = svc
         .agent_state()
         .update(project_id, |state| {
@@ -751,10 +1025,10 @@ async fn action_stopped(
                         .collect()
                 })
                 .unwrap_or_default();
-            let names = if layers.is_empty() {
-                "it".to_string()
-            } else {
-                layers.join(", ")
+            let names = match (&named, layers.is_empty()) {
+                (_, true) => "it".to_string(),
+                (Some((doc, codes)), false) => kept_names(&layers, doc, Some(codes)),
+                (None, false) => layers.join(", "),
             };
             if !keep
                 && let Some(note_id) = item.get("noteId").and_then(Value::as_str)

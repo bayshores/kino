@@ -142,7 +142,7 @@ pub(crate) fn spine_of(style: &Value) -> Vec<Value> {
 }
 
 /// A brief with anything in it (the edit was made from a brief, not by direct edits).
-fn has_brief(state: &AgentState) -> bool {
+pub(crate) fn has_brief(state: &AgentState) -> bool {
     state
         .brief
         .as_ref()
@@ -647,6 +647,83 @@ fn open_story_bugs(entry: &Value, beats: &[Value]) -> Vec<Value> {
             .total_cmp(&b["at"].as_f64().unwrap_or(0.0))
     });
     all
+}
+
+/// A final render of a video this long or longer asks a fresh viewer's report.
+const VIEWER_UNDER: f64 = 15.0;
+const VIEWER_WAIVER: &str = "viewer";
+
+/// Why a scene still asks a fresh viewer's report, or None (viewer.mjs viewerGap).
+fn viewer_gap(story: &Value, scene_id: &str, rev: u64) -> Option<String> {
+    let viewers = story["viewers"].as_array().cloned().unwrap_or_default();
+    let Some(latest) = viewers.iter().rfind(|v| v["sceneId"] == scene_id) else {
+        return Some("no viewer report yet".to_string());
+    };
+    let latest_rev = latest["rev"].as_u64().unwrap_or(0);
+    if rev.saturating_sub(latest_rev) > VIEWER_RECENT {
+        return Some(format!(
+            "the last viewer report watched rev {latest_rev}, more than {VIEWER_RECENT} revisions ago"
+        ));
+    }
+    if viewer_rounds(&viewers, scene_id) >= VIEWER_ROUNDS && rev > latest_rev {
+        return None;
+    }
+    let beats = story["intents"][scene_id]["beats"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    // The scores' and drags' bugs are warnings: shown with the report, they hold nothing.
+    let bugs: Vec<Value> = open_story_bugs(latest, &beats)
+        .into_iter()
+        .filter(|b| b["warn"] != true)
+        .collect();
+    if bugs.is_empty() {
+        return None;
+    }
+    let listed: Vec<String> = bugs
+        .iter()
+        .take(3)
+        .map(|b| format!("@{}s {}", js(&b["at"]), js(&b["what"])))
+        .collect();
+    Some(format!(
+        "rev {latest_rev}'s viewer report has {}: {}{}",
+        plural(bugs.len(), "open story bug"),
+        listed.join("; "),
+        if bugs.len() > 3 { "; ..." } else { "" }
+    ))
+}
+
+/// What the viewer pass still asks of a final render (refuseWithoutViewer's words), or None: a
+/// scene 15 s or longer with footage and no fresh report free of story bugs. Since run 8 this
+/// rides on the final render's receipt instead of holding it. Speech without footage is not
+/// counted: the app keeps no speech transcripts to tell a voice from music.
+pub(crate) fn viewer_open(
+    state: &AgentState,
+    doc: &Document,
+    scene: &Scene,
+    rev: u64,
+    codes: &AgentCodes,
+) -> Option<String> {
+    if scene.duration < VIEWER_UNDER {
+        return None;
+    }
+    let waived = doc
+        .check_waivers
+        .iter()
+        .flatten()
+        .any(|w| w.code == VIEWER_WAIVER && (w.target == "*" || w.target == scene.id));
+    let footage = scene
+        .layers
+        .iter()
+        .any(|l| l.visible && !l.src.is_empty() && l.layer_type == LayerType::Video);
+    if waived || !footage {
+        return None;
+    }
+    let why = viewer_gap(&story_of(state), &scene.id, rev)?;
+    let name = crate::refs::ref_name(&scene.id, codes);
+    Some(format!(
+        "{name}: {why}. A final render needs a fresh viewer's report (look {{mode:\"viewer\"}}, then notes {{action:\"viewer\"}}) with no open story bugs."
+    ))
 }
 
 fn viewer_rounds(viewers: &[Value], scene_id: &str) -> usize {

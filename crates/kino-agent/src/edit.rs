@@ -755,6 +755,22 @@ pub async fn handle_edit(
         }
     }
 
+    // An agent edit that removes a layer an always note keeps is stopped for the person.
+    if let Some(refused) = crate::notes::kept_layers_check(
+        svc,
+        caller,
+        &project_id,
+        &state.notes,
+        &entry.document,
+        &working_doc,
+        &base_codes,
+        dry_run,
+    )
+    .await?
+    {
+        return Ok(refused);
+    }
+
     // 3. Dry-run returns preview diff without writing store.json or agent_state.
     if dry_run {
         let preview_codes = assign_codes(&base_codes, &working_doc, &translated.reserved_codes);

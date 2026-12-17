@@ -65,8 +65,26 @@ pub const LOOK_MODES: [&str; 24] = [
     "critique",
 ];
 
-/// Modes the tool's description names that this app cannot do yet.
-const NOT_YET: [&str; 4] = ["try", "heroes", "reference", "versus"];
+/// Modes the tool's description names that this app cannot do yet, each with what it is missing
+/// (an honest refusal, never faked frames).
+const NOT_YET: [(&str, &str); 4] = [
+    (
+        "try",
+        "it shows each try option's rendered clip, and this app keeps a try round's options (notes {action:\"try\"}) without rendering them. Apply an option with edit and look {mode:\"changed\"} instead.",
+    ),
+    (
+        "heroes",
+        "it ranks shots by measured motion, faces, loudness and picture likeness, and this app does not measure footage that way. look {mode:\"source\"} shows every clip.",
+    ),
+    (
+        "reference",
+        "it shows a saved reference edit's frames, and this app's inspire search keeps no reference saved to a project with its frames.",
+    ),
+    (
+        "versus",
+        "it sets your frames beside saved reference edits, and this app's inspire search keeps no reference saved to a project with its frames. look {mode:\"sheet\"} shows your frames.",
+    ),
+];
 
 fn resolve_project_id(
     svc: &AgentService,
@@ -322,8 +340,8 @@ pub async fn handle_look(
     let raw_mode = input.get("mode").and_then(Value::as_str).unwrap_or("sheet");
     let mode = normalize_mode(raw_mode);
     if !LOOK_MODES.contains(&mode) {
-        let problem = if NOT_YET.contains(&mode) {
-            format!("look {mode} is not in this app yet.")
+        let problem = if let Some((_, why)) = NOT_YET.iter().find(|(name, _)| *name == mode) {
+            format!("look {mode} is not in this app yet: {why}")
         } else {
             format!("Unknown look mode \"{raw_mode}\".")
         };

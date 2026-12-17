@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- In the native app, an agent's final render names the open viewer and critic passes on its receipt, an agent edit that deletes a layer an always note keeps (`notes keep`) is stopped for the person, and `look` try, heroes, reference and versus say what each still lacks.
 - Native compose from the board lifts dark shots marked lift, as the original does.
 - The native app tracks each frame note (queued, working, fixed, done) with Looks good, Not yet and Always; holds with a note ("hold keep the logo"); answers stopped edits and material needs; and lists stops waiting in other projects.
 - The native app steps through scenes with `{` and `}`, draws a full quality frame with `o`, zooms the stage with `+` and `_`, filters the Activity log with `/`, and closes its window with Cmd+W (the Dock icon opens it again). Timeline zoom moved to `<` and `>`.

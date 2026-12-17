@@ -336,6 +336,24 @@ async fn action_queue(
         ));
     }
 
+    // What a final render no longer waits on, said on its receipt: the viewer and critic passes
+    // still open, and critic lines about something deleted since (render's fold, run 8).
+    let open_notes = if quality_tier == RenderQualityTier::Final {
+        final_open_notes(
+            svc,
+            caller,
+            &project_id,
+            rev,
+            &doc,
+            &scene,
+            format.is_still(),
+            input.get("duration").and_then(Value::as_f64),
+        )
+        .await?
+    } else {
+        String::new()
+    };
+
     let job_id = format!("R-{}", &Uuid::new_v4().simple().to_string()[..10]);
     let pruner = CachePruner::new(&svc.config().data_dir);
     let renders_dir = pruner.renders_dir();
@@ -678,14 +696,15 @@ async fn action_queue(
     if wait_now {
         let _ = handle.await;
         let final_job = svc.render_jobs().read().await.get(&job_id).cloned();
-        let reply = ended_job_response(&job_id, final_job.unwrap_or_default());
+        let mut reply = ended_job_response(&job_id, final_job.unwrap_or_default());
+        reply.text.push_str(&open_notes);
         return Ok(reply.with_events(vec![queued_event]));
     }
 
     Ok(ToolResponse::ok(
         json!({ "job": initial_record }),
         format!(
-            "Queued render job {job_id} ({format_label}, {}, eta ~{}).",
+            "Queued render job {job_id} ({format_label}, {}, eta ~{}).{open_notes}",
             if preview_fast {
                 "preview=fast 640px/15fps"
             } else {
@@ -695,6 +714,66 @@ async fn action_queue(
         ),
     )
     .with_events(vec![queued_event]))
+}
+
+/// A gate's words as its open note: the first sentence, without its period, at most 200 letters.
+fn first_sentence(message: &str) -> String {
+    let cut = message
+        .char_indices()
+        .find(|&(i, c)| {
+            c == '.'
+                && message[i + 1..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_whitespace)
+        })
+        .map_or(message, |(i, _)| &message[..i]);
+    cut.strip_suffix('.')
+        .unwrap_or(cut)
+        .chars()
+        .take(200)
+        .collect()
+}
+
+/// The final render's receipt line for the viewer and critic passes it no longer waits on:
+/// "\nOpen notes (not gates; ...): viewer: s1: no viewer report yet · ...", or "". The person's
+/// own calls skip them; stills and cut-short renders skip the viewer and critic passes.
+#[allow(clippy::too_many_arguments)]
+async fn final_open_notes(
+    svc: &AgentService,
+    caller: &CallerContext,
+    project_id: &str,
+    rev: u64,
+    doc: &Document,
+    scene: &Scene,
+    still: bool,
+    duration: Option<f64>,
+) -> Result<String, AgentError> {
+    if caller.channel == "desktop" || caller.approved.is_some() {
+        return Ok(String::new());
+    }
+    let state = svc.agent_state().read(project_id).await?;
+    let codes = crate::refs::assign_codes(&state.codes, doc, &Default::default());
+    let mut notes = Vec::new();
+    let cut_short = duration.is_some_and(|d| d < scene.duration - 0.01);
+    if !still && !cut_short {
+        if let Some(words) = crate::viewer::viewer_open(&state, doc, scene, rev, &codes) {
+            notes.push(format!("viewer: {}", first_sentence(&words)));
+        }
+        if let Some((kind, words)) = crate::critique::critique_open(&state, doc, scene, rev, &codes)
+        {
+            notes.push(format!("{kind}: {}", first_sentence(&words)));
+        }
+    }
+    notes.extend(crate::critique::stale_critic_notes(&state, scene));
+    Ok(if notes.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nOpen notes (not gates; fix what you agree with and render again): {}.",
+            notes.join(" · ")
+        )
+    })
 }
 
 /// Draws an export's frames and stops at the first one with a picture, clip or font missing: a
@@ -873,4 +952,24 @@ fn mix_scene_audio(
     stream_mixer_to_wav(&mut mixer, duration, WavSampleFormat::Pcm16, &mut writer)
         .map_err(|e| AgentError::Internal(format!("audio mix export failed: {e}")))?;
     Ok(Some(loudness))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_open_gate_folds_into_its_first_sentence() {
+        assert_eq!(
+            first_sentence(
+                "s1: rev 3's viewer report has 1 open story bug: @2.5s beat 1 missed. A final render needs a report."
+            ),
+            "s1: rev 3's viewer report has 1 open story bug: @2.5s beat 1 missed"
+        );
+        assert_eq!(
+            first_sentence("s1 has had no critic round."),
+            "s1 has had no critic round"
+        );
+        assert_eq!(first_sentence(&"a".repeat(300)).len(), 200);
+    }
 }

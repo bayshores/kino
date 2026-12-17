@@ -527,6 +527,107 @@ fn critique_standing(
     }
 }
 
+/// A scene this long or longer asks a critic round before its final render.
+const CRITIQUE_UNDER: f64 = 10.0;
+/// A real edit (brief-direction.mjs realEdit): a brief, and more layers than a rough pass, or a
+/// video this long with this many layers.
+const ROUGH_LAYERS: usize = 30;
+const REAL_EDIT_SECONDS: f64 = 15.0;
+const REAL_EDIT_LAYERS: usize = 10;
+
+fn real_edit(state: &AgentState, doc: &Document) -> bool {
+    let seconds = doc.scenes.iter().map(|s| s.duration).fold(0.0, f64::max);
+    let layers: usize = doc.scenes.iter().map(|s| s.layers.len()).sum();
+    crate::viewer::has_brief(state)
+        && (layers > ROUGH_LAYERS || (seconds >= REAL_EDIT_SECONDS && layers >= REAL_EDIT_LAYERS))
+}
+
+/// What the critic pass still asks of a final render (refuseOpenCritique's words), or None: a real
+/// edit's first critic round, a BAR line when the project has a bar, or the latest round's open P0
+/// lines. Since run 8 this rides on the final render's receipt instead of holding it.
+pub(crate) fn critique_open(
+    state: &AgentState,
+    doc: &Document,
+    scene: &Scene,
+    revision: u64,
+    codes: &kino_store::AgentCodes,
+) -> Option<(&'static str, String)> {
+    if waived(doc, &scene.id) {
+        return None;
+    }
+    let name = crate::refs::ref_name(&scene.id, codes);
+    let record = critique_of(state, &scene.id);
+    let Some(open) = critique_standing(state, doc, scene, revision) else {
+        if scene.duration >= CRITIQUE_UNDER && record.rounds.is_empty() && real_edit(state, doc) {
+            return Some((
+                "critique",
+                format!(
+                    "{name} has had no critic round: a fresh critic reads it before the final render."
+                ),
+            ));
+        }
+        let bar = bar_of(state)?;
+        let latest = record.last.or_else(|| record.rounds.last().cloned())?;
+        let compared = latest["lines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|l| l["level"] == "BAR" || l["bar"] == true);
+        if compared {
+            return None;
+        }
+        return Some((
+            "bar",
+            format!(
+                "{name}: rev {}'s critic did not compare it with the bar (rev {} of {}): a final render needs a BAR better line.",
+                js(&latest["rev"]),
+                js(&bar["rev"]),
+                js(&bar["of"])
+            ),
+        ));
+    };
+    let rev = record
+        .last
+        .or_else(|| record.rounds.last().cloned())
+        .map(|l| js(&l["rev"]))
+        .unwrap_or_default();
+    let listed: Vec<String> = open.iter().take(3).map(line_text).collect();
+    Some((
+        "critique",
+        format!(
+            "{name}: rev {rev}'s critic found {}: {}{}",
+            plural(open.len(), "P0 line"),
+            listed.join(" | "),
+            if open.len() > 3 { " | ..." } else { "" }
+        ),
+    ))
+}
+
+/// The latest round's P0 and ask lines about something deleted since, for the final render's
+/// receipt: "critic P0 t=4.6 from rev 12 dropped (Scarf is deleted)" (staleCriticNotes).
+pub(crate) fn stale_critic_notes(state: &AgentState, scene: &Scene) -> Vec<String> {
+    let record = critique_of(state, &scene.id);
+    let Some(latest) = record.last.or_else(|| record.rounds.last().cloned()) else {
+        return Vec::new();
+    };
+    latest["lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|l| blocks_render(l) || l["ask"] == true)
+        .filter_map(|l| {
+            let why = stale_reason(l, scene)?;
+            Some(format!(
+                "critic {} t={} from rev {} dropped ({why})",
+                js(&l["level"]),
+                js(&l["at"]),
+                js(&latest["rev"])
+            ))
+        })
+        .take(3)
+        .collect()
+}
+
 /// The direction a critic judges by: the idea, the story spine and style bible, else the brief.
 fn critique_direction(state: &AgentState) -> (Vec<String>, Vec<Value>) {
     let style = style_of(state);
@@ -1503,5 +1604,60 @@ mod tests {
                 .expect("none")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_final_render_names_the_open_viewer_and_critic_passes() {
+        let mut doc = kino_schema::create_document();
+        doc.scenes[0].duration = 20.0;
+        let mut shot = kino_schema::create_layer_with_id(LayerType::Video, "shot");
+        shot.name = "Shot".to_string();
+        shot.src = "media/shot.mp4".to_string();
+        doc.scenes[0].layers.push(shot);
+        let scene = doc.scenes[0].clone();
+        let mut state = AgentState::default();
+        let codes = assign_codes(&state.codes, &doc, &Default::default());
+        let name = crate::refs::ref_name(&scene.id, &codes);
+        let viewer = crate::viewer::viewer_open(&state, &doc, &scene, 4, &codes).expect("viewer");
+        assert!(
+            viewer.starts_with(&format!(
+                "{name}: no viewer report yet. A final render needs"
+            )),
+            "{viewer}"
+        );
+        // The latest round's P0 about a picture still there is open; one about a deleted picture
+        // is dropped on the receipt.
+        let line = |at: f64, id: &str, shot: &str| {
+            json!({ "level": "P0", "at": at, "where": "title", "problem": "lost", "change": "hold it",
+                    "keep": "the cut", "shots": [{ "id": id, "name": shot }] })
+        };
+        let sid = scene.id.clone();
+        state.extra.insert(
+            "critique".to_string(),
+            json!({ sid: { "rounds": [{ "rev": 3, "lines": [line(2.0, "shot", "Shot"), line(3.0, "gone", "Scarf")] }] } }),
+        );
+        assert_eq!(
+            critique_open(&state, &doc, &scene, 4, &codes),
+            Some((
+                "critique",
+                format!(
+                    "{name}: rev 3's critic found 1 P0 line: P0 t=2 · title · lost → hold it · the cut"
+                )
+            ))
+        );
+        assert_eq!(
+            stale_critic_notes(&state, &scene),
+            vec!["critic P0 t=3 from rev 3 dropped (Scarf is deleted)".to_string()]
+        );
+        // With the bar set, a round that never compared with it asks for a BAR line.
+        state.extra.get_mut("critique").expect("critique")[&scene.id]["rounds"][0]["lines"] =
+            json!([]);
+        state.extra.insert(
+            "verdicts".to_string(),
+            json!([{ "of": "other", "rev": 7, "best": true }]),
+        );
+        let (kind, words) = critique_open(&state, &doc, &scene, 4, &codes).expect("bar");
+        assert_eq!(kind, "bar");
+        assert!(words.contains("rev 3's critic did not compare it with the bar (rev 7 of other)"));
     }
 }
