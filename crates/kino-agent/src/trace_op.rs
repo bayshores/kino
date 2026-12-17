@@ -288,7 +288,7 @@ fn options(op: &Value, scale: f64) -> Result<TraceOptions, String> {
 /// Runs one prepared trace_image op on `doc`.
 pub async fn apply(media_root: &Path, doc: &Document, op: &Value) -> Result<Reached, String> {
     if op.get("lines").and_then(Value::as_bool) == Some(true) {
-        return Err("trace_image lines:true is not in this app yet: it draws inside the subject's cut-out, which the native app cannot make. Trace a still with colors and as:\"outline\" instead. Nothing was changed.".into());
+        return Err("trace_image lines:true is not in this app yet: the native app has no line-art tracer (the ink lines drawn inside a subject's cut-out). Trace a still with colors and as:\"outline\" instead. Nothing was changed.".into());
     }
     if op.get("layerId").is_none() && op.get("media").is_none() && op.get("src").is_none() {
         return Err(

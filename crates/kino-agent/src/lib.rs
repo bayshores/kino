@@ -15,6 +15,8 @@ mod color_match;
 pub mod connections;
 pub mod crew;
 mod critique;
+mod cutout_matte;
+mod cutout_op;
 mod doc_ops;
 pub mod edit;
 pub mod frame_op;
@@ -1005,7 +1007,7 @@ mod tests {
         let pid = create_sample_project(&svc, "Missing").await;
         let refused = edit_call(
             &svc,
-            json!({ "project": pid, "ops": [{ "op": "cut_out", "layer": "walk" }] }),
+            json!({ "project": pid, "ops": [{ "op": "borrow_rhythm", "from": "ref" }] }),
         )
         .await;
         assert!(!refused.ok);
@@ -1704,8 +1706,15 @@ done
                 "{}",
                 steadied.text
             );
+            let cut = edit(json!([{ "op": "cut_out", "layer": "Walk" }])).await;
+            assert!(
+                !cut.ok && cut.text.contains("kino-cutout helper"),
+                "{}",
+                cut.text
+            );
             return;
         }
+        Box::pin(cut_out_body(&ws, svc, clips)).await;
         assert!(
             tracked.ok && tracked.text.contains("frames at 30 fps"),
             "{}",
@@ -1754,6 +1763,129 @@ done
             let plays = walk_layer.map(|l| l.src.as_str());
             assert!(plays.is_some_and(|src| src != walk_src), "{plays:?}");
         }
+    }
+
+    /// cut_out with the helper: a red square on navy, as a picture and as a clip. The picture's
+    /// subject and matte become PNGs; the clip's subject a WebM whose copy sits above the text
+    /// that behind names, and a later op of the same edit names the new layer.
+    async fn cut_out_body(ws: &TempWorkspace, svc: &AgentService, clips: &str) {
+        let edit = |ops: Value| {
+            let input = json!({ "project": clips, "ops": ops });
+            async move {
+                svc.call(ToolVerb::Edit, input, CallerContext::for_channel("test"))
+                    .await
+                    .expect("edit")
+            }
+        };
+        let square = "drawbox=x=100:y=60:w=60:h=60:color=0xe61919:t=fill";
+        let card = ws.dir.join("card.png");
+        let boxed = ws.dir.join("box.mp4");
+        for (input, extra, file) in [
+            (
+                "color=c=0x19285a:s=320x180:d=1",
+                vec!["-frames:v", "1"],
+                &card,
+            ),
+            (
+                "color=c=0x19285a:s=320x180:r=10:d=1",
+                vec!["-pix_fmt", "yuv420p"],
+                &boxed,
+            ),
+        ] {
+            let made = std::process::Command::new("ffmpeg")
+                .args([
+                    "-v", "error", "-y", "-f", "lavfi", "-i", input, "-vf", square,
+                ])
+                .args(extra)
+                .arg(file)
+                .status();
+            assert!(made.is_ok_and(|s| s.success()), "ffmpeg made {file:?}");
+        }
+        let mut srcs = Vec::new();
+        for file in [&card, &boxed] {
+            let import = json!({ "action": "import", "file": file, "project": clips });
+            let imported = svc
+                .call(
+                    ToolVerb::Project,
+                    import,
+                    CallerContext::for_channel("test"),
+                )
+                .await
+                .expect("import");
+            srcs.push(
+                imported.data["media"]["src"]
+                    .as_str()
+                    .expect("src")
+                    .to_string(),
+            );
+        }
+        let added = edit(json!([
+            { "op": "add_layer", "layerType": "image", "name": "Card",
+              "properties": { "src": srcs[0], "x": 0, "y": 0, "width": 640, "height": 360 } },
+            { "op": "add_layer", "layerType": "video", "name": "Box",
+              "properties": { "src": srcs[1], "x": 640, "y": 0, "width": 640, "height": 360 } },
+            { "op": "add_layer", "layerType": "text", "name": "Title",
+              "properties": { "text": "Behind", "x": 700, "y": 100, "width": 400, "height": 120 } },
+        ]))
+        .await;
+        assert!(added.ok, "{}", added.text);
+        let picture = edit(json!([
+            { "op": "cut_out", "layer": "Card" },
+            { "op": "cut_out", "layer": "Card", "output": "matte", "invert": true },
+        ]))
+        .await;
+        assert!(
+            picture.ok && picture.text.contains("card (subject).png"),
+            "{}",
+            picture.text
+        );
+        assert!(
+            picture.text.contains("card (matte).png"),
+            "{}",
+            picture.text
+        );
+        let clip = edit(json!([
+            { "op": "cut_out", "layer": "Box", "behind": "Title" },
+            { "op": "update_layer", "layer": "Box-subject", "properties": { "opacity": 0.9 } },
+        ]))
+        .await;
+        assert!(
+            clip.ok && clip.text.contains("box (subject).webm") && clip.text.contains("10 frames"),
+            "{}",
+            clip.text
+        );
+        let again = edit(json!([{ "op": "cut_out", "layer": "Box", "name": "Box again" }])).await;
+        assert!(again.ok && again.text.contains("cached"), "{}", again.text);
+        let found = svc.store().get_project(clips).await.expect("read");
+        let document = found.expect("project").document;
+        let layers = &document.scenes[0].layers;
+        let at = |name: &str| layers.iter().position(|l| l.name == name);
+        let subject = &layers[at("Box-subject").expect("the clip's cut-out")];
+        assert_eq!(
+            subject.extra.get("cutoutOf"),
+            Some(&json!(layers[at("Box").unwrap()].id))
+        );
+        assert_eq!(subject.opacity, 0.9);
+        assert!(subject.src.ends_with(".webm") && subject.allow_overlap == Some(true));
+        // The square fills the middle of the frame: x 100-160 of 320, y 60-120 of 180.
+        let share = subject
+            .extra
+            .get("subjectBox")
+            .and_then(Value::as_array)
+            .expect("box");
+        let share: Vec<f64> = share.iter().filter_map(Value::as_f64).collect();
+        assert!(
+            (share[0] - 0.3125).abs() < 0.03 && (share[3] - 0.667).abs() < 0.03,
+            "{share:?}"
+        );
+        // Box, then the text, then its cut-out: the text is behind the subject.
+        assert!(
+            at("Box") < at("Title") && at("Title") < at("Box-subject"),
+            "{layers:?}"
+        );
+        let card_cut = &layers[at("Card-subject").expect("the picture's cut-out")];
+        assert!(card_cut.src.ends_with(".png") && at("Card") < at("Card-subject"));
+        assert!(at("Card-matte").is_some());
     }
 
     #[test]

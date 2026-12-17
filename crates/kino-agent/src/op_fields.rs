@@ -207,13 +207,10 @@ const NOT_HERE_YET: &[(&str, &str)] = &[];
 
 /// Ops that need analysis or a model the native app does not have. They are refused in plain
 /// words instead of being called unknown (or, worse, faked).
-const NOT_IN_APP: &[(&str, &str)] = &[
-    ("cut_out", "finding and cutting out a subject from footage"),
-    (
-        "borrow_rhythm",
-        "a reference's measured cut list and section pace (inspire here keeps no measurements)",
-    ),
-];
+const NOT_IN_APP: &[(&str, &str)] = &[(
+    "borrow_rhythm",
+    "a reference's measured cut list and section pace (inspire here keeps no measurements)",
+)];
 
 /// The plain refusal for an op this app cannot do yet, or `None` when it is not one of them.
 pub fn not_in_app_message(op_type: &str) -> Option<String> {
