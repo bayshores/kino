@@ -4,8 +4,10 @@
 //!
 //! [`gather`] reads them once per call from what the native app already stores (media records,
 //! the agent state, the document, house memory). It never runs a new analysis and never writes.
-//! A fact the native app does not store (spoken words, people, song bands, burned-in text, saved
-//! references) is left out, so the rules that need it stay quiet instead of guessing.
+//! The project's saved references count when their record was measured (a scanned file), as the
+//! original counts only fingerprinted ones. A fact the native app does not store (spoken words,
+//! people, song bands, burned-in text, labeled reference moments) is left out, so the rules that
+//! need it stay quiet instead of guessing.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -50,6 +52,8 @@ pub struct CheckFacts {
     pub media_names: BTreeMap<String, String>,
     pub media_holds: BTreeMap<String, MediaHolds>,
     pub source_shots: BTreeMap<String, Vec<SourceShotSpan>>,
+    /// The project's saved references that were measured, in save order (`savedRefIds`).
+    pub saved_ref_ids: Vec<String>,
     /// Other projects' house memory. Not serialized: only its stamps count in the fingerprint.
     #[serde(skip)]
     pub house: Vec<HouseMemoryRecord>,
@@ -113,6 +117,8 @@ impl CheckFacts {
         ctx.media_holds = self.media_holds.clone().into_iter().collect();
         ctx.source_shots = self.source_shots.clone().into_iter().collect();
         ctx.house = self.house.iter().filter_map(house_entry).collect();
+        ctx.saved_ref_ids = self.saved_ref_ids.clone();
+        ctx.saved_ref_count = self.saved_ref_ids.len();
     }
 }
 
@@ -156,6 +162,16 @@ pub fn gather(
             video: scene.duration,
         });
     add_media_facts(svc, doc, &mut facts);
+    // One small record file per saved reference; an unmeasured one (a link this app did not
+    // download, a file that did not scan) is not counted.
+    let data_dir = &svc.config().data_dir;
+    facts.saved_ref_ids = crate::references::saved_refs(state)
+        .saved
+        .into_iter()
+        .filter(|id| {
+            crate::references::read_record(data_dir, id).is_some_and(|record| record.duration > 0.0)
+        })
+        .collect();
     facts.house = svc.house().others(project_id, Some(&doc.name));
     facts
 }

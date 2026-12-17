@@ -3861,10 +3861,12 @@ version = "0.2.0"
 dependencies = [
  "kino-anim",
  "kino-audio-plan",
+ "kino-blocks",
  "kino-geom",
  "kino-schema",
  "kino-text",
  "rayon",
+ "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

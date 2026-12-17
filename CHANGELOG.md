@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native `check` flags a text in one of kino's own fonts (the treatment and kind pairs, the looks' fonts, Noto Serif) once the project has a measured saved reference, unless a style line at a saved reference's moment, the person's own style fonts or their words (not after a "no") chose it, with the original's message and fix; before, `default_font` read only the common default fonts and matched names inside other words.
 - Native `frame_shot {layer | layers}` frames a hand-placed video as the original does: it reads the file's size and burned-in marks from its media record and the faces from its saved people scan, crops on the marked subject, the face or the saliency box (or makes a card over a blurred copy), and says in the receipt when a mark still shows (with the shift and soft-cover edits), when no faces were measured and when animations still move the old box.
 - Native `compose {footage}` frames shots on subjects marked on the clip's layers and on a saved people scan (where the eye goes), as the original does; a tall-frame footage edit with a card over its blurred copy now builds (its group's name is its ID).
 - Native `look board` page 1 says the board's pace beside the references, the song's beats after its drop, what plays on the song's and story's cues and the Move Bank's picks for them; its row lines wrap and say how many more lines the text has. Song sections follow how the song plays (`song_sections_played`).

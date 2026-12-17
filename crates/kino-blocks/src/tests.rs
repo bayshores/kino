@@ -319,8 +319,11 @@ fn creative_deck_style_board_measure_cut_facts_and_source_view() {
         direction_lock("warm editorial serif story").family,
         "editorial"
     );
-    assert_eq!(edit_kind("metrics dashboard chart"), "data");
-    assert_eq!(kind_faces("editorial").0, "Noto Serif");
+    assert_eq!(edit_kind("a lyric video cut to the beat"), Some("lyric"));
+    assert_eq!(edit_kind("metrics dashboard chart"), None);
+    // seedOf("") is 0x811c9dc5, odd: the second pair.
+    assert_eq!(kind_faces("product", "").unwrap().1.display.family, "Syne");
+    assert!(kind_faces("editorial", "").is_none());
     let words = ask_words("Make a fast kinetic promo with clean typography");
     let matches = ask_matches(
         "Make a fast kinetic promo with clean typography",

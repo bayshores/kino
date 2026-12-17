@@ -1100,6 +1100,9 @@ pub struct SeenRefMoment {
     pub kinds: Vec<String>,
     #[serde(default)]
     pub label: Option<String>,
+    /// The words the agent saved with the moment (`seen.words`, library inspire seen).
+    #[serde(default)]
+    pub words: Option<String>,
 }
 
 /// Saved reference metadata (`ctx.seenRefs`, `ctx.rangeRefs`, `ctx.references`, `ctx.closeRefs`).

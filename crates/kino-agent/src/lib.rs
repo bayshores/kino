@@ -5361,6 +5361,69 @@ done
     }
 
     #[tokio::test]
+    async fn check_names_kino_own_fonts_once_a_measured_reference_is_saved() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("check-own-fonts");
+        let svc = ws.service();
+        let mut doc = create_document();
+        let mut title = kino_schema::create_layer(kino_schema::LayerType::Text);
+        title.name = "Title".to_string();
+        title.text = "Night drive".to_string();
+        title.font_family = "Syne".to_string();
+        (title.width, title.height, title.font_size) = (900.0, 140.0, 96.0);
+        doc.scenes[0].layers.push(title);
+        let pid = svc
+            .store()
+            .create_project(doc, None)
+            .await
+            .expect("create project")
+            .document
+            .id;
+        let own_font = |findings: &Value| {
+            findings["findings"]
+                .as_array()
+                .expect("findings")
+                .iter()
+                .filter(|f| f["rule"] == "default_font")
+                .filter_map(|f| f["message"].as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        };
+        let check = || async {
+            let resp = svc
+                .call(
+                    ToolVerb::Check,
+                    json!({ "project": pid }),
+                    CallerContext::for_channel("test"),
+                )
+                .await
+                .expect("check");
+            resp.data
+        };
+        // A saved link this app did not measure counts as no reference: Syne is not flagged.
+        svc.agent_state()
+            .update(&pid, |state| {
+                state
+                    .extra
+                    .insert("references".into(), json!({ "saved": ["r1"] }));
+            })
+            .await
+            .expect("saved references");
+        let records = ws.dir.join("inspire/records");
+        std::fs::create_dir_all(&records).expect("records dir");
+        let record = |duration: f64| json!({ "id": "r1", "title": "Opener", "channel": "local file", "duration": duration });
+        std::fs::write(records.join("r1.json"), record(0.0).to_string()).expect("record");
+        assert!(own_font(&check().await).is_empty());
+        // Once measured, kino's own family that no reference moment chose is named.
+        std::fs::write(records.join("r1.json"), record(12.0).to_string()).expect("record");
+        assert_eq!(
+            own_font(&check().await),
+            [
+                "1 text layer (\"Title\") uses Syne from kino's own fonts; no reference or your words chose it."
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn frame_shot_frames_a_video_from_its_media_record_and_burned_marks() {
         let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("frame-shot");

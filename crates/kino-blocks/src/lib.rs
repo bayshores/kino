@@ -60,13 +60,13 @@ pub enum BlocksError {
 }
 
 pub use creative::{
-    BeatCutFacts, DirectionLock, PaceFacts, SceneShot, ShotMeasure, ShotMeasureInput,
-    SignatureRanges, StyleContext, SubjectRoom, ask_line, ask_matches, ask_words, beat_line,
-    board_picks, crop_on_source, cut_facts, cut_lines, cuts_on_beats, direction_lock, edit_kind,
-    frame_level, inside_share, is_portrait, kind_faces, names_family, pace_facts, pace_line,
-    picks_for, plan_around, plan_follow, scene_shots, shot_kinds, shot_measures, shot_roles,
-    shot_tiles, signature_ranges, style_context, style_line, subject_box, subject_on_scene,
-    subject_room,
+    BeatCutFacts, DirectionLock, KIND_FACES, KindEntry, KindFace, KindPair, PaceFacts, SceneShot,
+    ShotMeasure, ShotMeasureInput, SignatureRanges, StyleContext, SubjectRoom, ask_line,
+    ask_matches, ask_words, beat_line, board_picks, crop_on_source, cut_facts, cut_lines,
+    cuts_on_beats, direction_lock, edit_kind, frame_level, inside_share, is_portrait, kind_faces,
+    kind_families, names_family, pace_facts, pace_line, picks_for, plan_around, plan_follow,
+    scene_shots, shot_kinds, shot_measures, shot_roles, shot_tiles, signature_ranges,
+    style_context, style_line, subject_box, subject_on_scene, subject_room,
 };
 pub use deck::{
     DealOptions, DealtDeck, DeckUsage, LOUD_TAGS, MADE_CARDS, PLAIN_TAGS, TECHNIQUES,

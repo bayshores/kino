@@ -4,6 +4,7 @@
 //! `neon_on_dark`, `pure_frame`, `gradient_banding`, `text_load`, `word_load`, `placeholder_text`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::OnceLock;
 
 use kino_audio_plan::captions::placeholders_in;
 use kino_schema::{Paint, VideoType};
@@ -16,7 +17,10 @@ use crate::check_view::{
 };
 use crate::rules::layout::safe_rect;
 use crate::techniques::covered_at;
-use crate::types::{CheckContext, Finding, FixSpec, Rect, SampleRun, Severity, quote_text};
+use crate::types::{
+    CheckContext, Finding, FixSpec, Rect, ReferenceSpec, SampleRun, SeenRefMoment, Severity,
+    quote_text,
+};
 
 const CHARS_PER_SEC: f64 = 20.0;
 const MIN_READ_SEC: f64 = 20.0 / 30.0;
@@ -841,58 +845,300 @@ pub fn off_brand_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
     findings
 }
 
-fn chosen_families(ctx: &CheckContext<'_>) -> HashSet<String> {
-    let mut chosen: HashSet<String> = ctx.brand_fonts.iter().map(|f| family_key(f)).collect();
-    if let Some(style) = &ctx.style {
-        for v in style.fonts.values() {
-            if let Some(s) = v.as_str() {
-                chosen.insert(family_key(s));
-            } else if let Some(s) = v.get("family").and_then(|x| x.as_str()) {
-                chosen.insert(family_key(s));
+/// The words of a negation (`NEGATED` in `engine/styleSpec.js`; `\b` is an ASCII word boundary).
+fn negated() -> &'static regex::Regex {
+    static NEGATED: OnceLock<regex::Regex> = OnceLock::new();
+    NEGATED.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)(?-u:\b)(no|not|never|avoid|avoids|don'?t|doesn'?t|without|nothing)(?-u:\b)",
+        )
+        .expect("negations compile")
+    })
+}
+
+fn family_pattern(family: &str) -> regex::Regex {
+    regex::Regex::new(&format!(
+        "(^|[^a-z]){}([^a-z]|$)",
+        regex::escape(&family.to_lowercase())
+    ))
+    .expect("family pattern compiles")
+}
+
+/// The families check searches a choice for (`[...DEFAULT_FONTS, ...KINO_OWN]`), lowercased, with
+/// their patterns built once.
+fn searched_families() -> &'static [(String, regex::Regex)] {
+    static SEARCHED: OnceLock<Vec<(String, regex::Regex)>> = OnceLock::new();
+    SEARCHED.get_or_init(|| {
+        let mut out: Vec<(String, regex::Regex)> = Vec::new();
+        for family in DEFAULT_FONTS
+            .iter()
+            .map(|f| f.to_string())
+            .chain(kino_own().iter().cloned())
+        {
+            if !out.iter().any(|(f, _)| *f == family) {
+                let pattern = family_pattern(&family);
+                out.push((family, pattern));
             }
         }
-        for line in &style.reference_lines {
-            let low = line.text.to_ascii_lowercase();
-            for &df in DEFAULT_FONTS {
-                if low.contains(df) {
-                    chosen.insert(df.to_string());
-                }
-            }
-        }
-        if let Some(t) = &style.r#type {
-            let low = t.to_ascii_lowercase();
-            for &df in DEFAULT_FONTS {
-                if low.contains(df) {
-                    chosen.insert(df.to_string());
-                }
+        out
+    })
+}
+
+/// kino's own families, lowercased (`KINO_OWN`: the treatment and kind pairs, the looks' fonts and
+/// the bundled serif). One of these is kino's pick unless a reference's moment or the brief chose it.
+pub fn kino_own() -> &'static [String] {
+    static OWN: OnceLock<Vec<String>> = OnceLock::new();
+    OWN.get_or_init(|| {
+        kino_blocks::footage_plan::treatments::kino_own_families()
+            .into_iter()
+            .map(|family| family.to_lowercase())
+            .collect()
+    })
+}
+
+fn names_with(lower: &str, pattern: &regex::Regex) -> bool {
+    // Like the JS exec loop: a match takes its trailing letter boundary, so the next match starts after it.
+    pattern.captures_iter(lower).any(|found| {
+        let end = found.get(1).map_or(0, |m| m.end());
+        let clause = lower[..end]
+            .rsplit(['.', '!', '?', ';', ',', '\n'])
+            .next()
+            .unwrap_or("");
+        !negated().is_match(clause)
+    })
+}
+
+/// True when `text` names the font `family` somewhere not after a no, not, never or avoid in its
+/// clause (`namesFamily` in `engine/styleSpec.js`): "no Space Mono" and "heavy condensed, not Space
+/// Mono" do not name it; "use Anton, not Mono" names Anton.
+pub fn names_family(text: &str, family: &str) -> bool {
+    names_with(&text.to_lowercase(), &family_pattern(family))
+}
+
+/// The families a choice names (`chosenFamilies`): the spec's font per role, and a family a line
+/// that points at a reference moment, the spec's type direction or the person's words name. The
+/// person's "never" field and a negated mention name nothing. `strict` (kino's own families): a line
+/// counts only when its ref is one of the project's saved references, and the spec's fonts only when
+/// they are the person's own (an agent's guessed fonts choose nothing).
+fn chosen_families(ctx: &CheckContext<'_>, strict: bool) -> HashSet<String> {
+    let mut chosen: HashSet<String> = HashSet::new();
+    let style = ctx.style.as_ref();
+    if let Some(style) = style
+        && (!strict || style.fonts_backed)
+    {
+        for face in style.fonts.values() {
+            let family = match face {
+                serde_json::Value::String(s) => family_key(s),
+                other => family_key(other.get("family").and_then(|x| x.as_str()).unwrap_or("")),
+            };
+            if !family.is_empty() {
+                chosen.insert(family);
             }
         }
     }
-    for ask in &ctx.asks {
-        if ask.field == "never" {
-            continue;
-        }
-        let low = ask.text.to_ascii_lowercase();
-        for &df in DEFAULT_FONTS {
-            if low.contains(df) {
-                chosen.insert(df.to_string());
+    let saved: HashSet<&str> = ctx.saved_ref_ids.iter().map(String::as_str).collect();
+    let mut said: Vec<String> = Vec::new();
+    if let Some(style) = style {
+        for line in &style.reference_lines {
+            let reference = line.r#ref.as_deref().unwrap_or("null");
+            if !strict || saved.contains(reference.trim().split('@').next().unwrap_or("")) {
+                said.push(line.text.to_lowercase());
             }
+        }
+        said.push(style.r#type.as_deref().unwrap_or("").to_lowercase());
+    }
+    for ask in ctx.asks.iter().filter(|ask| ask.field != "never") {
+        said.push(ask.text.to_lowercase());
+    }
+    for (family, pattern) in searched_families() {
+        if said.iter().any(|text| names_with(text, pattern)) {
+            chosen.insert(family.clone());
         }
     }
     chosen
 }
 
-/// `default_font`: common default font that no reference, style spec, or brand chose (`rules/look.js`).
-pub fn default_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
-    let chosen = chosen_families(ctx);
-    let mut by_fam: BTreeMap<String, Vec<&ViewItem>> = BTreeMap::new();
-    for item in view.reading_texts() {
-        let fam = family_key(item.font_family.as_deref().unwrap_or("Inter"));
-        if DEFAULT_FONTS.contains(&fam.as_str()) && !chosen.contains(&fam) {
-            by_fam.entry(fam).or_default().push(item);
+/// The words of the first type label saved on a reference (`typeLabelWords`): the first five
+/// words of the earliest moment labeled type that has words, else "".
+fn type_label_words(refs: &[ReferenceSpec]) -> String {
+    for reference in refs {
+        let mut seen: Vec<&SeenRefMoment> = reference.seen.iter().collect();
+        seen.sort_by(|a, b| a.at.total_cmp(&b.at));
+        if let Some(words) = seen
+            .into_iter()
+            .filter(|moment| moment.kinds.iter().any(|kind| kind == "type"))
+            .map(|moment| label_words(moment.words.as_deref().unwrap_or("")))
+            .find(|words| !words.is_empty())
+        {
+            return words;
         }
     }
-    by_fam.into_values().map(|items| {
+    String::new()
+}
+
+/// `plainWords` of `referenceKinds.js`: letters, digits, spaces, apostrophes and hyphens, the
+/// first five words.
+fn label_words(words: &str) -> String {
+    let kept: String = words
+        .chars()
+        .map(|c| {
+            if c.is_alphabetic() || c.is_numeric() || c.is_whitespace() || c == '\'' || c == '-' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    kept.split_whitespace()
+        .take(5)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The first moment a saved reference labeled type, `(id, at)` (`typedMoment`): default_font's fix
+/// points at it, and unchosen_font stays quiet for it.
+fn typed_moment<'c>(ctx: &'c CheckContext<'_>) -> Option<(&'c str, f64)> {
+    let mut first: Option<(&str, f64)> = None;
+    for reference in &ctx.seen_refs {
+        for moment in &reference.seen {
+            if moment.kinds.iter().any(|kind| kind == "type")
+                && first.is_none_or(|(_, at)| moment.at < at)
+            {
+                first = Some((reference.id.as_str(), moment.at));
+            }
+        }
+    }
+    first
+}
+
+/// A number as JS writes it in a template (`${1.5}` is 1.5, `${2}` is 2).
+fn js_number(value: f64) -> String {
+    serde_json::Number::from_f64(value)
+        .map(|n| {
+            let text = n.to_string();
+            text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
+        })
+        .unwrap_or_else(|| "null".to_string())
+}
+
+fn by_family<'v>(
+    items: impl Iterator<Item = &'v ViewItem>,
+    mut keep: impl FnMut(&str, &ViewItem) -> bool,
+) -> Vec<(String, Vec<&'v ViewItem>)> {
+    let mut groups: Vec<(String, Vec<&'v ViewItem>)> = Vec::new();
+    for item in items {
+        let family = family_key(item.font_family.as_deref().unwrap_or("Inter"));
+        if !keep(&family, item) {
+            continue;
+        }
+        match groups.iter_mut().find(|(f, _)| *f == family) {
+            Some((_, group)) => group.push(item),
+            None => groups.push((family, vec![item])),
+        }
+    }
+    groups
+}
+
+/// `default_font`: a common default font that no reference, style spec or brand chose, or one of
+/// kino's own families that no saved reference's moment or the person's words chose (`rules/look.js`).
+pub fn default_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    // The fonts search is filled with the words of the first type label the agent saved on a reference.
+    let type_words = type_label_words(&ctx.seen_refs);
+    let search = (!type_words.is_empty()).then(|| json!(type_words).to_string());
+    let mut named = chosen_families(ctx, false);
+    named.extend(ctx.brand_fonts.iter().map(|f| family_key(f)));
+    let chosen = chosen_families(ctx, true);
+    let with_refs = ctx.saved_ref_count > 0;
+    let own_list = kino_own();
+    let is_own = |family: &str| own_list.iter().any(|f| f == family);
+    let is_default = |family: &str| DEFAULT_FONTS.contains(&family);
+    let groups = by_family(view.reading_texts().into_iter(), |family, _| {
+        // A common default font is chosen by the brand too; one of kino's own families (pairs,
+        // looks, the bundled serif) only by a reference or the person, and only matters once the
+        // project saved references.
+        let own = is_own(family) && !is_default(family) && with_refs;
+        let skip = if own {
+            chosen.contains(family)
+        } else {
+            !is_default(family) || named.contains(family)
+        };
+        !skip
+    });
+    let typed = typed_moment(ctx);
+    groups
+        .into_iter()
+        .map(|(family, items)| {
+            let n = items.len();
+            let name = items[0].font_family.as_deref().unwrap_or("Inter");
+            let names = items
+                .iter()
+                .take(3)
+                .map(|i| ctx.format_item_name(Some(&i.name)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let list = format!(
+                "{n} text layer{} ({names}) use{} {name}",
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "s" } else { "" }
+            );
+            let own = is_own(&family) && with_refs;
+            // With a saved reference, the fonts like call measures its lettering: at the moment
+            // labeled type when there is one.
+            let like = match typed {
+                Some((id, at)) => format!(
+                    " library {{topic:\"fonts\", like:\"{id}\", t:{}, region:[x,y,w,h]}} ranks faces by the lettering there.",
+                    js_number(at)
+                ),
+                None if with_refs => " library {topic:\"fonts\", like:\"<saved reference id>\", t:<seconds>, region:[x,y,w,h]} ranks faces by the lettering at that moment.".to_string(),
+                None => String::new(),
+            };
+            let message = if own {
+                format!("{list} from kino's own fonts; no reference or your words chose it.")
+            } else {
+                format!("{list}, a common default font that no reference, style spec or brand chose.")
+            };
+            let text = if own {
+                format!(
+                    "library {{topic:\"fonts\", search:{}}}, then set_font {{layerIds, family, weight}}; to keep {name}: notes {{action:\"brief\", fields:{{style:{{lines:[{{text:\"{name} titles\", ref:\"<saved reference id>\", at:<seconds>}}]}}}}}} (a line at a moment of a saved reference that shows it).{like}",
+                    search.as_deref().unwrap_or("\"<the type your reference strip shows, e.g. condensed bold sans>\"")
+                )
+            } else {
+                let lead = match &search {
+                    Some(search) => format!(
+                        "library {{topic:\"fonts\", search:{search}}} lists fonts like your references' type; then t"
+                    ),
+                    None => "T".to_string(),
+                };
+                format!(
+                    "{lead}ake the typeface from your references (notes brief: style fonts), or set {name} there if a reference or the brand chose it.{like}"
+                )
+            };
+            let call = search.as_ref().map(|_| {
+                json!({"tool": "library", "input": {"topic": "fonts", "search": type_words}})
+            });
+            Finding::new("default_font", Severity::Warn, message)
+                .with_item(&items[0].id)
+                .with_items(items.iter().map(|i| i.id.clone()).collect())
+                .with_measured(name, "a chosen font")
+                .with_fix(FixSpec::Hint { text, call })
+        })
+        .collect()
+}
+
+/// `unchosen_font`: advice for display text set in a default sans nothing chose (`rules/look.js`).
+pub fn unchosen_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    if typed_moment(ctx).is_some() {
+        return Vec::new();
+    }
+    let mut chosen = chosen_families(ctx, false);
+    chosen.extend(ctx.brand_fonts.iter().map(|f| family_key(f)));
+    let shorter = view.width.min(view.height);
+    let groups = by_family(view.reading_texts().into_iter(), |family, item| {
+        DEFAULT_FONTS.contains(&family)
+            && !chosen.contains(family)
+            && view.drawn_size(item) >= 0.06 * shorter
+    });
+    groups.into_iter().map(|(_, items)| {
             let name = items[0].font_family.as_deref().unwrap_or("Inter");
             let list = items
                 .iter()
@@ -900,47 +1146,11 @@ pub fn default_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 .map(|i| ctx.format_item_name(Some(&i.name)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            Finding::new(
-                "default_font",
-                Severity::Warn,
-                format!(
-                    "{} text layer(s) ({list}) use {name}, a common default font that no reference, style spec or brand chose.",
-                    items.len()
-                ),
-            )
-            .with_item(&items[0].id)
-            .with_items(items.iter().map(|i| i.id.clone()).collect())
-            .with_measured(name, "a chosen font")
-            .with_fix(FixSpec::hint(
-                "Pick a typeface from your references or set it in the brand kit or style spec.",
-            ))
-        })
-        .collect()
-}
-
-/// `unchosen_font`: advice for display text set in a default sans nothing chose (`rules/look.js`).
-pub fn unchosen_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
-    let chosen = chosen_families(ctx);
-    let shorter = view.width.min(view.height);
-    let mut by_fam: BTreeMap<String, Vec<&ViewItem>> = BTreeMap::new();
-    for item in view.reading_texts() {
-        let fam = family_key(item.font_family.as_deref().unwrap_or("Inter"));
-        if DEFAULT_FONTS.contains(&fam.as_str())
-            && !chosen.contains(&fam)
-            && view.drawn_size(item) >= 0.06 * shorter
-        {
-            by_fam.entry(fam).or_default().push(item);
-        }
-    }
-    by_fam.into_values().map(|items| {
-            let name = items[0].font_family.as_deref().unwrap_or("Inter");
+            let verb = if items.len() == 1 { "is" } else { "are" };
             Finding::new(
                 "unchosen_font",
                 Severity::Info,
-                format!(
-                    "{} is set in {name}, a default sans nothing in the brief chose.",
-                    ctx.format_item_name(Some(&items[0].name))
-                ),
+                format!("{list} {verb} set in {name}, a default sans nothing in the brief chose."),
             )
             .with_item(&items[0].id)
             .with_items(items.iter().map(|i| i.id.clone()).collect())

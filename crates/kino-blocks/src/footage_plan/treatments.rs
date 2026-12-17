@@ -106,6 +106,26 @@ pub fn kino_pair_families() -> Vec<&'static str> {
     families
 }
 
+/// Every family kino picks by itself, once each (`KINO_OWN_FAMILIES`): the treatment pairs, the
+/// kind pairs, the looks' fonts and Noto Serif (a word's face when nothing set one). check names a
+/// text in one of these as kino's own pick unless a reference's moment or the brief chose it.
+pub fn kino_own_families() -> Vec<&'static str> {
+    let mut families = kino_pair_families();
+    let looks = crate::scene::style::LOOKS
+        .iter()
+        .flat_map(|look| look.families());
+    for family in crate::creative::kind_families()
+        .into_iter()
+        .chain(looks)
+        .chain(["Noto Serif"])
+    {
+        if !families.contains(&family) {
+            families.push(family);
+        }
+    }
+    families
+}
+
 fn accents(name: &str) -> [&'static str; 3] {
     match name {
         "calm" => ["#E8D2A6", "#B9D3C2", "#D8B4A0"],

@@ -112,6 +112,13 @@ pub const LOOKS: [Look; 5] = [
     },
 ];
 
+impl Look {
+    /// The families of its fonts, headline then body (`look.fonts`).
+    pub fn families(&self) -> [&'static str; 2] {
+        [self.display.0, self.body.0]
+    }
+}
+
 /// The look a project gets when nothing names one: its seed picks among them.
 pub fn look_for_seed(seed: f64) -> &'static str {
     let seed = if seed.is_finite() {

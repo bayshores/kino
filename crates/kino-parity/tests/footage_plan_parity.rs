@@ -246,7 +246,8 @@ import { planEdit } from "./engine/footage/plan.js";
 import { cardLines, CARD_NAMES } from "./engine/footage/cards.js";
 import { PACE_NAMES } from "./engine/footage/pace.js";
 import { footageCues, footageOps } from "./engine/footage/ops.js";
-import { footageBrand, guessTreatment, treatmentFromPick, treatmentNamed, KINO_PAIR_FAMILIES } from "./engine/footage/treatments.js";
+import { footageBrand, guessTreatment, treatmentFromPick, treatmentNamed, KINO_PAIR_FAMILIES, KINO_OWN_FAMILIES } from "./engine/footage/treatments.js";
+import { editKind, kindFaces } from "./engine/typeKinds.js";
 import { suffixFootageOps } from "./backend/agent/blocks-helpers.mjs";
 let text = "";
 for await (const chunk of process.stdin) text += chunk;
@@ -263,8 +264,29 @@ const brands = input.brands.map(([name, seed, fonts]) => footageBrand(name, seed
 const named = input.words.map((word) => treatmentNamed(word));
 const picks = input.picks.map((pick) => treatmentFromPick(pick));
 const guesses = input.guesses.map((entry) => guessTreatment(entry));
-process.stdout.write(JSON.stringify({ edits, brands, named, picks, guesses, pairs: KINO_PAIR_FAMILIES, cardNames: CARD_NAMES, paceNames: PACE_NAMES }));
+process.stdout.write(JSON.stringify({ edits, brands, named, picks, guesses, pairs: KINO_PAIR_FAMILIES, own: KINO_OWN_FAMILIES,
+  kinds: input.kindWords.map((words) => editKind(words)), faces: input.kindFaces.map(([kind, id]) => kindFaces(kind, id)),
+  cardNames: CARD_NAMES, paceNames: PACE_NAMES }));
 "#;
+
+/// Brief words for `editKind`: each kind, a lyric video cut to a beat, and no kind.
+const KIND_WORDS: [&str; 7] = [
+    "A LYRIC video cut to the beat",
+    "podcast clips with subtitles",
+    "a car ad for the launch",
+    "phonk AMV, hype drop",
+    "a metrics dashboard",
+    "appetizer menu",
+    "",
+];
+/// Kinds and project ids for `kindFaces` (each seed parity, an unknown kind).
+const KIND_CASES: [[&str; 2]; 5] = [
+    ["music", "p1"],
+    ["lyric", "abc"],
+    ["captions", "proj-42"],
+    ["product", ""],
+    ["data", "p1"],
+];
 
 #[test]
 fn footage_ops_match_the_original() {
@@ -289,7 +311,8 @@ fn footage_ops_match_the_original() {
     ]);
     let js = eval_node_json_with_stdin(
         OPS_SCRIPT,
-        &json!({"plans": plans, "clips": clips, "brands": brands, "words": words, "picks": picks, "guesses": guesses}),
+        &json!({"plans": plans, "clips": clips, "brands": brands, "words": words, "picks": picks, "guesses": guesses,
+                "kindWords": KIND_WORDS, "kindFaces": KIND_CASES}),
     )
     .expect("node runs ops.js");
     let mut kinds = std::collections::HashSet::new();
@@ -375,6 +398,22 @@ fn footage_ops_match_the_original() {
         "pairs",
     )
     .unwrap();
+    let own = json!(treatments::kino_own_families());
+    assert_json_approx_eq(&own, &js["own"], 1e-9, "own").unwrap();
+    let native_kinds: Vec<Value> = KIND_WORDS
+        .iter()
+        .map(|w| json!(kino_blocks::edit_kind(w)))
+        .collect();
+    assert_json_approx_eq(&json!(native_kinds), &js["kinds"], 1e-9, "kinds").unwrap();
+    let native_faces: Vec<Value> = KIND_CASES
+        .iter()
+        .map(|[kind, id]| match kino_blocks::kind_faces(kind, id) {
+            Some((entry, pair)) => json!({"kind": entry.kind, "about": entry.about,
+                "display": pair.display, "caption": pair.caption, "why": pair.why}),
+            None => Value::Null,
+        })
+        .collect();
+    assert_json_approx_eq(&json!(native_faces), &js["faces"], 1e-9, "faces").unwrap();
     let names = json!({
         "cardNames": kino_blocks::footage_plan::cards::CARD_NAMES,
         "paceNames": kino_blocks::footage_plan::pace::PACE_NAMES,

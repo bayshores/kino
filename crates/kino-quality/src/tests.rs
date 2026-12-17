@@ -23,9 +23,9 @@ use crate::signatures::{
 };
 use crate::techniques::{TECHNIQUES, technique_counts, techniques_line, techniques_used};
 use crate::types::{
-    CheckContext, CheckOptions, Finding, FixSpec, HouseMemoryEntry, HouseMoment, MediaSize,
-    QualityError, ReferenceFingerprint, ReferenceSpec, ScriptIssue, Severity, StyleContext,
-    StyleSpineBeat,
+    AskItem, CheckContext, CheckOptions, Finding, FixSpec, HouseMemoryEntry, HouseMoment,
+    MediaSize, QualityError, ReferenceFingerprint, ReferenceSpec, ScriptIssue, SeenRefMoment,
+    Severity, StyleContext, StyleLine, StyleSpineBeat,
 };
 use crate::waivers::{stale_waivers, waiver_for};
 
@@ -708,6 +708,169 @@ fn data_rules_and_auto_fix_op_generation() {
     assert!(!sug.ops.is_empty());
     keep_layouts(&view, &mut fake_finding);
     assert!(fake_finding[0].fix.as_ref().unwrap().is_auto());
+}
+
+/// `default_font` on one text in `family` (`rules/look.js`): the findings' messages and hints.
+fn default_font_on(family: &str, ctx: &CheckContext<'_>) -> Vec<(String, String)> {
+    let (mut doc, mut scene) = make_doc_and_scene(4.0);
+    let mut title = make_text_layer("title", "Night drive", 200.0, 300.0, 96.0, 0.0, 4.0, 4.0);
+    title.font_family = family.to_string();
+    scene.layers = vec![title];
+    doc.scenes = vec![scene.clone()];
+    let opts = CheckOptions {
+        codes: Some(vec!["default_font".to_string()]),
+        ..CheckOptions::data_only()
+    };
+    let rep = check_scene(&doc, &scene, &opts, ctx).unwrap();
+    rep.findings
+        .iter()
+        .filter(|f| f.rule == "default_font")
+        .map(|f| match &f.fix {
+            Some(FixSpec::Hint { text, .. }) => (f.message.clone(), text.clone()),
+            _ => (f.message.clone(), String::new()),
+        })
+        .collect()
+}
+
+#[test]
+fn default_font_names_kino_own_fonts_once_references_are_saved() {
+    // No saved reference: one of kino's own families says nothing; a common default still does.
+    let mut ctx = CheckContext::new();
+    assert!(default_font_on("Syne", &ctx).is_empty());
+    let inter = default_font_on("Inter", &ctx);
+    assert_eq!(
+        inter[0].0,
+        "1 text layer (\"title\") uses Inter, a common default font that no reference, style spec or brand chose."
+    );
+    assert_eq!(
+        inter[0].1,
+        "Take the typeface from your references (notes brief: style fonts), or set Inter there if a reference or the brand chose it."
+    );
+    // A saved reference: kino's own family is named, with the fonts search and the like call.
+    ctx.saved_ref_ids = vec!["r1".to_string()];
+    ctx.saved_ref_count = 1;
+    let own = default_font_on("Syne", &ctx);
+    assert_eq!(
+        own[0].0,
+        "1 text layer (\"title\") uses Syne from kino's own fonts; no reference or your words chose it."
+    );
+    assert_eq!(
+        own[0].1,
+        "library {topic:\"fonts\", search:\"<the type your reference strip shows, e.g. condensed bold sans>\"}, then set_font {layerIds, family, weight}; to keep Syne: notes {action:\"brief\", fields:{style:{lines:[{text:\"Syne titles\", ref:\"<saved reference id>\", at:<seconds>}]}}} (a line at a moment of a saved reference that shows it). library {topic:\"fonts\", like:\"<saved reference id>\", t:<seconds>, region:[x,y,w,h]} ranks faces by the lettering at that moment."
+    );
+    // A face outside kino's own and the common defaults is never flagged.
+    assert!(default_font_on("Playfair Display", &ctx).is_empty());
+}
+
+#[test]
+fn default_font_counts_only_a_saved_reference_line_or_the_persons_fonts_for_kino_own() {
+    let line = |reference: &str| StyleLine {
+        text: "Syne titles, as in the opener".to_string(),
+        r#ref: Some(reference.to_string()),
+        at: Some(2.0),
+        tags: Vec::new(),
+    };
+    let mut ctx = CheckContext::new();
+    ctx.saved_ref_ids = vec!["r1".to_string()];
+    ctx.saved_ref_count = 1;
+    // A line at a reference that is not saved chooses nothing; one at a saved reference does.
+    ctx.style = Some(StyleContext {
+        reference_lines: vec![line("r2")],
+        ..Default::default()
+    });
+    assert_eq!(default_font_on("Syne", &ctx).len(), 1);
+    ctx.style = Some(StyleContext {
+        reference_lines: vec![line(" r1@12s")],
+        ..Default::default()
+    });
+    assert!(default_font_on("Syne", &ctx).is_empty());
+    // The spec's fonts choose only when they are the person's own (fontsBacked).
+    let fonts: BTreeMap<String, serde_json::Value> =
+        [("display".to_string(), json!({"family": "Syne"}))].into();
+    ctx.style = Some(StyleContext {
+        fonts: fonts.clone(),
+        ..Default::default()
+    });
+    assert_eq!(default_font_on("Syne", &ctx).len(), 1);
+    ctx.style = Some(StyleContext {
+        fonts,
+        fonts_backed: true,
+        ..Default::default()
+    });
+    assert!(default_font_on("Syne", &ctx).is_empty());
+    // The person's words name it unless they refuse it.
+    ctx.style = None;
+    ctx.asks = vec![AskItem {
+        field: "look_sound".to_string(),
+        text: "big type, not Syne".to_string(),
+        by: None,
+    }];
+    assert_eq!(default_font_on("Syne", &ctx).len(), 1);
+    ctx.asks[0].text = "Syne titles, not Inter".to_string();
+    assert!(default_font_on("Syne", &ctx).is_empty());
+    // namesFamily's own match steps: a match takes the comma after it, so the next "anton" is not seen.
+    use crate::rules::typography::names_family;
+    assert!(names_family("use Anton, not Mono", "Anton"));
+    assert!(!names_family(
+        "heavy condensed, not Space Mono",
+        "Space Mono"
+    ));
+    assert!(!names_family("no anton,anton", "Anton"));
+}
+
+#[test]
+fn default_font_fix_points_at_the_first_moment_labeled_type() {
+    let mut ctx = CheckContext::new();
+    ctx.saved_ref_ids = vec!["r1".to_string()];
+    ctx.saved_ref_count = 1;
+    let moment = |at: f64, words: &str| SeenRefMoment {
+        at,
+        kinds: vec!["type".to_string()],
+        label: None,
+        words: Some(words.to_string()),
+    };
+    ctx.seen_refs = vec![ReferenceSpec {
+        id: "r1".to_string(),
+        seen: vec![
+            moment(9.0, "thin serif"),
+            moment(2.5, "condensed, bold sans!"),
+        ],
+        ..Default::default()
+    }];
+    let (mut doc, mut scene) = make_doc_and_scene(4.0);
+    let mut title = make_text_layer("title", "Night drive", 200.0, 300.0, 96.0, 0.0, 4.0, 4.0);
+    title.font_family = "Inter".to_string();
+    scene.layers = vec![title];
+    doc.scenes = vec![scene.clone()];
+    let opts = CheckOptions {
+        codes: Some(vec!["default_font".to_string()]),
+        ..CheckOptions::data_only()
+    };
+    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    let Some(FixSpec::Hint { text, call }) = &rep.findings[0].fix else {
+        panic!("default_font gives a hint");
+    };
+    assert_eq!(
+        text,
+        "library {topic:\"fonts\", search:\"condensed bold sans\"}, then set_font {layerIds, family, weight}; to keep Inter: notes {action:\"brief\", fields:{style:{lines:[{text:\"Inter titles\", ref:\"<saved reference id>\", at:<seconds>}]}}} (a line at a moment of a saved reference that shows it). library {topic:\"fonts\", like:\"r1\", t:2.5, region:[x,y,w,h]} ranks faces by the lettering there."
+    );
+    assert_eq!(
+        call,
+        &Some(
+            json!({"tool": "library", "input": {"topic": "fonts", "search": "condensed bold sans"}})
+        )
+    );
+    // A moment of type to measure: unchosen_font stays quiet.
+    let opts = CheckOptions {
+        codes: Some(vec!["unchosen_font".to_string()]),
+        ..CheckOptions::data_only()
+    };
+    assert!(
+        check_scene(&doc, &scene, &opts, &ctx)
+            .unwrap()
+            .findings
+            .is_empty()
+    );
 }
 
 /// The same clip and numbers as the `damaged_clip` test in engine/qualityRules.test.js.
