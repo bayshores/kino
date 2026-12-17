@@ -335,14 +335,14 @@ pub(crate) fn follow_board_cuts(doc: &mut Document, scene_id: &str, moved: &[(f6
 
 /// What the shots must cover (`engine/board.js boardSpan`): the music layer's play range, else
 /// the whole main scene.
-struct Span {
-    start: f64,
-    end: f64,
+pub(crate) struct Span {
+    pub start: f64,
+    pub end: f64,
     music: Option<String>,
     length: f64,
 }
 
-fn board_span(doc: &Document, music: &str) -> Span {
+pub(crate) fn board_span(doc: &Document, music: &str) -> Span {
     let Some(scene) = main_scene(doc).map(|i| &doc.scenes[i]) else {
         return Span {
             start: 0.0,

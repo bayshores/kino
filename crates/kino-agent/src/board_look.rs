@@ -69,7 +69,7 @@ fn js_round(value: f64) -> i64 {
 }
 
 /// A number as JavaScript prints it in a template string.
-fn num(value: f64) -> String {
+pub(crate) fn num(value: f64) -> String {
     if value == 0.0 {
         "0".to_string()
     } else {
@@ -549,8 +549,8 @@ fn row_lines(
     measures: &Measures,
     record: Option<&FileFacts>,
     missing: bool,
-) -> Vec<(String, String)> {
-    let line = |text: String| (text, "line".to_string());
+) -> Vec<(String, String, usize)> {
+    let line = |text: String| (text, "line".to_string(), 1);
     let mut lines = Vec::new();
     if has_media(shot) {
         match &shot.subject {
@@ -574,7 +574,7 @@ fn row_lines(
             }
         }
     }
-    lines.push(line(match &shot.text {
+    let text_line = match &shot.text {
         BoardText::None(_) => "text: none".to_string(),
         BoardText::Spec(text) => {
             let more: String = text
@@ -591,7 +591,8 @@ fn row_lines(
                 num(text.size)
             )
         }
-    }));
+    };
+    lines.push((text_line, "line".to_string(), 2));
     let sound = sound_words(&shot.sound, 80);
     lines.push(line(match sound.strip_prefix("sound ") {
         Some(rest) => format!("sound: {rest}"),
@@ -614,17 +615,22 @@ fn row_lines(
         lines.push(line(format!("media: {name}{place}")));
     }
     for flag in &measures.flags {
-        lines.push((format!("look: {flag}"), "flag".to_string()));
+        lines.push((format!("look: {flag}"), "flag".to_string(), 1));
     }
     lines.push(if is_unplanned_shot(shot) {
         (
             "plain: no move chosen (a designed one, or none: cut)".to_string(),
             "flag".to_string(),
+            2,
         )
     } else {
-        line(format!("move: {}", move_words(shot, 40)))
+        (
+            format!("move: {}", move_words(shot, 40)),
+            "line".to_string(),
+            2,
+        )
     });
-    lines.push((format!("why: {}", shot.why), "why".to_string()));
+    lines.push((format!("why: {}", shot.why), "why".to_string(), 3));
     lines
 }
 
@@ -768,7 +774,7 @@ struct RowPlan {
     boxes: Vec<SubjectBox>,
     eyes: Option<EyeLine>,
     covered: Option<(f32, f32)>,
-    lines: Vec<(String, String)>,
+    lines: Vec<(String, String, usize)>,
 }
 
 /// A page of the board before drawing: its text, its rows, the scenes to draw and the answer's
@@ -1013,6 +1019,37 @@ fn draw_page(media: &StageMedia, plan: &PagePlan) -> Result<RgbaFrameBuffer, Age
     Ok(compose_board_image(&rows)?)
 }
 
+/// Page 1's pace, beat and cue lines (`boardPaceLines`), then the Move Bank's picks for the song
+/// cues (`bankCueLines`). Reads the saved song shape and beats, the saved references' records and
+/// the shipped bank; writes nothing.
+fn pace_and_bank_lines(
+    svc: &AgentService,
+    doc: &Document,
+    state: &AgentState,
+    records: &[MediaRecord],
+) -> Vec<String> {
+    let media_root = svc.media().media_path("");
+    let saved = crate::references::saved_refs(state).saved;
+    let name_of = |src: &str| crate::board_pace::name_of(records, src);
+    let input = crate::board_pace::PaceInput {
+        doc,
+        media_root: &media_root,
+        refs: crate::board_pace::measured_refs(&svc.config().data_dir, &saved),
+        name_of: &name_of,
+        spine: state.brief.as_ref().map(|brief| &brief["style"]["spine"]),
+    };
+    let (mut lines, shows) = crate::board_pace::board_pace_lines(&input);
+    let main = doc.scenes.iter().find(|scene| !scene.is_component);
+    let used = crate::board_pace::edit_uses(main, state.deck.as_ref());
+    let root = svc.config().repo_root.as_deref();
+    lines.extend(crate::board_pace::bank_cue_lines(
+        shows.as_ref(),
+        &used,
+        root,
+    ));
+    lines
+}
+
 /// `look {mode:"board", page?}`. Page 1 of a board with shots also says where the picked heroes
 /// are in the edit (kept moments only). A read-only look: nothing is written to the project.
 pub(crate) async fn look_board(
@@ -1038,12 +1075,16 @@ pub(crate) async fn look_board(
         records.insert(shot.media.clone(), found);
     }
     let plan = plan_page(doc, board, page, &records, false)?;
-    let heroes = if page == 1 {
+    // Page 1 also says the board's pace beside the references, the song's beats after its drop,
+    // what plays on the song's and the story's cues, the Move Bank's picks for those cues and
+    // where the picked heroes are.
+    let mut facts = Vec::new();
+    if page == 1 {
         let all = svc.media().read_all_records()?;
-        Box::pin(crate::heroes::heroes_lines(svc, doc, state, &all, true)).await
-    } else {
-        Vec::new()
-    };
+        facts.extend(pace_and_bank_lines(svc, doc, state, &all));
+        facts.extend(Box::pin(crate::heroes::heroes_lines(svc, doc, state, &all, true)).await);
+    }
+    let heroes = facts;
 
     let media = StageMedia::new(svc.media());
     let data_dir = svc.config().data_dir.clone();

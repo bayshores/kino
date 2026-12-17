@@ -739,8 +739,72 @@ pub struct BoardRowInput {
     pub eyes: Option<EyeLine>,
     /// Optional `(right_fraction, bottom_fraction)` app UI overlay mask on the still.
     pub covered: Option<(f32, f32)>,
-    /// `(text, ink)` where `ink` is `"line"`, `"flag"`, or `"why"`.
-    pub lines: Vec<(String, String)>,
+    /// `(text, ink, most)` where `ink` is `"line"`, `"flag"`, or `"why"` and `most` the lines the
+    /// text may wrap to (its last one ends in "…" when it runs longer).
+    pub lines: Vec<(String, String, usize)>,
+}
+
+/// The lines `text` wraps to in `max_chars` columns, at most `most` (`look-canvas.mjs wrapText`):
+/// past that, the last line takes the rest of the words, cut to fit with "…".
+fn wrap_board_line(text: &str, max_chars: usize, most: usize) -> Vec<String> {
+    let width = |s: &str| s.chars().count();
+    let words: Vec<&str> = text.split(' ').collect();
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for (index, word) in words.iter().enumerate() {
+        let next = if line.is_empty() {
+            (*word).to_string()
+        } else {
+            format!("{line} {word}")
+        };
+        if line.is_empty() || width(&next) <= max_chars {
+            line = next;
+            continue;
+        }
+        lines.push(std::mem::replace(&mut line, (*word).to_string()));
+        if lines.len() == most {
+            let mut last = format!(
+                "{} {}",
+                lines.pop().unwrap_or_default(),
+                words[index..].join(" ")
+            );
+            while width(&last) > 1 && width(&last) + 1 > max_chars {
+                last.pop();
+            }
+            lines.push(format!("{}\u{2026}", last.trim_end()));
+            return lines;
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// A row's wrapped lines, each `(text, ink)`: at most `most_lines`, the last replaced by
+/// "… N more lines in the look's text" when they run longer (`composeBoardImage`).
+fn board_row_lines(
+    lines: &[(String, String, usize)],
+    max_chars: usize,
+    most_lines: usize,
+) -> Vec<(String, String)> {
+    let mut wrapped: Vec<(String, String)> = lines
+        .iter()
+        .flat_map(|(text, ink, most)| {
+            wrap_board_line(text, max_chars, (*most).max(1))
+                .into_iter()
+                .map(move |line| (line, ink.clone()))
+        })
+        .collect();
+    if wrapped.len() > most_lines {
+        let more = wrapped.len() - most_lines + 1;
+        wrapped.truncate(most_lines.saturating_sub(1));
+        wrapped.push((
+            format!("\u{2026} {more} more lines in the look's text"),
+            "why".to_string(),
+        ));
+    }
+    wrapped
 }
 
 /// Composite a multi-row storyboard review image directly on RGBA pixels (`composeBoardImage`).
@@ -753,7 +817,7 @@ pub fn compose_board_image(rows: &[BoardRowInput]) -> Result<RgbaFrameBuffer, Re
     let pad = 8u32;
     let header_h = 18u32;
     let gap = 12u32;
-    let line_h = 14i32;
+    let line_h = 16i32;
     let source_x = pad;
     let still_x = source_x + BOARD_SOURCE_W + gap;
     let text_x = still_x + BOARD_STILL_W + gap;
@@ -841,26 +905,22 @@ pub fn compose_board_image(rows: &[BoardRowInput]) -> Result<RgbaFrameBuffer, Re
         }
 
         let max_lines = (BOARD_SOURCE_H as i32 / line_h).max(1) as usize;
-        let mut cursor_line = 0usize;
-        for (text, ink) in &row.lines {
+        for (cursor_line, (text, ink)) in board_row_lines(&row.lines, max_chars, max_lines)
+            .iter()
+            .enumerate()
+        {
             let color = match ink.as_str() {
                 "flag" => COLOR_AGENT_YELLOW,
                 "why" => COLOR_MUTED,
                 _ => COLOR_WHITE,
             };
-            for wrapped in wrap_plain_text(text, max_chars) {
-                if cursor_line >= max_lines {
-                    break;
-                }
-                canvas.draw_text(
-                    &wrapped,
-                    text_x as i32,
-                    panel_y as i32 + cursor_line as i32 * line_h + 2,
-                    1,
-                    color,
-                );
-                cursor_line += 1;
-            }
+            canvas.draw_text(
+                text,
+                text_x as i32,
+                panel_y as i32 + cursor_line as i32 * line_h + 2,
+                1,
+                color,
+            );
         }
     }
     Ok(canvas.into_rgba())
@@ -1653,6 +1713,9 @@ fn bitmap_glyph_5x7(ch: char) -> [u8; 7] {
             0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111,
         ],
         ' ' => [0b00000; 7],
+        '\u{2026}' => [
+            0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b10101,
+        ],
         _ => [
             0b00000, 0b00000, 0b01110, 0b01110, 0b01110, 0b00000, 0b00000,
         ],
@@ -1777,12 +1840,30 @@ mod tests {
             }),
             covered: Some((0.2, 0.25)),
             lines: vec![
-                ("Wide establishing shot".into(), "line".into()),
-                ("Check safe zone".into(), "flag".into()),
+                ("Wide establishing shot".into(), "line".into(), 1),
+                ("Check safe zone".into(), "flag".into(), 1),
             ],
         }])
         .unwrap();
         assert_eq!((board.width, board.height), (BOARD_WIDTH, BOARD_ROW));
+        // A line wraps to its allowed lines, the last cut with "…"; past the panel's lines the
+        // rest is one note in "why" ink.
+        let words = "one two three four five six".to_string();
+        assert_eq!(
+            wrap_board_line(&words, 9, 2),
+            vec!["one two".to_string(), "three fo\u{2026}".to_string()]
+        );
+        let long: Vec<(String, String, usize)> =
+            (0..20).map(|_| (words.clone(), "line".into(), 1)).collect();
+        let shown = board_row_lines(&long, 40, 14);
+        assert_eq!(shown.len(), 14);
+        assert_eq!(
+            shown[13],
+            (
+                "\u{2026} 7 more lines in the look's text".to_string(),
+                "why".to_string()
+            )
+        );
 
         let (thumb, digest) = build_review_thumb(&f1).unwrap();
         assert_eq!(

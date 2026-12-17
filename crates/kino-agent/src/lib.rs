@@ -9,6 +9,7 @@ pub mod board;
 mod board_beats;
 mod board_look;
 pub mod board_op;
+mod board_pace;
 mod borrow_rhythm;
 pub mod brief;
 pub mod chat;
@@ -4944,6 +4945,14 @@ done
         );
         assert_eq!(board.data["shots"][1]["plain"], json!(false));
         assert!(board.data["images"][0]["data"].is_string());
+        // Page 1 says what plays on the story's cues: the last shot is the payoff, a card.
+        assert!(
+            board
+                .text
+                .contains("\non the last shot at 2.00 s: shot 2 new (no footage)\n"),
+            "{}",
+            board.text
+        );
         assert!(
             board.text.contains("\nheroes picked: 1 moving.mp4 ")
                 && board

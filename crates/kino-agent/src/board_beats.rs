@@ -32,6 +32,8 @@ pub(crate) struct BeatFacts {
     pub turn: Option<(f64, String)>,
     pub times: Vec<f64>,
     pub beats: usize,
+    /// One beat of the measured grid in seconds, to the millisecond (0 without beat times).
+    pub period: f64,
 }
 
 /// The middle of a list, the mean of the two middle ones when the count is even
@@ -89,7 +91,7 @@ pub(crate) fn ref_beats(medians: &[f64], period: f64) -> usize {
 }
 
 /// The file second at which a piece's fade in reaches full volume (`songPlay.js` `full`).
-fn full_of(scene: &Scene, play: &SongPlay) -> f64 {
+pub(crate) fn full_of(scene: &Scene, play: &SongPlay) -> f64 {
     let Some(range) = kino_anim::playback::media_playback_range(play.layer, scene.duration) else {
         return play.from;
     };
@@ -218,6 +220,7 @@ pub(crate) fn beat_facts(
         turn: Some(turn),
         times,
         beats,
+        period: r3(period),
     }
 }
 

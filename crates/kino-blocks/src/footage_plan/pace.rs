@@ -217,10 +217,38 @@ fn marks_of(shape: &Value, key: &str) -> Vec<(f64, String, Option<f64>)> {
     list
 }
 
+/// One stretch of the song file the edit plays (`engine/songPlay.js songPlays`): file seconds
+/// `from..to`, `full` the file second its fade in reaches full volume, and `at` the edit second
+/// of a file second inside it.
+pub struct PlayWindow<'a> {
+    pub from: f64,
+    pub to: f64,
+    pub full: f64,
+    pub at: Box<dyn Fn(f64) -> f64 + 'a>,
+}
+
 /// `songSections(shape, {offset, curve, to, scale})` (no `plays`: the song plays straight).
 pub fn song_sections(
     shape: &Value,
     offset: f64,
+    curve: &[f64],
+    to: f64,
+    scale: f64,
+) -> Option<Song> {
+    let straight = PlayWindow {
+        from: 0.0,
+        to: f64::INFINITY,
+        full: 0.0,
+        at: Box::new(move |time| time - offset),
+    };
+    song_sections_played(shape, &[straight], curve, to, scale)
+}
+
+/// `songSections(shape, {plays, curve, to, scale})`: each seam and section read through every
+/// piece that plays it (`windows`), a part no piece plays left out.
+pub fn song_sections_played(
+    shape: &Value,
+    windows: &[PlayWindow<'_>],
     curve: &[f64],
     to: f64,
     scale: f64,
@@ -230,13 +258,12 @@ pub fn song_sections(
     if parts.is_empty() && marks.is_empty() {
         return None;
     }
-    let at = |time: f64| time - offset;
     let heard = |time: f64| -> Vec<f64> {
-        if time >= -1e-6 {
-            vec![round(at(jmax(time, 0.0)))]
-        } else {
-            Vec::new()
-        }
+        windows
+            .iter()
+            .filter(|w| time >= w.from - 1e-6 && time < w.to - 1e-6)
+            .map(|w| round((w.at)(jmax(time, w.full))))
+            .collect()
     };
     let mut spans: Vec<(f64, String)> = Vec::new();
     if parts.first().map_or(f64::INFINITY, |p| p.0) > 0.0 {
@@ -275,32 +302,37 @@ pub fn song_sections(
     let (low, high) = (min_of(known.iter().copied()), max_of(known.iter().copied()));
     let middle = (low + high) / 2.0;
     let spread = jmax(high - low, ENERGY_SPREAD);
-    let mut sections: Vec<Section> = spans
+    let mut sections: Vec<Section> = windows
         .iter()
-        .enumerate()
-        .filter_map(|(index, (start, kind))| {
-            let lo = jmax(*start, 0.0);
-            let hi = spans.get(index + 1).map_or(f64::INFINITY, |s| s.0);
-            if !(hi > lo) {
-                return None;
-            }
-            let energy = match loudness[index].filter(|v| v.is_finite()) {
-                Some(loud) => whole((0.5 + (loud - middle) / spread) * 100.0) / 100.0,
-                None => 0.5,
-            };
-            let beats = section_beats(energy).map(|count| jmax(1.0, whole(count * scale)));
-            let from = jmax(0.0, round(at(jmin(hi, jmax(lo, 0.0)))));
-            let smooth = matches!(kind.as_str(), "intro" | "break" | "outro")
-                || (kind == "open" && energy < 1.0 / 3.0);
-            Some(Section {
-                from,
-                to: jmin(to, round(at(hi))),
-                kind: kind.clone(),
-                energy,
-                smooth,
-                beats,
-                starts: *start >= -1e-6,
-            })
+        .flat_map(|w| {
+            spans
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (start, kind))| {
+                    let lo = jmax(*start, w.from);
+                    let hi = jmin(spans.get(index + 1).map_or(f64::INFINITY, |s| s.0), w.to);
+                    if !(hi > lo) {
+                        return None;
+                    }
+                    let energy = match loudness[index].filter(|v| v.is_finite()) {
+                        Some(loud) => whole((0.5 + (loud - middle) / spread) * 100.0) / 100.0,
+                        None => 0.5,
+                    };
+                    let beats = section_beats(energy).map(|count| jmax(1.0, whole(count * scale)));
+                    let from = jmax(0.0, round((w.at)(jmin(hi, jmax(lo, w.full)))));
+                    let smooth = matches!(kind.as_str(), "intro" | "break" | "outro")
+                        || (kind == "open" && energy < 1.0 / 3.0);
+                    Some(Section {
+                        from,
+                        to: jmin(to, round((w.at)(hi))),
+                        kind: kind.clone(),
+                        energy,
+                        smooth,
+                        beats,
+                        starts: *start >= w.from - 1e-6,
+                    })
+                })
+                .collect::<Vec<_>>()
         })
         .filter(|part| part.to > part.from)
         .collect();
@@ -322,12 +354,14 @@ pub fn song_sections(
         if end - seam_at > REST_MOST {
             continue;
         }
-        let (lo, hi) = (jmax(*seam_at, 0.0), end);
-        if hi > lo {
-            rests.push(Rest {
-                from: round(at(lo)),
-                to: round(at(hi)),
-            });
+        for w in windows {
+            let (lo, hi) = (jmax(*seam_at, w.from), jmin(end, w.to));
+            if hi > lo {
+                rests.push(Rest {
+                    from: round((w.at)(lo)),
+                    to: round((w.at)(hi)),
+                });
+            }
         }
     }
     let in_rest = |time: f64| {
