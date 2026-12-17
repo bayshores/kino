@@ -1363,6 +1363,12 @@ pub fn optical_glass_switch(
 /// knob has slid (`t`), so the color follows the knob.
 fn switch_track(t: f32, theme: &KinoTheme) -> Div {
     let mut track = div().absolute().inset_0();
+    // Matte look: the flat materials leave no track to see, so on and off would look alike.
+    if crate::theme::matte_look() {
+        return track
+            .rounded(px(999.0))
+            .bg(theme.fg0.opacity(crate::motion::lerp(0.12, 0.42, t)));
+    }
     if t < 0.999 {
         track = track.child(optical_surface_backdrop_inner(
             OpticalMaterial::BrushedMetal,

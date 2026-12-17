@@ -45,6 +45,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Removed
 - `place_move` and `remove_move` in the native app: `move` with an id makes a move again, and `move {remove:true}` takes it away.
 
+### Changed
+- Settings > Appearance: one click on a picture makes it Home's background, and a check mark shows which one is in use. The Preview and Pin buttons and the repeated Pinned labels are gone. Switches in Settings show a track, so on and off look different, and Home's background button no longer snaps back while one background is kept.
+
 ## [0.2.0] - 2026-12-15
 
 The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.0-mac-arm64.dmg`, with the zip and `kino-update.json` that in-app updates read.

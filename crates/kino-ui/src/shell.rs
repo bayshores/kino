@@ -583,6 +583,16 @@ impl KinoWorkspaceView {
         self.sync_ambient_player(cx);
     }
 
+    /// Puts this background on Home. While kino keeps one background, this becomes the kept one:
+    /// otherwise the next settings sync would put the old one back.
+    fn show_background(&mut self, id: String) {
+        let settings = &mut self.state.settings;
+        if settings.stage_mode == StageBackgroundMode::Pinned {
+            settings.pinned_stage_id = id.clone();
+        }
+        settings.stage_theme_id = id;
+    }
+
     fn unlock_stage_edition(&mut self, id: &str, banner_msg: &str, cx: &mut Context<Self>) {
         if !self.state.settings.easter_eggs {
             return;
@@ -590,7 +600,7 @@ impl KinoWorkspaceView {
         if !self.state.settings.unlocked_stages.iter().any(|u| u == id) {
             self.state.settings.unlocked_stages.push(id.to_string());
         }
-        self.state.settings.stage_theme_id = id.to_string();
+        self.show_background(id.to_string());
         self.state.stage_unlock_banner = Some(banner_msg.to_string());
         self.send_settings_sync();
         self.sync_ambient_player(cx);
@@ -1909,7 +1919,7 @@ impl KinoWorkspaceView {
                         &self.state.settings.unlocked_stages,
                         self.state.settings.easter_eggs,
                     ) {
-                        self.state.settings.stage_theme_id = next_theme.id;
+                        self.show_background(next_theme.id);
                     }
                     if self.state.settings.stage_mode == StageBackgroundMode::Plain {
                         self.state.settings.stage_mode = StageBackgroundMode::Rotate;
@@ -2947,6 +2957,9 @@ impl KinoWorkspaceView {
             }
             SettingsEvent::SetStageMode(mode) => {
                 self.state.settings.stage_mode = mode;
+                // "Keep one" keeps the background on screen now.
+                let shown = self.state.settings.stage_theme_id.clone();
+                self.show_background(shown);
                 self.sync_ambient_player(cx);
                 self.send_settings_sync();
             }
@@ -2955,15 +2968,9 @@ impl KinoWorkspaceView {
                 self.sync_ambient_player(cx);
                 self.send_settings_sync();
             }
-            SettingsEvent::SelectStageTheme(id) => {
-                self.state.settings.stage_theme_id = id;
-                self.sync_ambient_player(cx);
-                self.send_settings_sync();
-            }
-            SettingsEvent::PinStageTheme(id) => {
-                self.state.settings.stage_theme_id = id.clone();
-                self.state.settings.pinned_stage_id = id;
+            SettingsEvent::PickBackground(id) => {
                 self.state.settings.stage_mode = StageBackgroundMode::Pinned;
+                self.show_background(id);
                 self.sync_ambient_player(cx);
                 self.send_settings_sync();
             }
@@ -3009,8 +3016,10 @@ impl KinoWorkspaceView {
                     .settings
                     .installed_stage_packs
                     .retain(|p| p.id != pack_id);
-                if self.state.settings.stage_theme_id == pack_id {
-                    self.state.settings.stage_theme_id = "rain-glass".to_string();
+                let settings = &self.state.settings;
+                if settings.stage_theme_id == pack_id || settings.pinned_stage_id == pack_id {
+                    self.show_background("rain-glass".to_string());
+                    self.send_settings_sync();
                 }
                 self.send_bridge_cmd(UiCommand::UninstallStageTheme { id: pack_id });
             }
@@ -5484,6 +5493,41 @@ mod tests {
             v.handle_drawer_event(DrawerEvent::ToggleTools, window, cx);
             assert!(!v.state.tools_open);
             assert_eq!(v.active_field, ActiveTextField::ChatComposer);
+        });
+    }
+
+    #[gpui::test]
+    fn one_click_picks_the_home_background(cx: &mut gpui::TestAppContext) {
+        let mut state = AppState::demo_populated();
+        state.screen = AppScreen::Settings(SettingsSection::Appearance);
+        state.settings.stage_mode = StageBackgroundMode::Rotate;
+        state.settings.reduce_motion = true;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1280.0), px(1400.0)));
+        let kept = |view: &KinoWorkspaceView| {
+            let s = &view.state.settings;
+            (
+                s.stage_mode,
+                s.stage_theme_id.clone(),
+                s.pinned_stage_id.clone(),
+            )
+        };
+        let keep = |id: &str| (StageBackgroundMode::Pinned, id.to_string(), id.to_string());
+
+        let card = cx
+            .debug_bounds("background-seascape")
+            .expect("the Seascape card is on screen");
+        cx.simulate_click(card.center(), gpui::Modifiers::default());
+        view.read_with(cx, |v, _| assert_eq!(kept(v), keep("seascape")));
+
+        // Home's own background button changes the kept one, so a sync does not undo it.
+        view.update_in(cx, |v, window, cx| {
+            v.handle_topbar_event(TopbarEvent::CycleStageEdition, window, cx);
+            let shown = v.state.settings.stage_theme_id.clone();
+            assert_ne!(shown, "seascape");
+            assert_eq!(kept(v), keep(&shown));
         });
     }
 

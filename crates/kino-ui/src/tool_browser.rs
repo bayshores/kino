@@ -726,7 +726,7 @@ fn stroke_mark(side: f32, lines: &'static [&'static [(f32, f32)]], color: Hsla) 
     )
 }
 
-fn check_mark(color: Hsla) -> Div {
+pub(crate) fn check_mark(color: Hsla) -> Div {
     stroke_mark(12.0, &[&[(0.1, 0.54), (0.38, 0.8), (0.9, 0.22)]], color)
 }
 
