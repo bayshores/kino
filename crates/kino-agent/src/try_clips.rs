@@ -643,161 +643,162 @@ pub(crate) async fn look_try(
 
     let times_given = input.get("times").and_then(Value::as_array);
     let every = input.get("every").and_then(Value::as_f64);
-    let (times, edge, text_of_times): (Vec<f64>, u32, Words) =
-        if times_given.is_some() || every.is_some() {
-            let (times, rest, asked, every_n) = if let Some(list) = times_given {
-                let mut times = Vec::with_capacity(list.len());
-                for time in list {
-                    match time.as_f64() {
-                        Some(t) if t.is_finite() && t >= 0.0 => times.push(clamp(t)?),
-                        _ => {
-                            return Err(bad(
-                                "times is a list of clip seconds (0 or more), such as [0.5, 1.5, 3].",
-                            ));
-                        }
+    let (times, edge, text_of_times): (Vec<f64>, u32, Words) = if times_given.is_some()
+        || every.is_some()
+    {
+        let (times, rest, asked, every_n) = if let Some(list) = times_given {
+            let mut times = Vec::with_capacity(list.len());
+            for time in list {
+                match time.as_f64() {
+                    Some(t) if t.is_finite() && t >= 0.0 => times.push(clamp(t)?),
+                    _ => {
+                        return Err(bad(
+                            "times is a list of clip seconds (0 or more), such as [0.5, 1.5, 3].",
+                        ));
                     }
                 }
-                let rest = times.split_off(times.len().min(TIMES_MOST));
-                let count = times.len() + rest.len();
-                let asked = if count == 1 {
-                    "1 chosen time".to_string()
-                } else {
-                    format!("{count} chosen times")
-                };
-                (times, rest, asked, None)
+            }
+            let rest = times.split_off(times.len().min(TIMES_MOST));
+            let count = times.len() + rest.len();
+            let asked = if count == 1 {
+                "1 chosen time".to_string()
             } else {
-                let n = every.unwrap_or(1.0).round();
-                if n < 1.0 {
-                    return Err(bad(
-                        "every is a whole number of frames, 1 or more: every:2 draws every 2nd frame.",
-                    ));
-                }
-                let n = n as usize;
-                let start = input
-                    .get("from")
-                    .or_else(|| input.get("t"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0)
-                    .clamp(0.0, last);
-                let end = input
-                    .get("to")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(last)
-                    .clamp(start, last);
-                let (times, rest) = every_nth(start, end, n, TIMES_MOST, DRAFT_FPS);
-                let asked = if n == 1 {
-                    "every frame".to_string()
-                } else {
-                    format!("every {n}th frame")
-                };
-                (
-                    times,
-                    rest.into_iter().collect(),
-                    asked,
-                    Some((n, sec(end))),
-                )
+                format!("{count} chosen times")
             };
-            let mut next = None;
-            if !rest.is_empty() {
-                let mut call = json!({ "mode": "try", "option": letter });
-                if let Some(id) = &round_field {
-                    call["round"] = json!(id);
-                }
-                match every_n {
-                    Some((n, end)) => {
-                        call["from"] = json!(rest[0]);
-                        call["to"] = json!(end);
-                        call["every"] = json!(n);
-                    }
-                    None => call["times"] = json!(rest),
-                }
-                if let Some(w) = width_asked {
-                    call["width"] = json!(w);
-                }
-                next = Some(json!(format!("look {call}")));
-            }
-            let not_drawn = match (&next, every_n) {
-                (None, _) => String::new(),
-                (Some(_), Some(_)) => format!(
-                    "\nnot drawn: the frames from {}s on; next draws the rest",
-                    rest[0]
-                ),
-                (Some(_), None) => format!(
-                    "\nnot drawn: {} time{}; next draws the rest",
-                    rest.len(),
-                    if rest.len() == 1 { "" } else { "s" }
-                ),
-            };
-            if let Some(next) = next {
-                extra["nextCall"] = next;
-            }
-            let title = title.clone();
-            let edge = width_asked.map_or(240, |w| w.clamp(96.0, 480.0).round() as u32);
-            (
-                times,
-                edge,
-                Box::new(move |shown: &[f64]| {
-                    let listed: Vec<String> = shown.iter().map(|t| sec(*t).to_string()).collect();
-                    format!(
-                        "try {title}: {asked} in 1 page, labeled clip time and frame at {DRAFT_FPS} fps: {}{not_drawn}",
-                        listed.join(" ")
-                    )
-                }),
-            )
-        } else if let Some(t) = input
-            .get("t")
-            .filter(|_| input.get("from").is_none() && input.get("to").is_none())
-        {
-            let time = clamp(t.as_f64().unwrap_or(-1.0))?;
-            let edge = width_asked
-                .map_or(480.0_f64.min(f64::from(cw)), |w| w.max(64.0))
-                .round() as u32;
-            let title = title.clone();
-            extra["t"] = json!(time);
-            (
-                vec![time],
-                edge.min(1280),
-                Box::new(move |_: &[f64]| format!("try {title} @{time}s {edge}px")),
-            )
+            (times, rest, asked, None)
         } else {
-            let times: Vec<f64> = if input.get("from").is_some() || input.get("to").is_some() {
-                let start = input
-                    .get("from")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0)
-                    .clamp(0.0, last);
-                let end = input
-                    .get("to")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(last)
-                    .clamp(start, last);
-                kino_render_gpu::look::even_times(start, end, SHEET_FRAMES)
-                    .into_iter()
-                    .map(sec)
-                    .collect()
+            let n = every.unwrap_or(1.0).round();
+            if n < 1.0 {
+                return Err(bad(
+                    "every is a whole number of frames, 1 or more: every:2 draws every 2nd frame.",
+                ));
+            }
+            let n = n as usize;
+            let start = input
+                .get("from")
+                .or_else(|| input.get("t"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .clamp(0.0, last);
+            let end = input
+                .get("to")
+                .and_then(Value::as_f64)
+                .unwrap_or(last)
+                .clamp(start, last);
+            let (times, rest) = every_nth(start, end, n, TIMES_MOST, DRAFT_FPS);
+            let asked = if n == 1 {
+                "every frame".to_string()
             } else {
-                sheet_times(duration, SHEET_FRAMES)
-                    .into_iter()
-                    .map(sec)
-                    .collect()
+                format!("every {n}th frame")
             };
-            let title = title.clone();
             (
                 times,
-                tile_edge,
-                Box::new(move |shown: &[f64]| {
-                    let listed: Vec<String> = shown
-                        .iter()
-                        .enumerate()
-                        .map(|(i, t)| format!("{}={t}s", i + 1))
-                        .collect();
-                    format!(
-                        "try {title}: {} (clip seconds; t, from/to, times or every:1 for closer frames)",
-                        listed.join(" ")
-                    )
-                }),
+                rest.into_iter().collect(),
+                asked,
+                Some((n, sec(end))),
             )
         };
+        let mut next = None;
+        if !rest.is_empty() {
+            let mut call = json!({ "mode": "try", "option": letter });
+            if let Some(id) = &round_field {
+                call["round"] = json!(id);
+            }
+            match every_n {
+                Some((n, end)) => {
+                    call["from"] = json!(rest[0]);
+                    call["to"] = json!(end);
+                    call["every"] = json!(n);
+                }
+                None => call["times"] = json!(rest),
+            }
+            if let Some(w) = width_asked {
+                call["width"] = json!(w);
+            }
+            next = Some(json!(format!("look {call}")));
+        }
+        let not_drawn = match (&next, every_n) {
+            (None, _) => String::new(),
+            (Some(_), Some(_)) => format!(
+                "\nnot drawn: the frames from {}s on; next draws the rest",
+                rest[0]
+            ),
+            (Some(_), None) => format!(
+                "\nnot drawn: {} time{}; next draws the rest",
+                rest.len(),
+                if rest.len() == 1 { "" } else { "s" }
+            ),
+        };
+        if let Some(next) = next {
+            extra["nextCall"] = next;
+        }
+        let title = title.clone();
+        let edge = width_asked.map_or(240, |w| w.clamp(96.0, 480.0).round() as u32);
+        (
+            times,
+            edge,
+            Box::new(move |shown: &[f64]| {
+                let listed: Vec<String> = shown.iter().map(|t| sec(*t).to_string()).collect();
+                format!(
+                    "try {title}: {asked} in 1 page, labeled clip time and frame at {DRAFT_FPS} fps: {}{not_drawn}",
+                    listed.join(" ")
+                )
+            }),
+        )
+    } else if let Some(t) = input
+        .get("t")
+        .filter(|_| input.get("from").is_none() && input.get("to").is_none())
+    {
+        let time = clamp(t.as_f64().unwrap_or(-1.0))?;
+        let edge = width_asked
+            .map_or(480.0_f64.min(f64::from(cw)), |w| w.max(64.0))
+            .round() as u32;
+        let title = title.clone();
+        extra["t"] = json!(time);
+        (
+            vec![time],
+            edge.min(1280),
+            Box::new(move |_: &[f64]| format!("try {title} @{time}s {edge}px")),
+        )
+    } else {
+        let times: Vec<f64> = if input.get("from").is_some() || input.get("to").is_some() {
+            let start = input
+                .get("from")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .clamp(0.0, last);
+            let end = input
+                .get("to")
+                .and_then(Value::as_f64)
+                .unwrap_or(last)
+                .clamp(start, last);
+            kino_render_gpu::look::even_times(start, end, SHEET_FRAMES)
+                .into_iter()
+                .map(sec)
+                .collect()
+        } else {
+            sheet_times(duration, SHEET_FRAMES)
+                .into_iter()
+                .map(sec)
+                .collect()
+        };
+        let title = title.clone();
+        (
+            times,
+            tile_edge,
+            Box::new(move |shown: &[f64]| {
+                let listed: Vec<String> = shown
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| format!("{}={t}s", i + 1))
+                    .collect();
+                format!(
+                    "try {title}: {} (clip seconds; t, from/to, times or every:1 for closer frames)",
+                    listed.join(" ")
+                )
+            }),
+        )
+    };
     let single = times.len() == 1 && input.get("t").is_some();
     let timed = times_given.is_some() || every.is_some();
     if !single {

@@ -1584,6 +1584,7 @@ mod tests {
 
     #[tokio::test]
     async fn board_shots_keep_their_clip_sound_with_keep_line() {
+        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("board-keep");
         let svc = ws.service();
         // A five-second clip with sound (made by ffmpeg, nothing plays); skipped without ffmpeg.
@@ -1681,6 +1682,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn record_keeps_the_video_with_its_pointer_and_clicks() {
+        let _guard = perf_gate().read().await;
         // Compacting keeps kinds of keys, never text; drags, marks and the frame.
         let meta = json!({ "frame": { "width": 800, "height": 600 }, "duration": 2.0, "scale": 2 });
         let events = [
@@ -1845,6 +1847,7 @@ done
     /// (KINO_CUTOUT_HELPER, or kino.app's own); without it each is refused in plain words.
     #[tokio::test]
     async fn footage_follows_and_steadies() {
+        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("footage");
         let svc = &ws.service();
         let created = svc.store().create_project(create_document(), None).await;
@@ -2146,6 +2149,7 @@ done
 
     #[test]
     fn reach_ops_copy_apply_and_use_saved_pieces() {
+        let _guard = perf_gate().blocking_read();
         // The body runs deep calls (rendering, shader checks): it gets its own
         // thread with a larger stack than the 2 MiB test default.
         std::thread::Builder::new()
@@ -3048,6 +3052,7 @@ done
 
     #[tokio::test]
     async fn create_files_a_video_in_a_folder_by_name_and_makes_a_new_one() {
+        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("create-folder");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -3085,6 +3090,7 @@ done
 
     #[tokio::test]
     async fn manage_keeps_folders_comments_trash_and_credits() {
+        let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("manage");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
