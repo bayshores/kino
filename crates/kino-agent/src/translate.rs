@@ -100,6 +100,10 @@ const ONE_LAYER_OPS: &[&str] = &[
 
 const LIST_LAYER_OPS: &[&str] = &[
     "place",
+    "align",
+    "distribute",
+    "stack",
+    "fit",
     "align_layers",
     "group_layers",
     "create_mask",
@@ -174,7 +178,6 @@ fn op_alias(snake: &str) -> Option<(&'static str, Option<&'static str>)> {
         "edit_scene" | "set_scene" => Some(("update_scene", None)),
         "generate_captions" | "auto_captions" | "add_subtitles" => Some(("add_captions", None)),
         "duplicate_layer" | "duplicate" | "copy_layer" => Some(("duplicate_layers", None)),
-        "align" => Some(("align_layers", None)),
         "group" => Some(("group_layers", None)),
         "ungroup" => Some(("ungroup_layer", None)),
         _ => None,
@@ -1001,6 +1004,16 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
         }
     }
 
+    // `align {layers, align}` is the older spelling of align_layers (to the selection's box);
+    // `align {layers, to, within?}` is the layout op.
+    if obj.get("type").and_then(Value::as_str) == Some("align")
+        && obj.contains_key("align")
+        && !obj.contains_key("to")
+    {
+        obj.insert("type".to_string(), json!("align_layers"));
+        fixes.push("op align {align} -> align_layers".to_string());
+    }
+
     let op_type = obj
         .get("type")
         .and_then(Value::as_str)
@@ -1564,6 +1577,22 @@ pub fn translate_operations(
                         example: None,
                     })?;
                 obj.insert("sceneId".to_string(), Value::String(fallback));
+            }
+
+            // align, distribute, stack and fit: their fields, and within/into as a slot or a layer.
+            if crate::layout_ops::is_layout_op(&op_type) {
+                crate::layout_ops::prepare(&mut obj, resolver).map_err(|message| {
+                    TranslationError {
+                        index: raw_idx,
+                        op_type: Some(op_type.clone()),
+                        message,
+                        fix_hint: Some(format!(
+                            "library {{topic:\"op\", name:\"{op_type}\"}} gives its fields."
+                        )),
+                        suggestions: Vec::new(),
+                        example: None,
+                    }
+                })?;
             }
 
             // Fix animation payload on `add_animation` / `update_animation`.

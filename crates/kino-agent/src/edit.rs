@@ -590,6 +590,24 @@ pub async fn handle_edit(
                     return Ok(refusal(&retry_code, "op_failed", number, op_type, &message));
                 }
             }
+        } else if crate::layout_ops::is_layout_op(op_type) {
+            // Layout ops measure text by its font, so the fonts load the first time one runs.
+            if font_registry.is_none() {
+                let mut fonts = kino_text::FontRegistry::with_bundled();
+                StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
+                font_registry = Some(fonts);
+            }
+            match crate::layout_ops::apply(&working_doc, op, font_registry.as_ref()) {
+                Ok((document, notes)) => {
+                    block_notes.extend(notes);
+                    working_doc = document;
+                    engine_ops_applied.push(op.clone());
+                }
+                Err(message) => {
+                    let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
+                    return Ok(refusal(&retry_code, "op_failed", number, op_type, &message));
+                }
+            }
         } else if is_block_op(op_type) {
             let scene_id = op
                 .get("sceneId")

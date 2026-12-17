@@ -11,11 +11,16 @@ use kino_schema::{Document, Scene};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-/// All high-level block operation types handled by [`expand_block_op`].
+/// All high-level block operation types: [`expand_block_op`] expands them, except the layout
+/// ops (`align`, `distribute`, `stack`, `fit`), which `crate::layout_ops` applies directly.
 pub const BLOCK_OP_TYPES: &[&str] = &[
     "compose_footage",
     "deal_deck",
     "place",
+    "align",
+    "distribute",
+    "stack",
+    "fit",
     "doodle",
     "splatter",
     "hatch",
