@@ -1740,10 +1740,23 @@ done
         }
     }
 
-    #[tokio::test]
-    async fn reach_ops_copy_apply_and_use_saved_pieces() {
-        // The body's future is large: kept on the heap, not the test thread's stack.
-        Box::pin(reach_ops_copy_body()).await;
+    #[test]
+    fn reach_ops_copy_apply_and_use_saved_pieces() {
+        // The body runs deep calls (rendering, shader checks): it gets its own
+        // thread with a larger stack than the 2 MiB test default.
+        std::thread::Builder::new()
+            .name("reach-ops".into())
+            .stack_size(32 << 20)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("test runtime")
+                    .block_on(Box::pin(reach_ops_copy_body()));
+            })
+            .expect("start the test thread")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     }
 
     async fn reach_ops_copy_body() {
