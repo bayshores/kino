@@ -28,6 +28,7 @@ pub const REACH_OP_TYPES: &[&str] = &[
     "split_layer",
     "multi_transform",
     "import_svg",
+    "trace_image",
 ];
 
 pub fn is_reach_op(op_type: &str) -> bool {
@@ -66,6 +67,9 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         }
         "import_svg" => {
             "import_svg {svg, name?, x?, y?}: editable SVG import into the scene. name names the top-level layers: \"<name>\", \"<name> 2\". Warnings report unsupported fidelity. External resources and scripts are refused."
+        }
+        "trace_image" => {
+            "trace_image {layer|media, time?, region?, colors?:4, smooth?:1, minArea?:16, background?, as?, name?}: region [x,y,w,h]; colors 2-12; smooth 0-2; background \"auto\"|\"none\"|\"#rrggbb\"; as \"fill\"|\"outline\". A region of a frame becomes a group of flat-color vector paths (\"<name> 1\" largest first) at the region's place; then stroke, roughen, trim-path or animate them. From a layer the region is in scene pixels and time is scene time; from media (an imported src) it is in the file's pixels and seconds into the file."
         }
         _ => return None,
     })
@@ -165,6 +169,9 @@ pub fn prepare(
     };
     if op_type == "split_layer" || (op_type == "duplicate_layers" && !counted(obj)) {
         name_copies(obj, &op_type, resolver);
+    }
+    if op_type == "trace_image" {
+        crate::trace_op::prepare(obj, resolver);
     }
     Ok(())
 }
@@ -467,6 +474,7 @@ pub async fn apply(
         "split_layer" => split(doc, op),
         "multi_transform" => transform(doc, op, fonts),
         "import_svg" => import_svg(doc, op),
+        "trace_image" => crate::trace_op::apply(&svc.media().media_path(""), doc, op).await,
         other => Err(format!("Unknown operation {other}.")),
     }
 }

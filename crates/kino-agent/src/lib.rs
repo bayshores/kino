@@ -44,6 +44,7 @@ pub mod stage_media;
 pub mod status;
 pub mod stops;
 mod times;
+pub mod trace_op;
 pub mod translate;
 pub mod tries;
 pub mod types;
@@ -1450,6 +1451,69 @@ done
         )
         .await;
         assert!(cut.ok, "{}", cut.text);
+
+        // A picture traces into flat-color paths named "<name> 1", largest first.
+        let mut art = image::RgbaImage::from_pixel(40, 30, image::Rgba([255, 255, 255, 255]));
+        for (x, y, pixel) in art.enumerate_pixels_mut() {
+            if (8..28).contains(&x) && (6..22).contains(&y) {
+                *pixel = image::Rgba([220, 30, 30, 255]);
+            }
+        }
+        std::fs::create_dir_all(svc.media().media_path("")).expect("media folder");
+        art.save(svc.media().media_path("art-1.png")).expect("art");
+        let mut pic = kino_schema::create_layer(kino_schema::LayerType::Image);
+        pic.name = "Pic".into();
+        pic.src = "/api/media/art-1.png".into();
+        (pic.x, pic.y, pic.width, pic.height) = (100.0, 50.0, 400.0, 300.0);
+        let mut pic_doc = create_document();
+        pic_doc.scenes[0].layers.push(pic);
+        let pics = svc
+            .store()
+            .create_project(pic_doc, None)
+            .await
+            .expect("picture project")
+            .document
+            .id;
+        let traced = edit(
+            &pics,
+            json!([
+                { "op": "trace_image", "layer": "Pic", "colors": 2, "name": "Mark" },
+                { "op": "update_layer", "layer": "Mark", "properties": { "rotation": 0 } },
+            ]),
+        )
+        .await;
+        assert!(traced.ok, "{}", traced.text);
+        let faded = edit(
+            &pics,
+            json!([{ "op": "update_layer", "layer": "Mark 1", "properties": { "opacity": 0.5 } }]),
+        )
+        .await;
+        assert!(faded.ok, "{}", faded.text);
+        let traced_doc = doc_of(pics.clone()).await;
+        let group = traced_doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Mark")
+            .expect("group");
+        // The red square is 8 to 28 of 40 picture pixels across the 400 px layer at x 100.
+        assert!(group.x > 150.0 && group.x < 200.0, "group at {}", group.x);
+        let red = traced_doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Mark 1")
+            .expect("path");
+        assert_eq!(red.parent_id.as_deref(), Some(group.id.as_str()));
+        assert!((red.opacity - 0.5).abs() < 1e-9);
+        let lines = edit(
+            &pics,
+            json!([{ "op": "trace_image", "layer": "Pic", "lines": true }]),
+        )
+        .await;
+        assert!(
+            !lines.ok && lines.text.contains("cut-out"),
+            "{}",
+            lines.text
+        );
 
         // Templates, a project as a JSON document, and a scene as a Bulk Create CSV.
         let listed = manage(&target, json!({ "resource": "templates" })).await;

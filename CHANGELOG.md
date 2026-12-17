@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `library {topic:"moves"}` in the native app lists every move's fields, and with a name gives one move's fields and an example.
 - `render` in the native app writes caption files (`.srt`, `.vtt`) beside a video by default (`captions:false` leaves them out), a `.credits.json` of the found files it plays beside each picture or video file, and a `.credits.txt` to paste beside a final video.
 - In the native app, agents can save a text layer's animation as an effect (`effects save {name, sourceAnimation}`).
+- In the native app, `trace_image` turns a picture or video frame into editable flat-color vector paths.
 - In the native app, `manage` has starter templates, JSON document import and export, Bulk Create CSV templates and previews, and media originals and peaks.
 - In the native app, agents duplicate layers (one copy or many in a line, grid or ring), split clips, move, scale and turn several layers at once, and import SVG as layers.
 - In the native app, agents copy layers, scenes and animations from other projects, apply saved easings and text effects, and save, share and reuse pieces (`use_piece`, `manage pieces`).

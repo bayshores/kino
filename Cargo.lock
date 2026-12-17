@@ -3621,6 +3621,7 @@ version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
+ "image",
  "kino-anim",
  "kino-audio",
  "kino-audio-plan",
