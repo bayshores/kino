@@ -294,10 +294,14 @@ pub async fn manage(
             answer(json!({ "effects": saved }), words)
         }
         ("effects", "save") => {
-            let input = SaveTextEffectInput {
-                name: need(options, "name", "save")?,
-                animation: options.get("animation").cloned().unwrap_or(Value::Null),
-                rest: options.get("rest").cloned().unwrap_or(Value::Null),
+            let name = need(options, "name", "save")?;
+            let input = match text(options, "sourceAnimation") {
+                Some(source) => effect_from_animation(svc, &need_project()?, &source, name).await?,
+                None => SaveTextEffectInput {
+                    name,
+                    animation: options.get("animation").cloned().unwrap_or(Value::Null),
+                    rest: options.get("rest").cloned().unwrap_or(Value::Null),
+                },
             };
             let saved = store.save_text_effect(input).await?;
             let words = format!("Text effect \"{}\" saved ({}).", saved.name, saved.id);
@@ -358,6 +362,106 @@ pub async fn manage(
             "manage has no {resource} {action} in the native app. Resources: {RESOURCES} (library rules workspace)."
         ))),
     }
+}
+
+/// The fields a saved text effect keeps from its animation and from its text layer at rest
+/// (`engine/savedTextEffects.js`): no id, start, name, text or place in a project.
+const EFFECT_ANIMATION_FIELDS: &[&str] = &[
+    "duration",
+    "easing",
+    "intensity",
+    "kind",
+    "from",
+    "to",
+    "unit",
+    "stagger",
+    "delays",
+    "scatter",
+    "range",
+    "order",
+    "orderSeed",
+    "anchor",
+    "motionPath",
+    "shadowChannels",
+    "preset",
+    "discrete",
+    "smoothing",
+    "smoothingIntensity",
+    "textAnchor",
+    "textClip",
+    "fromCurrent",
+];
+const EFFECT_REST_FIELDS: &[&str] = &[
+    "x",
+    "y",
+    "rotation",
+    "blur",
+    "letterSpacing",
+    "lineHeight",
+    "scaleX",
+    "scaleY",
+    "opacity",
+];
+
+/// effects save {name, sourceAnimation}: a portable copy of a text layer's animation, found by
+/// name or code in the project.
+async fn effect_from_animation(
+    svc: &AgentService,
+    project_id: &str,
+    source: &str,
+    name: String,
+) -> Result<SaveTextEffectInput, AgentError> {
+    let entry = svc
+        .store()
+        .get_project(project_id)
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
+    let state = svc.agent_state().read(project_id).await?;
+    let codes = assign_codes(&state.codes, &entry.document, &Default::default());
+    let id = RefResolver::new(&entry.document, &codes)
+        .resolve(source, RefKind::Animation)
+        .map_err(|e| bad(e.to_string()))?;
+    let objects = crate::refs::document_objects(&entry.document);
+    let (_, layer, animation, _, _) = objects
+        .animations
+        .iter()
+        .find(|(_, _, animation, _, _)| animation.id() == id)
+        .ok_or_else(|| bad(format!("No animation {source} in this project.")))?;
+    let layer = layer
+        .filter(|layer| layer.layer_type == kino_schema::LayerType::Text)
+        .ok_or_else(|| bad("Save a text animation from a text layer."))?;
+    let keep = |value: Value, fields: &[&str], numbers: bool| -> Value {
+        let Value::Object(map) = value else {
+            return json!({});
+        };
+        Value::Object(
+            map.into_iter()
+                .filter(|(key, value)| {
+                    fields.contains(&key.as_str())
+                        && (!numbers || value.as_f64().is_some_and(f64::is_finite))
+                })
+                .collect(),
+        )
+    };
+    let animation = keep(
+        serde_json::to_value(animation).unwrap_or_default(),
+        EFFECT_ANIMATION_FIELDS,
+        false,
+    );
+    if !matches!(animation["kind"].as_str(), Some("in" | "out" | "custom")) {
+        return Err(bad(
+            "A saved text effect must be one timed in, out, or custom animation.",
+        ));
+    }
+    Ok(SaveTextEffectInput {
+        name,
+        animation,
+        rest: keep(
+            serde_json::to_value(layer).unwrap_or_default(),
+            EFFECT_REST_FIELDS,
+            true,
+        ),
+    })
 }
 
 /// comments: list, add, update, resolve, delete. scene and layer go by name or code; a layer brings

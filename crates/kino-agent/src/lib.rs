@@ -1283,6 +1283,41 @@ done
         let comments = manage(json!({ "resource": "comments", "action": "list" })).await;
         assert!(comments.text.contains("Bigger"), "{}", comments.text);
 
+        // A text layer's animation saves as an effect, without its id, start or place.
+        let animated = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [{ "op": "add_animation", "layer": "Title",
+                    "preset": "preset-fade", "start": 0.2, "duration": 0.6 }] }),
+                caller.clone(),
+            )
+            .await
+            .expect("animate");
+        assert!(animated.ok, "{}", animated.text);
+        let anim = animated.data["codes"]
+            .as_object()
+            .and_then(|codes| {
+                codes
+                    .values()
+                    .find_map(|c| c.as_str().filter(|c| c.starts_with('A')))
+            })
+            .map(str::to_string)
+            .unwrap_or_else(|| "Title.in".to_string());
+        let saved = manage(json!({ "resource": "effects", "action": "save", "name": "Soft in", "sourceAnimation": anim })).await;
+        assert!(saved.ok, "{}", saved.text);
+        assert_eq!(
+            saved.data["animation"]["kind"],
+            json!("in"),
+            "{}",
+            saved.data
+        );
+        assert!(
+            saved.data["animation"].get("start").is_none(),
+            "{}",
+            saved.data
+        );
+        assert!(saved.data["rest"]["x"].is_number(), "{}", saved.data);
+
         // A file's credit set by hand is listed by the project that plays it.
         let record: kino_store::MediaRecord =
             serde_json::from_value(json!({ "id": "abc-1.png", "src": "/api/media/abc-1.png",
