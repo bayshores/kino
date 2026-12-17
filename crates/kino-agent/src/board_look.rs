@@ -1031,11 +1031,15 @@ fn pace_and_bank_lines(
     let media_root = svc.media().media_path("");
     let saved = crate::references::saved_refs(state).saved;
     let name_of = |src: &str| crate::board_pace::name_of(records, src);
+    let cue_media = crate::footage_scans::cue_media_for(svc, doc, state);
+    let tags_of = |src: &str| cue_media.tags_of(src);
     let input = crate::board_pace::PaceInput {
         doc,
         media_root: &media_root,
         refs: crate::board_pace::measured_refs(&svc.config().data_dir, &saved),
         name_of: &name_of,
+        tags_of: &tags_of,
+        pool: &cue_media.pool,
         spine: state.brief.as_ref().map(|brief| &brief["style"]["spine"]),
     };
     let (mut lines, shows) = crate::board_pace::board_pace_lines(&input);

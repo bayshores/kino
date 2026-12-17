@@ -4,8 +4,8 @@
 //! Facts only: the board's pace beside the project's measured references (`engine/cutFacts.js
 //! paceFacts`, `paceLine`, `beatLine`), and what plays on the song's strong cues and the story's
 //! (`engine/footage/cueShows.js cueShows`, `cueShowLines`, `boardSpans`, `storyCues`). kino never
-//! moves a cut unasked. The footage finder's scans are not kept by this kino, so a cue row lists no
-//! unused scanned shots (the original's `pool` is empty without them).
+//! moves a cut unasked. A cue row's unused scanned shots come from the footage finder's kept scans
+//! (`footage_scans::cue_media_for`).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -306,6 +306,7 @@ fn has_media(shot: &BoardShot) -> bool {
 fn board_spans<'a>(
     shots: &'a [BoardShot],
     name_of: &dyn Fn(&str) -> String,
+    tags_of: &dyn Fn(&str) -> Option<Value>,
     scene: &'a Scene,
 ) -> Vec<CueSpan<'a>> {
     shots
@@ -350,7 +351,7 @@ fn board_spans<'a>(
                 file: media.then(|| shot.media.clone()),
                 file_at,
                 still,
-                tags: None,
+                tags: media.then(|| tags_of(&shot.media)).flatten(),
             }
         })
         .collect()
@@ -455,6 +456,10 @@ pub(crate) struct PaceInput<'a> {
     pub refs: Vec<(Vec<f64>, f64)>,
     /// A media src's file name.
     pub name_of: &'a dyn Fn(&str) -> String,
+    /// The scan tags of the shot a found clip was imported from (`cueMediaFor`'s `tagsOf`).
+    pub tags_of: &'a dyn Fn(&str) -> Option<Value>,
+    /// The unused scanned shots, `[{label, tags}]` (`cueMediaFor`'s `pool`).
+    pub pool: &'a [Value],
     /// The brief's story spine (`state.brief.style.spine`).
     pub spine: Option<&'a Value>,
 }
@@ -523,8 +528,8 @@ pub(crate) fn board_pace_lines(input: &PaceInput<'_>) -> (Vec<String>, Option<Cu
         .collect();
     let story = board_story_cues(board, input.spine, start);
     let shows = (!cues.is_empty() || !story.is_empty()).then(|| {
-        let spans = board_spans(&board.shots, input.name_of, scene);
-        cue_shows(&spans, &cues, &story, end - start, &[])
+        let spans = board_spans(&board.shots, input.name_of, input.tags_of, scene);
+        cue_shows(&spans, &cues, &story, end - start, input.pool)
     });
     let cue_lines = shows.as_ref().map(cue_show_lines).unwrap_or_default();
 
@@ -869,7 +874,7 @@ mod tests {
             shot("c", 5.0, 5.0, "/api/media/x.mp4", json!(2.0)),
         ];
         let name_of = |src: &str| src.rsplit('/').next().unwrap_or(src).to_string();
-        let spans = board_spans(&shots, &name_of, &scene);
+        let spans = board_spans(&shots, &name_of, &|_| None, &scene);
         let board: Board =
             serde_json::from_value(json!({ "rev": 1, "music": "none", "shots": [] }))
                 .expect("board");

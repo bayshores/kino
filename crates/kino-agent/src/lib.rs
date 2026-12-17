@@ -43,6 +43,7 @@ mod fontsource;
 mod footage_compose;
 mod footage_events;
 mod footage_measure;
+mod footage_scans;
 pub mod frame_op;
 mod frame_shot_op;
 mod glyph_fallback;
@@ -8426,6 +8427,123 @@ done
             .await
             .expect("brief");
         assert!(check_rules(&svc, &pid).await.contains(&"assertions".into()));
+    }
+
+    #[test]
+    fn footage_scans_are_kept_read_and_pruned_least_recently_used_first() {
+        use crate::footage_scans::{
+            SCAN_VERSION, keep_scan, prune_scans, read_scan, scan_id_of, scans_folder,
+        };
+        let ws = TempWorkspace::new("scans");
+        let folder = scans_folder(&ws.dir);
+        let scan = |id: &str| json!({ "version": SCAN_VERSION, "id": id, "shots": [{ "n": 1 }] });
+        for id in ["a", "b", "c"] {
+            assert!(
+                keep_scan(&ws.dir, id, &scan(id), &[])
+                    .expect("kept")
+                    .is_empty()
+            );
+        }
+        std::fs::write(folder.join("b.jpg"), b"sheet").expect("sheet");
+        assert!(keep_scan(&ws.dir, "../x", &scan("x"), &[]).is_err());
+        assert_eq!(scan_id_of("clip:c"), "c");
+        // Used times: a oldest, then b, then c.
+        let at = |id: &str, seconds: u64| {
+            let file = std::fs::File::options()
+                .write(true)
+                .open(folder.join(format!("{id}.json")))
+                .expect("open");
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            file.set_modified(time).expect("mtime");
+        };
+        at("a", 100);
+        at("b", 200);
+        at("c", 300);
+        // Over 2 files: b goes whole (its sheet too), a is kept, and then the folder fits.
+        assert_eq!(prune_scans(&ws.dir, &["a".to_string()], 2, u64::MAX), ["b"]);
+        assert!(!folder.join("b.jpg").exists());
+        // Reading a marks it used, so c is now the least recently used.
+        assert_eq!(read_scan(&ws.dir, "a").expect("a")["id"], "a");
+        assert_eq!(prune_scans(&ws.dir, &[], 1, u64::MAX), ["c"]);
+        assert!(read_scan(&ws.dir, "c").is_none());
+        // A changed file is parsed again, not served from memory.
+        std::fs::write(folder.join("a.json"), b"{\"id\":\"a2\",\"shots\":[]}").expect("rewrite");
+        assert_eq!(read_scan(&ws.dir, "a").expect("a")["id"], "a2");
+    }
+
+    #[tokio::test]
+    async fn check_variety_line_offers_unused_scanned_shots_of_one_found_video() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("variety");
+        let svc = ws.service();
+        let mut doc = create_document();
+        doc.scenes[0].duration = 12.0;
+        for (index, offset) in [100.0, 200.0, 300.0, 400.0, 500.0, 600.0]
+            .iter()
+            .enumerate()
+        {
+            let id = format!("a{index}-0001.mp4");
+            let record: kino_store::MediaRecord = serde_json::from_value(json!({
+                "id": id, "src": format!("/api/media/{id}"), "name": format!("part {index}.mp4"),
+                "mime": "video/mp4",
+                "footage": { "candidate": "clip:v", "shot": index + 1, "start": offset },
+                "credit": { "id": "clip:v", "title": "Found Video" },
+            }))
+            .expect("record");
+            svc.media()
+                .write_record(&id, &record)
+                .await
+                .expect("record");
+            let mut clip = kino_schema::create_layer(kino_schema::LayerType::Video);
+            clip.name = format!("Clip {index}");
+            clip.src = format!("/api/media/{id}");
+            clip.media_start = index as f64 * 2.0;
+            clip.media_duration = 2.0;
+            doc.scenes[0].layers.push(clip);
+        }
+        let created = svc.store().create_project(doc, None).await.expect("create");
+        let pid = created.document.id.clone();
+        svc.agent_state()
+            .update(&pid, |state| {
+                state.extra.insert(
+                    "footage".to_string(),
+                    json!({ "candidates": [{ "id": "clip:v", "code": "gs", "scan": true }] }),
+                );
+            })
+            .await
+            .expect("state");
+        let shot = |n: u64, flags: Value| json!({ "n": n, "flags": flags, "luma": 0.5, "face": 1, "subject": { "kind": "face", "share": 0.25 } });
+        let shots: Vec<Value> = (1..=6)
+            .map(|n| shot(n, json!([])))
+            .chain([
+                shot(7, json!([])),
+                shot(8, json!(["blurry"])),
+                shot(9, json!(["dark"])),
+            ])
+            .collect();
+        crate::footage_scans::keep_scan(&ws.dir, "v", &json!({ "id": "v", "shots": shots }), &[])
+            .expect("scan");
+        // The pool is the clean scanned shots no layer plays; a played shot's tags are its scan's.
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        let media = crate::footage_scans::cue_media_for(&svc, &created.document, &state);
+        assert_eq!(media.labels(), ["gs shot 7", "gs shot 9"]);
+        assert_eq!(
+            media.tags_of("/api/media/a0-0001.mp4"),
+            Some(json!({ "light": 128.0, "size": 25.0, "face": true }))
+        );
+        let text = svc
+            .call(
+                ToolVerb::Check,
+                json!({ "project": pid, "pixels": false }),
+                CallerContext::for_channel("test"),
+            )
+            .await
+            .expect("check")
+            .text;
+        let made = text.find("\nmade: ").expect("made line");
+        let variety = text.find("\nvariety: 6 shots from 1 source (6 files all cut from one video; 1 effective; longest run 6 from Found Video; ").unwrap_or_else(|| panic!("{text}"));
+        assert!(made < variety, "{text}");
+        assert!(text.contains("offer (advice, never a gate): every shot comes from one video (Found Video): notes {action:\"needs\"} asks for other footage, and library {topic:\"footage\", search} finds other sources; unused scanned shots: gs shot 7, gs shot 9"), "{text}");
     }
 
     #[tokio::test]

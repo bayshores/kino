@@ -8,7 +8,7 @@ use kino_schema::{
     LayerType, Paint, Scene, TextCase, VideoType, VisibilityAnimation, create_document,
     create_layer, create_scene,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::auto_fix::{fix_ops_for, keep_layouts};
 use crate::catalog::{
@@ -2041,5 +2041,244 @@ fn held_static_offers_hold_motions_and_the_end_card_push() {
     assert_eq!(
         fix_ops_for(&drift, &finding, &view, &doc).ops[0]["animation"]["to"],
         json!({"x": 120.0})
+    );
+}
+
+// ---------------------------------------------------------------- variety (engine/quality/variety.test.js)
+
+/// A clip layer: edit time `at` for `dur` seconds, playing `src` from file second `from`.
+fn variety_clip(name: &str, src: &str, at: f64, dur: f64, from: f64, anims: &[Value]) -> Layer {
+    let mut layer = create_layer(LayerType::Video);
+    layer.id = name.to_string();
+    layer.name = name.to_string();
+    layer.src = src.to_string();
+    layer.media_start = at;
+    layer.media_duration = dur;
+    layer.media_offset = from;
+    layer.animations = anims
+        .iter()
+        .enumerate()
+        .map(|(index, anim)| {
+            let mut anim = anim.clone();
+            anim["id"] = json!(format!("{name}-{index}"));
+            anim["name"] = json!("");
+            anim["easing"] = json!("linear");
+            serde_json::from_value(anim).expect("animation")
+        })
+        .collect();
+    layer
+}
+
+fn variety_scene(layers: Vec<Layer>) -> Scene {
+    let mut scene = create_scene();
+    scene.id = "s".to_string();
+    scene.duration = 20.0;
+    scene.height = 1080.0;
+    scene.layers = layers;
+    scene
+}
+
+fn variety_name(src: &str) -> String {
+    src.replace("/api/media/", "")
+}
+
+#[test]
+fn variety_counts_sources_runs_and_reshown_file_time() {
+    use crate::variety::{variety_facts, variety_line};
+    let none = |_: &str| None;
+    let clip = |name: &str, file: &str, at: f64, from: f64| {
+        variety_clip(name, &format!("/api/media/{file}"), at, 2.0, from, &[])
+    };
+    let facts = variety_facts(
+        &variety_scene(vec![
+            clip("a1", "a", 0.0, 0.0),
+            clip("a2", "a", 2.0, 50.0),
+            clip("a3", "a", 4.0, 90.0),
+            clip("b1", "b", 6.0, 0.0),
+        ]),
+        &[],
+        &none,
+    );
+    let breadth = facts.breadth.as_ref().expect("breadth");
+    assert_eq!(
+        (
+            facts.shots,
+            facts.files,
+            breadth.files[0].share,
+            breadth.run.shots
+        ),
+        (4, 2, 0.75, 3)
+    );
+    assert!((breadth.effective - 1.0 / (0.75f64.powi(2) + 0.25f64.powi(2))).abs() < 1e-9);
+    // Two layers of one file on screen together are one shot, not two.
+    let twins = variety_scene(vec![clip("x", "a", 0.0, 0.0), clip("y", "a", 0.0, 0.0)]);
+    assert_eq!(variety_facts(&twins, &[], &none).shots, 1);
+    // A later shot that plays file time an earlier one played is reshown; a gap in the file is not.
+    let facts = variety_facts(
+        &variety_scene(vec![
+            clip("a1", "a", 0.0, 10.0),
+            clip("a2", "a", 3.0, 11.0),
+            clip("a3", "a", 6.0, 40.0),
+            clip("b1", "b", 9.0, 10.0),
+        ]),
+        &[],
+        &none,
+    );
+    assert_eq!(facts.reshown.shots, 1);
+    assert!(variety_line(&facts, &variety_name, &[]).contains(
+        "reshown: 1 shot show 1 s again (a2 repeats 1 s of a, file 11-12 s, first shown at 0 s)"
+    ));
+    // Starts within SAME_SHOT count as the same footage.
+    let crop = variety_scene(vec![clip("a1", "a", 0.0, 10.0), clip("a2", "a", 3.0, 10.3)]);
+    assert_eq!(variety_facts(&crop, &[], &none).reshown.shots, 1);
+}
+
+#[test]
+fn variety_names_a_stack_its_declared_motif_and_offers_unused_scanned_shots() {
+    use crate::variety::{variety_facts, variety_line, variety_narrow};
+    let layers: Vec<Layer> = (0..7)
+        .map(|index| {
+            let turn = if index % 2 == 1 { 1.2 } else { -1.2 };
+            variety_clip(
+                &format!("c{index}"),
+                &format!("/api/media/f{}", index % 4),
+                f64::from(index) * 2.0,
+                2.0,
+                f64::from(index) * 9.0,
+                &[
+                    json!({"kind": "show", "start": f64::from(index) * 2.0}),
+                    json!({"kind": "effect", "effect": "zoom-blur", "start": 0, "duration": 0.3}),
+                    json!({"kind": "custom", "start": 0, "duration": 0.4, "from": {"x": 0, "rotation": 0}, "to": {"x": -40, "rotation": turn}}),
+                ],
+            )
+        })
+        .collect();
+    let facts = variety_facts(
+        &variety_scene(layers),
+        &["motion-blur".to_string()],
+        &|_| None,
+    );
+    let stacks = facts.stacks.as_ref().expect("stacks");
+    assert_eq!((stacks.distinct, stacks.top.count), (1, 7));
+    assert_eq!(
+        stacks.top.kinds,
+        ["effect:zoom-blur", "move:place", "move:turn"]
+    );
+    let line = variety_line(&facts, &variety_name, &[]);
+    assert!(line.contains("1 distinct stack, the commonest on 7 of 7 shots (effect:zoom-blur, move:place, move:turn; declared motif: effect:zoom-blur; not declared: move:place, move:turn)"), "{line}");
+    assert_eq!(variety_narrow(&facts), ["stack"]);
+    assert!(line.contains("no other scanned material: notes {action:\"needs\"}"));
+    let offered = variety_line(&facts, &variety_name, &["gs shot 4".to_string()]);
+    assert!(
+        offered
+            .contains("offer (advice, never a gate): unused scanned shots to try first: gs shot 4")
+    );
+    // A color grade on every shot is not a stack.
+    let graded: Vec<Layer> = (0..7)
+        .map(|index| {
+            let grade =
+                |name: &str| json!({"kind": "effect", "effect": name, "start": 0, "duration": 0.3});
+            variety_clip(
+                &format!("g{index}"),
+                &format!("/api/media/g{index}"),
+                f64::from(index) * 2.0,
+                2.0,
+                0.0,
+                &[
+                    grade("curves"),
+                    grade("hue-saturation"),
+                    grade("color_look"),
+                    grade("LUT"),
+                ],
+            )
+        })
+        .collect();
+    let facts = variety_facts(&variety_scene(graded), &[], &|_| None);
+    assert!(variety_narrow(&facts).is_empty());
+    assert!(variety_line(&facts, &variety_name, &[]).contains(
+        "1 distinct stack, the commonest on 7 of 7 shots (no animation; no declared motif)"
+    ));
+}
+
+#[test]
+fn variety_joins_files_cut_from_one_video_and_counts_card_styles() {
+    use crate::variety::{Origin, variety_facts, variety_line, variety_narrow};
+    let mut layers: Vec<Layer> = ["p", "q", "r", "s", "t", "u"]
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            variety_clip(
+                name,
+                &format!("/api/media/{name}"),
+                index as f64 * 2.0,
+                2.0,
+                0.0,
+                &[],
+            )
+        })
+        .collect();
+    layers.push(variety_clip("o", "/api/media/o", 12.0, 2.0, 0.0, &[]));
+    let origin_of = |src: &str| {
+        let offset = match src.chars().last()? {
+            'p' => 100.0,
+            'q' => 200.0,
+            'r' => 100.5,
+            's' => 300.0,
+            't' => 400.0,
+            'u' => 500.0,
+            _ => return None,
+        };
+        Some(Origin {
+            id: "clip:v".to_string(),
+            title: Some("Found Video".to_string()),
+            offset: Some(offset),
+        })
+    };
+    let facts = variety_facts(&variety_scene(layers.clone()), &[], &origin_of);
+    assert_eq!((facts.files, facts.file_count), (2, 7));
+    let line = variety_line(&facts, &variety_name, &[]);
+    assert!(
+        line.contains("7 shots from 2 sources (7 files, some cut from the same video; "),
+        "{line}"
+    );
+    assert!(
+        line.contains(
+            "longest run 6 from Found Video; most time: Found Video 6 shots, 86%, o 1 shot, 14%)"
+        ),
+        "{line}"
+    );
+    assert!(
+        line.contains("r repeats 1.5 s of Found Video, video 100.5-102 s"),
+        "{line}"
+    );
+    let one = variety_facts(&variety_scene(layers[..6].to_vec()), &[], &origin_of);
+    assert_eq!(variety_narrow(&one), ["file"]);
+    assert!(variety_line(&one, &variety_name, &[]).contains("offer (advice, never a gate): every shot comes from one video (Found Video): notes {action:\"needs\"} asks for other footage, and library {topic:\"footage\", search} finds other sources"));
+    // Card styles per role, with the share in the commonest style.
+    let text = |name: &str, family: &str, role: LayerRole, size: f64| {
+        let mut layer = create_layer(LayerType::Text);
+        (layer.id, layer.name, layer.text) = (name.to_string(), name.to_string(), name.to_string());
+        (layer.font_family, layer.font_size, layer.role) = (family.to_string(), size, Some(role));
+        layer.animations.clear();
+        layer
+    };
+    let cards = variety_scene(vec![
+        text("t1", "Inter", LayerRole::Headline, 200.0),
+        text("t2", "Inter", LayerRole::Headline, 200.0),
+        text("t3", "Lora", LayerRole::Headline, 200.0),
+        text("c1", "Inter", LayerRole::Caption, 30.0),
+        text("solo", "Inter", LayerRole::Cta, 200.0),
+    ]);
+    assert_eq!(
+        variety_line(&variety_facts(&cards, &[], &|_| None), &variety_name, &[]),
+        "variety: cards: headline 3 texts, 2 styles (2 of 3 in Inter regular display, cut in)"
+    );
+    assert_eq!(
+        variety_line(
+            &variety_facts(&variety_scene(Vec::new()), &[], &|_| None),
+            &variety_name,
+            &[]
+        ),
+        ""
     );
 }

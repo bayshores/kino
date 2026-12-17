@@ -13,6 +13,7 @@ pub mod script_motion;
 pub mod signatures;
 pub mod techniques;
 pub mod types;
+pub mod variety;
 pub mod waivers;
 
 #[cfg(test)]
@@ -60,6 +61,7 @@ pub use types::{
     SubjectSamples, TextLineInfo, TweenChange, TweenSource, ViewBehavior, ViewEffect, ViewMove,
     ViewRetime, ViewTween, WrapWidths, quote_text, role_str,
 };
+pub use variety::{Origin, VarietyFacts, variety_facts, variety_line, variety_narrow};
 pub use waivers::{
     DRAWN_HOLD_SECONDS, EITHER_LAYER_WAIVERS, is_drawn_hold_waiver, range_row_of, range_rows_of,
     stale_waivers, waiver_for, waiver_targets, waivers_for,

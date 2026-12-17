@@ -1638,6 +1638,12 @@ pub async fn handle_check(
         if !made.is_empty() {
             lines.push(made);
         }
+        // And how much it repeats itself (files, reshown stretches, move stacks, card styles):
+        // facts and an offer, never a finding (varietyLineFor).
+        let variety = crate::footage_scans::variety_line_for(svc, &doc, &state, scene);
+        if !variety.is_empty() {
+            lines.push(variety);
+        }
     }
     // Where the mix passes the limiter, measured without a render: a fact line when the scene has
     // sound.
