@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - In the native app, agents set and remove named cues (`set_cue`, `remove_cue`), change a scene's length (`retime`), insert or take out time (`shift`) and make new scenes from template scenes (`make_template`, `use_template`).
 - In the native app, `manage` has starter templates, JSON document import and export, Bulk Create CSV templates and previews, and media originals and peaks.
 - In the native app, agents duplicate layers (one copy or many in a line, grid or ring), split clips, move, scale and turn several layers at once, and import SVG as layers.
+- In the native app, `duplicate_layers {at, vary, withMoves}` places copies at chosen times or cues and steps a field over them, as the original does.
 - In the native app, agents align, distribute, stack and fit layers (`align`, `distribute`, `stack`, `fit`), as the original does.
 - In the native app, agents copy layers, scenes and animations from other projects, apply saved easings and text effects, and save, share and reuse pieces (`use_piece`, `manage pieces`).
 - The native app's Help menu has Licenses, which shows the third-party notices in Finder.
