@@ -64,8 +64,8 @@ fn needs_of(tag: &str) -> &'static [&'static str] {
     }
 }
 
-// The made cards (one-call treatments), dealt only on a measured fact here: the labeled
-// references that can also deal them are not kept by this app.
+// The made cards (one-call treatments), dealt only on evidence: a measured fact that holds, or a
+// technique the project's labeled references show.
 struct MadeCard {
     name: &'static str,
     needs: &'static [&'static str],
@@ -149,9 +149,22 @@ pub(crate) struct Material {
     pub sound: bool,
     pub device: bool,
     pub subject: bool,
-    /// The clips with a subject the agent marked (a card's why counts them).
+    /// The clips with a face kino found or a subject the agent marked (a card's why counts them).
     pub subject_clips: usize,
     pub cut_out: bool,
+    /// The lines the clips say (saved transcripts).
+    pub lines: usize,
+    /// The files that are dark.
+    pub dark: usize,
+}
+
+/// What kino measured about the footage, from saved files only (never a new decode): the files
+/// with a face, the lines the clips say and the dark files (engine/deck.js materialOf facts).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct FootageFacts {
+    pub face_clips: usize,
+    pub lines: usize,
+    pub dark_clips: usize,
 }
 
 impl Material {
@@ -166,7 +179,8 @@ impl Material {
             "device" => self.device,
             "subject" => self.subject,
             "cutOut" => self.cut_out,
-            // Lines a clip says and dark clips are measured facts this app does not keep yet.
+            "lines" => self.lines > 0,
+            "dark" => self.dark > 0,
             _ => false,
         }
     }
@@ -203,8 +217,9 @@ fn word<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-/// The material a document and the brief's made_from words show (engine/deck.js materialOf).
-pub(crate) fn material_of(document: &Value, made_from: &str) -> Material {
+/// The material a document, the brief's made_from words and the footage facts show
+/// (engine/deck.js materialOf).
+pub(crate) fn material_of(document: &Value, made_from: &str, facts: &FootageFacts) -> Material {
     let none = Vec::new();
     let list = |value: &Value, key: &str| {
         value
@@ -273,7 +288,7 @@ pub(crate) fn material_of(document: &Value, made_from: &str) -> Material {
     } else {
         kinds.len()
     };
-    // A box the agent marked (mark_subject) is a subject; faces kino found are not kept here.
+    // A file with a face kino found is a subject, and so is a box the agent marked (mark_subject).
     let marked: BTreeSet<&str> = pictures
         .iter()
         .filter(|(layer, _)| {
@@ -287,6 +302,7 @@ pub(crate) fn material_of(document: &Value, made_from: &str) -> Material {
         })
         .map(|(layer, _)| word(layer, "src"))
         .collect();
+    let subject_clips = marked.len().max(facts.face_clips);
     let bare = FILE_NAMES.replace_all(made_from, "").to_string();
     let rhythm = document.get("rhythm").and_then(|rhythm| rhythm.get("bpm"));
     Material {
@@ -306,9 +322,11 @@ pub(crate) fn material_of(document: &Value, made_from: &str) -> Material {
             || rhythm.is_some_and(|bpm| bpm.as_f64().is_some_and(|bpm| bpm != 0.0))
             || SOUND_WORDS.is_match(made_from),
         device: tall || named || PHONE_WORDS.is_match(made_from),
-        subject: !marked.is_empty(),
-        subject_clips: marked.len(),
-        cut_out: !marked.is_empty() && picture_count > 0,
+        subject: subject_clips > 0,
+        subject_clips,
+        cut_out: subject_clips > 0 && picture_count > 0,
+        lines: facts.lines,
+        dark: facts.dark_clips,
     }
 }
 
@@ -332,12 +350,14 @@ pub(crate) fn media_keys(document: &Value) -> Vec<String> {
 }
 
 /// The project's next `count` decks after its current one (service-deck.mjs nextDecks): rerolls
-/// current + 1 to current + count, dealt from the brief's style, the material and recent decks.
+/// current + 1 to current + count, dealt from the brief's style, the material, the footage facts,
+/// the labeled references and recent decks.
 pub(crate) fn next_decks(
     document: &Document,
     state: &kino_store::AgentState,
     recent: &[RecentDeckEntry],
     count: usize,
+    found: (&FootageFacts, &[Evidence]),
 ) -> Vec<Value> {
     let brief = crate::brief::load_brief(state);
     let style = brief
@@ -352,7 +372,8 @@ pub(crate) fn next_decks(
         })
     };
     let doc = serde_json::to_value(document).unwrap_or_default();
-    let material = material_of(&doc, &line("made_from"));
+    let (facts, evidence) = found;
+    let material = material_of(&doc, &line("made_from"), facts);
     let media = media_keys(&doc);
     let story = story_of(
         &brief
@@ -364,6 +385,7 @@ pub(crate) fn next_decks(
         style: style.as_ref(),
         material: &material,
         recent: recent_tags(recent, &media, &story),
+        evidence,
     };
     let current = state
         .deck
@@ -457,16 +479,130 @@ fn scramble(seed: u32) -> u32 {
     }
 }
 
+// At most MOST_LABELED cards of a hand come from labeled references, and at most LABELS_PER_REF
+// from one reference (at most half of a hand of 6 or more).
+const MOST_LABELED: usize = 3;
+const LABELS_PER_REF: usize = 2;
+
+// The on-screen kinds a label names, as the made card that builds them. A guess: "spoken" is a
+// line a clip says, "composite" most often a subject cut out over another picture; the label's
+// words decide the rest.
+fn kind_names(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "spoken" => &["keep_line"],
+        "composite" => &["cut_out"],
+        _ => &[],
+    }
+}
+
+// What a card the deck can deal is: a technique of the four groups, or a made card.
+fn dealable_name(name: &str) -> bool {
+    MADE_CARDS.iter().any(|card| card.name == name) || {
+        let group = group_of(name);
+        DECK_GROUPS.contains(&group) && dealable_tags(group).contains(&name)
+    }
+}
+
+/// One deck name the project's labeled references show, and the references that show it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Evidence {
+    pub name: String,
+    pub refs: Vec<String>,
+}
+
+/// What the project's labeled references show, as deck names, most references first
+/// (backend/agent/deck.mjs labelEvidence). `refs` is each saved reference's id and labels.
+pub(crate) fn label_evidence(
+    refs: &[(String, Vec<crate::references::SeenLabel>)],
+) -> Vec<Evidence> {
+    let tags: Vec<&str> = DECK_GROUPS.into_iter().flat_map(dealable_tags).collect();
+    let mut found: Vec<Evidence> = Vec::new();
+    for (id, seen) in refs {
+        let mut names: Vec<String> = Vec::new();
+        let mut add = |name: &str| {
+            if !names.iter().any(|one| one == name) {
+                names.push(name.to_string());
+            }
+        };
+        for entry in seen {
+            for kind in &entry.kinds {
+                kind_names(kind).iter().for_each(|name| add(name));
+            }
+            for name in crate::seen_names::seen_name_list(&entry.words) {
+                add(&name);
+            }
+            // A technique named in the words ("dissolve", "punch in"), by its tag with spaces.
+            let text = format!(" {} ", crate::seen_names::plain_words(&entry.words));
+            for tag in &tags {
+                if text.contains(&format!(" {} ", tag.replace('-', " "))) {
+                    add(tag);
+                }
+            }
+        }
+        for name in names.into_iter().filter(|name| dealable_name(name)) {
+            match found.iter_mut().find(|entry| entry.name == name) {
+                Some(entry) => entry.refs.push(id.clone()),
+                None => found.push(Evidence {
+                    name,
+                    refs: vec![id.clone()],
+                }),
+            }
+        }
+    }
+    found.sort_by(|a, b| {
+        b.refs
+            .len()
+            .cmp(&a.refs.len())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    found
+}
+
 /// What a deal reads besides the project and the reroll.
 pub(crate) struct DealInputs<'a> {
     pub style: Option<&'a StyleContext>,
     pub material: &'a Material,
     /// Tags and move names the last few other projects were dealt or used.
     pub recent: HashSet<String>,
+    /// What the labeled references show ([`label_evidence`]).
+    pub evidence: &'a [Evidence],
 }
 
-/// One hand: `{seed, reroll, cards:[{tag, group, why}], setPiece:{kind, name, tags, why?}|null}`
-/// (engine/deck.js dealDeck, without labeled references or the person's asked moves).
+// The label caps of one deal: a label card is dealt only while they allow.
+struct Labels<'a> {
+    seen: Vec<(&'a str, &'a [String])>,
+    per_ref: std::collections::HashMap<&'a str, usize>,
+    labeled: usize,
+}
+
+impl<'a> Labels<'a> {
+    fn refs(&self, name: &str) -> Option<&'a [String]> {
+        self.seen
+            .iter()
+            .rev()
+            .find(|(one, _)| *one == name)
+            .map(|(_, refs)| *refs)
+    }
+
+    fn open(&self, name: &str) -> bool {
+        self.refs(name).is_some_and(|refs| {
+            self.labeled < MOST_LABELED
+                && refs
+                    .iter()
+                    .all(|id| self.per_ref.get(id.as_str()).copied().unwrap_or(0) < LABELS_PER_REF)
+        })
+    }
+
+    fn count(&mut self, name: &str) {
+        self.labeled += 1;
+        for id in self.refs(name).unwrap_or_default() {
+            *self.per_ref.entry(id.as_str()).or_insert(0) += 1;
+        }
+    }
+}
+
+/// One hand: `{seed, reroll, cards:[{tag, group, why, refs?}], setPiece:{kind, name, tags, why?}|null}`
+/// (engine/deck.js dealDeck, without the person's asked moves).
 pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> Value {
     let seed = project_seed(project_id).wrapping_add(reroll);
     let mut rng = Seeded::new(f64::from(scramble(seed)));
@@ -475,6 +611,20 @@ pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> V
     let avoids: HashSet<&str> = style
         .map(|s| s.avoids.iter().map(String::as_str).collect())
         .unwrap_or_default();
+    let labels = std::cell::RefCell::new(Labels {
+        seen: inputs
+            .evidence
+            .iter()
+            .filter(|entry| {
+                !entry.name.is_empty()
+                    && !entry.refs.is_empty()
+                    && !avoids.contains(entry.name.as_str())
+            })
+            .map(|entry| (entry.name.as_str(), entry.refs.as_slice()))
+            .collect(),
+        per_ref: std::collections::HashMap::new(),
+        labeled: 0,
+    });
     let backed: Vec<&str> = style
         .map(|s| {
             s.backed
@@ -497,6 +647,11 @@ pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> V
             }
             * if recent.contains(tag) {
                 RECENT_WEIGHT
+            } else {
+                1.0
+            }
+            * if labels.borrow().open(tag) {
+                EVIDENCE_WEIGHT
             } else {
                 1.0
             }
@@ -597,7 +752,15 @@ pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> V
     let mut cards: Vec<Value> = Vec::new();
     let mut taken: HashSet<String> = HashSet::new();
     let add = |cards: &mut Vec<Value>, taken: &mut HashSet<String>, tag: &str, why: &str| {
-        cards.push(json!({ "tag": tag, "group": group_of(tag), "why": why }));
+        // A drawn card the references show is a label card: it says so, and counts against the caps.
+        let label = why == "deal" && labels.borrow().open(tag);
+        if label {
+            let refs = labels.borrow().refs(tag).map_or(0, <[String]>::len);
+            cards.push(json!({ "tag": tag, "group": group_of(tag), "why": "seen", "refs": refs }));
+            labels.borrow_mut().count(tag);
+        } else {
+            cards.push(json!({ "tag": tag, "group": group_of(tag), "why": why }));
+        }
         taken.insert(tag.to_string());
     };
     let card_group = |card: &Value| card["group"].as_str().unwrap_or("").to_string();
@@ -712,24 +875,56 @@ pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> V
             .unwrap_or(usize::MAX)
     };
     cards.sort_by_key(rank);
-    // 3. Made cards, on a measured fact only.
+    // 3. Made cards, on evidence only: a measured fact that holds, or a reference label.
     for _ in 0..MOST_MADE {
-        let entries: Vec<(&MadeCard, f64)> = MADE_CARDS
+        let entries: Vec<((&MadeCard, bool), f64)> = MADE_CARDS
             .iter()
             .filter(|card| !taken.contains(card.name) && !avoids.contains(card.name))
             .filter(|card| card.needs.iter().all(|need| material.has(need)))
-            .filter(|card| card.fact.is_some_and(|fact| material.has(fact)) && !card.loud)
-            .map(|card| (card, EVIDENCE_WEIGHT))
+            .filter_map(|card| {
+                let fact = card.fact.is_some_and(|fact| material.has(fact)) && !card.loud;
+                let open = labels.borrow().open(card.name);
+                let refs = labels.borrow().refs(card.name).map_or(0, <[String]>::len);
+                let weight = if open {
+                    EVIDENCE_WEIGHT * refs as f64
+                } else {
+                    0.0
+                } + if fact { EVIDENCE_WEIGHT } else { 0.0 };
+                (fact || open).then_some(((card, open), weight))
+            })
             .collect();
-        let Some(card) = pick_weighted(&mut rng, &entries) else {
+        let Some((card, label)) = pick_weighted(&mut rng, &entries) else {
             break;
         };
-        cards.push(json!({ "tag": card.name, "group": "made", "why": "fact", "fact": card.fact }));
+        // A label wins the why when both hold: the reference is the stronger reason to build it.
+        if label {
+            let refs = labels.borrow().refs(card.name).map_or(0, <[String]>::len);
+            cards.push(json!({ "tag": card.name, "group": "made", "why": "seen", "refs": refs }));
+            labels.borrow_mut().count(card.name);
+        } else {
+            cards.push(
+                json!({ "tag": card.name, "group": "made", "why": "fact", "fact": card.fact }),
+            );
+        }
         taken.insert(card.name.to_string());
     }
     // 4. The set piece, when the signature did not deal one.
     if set_piece.is_none() {
         set_piece = draw_set_piece(&mut rng, &taken, false);
+    }
+    // At most half the hand from labels: a small hand drops its last label made card.
+    loop {
+        let from_labels = cards.iter().filter(|card| card["why"] == "seen").count();
+        if from_labels * 2 <= cards.len() + usize::from(set_piece.is_some()) {
+            break;
+        }
+        let Some(last) = cards
+            .iter()
+            .rposition(|card| card["why"] == "seen" && card["group"] == "made")
+        else {
+            break;
+        };
+        cards.remove(last);
     }
     json!({ "seed": seed, "reroll": reroll, "cards": cards, "setPiece": set_piece })
 }
@@ -1141,6 +1336,7 @@ mod tests {
             style: None,
             material: &material,
             recent: HashSet::new(),
+            evidence: &[],
         };
         let first = deal_deck("project-a", 1, &inputs);
         assert_eq!(first, deal_deck("project-a", 1, &inputs));
@@ -1184,6 +1380,7 @@ mod tests {
             style: None,
             material: &words,
             recent: HashSet::new(),
+            evidence: &[],
         };
         let hand = |reroll| {
             let deck = deal_deck("project-a", reroll, &inputs);
@@ -1223,6 +1420,114 @@ mod tests {
                 .map(String::from)
                 .to_vec(),
                 json!("headline-write")
+            )
+        );
+    }
+
+    #[test]
+    fn labeled_references_deal_seen_cards_within_the_caps() {
+        use crate::references::SeenLabel;
+        let label = |at: f64, kind: &str, words: &str| SeenLabel {
+            at,
+            kinds: vec![kind.to_string()],
+            words: words.to_string(),
+        };
+        let refs = vec![
+            (
+                "yt:a".to_string(),
+                vec![
+                    label(1.0, "composite", "Bloom! light leaks"),
+                    label(2.0, "spoken", "a dissolve"),
+                ],
+            ),
+            (
+                "yt:b".to_string(),
+                vec![label(3.0, "composite", "whip pan and light leaks")],
+            ),
+            ("yt:c".to_string(), Vec::new()),
+        ];
+        // The original's labelEvidence: deck names only, most references first.
+        let evidence = label_evidence(&refs);
+        let named: Vec<(&str, usize)> = evidence
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.refs.len()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("cut_out", 2),
+                ("dissolve", 1),
+                ("keep_line", 1),
+                ("light-sweep", 1),
+                ("overexpose", 1),
+                ("rim-light", 1),
+                ("whip-pan", 1)
+            ]
+        );
+        // The hands engine/deck.js dealDeck deals with them: at most 3 label cards, 2 per reference.
+        let material = Material {
+            known: true,
+            text: true,
+            video: true,
+            pictures: true,
+            picture_count: 1,
+            subject: true,
+            subject_clips: 1,
+            cut_out: true,
+            lines: 2,
+            ..Material::default()
+        };
+        let inputs = DealInputs {
+            style: None,
+            material: &material,
+            recent: HashSet::new(),
+            evidence: &evidence,
+        };
+        let hand = |reroll| {
+            let deck = deal_deck("project-a", reroll, &inputs);
+            let cards: Vec<String> = deck["cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|card| match card["why"].as_str() {
+                    Some("seen") => {
+                        format!("{} seen {}", card["tag"].as_str().unwrap(), card["refs"])
+                    }
+                    Some("fact") => format!("{} fact", card["tag"].as_str().unwrap()),
+                    _ => card["tag"].as_str().unwrap().to_string(),
+                })
+                .collect();
+            (cards, deck["setPiece"]["name"].clone())
+        };
+        let cards = |list: &[&str]| list.iter().map(|card| card.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            hand(1),
+            (
+                cards(&[
+                    "blur-through",
+                    "parallax",
+                    "freeze-frame",
+                    "type-letters",
+                    "particles",
+                    "rim-light seen 1",
+                    "cut_out seen 2"
+                ]),
+                json!("carry")
+            )
+        );
+        assert_eq!(
+            hand(2),
+            (
+                cards(&[
+                    "whip-pan seen 1",
+                    "dissolve seen 1",
+                    "drift",
+                    "type-kinetic",
+                    "depth-blur",
+                    "overexpose seen 1",
+                    "cut_out fact"
+                ]),
+                json!("voice-type")
             )
         );
     }

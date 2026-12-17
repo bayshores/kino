@@ -368,6 +368,7 @@ pub async fn handle_look(
         let mut answer = if mode == "reference" {
             Box::pin(crate::references::look_reference(
                 svc,
+                caller,
                 &project_id,
                 rev,
                 &state,

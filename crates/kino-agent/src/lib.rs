@@ -81,6 +81,7 @@ pub mod render_checks;
 mod review;
 mod scene_ops;
 mod script_frames;
+mod seen_names;
 pub mod service;
 pub mod setup;
 mod shot_fix_ops;
@@ -5028,6 +5029,24 @@ done
             "{}",
             second.text
         );
+        // Labels saved after the deal deal again by themselves: the basis counts what each shows,
+        // and every labeled reference counts in "seen in 1 of your 2 references".
+        let label = |words: &str| json!([{ "at": 1.0, "kinds": ["overlay"], "words": words }]);
+        let refs = json!({ "saved": ["yt:a", "yt:b", "yt:c"],
+            "seen": { "yt:a": label("light leaks"), "yt:b": label("whip pan") } });
+        svc.agent_state()
+            .update(&fresh, |state| {
+                state.extra.insert("references".into(), refs);
+            })
+            .await
+            .expect("labels");
+        status(fresh.clone()).await.expect("status");
+        let relabeled = svc.agent_state().read(&fresh).await.expect("state");
+        let relabeled = relabeled.deck.expect("deck");
+        assert_eq!(relabeled["facts"]["labeledRefs"], 2, "{relabeled}");
+        let basis = relabeled["basis"].as_str().unwrap_or("");
+        // light leaks is not a card the deck deals; whip pan is.
+        assert!(basis.contains(r#""seen":["whip-pan:1"]"#), "{basis}");
         let refused = notes(json!({ "project": pid, "action": "deck", "seed": 3 }))
             .await
             .expect_err("seed is not a deck field");
@@ -5693,6 +5712,27 @@ done
             strips.text
         );
         assert!(strips.data["images"][0]["data"].is_string());
+        // seen labels the moment this look shows in the same call; a wrong label is named, not saved.
+        let wrong = json!({ "mode": "reference", "ref": "two-shots", "seen": "typo: red" });
+        let wrong = look(wrong).await.expect("reference strips");
+        assert!(
+            wrong
+                .text
+                .contains("\nseen not saved: seen needs a saved reference"),
+            "{}",
+            wrong.text
+        );
+        let seen = json!({ "mode": "reference", "ref": "two-shots", "seen": "overlay: red frame" });
+        let seen = look(seen).await.expect("reference strips");
+        let id = saved.data["id"].as_str().expect("id");
+        assert!(
+            seen.text.contains(&format!("\nseen {id}: 1 of ")),
+            "{}",
+            seen.text
+        );
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        let labels = &state.extra["references"]["seen"][id];
+        assert_eq!(labels[0]["words"], "red frame", "{labels}");
         let versus = look(json!({ "mode": "versus" })).await.expect("versus");
         assert!(
             versus.text.contains("you take from file:"),

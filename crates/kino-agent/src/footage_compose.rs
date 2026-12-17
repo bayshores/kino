@@ -1106,6 +1106,8 @@ pub(crate) async fn apply(
         subject: false,
         subject_clips: 0,
         cut_out: false,
+        lines: 0,
+        dark: 0,
     };
     let brief = crate::brief::load_brief(&state);
     let pick = state
@@ -1139,6 +1141,7 @@ pub(crate) async fn apply(
                 style: style.as_ref(),
                 material: &material,
                 recent: crate::deck_variant::recent_tags(&recent, &media, &story),
+                evidence: &[],
             };
             let reroll = input.get("seed").and_then(Value::as_u64).unwrap_or(0) as u32;
             let mut deck = crate::deck_variant::deal_deck(&doc.id, reroll, &inputs);

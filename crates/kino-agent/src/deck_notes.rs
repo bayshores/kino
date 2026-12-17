@@ -7,8 +7,11 @@
 //! original saves: {seed, reroll, cards:[{tag, group, why}], setPiece, swaps:[{out, in, why, at}],
 //! basis, material, awayFrom, dealtAt, used, media, story, facts?}, so check (deck_unused), the
 //! direction lock, the recent-decks index and variants {vary:"deck"} read it as they read the
-//! original's. Not here yet: labeled references ("seen" cards), the brief's asked moves and the
-//! faces and lines kino measured in footage; a marked subject is the only footage fact dealt on.
+//! original's. The deal reads the labeled references ("seen" cards, deckEvidence refs), the files
+//! with a face, the lines saved transcripts hold and subjects the agent marked. Not here yet: the
+//! brief's asked moves.
+
+use std::collections::HashSet;
 
 use kino_blocks::scene::moves::fields::{SHEETS, Sheet};
 use kino_quality::StyleContext;
@@ -17,8 +20,8 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::deck_variant::{
-    DealInputs, Material, RECENT_PROJECTS, card_names, deal_deck, material_of, media_keys,
-    recent_tags, shares_material, story_of,
+    DealInputs, Evidence, FootageFacts, Material, RECENT_PROJECTS, card_names, deal_deck,
+    label_evidence, material_of, media_keys, recent_tags, shares_material, story_of,
 };
 use crate::types::{AgentError, ToolResponse};
 
@@ -592,11 +595,15 @@ struct Reading {
     basis: String,
     media: Vec<String>,
     story: String,
-    /// The project's own names for made-card calls ([`deck_slots`]), kept as the deck's facts.slots.
+    /// The project's own names for made-card calls ([`deck_evidence`]), kept as the deck's
+    /// facts.slots.
     slots: Option<Value>,
+    /// What the labeled references show, and how many references are labeled.
+    evidence: Vec<Evidence>,
+    labeled_refs: usize,
 }
 
-fn reading(document: &Value, state: &kino_store::AgentState) -> Reading {
+fn reading(document: &Value, state: &kino_store::AgentState, found: DeckEvidence) -> Reading {
     let brief = crate::brief::load_brief(state);
     let style = brief
         .style
@@ -607,7 +614,7 @@ fn reading(document: &Value, state: &kino_store::AgentState) -> Reading {
             .trim()
             .to_string()
     });
-    let material = material_of(document, &made_from);
+    let material = material_of(document, &made_from, &found.facts);
     let message = brief
         .fields
         .get("message")
@@ -623,21 +630,31 @@ fn reading(document: &Value, state: &kino_store::AgentState) -> Reading {
     let list = |pick: fn(&StyleContext) -> &Vec<String>| {
         style.as_ref().map(|s| pick(s).clone()).unwrap_or_default()
     };
-    let basis = json!({
+    let mut basis = json!({
         "kinds": format!("{material:?}"),
         "backed": list(|s| &s.backed),
         "guessed": list(|s| &s.guessed),
         "avoids": list(|s| &s.avoids),
         "signature": signature,
-    })
-    .to_string();
+    });
+    // New labels deal again by themselves.
+    if !found.evidence.is_empty() {
+        let seen: Vec<String> = found
+            .evidence
+            .iter()
+            .map(|entry| format!("{}:{}", entry.name, entry.refs.len()))
+            .collect();
+        basis["seen"] = json!(seen);
+    }
     Reading {
         style,
-        basis,
+        basis: basis.to_string(),
         media: media_keys(document),
         story: story_of(&message),
         material,
-        slots: None,
+        slots: found.slots,
+        evidence: found.evidence,
+        labeled_refs: found.labeled_refs,
     }
 }
 
@@ -653,6 +670,7 @@ fn new_deal(
         style: read.style.as_ref(),
         material: &read.material,
         recent: recent_tags(recent, &read.media, &read.story),
+        evidence: &read.evidence,
     };
     let mut deck = deal_deck(project_id, reroll, &inputs);
     let away: Vec<&str> = recent
@@ -668,14 +686,29 @@ fn new_deal(
     deck["used"] = json!([]);
     deck["media"] = json!(read.media);
     deck["story"] = json!(read.story);
+    // The facts and labels the deal read, for each card's why; absent when none.
+    let material = &read.material;
+    let refs: HashSet<&str> = read
+        .evidence
+        .iter()
+        .flat_map(|entry| entry.refs.iter().map(String::as_str))
+        .collect();
+    let seen_refs = refs.len().max(read.labeled_refs);
     let mut facts = serde_json::Map::new();
-    if read.material.subject_clips > 0 {
-        facts.insert("subjectClips".into(), json!(read.material.subject_clips));
-    }
-    if let Some(slots) = &read.slots {
-        facts.insert("slots".into(), slots.clone());
+    for (key, count) in [
+        ("lines", material.lines),
+        ("subjectClips", material.subject_clips),
+        ("dark", material.dark),
+        ("labeledRefs", seen_refs),
+    ] {
+        if count > 0 {
+            facts.insert(key.into(), json!(count));
+        }
     }
     if !facts.is_empty() {
+        if let Some(slots) = &read.slots {
+            facts.insert("slots".into(), slots.clone());
+        }
         deck["facts"] = Value::Object(facts);
     }
     deck
@@ -730,11 +763,116 @@ fn has_saved_face(svc: &AgentService, src: &str) -> bool {
         })
 }
 
-/// The project's own names a made card's call is filled with (service-deck.mjs deckEvidence
-/// slots): `clip`, the first clip with a face kino found or a subject the agent marked, and
-/// `song`, the scene's music layer. Empty slots are left out; None when there are none.
-fn deck_slots(svc: &AgentService, doc: &kino_schema::Document, doc_value: &Value) -> Option<Value> {
-    let scene = crate::check_facts::video_scene(doc)?;
+/// The lines a video file says (clipLines), from its saved transcript only: none for a song, a
+/// file with no transcript yet or one with no line (service-look-clips.mjs savedLinesOf).
+fn saved_lines_of(
+    svc: &AgentService,
+    doc: &kino_schema::Document,
+    brief: Option<&Value>,
+    src: &str,
+) -> Vec<kino_audio_plan::speech::ClipLine> {
+    let Some(id) = kino_store::parse_media_source(src)
+        .map(|source| source.id)
+        .filter(|id| kino_store::is_valid_media_id(id))
+    else {
+        return Vec::new();
+    };
+    let file = svc.media().media_path(&id);
+    if !file.is_file() || crate::timeline_ops::music_beats(&file).is_some() {
+        return Vec::new();
+    }
+    // A transcript heard before the brief's names changed still says what the clip says.
+    crate::transcripts::saved(&file, doc, brief, src, true)
+        .map(|transcript| kino_audio_plan::speech::clip_lines(&transcript, usize::MAX))
+        .unwrap_or_default()
+}
+
+/// The first whole line a layer plays at speed 1, in scene order, with the layer that plays it
+/// (service-look-clips.mjs sceneLines, the first one not slowed and not cut short with "…").
+fn first_played_line<'a>(
+    scene: &'a kino_schema::Scene,
+    lines_of: &mut dyn FnMut(&str) -> Vec<kino_audio_plan::speech::ClipLine>,
+) -> Option<(&'a kino_schema::Layer, String)> {
+    let mut best: Option<(f64, &kino_schema::Layer, String)> = None;
+    for layer in &scene.layers {
+        let sound = matches!(
+            layer.layer_type,
+            kino_schema::LayerType::Video | kino_schema::LayerType::Audio
+        );
+        if !sound || layer.src.is_empty() || !kino_audio_plan::common::layer_enabled(layer) {
+            continue;
+        }
+        let lines = lines_of(&layer.src);
+        if lines.is_empty() || kino_anim::playback::is_remapped(layer) {
+            continue;
+        }
+        let Some(range) = kino_anim::playback::media_playback_range(layer, scene.duration) else {
+            continue;
+        };
+        let plays = (range.offset, range.offset + range.duration);
+        for line in lines {
+            let whole = line.start >= plays.0 - 1e-6 && line.end <= plays.1 + 1e-6;
+            if !whole || line.text.ends_with('…') {
+                continue;
+            }
+            let from = ((range.start + line.start - range.offset) * 100.0).floor() / 100.0;
+            if best.as_ref().is_none_or(|(at, _, _)| from < *at) {
+                best = Some((from, layer, line.text));
+            }
+        }
+    }
+    best.map(|(_, layer, text)| (layer, text))
+}
+
+/// What the deal reads beyond the document (service-deck.mjs deckEvidence).
+pub(crate) struct DeckEvidence {
+    /// The footage facts kino saved: files with a face in `.people-v1`, lines in saved
+    /// transcripts. Never a new decode or whisper.
+    pub facts: FootageFacts,
+    /// What the project's labeled references show.
+    pub evidence: Vec<Evidence>,
+    /// How many saved references are labeled ("seen in 1 of your 3 references").
+    pub labeled_refs: usize,
+    /// The project's own names a made card's call is filled with: `clip`, the first clip with a
+    /// face kino found or a subject the agent marked; `lineClip` and `line`, a whole line a layer
+    /// plays at speed 1; `song`, the scene's music layer. Empty slots are left out.
+    pub slots: Option<Value>,
+}
+
+/// The footage facts, labeled references and call slots of a project (service-deck.mjs
+/// deckEvidence), from saved files and the agent state only.
+pub(crate) fn deck_evidence(
+    svc: &AgentService,
+    doc: &kino_schema::Document,
+    doc_value: &Value,
+    state: &kino_store::AgentState,
+) -> DeckEvidence {
+    let saved = crate::references::saved_refs(state);
+    let refs: Vec<(String, Vec<crate::references::SeenLabel>)> = saved
+        .saved
+        .iter()
+        .filter_map(|id| {
+            let seen = saved.seen.get(id).filter(|labels| !labels.is_empty())?;
+            Some((id.clone(), seen.clone()))
+        })
+        .collect();
+    let (facts, slots) = crate::check_facts::video_scene(doc)
+        .map(|scene| footage_evidence(svc, (doc, doc_value), state.brief.as_ref(), scene))
+        .unwrap_or_default();
+    DeckEvidence {
+        facts,
+        evidence: label_evidence(&refs),
+        labeled_refs: refs.len(),
+        slots,
+    }
+}
+
+fn footage_evidence(
+    svc: &AgentService,
+    (doc, doc_value): (&kino_schema::Document, &Value),
+    brief: Option<&Value>,
+    scene: &kino_schema::Scene,
+) -> (FootageFacts, Option<Value>) {
     let clips: Vec<&kino_schema::Layer> = scene
         .layers
         .iter()
@@ -760,12 +898,42 @@ fn deck_slots(svc: &AgentService, doc: &kino_schema::Document, doc_value: &Value
             .map(|layer| layer.name.clone())
     };
     let mut slots = serde_json::Map::new();
-    if let Some(name) = srcs
-        .iter()
-        .find(|src| has_saved_face(svc, src))
-        .and_then(|src| layer_of(src))
+    let mut facts = FootageFacts::default();
+    // Each file's saved lines, read once in this call.
+    let mut kept: std::collections::HashMap<String, Vec<kino_audio_plan::speech::ClipLine>> =
+        std::collections::HashMap::new();
+    let mut lines_of = |src: &str| {
+        kept.entry(src.to_string())
+            .or_insert_with(|| saved_lines_of(svc, doc, brief, src))
+            .clone()
+    };
+    for src in &srcs {
+        if has_saved_face(svc, src) {
+            facts.face_clips += 1;
+            if !slots.contains_key("clip")
+                && let Some(name) = layer_of(src)
+            {
+                slots.insert("clip".into(), json!(name));
+            }
+        }
+        let heard = lines_of(src);
+        facts.lines += heard.len();
+        if let Some(first) = heard.first()
+            && !slots.contains_key("line")
+        {
+            slots.insert("lineClip".into(), json!(layer_of(src)));
+            slots.insert("line".into(), json!(first.text));
+        }
+    }
+    // Better: a whole line a layer plays at speed 1, so keep_line {line} finds it as sent.
+    if facts.lines > 0
+        && let Some((layer, text)) = first_played_line(scene, &mut lines_of)
     {
-        slots.insert("clip".into(), json!(name));
+        // A sound layer that is no clip is named by its id, as the original's line names it.
+        let clip = clips.iter().find(|clip| clip.id == layer.id);
+        let name = clip.map_or(&layer.id, |clip| &clip.name);
+        slots.insert("lineClip".into(), json!(name));
+        slots.insert("line".into(), json!(text));
     }
     // A clip with a box the agent marked is a subject too (engine/deck.js materialOf).
     if !slots.contains_key("clip") {
@@ -797,7 +965,7 @@ fn deck_slots(svc: &AgentService, doc: &kino_schema::Document, doc_value: &Value
         slots.insert("song".into(), json!(song.name));
     }
     slots.retain(|_, value| value.as_str().is_some_and(|text| !text.is_empty()));
-    (!slots.is_empty()).then_some(Value::Object(slots))
+    (facts, (!slots.is_empty()).then_some(Value::Object(slots)))
 }
 
 fn deal_plan(
@@ -806,8 +974,8 @@ fn deal_plan(
     state: &kino_store::AgentState,
 ) -> DealPlan {
     let doc_value = serde_json::to_value(doc).unwrap_or_default();
-    let mut read = reading(&doc_value, state);
-    read.slots = deck_slots(svc, doc, &doc_value);
+    let found = deck_evidence(svc, doc, &doc_value, state);
+    let read = reading(&doc_value, state, found);
     let picked = picked_deck(doc);
     let same = |key: &str| {
         picked.as_ref().map(|deck| deck.get(key))
@@ -1205,5 +1373,69 @@ mod tests {
             ..Material::default()
         };
         assert_eq!(material_words(&shapes), "shapes only");
+    }
+
+    #[test]
+    fn keep_line_slot_is_the_first_whole_line_a_layer_plays_at_speed_1() {
+        use kino_audio_plan::speech::ClipLine;
+        use kino_schema::{LayerType, create_document, create_layer_with_id};
+        let clip = |id: &str, src: &str, (start, length, offset): (f64, f64, f64)| {
+            let mut layer = create_layer_with_id(LayerType::Video, id);
+            layer.name = id.to_string();
+            layer.src = src.to_string();
+            (layer.media_start, layer.media_duration, layer.media_offset) = (start, length, offset);
+            layer
+        };
+        let mut scene = create_document().scenes[0].clone();
+        scene.duration = 10.0;
+        // Wide plays file seconds 5 to 8 at scene 0 to 3; Talk plays 0 to 4 at scene 4 to 8.
+        scene.layers = vec![
+            clip("Wide", "media:a", (0.0, 3.0, 5.0)),
+            clip("Talk", "media:b", (4.0, 4.0, 0.0)),
+        ];
+        let line = |text: &str, start: f64, end: f64| ClipLine {
+            text: text.to_string(),
+            start,
+            end,
+            english: None,
+        };
+        let mut lines_of = |src: &str| match src {
+            // Not in the stretch Wide plays, cut short, then whole at scene 2 s.
+            "media:a" => vec![
+                line("before", 1.0, 2.0),
+                line("cut…", 5.5, 6.0),
+                line("later", 7.0, 7.5),
+            ],
+            _ => vec![line("hi there", 0.5, 1.2)],
+        };
+        let (layer, text) = first_played_line(&scene, &mut lines_of).expect("a played line");
+        assert_eq!((layer.name.as_str(), text.as_str()), ("Wide", "later"));
+        // The facts and labels a deal read go into the saved deck (deck.mjs newDeal).
+        let state = kino_store::AgentState::default();
+        let found = DeckEvidence {
+            facts: FootageFacts {
+                face_clips: 1,
+                lines: 2,
+                dark_clips: 0,
+            },
+            evidence: vec![Evidence {
+                name: "whip-pan".into(),
+                refs: vec!["yt:a".into()],
+            }],
+            labeled_refs: 3,
+            slots: Some(json!({ "lineClip": "Wide", "line": "later" })),
+        };
+        let read = reading(&json!({ "scenes": [] }), &state, found);
+        assert!(
+            read.basis.contains(r#""seen":["whip-pan:1"]"#),
+            "{}",
+            read.basis
+        );
+        let deck = new_deal("p", 0, &read, &[], "t");
+        assert_eq!(
+            deck["facts"],
+            json!({ "lines": 2, "subjectClips": 1, "labeledRefs": 3,
+                "slots": { "lineClip": "Wide", "line": "later" } })
+        );
     }
 }

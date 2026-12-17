@@ -1082,6 +1082,7 @@ pub(crate) fn resolve_saved_id(saved: &SavedRefs, raw: &str) -> String {
 /// `look {mode:"reference", ref?, t?, page?}`: the saved list, or one reference's strips.
 pub(crate) async fn look_reference(
     svc: &AgentService,
+    caller: &CallerContext,
     project_id: &str,
     rev: u64,
     state: &AgentState,
@@ -1204,25 +1205,108 @@ pub(crate) async fn look_reference(
     svc.agent_state()
         .update(project_id, |draft| put_saved(draft, &saved))
         .await?;
+    // The next label: the first open moment, labeled now when this look showed it, else looked at.
+    let label_call = moments_left(&saved, &id).first().map(|&open| {
+        if times.iter().any(|at| (at - open).abs() < 0.01) {
+            json!({ "tool": "library", "input": { "topic": "inspire", "name": format!("seen {id} @{open} <kinds>: <what you see>") } })
+        } else {
+            json!({ "tool": "look", "input": { "mode": "reference", "ref": id, "t": open } })
+        }
+    });
+    // seen:"<kinds>: <words>" looks and labels that moment in one call (the same label as library
+    // inspire "seen <ref> @<moment> <kinds>: <words>", saved after the look).
+    let asked = input
+        .get("seen")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|words| !words.is_empty());
+    let (labeled, labeled_next) = match asked {
+        Some(words) => {
+            let moments = if saved.saved.contains(&id) {
+                onscreen_moments(&record)
+            } else {
+                Vec::new()
+            };
+            let place = (caller, project_id);
+            Box::pin(seen_in_look(
+                svc,
+                place,
+                (&id, t),
+                (&moments, &times),
+                words,
+            ))
+            .await
+        }
+        None => (String::new(), None),
+    };
     let answer = ToolResponse::ok(
         json!({ "mode": "reference", "rev": rev, "ref": id, "strips": times, "path": path }),
         format!(
-            "reference {id} strips ({where_words}): {}. Each row: 6 frames 1/12 s apart from 0.25 s before the moment, 240 px wide.{take}\n{REFERENCE_LOOKUP}",
+            "reference {id} strips ({where_words}): {}. Each row: 6 frames 1/12 s apart from 0.25 s before the moment, 240 px wide.{take}\n{REFERENCE_LOOKUP}{labeled}",
             rows.join(" · ")
         ),
     );
-    // The next label: the first open moment, labeled now when this look showed it, else looked at.
-    Ok(match moments_left(&saved, &id).first() {
-        Some(&open) => {
-            let call = if times.iter().any(|at| (at - open).abs() < 0.01) {
-                json!({ "tool": "library", "input": { "topic": "inspire", "name": format!("seen {id} @{open} <kinds>: <what you see>") } })
-            } else {
-                json!({ "tool": "look", "input": { "mode": "reference", "ref": id, "t": open } })
-            };
-            with_call(answer, call)
-        }
+    Ok(match labeled_next.or(label_call) {
+        Some(call) => with_call(answer, call),
         None => answer,
     })
+}
+
+/// look {mode:"reference", seen}: the label saved at the moment this look showed nearest `t`, as
+/// the answer's extra line and its next call (the original's referenceLook `seen`).
+async fn seen_in_look(
+    svc: &AgentService,
+    (caller, project_id): (&CallerContext, &str),
+    (id, t): (&str, Option<f64>),
+    (moments, shown): (&[f64], &[f64]),
+    words: &str,
+) -> (String, Option<Value>) {
+    let mut targets: Vec<f64> = moments
+        .iter()
+        .copied()
+        .filter(|moment| shown.iter().any(|at| (at - moment).abs() < 0.01))
+        .collect();
+    targets.sort_by(|a, b| {
+        let near = |moment: f64| (moment - t.unwrap_or(moment)).abs();
+        near(*a).total_cmp(&near(*b))
+    });
+    let Some(target) = targets.first() else {
+        let how = if moments.is_empty() {
+            String::new()
+        } else {
+            let list: Vec<String> = moments.iter().map(f64::to_string).collect();
+            format!(
+                " ({}): look {{mode:\"reference\", ref:\"{id}\", t:<one of them>, seen:\"<kinds>: <what you see>\"}}",
+                list.join(", ")
+            )
+        };
+        return (
+            format!("\nseen not saved: this look shows no one of its moments{how}."),
+            None,
+        );
+    };
+    let line = format!("{id} @{target} {words}");
+    match Box::pin(crate::inspire_verbs::label_seen(
+        svc, caller, project_id, &line,
+    ))
+    .await
+    {
+        Ok(saved) => {
+            let next = saved
+                .data
+                .get("nextCall")
+                .filter(|call| !call.is_null())
+                .cloned();
+            (format!("\n{}", saved.text), next)
+        }
+        Err(error) => {
+            let message = match error {
+                AgentError::InvalidInput(message) | AgentError::NotFound(message) => message,
+                other => other.to_string(),
+            };
+            (format!("\nseen not saved: {message}"), None)
+        }
+    }
 }
 
 /// An answer's next call, as text and as `data.nextCall`.

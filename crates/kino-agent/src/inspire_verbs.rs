@@ -291,6 +291,17 @@ async fn seen(
     rest: &str,
 ) -> Result<ToolResponse, AgentError> {
     let project_id = crate::look::resolve_project_id(svc, input, caller)?;
+    Box::pin(label_seen(svc, caller, &project_id, rest)).await
+}
+
+/// The label of [`seen`] in a known project (look {mode:"reference", seen} saves it too).
+pub(crate) async fn label_seen(
+    svc: &AgentService,
+    caller: &CallerContext,
+    project_id: &str,
+    rest: &str,
+) -> Result<ToolResponse, AgentError> {
+    let project_id = project_id.to_string();
     let state = svc.agent_state().read(&project_id).await?;
     let saved = saved_refs(&state);
     let refuse = |why: &str| AgentError::InvalidInput(seen_refusal(why));

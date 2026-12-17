@@ -450,7 +450,15 @@ pub(crate) async fn apply_agent_ops(
                     .recent_decks(&working_doc.id, crate::deck_variant::RECENT_PROJECTS)
                     .await
                     .unwrap_or_default();
-                let decks = crate::deck_variant::next_decks(&working_doc, state, &recent, count);
+                let doc_value = serde_json::to_value(&working_doc).unwrap_or_default();
+                let found = crate::deck_notes::deck_evidence(svc, &working_doc, &doc_value, state);
+                let decks = crate::deck_variant::next_decks(
+                    &working_doc,
+                    state,
+                    &recent,
+                    count,
+                    (&found.facts, &found.evidence),
+                );
                 let mut with = op.clone();
                 with["decks"] = json!(decks);
                 dealt = with;
