@@ -209,7 +209,7 @@ const NOT_HERE_YET: &[(&str, &str)] = &[];
 /// words instead of being called unknown (or, worse, faked).
 const NOT_IN_APP: &[(&str, &str)] = &[(
     "borrow_rhythm",
-    "a reference's measured cut list and section pace (inspire here keeps no measurements)",
+    "a reference's measured cut list and section pace (a saved reference here keeps only its shot count, not its cut times)",
 )];
 
 /// The plain refusal for an op this app cannot do yet, or `None` when it is not one of them.
