@@ -43,6 +43,7 @@ pub mod manage_files;
 pub mod media_import;
 mod motion_trace;
 mod move_cutout;
+mod music_maps;
 pub mod needs;
 pub mod notes;
 mod op_fields;

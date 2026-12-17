@@ -998,9 +998,13 @@ fn hero_places(heroes: &[Hero], plays: &[FilePlay], count: usize) -> Vec<(Hero, 
         .collect()
 }
 
-/// The board's heroes line: each pick and where it is in the edit (`heroPlacesLine`; the song's
-/// sections are not named here yet).
-fn hero_places_line(places: &[(Hero, Option<f64>)]) -> Option<String> {
+/// The board's heroes line: each pick and where it is in the edit (`heroPlacesLine`). With `song`
+/// (its saved music map) each place names its song section and the advice names the drop and the
+/// section starts.
+fn hero_places_line(
+    places: &[(Hero, Option<f64>)],
+    song: Option<&crate::music_maps::SongPlaces>,
+) -> Option<String> {
     if places.is_empty() {
         return None;
     }
@@ -1014,16 +1018,43 @@ fn hero_places_line(places: &[(Hero, Option<f64>)]) -> Option<String> {
                 hero.name,
                 fixed1(hero.t),
                 match at {
-                    Some(at) => format!("at {} s", fixed1(*at)),
+                    Some(at) => format!(
+                        "at {} s{}",
+                        fixed1(*at),
+                        song.and_then(|song| song.section_of(*at))
+                            .map(|kind| format!(" ({kind})"))
+                            .unwrap_or_default()
+                    ),
                     None => "not in the edit".into(),
                 }
             )
         })
         .collect();
+    let pivots = match song.filter(|song| !song.starts.is_empty()) {
+        Some(song) => {
+            let drop = song
+                .starts
+                .iter()
+                .find(|(kind, _)| kind == "drop")
+                .map(|(_, at)| format!("drop at {} s; ", fixed1(*at)))
+                .unwrap_or_default();
+            let starts: Vec<String> = song
+                .starts
+                .iter()
+                .take(6)
+                .map(|(kind, at)| format!("{kind} {}", fixed1(*at)))
+                .collect();
+            format!(
+                "the hook, the turn and the payoff (song: {drop}sections start {} s)",
+                starts.join(", ")
+            )
+        }
+        None => "the hook, the turn and the payoff".to_string(),
+    };
     let advice = if places.iter().any(|(_, at)| at.is_none()) {
-        " Put them on the hook, the turn and the payoff."
+        format!(" Put them on {pivots}.")
     } else {
-        ""
+        String::new()
     };
     Some(format!("heroes picked: {}.{advice}", parts.join(" · ")))
 }
@@ -1073,7 +1104,14 @@ pub(crate) async fn heroes_lines(
             };
         }
         let places = hero_places(&picks, &file_plays(doc), HEROES_PLACED);
-        return hero_places_line(&places).into_iter().collect();
+        // The song's sections under the edit, from its saved music map (no decode).
+        let song = crate::check_facts::video_scene(doc).and_then(|scene| {
+            let maps = crate::music_maps::music_maps_for(svc, scene);
+            crate::music_maps::song_places(crate::music_maps::song_pieces(scene, &maps), &maps)
+        });
+        return hero_places_line(&places, song.as_ref())
+            .into_iter()
+            .collect();
     }
     let ProjectHeroes {
         heroes,
@@ -1409,6 +1447,56 @@ mod tests {
         "3 a.mp4 7.0 s · 29 · says \"here we go\" (top 1%)",
         "4 b.mp4 2.0 s · 10 · frame change 0.1 (top 25%) · a subtitle is burned in here",
     ];
+
+    /// The original's footage-events test: the places alone, then with the song's saved map each
+    /// place names its section and the advice the drop and the section starts.
+    #[test]
+    fn heroes_line_names_the_song_sections_as_the_original_does() {
+        use crate::music_maps::tests::test_map;
+        use crate::music_maps::{SongPiece, song_places};
+        let hero = |src: &str, name: &str, t: f64| Hero {
+            src: src.into(),
+            name: name.into(),
+            t,
+            luma: None,
+            score: 0,
+            reason: String::new(),
+            signals: serde_json::Map::new(),
+        };
+        let places = vec![
+            (hero("a", "F1.2", 4.0), Some(11.0)),
+            (hero("b", "F3.1", 1.5), None),
+            (hero("a", "F1.2", 9.0), None),
+        ];
+        assert_eq!(
+            hero_places_line(&places, None).as_deref(),
+            Some(
+                "heroes picked: 1 F1.2 4.0 s at 11.0 s · 2 F3.1 1.5 s not in the edit · 3 F1.2 9.0 s not in the edit. Put them on the hook, the turn and the payoff."
+            )
+        );
+        let maps = std::collections::HashMap::from([(
+            "song".to_string(),
+            test_map(&[
+                ("intro", 0.0, 12.0),
+                ("build", 12.0, 20.0),
+                ("drop", 20.0, 40.0),
+            ]),
+        )]);
+        let piece = SongPiece {
+            src: "song".into(),
+            start: 0.0,
+            end: 30.0,
+            from: 10.0,
+            to: 40.0,
+        };
+        let song = song_places(vec![piece], &maps);
+        assert_eq!(
+            hero_places_line(&places, song.as_ref()).as_deref(),
+            Some(
+                "heroes picked: 1 F1.2 4.0 s at 11.0 s (drop) · 2 F3.1 1.5 s not in the edit · 3 F1.2 9.0 s not in the edit. Put them on the hook, the turn and the payoff (song: drop at 10.0 s; sections start intro 0.0, build 2.0, drop 10.0 s)."
+            )
+        );
+    }
 
     #[test]
     fn seconds_round_as_to_fixed_does() {
