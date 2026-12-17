@@ -22,7 +22,7 @@ use kino_anim::{
 use kino_audio_plan::scene_times;
 use kino_ops::world_matrix_of;
 use kino_quality::check_view::{CheckViewOptions, create_check_view};
-use kino_quality::{Finding, Severity};
+use kino_quality::{Finding, Severity, has_text_changes, shown_text_at};
 use kino_render_gpu::ffmpeg_pipe::RgbaFrameBuffer;
 use kino_render_gpu::look::{
     LookTile, ReviewEntry, SEAM_EDGE, SEAM_OFFSETS, build_review_thumb, compose_review_pages,
@@ -412,9 +412,73 @@ pub(crate) fn review_events(
     merged
 }
 
-/// What is on screen at `time`, as a short hash: the scene's background, then each visible layer
-/// as it is evaluated then, the animations running then and the text changes shown by then.
-pub(crate) fn frame_signature(scene: &Scene, time: f64) -> String {
+/// The fonts `scene`'s text cannot be drawn in, as "family/weight/style" joined with ","
+/// (`missingDocumentFonts` over the drawn scene): each text layer and each text range that sets a
+/// font, once per font, in the order they are first met.
+pub(crate) fn missing_fonts(scene: &Scene, fonts: &FontRegistry) -> String {
+    let mut missing: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut site = |family: &str, source: &str, weight: f64, style: kino_schema::FontStyle| {
+        let weight = if weight == 0.0 || !weight.is_finite() {
+            400.0
+        } else {
+            weight
+        };
+        let italic = style == kino_schema::FontStyle::Italic;
+        let spec = kino_text::FontSpec {
+            family: family.to_string(),
+            weight,
+            style: if italic {
+                kino_text::FontStyle::Italic
+            } else {
+                kino_text::FontStyle::Normal
+            },
+            source: (!source.is_empty()).then(|| source.to_string()),
+            axes: Default::default(),
+            animated_axes: false,
+        };
+        if fonts.resolve(&spec).is_ok()
+            || !seen.insert(format!("{family}\n{source}\n{weight}\n{italic}"))
+        {
+            return;
+        }
+        let style = if italic { "italic" } else { "normal" };
+        missing.push(format!("{family}/{weight}/{style}"));
+    };
+    for layer in &scene.layers {
+        if layer.layer_type != LayerType::Text {
+            continue;
+        }
+        site(
+            &layer.font_family,
+            &layer.font_source,
+            layer.font_weight,
+            layer.font_style,
+        );
+        for range in layer.text_style_ranges.iter().flatten() {
+            let style = &range.style;
+            if style.font_family.is_none()
+                && style.font_source.is_none()
+                && style.font_weight.is_none()
+                && style.font_style.is_none()
+            {
+                continue;
+            }
+            site(
+                style.font_family.as_deref().unwrap_or(&layer.font_family),
+                style.font_source.as_deref().unwrap_or(&layer.font_source),
+                style.font_weight.unwrap_or(layer.font_weight),
+                style.font_style.unwrap_or(layer.font_style),
+            );
+        }
+    }
+    missing.join(",")
+}
+
+/// What is on screen at `time`, as a short hash: the scene's background and the fonts it cannot
+/// draw (`missing`), then each visible layer as it is evaluated then, the animations running then
+/// and, for a text layer that changes its words, the words it shows then.
+pub(crate) fn frame_signature(scene: &Scene, time: f64, missing: &str) -> String {
     let background = json!([
         scene.width,
         scene.height,
@@ -422,7 +486,7 @@ pub(crate) fn frame_signature(scene: &Scene, time: f64) -> String {
         scene.background_enabled,
         scene.background_animations
     ]);
-    let mut parts = vec![background.to_string(), String::new()];
+    let mut parts = vec![background.to_string(), missing.to_string()];
     let evaluated = evaluate_scene(scene, time).ok();
     for (index, layer) in scene.layers.iter().enumerate() {
         if layer.layer_type == LayerType::Audio {
@@ -444,13 +508,8 @@ pub(crate) fn frame_signature(scene: &Scene, time: f64) -> String {
             .filter(|(_, start, end)| *start <= time + 1e-6 && time <= end + 1e-6)
             .map(|(a, _, _)| a)
             .collect();
-        let text: Vec<&Animation> = spans
-            .iter()
-            .filter(|(a, start, _)| {
-                matches!(a, Animation::ChangeText(_) | Animation::Counter(_)) && *start <= time
-            })
-            .map(|(a, _, _)| a)
-            .collect();
+        let text = (layer.layer_type == LayerType::Text && has_text_changes(layer))
+            .then(|| shown_text_at(layer, time));
         parts.push(json!([layer.id, state, running, text]).to_string());
     }
     let digest = Sha256::digest(format!("{time}\n{}", parts.join("\n")).as_bytes());
@@ -512,6 +571,7 @@ pub(crate) fn scene_moments(
     scene: &Scene,
     codes: &AgentCodes,
     range: (f64, f64),
+    fonts: &FontRegistry,
 ) -> (Scene, Vec<Moment>) {
     let options = ExpandComponentsOptions {
         selected_id: None,
@@ -530,8 +590,9 @@ pub(crate) fn scene_moments(
     let shots = scene_shots(&drawn, |layer| files.get(&layer.src).cloned().flatten());
     let fps = doc.fps.map_or(30.0, |r| r.as_f64());
     let mut moments = review_events(&drawn, &shots, fps, range, |id| ref_name(id, codes));
+    let missing = missing_fonts(&drawn, fonts);
     for moment in &mut moments {
-        moment.key = review_key(moment.time, &frame_signature(&drawn, moment.time));
+        moment.key = review_key(moment.time, &frame_signature(&drawn, moment.time, &missing));
     }
     (drawn, moments)
 }
@@ -717,7 +778,11 @@ pub(crate) async fn look_review(look: ReviewLook<'_>) -> Result<ToolResponse, Ag
     } = look;
     let range = stretch(input, &scene)?;
     let whole = (0.0, scene.duration);
-    let (drawn_scene, moments) = scene_moments(svc, &doc, &scene, codes, range.unwrap_or(whole));
+    let media = StageMedia::new(svc.media());
+    let mut fonts = FontRegistry::with_bundled();
+    media.register_fonts(&mut fonts, &doc);
+    let (drawn_scene, moments) =
+        scene_moments(svc, &doc, &scene, codes, range.unwrap_or(whole), &fonts);
     let seen = seen_keys(state, &scene.id);
     let fresh: Vec<Moment> = moments
         .iter()
@@ -740,9 +805,6 @@ pub(crate) async fn look_review(look: ReviewLook<'_>) -> Result<ToolResponse, Ag
     }
 
     // The scene's check findings (not waived, not info), and the motion trace's plate cuts.
-    let media = StageMedia::new(svc.media());
-    let mut fonts = FontRegistry::with_bundled();
-    media.register_fonts(&mut fonts, &doc);
     let facts = check_facts::gather(svc, project_id, &doc, state, Some(&fonts));
     let report = svc.cached_data_check(project_id, rev, &doc, &scene, None, &facts)?;
     let view_options = CheckViewOptions {
@@ -1169,7 +1231,10 @@ pub(crate) fn review_open(
     if waived {
         return None;
     }
-    let (_, moments) = scene_moments(svc, doc, scene, codes, (0.0, scene.duration));
+    // The fonts as look review loads them, so a moment's key is the same in both.
+    let mut fonts = FontRegistry::with_bundled();
+    StageMedia::new(svc.media()).register_fonts(&mut fonts, doc);
+    let (_, moments) = scene_moments(svc, doc, scene, codes, (0.0, scene.duration), &fonts);
     let seen = seen_keys(state, &scene.id);
     let missed: Vec<&Moment> = moments.iter().filter(|m| !seen.contains(&m.key)).collect();
     if missed.is_empty() {
@@ -1214,11 +1279,41 @@ mod tests {
         );
         assert_eq!(moments[1].kinds, ["text"]);
         // The key holds what is on screen: the same each time, new when the title changes.
-        let before = frame_signature(&scene, 4.69);
-        assert_eq!(before, frame_signature(&scene, 4.69));
+        let before = frame_signature(&scene, 4.69, "");
+        assert_eq!(before, frame_signature(&scene, 4.69, ""));
         let mut changed = scene.clone();
         changed.layers[0].text = "Goodbye".into();
-        assert_ne!(frame_signature(&changed, 4.69), before);
+        assert_ne!(frame_signature(&changed, 4.69, ""), before);
+        // A text change counts by the words shown: not before it shows, new words after.
+        let change = |words: &str| {
+            let mut with = scene.clone();
+            let json = json!({ "kind": "change-text", "id": "c1", "name": "change",
+                "start": 8.0, "text": words });
+            with.layers[0]
+                .animations
+                .push(serde_json::from_value(json).expect("a text change"));
+            with
+        };
+        let (bye, ciao) = (change("Bye"), change("Ciao"));
+        assert_eq!(
+            frame_signature(&bye, 4.69, ""),
+            frame_signature(&ciao, 4.69, "")
+        );
+        assert_ne!(
+            frame_signature(&bye, 10.0, ""),
+            frame_signature(&ciao, 10.0, "")
+        );
+        // A font the text cannot be drawn in is part of the key.
+        let fonts = FontRegistry::with_bundled();
+        assert_eq!(missing_fonts(&scene, &fonts), "");
+        let mut lost = scene.clone();
+        lost.layers[0].font_family = "No Such Face".into();
+        lost.layers[0].font_weight = 700.0;
+        assert_eq!(missing_fonts(&lost, &fonts), "No Such Face/700/normal");
+        assert_ne!(
+            frame_signature(&scene, 4.69, "No Such Face/700/normal"),
+            before
+        );
         let kept = remember_reviewed(&[json!("a"), json!("b")], &["a".into()]);
         assert_eq!(kept, ["b", "a"]);
         assert!(near_duplicate(&[10, 10], &[11, 10], false));

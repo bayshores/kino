@@ -23,7 +23,8 @@ pub use catalog::{
     run_quality, taste_notes,
 };
 pub use check_view::{
-    CheckView, CheckViewOptions, DEFAULT_FPS, MAX_EVALUATIONS, create_check_view,
+    CheckView, CheckViewOptions, DEFAULT_FPS, MAX_EVALUATIONS, create_check_view, has_text_changes,
+    shown_text_at,
 };
 pub use pixels::{
     CachedFrameProvider, FrameProvider, RenderFrameRequest, RgbaFrame, brightness, content_share,

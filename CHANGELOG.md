@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - Native footage plan (`kino_blocks::footage_plan`): the whole `compose {footage}` plan (moments, song seams, pace, burst, impact cuts, layouts, transitions, captions, deck cards, words) and the reference pace, matching the original plan for plan; `compose {footage}` does not use it yet.
+- Native `look {mode:"motion"}` reads the model (trace text and four-lane graph, no render), and a review moment's key holds missing fonts and the words a changing text shows then, as the original does.
 - Native `look {mode:"review"}` shows the key moments (riskiest full size), saves which it showed and repeats only what changed; a final render lists unreviewed moments in its Open notes, as the original does.
 - Native footage plan (`kino_blocks::footage_plan`): the whole `compose {footage}` plan (moments, song seams, pace, burst, impact cuts, layouts, transitions, captions, deck cards, words) and the reference pace, matching the original plan for plan.
 - Native `compose {footage}`: measures the clips, music and voice, plans the edit, writes its ops, brand kit, end card room and cues into a new or rebuilt scene, then runs match_references, as the original does.

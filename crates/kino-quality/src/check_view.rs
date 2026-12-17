@@ -857,14 +857,16 @@ fn text_effect_total_len(effect: Option<&kino_schema::TextEffect>, text: &str) -
     dur + stag * (count.saturating_sub(1) as f64)
 }
 
-fn has_text_changes(layer: &Layer) -> bool {
+/// Whether a text layer changes its words over time (a Change text or a Counter that is on).
+pub fn has_text_changes(layer: &Layer) -> bool {
     layer.layer_type == LayerType::Text
         && layer.animations.iter().any(|a| {
             is_animation_enabled(a) && matches!(a, Animation::ChangeText(_) | Animation::Counter(_))
         })
 }
 
-fn shown_text_at(layer: &Layer, time: f64) -> String {
+/// The words a text layer shows at scene `time`, after its Change texts and Counters.
+pub fn shown_text_at(layer: &Layer, time: f64) -> String {
     if !has_text_changes(layer) {
         return layer.text.clone();
     }
