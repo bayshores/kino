@@ -17,6 +17,7 @@ pub const KIT_OP_TYPES: &[&str] = &[
     "split_image",
     "frame",
     "mark_subject",
+    "frame_shot",
     "lift_dark",
     "deblock_upscaled",
     "match_references",
@@ -39,6 +40,7 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         }
         "frame" => crate::frame_op::help(),
         "mark_subject" => crate::subject_op::help(),
+        "frame_shot" => crate::frame_shot_op::HELP,
         "board" => crate::board_op::help(),
         "match_color" => crate::color_match::HELP,
         "isolate_voice" => crate::voice_op::HELP,

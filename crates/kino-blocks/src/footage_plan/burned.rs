@@ -193,3 +193,94 @@ pub fn crop_past(
         zoom: whole((fit.scale / cover) * 100.0) / 100.0,
     })
 }
+
+/// `subjectLost(fit, frame, subject)`: the share of a subject box (fractions of the file) a crop
+/// (scene pixels) leaves outside the frame, 0 to 1 rounded to 0.01; None when either is missing.
+pub fn subject_lost(fit: Option<&CropFit>, frame: (f64, f64), subject: &Value) -> Option<f64> {
+    let fit = fit?;
+    let list = subject.as_array().filter(|list| list.len() == 4)?;
+    let at = |i: usize| list[i].as_f64().unwrap_or(f64::NAN);
+    let [sx, sy, sw, sh] = [at(0), at(1), at(2), at(3)];
+    if !(sw > 0.0 && sh > 0.0) {
+        return None;
+    }
+    let left = super::jmax(sx, -fit.x / fit.width);
+    let top = super::jmax(sy, -fit.y / fit.height);
+    let right = super::jmin(sx + sw, (frame.0 - fit.x) / fit.width);
+    let bottom = super::jmin(sy + sh, (frame.1 - fit.y) / fit.height);
+    let kept = super::jmax(0.0, right - left) * super::jmax(0.0, bottom - top);
+    Some(whole((1.0 - kept / (sw * sh)) * 100.0) / 100.0)
+}
+
+/// A layer box in scene pixels, as `markWays` reads it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayerBox {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// `markWays(name, marks, frame, file, box)`: the other one-call ways out of a mark a crop cannot
+/// take out: the crop shifted across, away from the mark's corner, and a soft cover over the mark.
+pub fn mark_ways(
+    name: &str,
+    marks: &[Value],
+    frame: (f64, f64),
+    file: (f64, f64),
+    bx: Option<LayerBox>,
+) -> String {
+    let plain = serde_json::to_string(name).unwrap_or_default();
+    let num = super::js_num;
+    let mut ways = Vec::new();
+    if let Some(shifted) = crop_past(
+        marks,
+        frame,
+        file,
+        [0.5, 0.5],
+        0.0,
+        &["left", "right"],
+        MARK_PAD,
+    ) {
+        ways.push(format!(
+            "shift the crop away from the corner: edit {{\"ops\":[{{\"op\":\"update_layer\",\"layer\":{plain},\"properties\":{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}}}]}} ({}x)",
+            num(shifted.x),
+            num(shifted.y),
+            num(shifted.width),
+            num(shifted.height),
+            num(shifted.zoom)
+        ));
+    }
+    let mark = marks.iter().find(|entry| {
+        entry
+            .get("box")
+            .and_then(Value::as_array)
+            .is_some_and(|list| list.len() == 4)
+    });
+    if let (Some(mark), Some(b)) = (mark.and_then(mark_box), bx)
+        && b.width > 0.0
+        && b.height > 0.0
+    {
+        let [x, y, w, h] = padded_mark(mark, MARK_PAD);
+        let left = super::jmax(0.0, whole(b.x + x * b.width));
+        let top = super::jmax(0.0, whole(b.y + y * b.height));
+        let right = super::jmin(frame.0, whole(b.x + (x + w) * b.width));
+        let bottom = super::jmin(frame.1, whole(b.y + (y + h) * b.height));
+        if right > left && bottom > top {
+            let cover = serde_json::to_string(&format!("{name} mark cover")).unwrap_or_default();
+            ways.push(format!(
+                "a soft cover: edit {{\"ops\":[{{\"op\":\"add_layer\",\"layerType\":\"rectangle\",\"name\":{cover},\"properties\":{{\"x\":{},\"y\":{},\"width\":{},\"height\":{},\"fill\":\"<the color beside the mark>\",\"blur\":{}}}}}]}} (set its time to {name}'s)",
+                num(left),
+                num(top),
+                num(right - left),
+                num(bottom - top),
+                num(super::jmax(4.0, whole((bottom - top) / 4.0)))
+            ));
+        }
+    }
+    if ways.is_empty() {
+        "Other ways: a clean clip (library {topic:\"footage\"} lists them first).".into()
+    } else {
+        format!("Other ways: {}.", ways.join("; or "))
+    }
+}

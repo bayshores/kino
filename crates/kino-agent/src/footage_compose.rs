@@ -690,7 +690,7 @@ async fn footage_facts(
 
 /// `peopleCache.savedSubjects(file)` as compose reads it: the samples of the people scan saved
 /// beside the file (`<file>.subjects-v1`), only when saliency ran on it.
-fn saved_subjects(file: &std::path::Path) -> Value {
+pub(crate) fn saved_subjects(file: &std::path::Path) -> Value {
     let mut path = file.as_os_str().to_owned();
     path.push(".subjects-v1");
     let Ok(text) = std::fs::read_to_string(path) else {

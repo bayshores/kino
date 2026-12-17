@@ -127,9 +127,11 @@ fn music(shape: bool) -> Value {
 /// A clip with a subject marked (mark_subject, in percent) across its length.
 fn marked(key: &str) -> Value {
     let mut clip = camera(key, 10.0, 0.8, false);
-    clip["subjects"] = json!((0..10)
-        .map(|i| json!({"at": i as f64 + 0.5, "box": [30.0 + i as f64, 25, 12, 30]}))
-        .collect::<Vec<_>>());
+    clip["subjects"] = json!(
+        (0..10)
+            .map(|i| json!({"at": i as f64 + 0.5, "box": [30.0 + i as f64, 25, 12, 30]}))
+            .collect::<Vec<_>>()
+    );
     clip
 }
 
@@ -385,10 +387,11 @@ fn footage_ops_match_the_original() {
 const FRAME_SCRIPT: &str = r#"
 import { createLayer } from "./engine/model.js";
 import { frameShot, cropPastMarks, markHoldsSalient, subjectsIn } from "./engine/footage/layout.js";
-import { cropPast, markSpan } from "./engine/footage/burned.js";
+import { cropPast, markSpan, markWays } from "./engine/footage/burned.js";
 let text = "";
 for await (const chunk of process.stdin) text += chunk;
 const input = JSON.parse(text);
+const ways = input.ways.map(([name, marks, frame, file, box]) => markWays(name, marks, frame, file, box ?? undefined));
 const scenes = input.shots.map((entry) => ({ ...entry.scene, layers: entry.scene.layers.map((layer) => createLayer(layer.type, layer)) }));
 const shots = input.shots.map((entry, index) => {
   const scene = scenes[index];
@@ -401,7 +404,7 @@ const past = input.past.map(([box, marks, frame, size, aim, most]) => cropPastMa
 const holds = input.holds.map(([mark, salient]) => markHoldsSalient(mark, salient));
 const seen = input.seen.map(([samples, from, to]) => subjectsIn(samples, from, to));
 const spans = input.spans.map((box) => markSpan(box));
-process.stdout.write(JSON.stringify({ scenes, shots, crops, past, holds, seen, spans }));
+process.stdout.write(JSON.stringify({ scenes, shots, crops, past, holds, seen, spans, ways }));
 "#;
 
 /// A scene of `width` x `height`, 10 s, with these layers (each made by the original's createLayer).
@@ -428,7 +431,7 @@ fn face_samples(bx: [f64; 4]) -> Value {
 
 #[test]
 fn frame_shot_and_burned_marks_match_the_original() {
-    use kino_blocks::footage_plan::burned::{SIDES, crop_past, mark_span};
+    use kino_blocks::footage_plan::burned::{LayerBox, SIDES, crop_past, mark_span, mark_ways};
     use kino_blocks::footage_plan::layout::{
         Rect, crop_past_marks, frame_shot, mark_holds_salient, subjects_seen,
     };
@@ -506,9 +509,22 @@ fn frame_shot_and_burned_marks_match_the_original() {
         [[{"t": 5, "faces": [[0.1, 0.1, 0.1, 0.2]]}], 0, 1],
     ]);
     let spans = json!([[0.02, 0.03, 0.15, 0.06], [-0.001, 0.5, 0.2, 0.1]]);
+    let tall = json!({"width": 1080, "height": 1920});
+    let wide = json!({"width": 1920, "height": 1080});
+    let ways = json!([
+        // Shifted across in a tall frame, and a cover over the mark on the layer's box.
+        ["Clip \"A\"", corner, tall, file, {"x": -100, "y": 0, "width": 3413, "height": 1920}],
+        // No box: only the shift.
+        ["v", corner, tall, file, null],
+        // A mark mid-frame in a wide frame: the cover only, clipped to the frame.
+        ["v", middle, wide, file, {"x": 0, "y": 0, "width": 1920, "height": 1080}],
+        // Nothing to offer.
+        ["v", middle, wide, file, null],
+        ["v", [{"where": "top-left"}], wide, file, {"x": 0, "y": 0, "width": 0, "height": 1080}],
+    ]);
     let js = eval_node_json_with_stdin(
         FRAME_SCRIPT,
-        &json!({"shots": shots, "crops": crops, "past": past, "holds": holds, "seen": seen, "spans": spans}),
+        &json!({"shots": shots, "crops": crops, "past": past, "holds": holds, "seen": seen, "spans": spans, "ways": ways}),
     )
     .expect("node runs layout.js and burned.js");
     let pair = |value: &Value| {
@@ -651,6 +667,27 @@ fn frame_shot_and_burned_marks_match_the_original() {
             "span[{index}]"
         );
     }
+    for (index, case) in ways.as_array().unwrap().iter().enumerate() {
+        let bx = case[4].is_object().then(|| LayerBox {
+            x: case[4]["x"].as_f64().unwrap(),
+            y: case[4]["y"].as_f64().unwrap(),
+            width: case[4]["width"].as_f64().unwrap(),
+            height: case[4]["height"].as_f64().unwrap(),
+        });
+        let native = mark_ways(
+            case[0].as_str().unwrap(),
+            case[1].as_array().unwrap(),
+            pair(&case[2]),
+            pair(&case[3]),
+            bx,
+        );
+        assert_eq!(json!(native), js["ways"][index], "ways[{index}]");
+    }
+    let first = js["ways"][0].as_str().unwrap_or("");
+    assert!(
+        first.contains("shift the crop") && first.contains("a soft cover"),
+        "{first}"
+    );
 }
 
 #[test]
@@ -696,7 +733,10 @@ fn footage_plans_match_the_original() {
         kinds
     };
     assert!(
-        kind_of("mark").iter().chain(&kind_of("scan")).all(|k| *k == "fill")
+        kind_of("mark")
+            .iter()
+            .chain(&kind_of("scan"))
+            .all(|k| *k == "fill")
             && !kind_of("mark").is_empty()
             && !kind_of("scan").is_empty()
             && kind_of("plain").iter().all(|k| *k == "blur-fill"),

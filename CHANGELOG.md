@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native `frame_shot {layer | layers}` frames a hand-placed video as the original does: it reads the file's size and burned-in marks from its media record and the faces from its saved people scan, crops on the marked subject, the face or the saliency box (or makes a card over a blurred copy), and says in the receipt when a mark still shows (with the shift and soft-cover edits), when no faces were measured and when animations still move the old box.
 - Native `compose {footage}` frames shots on subjects marked on the clip's layers and on a saved people scan (where the eye goes), as the original does; a tall-frame footage edit with a card over its blurred copy now builds (its group's name is its ID).
 - Native `look board` page 1 says the board's pace beside the references, the song's beats after its drop, what plays on the song's and story's cues and the Move Bank's picks for them; its row lines wrap and say how many more lines the text has. Song sections follow how the song plays (`song_sections_played`).
 - Native `notes brief` saves lines under `brief.fields` with a revision, their message (`fields.ask`), length, style, replies and `no_playback` as the original does, with its refusals (a quote they did not say, every problem at once) and its receipt (`brief rN saved: ...`, `missing:`, `step:`); before, each key landed at the top of the brief and the revision never rose, so the order missed what the agent saved.

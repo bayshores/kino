@@ -140,6 +140,10 @@ pub fn prepare(
     if let Some(animations) = obj.remove("animations") {
         obj.entry("animationIds").or_insert(animations);
     }
+    // frame_shot checks a scene the agent named against each layer's own (`sceneGiven`).
+    if op_type == "frame_shot" && obj.contains_key("sceneId") {
+        obj.insert("sceneGiven".into(), Value::Bool(true));
+    }
     let mut scene = match obj.get("sceneId").and_then(Value::as_str) {
         Some(raw) => Some(
             resolver
@@ -506,6 +510,7 @@ pub async fn apply(
         }
         "frame" => Box::pin(crate::frame_op::apply(svc, doc, op, fonts)).await,
         "mark_subject" => crate::subject_op::apply(doc, op),
+        "frame_shot" => crate::frame_shot_op::apply(svc, doc, op),
         "track" => Box::pin(crate::track_op::track(svc, doc, op)).await,
         "pin" => crate::track_op::pin(doc, op),
         "stabilize" => Box::pin(crate::stabilize_op::apply(svc, doc, op)).await,
