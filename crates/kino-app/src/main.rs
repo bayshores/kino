@@ -105,6 +105,7 @@ fn run_cli(args: &[String]) {
 }
 
 fn run_snapshot(opts: SnapshotOptions) {
+    kino_platform::notify::disable_notifications();
     if let Some(script_path) = &opts.drive {
         return run_drive(&opts, script_path);
     }
@@ -545,6 +546,7 @@ fn run_desktop(opts: DesktopOptions) {
 
         let needs_count = u32::try_from(initial_state.needs_items.len()).unwrap_or(999);
         set_dock_badge((needs_count > 0).then_some(needs_count));
+        kino_platform::notify::refresh_notification_permission();
 
         let agent_service = desktop_runtime.as_ref().map(|rt| Arc::clone(&rt.service));
         let live_bridge = desktop_runtime.as_ref().map(|rt| rt.live_bridge.clone());

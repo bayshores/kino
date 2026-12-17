@@ -176,6 +176,31 @@ pub struct PinnedStageNote {
     pub urgent: bool,
 }
 
+/// Whether kino may show system notifications.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotifyState {
+    /// macOS has not asked the person yet: an Allow button asks.
+    #[default]
+    Ask,
+    Allowed,
+    /// The person said no: only System Settings can change it.
+    Denied,
+    /// A build outside the app bundle cannot show them.
+    Unavailable,
+}
+
+impl NotifyState {
+    pub fn from_platform(permission: kino_platform::notify::NotifyPermission) -> Self {
+        use kino_platform::notify::NotifyPermission as P;
+        match permission {
+            P::Allowed => Self::Allowed,
+            P::Denied => Self::Denied,
+            P::Unavailable => Self::Unavailable,
+            P::NotAsked | P::Unknown => Self::Ask,
+        }
+    }
+}
+
 /// Waiting item surfaced in the Topbar NeedsBar and Drawer NeedsYouCard.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NeedsItem {
@@ -879,7 +904,8 @@ pub struct SettingsState {
     pub engine_ready: bool,
     // Notify
     pub notify_quiet: bool,
-    pub notify_allowed: bool,
+    /// What macOS lets kino show, read from the system.
+    pub notify_permission: NotifyState,
     // Storage & caches
     pub storage_path: String,
     pub storage_used_label: String,
@@ -958,7 +984,7 @@ impl Default for SettingsState {
             screen_rec_ok: true,
             engine_ready: true,
             notify_quiet: true,
-            notify_allowed: true,
+            notify_permission: NotifyState::Allowed,
             storage_path: "~/Library/Application Support/kino".to_string(),
             storage_used_label: "420 MB".to_string(),
             render_cache_mb: 2048,

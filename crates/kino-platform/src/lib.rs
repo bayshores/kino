@@ -9,6 +9,7 @@ use thiserror::Error;
 pub mod a11y;
 pub mod fonts;
 pub mod helpers;
+pub mod notify;
 pub mod script_host;
 pub mod shell;
 pub mod update_package;

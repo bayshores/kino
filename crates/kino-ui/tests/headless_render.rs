@@ -284,7 +284,7 @@ fn main() {
             {
                 let mut s = AppState::demo_populated();
                 s.screen = AppScreen::Settings(SettingsSection::Notify);
-                s.settings.notify_allowed = false;
+                s.settings.notify_permission = kino_ui::state::NotifyState::Denied;
                 s
             },
             1280,

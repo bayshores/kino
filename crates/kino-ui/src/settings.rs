@@ -2515,10 +2515,23 @@ where
             card_panel(theme, false)
                 .child(setting_row(
                     "System notifications",
-                    Some("Show macOS notifications when renders finish or stops wait on you.".into()),
-                    if state.settings.notify_allowed {
+                    Some("Show macOS notifications when an agent needs you or a render fails.".into()),
+                    match state.settings.notify_permission {
+                    crate::state::NotifyState::Allowed => {
                         badge_chip("Allowed", ChipTone::Ok, theme, fonts).into_any_element()
-                    } else {
+                    }
+                    crate::state::NotifyState::Unavailable => {
+                        badge_chip("Needs kino.app", ChipTone::Neutral, theme, fonts).into_any_element()
+                    }
+                    crate::state::NotifyState::Ask => {
+                        let on_ask = on_perm.clone();
+                        action_pill_button("notify-allow", "Allow", false, theme)
+                            .on_click(move |_, window, cx| {
+                                on_ask(SettingsEvent::RequestNotifyPermission, window, cx);
+                            })
+                            .into_any_element()
+                    }
+                    crate::state::NotifyState::Denied => {
                         action_pill_button("notify-allow", "Notification Settings", false, theme)
                             .on_click(move |_, window, cx| {
                                 on_perm(
@@ -2531,6 +2544,7 @@ where
                                 );
                             })
                             .into_any_element()
+                    }
                     },
                     theme,
                 ))

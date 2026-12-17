@@ -3833,6 +3833,7 @@ dependencies = [
 name = "kino-platform"
 version = "0.2.0"
 dependencies = [
+ "block2 0.6.2",
  "gpui",
  "kino-schema",
  "objc2 0.6.5",
@@ -3844,6 +3845,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-io-surface",
  "objc2-metal 0.3.2",
+ "objc2-user-notifications",
  "reqwest",
  "serde",
  "serde_json",

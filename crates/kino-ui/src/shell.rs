@@ -172,6 +172,11 @@ pub struct KinoWorkspaceView {
     /// Seconds the picture has waited for the sound to start.
     sound_wait: f64,
     live_bridge: Option<LiveDesktopBridge>,
+    /// What the system notifications have told so far.
+    notices: crate::notices::Notices,
+    /// A one-shot timer for the next quiet notice.
+    quiet_task: Option<Task<()>>,
+    window_active: bool,
     live_ambient_enabled: bool,
     ambient_player: Option<AmbientLoopPlayer>,
     ambient_theme_id: Option<String>,
@@ -344,6 +349,9 @@ impl KinoWorkspaceView {
             sound_document: 0,
             sound_wait: 0.0,
             live_bridge: None,
+            notices: crate::notices::Notices::default(),
+            quiet_task: None,
+            window_active: true,
             live_ambient_enabled: false,
             ambient_player: None,
             ambient_theme_id: None,
@@ -661,6 +669,75 @@ impl KinoWorkspaceView {
         .detach();
     }
 
+    /// Posts the system notifications a sync brings and starts the quiet timer when an agent
+    /// stopped (`crate::notices`). The permission is read from macOS here, a cheap cached value.
+    fn tell_notices(&mut self, cx: &mut Context<Self>) {
+        self.state.settings.notify_permission = crate::state::NotifyState::from_platform(
+            kino_platform::notify::notification_permission(),
+        );
+        for notice in self.notices.observe(&self.state, std::time::Instant::now()) {
+            kino_platform::notify::post_notification(notice.kind, &notice.title, &notice.body);
+        }
+        if !self.state.settings.notify_quiet
+            || !self.notices.quiet_pending()
+            || self.quiet_task.is_some()
+        {
+            return;
+        }
+        self.quiet_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(crate::notices::QUIET_AFTER)
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.quiet_task = None;
+                let due = view
+                    .notices
+                    .due_quiet(&view.state, std::time::Instant::now());
+                if view.state.settings.notify_quiet && !view.window_active {
+                    for notice in due {
+                        kino_platform::notify::post_notification(
+                            notice.kind,
+                            &notice.title,
+                            &notice.body,
+                        );
+                    }
+                }
+                if view.notices.quiet_pending() {
+                    view.tell_notices(cx);
+                }
+            });
+        }));
+    }
+
+    /// macOS answers the permission request a moment later: read it again for a few seconds so
+    /// the Settings row shows the answer.
+    fn watch_notify_permission(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            for _ in 0..20 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
+                let changed = this
+                    .update(cx, |view, cx| {
+                        let now = crate::state::NotifyState::from_platform(
+                            kino_platform::notify::notification_permission(),
+                        );
+                        let changed = now != crate::state::NotifyState::Ask;
+                        if view.state.settings.notify_permission != now {
+                            view.state.settings.notify_permission = now;
+                            cx.notify();
+                        }
+                        changed
+                    })
+                    .unwrap_or(true);
+                if changed {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn drain_live_events(&mut self, cx: &mut Context<Self>) {
         let events = match &self.live_bridge {
             Some(bridge) => bridge.drain_events(),
@@ -677,6 +754,7 @@ impl KinoWorkspaceView {
                         .apply_keeping_newer_settings(&mut self.state, self.settings_rev.get());
                     let needs_count = u32::try_from(self.state.needs_items.len()).unwrap_or(999);
                     kino_platform::set_dock_badge((needs_count > 0).then_some(needs_count));
+                    self.tell_notices(cx);
                     if let Some(doc) = active_document {
                         self.set_active_document(doc);
                     }
@@ -3117,8 +3195,8 @@ impl KinoWorkspaceView {
                 self.send_settings_sync();
             }
             SettingsEvent::RequestNotifyPermission => {
-                self.state.status_flash =
-                    Some("macOS desktop alerts are enabled in System Settings.".to_string());
+                kino_platform::notify::request_notifications();
+                self.watch_notify_permission(cx);
             }
             SettingsEvent::OpenStorageFolder => {
                 let path = self.state.settings.storage_path.clone();
@@ -4924,6 +5002,7 @@ fn page_of(screen: AppScreen) -> AppScreen {
 
 impl Render for KinoWorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.window_active = window.is_window_active();
         if self.pending_focus_window {
             self.pending_focus_window = false;
             window.focus(&self.focus_handle, cx);

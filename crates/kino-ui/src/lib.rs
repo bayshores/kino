@@ -11,6 +11,7 @@ pub mod input;
 pub mod live_bridge;
 pub mod motion;
 pub mod new_video;
+pub mod notices;
 pub mod overlays;
 pub mod projects;
 pub mod reference;
