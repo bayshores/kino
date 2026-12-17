@@ -600,6 +600,21 @@ impl RefResolver {
         &self.reserved
     }
 
+    /// A layer's name, if the layer is known and not removed in this batch.
+    pub fn layer_name(&self, id: &str) -> Option<&str> {
+        self.layers
+            .get(id)
+            .filter(|_| !self.is_removed(RefKind::Layer, id))
+            .map(|(_, name)| name.as_str())
+    }
+
+    /// Whether a layer that is still there has this exact name.
+    pub fn layer_name_taken(&self, name: &str) -> bool {
+        self.layers
+            .iter()
+            .any(|(id, (_, n))| n == name && !self.is_removed(RefKind::Layer, id))
+    }
+
     /// Return the owning scene ID of a layer, if known.
     pub fn scene_of_layer(&self, layer_id: &str) -> Option<&str> {
         self.layers

@@ -24,6 +24,10 @@ pub const REACH_OP_TYPES: &[&str] = &[
     "apply_easing",
     "apply_text_effect",
     "use_piece",
+    "duplicate_layers",
+    "split_layer",
+    "multi_transform",
+    "import_svg",
 ];
 
 pub fn is_reach_op(op_type: &str) -> bool {
@@ -51,6 +55,18 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         "use_piece" => {
             "use_piece {piece, scene?, at?:s, x?, y?, name?}: put a piece saved in the workspace (project manage pieces) into this project, through the same copy as copy_layers and copy_scene: fresh IDs, components, media, fonts. A layers piece goes into scene, its first Show at at seconds (as saved if omitted) and its top left at x,y; name renames a single top layer. A scene piece becomes a new scene (name names it)."
         }
+        "duplicate_layers" => {
+            "duplicate_layers {layers, offset?:24, count?:1..50, layout?:line|grid|radial, spacing?:{x,y}, columns?, radius?, stagger?:s}: duplicate selected subtrees with fresh IDs; one copy is named \"<name> copy\" and later ops can name it; count makes real copies \"<name> 2\"... in a line, grid or ring (original at 12 o'clock), each copy's animations stagger seconds later."
+        }
+        "split_layer" => {
+            "split_layer {layer, at} or {layer, from, to}: cuts a video, audio or GIF layer in two at scene time at; the new piece \"<name> 2\" plays on from there, so sound and picture stay in sync. from/to also skips the file between. Later ops can name the new piece."
+        }
+        "multi_transform" => {
+            "multi_transform {layers, action:{kind:\"move\",dx,dy}|{kind:\"scale\",scaleX,scaleY,anchor?,keepAspect?}|{kind:\"rotate\",degrees}}: shared selection box; scale is percent; the layers' animations go along."
+        }
+        "import_svg" => {
+            "import_svg {svg, name?, x?, y?}: editable SVG import into the scene. name names the top-level layers: \"<name>\", \"<name> 2\". Warnings report unsupported fidelity. External resources and scripts are refused."
+        }
         _ => return None,
     })
 }
@@ -77,7 +93,7 @@ fn strings(value: Option<&Value>) -> Vec<String> {
 /// what an earlier op made.
 pub fn prepare(
     obj: &mut Map<String, Value>,
-    resolver: &RefResolver,
+    resolver: &mut RefResolver,
     default_scene: &str,
 ) -> Result<(), String> {
     let op_type = obj
@@ -85,7 +101,10 @@ pub fn prepare(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let resolve_all = |values: Vec<String>, kind: RefKind| -> Result<Vec<String>, String> {
+    let resolve_all = |resolver: &RefResolver,
+                       values: Vec<String>,
+                       kind: RefKind|
+     -> Result<Vec<String>, String> {
         values
             .iter()
             .map(|raw| resolver.resolve(raw, kind).map_err(|e| e.message))
@@ -109,7 +128,7 @@ pub fn prepare(
     };
     for field in ["layerIds", "replaceLayers"] {
         if obj.contains_key(field) {
-            let ids = resolve_all(strings(obj.get(field)), RefKind::Layer)?;
+            let ids = resolve_all(resolver, strings(obj.get(field)), RefKind::Layer)?;
             if scene.is_none() {
                 scene = ids
                     .first()
@@ -120,8 +139,21 @@ pub fn prepare(
         }
     }
     if obj.contains_key("animationIds") {
-        let ids = resolve_all(strings(obj.get("animationIds")), RefKind::Animation)?;
+        let ids = resolve_all(
+            resolver,
+            strings(obj.get("animationIds")),
+            RefKind::Animation,
+        )?;
         obj.insert("animationIds".into(), json!(ids));
+    }
+    if let Some(raw) = obj.get("layerId").and_then(Value::as_str) {
+        let id = resolver
+            .resolve(raw, RefKind::Layer)
+            .map_err(|e| e.message)?;
+        if scene.is_none() {
+            scene = resolver.scene_of_layer(&id).map(str::to_string);
+        }
+        obj.insert("layerId".into(), json!(id));
     }
     // copy_scene without a scene makes a new one; every other op lands in a scene.
     if scene.is_none() && op_type != "copy_scene" && op_type != "apply_easing" {
@@ -131,7 +163,64 @@ pub fn prepare(
         Some(id) => obj.insert("sceneId".into(), json!(id)),
         None => obj.remove("sceneId"),
     };
+    if op_type == "split_layer" || (op_type == "duplicate_layers" && !counted(obj)) {
+        name_copies(obj, &op_type, resolver);
+    }
     Ok(())
+}
+
+/// Fields that make duplicate_layers more than one plain copy.
+const REPEAT_FIELDS: &[&str] = &["count", "layout", "spacing", "columns", "radius", "stagger"];
+
+fn counted(obj: &Map<String, Value>) -> bool {
+    REPEAT_FIELDS.iter().any(|f| obj.contains_key(*f))
+}
+
+/// Chooses the copy's id and name and declares them, so later ops of the same edit can name the
+/// copy (`translate.mjs copyNames`). One copy is "<name> copy"; a split piece is "<name> N".
+fn name_copies(obj: &mut Map<String, Value>, op_type: &str, resolver: &mut RefResolver) {
+    let originals = if op_type == "split_layer" {
+        strings(obj.get("layerId"))
+    } else {
+        strings(obj.get("layerIds"))
+    };
+    let Some(scene) = obj
+        .get("sceneId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return;
+    };
+    let mut copy = Map::new();
+    for original in originals {
+        let Some(name) = resolver.layer_name(&original).map(str::to_string) else {
+            continue;
+        };
+        let name = if op_type == "split_layer" {
+            let stripped = name
+                .rsplit_once(' ')
+                .filter(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+                .map(|(base, _)| base.to_string());
+            let base: String = match stripped {
+                Some(base) if resolver.layer_name_taken(&base) => base,
+                _ => name,
+            }
+            .chars()
+            .take(240)
+            .collect();
+            let mut number = 2;
+            while resolver.layer_name_taken(&format!("{base} {number}")) {
+                number += 1;
+            }
+            format!("{base} {number}")
+        } else {
+            kino_ops::copy_name(&name)
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        resolver.declare_layer(id.clone(), scene.clone(), name.clone());
+        copy.insert(original, json!({ "id": id, "name": name }));
+    }
+    obj.insert("copies".into(), json!([copy]));
 }
 
 /// An item by id, or by a name only one item has (`reach-operations.mjs namedItem`).
@@ -374,6 +463,10 @@ pub async fn apply(
             })
         }
         "use_piece" => use_piece(svc, doc, op, fonts),
+        "duplicate_layers" => duplicate(doc, op, fonts),
+        "split_layer" => split(doc, op),
+        "multi_transform" => transform(doc, op, fonts),
+        "import_svg" => import_svg(doc, op),
         other => Err(format!("Unknown operation {other}.")),
     }
 }
@@ -521,5 +614,333 @@ fn use_piece(
     Ok(Reached {
         document: next,
         notes,
+    })
+}
+
+fn number(op: &Value, key: &str, fallback: Option<f64>) -> Result<f64, String> {
+    match op.get(key) {
+        None | Some(Value::Null) => fallback.ok_or_else(|| format!("{key} needs a finite number.")),
+        Some(v) => v
+            .as_f64()
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| format!("{key} needs a finite number.")),
+    }
+}
+
+fn plain(document: Document) -> Reached {
+    Reached {
+        document,
+        notes: Vec::new(),
+    }
+}
+
+/// The scene and the layers an op names, each checked to be in it.
+fn scene_layers<'a>(
+    doc: &'a Document,
+    op: &Value,
+) -> Result<(&'a kino_schema::Scene, Vec<String>), String> {
+    let id = scene_id(op)?;
+    let scene = doc
+        .scenes
+        .iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| format!("Scene {id} was not found."))?;
+    let ids = strings(op.get("layerIds"));
+    if ids.is_empty() {
+        return Err("layers must name at least one layer.".into());
+    }
+    if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+        return Err("layers must not name a layer twice.".into());
+    }
+    if let Some(missing) = ids
+        .iter()
+        .find(|id| !scene.layers.iter().any(|l| &l.id == *id))
+    {
+        return Err(format!(
+            "Layer {missing} was not found in scene {}.",
+            scene.id
+        ));
+    }
+    Ok((scene, ids))
+}
+
+/// The id and name translate chose for each original's copy.
+fn chosen(
+    op: &Value,
+) -> (
+    std::collections::HashMap<String, String>,
+    std::collections::HashMap<String, String>,
+) {
+    let mut ids = std::collections::HashMap::new();
+    let mut names = std::collections::HashMap::new();
+    if let Some(copy) = op.pointer("/copies/0").and_then(Value::as_object) {
+        for (original, picked) in copy {
+            if let Some(id) = picked["id"].as_str() {
+                ids.insert(original.clone(), id.to_string());
+            }
+            if let Some(name) = picked["name"].as_str() {
+                names.insert(original.clone(), name.to_string());
+            }
+        }
+    }
+    (ids, names)
+}
+
+/// duplicate_layers: one copy at an offset, or `count` copies in a line, grid or ring.
+fn duplicate(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result<Reached, String> {
+    let (scene, ids) = scene_layers(doc, op)?;
+    if let Some(field) = ["at", "vary", "withMoves"]
+        .into_iter()
+        .find(|f| op.get(*f).is_some())
+    {
+        return Err(format!(
+            "duplicate_layers {field} is not in this kino yet: make the copies with count, then move each with update_layer or retime."
+        ));
+    }
+    let offset = number(op, "offset", Some(24.0))?;
+    let err = |e: kino_ops::OpsError| e.to_string();
+    if !REPEAT_FIELDS.iter().any(|f| op.get(*f).is_some()) {
+        let (chosen_ids, names) = chosen(op);
+        let made = kino_ops::duplicate_selection(
+            doc,
+            &scene.id,
+            &ids,
+            offset,
+            offset,
+            Some(&chosen_ids),
+            Some(&names),
+            None,
+        )
+        .map_err(err)?;
+        return Ok(plain(made.document));
+    }
+    let count = match op.get("count") {
+        None => 1,
+        Some(v) => v
+            .as_u64()
+            .map(|n| n as usize)
+            .ok_or("count must be a whole number from 1 to 50.")?,
+    };
+    let spacing = match op.get("spacing") {
+        None => None,
+        Some(Value::Number(n)) => n.as_f64().map(|n| (n, n)),
+        Some(v) => Some((
+            v["x"].as_f64().unwrap_or(0.0),
+            v["y"].as_f64().unwrap_or(0.0),
+        )),
+    };
+    let (next, _) = kino_ops::duplicate_repeated(
+        doc,
+        &scene.id,
+        &ids,
+        count,
+        op.get("layout").and_then(Value::as_str),
+        offset,
+        spacing,
+        op.get("columns")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize),
+        op.get("radius").and_then(Value::as_f64),
+        number(op, "stagger", Some(0.0))?,
+        fonts,
+    )
+    .map_err(err)?;
+    Ok(plain(next))
+}
+
+/// split_layer: a cut at `at`, or a skip from `from` to `to`.
+fn split(doc: &Document, op: &Value) -> Result<Reached, String> {
+    let scene = scene_id(op)?;
+    let layer = text(op, "layerId").ok_or("split_layer needs a layer.")?;
+    let skip = op.get("from").is_some() || op.get("to").is_some();
+    if skip && op.get("at").is_some() {
+        return Err("split_layer takes at (a cut) or from and to (a skip), not both.".into());
+    }
+    let at = number(op, if skip { "from" } else { "at" }, None)?;
+    let to = if skip {
+        Some(number(op, "to", None)?)
+    } else {
+        None
+    };
+    let picked = op
+        .pointer("/copies/0")
+        .and_then(Value::as_object)
+        .and_then(|copy| copy.values().next());
+    let made = kino_ops::split_layer(
+        doc,
+        &scene,
+        &layer,
+        at,
+        to,
+        picked.and_then(|p| p["id"].as_str()),
+        picked.and_then(|p| p["name"].as_str()),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(plain(made.document))
+}
+
+/// multi_transform: moves, scales or turns the layers as one selection, carrying their
+/// animations along (`reach-geometry.mjs transform`).
+fn transform(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result<Reached, String> {
+    let (scene, ids) = scene_layers(doc, op)?;
+    let start = &scene.layers;
+    let selected: HashSet<&String> = ids.iter().collect();
+    for id in &ids {
+        let layer = start
+            .iter()
+            .find(|l| &l.id == id)
+            .ok_or("A layer is missing.")?;
+        let mut parent = layer.parent_id.as_ref();
+        let mut steps = 0;
+        let mut under_selected = false;
+        while let Some(pid) = parent {
+            if selected.contains(pid) {
+                under_selected = true;
+                break;
+            }
+            steps += 1;
+            parent = start
+                .iter()
+                .find(|l| &l.id == pid)
+                .and_then(|l| l.parent_id.as_ref())
+                .filter(|_| steps < 64);
+        }
+        if under_selected {
+            continue;
+        }
+        let label = if layer.name.is_empty() {
+            &layer.id
+        } else {
+            &layer.name
+        };
+        if layer.layer_type == LayerType::Audio {
+            return Err(format!("Audio layer \"{label}\" has no transform box."));
+        }
+        if kino_ops::is_effectively_locked(start, id) {
+            return Err(format!(
+                "Layer \"{label}\" is locked and cannot be transformed."
+            ));
+        }
+    }
+    let targets: Vec<String> = kino_ops::transform_targets(start, &ids)
+        .into_iter()
+        .map(|l| l.id.clone())
+        .collect();
+    if targets.is_empty() {
+        return Err("Select layers with a usable transform box.".into());
+    }
+    let action = op
+        .get("action")
+        .filter(|a| a.is_object())
+        .ok_or("multi_transform needs an action.")?;
+    let mut layers = start.clone();
+    let mut matrix = None;
+    match action["kind"].as_str() {
+        Some("move") => {
+            let dx = number(action, "dx", None)?;
+            let dy = number(action, "dy", None)?;
+            let moves =
+                kino_ops::nudge_selection(start, &ids, dx, dy).map_err(|e| e.to_string())?;
+            if moves.is_empty() {
+                return Err("The selected layers cannot be moved.".into());
+            }
+            for (id, x, y) in moves {
+                if let Some(layer) = layers.iter_mut().find(|l| l.id == id) {
+                    layer.x = x;
+                    layer.y = y;
+                }
+            }
+        }
+        Some(kind @ ("scale" | "rotate")) => {
+            let keep_aspect = match action.get("keepAspect") {
+                None => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err("keepAspect must be true or false.".into()),
+            };
+            let fields = if kind == "scale" {
+                kino_ops::SelectionTransformAction::Scale {
+                    scale_x: number(action, "scaleX", None)?,
+                    scale_y: number(action, "scaleY", None)?,
+                    keep_aspect,
+                    anchor: action["anchor"].as_str().unwrap_or("center").to_string(),
+                }
+            } else {
+                kino_ops::SelectionTransformAction::Rotate {
+                    degrees: number(action, "degrees", None)?,
+                }
+            };
+            let roots: Vec<&Layer> = start.iter().filter(|l| targets.contains(&l.id)).collect();
+            let sel_box = kino_ops::selection_box(&roots, start, &doc.scenes, fonts);
+            let result = kino_ops::selection_transform_from_fields(
+                start,
+                &ids,
+                sel_box.as_ref(),
+                &fields,
+                Default::default(),
+                &doc.scenes,
+                fonts,
+                false,
+            )
+            .map_err(|e| e.to_string())?;
+            for change in result.changes {
+                if let Some(layer) = layers.iter_mut().find(|l| l.id == change.id) {
+                    *layer = change;
+                }
+            }
+            matrix = Some(result.transform);
+        }
+        _ => return Err("action.kind must be \"move\", \"scale\", or \"rotate\".".into()),
+    }
+    // A slide ends at the layer's own x, so the moved roots take their animations along.
+    for layer in layers.iter_mut().filter(|l| targets.contains(&l.id)) {
+        let Some(before) = start.iter().find(|l| l.id == layer.id) else {
+            continue;
+        };
+        let linear = matrix
+            .and_then(|m| kino_ops::in_parent_space(before, start, m))
+            .map_or([1.0, 0.0, 0.0, 1.0], |m| [m.0[0], m.0[1], m.0[2], m.0[3]]);
+        layer.animations = carry_animations(&layer.animations, before, layer, linear);
+    }
+    let mut next = doc.clone();
+    if let Some(target) = next.scenes.iter_mut().find(|s| s.id == scene.id) {
+        target.layers = layers;
+    }
+    Ok(plain(next))
+}
+
+/// import_svg: the SVG as editable layers, its top left at x, y.
+fn import_svg(doc: &Document, op: &Value) -> Result<Reached, String> {
+    let scene = scene_id(op)?;
+    let x = number(op, "x", Some(0.0))?;
+    let y = number(op, "y", Some(0.0))?;
+    let svg = text(op, "svg").ok_or("import_svg needs svg: the SVG markup.")?;
+    let name = match op.get("name") {
+        None => None,
+        Some(Value::String(n)) => Some(n.clone()),
+        Some(_) => return Err("name must be text.".into()),
+    };
+    let options = kino_geom::svg_import::SvgImportOptions {
+        explicit_name: name.is_some(),
+        name: Some(name.unwrap_or_else(|| "Imported SVG".into())),
+    };
+    let imported = kino_ops::import_svg_to_layers(&svg, &options).map_err(|e| e.to_string())?;
+    let mut next = doc.clone();
+    let target = next
+        .scenes
+        .iter_mut()
+        .find(|s| s.id == scene)
+        .ok_or_else(|| format!("Scene {scene} was not found."))?;
+    target
+        .layers
+        .extend(imported.layers.into_iter().map(|mut layer| {
+            if layer.parent_id.is_none() {
+                layer.x += x;
+                layer.y += y;
+            }
+            layer
+        }));
+    Ok(Reached {
+        document: next,
+        notes: imported.warnings,
     })
 }

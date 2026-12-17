@@ -1391,6 +1391,65 @@ done
         )
         .await;
         assert!(imported.ok, "{}", imported.text);
+
+        // One copy can be named in the same edit; count makes numbered copies; a move carries.
+        let geometry = edit(&source, json!([
+            { "op": "duplicate_layers", "layers": ["Title"] },
+            { "op": "update_layer", "layer": "Title copy", "properties": { "y": 300 } },
+            { "op": "duplicate_layers", "layers": ["Title"], "count": 2, "layout": "line", "spacing": { "x": 50, "y": 0 } },
+            { "op": "multi_transform", "layers": ["Title"], "action": { "kind": "move", "dx": 10, "dy": 0 } },
+            { "op": "import_svg", "svg": "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='#f00'/></svg>", "name": "Mark", "x": 5 },
+        ])).await;
+        assert!(geometry.ok, "{}", geometry.text);
+        let names = layers(&doc_of(source.clone()).await);
+        for wanted in ["Title copy", "Title 2", "Title 3", "Mark"] {
+            assert!(
+                names.iter().any(|(n, _, _)| n == wanted),
+                "{wanted}: {names:?}"
+            );
+        }
+        assert!(
+            names
+                .iter()
+                .any(|(n, x, _)| n == "Title" && (*x - 110.0).abs() < 1e-6),
+            "{names:?}"
+        );
+        let refused = edit(
+            &source,
+            json!([{ "op": "duplicate_layers", "layers": ["Title"], "vary": { "x": [0, 1] } }]),
+        )
+        .await;
+        assert!(
+            !refused.ok && refused.text.contains("vary"),
+            "{}",
+            refused.text
+        );
+
+        // A clip splits in two and the piece is named "<name> 2".
+        let mut clip_doc = create_document();
+        let mut clip = kino_schema::create_layer(kino_schema::LayerType::Video);
+        clip.name = "Clip".into();
+        clip.src = "/api/media/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.mp4".into();
+        clip.media_duration = 4.0;
+        clip.media_source_duration = 10.0;
+        clip_doc.scenes[0].layers.push(clip);
+        let clips = svc
+            .store()
+            .create_project(clip_doc, None)
+            .await
+            .expect("clip project")
+            .document
+            .id;
+        let cut = edit(
+            &clips,
+            json!([
+                { "op": "split_layer", "layer": "Clip", "at": 1.5 },
+                { "op": "update_layer", "layer": "Clip 2", "properties": { "opacity": 0.5 } },
+            ]),
+        )
+        .await;
+        assert!(cut.ok, "{}", cut.text);
+        assert_eq!(layers(&doc_of(clips).await).len(), 2);
     }
 
     #[tokio::test]
