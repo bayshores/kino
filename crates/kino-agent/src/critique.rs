@@ -11,6 +11,7 @@ use std::fs;
 use std::sync::Arc;
 
 use kino_quality::Severity;
+use kino_quality::check_view::{CheckViewOptions, create_check_view};
 use kino_schema::{Document, LayerType, Scene};
 use kino_store::AgentState;
 use kino_text::FontRegistry;
@@ -22,7 +23,8 @@ use crate::AgentService;
 use crate::check_facts;
 use crate::look::attach_pictures;
 use crate::look_plan::sec;
-use crate::refs::{assign_codes, code_of};
+use crate::motion_trace::motion_look_text;
+use crate::refs::{assign_codes, code_of, ref_name};
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, ToolResponse};
 use crate::viewer::{
@@ -976,6 +978,27 @@ pub(crate) async fn look_critique(look: PacketLook<'_>) -> Result<ToolResponse, 
             })
         })
         .collect();
+    // The motion trace of the stretch, as look motion gives it in the original (from the model).
+    let view_options = CheckViewOptions {
+        fonts: Some(&fonts),
+        fps: None,
+        reuse: true,
+    };
+    let trace = create_check_view(&doc, &scene.id, &view_options)
+        .map(|view| {
+            motion_look_text(
+                &view,
+                &doc,
+                &ref_name(&scene.id, &codes),
+                from,
+                to,
+                &report.findings,
+                &codes,
+            )
+        })
+        .map_err(|e| {
+            AgentError::Internal(format!("the motion trace could not read the scene: {e}"))
+        })?;
     let seams = cut_times(&scene, from, to);
     let mut moments = critique_times(&finding_times, &spine, duration);
     moments.retain(|(t, _)| in_range(*t));
@@ -1155,6 +1178,8 @@ pub(crate) async fn look_critique(look: PacketLook<'_>) -> Result<ToolResponse, 
             page.ask
         ));
     }
+    packet.push("Motion trace (from the model, 0.5 s a line):".to_string());
+    packet.push(trace);
     let packet = packet.join("\n");
 
     let bar_doc = bar.map(|b| (b.doc, b.scene));
@@ -1222,14 +1247,18 @@ pub(crate) async fn look_critique(look: PacketLook<'_>) -> Result<ToolResponse, 
     let mut lines = vec![
         format!(
             "critique packet {name} rev {rev}: {} ({}, {}) and packet.txt in {}; page {shown_page} shown{others}",
-            plural(pages.len(), "page"), plural(seams.len(), "seam"), plural(moments.len(), "moment"), folder.display()
+            plural(pages.len(), "page"),
+            plural(seams.len(), "seam"),
+            plural(moments.len(), "moment"),
+            folder.display()
         ),
         "Start one fresh subagent that never saw this chat; give it only this prompt:".to_string(),
         "---".to_string(),
         prompt.clone(),
         "---".to_string(),
-        format!("Then record its lines as they came: notes {{action:\"critique\", rev:{rev}, lines:[\"P0 t=...\"]}}. One round: its P0s are a fix list, and the final render does not wait on them."),
-        "The motion trace is not in this app yet, so packet.txt has none; seams are where a video or a full-frame image starts.".to_string(),
+        format!(
+            "Then record its lines as they came: notes {{action:\"critique\", rev:{rev}, lines:[\"P0 t=...\"]}}. One round: its P0s are a fix list, and the final render does not wait on them."
+        ),
         "packet.txt:".to_string(),
     ];
     lines.extend(shown.iter().take(40).map(ToString::to_string));

@@ -39,6 +39,7 @@ pub mod loudness;
 pub mod manage;
 pub mod manage_files;
 pub mod media_import;
+mod motion_trace;
 mod move_cutout;
 pub mod needs;
 pub mod notes;
@@ -4364,7 +4365,13 @@ done
         let critique = call(ToolVerb::Look, json!({ "mode": "critique" })).await;
         let critique = critique.expect("critique packet");
         let text = std::fs::read_to_string(critique.data["packet"].as_str().expect("packet.txt"));
-        assert!(text.expect("read").starts_with("Video s1, 5 s"));
+        let text = text.expect("read");
+        assert!(text.starts_with("Video s1, 5 s"));
+        // The motion trace from the model ends the packet, as the original's does.
+        let trace = text
+            .split_once("Motion trace (from the model, 0.5 s a line):\nmotion s1 0\u{2013}5s")
+            .map(|(_, rest)| rest);
+        assert!(trace.is_some_and(|t| t.contains(" quiet | ")), "{text}");
         assert!(critique.data["images"][0]["data"].is_string());
         let line = "P0 t=1 · title · nothing to read → add the app name at 1 s · the color";
         let round = notes(json!({ "action": "critique", "rev": rev, "lines": [line] })).await;
