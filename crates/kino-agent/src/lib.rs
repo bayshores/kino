@@ -67,6 +67,7 @@ mod track_op;
 mod transcripts;
 pub mod translate;
 pub mod tries;
+mod try_clips;
 pub mod types;
 mod viewer;
 mod voice_op;
@@ -4174,6 +4175,52 @@ done
         assert_eq!(versus.data["rows"][0]["ref"], saved.data["id"]);
         // Seen beside the references at this revision: the gate lets the render through.
         assert_eq!(gate("test").await.expect("seen beside them"), "");
+
+        // A try round: a refused option refuses it all; else each option renders as a clip.
+        let notes = async |input| call(ToolVerb::Notes, input).await;
+        let blue =
+            json!({ "op": "update_layer", "layer": "box", "properties": { "fill": "#0000ff" } });
+        let round = |second: serde_json::Value| {
+            json!({ "action": "try", "question": "Which color?", "at": 1.5,
+                "options": [{ "name": "red", "ops": [] }, { "name": "blue", "ops": [second] }] })
+        };
+        let nowhere = json!({ "op": "update_layer", "layer": "nowhere", "properties": {} });
+        let refused = notes(round(nowhere)).await.unwrap_err().to_string();
+        assert!(refused.contains("option B (blue) was refused"), "{refused}");
+        let made = notes(round(blue)).await.expect("try round");
+        assert_eq!(made.data["round"]["status"], "rendering");
+        let early = look(json!({ "mode": "try", "option": "B" })).await;
+        let early = early
+            .map(|_| String::new())
+            .unwrap_or_else(|e| e.to_string());
+        assert!(
+            early.is_empty() || early.contains("still rendering"),
+            "{early}"
+        );
+        let mut status = json!("rendering");
+        for _ in 0..600 {
+            let state = svc.agent_state().read(&pid).await.expect("state");
+            status = tries::list_tries(&state)[0]["status"].clone();
+            if status != "rendering" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert_eq!(status, "waiting");
+        let clips = ws.dir.join("agent").join("try").join(&pid);
+        assert!(clips.join("T1-B.mp4").is_file());
+        let rows = look(json!({ "mode": "try" })).await.expect("try rows");
+        assert!(
+            rows.text
+                .starts_with("try T1 (options, 2 s, scene 0.5-2.5 s): one row"),
+            "{}",
+            rows.text
+        );
+        let one = look(json!({ "mode": "try", "option": "T1-B", "t": 0.5 })).await;
+        let one = one.expect("try frame");
+        assert!(one.text.starts_with("try T1 B (blue; 2 s"), "{}", one.text);
+        assert!(one.text.contains(" @0.5s "), "{}", one.text);
+        assert!(one.data["images"][0]["data"].is_string());
     }
 
     #[tokio::test]

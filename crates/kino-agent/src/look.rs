@@ -38,7 +38,7 @@ use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// Every `look` mode this app has.
-pub const LOOK_MODES: [&str; 26] = [
+pub const LOOK_MODES: [&str; 27] = [
     "sheet",
     "frame",
     "frames",
@@ -65,20 +65,15 @@ pub const LOOK_MODES: [&str; 26] = [
     "critique",
     "reference",
     "versus",
+    "try",
 ];
 
 /// Modes the tool's description names that this app cannot do yet, each with what it is missing
 /// (an honest refusal, never faked frames).
-const NOT_YET: [(&str, &str); 2] = [
-    (
-        "try",
-        "it shows each try option's rendered clip, and this app keeps a try round's options (notes {action:\"try\"}) without rendering them. Apply an option with edit and look {mode:\"changed\"} instead.",
-    ),
-    (
-        "heroes",
-        "it ranks shots by measured motion, faces, loudness and picture likeness, and this app does not measure footage that way. look {mode:\"source\"} shows every clip.",
-    ),
-];
+const NOT_YET: [(&str, &str); 1] = [(
+    "heroes",
+    "it ranks shots by measured motion, faces, loudness and picture likeness, and this app does not measure footage that way. look {mode:\"source\"} shows every clip.",
+)];
 
 pub(crate) fn resolve_project_id(
     svc: &AgentService,
@@ -401,6 +396,18 @@ pub async fn handle_look(
             crate::references::record_versus(svc, &project_id, rev).await?;
             answer
         };
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
+    if mode == "try" {
+        let mut answer = Box::pin(crate::try_clips::look_try(
+            svc,
+            &project_id,
+            rev,
+            &state,
+            input,
+        ))
+        .await?;
         attach_pictures(&mut answer, input)?;
         return Ok(answer);
     }

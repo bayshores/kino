@@ -366,6 +366,217 @@ pub(crate) fn touched_layer_ids(before: &Document, after: &Document) -> Vec<Stri
         .collect()
 }
 
+/// What a list of translated ops made of a document, without saving it.
+pub(crate) struct AppliedOps {
+    pub document: Document,
+    pub engine_ops: Vec<Value>,
+    pub notes: Vec<String>,
+    pub meta: Vec<Value>,
+    pub reports: Vec<Value>,
+}
+
+/// Why one op of a list could not be applied: its number as the agent counted it, its type, the
+/// refusal code (`op_failed`, `block_failed`) and the words.
+pub(crate) struct OpRefusal {
+    pub number: usize,
+    pub op_type: String,
+    pub code: &'static str,
+    pub message: String,
+}
+
+/// Applies translated ops one after another to a copy of `doc`, expanding block, scene, layout
+/// and reach ops and measuring sound where an op needs it, as edit does. Nothing is saved: edit
+/// stores the result, a try round renders it.
+pub(crate) async fn apply_agent_ops(
+    svc: &AgentService,
+    doc: &Document,
+    resolver: &RefResolver,
+    state: &kino_store::AgentState,
+    default_scene_id: &str,
+    operations: &[Value],
+    sources: &[usize],
+) -> Result<AppliedOps, OpRefusal> {
+    let mut working_doc = doc.clone();
+    let mut engine_ops_applied: Vec<Value> = Vec::new();
+    let mut block_notes: Vec<String> = Vec::new();
+    let mut block_meta: Vec<Value> = Vec::new();
+    let mut all_reports: Vec<Value> = Vec::new();
+    let op_ctx = OperationContext::default();
+    // The fonts, and the media library's list, are only read when an op asks for them.
+    let mut font_registry: Option<kino_text::FontRegistry> = None;
+    let media_records = std::cell::OnceCell::new();
+    let look_told = std::cell::Cell::new(false);
+    let brief = load_brief(state);
+    let style_spec = brief.style.as_ref();
+    let refuse = |code: &'static str, number: usize, op_type: &str, message: String| OpRefusal {
+        number,
+        op_type: op_type.to_string(),
+        code,
+        message,
+    };
+
+    for (idx, op) in operations.iter().enumerate() {
+        let op_type = op.get("type").and_then(Value::as_str).unwrap_or("");
+        // The number the agent used for this op, from 0, as a `fix` key counts them.
+        let number = sources.get(idx).copied().unwrap_or(idx);
+        if is_doc_op(op_type) || is_scene_op(op_type) {
+            if op_type != "pick_variant" && font_registry.is_none() {
+                let mut fonts = kino_text::FontRegistry::with_bundled();
+                let media = StageMedia::new(svc.media());
+                media.register_fonts(&mut fonts, &working_doc);
+                media.register_families(&mut fonts, picked_families(&working_doc, style_spec));
+                font_registry = Some(fonts);
+            }
+            let expanded = match font_registry.as_ref().filter(|_| is_scene_op(op_type)) {
+                Some(fonts) => SceneBuilder {
+                    doc: &working_doc,
+                    fonts,
+                    library: svc.media(),
+                    style: style_spec,
+                    resolver,
+                    look_told: &look_told,
+                    records: &media_records,
+                }
+                .expand(op),
+                None => expand_doc_op(&working_doc, op, font_registry.as_ref()),
+            };
+            let applied = expanded.and_then(|e| {
+                apply_operations(&working_doc, &e.operations, &op_ctx)
+                    .map(|a| (e, a))
+                    .map_err(|err| err.to_string())
+            });
+            match applied {
+                Ok((expanded, applied)) => {
+                    block_notes.extend(expanded.notes);
+                    working_doc = applied.document;
+                    engine_ops_applied.extend(expanded.operations);
+                    for r in applied.reports {
+                        if let Ok(v) = serde_json::to_value(r) {
+                            all_reports.push(v);
+                        }
+                    }
+                }
+                Err(message) => return Err(refuse("op_failed", number, op_type, message)),
+            }
+        } else if crate::reach_ops::is_reach_op(op_type) {
+            if font_registry.is_none() {
+                let mut fonts = kino_text::FontRegistry::with_bundled();
+                StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
+                font_registry = Some(fonts);
+            }
+            match crate::reach_ops::apply(svc, &working_doc, op, font_registry.as_ref()).await {
+                Ok(reached) => {
+                    block_notes.extend(reached.notes);
+                    working_doc = reached.document;
+                    engine_ops_applied.push(op.clone());
+                }
+                Err(message) => return Err(refuse("op_failed", number, op_type, message)),
+            }
+        } else if crate::layout_ops::is_layout_op(op_type) {
+            // Layout ops measure text by its font, so the fonts load the first time one runs.
+            if font_registry.is_none() {
+                let mut fonts = kino_text::FontRegistry::with_bundled();
+                StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
+                font_registry = Some(fonts);
+            }
+            match crate::layout_ops::apply(&working_doc, op, font_registry.as_ref()) {
+                Ok((document, notes)) => {
+                    block_notes.extend(notes);
+                    working_doc = document;
+                    engine_ops_applied.push(op.clone());
+                }
+                Err(message) => return Err(refuse("op_failed", number, op_type, message)),
+            }
+        } else if is_block_op(op_type) {
+            let scene_id = op
+                .get("sceneId")
+                .and_then(Value::as_str)
+                .unwrap_or(default_scene_id);
+            match expand_block_op(&working_doc, scene_id, op, 0) {
+                Ok(expanded) => {
+                    block_notes.extend(expanded.notes);
+                    if let Some(m) = expanded.metadata {
+                        block_meta.push(m);
+                    }
+                    if !expanded.operations.is_empty() {
+                        match apply_operations(&working_doc, &expanded.operations, &op_ctx) {
+                            Ok(applied) => {
+                                working_doc = applied.document;
+                                engine_ops_applied.extend(expanded.operations);
+                                for r in applied.reports {
+                                    if let Ok(v) = serde_json::to_value(r) {
+                                        all_reports.push(v);
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                return Err(refuse("op_failed", number, op_type, e.to_string()));
+                            }
+                        }
+                    }
+                }
+                Err(msg) => return Err(refuse("block_failed", number, op_type, msg)),
+            }
+        } else {
+            // detect_beats and fit_music measure the layer's sound first, as the document stands.
+            let measured;
+            let op = if crate::audio_measure::needs_measuring(op_type) {
+                match Box::pin(crate::audio_measure::prepare(
+                    svc,
+                    &working_doc,
+                    op,
+                    style_spec,
+                ))
+                .await
+                {
+                    Ok(prepared) => {
+                        measured = prepared;
+                        &measured
+                    }
+                    Err(message) => return Err(refuse("op_failed", number, op_type, message)),
+                }
+            } else if crate::speech_measure::needs_measuring(op) {
+                // The speech and mix ops: the voice's transcript, levels, beats, shots or match.
+                match Box::pin(crate::speech_measure::prepare(
+                    svc,
+                    &working_doc,
+                    op,
+                    state.brief.as_ref(),
+                ))
+                .await
+                {
+                    Ok(prepared) => {
+                        measured = prepared;
+                        &measured
+                    }
+                    Err(message) => return Err(refuse("op_failed", number, op_type, message)),
+                }
+            } else {
+                op
+            };
+            match apply_operations(&working_doc, std::slice::from_ref(op), &op_ctx) {
+                Ok(applied) => {
+                    working_doc = applied.document;
+                    engine_ops_applied.push(op.clone());
+                    for r in applied.reports {
+                        if let Ok(v) = serde_json::to_value(r) {
+                            all_reports.push(v);
+                        }
+                    }
+                }
+                Err(e) => return Err(refuse("op_failed", number, op_type, e.to_string())),
+            }
+        }
+    }
+    Ok(AppliedOps {
+        document: working_doc,
+        engine_ops: engine_ops_applied,
+        notes: block_notes,
+        meta: block_meta,
+        reports: all_reports,
+    })
+}
+
 /// Execute the `edit` verb.
 pub async fn handle_edit(
     svc: &AgentService,
@@ -536,209 +747,36 @@ pub async fn handle_edit(
     }
 
     // 2. Apply operations sequentially, expanding any high-level block ops against the live doc.
-    let mut working_doc = entry.document.clone();
-    let mut engine_ops_applied: Vec<Value> = Vec::new();
-    let mut block_notes: Vec<String> = Vec::new();
-    let mut block_meta: Vec<Value> = Vec::new();
-    let mut all_reports: Vec<Value> = Vec::new();
-    let op_ctx = OperationContext::default();
-    // The fonts, and the media library's list, are only read when an op asks for them.
-    let mut font_registry: Option<kino_text::FontRegistry> = None;
-    let media_records = std::cell::OnceCell::new();
-    let look_told = std::cell::Cell::new(false);
-    let brief = load_brief(&state);
-    let style_spec = brief.style.as_ref();
-
-    for (idx, op) in translated.operations.iter().enumerate() {
-        let op_type = op.get("type").and_then(Value::as_str).unwrap_or("");
-        // The number the agent used for this op, from 0, as a `fix` key counts them.
-        let number = translated.sources.get(idx).copied().unwrap_or(idx);
-        if is_doc_op(op_type) || is_scene_op(op_type) {
-            if op_type != "pick_variant" && font_registry.is_none() {
-                let mut fonts = kino_text::FontRegistry::with_bundled();
-                let media = StageMedia::new(svc.media());
-                media.register_fonts(&mut fonts, &working_doc);
-                media.register_families(&mut fonts, picked_families(&working_doc, style_spec));
-                font_registry = Some(fonts);
-            }
-            let expanded = match font_registry.as_ref().filter(|_| is_scene_op(op_type)) {
-                Some(fonts) => SceneBuilder {
-                    doc: &working_doc,
-                    fonts,
-                    library: svc.media(),
-                    style: style_spec,
-                    resolver: &resolver,
-                    look_told: &look_told,
-                    records: &media_records,
-                }
-                .expand(op),
-                None => expand_doc_op(&working_doc, op, font_registry.as_ref()),
-            };
-            let applied = expanded.and_then(|e| {
-                apply_operations(&working_doc, &e.operations, &op_ctx)
-                    .map(|a| (e, a))
-                    .map_err(|err| err.to_string())
-            });
-            match applied {
-                Ok((expanded, applied)) => {
-                    block_notes.extend(expanded.notes);
-                    working_doc = applied.document;
-                    engine_ops_applied.extend(expanded.operations);
-                    for r in applied.reports {
-                        if let Ok(v) = serde_json::to_value(r) {
-                            all_reports.push(v);
-                        }
-                    }
-                }
-                Err(message) => {
-                    let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
-                    return Ok(refusal(&retry_code, "op_failed", number, op_type, &message));
-                }
-            }
-        } else if crate::reach_ops::is_reach_op(op_type) {
-            if font_registry.is_none() {
-                let mut fonts = kino_text::FontRegistry::with_bundled();
-                StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
-                font_registry = Some(fonts);
-            }
-            match crate::reach_ops::apply(svc, &working_doc, op, font_registry.as_ref()).await {
-                Ok(reached) => {
-                    block_notes.extend(reached.notes);
-                    working_doc = reached.document;
-                    engine_ops_applied.push(op.clone());
-                }
-                Err(message) => {
-                    let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
-                    return Ok(refusal(&retry_code, "op_failed", number, op_type, &message));
-                }
-            }
-        } else if crate::layout_ops::is_layout_op(op_type) {
-            // Layout ops measure text by its font, so the fonts load the first time one runs.
-            if font_registry.is_none() {
-                let mut fonts = kino_text::FontRegistry::with_bundled();
-                StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
-                font_registry = Some(fonts);
-            }
-            match crate::layout_ops::apply(&working_doc, op, font_registry.as_ref()) {
-                Ok((document, notes)) => {
-                    block_notes.extend(notes);
-                    working_doc = document;
-                    engine_ops_applied.push(op.clone());
-                }
-                Err(message) => {
-                    let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
-                    return Ok(refusal(&retry_code, "op_failed", number, op_type, &message));
-                }
-            }
-        } else if is_block_op(op_type) {
-            let scene_id = op
-                .get("sceneId")
-                .and_then(Value::as_str)
-                .unwrap_or(&default_scene_id);
-            match expand_block_op(&working_doc, scene_id, op, 0) {
-                Ok(expanded) => {
-                    block_notes.extend(expanded.notes);
-                    if let Some(m) = expanded.metadata {
-                        block_meta.push(m);
-                    }
-                    if !expanded.operations.is_empty() {
-                        match apply_operations(&working_doc, &expanded.operations, &op_ctx) {
-                            Ok(applied) => {
-                                working_doc = applied.document;
-                                engine_ops_applied.extend(expanded.operations);
-                                for r in applied.reports {
-                                    if let Ok(v) = serde_json::to_value(r) {
-                                        all_reports.push(v);
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                let retry_code =
-                                    cache_refused_edit(svc, &project_id, effective_input).await;
-                                return Ok(refusal(
-                                    &retry_code,
-                                    "op_failed",
-                                    number,
-                                    op_type,
-                                    &e.to_string(),
-                                ));
-                            }
-                        }
-                    }
-                }
-                Err(msg) => {
-                    let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
-                    return Ok(refusal(&retry_code, "block_failed", number, op_type, &msg));
-                }
-            }
-        } else {
-            // detect_beats and fit_music measure the layer's sound first, as the document stands.
-            let measured;
-            let op = if crate::audio_measure::needs_measuring(op_type) {
-                match Box::pin(crate::audio_measure::prepare(
-                    svc,
-                    &working_doc,
-                    op,
-                    style_spec,
-                ))
-                .await
-                {
-                    Ok(prepared) => {
-                        measured = prepared;
-                        &measured
-                    }
-                    Err(message) => {
-                        let retry_code =
-                            cache_refused_edit(svc, &project_id, effective_input).await;
-                        return Ok(refusal(&retry_code, "op_failed", number, op_type, &message));
-                    }
-                }
-            } else if crate::speech_measure::needs_measuring(op) {
-                // The speech and mix ops: the voice's transcript, levels, beats, shots or match.
-                match Box::pin(crate::speech_measure::prepare(
-                    svc,
-                    &working_doc,
-                    op,
-                    state.brief.as_ref(),
-                ))
-                .await
-                {
-                    Ok(prepared) => {
-                        measured = prepared;
-                        &measured
-                    }
-                    Err(message) => {
-                        let retry_code =
-                            cache_refused_edit(svc, &project_id, effective_input).await;
-                        return Ok(refusal(&retry_code, "op_failed", number, op_type, &message));
-                    }
-                }
-            } else {
-                op
-            };
-            match apply_operations(&working_doc, std::slice::from_ref(op), &op_ctx) {
-                Ok(applied) => {
-                    working_doc = applied.document;
-                    engine_ops_applied.push(op.clone());
-                    for r in applied.reports {
-                        if let Ok(v) = serde_json::to_value(r) {
-                            all_reports.push(v);
-                        }
-                    }
-                }
-                Err(e) => {
-                    let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
-                    return Ok(refusal(
-                        &retry_code,
-                        "op_failed",
-                        number,
-                        op_type,
-                        &e.to_string(),
-                    ));
-                }
-            }
+    let applied = match Box::pin(apply_agent_ops(
+        svc,
+        &entry.document,
+        &resolver,
+        &state,
+        &default_scene_id,
+        &translated.operations,
+        &translated.sources,
+    ))
+    .await
+    {
+        Ok(applied) => applied,
+        Err(refused) => {
+            let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
+            return Ok(refusal(
+                &retry_code,
+                refused.code,
+                refused.number,
+                &refused.op_type,
+                &refused.message,
+            ));
         }
-    }
+    };
+    let AppliedOps {
+        document: working_doc,
+        engine_ops: engine_ops_applied,
+        notes: mut block_notes,
+        meta: block_meta,
+        reports: all_reports,
+    } = applied;
 
     block_notes.extend(translated.notes.iter().cloned());
     if let Some(note) = retry_note {

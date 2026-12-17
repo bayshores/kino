@@ -1472,7 +1472,11 @@ fn labeled_frames<'a>(scene: &'a Scene, times: &[f64], rate: f64) -> Vec<Shot<'a
 }
 
 /// A tile of exactly `size`: a frame of another shape keeps its shape, on a dark ground.
-fn tile(frame: RgbaFrameBuffer, label: String, size: (u32, u32)) -> Result<LookTile, AgentError> {
+pub(crate) fn tile(
+    frame: RgbaFrameBuffer,
+    label: String,
+    size: (u32, u32),
+) -> Result<LookTile, AgentError> {
     let same = frame.width.abs_diff(size.0) <= 1 && frame.height.abs_diff(size.1) <= 1;
     let frame = if same {
         frame

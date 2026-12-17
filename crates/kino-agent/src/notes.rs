@@ -1597,13 +1597,33 @@ async fn action_tries(
     input: &Value,
 ) -> Result<ToolResponse, AgentError> {
     if input.get("options").is_some() || input.get("variants").is_some() {
+        // A try or sketch round: every option's ops are tried on a copy first, so a refused
+        // option refuses the whole round and nothing is kept; the clips render in the background.
+        let prepared = Box::pin(crate::try_clips::prepare_round(svc, project_id, input)).await?;
         let mut round_res: Result<Value, AgentError> = Ok(Value::Null);
         svc.agent_state()
             .update(project_id, |state| {
                 round_res = create_try_round(state, input);
+                if let (Ok(round), Some(prepared)) = (&mut round_res, &prepared) {
+                    crate::try_clips::mark_rendering(round, prepared);
+                    let id = round["id"].clone();
+                    if let Some(kept) = state
+                        .extra
+                        .get_mut("tries")
+                        .and_then(Value::as_array_mut)
+                        .and_then(|rounds| rounds.iter_mut().find(|r| r["id"] == id))
+                    {
+                        *kept = round.clone();
+                    }
+                }
             })
             .await?;
         let round = round_res?;
+        let rendering = prepared.is_some();
+        if let Some(prepared) = prepared {
+            let id = round["id"].as_str().unwrap_or_default().to_string();
+            crate::try_clips::spawn_render(svc, project_id.to_string(), id, prepared);
+        }
         let event = emit_project_event(
             svc,
             project_id,
@@ -1614,7 +1634,13 @@ async fn action_tries(
         let q = round.get("question").and_then(Value::as_str).unwrap_or("");
         return Ok(ToolResponse::ok(
             json!({ "projectId": project_id, "round": round }),
-            format!("Created try round {id}: {q}"),
+            if rendering {
+                format!(
+                    "Created try round {id}: {q} Its clips render one after another; look {{mode:\"try\"}} shows them once ready."
+                )
+            } else {
+                format!("Created try round {id}: {q}")
+            },
         )
         .with_events(vec![event]));
     }

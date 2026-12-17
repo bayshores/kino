@@ -944,6 +944,63 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     file.write_all(text.as_bytes())
 }
 
+/// The long side of a draft clip, in pixels (960 x 540 for a 16:9 scene), and its frame rate.
+pub(crate) const DRAFT_LONG_SIDE: f64 = 960.0;
+pub(crate) const DRAFT_FPS: f64 = 30.0;
+
+/// The draft size for a scene: its long side `DRAFT_LONG_SIDE` (never larger than the scene),
+/// both sides even.
+pub(crate) fn draft_size(scene: &Scene) -> (u32, u32) {
+    let scale = (DRAFT_LONG_SIDE / scene.width.max(scene.height).max(1.0)).min(1.0);
+    let even = |value: f64| ((value * scale / 2.0).round() * 2.0).max(2.0) as u32;
+    (even(scene.width), even(scene.height))
+}
+
+/// Writes `from` to `to` seconds of a scene as an mp4 at the draft size and frame rate, drawn as
+/// playback draws it: silent unless `sound` (a try round's clips; a sketch keeps its sound).
+/// Blocking: the caller runs it on a worker thread, one clip at a time.
+pub(crate) fn render_stretch(
+    svc: &AgentService,
+    doc: Arc<Document>,
+    scene_id: &str,
+    (from, to): (f64, f64),
+    output: &Path,
+    sound: bool,
+) -> Result<(), String> {
+    let scene = doc
+        .scenes
+        .iter()
+        .find(|scene| scene.id == scene_id)
+        .cloned()
+        .ok_or_else(|| format!("scene {scene_id} is not in this project"))?;
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let (width, height) = draft_size(&scene);
+    let mut options = ExportOptions::mp4(output);
+    options.width = Some(width);
+    options.height = Some(height);
+    options.fps = Some(DRAFT_FPS);
+    options.from_secs = Some(from);
+    options.to_secs = Some(to);
+    options.video_quality = VideoQuality::Small;
+    let wav = output.with_extension("wav");
+    if sound
+        && mix_scene_audio(svc, &scene, &wav, &crate::loudness::Choice::Auto)
+            .map_err(|e| e.to_string())?
+            .is_some()
+    {
+        options.audio = Some(AudioMuxInput {
+            path: wav.clone(),
+            bitrate_kbps: 192,
+        });
+    }
+    let job = ExportJob::new(format!("try-{}", Uuid::new_v4()), doc, scene.id, options);
+    let made = execute_export_job(&job, &StageMedia::new(svc.media()));
+    let _ = fs::remove_file(&wav);
+    made.map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Mix the scene's sound into `wav_out`. `false`: the scene has no sound.
 /// Mixes the scene's sound into `wav_out`, leveled for `choice`. `None` when the scene is silent;
 /// otherwise the loudness facts (`None` inside for loudness off or a silent mix).
