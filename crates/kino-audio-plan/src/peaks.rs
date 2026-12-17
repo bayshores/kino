@@ -62,6 +62,15 @@ pub struct AutoGain {
     pub worst: Option<(f64, f64)>,
 }
 
+/// The mix as a default render plays it (`measureMixPeaks`' `heard`): "auto"'s gain, then the
+/// limiter at its ceiling, read every 0.1 s.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HeardMix {
+    pub gain_db: f64,
+    pub ceiling_db: f64,
+    pub windows: Vec<PeakWindow>,
+}
+
 /// A scene's mix measured without the limiter (`measureMixPeaks`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MixPeaks {
@@ -72,6 +81,8 @@ pub struct MixPeaks {
     pub places: Vec<LimiterPlace>,
     pub auto: Option<AutoGain>,
     pub windows: Vec<PeakWindow>,
+    /// The momentary loudness as a default render plays the mix (the cue readout).
+    pub heard: Option<HeardMix>,
 }
 
 impl MixPeaks {

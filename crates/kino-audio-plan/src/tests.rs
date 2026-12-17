@@ -527,6 +527,14 @@ fn mix_levels_ducking_and_readout_compute_accurate_lufs_and_envelopes() {
         .collect();
     let rise = cue_rise(&windows, 2.0, "drop", &[], Some(song_after));
     assert!(rise.rise.unwrap() > 5.0);
+    // Two kept lines as loud as each other: the first one is named, as the original's reduce.
+    let line = |name: &str| crate::mix::NamedLineSpan {
+        name: name.to_string(),
+        start: 1.0,
+        end: 3.0,
+    };
+    let loudest = cue_rise(&windows, 2.0, "drop", &[line("A"), line("B")], None).line;
+    assert_eq!(loudest.map(|l| l.name).as_deref(), Some("A"));
     let _ = (
         bed_loudness,
         duck_depth,
@@ -537,6 +545,40 @@ fn mix_levels_ducking_and_readout_compute_accurate_lufs_and_envelopes() {
         quiet_share,
         song_ending_readout,
         voice_leveling,
+    );
+}
+
+#[test]
+fn end_on_hit_ops_rings_a_late_hit_and_holds_the_shot_at_its_seam() {
+    // A hit 0.3 s after a 10 s end: the end moves to 10.6 s, the song plays on to it, the shot
+    // plays on only to its file's next shot change and holds that frame (`endOnHitOps`).
+    let (mut doc, _) = make_doc_with_scene(10.0);
+    let song = make_audio_layer("song", "Song", "media:song", 0.0, 10.0);
+    let mut shot = make_video_layer("shot", "Shot", "media:shot", 0.0, 10.0);
+    shot.media_offset = 2.0;
+    doc.scenes[0].layers = vec![song.clone(), shot];
+    let hit = crate::music::HitAround {
+        at: 10.3,
+        weight: 1.0,
+        line: None,
+        strongest: true,
+    };
+    let seams = HashMap::from([("shot".to_string(), vec![5.0, 12.2])]);
+    let call = crate::music::end_on_hit_ops(&doc.scenes[0], &song, &hit, 1.0, &seams);
+    assert_eq!(call.end, 10.6);
+    assert_eq!(
+        call.ops_text(),
+        concat!(
+            r#"[{"op":"update_scene","sceneId":"s1","properties":{"duration":10.6}},"#,
+            r#"{"op":"update_layer","layer":"Song","properties":{"mediaDuration":10.6}},"#,
+            r#"{"op":"update_layer","layer":"shot","properties":{"mediaDuration":10.166,"mediaFreeze":"both"}},"#,
+            r#"{"op":"add_animation","layer":"Song","animation":{"kind":"out","name":"Ring","start":10.34,"duration":0.26,"easing":"quart-out","from":{"volume":1},"to":{"volume":0}}},"#,
+            r#"{"op":"set_cues","cues":[{"name":"song-ring-1","time":10.3}]}]"#
+        )
+    );
+    assert_eq!(
+        crate::music::holds_text(&call.holds),
+        " (Shot plays to its file's next shot change (its saved shots) at 10.17 s, then holds that frame)"
     );
 }
 
@@ -826,6 +868,7 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
         places,
         auto: None,
         windows,
+        heard: None,
     };
     assert_eq!(
         peaks::describe_mix_peaks(&mix, 1, "; all of them: look", "mix"),

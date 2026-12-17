@@ -63,6 +63,7 @@ pub mod manage;
 pub mod manage_files;
 pub mod media_import;
 mod mix_peaks;
+mod mix_readout;
 pub mod model_files;
 mod motion_trace;
 mod move_cutout;
@@ -2403,6 +2404,31 @@ mod tests {
         // Not the intro, nor the drop at 1.5 s the layer never plays.
         let change = heard.change.as_ref().expect("change");
         assert_eq!((change.time, change.kind.as_str()), (0.5, "drop"));
+        // check reads the song from the mix it measures (mixReadoutFor): the mix over the second
+        // before and after each cue it plays, read as a default render plays it, then how long
+        // the song is out or under half its volume.
+        let started = std::time::Instant::now();
+        let checked = Box::pin(svc.call(
+            ToolVerb::Check,
+            json!({ "project": pid, "pixels": false }),
+            caller.clone(),
+        ))
+        .await
+        .expect("check");
+        println!("check with the song readout: {:?}", started.elapsed());
+        let lines: Vec<&str> = checked.text.lines().collect();
+        let mix_at = lines.iter().position(|l| l.starts_with("mix: "));
+        let after_mix = &lines[mix_at.map_or(lines.len(), |at| at + 1)..];
+        assert!(
+            after_mix.iter().any(|l| l.starts_with("cue: drop at 0.5 s: the mix ")
+                && l.contains(" (momentary 0.4 s readings, energy mean; the mix as a default render plays it: loudness \"auto\" ")
+                && l.ends_with(" dB, then the limiter at its starting -1 dBFS)"))
+                && after_mix
+                    .iter()
+                    .any(|l| l.contains(": out ") && l.contains(" s runtime")),
+            "{}",
+            checked.text
+        );
         // place_sounds reads each sound's peaks for its loudest moment.
         forget();
         let scene = svc

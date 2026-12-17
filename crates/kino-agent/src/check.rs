@@ -1626,7 +1626,11 @@ pub async fn handle_check(
     if let Some(scene) = returns_scene.filter(|_| listen)
         && let Some(mix) = crate::mix_peaks::mix_peaks_of(svc, scene, false).await
     {
-        lines.push(mix_line(svc, &doc, &state, scene, &mix));
+        // The drop and section cues, the ending and the song's time under half volume, measured
+        // from the same windows (mixReadoutFor).
+        let readout = crate::mix_readout::mix_readout_for(svc, &doc, scene, &mix);
+        lines.push(mix_line(svc, &doc, &state, scene, &mix) + &readout.quiet);
+        lines.extend(readout.lines);
     }
     let mut notes: Vec<&String> = Vec::new();
     for note in reports.iter().flat_map(|r| r.notes.iter()) {

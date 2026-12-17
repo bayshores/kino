@@ -16,8 +16,8 @@ use kino_audio::{DecodedClipCache, analyze_loudness};
 use kino_audio_plan::common::audible_ranges;
 use kino_audio_plan::music::{PEAK_RAMP, dip_at};
 use kino_audio_plan::peaks::{
-    AutoGain, LIMITER_CEILING_DB, LimiterPlace, MixPeaks, PeakWindow, Playing, RoomDip, RoomEntry,
-    js_round, limiter_places, peak_over, room_line, shifted_limiter_summary,
+    AutoGain, HeardMix, LIMITER_CEILING_DB, LimiterPlace, MixPeaks, PeakWindow, Playing, RoomDip,
+    RoomEntry, js_round, limiter_places, peak_over, room_line, shifted_limiter_summary,
 };
 use kino_audio_plan::sfx::{ROOM_DUCK_MOST, effect_room};
 use kino_schema::{Document, Layer, LayerType, Scene};
@@ -119,8 +119,14 @@ fn windows_of(
 
 /// `measureMixPeaks`: the mix's level, true peak, limiter places with what plays there, the level
 /// after the limiter, and what "auto" does. `per_layer`: each layer sharing a place measured alone
-/// too, and the rest without the loudest ones (check {fix:"auto"}).
-fn measure_mix(library: &MediaLibrary, scene: &Scene, per_layer: bool) -> Option<MixPeaks> {
+/// too, and the rest without the loudest ones (check {fix:"auto"}). `song`: the mix as a default
+/// render plays it too, for the song's readout.
+fn measure_mix(
+    library: &MediaLibrary,
+    scene: &Scene,
+    per_layer: bool,
+    song: bool,
+) -> Option<MixPeaks> {
     let cache = DecodedClipCache::default_budget();
     let duration = scene.duration.max(0.1);
     let (heard, mut mixer) = hear(library, scene, &cache, duration, false)?;
@@ -224,6 +230,12 @@ fn measure_mix(library: &MediaLibrary, scene: &Scene, per_layer: bool) -> Option
         }
         _ => None,
     };
+    // The mix as a default render plays it ("auto"'s gain, else none, then the limiter), read
+    // every 0.1 s for the cue readout (`measureMixPeaks`' heard; a native render fits no ceiling).
+    let gain_db = auto.as_ref().map_or(0.0, |a| a.gain_db);
+    let played = song
+        .then(|| played_windows(&mut mixer, &heard.windows, gain_db, duration))
+        .flatten();
     Some(MixPeaks {
         integrated_lufs: heard.integrated,
         true_peak_dbtp: heard.true_peak,
@@ -231,6 +243,65 @@ fn measure_mix(library: &MediaLibrary, scene: &Scene, per_layer: bool) -> Option
         places,
         auto,
         windows: heard.windows,
+        heard: played,
+    })
+}
+
+/// The 0.1 s windows of `mixer` with `gain_db` and the limiter on, as a render plays it. While no
+/// window comes within 0.5 dB of the ceiling after the gain (and no bus compressor runs), the
+/// limiter leaves the mix alone and the gain is linear: the windows are `unlimited` moved by the
+/// gain, with no second render.
+fn played_windows(
+    mixer: &mut kino_audio::dsp::AudioMixer,
+    unlimited: &[PeakWindow],
+    gain_db: f64,
+    duration: f64,
+) -> Option<HeardMix> {
+    let config = mixer.config();
+    let ceiling_db = config.limiter_ceiling_db;
+    if !config.bus_compressor.enabled
+        && unlimited
+            .iter()
+            .all(|w| w.peak + gain_db <= ceiling_db - 0.5)
+    {
+        let windows = unlimited
+            .iter()
+            .map(|w| PeakWindow {
+                t: w.t,
+                peak: w.peak + gain_db,
+                m: if w.m <= -70.0 {
+                    -70.0
+                } else {
+                    (w.m + gain_db).max(-70.0)
+                },
+            })
+            .collect();
+        return Some(HeardMix {
+            gain_db,
+            ceiling_db,
+            windows,
+        });
+    }
+    mixer.set_limiter_enabled(true);
+    mixer.set_master_gain_db(gain_db);
+    let report = analyze_loudness(&mixer.render_all(duration));
+    mixer.set_master_gain_db(0.0);
+    let windows = report
+        .ok()?
+        .curve
+        .iter()
+        .filter_map(|p| {
+            Some(PeakWindow {
+                t: js_round(p.t, 2),
+                peak: p.true_peak_dbtp?,
+                m: p.momentary_lufs.unwrap_or(-70.0).max(-70.0),
+            })
+        })
+        .collect();
+    Some(HeardMix {
+        gain_db,
+        ceiling_db,
+        windows,
     })
 }
 
@@ -270,7 +341,18 @@ pub(crate) async fn mix_peaks_of(
         return None;
     }
     let library = svc.media().as_ref().clone();
-    let key = key_of(&library, scene, per_layer);
+    // The played mix is read only for a song's readout: an audio file with its song shape or
+    // beats saved (checked by the files being there, read later by the readout).
+    let song = scene.layers.iter().any(|layer| {
+        layer.layer_type == LayerType::Audio
+            && parse_media_source(&layer.src).is_some_and(|src| {
+                let file = library.media_path(&src.id).display().to_string();
+                [".song", ".beats"]
+                    .iter()
+                    .any(|suffix| Path::new(&format!("{file}{suffix}")).is_file())
+            })
+    });
+    let key = key_of(&library, scene, per_layer) ^ u64::from(song);
     if let Some(kept) = MEASURED
         .lock()
         .ok()
@@ -279,9 +361,10 @@ pub(crate) async fn mix_peaks_of(
         return Some(kept);
     }
     let owned = scene.clone();
-    let measured = tokio::task::spawn_blocking(move || measure_mix(&library, &owned, per_layer))
-        .await
-        .ok()??;
+    let measured =
+        tokio::task::spawn_blocking(move || measure_mix(&library, &owned, per_layer, song))
+            .await
+            .ok()??;
     let measured = Arc::new(measured);
     if let Ok(mut kept) = MEASURED.lock() {
         kept.retain(|(k, _)| *k != key);

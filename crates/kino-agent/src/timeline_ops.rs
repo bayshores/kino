@@ -496,6 +496,24 @@ pub(crate) fn music_beats(path: &Path) -> Option<Value> {
 /// song shape (the board's music layer first), else its first audio layer that is a song. Each
 /// sidecar is read once.
 fn song_grid_for(svc: &AgentService, doc: &Document, scene: &Scene) -> Option<SongEventGrid> {
+    let song = scene_song(svc, doc, scene)?;
+    song_event_grid(scene, song.layer, song.beats.as_ref(), song.shape.as_ref())
+}
+
+/// The scene's song (`service-soundtrack.mjs songGridFor`'s first layer): its first audio layer
+/// with a saved song shape (the board's music layer first), with that shape and its file's saved
+/// `.beats`; else its first audio layer that is a song, with its beats and no shape.
+pub(crate) struct SceneSong<'a> {
+    pub layer: &'a Layer,
+    pub shape: Option<Value>,
+    pub beats: Option<Value>,
+}
+
+pub(crate) fn scene_song<'a>(
+    svc: &AgentService,
+    doc: &Document,
+    scene: &'a Scene,
+) -> Option<SceneSong<'a>> {
     let library = svc.media();
     let file_of = |layer: &Layer| {
         parse_media_source(&layer.src)
@@ -521,14 +539,21 @@ fn song_grid_for(svc: &AgentService, doc: &Document, scene: &Scene) -> Option<So
             continue;
         };
         if let Some(shape) = saved_song_shape(&path) {
-            let beats = sidecar(&path, ".beats");
-            return song_event_grid(scene, layer, beats.as_ref(), Some(&shape));
+            return Some(SceneSong {
+                layer,
+                shape: Some(shape),
+                beats: sidecar(&path, ".beats"),
+            });
         }
     }
     let (layer, beats) = audio
         .iter()
         .find_map(|layer| Some((*layer, music_beats(&file_of(layer)?)?)))?;
-    song_event_grid(scene, layer, Some(&beats), None)
+    Some(SceneSong {
+        layer,
+        shape: None,
+        beats: Some(beats),
+    })
 }
 
 fn fresh_resolver(doc: &Document) -> RefResolver {

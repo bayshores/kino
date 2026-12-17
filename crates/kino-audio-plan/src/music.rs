@@ -3904,6 +3904,210 @@ pub fn hits_text(hits: &[HitAround]) -> String {
     )
 }
 
+/// What a picture plays over a later end (`endOnHitOps`' holds): held, it stops at its file's
+/// next shot change at scene second `from`; else it plays on in its file `file_from..file_to`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RingHold {
+    pub layer: String,
+    pub held: bool,
+    pub from: f64,
+    pub file_from: f64,
+    pub file_to: f64,
+}
+
+/// The one edit that ends the video on a hit (`endOnHitOps`): the new end, each op as JSON text
+/// in the original's key order, and what the pictures play over a later end.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EndOnHit {
+    pub end: f64,
+    pub ops: Vec<String>,
+    pub holds: Vec<RingHold>,
+}
+
+impl EndOnHit {
+    /// The ops as one JSON array (`JSON.stringify(call.ops)`).
+    pub fn ops_text(&self) -> String {
+        format!("[{}]", self.ops.join(","))
+    }
+}
+
+fn json_text(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_default()
+}
+
+fn display_name(layer: &Layer) -> &str {
+    if layer.name.is_empty() {
+        &layer.id
+    } else {
+        &layer.name
+    }
+}
+
+/// The ending on `hit` (`songEvents.js endOnHitOps`): the song's hit rings to the end (fit_music's
+/// ring), the end clamped to RING_MIN to RING_MAX after the hit; the pictures that end with the
+/// video play on to a later end, a video only up to its file's next shot change (`seams`: each
+/// video's saved shot starts, file seconds); the song's Volume moves past the hit go.
+pub fn end_on_hit_ops(
+    scene: &Scene,
+    song: &Layer,
+    hit: &HitAround,
+    volume: f64,
+    seams: &HashMap<String, Vec<f64>>,
+) -> EndOnHit {
+    if ringing_hit(song, std::slice::from_ref(hit), scene.duration).is_some() {
+        return EndOnHit {
+            end: scene.duration,
+            ops: Vec::new(),
+            holds: Vec::new(),
+        };
+    }
+    let end = round2((hit.at + RING_MAX).min((hit.at + RING_MIN).max(scene.duration)));
+    let layer = json_text(display_name(song));
+    let mut ops = Vec::new();
+    let mut holds = Vec::new();
+    if (end - scene.duration).abs() > 0.005 {
+        ops.push(format!(
+            r#"{{"op":"update_scene","sceneId":{},"properties":{{"duration":{end}}}}}"#,
+            json_text(&scene.id)
+        ));
+    }
+    if song.media_duration > 0.0 && song.media_start + song.media_duration < end - 0.005 {
+        ops.push(format!(
+            r#"{{"op":"update_layer","layer":{layer},"properties":{{"mediaDuration":{}}}}}"#,
+            round3(end - song.media_start)
+        ));
+    }
+    if end > scene.duration + 0.005 {
+        let at = |time: f64| (time - scene.duration).abs() <= 0.02;
+        for picture in &scene.layers {
+            if picture.id == song.id
+                || !matches!(picture.layer_type, LayerType::Video | LayerType::Image)
+            {
+                continue;
+            }
+            if picture.media_duration > 0.0 && at(picture.media_start + picture.media_duration) {
+                let speed = picture.media_speed.filter(|s| *s > 0.0).unwrap_or(1.0);
+                let file_at = picture.media_offset + picture.media_duration * speed;
+                let seam = if picture.layer_type == LayerType::Video {
+                    seams
+                        .get(&picture.id)
+                        .into_iter()
+                        .flatten()
+                        .copied()
+                        .filter(|time| *time > file_at + 0.001)
+                        .fold(f64::INFINITY, f64::min)
+                } else {
+                    f64::INFINITY
+                };
+                let room = if seam.is_finite() {
+                    ((seam - file_at) / speed - 0.034).max(0.0)
+                } else {
+                    f64::INFINITY
+                };
+                let plays = (end - picture.media_start).min(picture.media_duration + room);
+                let held = plays < end - picture.media_start - 0.005;
+                let freeze = if held
+                    && matches!(
+                        picture.media_freeze,
+                        kino_schema::MediaFreeze::None | kino_schema::MediaFreeze::First
+                    ) {
+                    r#","mediaFreeze":"both""#
+                } else {
+                    ""
+                };
+                if picture.layer_type == LayerType::Video {
+                    holds.push(RingHold {
+                        layer: display_name(picture).to_string(),
+                        held,
+                        from: round2(picture.media_start + plays),
+                        file_from: round2(file_at),
+                        file_to: round2(file_at + (plays - picture.media_duration) * speed),
+                    });
+                }
+                ops.push(format!(
+                    r#"{{"op":"update_layer","layer":{},"properties":{{"mediaDuration":{}{freeze}}}}}"#,
+                    json_text(&picture.id),
+                    round3(plays)
+                ));
+            }
+            for animation in &picture.animations {
+                if matches!(animation, Animation::Hide(_)) && at(animation.start()) {
+                    ops.push(format!(
+                        r#"{{"op":"update_animation","animation":{},"properties":{{"start":{end}}}}}"#,
+                        json_text(animation.id())
+                    ));
+                }
+            }
+        }
+    }
+    // Song Volume moves past the hit go, and so does a fade to silence at the old end when the
+    // end moves later (it would leave the song out before the hit).
+    let mut kept = song.clone();
+    kept.animations.clear();
+    for animation in &song.animations {
+        let (moves, fades_out) = match animation {
+            Animation::In(timed) | Animation::Out(timed) | Animation::Custom(timed) => {
+                let stops = timed.start + timed.duration;
+                let to = timed.to.get("volume").and_then(Value::as_f64);
+                (
+                    timed.from.contains_key("volume") || timed.to.contains_key("volume"),
+                    to.is_some_and(|v| v <= 0.02) && stops >= scene.duration - 0.02,
+                )
+            }
+            _ => (false, false),
+        };
+        let stops = animation.start() + anim_duration(animation);
+        if moves && (stops > hit.at + 0.005 || fades_out) {
+            ops.push(format!(
+                r#"{{"op":"delete_animation","layer":{layer},"animation":{}}}"#,
+                json_text(animation.id())
+            ));
+        } else {
+            kept.animations.push(animation.clone());
+        }
+    }
+    // The ring starts from the level the song plays at the hit once those are gone.
+    let from = if kept.animations.is_empty() {
+        volume
+    } else {
+        round3(volume_at(&kept, hit.at + RING_HOLD))
+    };
+    ops.push(format!(
+        r#"{{"op":"add_animation","layer":{layer},"animation":{{"kind":"out","name":"Ring","start":{},"duration":{},"easing":"{RING_EASE}","from":{{"volume":{from}}},"to":{{"volume":0}}}}}}"#,
+        round3(hit.at + RING_HOLD),
+        round3(end - hit.at - RING_HOLD)
+    ));
+    ops.push(format!(
+        r#"{{"op":"set_cues","cues":[{{"name":"song-ring-1","time":{}}}]}}"#,
+        round3(hit.at)
+    ));
+    EndOnHit { end, ops, holds }
+}
+
+/// What the pictures play over a later end (`holdsText`), or "".
+pub fn holds_text(holds: &[RingHold]) -> String {
+    if holds.is_empty() {
+        return String::new();
+    }
+    let each: Vec<String> = holds
+        .iter()
+        .map(|hold| {
+            if hold.held {
+                format!(
+                    "{} plays to its file's next shot change (its saved shots) at {} s, then holds that frame",
+                    hold.layer, hold.from
+                )
+            } else {
+                format!(
+                    "{} plays on in its file {}-{} s, no shot change saved there",
+                    hold.layer, hold.file_from, hold.file_to
+                )
+            }
+        })
+        .collect();
+    format!(" ({})", each.join("; "))
+}
+
 fn layer_edges(layer: &Layer) -> (Vec<f64>, Vec<f64>) {
     let mut starts = Vec::new();
     let mut ends = Vec::new();
