@@ -8,6 +8,7 @@ pub mod footage;
 pub mod formats;
 pub mod looks;
 pub mod scene;
+pub mod splatter;
 pub mod trace;
 
 #[cfg(test)]

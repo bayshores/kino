@@ -1140,8 +1140,12 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
     vec![Value::Object(obj)]
 }
 
-/// The font size of a named text layer, for shorthands that scale with it.
-fn layer_font_size(doc: &Document, resolver: &RefResolver, name: &str) -> Option<f64> {
+/// A saved layer by name, code or id.
+fn layer_named<'a>(
+    doc: &'a Document,
+    resolver: &RefResolver,
+    name: &str,
+) -> Option<&'a kino_schema::Layer> {
     let id = resolver
         .resolve(name, RefKind::Layer)
         .unwrap_or_else(|_| name.to_string());
@@ -1149,7 +1153,63 @@ fn layer_font_size(doc: &Document, resolver: &RefResolver, name: &str) -> Option
         .iter()
         .flat_map(|scene| scene.layers.iter())
         .find(|layer| layer.id == id || layer.name == name)
-        .map(|layer| layer.font_size)
+}
+
+/// The font size of a named text layer, for shorthands that scale with it.
+fn layer_font_size(doc: &Document, resolver: &RefResolver, name: &str) -> Option<f64> {
+    layer_named(doc, resolver, name).map(|layer| layer.font_size)
+}
+
+/// `splatter` (and its other spelling `generate:"splatter"`) draws a paint splat as the path of a
+/// path layer (`kino_blocks::splatter`). On add_layer the layer becomes a path; on update_layer
+/// the splat fills the path layer's own box.
+fn splatter_shorthand(
+    doc: &Document,
+    resolver: &RefResolver,
+    op_type: &str,
+    obj: &mut Map<String, Value>,
+    props: &mut Map<String, Value>,
+    fixes: &mut Vec<String>,
+) -> Result<(), String> {
+    if let Some(generate) = props.remove("generate") {
+        if generate != json!("splatter") {
+            return Err("generate makes \"splatter\" only; for other shapes use layerType rectangle, ellipse, star or path.".into());
+        }
+        props.entry("splatter").or_insert(Value::Bool(true));
+    }
+    if matches!(
+        props.get("splatter"),
+        None | Some(Value::Null) | Some(Value::Bool(false))
+    ) {
+        props.remove("splatter");
+        return Ok(());
+    }
+    if op_type == "add_layer" {
+        let kind = obj
+            .get("layerType")
+            .and_then(Value::as_str)
+            .unwrap_or("rectangle")
+            .to_string();
+        if kind != "path" {
+            fixes.push(format!("layerType {kind} -> path (splatter)"));
+            obj.insert("layerType".into(), json!("path"));
+        }
+        return kino_blocks::splatter::with_splatter(props, None, true);
+    }
+    let name = ["layerId", "layer"]
+        .iter()
+        .find_map(|k| obj.get(*k).and_then(Value::as_str))
+        .unwrap_or_default();
+    let layer = layer_named(doc, resolver, name);
+    if let Some(layer) = layer
+        && layer.layer_type.as_str() != "path"
+    {
+        return Err(format!(
+            "splatter draws a path layer; {name} is a {}. Add one: add_layer {{layerType:\"path\", properties:{{splatter:true}}}}.",
+            layer.layer_type.as_str()
+        ));
+    }
+    kino_blocks::splatter::with_splatter(props, layer.map(|l| (l.width, l.height)), false)
 }
 
 /// The size an outlineGlow on an update_layer scales for: the layer's own, else 100.
@@ -1432,7 +1492,9 @@ pub fn translate_operations(
                 } else {
                     outline_glow_size(doc, resolver, &obj)
                 };
-                if let Err(message) = expand_outline_glow(&mut props, glow_size) {
+                if let Err(message) = expand_outline_glow(&mut props, glow_size).and_then(|()| {
+                    splatter_shorthand(doc, resolver, &op_type, &mut obj, &mut props, &mut fixes)
+                }) {
                     return Err(unknown_properties_error(
                         raw_idx,
                         &op_type,
