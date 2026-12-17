@@ -122,6 +122,7 @@ fn all_known_ops() -> Vec<String> {
         .chain(SCENE_OP_TYPES.iter())
         .chain(crate::reach_ops::REACH_OP_TYPES.iter())
         .chain(crate::kit_ops::KIT_OP_TYPES.iter())
+        .chain(crate::track_op::FOOTAGE_OP_TYPES.iter())
         .map(|s| (*s).to_string())
         .collect();
     ops.sort();

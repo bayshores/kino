@@ -1101,6 +1101,7 @@ fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError
         .chain(SCENE_OP_TYPES.iter())
         .chain(crate::reach_ops::REACH_OP_TYPES.iter())
         .chain(crate::kit_ops::KIT_OP_TYPES.iter())
+        .chain(crate::track_op::FOOTAGE_OP_TYPES.iter())
         .copied()
         .collect();
     all_ops.sort_unstable();

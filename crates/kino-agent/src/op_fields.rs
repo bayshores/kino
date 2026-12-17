@@ -214,9 +214,6 @@ const NOT_IN_APP: &[(&str, &str)] = &[
         "reading the colors of a reference to grade footage",
     ),
     ("cut_out", "finding and cutting out a subject from footage"),
-    ("stabilize", "steadying shaky footage"),
-    ("track", "following a point through footage"),
-    ("pin", "pinning a layer to a tracked point"),
     (
         "borrow_rhythm",
         "a reference's measured cut list and section pace (inspire here keeps no measurements)",

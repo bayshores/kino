@@ -38,7 +38,9 @@ pub const REACH_OP_TYPES: &[&str] = &[
 ];
 
 pub fn is_reach_op(op_type: &str) -> bool {
-    REACH_OP_TYPES.contains(&op_type) || crate::kit_ops::KIT_OP_TYPES.contains(&op_type)
+    REACH_OP_TYPES.contains(&op_type)
+        || crate::kit_ops::KIT_OP_TYPES.contains(&op_type)
+        || crate::track_op::FOOTAGE_OP_TYPES.contains(&op_type)
 }
 
 /// `library {topic:"op", name}` for these ops (`reach-operations.mjs REACH_HELP`).
@@ -78,7 +80,9 @@ pub fn help(op_type: &str) -> Option<&'static str> {
             "trace_image {layer|media, time?, region?, colors?:4, smooth?:1, minArea?:16, background?, as?, name?}: region [x,y,w,h]; colors 2-12; smooth 0-2; background \"auto\"|\"none\"|\"#rrggbb\"; as \"fill\"|\"outline\". A region of a frame becomes a group of flat-color vector paths (\"<name> 1\" largest first) at the region's place; then stroke, roughen, trim-path or animate them. From a layer the region is in scene pixels and time is scene time; from media (an imported src) it is in the file's pixels and seconds into the file."
         }
         other => {
-            return crate::kit_ops::help(other).or_else(|| crate::timeline_ops::help(other));
+            return crate::kit_ops::help(other)
+                .or_else(|| crate::timeline_ops::help(other))
+                .or_else(|| crate::track_op::help(other));
         }
     })
 }
@@ -496,6 +500,9 @@ pub async fn apply(
         }
         "frame" => Box::pin(crate::frame_op::apply(svc, doc, op, fonts)).await,
         "mark_subject" => crate::subject_op::apply(doc, op),
+        "track" => Box::pin(crate::track_op::track(svc, doc, op)).await,
+        "pin" => crate::track_op::pin(doc, op),
+        "stabilize" => Box::pin(crate::stabilize_op::apply(svc, doc, op)).await,
         t if crate::shot_fix_ops::help(t).is_some() => {
             Box::pin(crate::shot_fix_ops::apply(svc, doc, op, fonts)).await
         }
