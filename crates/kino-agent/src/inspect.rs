@@ -8,6 +8,7 @@ use kino_schema::{Animation, Document, Layer, LayerType, Scene};
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::inspect_lists::{self, MAX_INSPECT, Picked};
 use crate::refs::{RefKind, RefResolver, assign_codes, code_of};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
@@ -224,6 +225,176 @@ fn extract_string_list(val: Option<&Value>) -> Option<Vec<String>> {
     }
 }
 
+/// The cut list (`cut-list.mjs`) is not ported: a `cuts` target says so instead of answering
+/// something else.
+const CUTS_NOT_NATIVE: &str = "cuts: the list of cuts with the words around them is not in this kino yet. inspect {targets:[\"speech:<voice layer>\"]} lists the words with the ones cut, and inspect {targets:[\"cues\"]} the cues.";
+
+/// What the named targets matched, described.
+struct Described {
+    lines: Vec<String>,
+    layers: Vec<Value>,
+    animations: Vec<Value>,
+    count: usize,
+    matched: usize,
+}
+
+/// Finds the targets (globs, selectors, then a layer, animation or scene by name or code) and
+/// describes them (`inspectTargets`): the first MAX_INSPECT matches and anything named by name;
+/// the rest are named in one line. An unknown name is refused with the closest names.
+fn describe_targets(
+    doc: &Document,
+    resolver: &RefResolver,
+    codes: &kino_store::AgentCodes,
+    targets: &[String],
+    at_time: Option<f64>,
+    fields: Option<&[String]>,
+) -> Result<Described, AgentError> {
+    // Each match once, in the order found; a match also named by name counts as named.
+    type Seen = std::collections::HashMap<(bool, String), usize>;
+    fn add<'a>(
+        item: Picked<'a>,
+        by_name: bool,
+        picked: &mut Vec<(Picked<'a>, bool)>,
+        seen: &mut Seen,
+    ) {
+        let key = (matches!(item, Picked::Layer(..)), item.id().to_string());
+        match seen.get(&key) {
+            Some(&at) => picked[at].1 |= by_name,
+            None => {
+                seen.insert(key, picked.len());
+                picked.push((item, by_name));
+            }
+        }
+    }
+    let mut picked: Vec<(Picked<'_>, bool)> = Vec::new();
+    let mut seen = Seen::new();
+    for raw in targets {
+        let target = raw.trim();
+        if let Some(found) = inspect_lists::glob_matches(doc, target) {
+            for item in found {
+                add(item, false, &mut picked, &mut seen);
+            }
+            continue;
+        }
+        if let Some(found) = inspect_lists::selector_matches(doc, resolver, target)? {
+            for item in found {
+                add(item, false, &mut picked, &mut seen);
+            }
+            continue;
+        }
+        let name = target.strip_prefix('#').unwrap_or(target);
+        if let Ok(layer_id) = resolver.resolve(name, RefKind::Layer)
+            && let Some((scene, layer)) = doc
+                .scenes
+                .iter()
+                .find_map(|s| s.layers.iter().find(|l| l.id == layer_id).map(|l| (s, l)))
+        {
+            add(Picked::Layer(scene, layer), true, &mut picked, &mut seen);
+            continue;
+        }
+        if let Ok(anim_id) = resolver.resolve(name, RefKind::Animation) {
+            let found = doc.scenes.iter().find_map(|scene| {
+                scene.layers.iter().find_map(|layer| {
+                    animation_tree_entries(&layer.animations, false, true)
+                        .ok()?
+                        .into_iter()
+                        .find(|e| e.stored.id() == anim_id)
+                        .map(|e| Picked::Animation(layer, Box::new(e.stored)))
+                })
+            });
+            if let Some(item) = found {
+                add(item, true, &mut picked, &mut seen);
+                continue;
+            }
+        }
+        if let Ok(scene_id) = resolver.resolve(name, RefKind::Scene)
+            && let Some(scene) = doc.scenes.iter().find(|s| s.id == scene_id)
+        {
+            for layer in &scene.layers {
+                add(Picked::Layer(scene, layer), false, &mut picked, &mut seen);
+            }
+            continue;
+        }
+        return Err(inspect_lists::unknown_name(resolver, name));
+    }
+
+    let mut out = Described {
+        lines: Vec::new(),
+        layers: Vec::new(),
+        animations: Vec::new(),
+        count: 0,
+        matched: picked.len(),
+    };
+    let mut evaluated: std::collections::HashMap<String, Scene> = Default::default();
+    let mut left = Vec::new();
+    for (index, (item, by_name)) in picked.iter().enumerate() {
+        let code = code_of(item.id(), codes).unwrap_or(item.id()).to_string();
+        if index >= MAX_INSPECT && !by_name {
+            left.push(code);
+            continue;
+        }
+        match item {
+            Picked::Layer(scene, stored) => {
+                let layer = match at_time {
+                    Some(t) => {
+                        if !evaluated.contains_key(&scene.id) {
+                            let frame = evaluate_scene(scene, t).map_err(|e| {
+                                AgentError::Internal(format!("Evaluation failed at {t}s: {e}"))
+                            })?;
+                            evaluated.insert(scene.id.clone(), frame);
+                        }
+                        evaluated[&scene.id]
+                            .layers
+                            .iter()
+                            .find(|l| l.id == stored.id)
+                            .unwrap_or(stored)
+                    }
+                    None => stored,
+                };
+                out.lines.push(format!(
+                    "  {code} {} '{}' ({:.0},{:.0} {:.0}x{:.0} op={:.2})",
+                    layer.layer_type.as_str(),
+                    layer.name,
+                    layer.x,
+                    layer.y,
+                    layer.width,
+                    layer.height,
+                    layer.opacity
+                ));
+                out.layers
+                    .push(project_fields(layer_summary(layer, codes), fields));
+            }
+            Picked::Animation(layer, anim) => {
+                out.lines.push(format!(
+                    "  {code} {} ({}) on '{}' start={:.2}s",
+                    anim.kind_str(),
+                    anim.name(),
+                    layer.name,
+                    anim.start()
+                ));
+                out.animations.push(animation_summary(anim, codes));
+            }
+        }
+        out.count += 1;
+    }
+    if !left.is_empty() {
+        out.lines.push(inspect_lists::more_matched_line(&left));
+    }
+    if picked.is_empty() {
+        out.lines.push("Nothing matched.".into());
+    }
+    out.lines.insert(
+        0,
+        format!(
+            "inspect {} target(s): {} layer(s), {} animation(s)",
+            targets.len(),
+            out.layers.len(),
+            out.animations.len()
+        ),
+    );
+    Ok(out)
+}
+
 /// Execute the `inspect` verb (strictly read-only on `store.json`).
 pub async fn handle_inspect(
     svc: &AgentService,
@@ -270,171 +441,87 @@ pub async fn handle_inspect(
         ));
     }
 
-    // 1b. Inspect MCP/CLI `targets` list (scene codes, layer names/codes, animation codes, type selectors, or `cues`).
-    if let Some(targets) = extract_string_list(input.get("targets")) {
-        // Single scene target (e.g. `targets: ["s1"]`) routes cleanly to the scene inspector below.
-        if targets.len() == 1 && targets[0].eq_ignore_ascii_case("cues") {
-            let cue_count = doc.cues.as_ref().map_or(0, Vec::len);
-            let text = format!("{cue_count} cue(s) in {}.", doc.id);
-            return Ok(ToolResponse::ok(
-                json!({
-                    "project": doc.id,
-                    "rev": entry.revision,
-                    "cues": doc.cues,
-                }),
-                text,
-            ));
+    // 1b. Targets (`targets`, `target`, `layers`, a `layer` list, `speech`): names, codes,
+    // selectors and globs, `cues[...]`, `speech:<layer>[...]` and `cuts` (inspect_lists.rs).
+    // One scene alone is the scene inspector below.
+    let given = inspect_lists::given_targets(input);
+    let mut single_scene: Option<String> = None;
+    if let Some(targets) = &given {
+        if targets.is_empty() {
+            return Err(AgentError::InvalidInput(inspect_lists::NO_TARGETS.into()));
         }
-
-        let single_scene_target = if targets.len() == 1 {
-            resolver.resolve(&targets[0], RefKind::Scene).ok()
+        let speech: Vec<String> = targets
+            .iter()
+            .filter(|t| inspect_lists::speech_target(t).is_some())
+            .cloned()
+            .collect();
+        if speech.is_empty() && targets.iter().any(|t| inspect_lists::is_cut_target(t)) {
+            return Err(AgentError::InvalidInput(if targets.len() > 1 {
+                "cuts is inspected on its own: inspect {targets:[\"cuts\"]}.".into()
+            } else {
+                CUTS_NOT_NATIVE.into()
+            }));
+        }
+        // Next to speech, a cue target is a name like any other (as in the original).
+        let cues: Vec<&String> = if speech.is_empty() {
+            targets
+                .iter()
+                .filter(|t| inspect_lists::is_cue_target(t))
+                .collect()
         } else {
-            None
+            Vec::new()
         };
-
-        if single_scene_target.is_none() {
-            let mut matched_layers: Vec<Value> = Vec::new();
-            let mut matched_anims: Vec<Value> = Vec::new();
-            let mut lines: Vec<String> = Vec::new();
-            let default_scene = select_scene(doc, &resolver, None)?;
-
-            for raw_target in &targets {
-                let target = raw_target.trim();
-                let lower = target.to_ascii_lowercase();
-                if matches!(
-                    lower.as_str(),
-                    "text"
-                        | "rectangle"
-                        | "ellipse"
-                        | "image"
-                        | "video"
-                        | "audio"
-                        | "group"
-                        | "path"
-                        | "star"
-                        | "script"
-                ) {
-                    for layer in &default_scene.layers {
-                        if layer.layer_type.as_str() == lower {
-                            let code = code_of(&layer.id, &codes).unwrap_or(&layer.id);
-                            lines.push(format!(
-                                "  {code} {} '{}' ({:.0},{:.0} {:.0}x{:.0})",
-                                layer.layer_type.as_str(),
-                                layer.name,
-                                layer.x,
-                                layer.y,
-                                layer.width,
-                                layer.height
-                            ));
-                            matched_layers.push(project_fields(
-                                layer_summary(layer, &codes),
-                                requested_fields.as_deref(),
-                            ));
-                        }
-                    }
-                    continue;
+        let rest: Vec<String> = targets
+            .iter()
+            .filter(|t| !speech.contains(t) && !cues.contains(t))
+            .cloned()
+            .collect();
+        if speech.is_empty()
+            && cues.is_empty()
+            && rest.len() == 1
+            && resolver.resolve(&rest[0], RefKind::Scene).is_ok()
+        {
+            single_scene = Some(rest[0].clone());
+        } else {
+            let mut texts = vec![format!("rev {}", entry.revision)];
+            let mut data = json!({ "project": doc.id, "rev": entry.revision });
+            if !speech.is_empty() {
+                let (lists, words, left) =
+                    inspect_lists::speech_lists(svc, doc, &resolver, state.brief.as_ref(), &speech)
+                        .await?;
+                texts.extend(lists);
+                data["words"] = json!(words);
+                if !left.is_empty() {
+                    data["notShown"] = json!(left);
                 }
-
-                if let Ok(layer_id) = resolver.resolve(target, RefKind::Layer)
-                    && let Some(scene_id) = resolver.scene_of_layer(&layer_id)
-                    && let Some(scene) = doc.scenes.iter().find(|s| s.id == scene_id)
-                {
-                    let evaluated = match at_time {
-                        Some(t) => Some(evaluate_scene(scene, t).map_err(|e| {
-                            AgentError::Internal(format!("Evaluation failed at {t}s: {e}"))
-                        })?),
-                        None => None,
-                    };
-                    let active = evaluated.as_ref().unwrap_or(scene);
-                    if let Some(layer) = active.layers.iter().find(|l| l.id == layer_id) {
-                        let code = code_of(&layer.id, &codes).unwrap_or(&layer.id);
-                        lines.push(format!(
-                            "  {code} {} '{}' ({:.0},{:.0} {:.0}x{:.0} op={:.2})",
-                            layer.layer_type.as_str(),
-                            layer.name,
-                            layer.x,
-                            layer.y,
-                            layer.width,
-                            layer.height,
-                            layer.opacity
-                        ));
-                        matched_layers.push(project_fields(
-                            layer_summary(layer, &codes),
-                            requested_fields.as_deref(),
-                        ));
-                    }
-                    continue;
-                }
-
-                if let Ok(anim_id) = resolver.resolve(target, RefKind::Animation) {
-                    for scene in &doc.scenes {
-                        for layer in &scene.layers {
-                            if let Ok(entries) =
-                                animation_tree_entries(&layer.animations, false, true)
-                                && let Some(found) =
-                                    entries.iter().find(|e| e.stored.id() == anim_id)
-                            {
-                                let summary = animation_summary(&found.stored, &codes);
-                                lines.push(format!(
-                                    "  {} {} ({}) start={:.2}s",
-                                    code_of(&anim_id, &codes).unwrap_or(&anim_id),
-                                    found.stored.kind_str(),
-                                    found.stored.name(),
-                                    found.stored.start()
-                                ));
-                                matched_anims.push(summary);
-                            }
-                        }
-                    }
-                    continue;
-                }
-
-                if let Ok(scene_id) = resolver.resolve(target, RefKind::Scene)
-                    && let Some(scene) = doc.scenes.iter().find(|s| s.id == scene_id)
-                {
-                    for layer in scene.layers.iter().take(10) {
-                        let code = code_of(&layer.id, &codes).unwrap_or(&layer.id);
-                        lines.push(format!(
-                            "  {code} {} '{}' ({:.0},{:.0} {:.0}x{:.0})",
-                            layer.layer_type.as_str(),
-                            layer.name,
-                            layer.x,
-                            layer.y,
-                            layer.width,
-                            layer.height
-                        ));
-                        matched_layers.push(project_fields(
-                            layer_summary(layer, &codes),
-                            requested_fields.as_deref(),
-                        ));
-                    }
-                    continue;
-                }
-
-                return Err(AgentError::NotFound(format!(
-                    "Could not resolve inspect target \"{target}\"."
-                )));
             }
-
-            let header = format!(
-                "inspect {} target(s): {} layer(s), {} animation(s)",
-                targets.len(),
-                matched_layers.len(),
-                matched_anims.len()
-            );
-            let mut full_lines = vec![header];
-            full_lines.extend(lines);
-            return Ok(ToolResponse::ok(
-                json!({
-                    "project": doc.id,
-                    "rev": entry.revision,
-                    "targets": targets,
-                    "fields": requested_fields,
-                    "layers": matched_layers,
-                    "animations": matched_anims,
-                }),
-                full_lines.join("\n"),
-            ));
+            if !cues.is_empty() {
+                let (text, count, shown) =
+                    inspect_lists::cue_list_text(doc, &cues).map_err(AgentError::InvalidInput)?;
+                texts.push(text);
+                data["cues"] = json!(count);
+                if shown < count {
+                    data["shown"] = json!(shown);
+                }
+            }
+            if !rest.is_empty() {
+                let found = describe_targets(
+                    doc,
+                    &resolver,
+                    &codes,
+                    &rest,
+                    at_time,
+                    requested_fields.as_deref(),
+                )?;
+                texts.extend(found.lines);
+                data["count"] = json!(found.count);
+                data["matched"] = json!(found.matched);
+                data["targets"] = json!(rest);
+                data["fields"] = json!(requested_fields);
+                data["layers"] = Value::Array(found.layers);
+                data["animations"] = Value::Array(found.animations);
+            }
+            return Ok(ToolResponse::ok(data, texts.join("\n")));
         }
     }
 
@@ -499,8 +586,7 @@ pub async fn handle_inspect(
     }
 
     // 3. Inspect a scene (with optional `section` filter and optional `at=t` evaluation).
-    let scene_target_from_targets = extract_string_list(input.get("targets"))
-        .and_then(|mut t| if t.len() == 1 { t.pop() } else { None });
+    let scene_target_from_targets = single_scene;
     let scene = select_scene(
         doc,
         &resolver,

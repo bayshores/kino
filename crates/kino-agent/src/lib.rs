@@ -38,6 +38,7 @@ mod frame_shot_op;
 mod heroes;
 pub mod history;
 pub mod inspect;
+mod inspect_lists;
 pub mod inspire;
 mod inspire_verbs;
 pub mod kit_ops;
@@ -565,7 +566,13 @@ mod tests {
                             "start": "0.2s",
                             "duration": "500ms",
                             "easing": "easeOutBack"
-                        }
+                        },
+                        { "op": "set_cues", "cues": [
+                            { "name": "b1", "time": 0.5, "kind": "beat" },
+                            { "name": "b2", "time": 1, "kind": "beat" },
+                            { "name": "drop", "time": 1.5, "kind": "marker" },
+                            { "name": "b3", "time": 2, "kind": "beat" }
+                        ] }
                     ]
                 }),
                 caller.clone(),
@@ -588,6 +595,68 @@ mod tests {
         assert!(ins.ok);
         assert_eq!(ins.data["layer"]["name"], "Hero Title");
         assert_eq!(ins.data["at"], 0.5);
+
+        // 3b. inspect target forms: filtered cues beside a name (a comma inside [...] stays),
+        // selectors, globs, and the original's refusals.
+        let inspect = |input: Value| {
+            let svc = &svc;
+            let caller = caller.clone();
+            async move {
+                match svc.call(ToolVerb::Inspect, input, caller).await {
+                    Ok(r) => (r.ok, r.text, r.data),
+                    Err(e) => (false, e.to_string(), Value::Null),
+                }
+            }
+        };
+        let (ok, text, data) =
+            inspect(json!({ "project": pid, "targets": "cues[kind=beat,from=1],Hero Title" }))
+                .await;
+        assert!(ok, "{text}");
+        assert!(text.starts_with("rev 2\nbeat 2: b2 1, b3 2\n"), "{text}");
+        assert_eq!(
+            (data["cues"].as_u64(), data["matched"].as_u64()),
+            (Some(2), Some(1))
+        );
+        let (_, text, _) = inspect(json!({ "project": pid, "target": "cues[from=5]" })).await;
+        assert!(text.ends_with("no cues in that time"), "{text}");
+        let (ok, text, _) =
+            inspect(json!({ "project": pid, "targets": ["cues[kind=drum]"] })).await;
+        assert!(
+            !ok && text.contains("kind is one of marker, beat"),
+            "{text}"
+        );
+        for selector in [
+            "text[fontSize>40]",
+            "*[name~=\"hero\"]",
+            "hero*",
+            "animation[kind=in]",
+        ] {
+            let (ok, text, data) = inspect(json!({ "project": pid, "targets": [selector] })).await;
+            assert!(ok && data["matched"] == 1, "{selector}: {text}");
+        }
+        let (_, text, data) =
+            inspect(json!({ "project": pid, "targets": ["text[fontSize<20]"] })).await;
+        assert!(
+            text.ends_with("Nothing matched.") && data["matched"] == 0,
+            "{text}"
+        );
+        for (input, says) in [
+            (json!({ "targets": ["Hero Titel"] }), "Did you mean"),
+            (json!({ "targets": [] }), "targets lists 1 to 10 names"),
+            (
+                json!({ "targets": ["cuts", "L1"] }),
+                "cuts is inspected on its own",
+            ),
+            (
+                json!({ "speech": "Hero Title" }),
+                "is a text layer; give the audio",
+            ),
+        ] {
+            let mut input = input;
+            input["project"] = json!(pid);
+            let (ok, text, _) = inspect(input).await;
+            assert!(!ok && text.contains(says), "{says}: {text}");
+        }
 
         // 4. check (155-rule data quality suite)
         let chk = svc
@@ -1641,6 +1710,26 @@ mod tests {
             .map(|l| l.text.as_str())
             .collect();
         assert!(texts.iter().any(|t| t.contains("Hello")), "{texts:?}");
+        // inspect speech:"Voice" (the line kept: "Hello") and the [file] form (every word of the
+        // file) read the same kept transcript.
+        for (input, words) in [
+            (json!({ "project": pid, "speech": "Voice" }), 1),
+            (
+                json!({ "project": pid, "targets": ["speech:Voice[file]"] }),
+                3,
+            ),
+        ] {
+            let read = svc
+                .call(ToolVerb::Inspect, input, CallerContext::for_channel("test"))
+                .await
+                .expect("inspect speech");
+            assert!(
+                read.ok && read.text.contains("saved transcript"),
+                "{}",
+                read.text
+            );
+            assert_eq!(read.data["words"], words, "{}", read.text);
+        }
         // duck_audio dips Take under the voice's kept words, by each sound's measured loudness,
         // kept as <file>.lufs.
         let ducked = Box::pin(edit_call(
