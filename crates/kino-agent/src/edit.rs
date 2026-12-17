@@ -843,7 +843,16 @@ pub async fn handle_edit(
     // compose {footage}: check fixes the new edit before it is saved, in this same revision
     // (`finishFootage`); a dry run shows the whole plan in words and builds nothing more.
     let mut finished = Value::Null;
+    // The order and board gates decide on the built edit before its finishing check renders it,
+    // and again once the edit is worked out (`refuseUnbuilt`).
+    let settings = svc.dashboard_state().settings();
+    let unbuilt = |after: &kino_schema::Document| {
+        crate::order::refuse_unbuilt(&state, &settings, caller, &entry.document, after)
+    };
     if let Some(work) = footage.as_ref().filter(|_| !dry_run) {
+        if let Some(refused) = unbuilt(&working_doc) {
+            return Ok(refused);
+        }
         match Box::pin(crate::footage_compose::finish(
             svc,
             working_doc.clone(),
@@ -873,6 +882,9 @@ pub async fn handle_edit(
         let shown = if dry_run { work.plan.len() } else { 2 };
         work.plan.into_iter().take(shown).collect::<Vec<_>>()
     });
+    if let Some(refused) = unbuilt(&working_doc) {
+        return Ok(refused);
+    }
 
     // Removing a scene (delete_scene, or bulk_create deleteMissing) needs the person's approval
     // (D3). The approval keeps the scene ids, so an allowed edit that would then remove another

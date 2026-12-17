@@ -263,6 +263,14 @@ pub async fn handle_status(
         }
     }
 
+    // The idea before the template (the original's orderStep): the person's message, then the
+    // references and their study. Building before it is refused (order_needed).
+    let order = crate::order::order_steps(&state, doc, true)
+        .into_iter()
+        .next();
+    if let Some(step) = &order {
+        lines.push(format!("step: {}", step.step));
+    }
     let next = if hold.on {
         "Wait for the person to release hold, or run `inspect` / `check`.".to_string()
     } else if let Some(stop) = &waiting {
@@ -271,6 +279,8 @@ pub async fn handle_status(
             stop.id,
             stop.kind.as_str()
         )
+    } else if let Some(step) = &order {
+        step.call_text()
     } else if focus.layers.is_empty() {
         "edit {ops:[{op:\"recipe\", name:\"headline-reveal\", title:\"Hello\"}]}".to_string()
     } else if err_count > 0 {
@@ -298,6 +308,7 @@ pub async fn handle_status(
         },
         "held": hold.on,
         "waitingStop": waiting.as_ref().map(|s| &s.id),
+        "step": order.as_ref().map(|s| &s.step),
         "brief": brief_check,
         "board": board_pace,
         "page": clamped_page,

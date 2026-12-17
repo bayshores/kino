@@ -327,6 +327,16 @@ async fn action_queue(
         "draft"
     };
 
+    // A draft waits for the storyboard too (never asked), for the agent's calls only.
+    if quality_tier == RenderQualityTier::Draft {
+        let state = svc.agent_state().read(&project_id).await?;
+        let settings = svc.dashboard_state().settings();
+        if let Some(refused) =
+            crate::order::refuse_draft_before_board(&state, &settings, caller, &doc)
+        {
+            return Ok(refused);
+        }
+    }
     if quality_tier == RenderQualityTier::Final
         && let Some(words) =
             final_render_blockers(svc, &project_id, rev, &doc, &scene, format.is_still()).await?

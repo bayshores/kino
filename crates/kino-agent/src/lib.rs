@@ -51,6 +51,7 @@ mod music_maps;
 pub mod needs;
 pub mod notes;
 mod op_fields;
+mod order;
 pub mod pieces;
 pub mod project;
 pub mod providers;
@@ -4064,6 +4065,93 @@ done
         assert!(!saved.document.cues.unwrap_or_default().is_empty());
         let words = |layer: &kino_schema::Layer| layer.text.contains("Two words");
         assert!(saved.document.scenes[0].layers.iter().any(words));
+    }
+
+    #[tokio::test]
+    async fn a_briefed_video_finds_references_and_its_board_before_the_first_build() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("order-gates");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Order").await;
+        svc.agent_state()
+            .update(&pid, |draft| {
+                draft.brief = Some(json!({ "rev": 1, "fields": {} }));
+            })
+            .await
+            .expect("brief");
+        let set_length = json!({ "project": pid, "ops": [
+            { "op": "update_scene", "properties": { "duration": 10.0 } }] });
+        let lengthened = Box::pin(svc.call(ToolVerb::Edit, set_length, caller.clone()))
+            .await
+            .expect("length");
+        assert!(lengthened.ok, "{}", lengthened.text);
+
+        // status names the person's message first, then the build refuses with every open part.
+        let st = Box::pin(svc.call(ToolVerb::Status, json!({ "project": pid }), caller.clone()))
+            .await
+            .expect("status");
+        assert_eq!(st.data["step"], "save their message (ask)");
+        assert!(st.next.as_deref().unwrap_or("").starts_with("notes "));
+        let build = json!({ "project": pid, "ops": [
+            { "op": "add_layer", "layerType": "text", "name": "Title", "properties": { "text": "Hi" } }] });
+        let order = Box::pin(svc.call(ToolVerb::Edit, build.clone(), caller.clone()))
+            .await
+            .expect("order");
+        assert_eq!(order.error_code.as_deref(), Some("order_needed"));
+        assert!(
+            order
+                .text
+                .contains("Next: find 2 references (inspire). Then: study a reference (look)."),
+            "{}",
+            order.text
+        );
+        assert_eq!(order.data["nextCall"]["input"]["topic"], "inspire");
+        assert!(
+            order
+                .next
+                .as_deref()
+                .unwrap_or("")
+                .contains("code:\"reference\"")
+        );
+
+        // Waived references: the storyboard comes before the cut, and before a draft.
+        let waive = json!({ "project": pid, "ops": [
+            { "op": "waive_check", "code": "reference", "target": "*", "reason": "a quick test" }] });
+        let waived = Box::pin(svc.call(ToolVerb::Edit, waive, caller.clone()))
+            .await
+            .expect("waive");
+        assert!(waived.ok, "{}", waived.text);
+        let board = Box::pin(svc.call(ToolVerb::Edit, build.clone(), caller.clone()))
+            .await
+            .expect("board");
+        assert_eq!(board.error_code.as_deref(), Some("board_needed"));
+        assert!(
+            board.text.ends_with("Next: save the storyboard."),
+            "{}",
+            board.text
+        );
+        let draft = json!({ "project": pid, "quality": "draft", "format": "png" });
+        let held = Box::pin(svc.call(ToolVerb::Render, draft, caller.clone()))
+            .await
+            .expect("draft");
+        assert_eq!(held.error_code.as_deref(), Some("board_needed"));
+        assert!(held.text.starts_with("A draft waits for the storyboard"));
+
+        // The agent builds once a board round passed (the person's own calls pass the gates).
+        svc.agent_state()
+            .update(&pid, |draft| {
+                draft
+                    .stops
+                    .push(json!({ "id": "C1", "kind": "board", "status": "approved",
+                    "question": "", "askedAt": "", "rev": 1 }));
+            })
+            .await
+            .expect("approved board");
+        let built = Box::pin(svc.call(ToolVerb::Edit, build, caller))
+            .await
+            .expect("built");
+        assert!(built.ok, "{}", built.text);
     }
 
     #[tokio::test]

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - Native `look {mode:"board", page?}` draws the saved storyboard (4 shots a page with crops, subjects, stills and measured flags, the text within 200 tokens a page) instead of even frames of the scene, and refuses with no storyboard, as the original does.
+- Native order and board gates: a briefed video's first build waits for 2 studied references (`order_needed`) and its first build, first cut and drafts for the storyboard (`board_needed`), as the original does; status names the next order step.
 - Native footage plan (`kino_blocks::footage_plan`): the whole `compose {footage}` plan (moments, song seams, pace, burst, impact cuts, layouts, transitions, captions, deck cards, words) and the reference pace, matching the original plan for plan; `compose {footage}` does not use it yet.
 - Native `look {mode:"motion"}` reads the model (trace text and four-lane graph, no render), and a review moment's key holds missing fonts and the words a changing text shows then, as the original does.
 - Native `look {mode:"review"}` shows the key moments (riskiest full size), saves which it showed and repeats only what changed; a final render lists unreviewed moments in its Open notes, as the original does.
