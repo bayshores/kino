@@ -353,6 +353,21 @@ async fn action_queue(
     } else {
         String::new()
     };
+    // The needs gate, before the reference gate as the original's: what the person was asked
+    // for and not answered, sent or made yet.
+    if quality_tier == RenderQualityTier::Final {
+        let state = svc.agent_state().read(&project_id).await?;
+        if let Some(refusal) = crate::needs::needs_gate(
+            &state,
+            caller,
+            &doc,
+            &scene,
+            format.is_still(),
+            input.get("duration").and_then(Value::as_f64),
+        ) {
+            return Ok(refusal);
+        }
+    }
     // The reference gate runs last, as the original's does: a refusal of its own, or the lines
     // of the look versus it ran for this revision.
     if quality_tier == RenderQualityTier::Final {

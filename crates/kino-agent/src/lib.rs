@@ -967,6 +967,64 @@ mod tests {
         assert_eq!(picked.data["need"]["answer"]["option"], 2);
         let state = svc.agent_state().read(&pid).await.expect("state");
         assert!(state.inbox.iter().any(|i| i["needId"] == "M1"));
+        // A final render waits while the picked option is not made (needs_open); the person's
+        // own render goes ahead.
+        let doc = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .expect("read")
+            .expect("project")
+            .document;
+        let scene = doc.scenes[0].clone();
+        let gate = needs::needs_gate(&state, &agent, &doc, &scene, false, None).expect("refused");
+        assert_eq!(gate.error_code.as_deref(), Some("needs_open"));
+        assert_eq!(
+            gate.text,
+            "Not finished: M1 make option 2 (a close shot of the product)."
+        );
+        assert!(needs::needs_gate(&state, &you, &doc, &scene, false, None).is_none());
+        let unmade = call(
+            ToolVerb::Notes,
+            json!({ "action": "needs", "id": "M1", "status": "made" }),
+            agent.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            unmade
+                .to_string()
+                .contains("made needs layers: the layers that do option 2 (names or codes)."),
+            "{unmade}"
+        );
+        let made = call(
+            ToolVerb::Notes,
+            json!({ "action": "needs", "id": "M1", "status": "made", "layers": ["Logo"] }),
+            agent.clone(),
+        )
+        .await
+        .expect("made");
+        assert_eq!(
+            made.text.lines().last(),
+            Some("M1 made (L1) · all needs done"),
+            "{}",
+            made.text
+        );
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert!(needs::needs_gate(&state, &agent, &doc, &scene, false, None).is_none());
+        // A brief-led video of 15 s or more with footage, never checked: needs_unchecked.
+        let fresh = kino_store::AgentState {
+            brief: Some(json!({ "goal": "a launch video" })),
+            ..Default::default()
+        };
+        let mut long = scene.clone();
+        long.duration = 20.0;
+        long.layers[0].layer_type = kino_schema::LayerType::Video;
+        long.layers[0].src = "/api/media/clip.mp4".into();
+        long.layers[0].visible = true;
+        let unchecked =
+            needs::needs_gate(&fresh, &agent, &doc, &long, false, None).expect("unchecked");
+        assert_eq!(unchecked.error_code.as_deref(), Some("needs_unchecked"));
     }
 
     async fn edit_call(svc: &AgentService, input: serde_json::Value) -> ToolResponse {

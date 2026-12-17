@@ -1197,6 +1197,9 @@ async fn action_needs(
                 .with_events(vec![event]),
         );
     }
+    if input.get("id").is_some() && input.get("items").is_none() {
+        return finish_need(svc, project_id, input, &now).await;
+    }
     let Some(items) = input.get("items") else {
         let state = svc.agent_state().read(project_id).await?;
         let open = crate::needs::open_needs(&state);
@@ -1259,6 +1262,113 @@ async fn action_needs(
         ToolResponse::ok(json!({ "projectId": project_id, "needs": added }), text)
             .with_events(vec![event]),
     )
+}
+
+/// `needs {id, status:"made", layers}` or `{id, status:"sent", media|layers}`: marks a need done
+/// with what does it, as the original's finishNeed. The receipt says how many are left.
+async fn finish_need(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    now: &str,
+) -> Result<ToolResponse, AgentError> {
+    let id = require_id(input, "needs")?;
+    let status = input.get("status").and_then(Value::as_str).unwrap_or("");
+    let refs: Vec<String> = ["layers", "layer"]
+        .iter()
+        .filter_map(|key| input.get(*key))
+        .flat_map(|value| match value {
+            Value::Array(list) => list.clone(),
+            other => vec![other.clone()],
+        })
+        .filter_map(|value| match value {
+            Value::String(s) => Some(s),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+        .collect();
+    let state = svc.agent_state().read(project_id).await?;
+    let mut codes = state.codes.clone();
+    let mut layers = Vec::new();
+    if !refs.is_empty() {
+        let entry = svc
+            .store()
+            .get_project_readonly(project_id)
+            .await?
+            .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
+        codes = crate::refs::assign_codes(&state.codes, &entry.document, &Default::default());
+        let resolver = crate::refs::RefResolver::new(&entry.document, &codes);
+        layers = refs
+            .iter()
+            .filter_map(|r| resolver.resolve(r, crate::refs::RefKind::Layer).ok())
+            .collect();
+        if layers.is_empty() {
+            return Err(AgentError::InvalidInput(format!(
+                "None of {} is a layer of this project: layers names the layers that use it (names or codes).",
+                refs.join(", ")
+            )));
+        }
+    }
+    let media = match input.get("media").filter(|v| !v.is_null()) {
+        None => None,
+        Some(value) => {
+            let src = value
+                .as_str()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| value.to_string());
+            let in_library = kino_store::parse_media_source(&src)
+                .map(|source| source.id)
+                .filter(|id| kino_store::is_valid_media_id(id))
+                .is_some_and(|id| svc.media().media_path(&id).is_file());
+            if !in_library {
+                return Err(AgentError::InvalidInput(format!(
+                    "media is the src project {{action:\"import\"}} returned (/api/media/...); {src} is not in kino's media library."
+                )));
+            }
+            Some(src)
+        }
+    };
+    let (need, left) = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let need = crate::needs::finish_need(state, id, status, layers, media, now)?;
+            Ok::<_, AgentError>((need, crate::needs::open_needs(state)))
+        })
+        .await??;
+    let how = if let Some(list) = need["layers"].as_array() {
+        let names: Vec<String> = list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|layer| crate::refs::ref_name(layer, &codes))
+            .collect();
+        format!(" ({})", names.join(", "))
+    } else if let Some(src) = need["media"].as_str() {
+        format!(" ({src})")
+    } else {
+        String::new()
+    };
+    let rest = if left.is_empty() {
+        " · all needs done".to_string()
+    } else {
+        format!(
+            " · {} not finished",
+            crate::viewer::plural(left.len(), "need")
+        )
+    };
+    let need_id = need["id"].as_str().unwrap_or(id);
+    let text = format!("{need_id} {status}{how}{rest}");
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "need_done", "projectId": project_id, "need": need }),
+    )
+    .await;
+    let mut answer = ToolResponse::ok(json!({ "projectId": project_id, "need": need }), text)
+        .with_events(vec![event]);
+    if let Some(next) = left.first() {
+        answer = answer.with_next(crate::needs::need_next_call(next));
+    }
+    Ok(answer)
 }
 
 async fn action_hold(

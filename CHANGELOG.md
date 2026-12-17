@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native notes needs finishes a need (status made with layers, sent with media or layers), and a final render waits on needs_open and needs_unchecked, as the original does.
 - Native look board's heroes line names the song's sections and drop from its saved music map, as the original does.
 - Native `cut_out` draws the subject's outline as a morphing path (`output:"outline"`), gives a copy its own span (`at`, `dur`, `until`), and the critic packet ends with the motion trace, as the original does.
 - Native `variants {vary:"deck"}` remakes a composed scene with the project's next decks (transition, entrances, camera and texture cards), as the original does.

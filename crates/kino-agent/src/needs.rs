@@ -249,6 +249,186 @@ pub fn answer_need(
     Ok(need.clone())
 }
 
+/// What the person picked to be made: `option 2` or their own idea, `"mute only that word"`.
+pub fn picked_text(need: &Value) -> String {
+    match need["answer"]["plan"].as_str() {
+        Some(plan) => format!("\"{plan}\""),
+        None => format!("option {}", need["answer"]["option"].as_u64().unwrap_or(1)),
+    }
+}
+
+/// What is left to do for an unfinished need, in a few words.
+pub fn need_state(need: &Value) -> String {
+    match need["status"].as_str() {
+        Some("waiting") => "waiting for theirs".to_string(),
+        Some("planned") => format!("make {}", picked_text(need)),
+        _ => "unanswered".to_string(),
+    }
+}
+
+/// The call that moves an unfinished need on: make it, send it, or save the person's answer.
+pub fn need_next_call(need: &Value) -> String {
+    let id = need["id"].as_str().unwrap_or("M1");
+    match need["status"].as_str() {
+        Some("planned") => format!(
+            "notes {{action:\"needs\", id:\"{id}\", status:\"made\", layers:[\"<the layer that does it>\"]}}"
+        ),
+        Some("waiting") => format!(
+            "notes {{action:\"needs\", id:\"{id}\", status:\"sent\", media:\"<its imported src, /api/media/...>\"}}"
+        ),
+        _ => format!(
+            "notes {{action:\"needs\", id:\"{id}\", answer:\"<have|option 1|drop|your call>\"}}"
+        ),
+    }
+}
+
+/// Marks a need done, in place: "made" (a planned option, with the layers that do it) or "sent"
+/// (what the person gave: media or layers). `layers` are resolved ids, `media` a checked src.
+pub fn finish_need(
+    state: &mut AgentState,
+    id: &str,
+    status: &str,
+    layers: Vec<String>,
+    media: Option<String>,
+    at: &str,
+) -> Result<Value, crate::AgentError> {
+    use crate::AgentError;
+    let needs = needs_mut(state);
+    let Some(need) = needs
+        .get_mut("items")
+        .and_then(Value::as_array_mut)
+        .and_then(|items| {
+            items.iter_mut().find(|i| {
+                i.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|nid| nid.eq_ignore_ascii_case(id.trim()))
+            })
+        })
+    else {
+        return Err(AgentError::NotFound(format!("No need {id}.")));
+    };
+    let need_id = need["id"].as_str().unwrap_or(id).to_string();
+    let now = need["status"].as_str().unwrap_or("open").to_string();
+    match status {
+        "made" => {
+            if now != "planned" {
+                return Err(AgentError::InvalidInput(format!(
+                    "{need_id} is {now}: made is for an option or other plan the person picked (answer first)."
+                )));
+            }
+            if layers.is_empty() {
+                return Err(AgentError::InvalidInput(format!(
+                    "made needs layers: the layers that do {} (names or codes).",
+                    picked_text(need)
+                )));
+            }
+            need["layers"] = json!(layers);
+        }
+        "sent" => {
+            if now != "open" && now != "waiting" {
+                return Err(AgentError::InvalidInput(format!(
+                    "{need_id} is {now}: sent is for what the person gave."
+                )));
+            }
+            if layers.is_empty() && media.is_none() {
+                return Err(AgentError::InvalidInput(
+                    "sent needs media (the imported src, /api/media/...) or layers that use what the person gave.".to_string(),
+                ));
+            }
+            if !layers.is_empty() {
+                need["layers"] = json!(layers);
+            }
+            if let Some(src) = media {
+                need["media"] = json!(src);
+            }
+        }
+        _ => {
+            return Err(AgentError::InvalidInput(
+                "status is \"made\" (layers) or \"sent\" (media or layers); the person's choice is answer: \"have\", \"option N\", \"drop\" or \"your call\".".to_string(),
+            ));
+        }
+    }
+    need["status"] = json!(status);
+    need["doneAt"] = json!(at);
+    Ok(need.clone())
+}
+
+/// A final render of a whole video this long or longer, with footage, waits until its material
+/// was checked (the viewer gate's length).
+const NEEDS_UNCHECKED_UNDER: f64 = 15.0;
+const NEEDS_WAIVER: &str = "needs";
+
+/// The final render's needs gate, as the original's refuseWithoutNeeds: a need unanswered, a
+/// "have" not sent or a picked option not made refuses `needs_open`; a brief-led video of 15 s
+/// or more with footage whose material was never checked refuses `needs_unchecked`. The
+/// person's own calls, stills, cut-short renders and a `needs` waiver go ahead. Speech without
+/// footage is not counted, as at the viewer gate: the app keeps no transcripts to tell a voice
+/// from music.
+pub(crate) fn needs_gate(
+    state: &AgentState,
+    caller: &crate::CallerContext,
+    doc: &kino_schema::Document,
+    scene: &kino_schema::Scene,
+    still: bool,
+    duration: Option<f64>,
+) -> Option<crate::ToolResponse> {
+    if caller.channel == "desktop" || caller.approved.is_some() || still {
+        return None;
+    }
+    if duration.is_some_and(|d| d < scene.duration - 0.01) {
+        return None;
+    }
+    let waived = doc.check_waivers.iter().flatten().any(|waiver| {
+        waiver.code == NEEDS_WAIVER && (waiver.target == "*" || waiver.target == scene.id)
+    });
+    if waived {
+        return None;
+    }
+    let skip = "A draft render is allowed now.";
+    let open = open_needs(state);
+    if !open.is_empty() {
+        let listed: Vec<String> = open
+            .iter()
+            .map(|need| {
+                format!(
+                    "{} {} ({})",
+                    need["id"].as_str().unwrap_or("M?"),
+                    need_state(need),
+                    need["what"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        return Some(
+            crate::ToolResponse::error("needs_open", format!("Not finished: {}.", listed.join("; ")))
+                .with_next(format!(
+                    "Unanswered: ask the person its question and options, then save their answer (answer, by:\"you\", quote). Waiting: status \"sent\" with media once they give it. Planned: make the option, then status \"made\" with layers. {skip}"
+                )),
+        );
+    }
+    let checked = state
+        .extra
+        .get("needs")
+        .is_some_and(|needs| !needs["checked"].is_null());
+    if checked || !crate::viewer::has_brief(state) || scene.duration < NEEDS_UNCHECKED_UNDER {
+        return None;
+    }
+    let footage = scene.layers.iter().any(|layer| {
+        layer.visible && !layer.src.is_empty() && layer.layer_type == kino_schema::LayerType::Video
+    });
+    if !footage {
+        return None;
+    }
+    Some(
+        crate::ToolResponse::error(
+            "needs_unchecked",
+            "The material was never checked against the story: look for what it cannot give the video, search it for substitutes, then ask the person (notes needs), or items:[] when it is enough.",
+        )
+        .with_next(format!(
+            "notes {{action:\"needs\", items:[{{what, why, ask, options}}]}}. {skip}"
+        )),
+    )
+}
+
 /// What the agent hears about an answered need.
 pub fn answer_words(need: &Value) -> String {
     let id = need.get("id").and_then(Value::as_str).unwrap_or("M?");
