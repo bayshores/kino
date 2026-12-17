@@ -13,6 +13,7 @@ pub mod connections;
 pub mod crew;
 mod doc_ops;
 pub mod edit;
+pub mod frame_op;
 pub mod history;
 pub mod inspect;
 pub mod inspire;
@@ -1556,6 +1557,28 @@ done
             top.clip_content
                 && (top.opacity - 0.5).abs() < 1e-9
                 && (top.height - 150.0).abs() < 0.01
+        );
+        // frame makes a camera group around a layer and moves it so a region fills the frame.
+        let framed = edit(
+            &pics,
+            json!([
+                { "op": "frame", "layer": "Pic-bottom", "rect": [0, 0, 50, 50], "at": 1 },
+                { "op": "update_layer", "layer": "Pic-bottom camera", "properties": { "opacity": 0.9 } },
+            ]),
+        )
+        .await;
+        assert!(framed.ok, "{}", framed.text);
+        let framed_doc = doc_of(pics.clone()).await;
+        let camera = framed_doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Pic-bottom camera")
+            .expect("camera");
+        let moved = serde_json::to_value(&camera.animations[0]).expect("animation");
+        assert_eq!(moved["name"], "Camera move");
+        assert!(
+            moved["to"]["scaleX"].as_f64().unwrap_or(0.0) > 1.0,
+            "{moved}"
         );
         let gone = edit(
             &pics,

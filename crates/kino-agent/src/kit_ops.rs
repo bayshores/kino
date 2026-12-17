@@ -10,7 +10,13 @@ use serde_json::{Map, Value, json};
 use crate::reach_ops::Reached;
 use crate::refs::RefResolver;
 
-pub const KIT_OP_TYPES: &[&str] = &["set_brand", "remove_brand", "source", "split_image"];
+pub const KIT_OP_TYPES: &[&str] = &[
+    "set_brand",
+    "remove_brand",
+    "source",
+    "split_image",
+    "frame",
+];
 
 /// `engine/sources.js SOURCE_LIMITS`.
 const SOURCE_COUNT: usize = 12;
@@ -24,6 +30,7 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         "set_brand" => {
             "set_brand {name, colors?: {bg, surface, text, accent, accent2}, fonts?: [{family, weight?}] (headlines, then body), logos?: [{media}|{text}], motion?: snappy|smooth|calm}: makes or replaces a brand kit. compose and recipe take brand (the only kit when there is one)."
         }
+        "frame" => crate::frame_op::help(),
         "remove_brand" => "remove_brand {name}: removes a brand kit (scenes keep their colors).",
         "source" => {
             "source {name, text}: saves material the person gave you (their message, a README, a script, a transcript), word for word: up to 8000 characters each, 12 in all; the same name replaces it, text:null removes it."

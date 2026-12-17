@@ -174,6 +174,9 @@ pub fn prepare(
         crate::trace_op::prepare(obj, resolver);
     }
     crate::kit_ops::prepare(obj, resolver);
+    if op_type == "frame" {
+        crate::frame_op::prepare(obj, resolver);
+    }
     Ok(())
 }
 
@@ -476,6 +479,7 @@ pub async fn apply(
         "multi_transform" => transform(doc, op, fonts),
         "import_svg" => import_svg(doc, op),
         "trace_image" => crate::trace_op::apply(&svc.media().media_path(""), doc, op).await,
+        "frame" => crate::frame_op::apply(svc, doc, op, fonts).await,
         kit if crate::kit_ops::KIT_OP_TYPES.contains(&kit) => crate::kit_ops::apply(svc, doc, op),
         other => Err(format!("Unknown operation {other}.")),
     }
