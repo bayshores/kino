@@ -295,7 +295,10 @@ fn picture_changed(before: &ExternalRgbaFrame, after: &ExternalRgbaFrame) -> boo
     let pixels = f64::from(before.width) * f64::from(before.height);
     let needed = ((CHANGE_SHARE * pixels).ceil() as usize).max(4);
     let mut count = 0;
-    let (before, after) = (before.rgba.as_chunks::<4>().0, after.rgba.as_chunks::<4>().0);
+    let (before, after) = (
+        before.rgba.as_chunks::<4>().0,
+        after.rgba.as_chunks::<4>().0,
+    );
     for (a, b) in before.iter().zip(after) {
         if a.iter().zip(b).any(|(x, y)| x.abs_diff(*y) > CHANGE_LEVEL) {
             count += 1;
