@@ -21,7 +21,10 @@ mod cutout_matte;
 mod cutout_op;
 mod doc_ops;
 pub mod edit;
+mod footage_events;
+mod footage_measure;
 pub mod frame_op;
+mod heroes;
 pub mod history;
 pub mod inspect;
 pub mod inspire;
@@ -4242,6 +4245,71 @@ done
         );
         assert!(shown[0].strip.as_ref().is_some_and(|p| p.is_file()));
         assert!(shown[0].studied);
+
+        // Heroes: none without a video clip; then each clip is measured once (kept beside it),
+        // its moments ranked with strips, and a pick saved for the board.
+        let none = look(json!({ "mode": "heroes" })).await.unwrap_err();
+        assert!(
+            none.to_string()
+                .contains("No video clips in this project yet"),
+            "{none}"
+        );
+        let moving = ws.dir.join("moving.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:d=4:r=24",
+            ])
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&moving)
+            .status();
+        assert!(made.is_ok_and(|status| status.success()));
+        let import = json!({ "action": "import", "file": moving });
+        call(ToolVerb::Project, import).await.expect("import");
+        let heroes = look(json!({ "mode": "heroes" })).await.expect("heroes");
+        assert!(heroes.text.starts_with("heroes: "), "{}", heroes.text);
+        assert!(heroes.text.contains("\n1 moving.mp4 "), "{}", heroes.text);
+        assert!(heroes.data["images"][0]["data"].is_string());
+        let first = heroes.data["heroes"][0].clone();
+        let record = svc.media().read_all_records().expect("records");
+        let record = record
+            .iter()
+            .find(|r| r.name.as_deref() == Some("moving.mp4"));
+        let file = svc.media().media_path(&record.expect("clip record").id);
+        let kept = std::fs::read(format!("{}.footage-v2", file.display())).expect("kept");
+        let kept: serde_json::Value = serde_json::from_slice(&kept).expect("measure");
+        assert_eq!(kept["samples"].as_array().map(Vec::len), Some(16));
+        let helper = kino_platform::helpers::HelperDiscovery::for_current_process(None)
+            .resolve(kino_platform::helpers::HelperKind::Measure);
+        if helper.is_some() {
+            assert_eq!(kept["vision"]["flow"], true, "{}", kept["vision"]);
+            assert!(kept["samples"][1]["motion"].as_f64() > Some(0.0));
+        } else {
+            eprintln!("skipping the measured motion: no kino-measure helper here");
+        }
+        let wrong = look(json!({ "mode": "heroes", "pick": [1, 1] }))
+            .await
+            .unwrap_err();
+        assert!(
+            wrong.to_string().contains("pick is 1 to 3 different"),
+            "{wrong}"
+        );
+        let picked = look(json!({ "mode": "heroes", "pick": [1] }))
+            .await
+            .expect("pick");
+        assert!(
+            picked
+                .text
+                .starts_with("heroes picked (saved; the board says where they are): 1 moving.mp4 "),
+            "{}",
+            picked.text
+        );
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(state.extra["heroPicks"][0]["src"], first["src"]);
     }
 
     #[tokio::test]

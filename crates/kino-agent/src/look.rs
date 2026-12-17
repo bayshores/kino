@@ -38,7 +38,7 @@ use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// Every `look` mode this app has.
-pub const LOOK_MODES: [&str; 27] = [
+pub const LOOK_MODES: [&str; 28] = [
     "sheet",
     "frame",
     "frames",
@@ -66,14 +66,8 @@ pub const LOOK_MODES: [&str; 27] = [
     "reference",
     "versus",
     "try",
-];
-
-/// Modes the tool's description names that this app cannot do yet, each with what it is missing
-/// (an honest refusal, never faked frames).
-const NOT_YET: [(&str, &str); 1] = [(
     "heroes",
-    "it ranks shots by measured motion, faces, loudness and picture likeness, and this app does not measure footage that way. look {mode:\"source\"} shows every clip.",
-)];
+];
 
 pub(crate) fn resolve_project_id(
     svc: &AgentService,
@@ -329,13 +323,8 @@ pub async fn handle_look(
     let raw_mode = input.get("mode").and_then(Value::as_str).unwrap_or("sheet");
     let mode = normalize_mode(raw_mode);
     if !LOOK_MODES.contains(&mode) {
-        let problem = if let Some((_, why)) = NOT_YET.iter().find(|(name, _)| *name == mode) {
-            format!("look {mode} is not in this app yet: {why}")
-        } else {
-            format!("Unknown look mode \"{raw_mode}\".")
-        };
         return Err(AgentError::InvalidInput(format!(
-            "{problem} Valid modes: {}.",
+            "Unknown look mode \"{raw_mode}\". Valid modes: {}.",
             LOOK_MODES.join(", ")
         )));
     }
@@ -404,6 +393,19 @@ pub async fn handle_look(
             svc,
             &project_id,
             rev,
+            &state,
+            input,
+        ))
+        .await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
+    if mode == "heroes" {
+        let mut answer = Box::pin(crate::heroes::look_heroes(
+            svc,
+            &project_id,
+            rev,
+            &doc,
             &state,
             input,
         ))

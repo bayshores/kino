@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - Native agents borrow a saved reference's rhythm (`borrow_rhythm`) as cue marks, and `board {snap:"beats"}` takes its beats per shot from the project's references, as the original does.
+- Native agents measure footage (motion, faces, events, loudness) and look at a project's hero moments with `look heroes`, then pick 3, as the original does.
 - Native agents render each try round option into a short clip and look at it with `look try`, as the original does.
 - The native app shows each connected agent (its app, what it is doing, its last calls), what the agent studies (found and saved references), and logs played, skipped and replayed stretches to the viewing log, as the original does.
 - Native agents save reference edits to a project with their frame strips, look at them with `look reference` and `look versus`, and a final render needs a saved reference, as the original does.

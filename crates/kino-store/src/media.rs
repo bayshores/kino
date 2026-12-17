@@ -31,7 +31,13 @@ pub const MEDIA_SIDECAR_SUFFIXES: [&str; 10] = [
 ];
 
 /// Dynamic sidecar suffix prefixes (such as `.footage-v2`, `.loudness-v1`, `.lang-base`, `.words-base`).
-const DYNAMIC_SIDECAR_PREFIXES: [&str; 4] = [".footage-v", ".loudness-v", ".lang-", ".words-"];
+const DYNAMIC_SIDECAR_PREFIXES: [&str; 5] = [
+    ".footage-v",
+    ".loudness-v",
+    ".heroes-v",
+    ".lang-",
+    ".words-",
+];
 
 /// Parsed `/api/media/...` reference from a document layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -563,7 +569,7 @@ impl MediaLibrary {
     /// Reference-counted cleanup after a project is permanently deleted.
     /// Deletes unreferenced media bytes, `<id>.json`, ALL known/dynamic sidecars
     /// (`.peaks`, `.lufs`, `.bands`, `.beats`, `.song`, `.sync`, `.heroes-v1`, `.people-v1`,
-    /// `.subjects-v1`, `.sounds-v1`, `.footage-v*`, `.loudness-v*`, `.lang-*`, `.words-*`),
+    /// `.subjects-v1`, `.sounds-v1`, `.footage-v*`, `.loudness-v*`, `.heroes-v*`, `.lang-*`, `.words-*`),
     /// and `<dataRoot>/media-frames/<id>`.
     pub async fn release_project_media(
         &self,
