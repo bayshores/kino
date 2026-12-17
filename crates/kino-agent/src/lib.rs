@@ -33,6 +33,7 @@ mod deck_variant;
 mod direction_lock;
 mod doc_ops;
 pub mod edit;
+mod final_gates;
 mod footage_compose;
 mod footage_events;
 mod footage_measure;
@@ -4819,6 +4820,15 @@ done
             .set_hold(false, "")
             .await
             .expect("release hold");
+        let built = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [{ "op": "add_rect", "name": "Card" }] }),
+                caller.clone(),
+            )
+            .await
+            .expect("edit before the stop");
+        let built_rev = built.data["rev"].as_u64().expect("rev");
         // The sample video is under the 8 s the storyboard stop needs by default.
         let mut settings = svc.dashboard_state().settings();
         settings.limits.skip_board_under = 0;
@@ -4833,7 +4843,7 @@ done
                     draft,
                     stops::StopKind::Board,
                     "Approve storyboard?",
-                    1,
+                    built_rev,
                     None,
                 )
             })
@@ -4897,6 +4907,15 @@ done
             answered.text
         );
         assert_eq!(answered.data["passed"], true);
+        // The last stop passed on a built video: every gate left before the final render.
+        assert_eq!(
+            answered.text.lines().last(),
+            Some(
+                "to final: 1) library inspire (save 2; the final render runs look versus) 2) render final"
+            ),
+            "{}",
+            answered.text
+        );
         let state = svc.agent_state().read(&pid).await.expect("state");
         assert_eq!(state.stops[0]["status"], "approved");
         assert_eq!(state.stops[0]["answer"], "looks great");

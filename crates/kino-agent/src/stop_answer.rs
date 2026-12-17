@@ -12,10 +12,10 @@
 //! A waiting round that no longer stands closes before the answer (stops::settle_waiting), and a
 //! board answer freezes the board it showed or keeps it for the next round
 //! (board::record_board_answer, by "chat"). A board redo or approve with notes names the shots
-//! the reply names (board::named_shots), kept on the round as `named`.
+//! the reply names (board::named_shots), kept on the round as `named`. An answer that passed on a
+//! built video with no stop left open ends with the final gates line (final_gates.rs).
 //!
-//! Not ported: the shape question's plays_on line (saveShape and the scene it reshapes) and the
-//! final gates line after the last stop (no native finalGates).
+//! Not ported: the shape question's plays_on line (saveShape and the scene it reshapes).
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use kino_store::{AgentState, ApprovalAnswer, ApprovalRecord, StoreError};
@@ -93,22 +93,38 @@ pub(crate) async fn notes_answer(
     let client = caller.client.clone();
     let your_call = read_as_words(&input["read_as"]) == "your call";
     let settings = svc.dashboard_state().settings();
-    let answered = svc
+    let (answered, after) = svc
         .agent_state()
         .update(project_id, |state| {
-            if your_call {
+            let answered = if your_call {
                 your_call_answer(state, input, &open, client.as_deref())
             } else {
                 // A waiting round that no longer stands closes first (lapsed or allowed).
                 crate::stops::settle_waiting(state, &settings, doc, rev, work.as_deref());
                 answer_step(state, input, (rev, doc), work.as_deref(), client.as_deref())
-            }
+            };
+            // A stop that passed: the state as saved, for the final gates after it.
+            let passed = matches!(&answered, Ok(answered) if answered.data["passed"] == true);
+            (answered, passed.then(|| state.clone()))
         })
         .await?;
-    let answered = match answered {
+    let mut answered = match answered {
         Ok(answered) => answered,
         Err(refused) => return Ok(crate::notes::refusal_response(refused)),
     };
+    // The last stop answered on a built video: every gate left before the final render, at once.
+    if let Some(state) = after {
+        let gates = crate::final_gates::final_gates_line(
+            svc,
+            project_id,
+            entry.as_ref(),
+            &state,
+            &settings,
+        );
+        if !gates.is_empty() {
+            answered.text = format!("{}\n{gates}", answered.text);
+        }
+    }
     let mut events = Vec::new();
     if let Some(stop) = &answered.stop {
         let event = json!({

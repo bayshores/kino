@@ -355,8 +355,23 @@ pub fn finish_need(
 
 /// A final render of a whole video this long or longer, with footage, waits until its material
 /// was checked (the viewer gate's length).
-const NEEDS_UNCHECKED_UNDER: f64 = 15.0;
-const NEEDS_WAIVER: &str = "needs";
+pub(crate) const NEEDS_UNCHECKED_UNDER: f64 = 15.0;
+pub(crate) const NEEDS_WAIVER: &str = "needs";
+
+/// The material was checked against the story (notes needs, items or none).
+pub(crate) fn needs_checked(state: &AgentState) -> bool {
+    state
+        .extra
+        .get("needs")
+        .is_some_and(|needs| !needs["checked"].is_null())
+}
+
+/// A scene shows footage: a visible video layer with a file.
+pub(crate) fn has_footage(scene: &kino_schema::Scene) -> bool {
+    scene.layers.iter().any(|layer| {
+        layer.visible && !layer.src.is_empty() && layer.layer_type == kino_schema::LayerType::Video
+    })
+}
 
 /// The final render's needs gate, as the original's refuseWithoutNeeds: a need unanswered, a
 /// "have" not sent or a picked option not made refuses `needs_open`; a brief-led video of 15 s
@@ -405,17 +420,11 @@ pub(crate) fn needs_gate(
                 )),
         );
     }
-    let checked = state
-        .extra
-        .get("needs")
-        .is_some_and(|needs| !needs["checked"].is_null());
-    if checked || !crate::viewer::has_brief(state) || scene.duration < NEEDS_UNCHECKED_UNDER {
-        return None;
-    }
-    let footage = scene.layers.iter().any(|layer| {
-        layer.visible && !layer.src.is_empty() && layer.layer_type == kino_schema::LayerType::Video
-    });
-    if !footage {
+    if needs_checked(state)
+        || !crate::viewer::has_brief(state)
+        || scene.duration < NEEDS_UNCHECKED_UNDER
+        || !has_footage(scene)
+    {
         return None;
     }
     Some(

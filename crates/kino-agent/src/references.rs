@@ -36,8 +36,8 @@ use crate::types::{AgentError, CallerContext, ToolResponse};
 const STATE_KEY: &str = "references";
 /// A final render of a scene this long or longer needs saved references.
 pub(crate) const REFERENCE_SKIP_UNDER: f64 = 5.0;
-const REFERENCES_WANTED: usize = 2;
-const REFERENCE_WAIVER: &str = "reference";
+pub(crate) const REFERENCES_WANTED: usize = 2;
+pub(crate) const REFERENCE_WAIVER: &str = "reference";
 const VIEWER_RECENT: u64 = 10;
 const DEFAULT_SEARCH: &str = "<an edit like yours>";
 const MAX_STRIPS: usize = 24;

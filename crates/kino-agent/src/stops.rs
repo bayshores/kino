@@ -297,7 +297,7 @@ pub fn clear_stop(
 /// What the brief's controls, else the person's settings, say for one stop kind (stops-steps.mjs
 /// rulesOf with controls.mjs withControls): the skip-under length in seconds (None: never
 /// skipped), whether the stop is allowed without the person, and who said so.
-fn stop_rule(
+pub(crate) fn stop_rule(
     state: &AgentState,
     settings: &kino_schema::DashboardSettings,
     kind: &str,

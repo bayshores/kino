@@ -1091,25 +1091,143 @@ fn board_stop_applies(
     }
 }
 
-/// A final render waits for the board stop (stops-steps.mjs openStops and finalRefusal, for the
-/// storyboard only): never asked, waiting, a redo, or an approval the board's changes lapsed.
-/// The board gate lets the cut go on once a board round passed; this is where a lapsed approval
-/// is refused (`stops_open`). Drafts never wait. The person's own render is told to answer.
-pub(crate) fn refuse_final_while_board_open(
+/// The stops a video meets, in order (stops-steps.mjs STOP_KINDS), and the ones "stop asking"
+/// switches off.
+const STOP_KINDS: [&str; 4] = ["board", "rough", "color", "sound"];
+const SWITCHABLE: [&str; 3] = ["rough", "color", "sound"];
+
+/// The person's "stop asking" is on: given and not undone (stopAskingOn).
+fn stop_asking_on(state: &AgentState) -> bool {
+    state
+        .stop_asking
+        .as_ref()
+        .is_some_and(|on| on.is_object() && on["undoneAt"].is_null())
+}
+
+/// A round passed (stops-steps.mjs roundPassed): the person's settings allowed it, or the person
+/// approved it. A storyboard round passes only while the board it froze stands; a round the
+/// brief's controls let through only while they still say "go"; one allowed in the chat only
+/// while "stop asking" is on; "stop asking" itself passes only rough, color and sound. This app
+/// stores an answer as approved or approved_with_notes with its readAs, the original as answered.
+fn round_passed(state: &AgentState, round: &Value) -> bool {
+    let kind = round["kind"].as_str().unwrap_or("");
+    if kind == "board" {
+        let standing = state
+            .boards
+            .iter()
+            .rev()
+            .find(|entry| entry["stop"] == round["id"])
+            .is_some_and(|entry| entry["lapsed"].is_null());
+        if !standing {
+            return false;
+        }
+    }
+    let status = round["status"].as_str().unwrap_or("");
+    if status == "allowed" {
+        return match round["allowedBy"].as_str().unwrap_or("") {
+            "controls" => state
+                .brief
+                .as_ref()
+                .is_some_and(|brief| brief["controls"]["stops"][kind] == "go"),
+            "same-work" => state
+                .stops
+                .iter()
+                .find(|entry| entry["id"] == round["covers"] && entry["id"] != round["id"])
+                .is_some_and(|covered| round_passed(state, covered)),
+            by => by != "chat" || stop_asking_on(state),
+        };
+    }
+    let read = round["answer"]["read_as"]
+        .as_str()
+        .or_else(|| round["readAs"].as_str());
+    let read = match status {
+        "answered" => read,
+        "approved" | "approved_with_notes" => Some(read.unwrap_or("approve")),
+        _ => None,
+    };
+    match read {
+        Some("approve" | "approve with notes") => true,
+        Some("stop asking") => SWITCHABLE.contains(&kind),
+        _ => false,
+    }
+}
+
+/// The stops a final render waits for (stops-steps.mjs stopPlan and openStops): each kind this
+/// video meets (as long as its skip length or longer) whose latest round did not pass, or that was
+/// never asked; a switchable kind never asked passes once the person gave REPLY_LIMIT replies.
+/// A kind the settings or the brief's controls allow, or a switchable one "stop asking" switched
+/// off, does not wait. No brief, no stops. Each open stop with its latest round, in order.
+pub(crate) fn open_stops<'a>(
+    state: &'a AgentState,
+    settings: &DashboardSettings,
+    document: &Document,
+) -> Vec<(&'static str, Option<&'a Value>)> {
+    if !brief_saved(state) {
+        return Vec::new();
+    }
+    let seconds = seconds_of(document);
+    let replies = crate::brief_save::reply_count(state).0;
+    let asking_off = stop_asking_on(state);
+    STOP_KINDS
+        .into_iter()
+        .filter_map(|kind| {
+            let (skip_under, allowed, _) = crate::stops::stop_rule(state, settings, kind);
+            if seconds < skip_under.unwrap_or(0) as f64 {
+                return None;
+            }
+            let switchable = SWITCHABLE.contains(&kind);
+            let round = state.stops.iter().rev().find(|round| round["kind"] == kind);
+            let passed = match round {
+                Some(round) => round_passed(state, round),
+                None => switchable && replies >= crate::brief::REPLY_LIMIT,
+            };
+            let released = allowed || (switchable && asking_off);
+            (!passed && !released).then_some((kind, round))
+        })
+        .collect()
+}
+
+/// How an open stop stands (stops-steps.mjs openWords): "rough (C3 waiting)", "board (C1
+/// changed since approved)", or just "color" when it was never asked.
+pub(crate) fn open_words(kind: &str, round: Option<&Value>) -> String {
+    let Some(round) = round else {
+        return kind.to_string();
+    };
+    let status = round["status"].as_str().unwrap_or("");
+    let redo =
+        status == "rejected" || (status == "answered" && round["answer"]["read_as"] == "redo");
+    let words = match status {
+        _ if redo => "redo",
+        "waiting" => "waiting",
+        "lapsed" => "lapsed",
+        "reopened" => "reopened",
+        "allowed" => "asking again",
+        _ if kind == "board" => "changed since approved",
+        other => other,
+    };
+    format!("{kind} ({} {words})", round["id"].as_str().unwrap_or(""))
+}
+
+/// A final render waits for this video's open stops (service-stops.mjs refuseFinalWhileStopsOpen
+/// and stops-steps.mjs finalRefusal): board, rough, color and sound, never asked, waiting, a redo,
+/// or an approval that lapsed (`stops_open`). Drafts never wait. The person's own render is told
+/// to answer them; an agent asks them in order, or ends its turn while one waits.
+pub(crate) fn refuse_final_while_stops_open(
     state: &AgentState,
     settings: &DashboardSettings,
     caller: &CallerContext,
     document: &Document,
 ) -> Option<ToolResponse> {
-    if !board_stop_applies(state, settings, document) {
-        return None;
-    }
-    let listed = crate::board::board_open_words(state)?;
-    let waiting = state
-        .stops
+    let open = open_stops(state, settings, document);
+    let (first_kind, first_round) = *open.first()?;
+    let listed: Vec<String> = open
         .iter()
-        .rev()
-        .find(|round| round["kind"] == "board" && round["status"] == "waiting");
+        .map(|(kind, round)| open_words(kind, *round))
+        .collect();
+    let listed = listed.join(", ");
+    let waiting = open
+        .iter()
+        .find_map(|(_, round)| round.filter(|round| round["status"] == "waiting"));
     let next = match waiting {
         _ if by_person(caller) => {
             "Answer them when your agent asks, or set them to allow in settings \u{203a} stops."
@@ -1119,9 +1237,10 @@ pub(crate) fn refuse_final_while_board_open(
             "{} waits for the person's answer: end your turn.",
             round["id"].as_str().unwrap_or("")
         ),
-        None => "Ask them in order: notes {action:\"checkpoint\", id:\"board\"}.".to_string(),
+        None => format!("Ask them in order: notes {{action:\"checkpoint\", id:\"{first_kind}\"}}."),
     };
-    let call = match waiting {
+    // The next call follows the first open stop: its answer while it waits, else its ask.
+    let call = match first_round.filter(|round| round["status"] == "waiting") {
         Some(round) => Step::new(
             "record their answer",
             "notes",
@@ -1129,9 +1248,9 @@ pub(crate) fn refuse_final_while_board_open(
                 "words": "<their reply, word for word>", "read_as": "approve" }),
         ),
         None => Step::new(
-            "ask board",
+            format!("ask {first_kind}"),
             "notes",
-            json!({ "action": "checkpoint", "id": "board" }),
+            json!({ "action": "checkpoint", "id": first_kind }),
         ),
     };
     let mut response = refusal(
@@ -1140,15 +1259,14 @@ pub(crate) fn refuse_final_while_board_open(
         next,
         &call,
     );
-    let latest = state
-        .stops
+    let stops: Vec<Value> = open
         .iter()
-        .rev()
-        .find(|round| round["kind"] == "board");
-    response.data["stops"] = json!([match latest {
-        Some(round) => json!({ "kind": "board", "id": round["id"], "status": round["status"] }),
-        None => json!({ "kind": "board" }),
-    }]);
+        .map(|(kind, round)| match round {
+            Some(round) => json!({ "kind": kind, "id": round["id"], "status": round["status"] }),
+            None => json!({ "kind": kind }),
+        })
+        .collect();
+    response.data["stops"] = json!(stops);
     Some(response)
 }
 
@@ -1567,7 +1685,7 @@ mod tests {
         };
         assert!(board_gate(&state, &settings, &person, &doc, false).is_none());
         let final_words = |state: &AgentState| {
-            refuse_final_while_board_open(state, &settings, &caller, &doc).map(|r| r.text)
+            refuse_final_while_stops_open(state, &settings, &caller, &doc).map(|r| r.text)
         };
         assert_eq!(
             final_words(&state).as_deref(),
@@ -1580,7 +1698,7 @@ mod tests {
         state.boards.push(json!({ "stop": "C1" }));
         assert_eq!(final_words(&state), None);
         state.boards[0]["lapsed"] = json!({ "rev": 4 });
-        let refused = refuse_final_while_board_open(&state, &settings, &caller, &doc).unwrap();
+        let refused = refuse_final_while_stops_open(&state, &settings, &caller, &doc).unwrap();
         assert_eq!(
             (refused.text.as_str(), refused.next.as_deref()),
             (
@@ -1590,6 +1708,38 @@ mod tests {
         );
         assert_eq!(refused.error_code.as_deref(), Some("stops_open"));
         assert!(board_gate(&state, &settings, &caller, &doc, false).is_none());
-        assert!(refuse_final_while_board_open(&state, &settings, &caller, &short).is_none());
+        assert!(refuse_final_while_stops_open(&state, &settings, &caller, &short).is_none());
+
+        // A video of 15 s or more also waits for rough, color and sound, in order; one waiting
+        // is answered first, and "stop asking" lets the three go.
+        let (_, long) = briefed(20.0);
+        state.boards[0]["lapsed"] = Value::Null;
+        let long_words = |state: &AgentState| {
+            refuse_final_while_stops_open(state, &settings, &caller, &long).map(|r| r.text)
+        };
+        assert_eq!(
+            long_words(&state).as_deref(),
+            Some(
+                "A final render waits for this video's stops: rough, color, sound. A draft render works now."
+            )
+        );
+        state.stops.push(json!({ "id": "C2", "kind": "rough", "status": "waiting", "question": "", "askedAt": "", "rev": 3 }));
+        let refused = refuse_final_while_stops_open(&state, &settings, &caller, &long).unwrap();
+        assert_eq!(
+            (refused.text.as_str(), refused.next.as_deref()),
+            (
+                "A final render waits for this video's stops: rough (C2 waiting), color, sound. A draft render works now.",
+                Some("C2 waits for the person's answer: end your turn.")
+            )
+        );
+        assert_eq!(refused.data["nextCall"]["input"]["action"], "answer");
+        assert_eq!(
+            refused.data["stops"][0],
+            json!({ "kind": "rough", "id": "C2", "status": "waiting" })
+        );
+        state.stops[1]["status"] = json!("approved");
+        state.stops[1]["readAs"] = json!("stop asking");
+        state.stop_asking = Some(json!({ "stop": "C2", "undoneAt": null }));
+        assert_eq!(long_words(&state), None);
     }
 }

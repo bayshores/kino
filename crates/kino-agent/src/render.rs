@@ -442,12 +442,13 @@ async fn action_queue(
             return Ok(refused);
         }
     }
-    // A final render waits for the board stop: never asked, waiting, a redo or a lapsed approval.
+    // A final render waits for the video's open stops (board, rough, color, sound): never asked,
+    // waiting, a redo or a lapsed approval.
     if quality_tier == RenderQualityTier::Final {
         let state = svc.agent_state().read(&project_id).await?;
         let settings = svc.dashboard_state().settings();
         if let Some(refused) =
-            crate::order::refuse_final_while_board_open(&state, &settings, caller, &doc)
+            crate::order::refuse_final_while_stops_open(&state, &settings, caller, &doc)
         {
             return Ok(refused);
         }

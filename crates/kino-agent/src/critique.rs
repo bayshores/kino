@@ -544,6 +544,21 @@ pub(crate) fn real_edit(state: &AgentState, doc: &Document) -> bool {
         && (layers > ROUGH_LAYERS || (seconds >= REAL_EDIT_SECONDS && layers >= REAL_EDIT_LAYERS))
 }
 
+/// The critic round a final render offers once (service-next.mjs finalGates' critique gate): a
+/// real edit's scene of 10 s or more with no critic round yet, not waived and no open lines.
+pub(crate) fn critique_offered(
+    state: &AgentState,
+    doc: &Document,
+    scene: &Scene,
+    revision: u64,
+) -> bool {
+    !waived(doc, &scene.id)
+        && critique_standing(state, doc, scene, revision).is_none()
+        && scene.duration >= CRITIQUE_UNDER
+        && critique_of(state, &scene.id).rounds.is_empty()
+        && real_edit(state, doc)
+}
+
 /// What the critic pass still asks of a final render (refuseOpenCritique's words), or None: a real
 /// edit's first critic round, a BAR line when the project has a bar, or the latest round's open P0
 /// lines. Since run 8 this rides on the final render's receipt instead of holding it.
