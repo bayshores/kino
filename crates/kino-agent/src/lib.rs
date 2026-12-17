@@ -9461,6 +9461,40 @@ done
                 "{saved}"
             );
             assert_eq!(scanned.data["shots"][0]["n"], shots[0]["n"]);
+            // The scan keeps a sheet of its best stills; look source ref cuts it back into them.
+            let sheet = saved["sheet"].as_array().expect("sheet");
+            assert!(
+                !sheet.is_empty()
+                    && sheet.len() <= 12
+                    && ws.dir.join("footage/scans/yt-vidAAAAAAA1.jpg").is_file(),
+                "{saved}"
+            );
+            let look = json!({ "mode": "source", "ref": "F3", "project": pid });
+            let looked = svc
+                .call(ToolVerb::Look, look, CallerContext::for_channel("test"))
+                .await
+                .expect("look");
+            let head = format!(
+                "F3 \"Show fight scene raw 4K\" shot sheet: the best {} shot",
+                sheet.len()
+            );
+            assert!(
+                looked.ok
+                    && looked.text.starts_with(&head)
+                    && looked.data["labels"].as_array().map(Vec::len) == Some(sheet.len())
+                    && looked.data["labels"][0]
+                        .as_str()
+                        .is_some_and(|l| l.starts_with(&format!("F3.{} 0:0", sheet[0])))
+                    && looked.data["path"]
+                        .as_str()
+                        .is_some_and(|p| std::path::Path::new(p).is_file())
+                    && looked.next.as_deref().is_some_and(|n| n.starts_with(
+                        "project {\"action\":\"import\",\"file\":\"F3\",\"options\":{\"shots\":["
+                    )),
+                "{} | {:?}",
+                looked.text,
+                looked.next
+            );
             // The video's captions: each shot says its lines, and the lines list the shots.
             assert!(
                 scanned

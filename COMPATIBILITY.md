@@ -1472,9 +1472,14 @@ How to read it:
   words or more and not looping) follows as the original's referenceSaid, a ready `said:` scan
   call cut to its first clause of at most 6 words (`ref_said.rs`, tests
   `footage_finder_searches_scans_and_lists_youtube_videos` and
-  `a_reference_line_is_offered_once_said_and_cut_to_its_first_clause`). Gaps: `like` (refused: no image model shot pictures), native scans
-  read no figures (figure filters say "not measured"), the contact sheet; no test runs a real
-  listening download.
+  `a_reference_line_is_offered_once_said_and_cut_to_its_first_clause`). A scan saves its sheet
+  as the original's stillsAt and sheetOf do (the first frame at or after the middle of each of the
+  12 best shots, 320 px, tiled 4 by 3 into `<id>.jpg`, pruned with its scan; `sheet` names their
+  shots), and `look {mode:"source", ref:"F1"}` cuts it back into labeled stills (`F1.<shot>
+  <start>`) with the original's footageSheet words, refusals and import next
+  (`look_frames.rs footage_sheet`, same test). Gaps: `like` (refused: no image model shot
+  pictures), native scans read no figures (figure filters say "not measured"); no test runs a
+  real listening download.
 - **Shots across every found video** (`library footage scan:"all"`): Stub-verified. One call filters
   every scanned video's saved shots (face, figure, scale), counts matches per video, names videos
   that never read a key, and each scan answer (plus scan:"all" and look board page 1) says how many

@@ -519,7 +519,7 @@ fn take_credit(candidate: &Value) -> Value {
 
 // ---- FFmpeg ---------------------------------------------------------------------------------
 
-fn ffmpeg_command() -> Command {
+pub(crate) fn ffmpeg_command() -> Command {
     let mut command = Command::new(kino_render_gpu::FfmpegPipeConfig::default().ffmpeg_path);
     command
         .args(["-hide_banner", "-nostdin", "-v", "error"])

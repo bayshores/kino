@@ -2035,11 +2035,13 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
         .collect();
     let marks = scan_marks(&shot_lines);
     let mark_boxes: Vec<[f64; 4]> = marks.iter().filter_map(|m| box_of(&m["box"])).collect();
-    for (at, ranges, samples) in &stretches {
+    for (index, (at, ranges, samples)) in stretches.iter().enumerate() {
         for (start, end) in ranges {
             let mut row = shot_facts(*start, *end, samples, &mark_boxes);
             row["start"] = json!(round3((at + start).max(0.0)));
             row["end"] = json!(round3(at + end));
+            // Where its still is: the stretch file and the shot's middle in it (not saved).
+            row["_still"] = json!([index, (start + end) / 2.0]);
             all.push(row);
         }
     }
@@ -2050,6 +2052,25 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
         .and_then(|b| b["shots"].as_array().cloned())
         .unwrap_or_default();
     let numbered = number_shots(&known, &ranked);
+    // The sheet: the best 12 shots' stills, 4 by 3 (look source ref shows it); none when FFmpeg
+    // cannot draw them.
+    let stills: Vec<(PathBuf, f64, u64)> = ranked
+        .iter()
+        .zip(&numbered)
+        .filter_map(|(shot, (n, _, _))| {
+            let at = shot["_still"].as_array()?;
+            let file = &files.get(usize::try_from(at.first()?.as_u64()?).ok()?)?.2;
+            Some((file.clone(), at.get(1)?.as_f64()?, *n))
+        })
+        .collect();
+    let sheet: Vec<u64> = match crate::footage_scans::sheet_path(&ask.data_dir, &ask.id) {
+        Some(out) if !stills.is_empty() => {
+            tokio::task::spawn_blocking(move || draw_sheet(&stills, &out).unwrap_or_default())
+                .await
+                .unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
     let mut rows: Vec<Value> = ranked
         .iter()
         .zip(&numbered)
@@ -2139,12 +2160,63 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
         "matchBest": Value::Null,
         "matchBar": Value::Null,
         "skipped": skipped,
-        "sheet": [],
+        "sheet": sheet,
         "shots": rows,
     });
     crate::footage_scans::keep_scan(&ask.data_dir, &ask.id, &scan, &ask.keep)
         .map_err(|e| Failure::Failed(format!("the scan could not be saved: {e}")))?;
     Ok(scan)
+}
+
+/// Stills on a scan's sheet, and its grid (`SHEET_SHOTS`, `SHEET_COLUMNS`, `SHEET_ROWS`).
+pub(crate) const SHEET_SHOTS: usize = 12;
+pub(crate) const SHEET_COLUMNS: usize = 4;
+pub(crate) const SHEET_ROWS: usize = 3;
+/// A still's width on the sheet (`STILL_WIDTH`); each is fitted into 320x180.
+const STILL_WIDTH: u32 = 320;
+
+/// The sheet (`stillsAt` and `sheetOf`): one still a shot (the first frame at or after its
+/// middle, 320 px wide), in rank order, for the first 12 shots whose still is drawn, tiled 4 by 3
+/// into `out`. Answers the shot numbers in the sheet's order. One FFmpeg at a time; the stills
+/// are made in `<out>.parts`, deleted after.
+fn draw_sheet(stills: &[(PathBuf, f64, u64)], out: &Path) -> std::io::Result<Vec<u64>> {
+    let parts = out.with_extension("jpg.parts");
+    let _ = std::fs::remove_dir_all(&parts);
+    std::fs::create_dir_all(&parts)?;
+    let mut numbers = Vec::new();
+    for (file, t, n) in stills {
+        if numbers.len() == SHEET_SHOTS {
+            break;
+        }
+        let still = parts.join(format!("{:02}.jpg", numbers.len()));
+        let made = crate::footage_take::ffmpeg_command()
+            .args(["-y", "-threads", "2", "-ss"])
+            .arg(format!("{:.3}", t.max(0.0)))
+            .arg("-i")
+            .arg(file)
+            .args(["-an", "-sn", "-dn", "-frames:v", "1", "-vf"])
+            .arg(format!("scale={STILL_WIDTH}:-2:flags=area"))
+            .args(["-q:v", "4"])
+            .arg(&still)
+            .status();
+        if made.is_ok_and(|s| s.success()) && still.is_file() {
+            numbers.push(*n);
+        }
+    }
+    let tiled = !numbers.is_empty()
+        && crate::footage_take::ffmpeg_command()
+            .args(["-y", "-framerate", "1", "-start_number", "0", "-i"])
+            .arg(parts.join("%02d.jpg"))
+            .arg("-vf")
+            .arg(format!(
+                "scale={STILL_WIDTH}:180:force_original_aspect_ratio=decrease,pad={STILL_WIDTH}:180:(ow-iw)/2:(oh-ih)/2,tile={SHEET_COLUMNS}x{SHEET_ROWS}"
+            ))
+            .args(["-frames:v", "1", "-q:v", "4"])
+            .arg(out)
+            .status()
+            .is_ok_and(|s| s.success());
+    let _ = std::fs::remove_dir_all(&parts);
+    Ok(if tiled { numbers } else { Vec::new() })
 }
 
 fn mean(values: &[f64]) -> Option<f64> {

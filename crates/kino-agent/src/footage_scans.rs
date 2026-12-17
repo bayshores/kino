@@ -58,6 +58,11 @@ fn scan_path(data_dir: &Path, id: &str, extension: &str) -> Option<PathBuf> {
     is_scan_id(id).then(|| scans_folder(data_dir).join(format!("{id}.{extension}")))
 }
 
+/// A scan's sheet, `<id>.jpg` beside its json: pruned with it as one scan.
+pub(crate) fn sheet_path(data_dir: &Path, id: &str) -> Option<PathBuf> {
+    scan_path(data_dir, id, "jpg")
+}
+
 struct Kept {
     size: u64,
     modified: SystemTime,

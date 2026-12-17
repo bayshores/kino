@@ -1123,12 +1123,161 @@ impl<'a> LookAt<'a> {
         )
     }
 
+    /// source {ref:"F1"}: a scanned video's saved shot sheet (`footageSheet`), cut back into its
+    /// stills and labeled F1.<shot> and its start. No video is opened: the scan keeps the stills.
+    fn footage_sheet(&self, asked: &str) -> Result<ToolResponse, AgentError> {
+        use crate::footage_finder::{
+            Ref, SHEET_COLUMNS, SHEET_ROWS, call_text, candidates_of, clean_shot, footage_of,
+            parse_ref, scan_call, shot_line, stamp, text_of,
+        };
+        let refused = |code: &str, message: String, next: String| {
+            Ok(crate::footage_finder::refuse(code, message, Some(next)))
+        };
+        let list_call = call_text("library", &[("topic", json!("footage"))]);
+        let footage = footage_of(self.state);
+        let wanted = match parse_ref(asked) {
+            Some(Ref::Code(code)) => Ref::Code(code),
+            Some(Ref::Id(id)) => Ref::Id(id),
+            _ => {
+                return refused(
+                    "bad_input",
+                    "ref is a footage code such as F1 (library {topic:\"footage\"} lists them)."
+                        .into(),
+                    list_call,
+                );
+            }
+        };
+        let candidate = candidates_of(&footage).iter().find(|c| match &wanted {
+            Ref::Code(code) => text_of(c.get("code")) == *code,
+            Ref::Id(id) => text_of(c.get("id")) == *id,
+            Ref::Top => false,
+        });
+        let Some(candidate) = candidate else {
+            return match wanted {
+                Ref::Code(code) => refused(
+                    "not_found",
+                    format!("{code} is not one of this video's footage candidates."),
+                    list_call,
+                ),
+                _ => refused(
+                    "not_found",
+                    format!(
+                        "{} is not scanned for this video yet: the scan saves its shot sheet.",
+                        asked.trim()
+                    ),
+                    call_text(
+                        "library",
+                        &[("topic", json!("footage")), ("scan", json!(asked.trim()))],
+                    ),
+                ),
+            };
+        };
+        let code = text_of(candidate.get("code"));
+        let id = crate::footage_scans::scan_id_of(&text_of(candidate.get("id"))).to_string();
+        let Some(scan) = crate::footage_scans::read_scan(self.data_dir, &id) else {
+            return refused(
+                "not_ready",
+                format!("{code} is not scanned yet: the scan saves its shot sheet."),
+                scan_call(&code),
+            );
+        };
+        let shots: Vec<&Value> = scan["shots"].as_array().into_iter().flatten().collect();
+        let by_number = |n: u64| shots.iter().find(|s| s["n"].as_u64() == Some(n)).copied();
+        let order: Vec<u64> = scan["sheet"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .collect();
+        let picture = (order.iter().any(|n| by_number(*n).is_some()))
+            .then(|| crate::footage_scans::sheet_path(self.data_dir, &id))
+            .flatten()
+            .and_then(|path| image::open(path).ok())
+            .map(|image| image.to_rgba8());
+        let picks: Vec<Value> = shots
+            .iter()
+            .filter(|s| clean_shot(s))
+            .take(crate::footage_take::IMPORT_PICKS)
+            .map(|s| s["n"].clone())
+            .collect();
+        let next = if picks.is_empty() {
+            list_call
+        } else {
+            crate::footage_take::import_call(&code, &picks)
+        };
+        let title: String = crate::footage_finder::one_line(
+            &[
+                text_of(candidate.get("title")),
+                text_of(scan.get("title")),
+                id.clone(),
+            ]
+            .into_iter()
+            .find(|t| !t.is_empty())
+            .unwrap_or_default(),
+        )
+        .chars()
+        .take(70)
+        .collect();
+        let Some(picture) = picture else {
+            let best: Vec<&&Value> = shots.iter().take(SHEET_COLUMNS * SHEET_ROWS).collect();
+            let mut lines = vec![format!(
+                "{code} \"{title}\" has no saved shot sheet (its stills could not be drawn). Its best shots:"
+            )];
+            lines.extend(best.iter().map(|s| shot_line(&code, s)));
+            let numbers: Vec<Value> = best.iter().map(|s| s["n"].clone()).collect();
+            let data = json!({ "mode": "source", "rev": self.rev, "ref": code, "id": id, "shots": numbers });
+            return Ok(ToolResponse::ok(data, lines.join("\n")).with_next(next));
+        };
+        // scan.sheet lists the shot of each still in the jpg, in order; one with no shot is left out.
+        let (tile_w, tile_h) = (
+            picture.width() / SHEET_COLUMNS as u32,
+            picture.height() / SHEET_ROWS as u32,
+        );
+        let mut tiles = Vec::new();
+        let mut lines = Vec::new();
+        let mut labels = Vec::new();
+        for (index, n) in order.iter().enumerate().take(SHEET_COLUMNS * SHEET_ROWS) {
+            let Some(shot) = by_number(*n) else {
+                continue;
+            };
+            let (x, y) = (
+                (index % SHEET_COLUMNS) as u32 * tile_w,
+                (index / SHEET_COLUMNS) as u32 * tile_h,
+            );
+            let cut = image::imageops::crop_imm(&picture, x, y, tile_w, tile_h).to_image();
+            let frame = RgbaFrameBuffer {
+                width: tile_w,
+                height: tile_h,
+                data: cut.into_raw(),
+            };
+            let start = shot["start"].as_f64().unwrap_or(0.0);
+            let label = format!("{code}.{n} {}", stamp(start));
+            tiles.push(tile(frame, label.clone(), (tile_w, tile_h))?);
+            lines.push(shot_line(&code, shot));
+            labels.push(label);
+        }
+        let count = tiles.len();
+        let page = compose_sheet(&tiles, SHEET_COLUMNS.min(count.max(1)), tile_w, tile_h)?;
+        let mut text = vec![format!(
+            "{code} \"{title}\" shot sheet: the best {count} shot{}, each labeled with its code and start in the video:",
+            if count == 1 { "" } else { "s" }
+        )];
+        text.extend(lines);
+        text.push("Import the ones that fit by code (options {shots:[n, …]}).".into());
+        Ok(self
+            .answer(
+                "source",
+                &[page],
+                text.join("\n"),
+                json!({ "ref": code, "id": id, "labels": labels }),
+            )?
+            .with_next(next))
+    }
+
     /// Every clip and picture of the project, one row each.
     fn every_clip(&self) -> Result<ToolResponse, AgentError> {
         if let Some(found) = self.text("ref") {
-            return Err(bad(format!(
-                "source cannot show the search result \"{found}\" yet; import the file, then look {{mode:\"source\"}}."
-            )));
+            return self.footage_sheet(found);
         }
         let mut layers: Vec<(&str, String)> = Vec::new();
         for layer in self.doc.scenes.iter().flat_map(|scene| &scene.layers) {
