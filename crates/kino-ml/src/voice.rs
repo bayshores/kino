@@ -128,6 +128,10 @@ pub struct VoiceIsolationResult {
     pub vad_mean: Option<f32>,
     /// Note explaining why `Auto` skipped higher-priority engines, if any.
     pub note: Option<String>,
+    /// The engine's own output, kept only when its delay could not be measured (strength under
+    /// 0.2, a silent output): the stems then use lag 0, and a caller that remembers this engine's
+    /// delay (`isolate.mjs engine-lags.json`) can line it up again with [`mix_stems`].
+    pub unaligned: Option<Vec<f32>>,
 }
 
 /// Trait hook implemented by `kino-platform` (`kino-voice` / Apple `AUSoundIsolation`).
@@ -829,11 +833,8 @@ impl VoiceIsolator {
             match attempt {
                 Ok((isolated, vad_mean, max_lag)) => {
                     let measured = measure_lag(samples, &isolated, max_lag, 1 << 17);
-                    let lag = if measured.strength >= 0.2 {
-                        measured.lag
-                    } else {
-                        0
-                    };
+                    let aligned = measured.strength >= 0.2;
+                    let lag = if aligned { measured.lag } else { 0 };
                     let (voice, background) = mix_stems(samples, &isolated, lag, options.amount);
                     let note = if skipped.is_empty() {
                         None
@@ -849,6 +850,7 @@ impl VoiceIsolator {
                         lag_strength: measured.strength,
                         vad_mean,
                         note,
+                        unaligned: (!aligned).then_some(isolated),
                     });
                 }
                 Err(MlError::Cancelled) => return Err(MlError::Cancelled),

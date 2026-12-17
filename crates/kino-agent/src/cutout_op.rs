@@ -5,13 +5,17 @@
 //! "(matte).mp4". A copy of the layer right above it (or above `above`, or above the text that
 //! `behind` names) plays it. One cut-out runs at a time; the finished file is kept, keyed by the
 //! source file's size and modified time and the settings, so the same cut-out answers at once.
+//! An edit waits up to 50 s for a cut-out being made (30 s more when it is that close to done);
+//! past that it answers that the cut-out is still being made, which goes on in the background.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
-use std::time::Instant;
+use std::sync::{Arc, LazyLock, OnceLock};
+use std::time::{Duration, Instant};
 
 use kino_ops::{OperationContext, UploadedMediaRecord, apply_operations, duplicate_layers};
 use kino_schema::{Animation, Document, Layer, VisibilityAnimation};
@@ -246,6 +250,91 @@ fn with_span(doc: &mut Document, scene_id: &str, layer_id: &str, span: [f64; 2])
             format!("{layer_id}.hide"),
         )));
     }
+}
+
+/// An older cut-out of the layer that this one replaces (`replacedCutOut`): engine given (not
+/// "auto"), not an outline, and a copy of the same layer and output, not made for a move, made
+/// with another engine, under the same parent.
+struct Replaced {
+    id: String,
+    name: String,
+    engine: String,
+}
+
+fn replaced_cut_out(
+    op: &Value,
+    scene: &kino_schema::Scene,
+    layer: &Layer,
+    output: Output,
+) -> Option<Replaced> {
+    let engine = op.get("engine").and_then(Value::as_str)?;
+    if engine == "auto" || output == Output::Outline {
+        return None;
+    }
+    let text = |l: &Layer, key: &str| l.extra.get(key).and_then(Value::as_str).map(str::to_string);
+    scene.layers.iter().find_map(|old| {
+        let made_with = text(old, "cutoutEngine")?;
+        let made_for = old.extra.get("cutoutFor").is_some_and(|v| {
+            !(v.is_null() || v == &json!(false) || v == &json!("") || v == &json!(0))
+        });
+        (text(old, "cutoutOf").as_deref() == Some(layer.id.as_str())
+            && !made_for
+            && text(old, "cutoutOutput").as_deref().unwrap_or("subject") == output.name()
+            && made_with != engine
+            && old.parent_id == layer.parent_id)
+            .then(|| Replaced {
+                id: old.id.clone(),
+                name: old.name.clone(),
+                engine: made_with,
+            })
+    })
+}
+
+/// The kinds and times of a layer's own Show and Hide, to compare two layers' timing.
+fn visibility_points(layer: &Layer) -> Vec<(bool, f64)> {
+    layer
+        .animations
+        .iter()
+        .filter_map(|a| match a {
+            Animation::Show(v) => Some((true, v.start)),
+            Animation::Hide(v) => Some((false, v.start)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The new copy takes the replaced cut-out's place in the stack and its ID; with no span given it
+/// shows when the old one did (its own Show and Hide). Returns whether that timing was kept, or
+/// None when either layer is missing (nothing moved).
+fn take_place(
+    doc: &mut Document,
+    scene_id: &str,
+    copy_id: &str,
+    old_id: &str,
+    span: bool,
+) -> Option<bool> {
+    let scene = doc.scenes.iter_mut().find(|s| s.id == scene_id)?;
+    let at = scene.layers.iter().position(|l| l.id == copy_id)?;
+    let mut copy = scene.layers.remove(at);
+    let Some(old_at) = scene.layers.iter().position(|l| l.id == old_id) else {
+        scene.layers.insert(at, copy);
+        return None;
+    };
+    let old = &scene.layers[old_at];
+    let kept = !span && visibility_points(old) != visibility_points(&copy);
+    if kept {
+        copy.animations
+            .retain(|a| !matches!(a, Animation::Show(_) | Animation::Hide(_)));
+        copy.animations.extend(
+            old.animations
+                .iter()
+                .filter(|a| matches!(a, Animation::Show(_) | Animation::Hide(_)))
+                .cloned(),
+        );
+    }
+    copy.id = old_id.to_string();
+    scene.layers[old_at] = copy;
+    Some(kept)
 }
 
 /// What the receipt says about the copy's own timing (`showsReport`): "shows a-b s".
@@ -499,6 +588,11 @@ pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) -> Resu
         .unwrap_or(&layer_id)
         .to_string();
     let base = strip_extension(&layer_name);
+    // A copy that replaces another engine's cut-out (`replacedCutOut`, found in apply) takes its
+    // name unless one is given here.
+    if obj.contains_key("name") {
+        obj.insert("cutoutNamed".into(), json!(true));
+    }
     let name = match obj.remove("name") {
         None => format!("{base}-{output}"),
         Some(Value::String(n)) if !n.trim().is_empty() && n.chars().count() <= 200 => n,
@@ -598,6 +692,8 @@ struct Job {
     points: usize,
     /// points: keep only the objects pointed at.
     pick: Option<Pick>,
+    /// Frames Vision has given back so far (the still-running answer's share done).
+    progress: Arc<AtomicUsize>,
 }
 
 /// One sampled frame of a run: its index, the subject's box and its shape [cover, straight].
@@ -711,7 +807,10 @@ async fn looks_drawn(source: &std::path::Path) -> bool {
     }
 }
 
-/// The FFmpeg that decodes the picture or clip to BGRA at the analysis size.
+/// The FFmpeg that decodes the picture or clip to BGRA at the analysis size. Its constant-rate
+/// raw output starts at the file's start, so a clip whose picture starts later (sound first)
+/// gets copies of its first picture until then: frame k is file second k / fps, and the cut-out
+/// lines up with the clip as the original's `leadPad` makes it.
 fn decoder(job: &Job) -> Result<Child, String> {
     let (w, h) = job.size;
     let mut decode_cmd = ffmpeg();
@@ -1028,6 +1127,7 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     let mut account = |matte: &[u8], made: &mut Made| {
         let index = made.frames;
         made.frames += 1;
+        job.progress.fetch_add(1, Ordering::Relaxed);
         if is_empty(matte) {
             made.empty += 1;
         }
@@ -1357,6 +1457,138 @@ fn choose_engine(
     }
 }
 
+/// Below this share of samples with a person or face, the people scan calls the clip drawn.
+const PEOPLE_SHARE: f64 = 0.5;
+
+/// One engine's pass of a behind cut-out: its time and what it found, for the note.
+struct Pass {
+    engine: &'static str,
+    seconds: f64,
+    found: u64,
+    frames: u64,
+    none: bool,
+}
+
+/// The cut-out a pass made and kept (the fuller one when a pass is mostly empty).
+struct Kept {
+    facts: Value,
+    record: Option<kino_store::MediaRecord>,
+    cached: bool,
+    engine: &'static str,
+    empty: u64,
+}
+
+/// The samples of the people scan kept beside the file (`.people-v1`), or none.
+fn people_samples(file: &Path) -> Vec<Value> {
+    let mut path = file.as_os_str().to_owned();
+    path.push(".people-v1");
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|saved| saved.get("samples").and_then(Value::as_array).cloned())
+        .unwrap_or_default()
+}
+
+/// `behindEngines`: the engines behind tries, in order, each with why. A clip the people scan
+/// finds mostly without people (a drawn or partial figure) goes straight to the subject engine;
+/// otherwise the person engine first, then the subject engine when it finds no one. An engine
+/// this computer lacks is left out.
+fn behind_engines(samples: &[Value], person: bool, subject: bool) -> Vec<(String, String)> {
+    let has = |sample: &Value, key: &str| {
+        sample
+            .get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty())
+    };
+    let with_people = samples
+        .iter()
+        .filter(|sample| has(sample, "people") || has(sample, "faces"))
+        .count();
+    let scanned = format!(
+        "the people scan found a person or face in {with_people} of {} samples of the clip",
+        samples.len()
+    );
+    let drawn = !samples.is_empty() && (with_people as f64 / samples.len() as f64) < PEOPLE_SHARE;
+    let order: Vec<(String, String)> = if drawn {
+        vec![("subject".into(), scanned)]
+    } else {
+        let why = if samples.is_empty() {
+            "the clip has no people scan yet (a full check makes one)".to_string()
+        } else {
+            scanned
+        };
+        vec![
+            ("person".into(), why),
+            ("subject".into(), "the person engine found no one".into()),
+        ]
+    };
+    let usable: Vec<(String, String)> = order
+        .iter()
+        .filter(|(engine, _)| if engine == "person" { person } else { subject })
+        .cloned()
+        .collect();
+    // The person engine is missing here: only the subject engine is left, and the note says why.
+    if usable.len() == 1 && usable[0].0 == "subject" && order.len() > 1 {
+        return vec![(
+            "subject".into(),
+            "the person engine is not available on this computer".into(),
+        )];
+    }
+    if usable.is_empty() { order } else { usable }
+}
+
+/// Which engine behind used and why; with two passes, what the other one found and the time
+/// each took (the pass not kept is the time the second engine cost).
+fn behind_note(
+    tried: &[Pass],
+    passes: &[(String, String)],
+    engine: &str,
+    facts: &Value,
+    name: &str,
+) -> String {
+    let timed = |pass: &Pass| format!("{} s", round(pass.seconds, 1));
+    let empty = facts["empty"].as_u64().unwrap_or(0);
+    if tried.len() <= 1 {
+        let other = if engine == "person" && empty > 0 {
+            " (engine:\"subject\" finds any subject)"
+        } else {
+            ""
+        };
+        let why = passes.first().map_or("", |(_, why)| why.as_str());
+        let why = match why.strip_suffix(" of the clip") {
+            Some(start) => format!("{start} of \"{name}\""),
+            None => why.to_string(),
+        };
+        return format!("behind used the {engine} engine{other}: {why}");
+    }
+    let (Some(other), Some(kept)) = (
+        tried.iter().find(|pass| pass.engine != engine),
+        tried.iter().find(|pass| pass.engine == engine),
+    ) else {
+        return String::new();
+    };
+    let found = if other.none {
+        format!("found no one in \"{name}\"")
+    } else {
+        format!(
+            "found {} in only {} of {} frames of \"{name}\"",
+            if other.engine == "person" {
+                "a person"
+            } else {
+                "a subject"
+            },
+            other.found,
+            other.frames
+        )
+    };
+    format!(
+        "the {} engine {found} ({}); behind kept the {engine} engine's cut-out ({})",
+        other.engine,
+        timed(other),
+        timed(kept)
+    )
+}
+
 /// `cut_out` (`cutOut`): makes or reuses the cut-out file, then adds the copy layer.
 pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Reached, String> {
     if op.get("engine").and_then(Value::as_str) == Some("color") {
@@ -1424,15 +1656,28 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         "outline" => Output::Outline,
         _ => Output::Subject,
     };
-    let cutout_id = op
-        .get("cutoutId")
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    // engine given and an older cut-out of this layer made with the other engine: this one takes
+    // its place, ID and (unless name is given) name, so every layer that points at it keeps working.
+    let replaced = replaced_cut_out(op, scene, layer, output);
+    let cutout_id = replaced
+        .as_ref()
+        .map(|old| old.id.clone())
+        .or_else(|| {
+            op.get("cutoutId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let cutout_name = op
         .get("cutoutName")
         .and_then(Value::as_str)
+        .filter(|_| replaced.is_none() || op.get("cutoutNamed") == Some(&json!(true)))
         .map(str::to_string)
+        .or_else(|| {
+            replaced
+                .as_ref()
+                .map(|old| old.name.chars().take(200).collect())
+        })
         .unwrap_or_else(|| format!("{}-{}", strip_extension(&name), output.name()));
     let reference = op.get("referenceId").and_then(Value::as_str);
     let behind = op.get("behindText") == Some(&json!(true));
@@ -1479,25 +1724,21 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     } else {
         asked
     };
-    let svc_for_helper = svc.clone();
-    let chosen = tokio::task::spawn_blocking(move || choose_engine(&svc_for_helper, &asked))
+    // behind with no engine or points of the agent's own: the clip's people scan (one small file,
+    // nothing decoded) and the engines on this computer order the engines to try.
+    let behind_auto = behind && op.get("engine").is_none() && pick.is_none();
+    let passes: Vec<(String, String)> = if behind_auto {
+        let svc_for_helper = svc.clone();
+        let (person, subject) = tokio::task::spawn_blocking(move || {
+            let here = |engine| cutout_helper(&svc_for_helper, "cut_out", engine).is_ok();
+            (here("person"), here("subject"))
+        })
         .await
         .map_err(|e| e.to_string())?;
-    let (helper_path, info, engine) = match chosen {
-        Ok(chosen) => chosen,
-        Err(e) if pick.is_some() => {
-            return Err(format!(
-                "points pick objects found by the subject engine: {e}"
-            ));
-        }
-        Err(e) => return fall_back(doc, op, &name, e),
+        behind_engines(&people_samples(&file), person, subject)
+    } else {
+        vec![(asked, String::new())]
     };
-    if pick.is_some() && !info.pick {
-        return Err(format!(
-            "cut_out: this kino-cutout helper (version {}, macOS {}) cannot pick objects with points; a newer kino.app carries one that can.",
-            info.version, info.mac_os
-        ));
-    }
 
     // grow, feather and a numeric openEdges are in the layer's own pixels; Vision's matte is at
     // the analysis size.
@@ -1566,131 +1807,181 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         .and_then(Value::as_u64)
         .map_or(OUTLINE_POINTS, |p| p as usize);
 
-    let _turn = ONE_AT_A_TIME.lock().await;
     let (bytes, modified) = file_stamp(&file);
-    let mut settings = json!({
-        "format": CUTOUT_FORMAT, "file": [media_id, bytes, modified.to_string()],
-        "helper": info.version, "macOS": info.mac_os.split('.').next(), "engine": engine,
-        "output": output.name(), "grow": px("grow"), "feather": px("feather"), "open": open_edges,
-        "refine": refine, "holes": holes, "edge": edge, "color": color, "invert": invert,
-        "name": made_name,
-    });
-    if output == Output::Outline {
-        // The shapes, not the stroke, are kept: color and width only style the layer.
-        settings["color"] = Value::Null;
-        settings["outline"] = json!([step, points]);
-    }
-    if let Some(pick) = &pick {
-        settings["pick"] = json!([pick.points, pick.exclude, pick.time]);
-    }
-    let key = cache_key(&settings);
-    let cache_dir = svc.config().data_dir.join("cache").join("cutout");
-    let saved_path = cache_dir.join(format!("{key}.json"));
-    let saved: Option<Value> = std::fs::read_to_string(&saved_path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok());
-    let known = saved.as_ref().and_then(|s| {
-        let id = s["mediaId"].as_str()?;
-        svc.media().read_record(id).ok().flatten()
-    });
-    let (facts, copy_record, cached) = match (saved, known) {
-        (Some(s), Some(r)) => (s, Some(r), true),
-        (Some(s), None) if output == Output::Outline && s["outline"].is_object() => (s, None, true),
-        _ => {
-            let work = svc
-                .config()
-                .data_dir
-                .join("cache")
-                .join(format!(".cutout-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-            let job = Job {
-                helper: helper_path,
-                source: file.clone(),
-                target: work.join(&made_name),
-                video,
-                size,
-                fps: if fps > 0.0 { fps.min(MAX_FPS) } else { 30.0 },
-                engine,
-                output,
-                grow: px("grow"),
-                feather: px("feather"),
-                open_edges,
-                crisp: edge == "crisp" || (edge == "auto" && video && looks_drawn(&file).await),
-                refine,
-                holes,
-                color: hex_color(&color),
-                invert,
-                step,
-                points,
-                pick,
-            };
-            let started = Instant::now();
-            let (made, job) = match on_blocking(job).await {
-                Ok(done) => done,
-                Err(e) => {
-                    let _ = std::fs::remove_dir_all(&work);
-                    return Err(e);
-                }
-            };
-            if made.frames == 0 {
-                let _ = std::fs::remove_dir_all(&work);
-                return Err(format!("\"{name}\" has no picture to cut out."));
+    let mut pick = pick;
+    // Each pass's engine, time and what it found (the behind note), and the cut-out kept.
+    let mut tried: Vec<Pass> = Vec::new();
+    let mut kept: Option<Kept> = None;
+    for (index, (asked, _)) in passes.iter().enumerate() {
+        let last = index + 1 == passes.len();
+        let began = Instant::now();
+        let svc_for_helper = svc.clone();
+        let asked = asked.clone();
+        let chosen = tokio::task::spawn_blocking(move || choose_engine(&svc_for_helper, &asked))
+            .await
+            .map_err(|e| e.to_string())?;
+        let (helper_path, info, engine) = match chosen {
+            Ok(chosen) => chosen,
+            Err(e) if pick.is_some() => {
+                return Err(format!(
+                    "points pick objects found by the subject engine: {e}"
+                ));
             }
-            if made.empty == made.frames {
-                let _ = std::fs::remove_dir_all(&work);
-                return no_subject(doc, op, scene, &name, engine, made.frames, video)
-                    .or_else(|e| fall_back(doc, op, &name, e));
-            }
-            let imported = if output == Output::Outline {
-                None
-            } else {
-                Some(
-                    crate::media_import::import_for_project(
-                        svc,
-                        &job.target,
-                        Some(&made_name),
-                        Some(doc.id.clone()),
-                    )
-                    .await,
-                )
-            };
-            let _ = std::fs::remove_dir_all(&work);
-            let imported = imported
-                .transpose()
-                .map_err(|e| e.to_string())?
-                .map(|i| i.record);
-            let mut facts = json!({
-                "format": CUTOUT_FORMAT, "mediaId": imported.as_ref().map(|r| r.id.clone()), "engine": engine,
-                "frames": made.frames, "empty": made.empty, "held": made.held, "blank": made.blank, "soft": made.soft,
-                "fps": job.fps, "boxes": made.boxes.iter().map(|(i, b, s)| json!([i, b, s])).collect::<Vec<_>>(),
-                "seconds": round(started.elapsed().as_secs_f64(), 1),
-                "credit": if engine == "subject" { "Apple Vision VNGenerateForegroundInstanceMaskRequest (macOS)" } else { "Apple Vision VNGeneratePersonSegmentationRequest (macOS)" },
-            });
-            if let Some(picked) = &made.picked {
-                facts["picked"] = picked.clone();
-            }
-            if output == Output::Outline {
-                let rounded = |points: &Vec<[f64; 2]>| {
-                    points
-                        .iter()
-                        .map(|[x, y]| [round(*x, 2), round(*y, 2)])
-                        .collect::<Vec<_>>()
-                };
-                facts["outline"] = json!({
-                    "width": made.outline_size.0, "height": made.outline_size.1, "step": step,
-                    "frames": made.outline.iter().map(|(i, p)| json!([i, p.as_ref().map(rounded)])).collect::<Vec<_>>(),
-                });
-            }
-            std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
-            let temp = cache_dir.join(format!(".{key}.tmp"));
-            if std::fs::write(&temp, format!("{facts}\n")).is_ok() {
-                let _ = std::fs::rename(&temp, &saved_path);
-            }
-            prune(&cache_dir, MAX_CACHED_CUTOUTS);
-            (facts, imported, false)
+            Err(e) => return fall_back(doc, op, &name, e),
+        };
+        if pick.is_some() && !info.pick {
+            return Err(format!(
+                "cut_out: this kino-cutout helper (version {}, macOS {}) cannot pick objects with points; a newer kino.app carries one that can.",
+                info.version, info.mac_os
+            ));
         }
+        let mut settings = json!({
+            "format": CUTOUT_FORMAT, "file": [media_id, bytes, modified.to_string()],
+            "helper": info.version, "macOS": info.mac_os.split('.').next(), "engine": engine,
+            "output": output.name(), "grow": px("grow"), "feather": px("feather"), "open": open_edges,
+            "refine": refine, "holes": holes, "edge": edge, "color": color, "invert": invert,
+            "name": made_name,
+        });
+        if output == Output::Outline {
+            // The shapes, not the stroke, are kept: color and width only style the layer.
+            settings["color"] = Value::Null;
+            settings["outline"] = json!([step, points]);
+        }
+        if let Some(pick) = &pick {
+            settings["pick"] = json!([pick.points, pick.exclude, pick.time]);
+        }
+        let key = cache_key(&settings);
+        let cache_dir = svc.config().data_dir.join("cache").join("cutout");
+        let saved_path = cache_dir.join(format!("{key}.json"));
+        let saved: Option<Value> = std::fs::read_to_string(&saved_path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok());
+        let known = saved.as_ref().and_then(|s| {
+            let id = s["mediaId"].as_str()?;
+            svc.media().read_record(id).ok().flatten()
+        });
+        let (facts, copy_record, cached) = match (saved, known) {
+            (Some(s), Some(r)) => (s, Some(r), true),
+            (Some(s), None) if output == Output::Outline && s["outline"].is_object() => {
+                (s, None, true)
+            }
+            _ => {
+                let job_fps = if fps > 0.0 { fps.min(MAX_FPS) } else { 30.0 };
+                let total = if video {
+                    let duration = record
+                        .as_ref()
+                        .and_then(|r| r.extra.get("duration"))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0);
+                    ((duration * job_fps).round() as usize).max(1)
+                } else {
+                    1
+                };
+                let plan = Plan {
+                    svc: svc.clone(),
+                    job: Job {
+                        helper: helper_path,
+                        source: file.clone(),
+                        target: PathBuf::new(),
+                        video,
+                        size,
+                        fps: job_fps,
+                        engine,
+                        output,
+                        grow: px("grow"),
+                        feather: px("feather"),
+                        open_edges,
+                        crisp: edge == "crisp",
+                        refine,
+                        holes,
+                        color: hex_color(&color),
+                        invert,
+                        step,
+                        points,
+                        pick: pick.take(),
+                        progress: Arc::new(AtomicUsize::new(0)),
+                    },
+                    check_drawn: edge == "auto" && video,
+                    project: doc.id.clone(),
+                    name: name.clone(),
+                    made_name: made_name.clone(),
+                    cache_dir: cache_dir.clone(),
+                    saved_path: saved_path.clone(),
+                    key: key.clone(),
+                };
+                match wait_for(start_or_join(total, plan)).await {
+                    Waited::Done(Outcome::Ready(facts, imported)) => {
+                        (facts, imported.map(|r| *r), false)
+                    }
+                    Waited::Done(Outcome::Empty(frames)) => {
+                        // This engine found no one: the next one tries (behind only), else it is
+                        // the answer below.
+                        tried.push(Pass {
+                            engine,
+                            seconds: began.elapsed().as_secs_f64(),
+                            found: 0,
+                            frames: frames as u64,
+                            none: true,
+                        });
+                        if !last {
+                            continue;
+                        }
+                        if kept.is_some() {
+                            break;
+                        }
+                        let looked: Vec<&str> = tried.iter().map(|p| p.engine).collect();
+                        return no_subject(doc, op, scene, &name, &looked, frames, video)
+                            .or_else(|e| fall_back(doc, op, &name, e));
+                    }
+                    Waited::Done(Outcome::Failed(e)) => return Err(e),
+                    Waited::Running(fraction, seconds) => {
+                        return Err(still_running(&name, fraction, seconds));
+                    }
+                }
+            }
+        };
+        let frames = facts["frames"].as_u64().unwrap_or(0);
+        let empty = facts["empty"].as_u64().unwrap_or(0);
+        tried.push(Pass {
+            engine,
+            seconds: began.elapsed().as_secs_f64(),
+            found: frames.saturating_sub(empty),
+            frames,
+            none: false,
+        });
+        let this = Kept {
+            facts,
+            record: copy_record,
+            cached,
+            engine,
+            empty,
+        };
+        // Mostly empty (over half the frames): the next engine may do better; keep the fuller one.
+        if !last && empty * 2 > frames {
+            if kept.as_ref().is_none_or(|k| empty < k.empty) {
+                kept = Some(this);
+            }
+            continue;
+        }
+        if kept.as_ref().is_some_and(|k| k.empty <= empty) {
+            break;
+        }
+        kept = Some(this);
+        break;
+    }
+    let Some(Kept {
+        facts,
+        record: copy_record,
+        cached,
+        engine,
+        ..
+    }) = kept
+    else {
+        return Err(format!("\"{name}\" has no picture to cut out."));
     };
-    drop(_turn);
+    // Which engine behind used and why, and with two passes what each found and the time each
+    // took (the pass not kept is the time the second engine cost).
+    let behind_note = behind_auto.then(|| behind_note(&tried, &passes, engine, &facts, &name));
 
     // An outline has no file: a path layer of its shapes takes the copy's place.
     let Some(copy_record) = copy_record else {
@@ -1720,15 +2011,29 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     };
 
     // A copy of the layer right above it, then its new file, name and look.
-    let chosen = HashMap::from([(layer_id.to_string(), cutout_id.clone())]);
+    let first_id = if replaced.is_some() {
+        uuid::Uuid::new_v4().to_string()
+    } else {
+        cutout_id.clone()
+    };
+    let chosen = HashMap::from([(layer_id.to_string(), first_id)]);
     let copied = duplicate_layers(doc, scene_id, &[layer_id.to_string()], Some(&chosen))
         .map_err(|e| e.to_string())?;
     let mut next = copied.document;
-    let copy_id = copied
+    let mut copy_id = copied
         .root_ids
         .first()
         .cloned()
         .ok_or("The layer could not be copied.")?;
+    // A cut-out made with the other engine gives way to this one: the new copy takes its place in
+    // the stack and its ID, so what points at it keeps working.
+    let mut kept_span = false;
+    if let Some(old) = &replaced
+        && let Some(kept) = take_place(&mut next, scene_id, &copy_id, &old.id, span.is_some())
+    {
+        kept_span = kept;
+        copy_id = old.id.clone();
+    }
     let fps_used = facts["fps"].as_f64().unwrap_or(30.0);
     let samples = shown_samples(&facts["boxes"], |index| {
         if video {
@@ -1829,6 +2134,18 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     if let Some((_, _, report)) = &subject {
         note.push_str(&format!("; {report}"));
     }
+    if let Some(old) = &replaced {
+        note.push_str(&format!(
+            "; replaced the cut-out \"{}\" made with the {} engine by this {engine} one (same place, ID and name{})",
+            old.name,
+            old.engine,
+            if kept_span {
+                ", and its own Show and Hide"
+            } else {
+                ""
+            }
+        ));
+    }
     // The copy lines up with the layer at every moment it shows; a span outside the layer's own
     // is named.
     if let Some(span) = span {
@@ -1857,6 +2174,9 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         } else {
             format!("; above \"{other}\"")
         });
+    }
+    if let Some(said) = behind_note.filter(|said| !said.is_empty()) {
+        note.push_str(&format!("; {said}"));
     }
     let soft = facts["soft"].as_f64().unwrap_or(0.0);
     if engine == "person" && soft > PERSON_SOFT {
@@ -1902,6 +2222,271 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         document: next,
         notes: vec![note],
     })
+}
+
+/// What one cut-out run needs, made in the background so an edit can answer before it is done.
+struct Plan {
+    svc: AgentService,
+    job: Job,
+    /// edge "auto" on a clip: crisp when the clip looks drawn (measured only when made).
+    check_drawn: bool,
+    project: String,
+    name: String,
+    made_name: String,
+    cache_dir: PathBuf,
+    saved_path: PathBuf,
+    key: String,
+}
+
+/// What a finished run gave: the kept facts and the library record of its file (none for an
+/// outline), a clip with no subject in any frame (its frame count), or the error to answer.
+#[derive(Clone)]
+enum Outcome {
+    Ready(Value, Option<Box<kino_store::MediaRecord>>),
+    Empty(usize),
+    Failed(String),
+}
+
+/// A cut-out being made: the frames done of about `total`, when it started (after any cut-out
+/// before it) and its outcome once finished.
+struct Running {
+    progress: Arc<AtomicUsize>,
+    total: usize,
+    began: OnceLock<Instant>,
+    finished: tokio::sync::watch::Receiver<Option<Outcome>>,
+}
+
+impl Running {
+    /// The share done and the seconds it has run (`job.progress()`).
+    fn progress(&self) -> (f64, f64) {
+        let fraction =
+            (self.progress.load(Ordering::Relaxed) as f64 / self.total.max(1) as f64).min(1.0);
+        let seconds = self.began.get().map_or(0.0, |t| t.elapsed().as_secs_f64());
+        (fraction, seconds)
+    }
+}
+
+/// The cut-outs being made, by their settings key: a resend while one runs joins it. An entry
+/// leaves when its run ends (its file and facts are then kept on disk), so this holds at most the
+/// runs queued behind ONE_AT_A_TIME.
+static RUNNING: LazyLock<std::sync::Mutex<HashMap<String, Arc<Running>>>> =
+    LazyLock::new(Default::default);
+
+/// How long an edit waits for a cut-out still being made (`waitSeconds`), and past that how
+/// long it waits for one whose progress says it is that close to done (`graceSeconds`).
+const WAIT_SECONDS: f64 = 50.0;
+const GRACE_SECONDS: f64 = 30.0;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests answer at once instead of waiting 50 s.
+    pub(crate) static NO_WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn wait_limits() -> (f64, f64) {
+    #[cfg(test)]
+    if NO_WAIT.with(std::cell::Cell::get) {
+        return (0.0, 0.0);
+    }
+    (WAIT_SECONDS, GRACE_SECONDS)
+}
+
+/// Starts the run in the background, or joins the one already making these settings.
+fn start_or_join(total: usize, plan: Plan) -> Arc<Running> {
+    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = running.get(&plan.key) {
+        return found.clone();
+    }
+    let (tell, finished) = tokio::sync::watch::channel(None);
+    let run = Arc::new(Running {
+        progress: plan.job.progress.clone(),
+        total,
+        began: OnceLock::new(),
+        finished,
+    });
+    running.insert(plan.key.clone(), run.clone());
+    let started = run.clone();
+    tokio::spawn(async move {
+        let _turn = ONE_AT_A_TIME.lock().await;
+        let _ = started.began.set(Instant::now());
+        let key = plan.key.clone();
+        let outcome = make(plan).await;
+        RUNNING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+        let _ = tell.send(Some(outcome));
+    });
+    run
+}
+
+enum Waited {
+    Done(Outcome),
+    /// Still being made: the share done and the seconds it has run.
+    Running(f64, f64),
+}
+
+/// Waits up to 50 s for the run, then up to 30 s more when it says it is that close to done.
+async fn wait_for(run: Arc<Running>) -> Waited {
+    let (wait, grace) = wait_limits();
+    let finished = |seconds: f64| {
+        let mut told = run.finished.clone();
+        async move {
+            let waited = tokio::time::timeout(
+                Duration::from_secs_f64(seconds),
+                told.wait_for(Option::is_some),
+            )
+            .await
+            .ok()?;
+            Some(match waited {
+                Ok(outcome) => outcome.clone().unwrap_or(Outcome::Failed(
+                    "The cut-out stopped before it was finished.".into(),
+                )),
+                Err(_) => Outcome::Failed("The cut-out stopped before it was finished.".into()),
+            })
+        }
+    };
+    if let Some(outcome) = finished(wait).await {
+        return Waited::Done(outcome);
+    }
+    let (fraction, seconds) = run.progress();
+    let more = if fraction > 0.02 {
+        seconds / fraction - seconds
+    } else {
+        f64::INFINITY
+    };
+    if grace > 0.0
+        && more <= grace
+        && let Some(outcome) = finished(grace).await
+    {
+        return Waited::Done(outcome);
+    }
+    let (fraction, seconds) = run.progress();
+    Waited::Running(fraction, seconds)
+}
+
+/// "about 20 seconds" under 90 s, else "about 3 minutes" (`roughly`).
+fn roughly(seconds: f64) -> String {
+    if seconds < 90.0 {
+        format!(
+            "about {} seconds",
+            ((seconds / 10.0).round() * 10.0).max(10.0)
+        )
+    } else {
+        format!("about {} minutes", (seconds / 60.0).round())
+    }
+}
+
+/// The answer while the cut-out is still being made (nothing was changed; it goes on).
+fn still_running(name: &str, fraction: f64, seconds: f64) -> String {
+    let left = (fraction > 0.02)
+        .then(|| seconds / fraction - seconds)
+        .filter(|left| *left != 0.0)
+        .map(roughly);
+    format!(
+        "the cut-out of \"{name}\" is still being made ({}% done{}); nothing was changed. Send the same edit again{}: the finished cut-out is kept, so it then answers at once.",
+        (fraction * 100.0).floor(),
+        left.as_ref()
+            .map_or(String::new(), |l| format!(", {l} left")),
+        left.as_ref()
+            .map_or(" in a minute".to_string(), |l| format!(" in {l}")),
+    )
+}
+
+/// One run: the matte, its file into the library and the facts kept under the settings key.
+async fn make(plan: Plan) -> Outcome {
+    match make_kept(plan).await {
+        Ok(outcome) => outcome,
+        Err(e) => Outcome::Failed(e),
+    }
+}
+
+async fn make_kept(plan: Plan) -> Result<Outcome, String> {
+    let Plan {
+        svc,
+        mut job,
+        check_drawn,
+        project,
+        name,
+        made_name,
+        cache_dir,
+        saved_path,
+        key,
+    } = plan;
+    let (engine, output, step) = (job.engine, job.output, job.step);
+    if check_drawn {
+        job.crisp = looks_drawn(&job.source).await;
+    }
+    let work = svc
+        .config()
+        .data_dir
+        .join("cache")
+        .join(format!(".cutout-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    job.target = work.join(&made_name);
+    let started = Instant::now();
+    let (made, job) = match on_blocking(job).await {
+        Ok(done) => done,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&work);
+            return Err(e);
+        }
+    };
+    if made.frames == 0 {
+        let _ = std::fs::remove_dir_all(&work);
+        return Err(format!("\"{name}\" has no picture to cut out."));
+    }
+    if made.empty == made.frames {
+        let _ = std::fs::remove_dir_all(&work);
+        return Ok(Outcome::Empty(made.frames));
+    }
+    let imported = if output == Output::Outline {
+        None
+    } else {
+        Some(
+            crate::media_import::import_for_project(
+                &svc,
+                &job.target,
+                Some(&made_name),
+                Some(project),
+            )
+            .await,
+        )
+    };
+    let _ = std::fs::remove_dir_all(&work);
+    let imported = imported
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .map(|i| i.record);
+    let mut facts = json!({
+        "format": CUTOUT_FORMAT, "mediaId": imported.as_ref().map(|r| r.id.clone()), "engine": engine,
+        "frames": made.frames, "empty": made.empty, "held": made.held, "blank": made.blank, "soft": made.soft,
+        "fps": job.fps, "boxes": made.boxes.iter().map(|(i, b, s)| json!([i, b, s])).collect::<Vec<_>>(),
+        "seconds": round(started.elapsed().as_secs_f64(), 1),
+        "credit": if engine == "subject" { "Apple Vision VNGenerateForegroundInstanceMaskRequest (macOS)" } else { "Apple Vision VNGeneratePersonSegmentationRequest (macOS)" },
+    });
+    if let Some(picked) = &made.picked {
+        facts["picked"] = picked.clone();
+    }
+    if output == Output::Outline {
+        let rounded = |points: &Vec<[f64; 2]>| {
+            points
+                .iter()
+                .map(|[x, y]| [round(*x, 2), round(*y, 2)])
+                .collect::<Vec<_>>()
+        };
+        facts["outline"] = json!({
+            "width": made.outline_size.0, "height": made.outline_size.1, "step": step,
+            "frames": made.outline.iter().map(|(i, p)| json!([i, p.as_ref().map(rounded)])).collect::<Vec<_>>(),
+        });
+    }
+    std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
+    let temp = cache_dir.join(format!(".{key}.tmp"));
+    if std::fs::write(&temp, format!("{facts}\n")).is_ok() {
+        let _ = std::fs::rename(&temp, &saved_path);
+    }
+    prune(&cache_dir, MAX_CACHED_CUTOUTS);
+    Ok(Outcome::Ready(facts, imported.map(Box::new)))
 }
 
 /// What an outline layer is made from.
@@ -2244,16 +2829,30 @@ fn no_subject(
     op: &Value,
     scene: &kino_schema::Scene,
     name: &str,
-    engine: &str,
+    tried: &[&str],
     frames: usize,
     video: bool,
 ) -> Result<Reached, String> {
+    let engine = tried.last().copied().unwrap_or("subject");
     let looked = if engine == "person" {
         "person"
     } else {
         "subject"
     };
     if op.get("behindText") == Some(&json!(true)) {
+        // Only the engines that ran are named ("auto" and "subject" both look for any subject).
+        let mut names: Vec<&str> = Vec::new();
+        for ran in tried {
+            let looked = if *ran == "person" {
+                "person"
+            } else {
+                "subject"
+            };
+            if !names.contains(&looked) {
+                names.push(looked);
+            }
+        }
+        let looked = names.join(" or ");
         let text = op
             .get("referenceId")
             .and_then(Value::as_str)
@@ -2493,5 +3092,47 @@ mod tests {
         );
         // Every sample found: no gaps.
         assert!(subject_gaps(&samples[..2]).is_none());
+    }
+
+    #[test]
+    fn behind_orders_engines_by_the_people_scan_as_the_original() {
+        let engines = |samples: &[Value], person: bool| -> Vec<String> {
+            behind_engines(samples, person, true)
+                .into_iter()
+                .map(|(engine, why)| format!("{engine}: {why}"))
+                .collect()
+        };
+        // No scan: the person engine, then the subject engine.
+        assert_eq!(
+            engines(&[], true),
+            [
+                "person: the clip has no people scan yet (a full check makes one)",
+                "subject: the person engine found no one"
+            ]
+        );
+        // One face in three samples: drawn, so only the subject engine.
+        let face = json!({ "faces": [{}] });
+        let blank = json!({ "people": [], "faces": [] });
+        assert_eq!(
+            engines(&[face.clone(), blank.clone(), blank], true),
+            ["subject: the people scan found a person or face in 1 of 3 samples of the clip"]
+        );
+        // People in most samples but no person engine here.
+        assert_eq!(
+            engines(&[face.clone(), face.clone()], false),
+            ["subject: the person engine is not available on this computer"]
+        );
+        let tried = [Pass {
+            engine: "person",
+            seconds: 1.0,
+            found: 0,
+            frames: 0,
+            none: false,
+        }];
+        let passes = behind_engines(&[face.clone(), face], true, true);
+        assert_eq!(
+            behind_note(&tried, &passes, "person", &json!({ "empty": 2 }), "Run"),
+            "behind used the person engine (engine:\"subject\" finds any subject): the people scan found a person or face in 2 of 2 samples of \"Run\""
+        );
     }
 }

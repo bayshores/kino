@@ -142,6 +142,7 @@ mod try_clips;
 pub mod types;
 mod versus_pairs;
 mod viewer;
+mod voice_cache;
 pub mod voice_lane;
 mod voice_op;
 
@@ -4282,18 +4283,131 @@ done
             "{}",
             picture.text
         );
+        // engine given and a cut-out of the same layer and output made with another engine (here
+        // marked "person"): the new one takes its place in the stack, its ID and its name.
+        let entry = svc.store().get_project(clips).await.expect("read");
+        let entry = entry.expect("project");
+        let mut marked = entry.document;
+        let layers = &mut marked.scenes[0].layers;
+        let at = layers.iter().position(|l| l.name == "Card-subject");
+        let at = at.expect("Card-subject");
+        let old_id = layers[at].id.clone();
+        layers[at]
+            .extra
+            .insert("cutoutEngine".into(), json!("person"));
+        let saved = svc
+            .store()
+            .update_project(clips, marked, entry.revision, Default::default())
+            .await;
+        saved.expect("marked person");
+        let swapped =
+            edit(json!([{ "op": "cut_out", "layer": "Card", "engine": "subject" }])).await;
+        assert!(
+            swapped.ok
+                && swapped.text.contains("replaced the cut-out \"Card-subject\" made with the person engine by this subject one (same place, ID and name)"),
+            "{}",
+            swapped.text
+        );
+        let entry = svc.store().get_project(clips).await.expect("read");
+        let layers = entry.expect("project").document.scenes[0].layers.clone();
+        let subjects = layers
+            .iter()
+            .filter(|l| l.extra.get("cutoutOutput") == Some(&json!("subject")))
+            .count();
+        let now = &layers[at];
+        assert_eq!(
+            (now.id.as_str(), now.name.as_str(), subjects),
+            (old_id.as_str(), "Card-subject", 1)
+        );
+        assert_eq!(now.extra.get("cutoutEngine"), Some(&json!("subject")));
         let clip = edit(json!([
             { "op": "cut_out", "layer": "Box", "behind": "Title" },
             { "op": "update_layer", "layer": "Box-subject", "properties": { "opacity": 0.9 } },
         ]))
         .await;
+        // behind with no engine: no people scan, so the person engine tries first and the
+        // subject engine's cut-out is kept.
         assert!(
-            clip.ok && clip.text.contains("box (subject).webm") && clip.text.contains("10 frames"),
+            clip.ok
+                && clip.text.contains("box (subject).webm")
+                && clip.text.contains("10 frames")
+                && clip
+                    .text
+                    .contains("; the person engine found no one in \"Box\" (")
+                && clip
+                    .text
+                    .contains("behind kept the subject engine's cut-out ("),
             "{}",
             clip.text
         );
         let again = edit(json!([{ "op": "cut_out", "layer": "Box", "name": "Box again" }])).await;
         assert!(again.ok && again.text.contains("cached"), "{}", again.text);
+        // Past the wait (none here, 50 s in the app) the edit answers that the cut-out is still
+        // being made and changes nothing; it goes on, so the same edit sent again gets it.
+        let grown = json!([{ "op": "cut_out", "layer": "Box", "grow": 1, "name": "Box grown" }]);
+        crate::cutout_op::NO_WAIT.with(|wait| wait.set(true));
+        let early = edit(grown.clone()).await;
+        crate::cutout_op::NO_WAIT.with(|wait| wait.set(false));
+        assert!(
+            !early.ok
+                && early.text.contains("the cut-out of \"Box\" is still being made (0% done); nothing was changed. Send the same edit again in a minute: the finished cut-out is kept, so it then answers at once."),
+            "{}",
+            early.text
+        );
+        let later = edit(grown).await;
+        assert!(
+            later.ok && later.text.contains("\"Box grown\" plays"),
+            "{}",
+            later.text
+        );
+        // A clip whose picture starts 0.3 s after its file (sound from 0): the cut-out holds its
+        // first picture 3 frames (at 10 fps) so it lines up with the clip (`leadPad`: 10 + 3).
+        let late = ws.dir.join("late.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:cl=mono",
+            ])
+            .args(["-itsoffset", "0.3", "-f", "lavfi", "-i"])
+            .arg("color=c=0x19285a:s=320x180:r=10:d=1")
+            .args([
+                "-map", "0:a", "-map", "1:v", "-vf", square, "-pix_fmt", "yuv420p",
+            ])
+            .args(["-c:a", "aac", "-t", "1.3"])
+            .arg(&late)
+            .status();
+        assert!(made.is_ok_and(|s| s.success()), "ffmpeg made late.mp4");
+        let import = json!({ "action": "import", "file": late, "project": clips });
+        let caller = CallerContext::for_channel("test");
+        let imported = svc.call(ToolVerb::Project, import, caller).await;
+        let late_src = imported.expect("import").data["media"]["src"].clone();
+        let late_cut = edit(json!([
+            { "op": "add_layer", "layerType": "video", "name": "Late",
+              "properties": { "src": late_src, "x": 0, "y": 360, "width": 640, "height": 360 } },
+            { "op": "cut_out", "layer": "Late" },
+        ]))
+        .await;
+        assert!(late_cut.ok, "{}", late_cut.text);
+        let entry = svc.store().get_project(clips).await.expect("read");
+        let late_doc = entry.expect("project").document;
+        let copy = late_doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Late-subject");
+        let (_, late_file) = crate::track_op::library_file(svc, copy.expect("Late-subject"))
+            .expect("the cut-out's file");
+        let counted = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0", "-count_frames"])
+            .args(["-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
+            .arg(&late_file)
+            .output()
+            .expect("ffprobe");
+        assert_eq!(String::from_utf8_lossy(&counted.stdout).trim(), "13");
         // points keep the object under them (followed through the clip); a point on the navy
         // background finds none, and points must be in % of the picture.
         let picked = edit(json!([
@@ -5217,6 +5331,19 @@ done
                     .find(|l| l.name == "Warm-background")
                     .expect("background layer");
                 assert_eq!(background.layer_type, kino_schema::LayerType::Audio);
+                // The same file again: the kept stems and the library file made from them are
+                // used, so the second layer plays the first one's voice file.
+                let again = edit(
+                    &clips,
+                    json!([{ "op": "add_layer", "layerType": "video", "name": "Warm2",
+                    "properties": { "src": warm_src, "x": 0, "y": 0, "width": 1920, "height": 1080 } },
+                    { "op": "isolate_voice", "layer": "Warm2", "engine": "rnnoise" }]),
+                )
+                .await;
+                assert!(again.ok && again.text.contains("\"cached\":true"), "{}", again.text);
+                let again_doc = doc_of(clips.clone()).await;
+                let warm2 = again_doc.scenes[0].layers.iter().find(|l| l.name == "Warm2");
+                assert_eq!(warm2.map(|l| l.src.as_str()), Some(warm_layer.src.as_str()));
             }
             })
             .await;

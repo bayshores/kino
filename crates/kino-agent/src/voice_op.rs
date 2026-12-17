@@ -10,7 +10,8 @@
 //! engines get it); the background keeps the source's channels (original minus voice). FFmpeg
 //! jobs run one after another. A video keeps its picture (copied as it is): only its sound track
 //! is new. keep "both" also adds an audio layer that plays the background, right above the layer.
-//! Each call makes the stems again (the original also kept a stem cache), so `cached` is false.
+//! The stems are kept in the stem cache (`voice_cache.rs`), and the library file made from each
+//! is reused while it is still there; `cached` says both were.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -287,6 +288,8 @@ struct AppleHelper {
     tools: FfmpegPipeConfig,
     work: PathBuf,
     runtime: tokio::runtime::Handle,
+    /// The mode and macOS kino-voice reported on its last run (`isolate.mjs runApple` variant).
+    ran: std::sync::Mutex<Option<(String, String)>>,
 }
 
 impl AppleVoiceIsolator for AppleHelper {
@@ -312,7 +315,8 @@ impl AppleVoiceIsolator for AppleHelper {
             .ok_or_else(|| MlError::ToolUnavailable("kino-voice was not found.".into()))?;
         let (input, output) = (self.work.join("input.wav"), self.work.join("raw.wav"));
         write_wav(&input, samples).map_err(MlError::Ml)?;
-        self.runtime
+        let result = self
+            .runtime
             .block_on(VoiceHelper::new(binary).isolate(
                 &input,
                 &output,
@@ -320,6 +324,9 @@ impl AppleVoiceIsolator for AppleHelper {
                 None,
             ))
             .map_err(|e| MlError::Ml(format!("Apple voice isolation could not run: {e}")))?;
+        if let Ok(mut ran) = self.ran.lock() {
+            *ran = Some((result.mode, result.mac_os));
+        }
         let voice = decode(&self.tools, &output, VOICE_SAMPLE_RATE, None).map_err(MlError::Ml);
         let _ = std::fs::remove_file(&input);
         let _ = std::fs::remove_file(&output);
@@ -334,6 +341,73 @@ struct Stems {
     note: Option<String>,
     voice: PathBuf,
     background: PathBuf,
+    /// The stem cache folder they are in.
+    folder: PathBuf,
+    /// True when they were already in the cache.
+    cached: bool,
+}
+
+/// What made an engine's stems, for the cache key (`isolate.mjs isolateWith` engineId). Apple's
+/// audio unit can change with macOS, so a new Darwin version makes new stems. The native RNNoise
+/// is nnnoiseless, not FFmpeg's arnndn with std.rnnn, so its stems are kept apart.
+fn engine_id(engine: VoiceIsolationEngine) -> String {
+    match engine {
+        VoiceIsolationEngine::Dpdfnet => format!("{}@{}", DPDFNET_MODEL.file, DPDFNET_MODEL.sha256),
+        VoiceIsolationEngine::Apple => {
+            format!("kino-voice high-quality darwin {}", darwin_major())
+        }
+        _ => RNNOISE_VARIANT.to_string(),
+    }
+}
+
+/// The native RNNoise (`nnnoiseless` 0.5.2): its engine id and engine-lags.json variant.
+const RNNOISE_VARIANT: &str = "nnnoiseless@0.5.2";
+
+/// The Darwin kernel's major version (`os.release().split(".")[0]`).
+fn darwin_major() -> String {
+    // SAFETY: uname fills a zeroed utsname; its release field is a NUL-terminated C string.
+    let release = unsafe {
+        let mut name: libc::utsname = std::mem::zeroed();
+        if libc::uname(&mut name) != 0 {
+            return "0".into();
+        }
+        std::ffi::CStr::from_ptr(name.release.as_ptr())
+            .to_string_lossy()
+            .to_string()
+    };
+    release.split('.').next().unwrap_or("0").to_string()
+}
+
+/// The stem.json written beside the stems (`isolate.mjs` stem).
+#[allow(clippy::too_many_arguments)]
+fn stem_record(
+    engine: &str,
+    details: Option<(String, String)>,
+    amount: f64,
+    frames: usize,
+    file: &Path,
+    source_sha256: &str,
+    channels: u32,
+    alignment: (usize, bool, f64),
+) -> Value {
+    let credit = match engine {
+        "dpdfnet" => "DPDFNet by Ceva (Apache-2.0) through ONNX Runtime (MIT)",
+        "apple" => "Apple AUSoundIsolation (macOS)",
+        _ => "RNNoise by Xiph.Org and Mozilla (BSD-3-Clause) through nnnoiseless (BSD-3-Clause)",
+    };
+    let (lag, measured, strength) = alignment;
+    json!({
+        "format": crate::voice_cache::STEM_FORMAT, "engine": engine,
+        "engineDetails": details.map(|(mode, mac_os)| json!({ "mode": mode, "macOS": mac_os })),
+        "amount": amount, "sampleRate": VOICE_SAMPLE_RATE,
+        "duration": frames as f64 / VOICE_SAMPLE_RATE as f64,
+        "source": { "name": file.file_name().unwrap_or_default().to_string_lossy(), "sha256": source_sha256 },
+        "voice": { "file": "voice.flac", "channels": 1 },
+        "background": { "file": "background.flac", "channels": channels },
+        "alignment": { "lag": lag, "measured": measured, "strength": (strength * 1000.0).round() / 1000.0 },
+        "createdAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "credit": credit,
+    })
 }
 
 /// What to say when `engine` cannot run here (`voice-operation.mjs nextStep`).
@@ -363,7 +437,9 @@ fn refusal(engine: &str, said: String, code: &str, engines: &[EngineAvailability
     format!("{said}. {next}")
 }
 
-/// Splits `file`'s sound with `engine` into voice.flac and background.flac in `work`.
+/// Splits `file`'s sound with `engine` into voice.flac and background.flac in the stem cache
+/// `cache` (`isolate.mjs isolateVoice`): an engine's finished folder for this file and amount is
+/// used as it is; otherwise the stems are made in a `.work-` folder renamed into place last.
 #[allow(clippy::too_many_arguments)]
 fn make_stems(
     svc_data: &Path,
@@ -372,20 +448,57 @@ fn make_stems(
     channels: u32,
     engine: &str,
     amount: f64,
-    work: &Path,
+    cache: &Path,
     runtime: tokio::runtime::Handle,
 ) -> Result<Stems, String> {
-    let apple = AppleHelper {
+    std::fs::create_dir_all(cache)
+        .map_err(|e| format!("The voice stem folder could not be made: {e}"))?;
+    let source_sha256 = crate::voice_cache::file_sha256(file)?;
+    let work = cache.join(format!(".work-{}", uuid::Uuid::new_v4().simple()));
+    let apple = Arc::new(AppleHelper {
         binary: HelperDiscovery::for_current_process(None).resolve(HelperKind::Voice),
         tools: tools.clone(),
-        work: work.to_path_buf(),
+        work: work.clone(),
         runtime,
-    };
+        ran: std::sync::Mutex::new(None),
+    });
     let isolator = VoiceIsolator::new()
         .with_model_dir(svc_data.join("models"))
-        .with_apple_isolator(Arc::new(apple));
+        .with_apple_isolator(apple.clone());
     let engines = isolator.available_engines();
-    let samples = decode(tools, file, VOICE_SAMPLE_RATE, Some(&mono_mix(channels)))?;
+    let made = run_engines(
+        &isolator,
+        &engines,
+        &apple,
+        tools,
+        file,
+        channels,
+        engine,
+        amount,
+        cache,
+        &source_sha256,
+        &work,
+    );
+    let _ = std::fs::remove_dir_all(&work);
+    made
+}
+
+/// The engines in `engine`'s order (one, or "auto"'s three) until one gives stems.
+#[allow(clippy::too_many_arguments)]
+fn run_engines(
+    isolator: &VoiceIsolator,
+    engines: &[EngineAvailability],
+    apple: &AppleHelper,
+    tools: &FfmpegPipeConfig,
+    file: &Path,
+    channels: u32,
+    engine: &str,
+    amount: f64,
+    cache: &Path,
+    source_sha256: &str,
+    work: &Path,
+) -> Result<Stems, String> {
+    let mut samples: Option<Vec<f32>> = None;
     let candidates: &[VoiceIsolationEngine] = match engine {
         "dpdfnet" => &[VoiceIsolationEngine::Dpdfnet],
         "apple" => &[VoiceIsolationEngine::Apple],
@@ -423,18 +536,77 @@ fn make_stems(
                 reason
             };
             if engine != "auto" {
-                return Err(refusal(engine, reason, code, &engines));
+                return Err(refusal(engine, reason, code, engines));
             }
             skipped.push(format!("{name}: {}.", reason.trim_end_matches('.')));
             continue;
         }
+        let note = || (!skipped.is_empty()).then(|| format!("Skipped {}", skipped.join(" ")));
+        let key = crate::voice_cache::stem_key(source_sha256, name, &engine_id(candidate), amount);
+        let folder = cache.join(&key);
+        if let Some(hit) = crate::voice_cache::cached(&folder) {
+            return Ok(Stems {
+                engine: name,
+                note: note(),
+                voice: hit.voice,
+                background: hit.background,
+                folder,
+                cached: true,
+            });
+        }
+        if samples.is_none() {
+            samples = Some(decode(
+                tools,
+                file,
+                VOICE_SAMPLE_RATE,
+                Some(&mono_mix(channels)),
+            )?);
+        }
+        let samples = samples.as_deref().unwrap_or_default();
+        if samples.is_empty() {
+            return Err(format!(
+                "{} has no sound to isolate.",
+                file.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
+        std::fs::create_dir_all(work)
+            .map_err(|e| format!("A work folder could not be made: {e}"))?;
         let options = VoiceIsolationOptions {
             engine: candidate,
             amount: amount as f32,
             ..Default::default()
         };
-        match isolator.isolate_48khz_mono(&samples, &options, &cancel, None) {
-            Ok(result) => {
+        match isolator.isolate_48khz_mono(samples, &options, &cancel, None) {
+            Ok(mut result) => {
+                // A silent output has nothing to measure, so the delay last measured for this
+                // engine on this computer is used instead (engine-lags.json; the native engines
+                // are not late by default, nnnoiseless included).
+                let ran = apple.ran.lock().ok().and_then(|r| r.clone());
+                let variant = match candidate {
+                    VoiceIsolationEngine::Dpdfnet => {
+                        format!("{}@{}", DPDFNET_MODEL.file, &DPDFNET_MODEL.sha256[..12])
+                    }
+                    VoiceIsolationEngine::Apple => ran
+                        .clone()
+                        .map_or_else(String::new, |(mode, mac_os)| format!("{mode} {mac_os}")),
+                    _ => RNNOISE_VARIANT.to_string(),
+                };
+                let lag_key = format!("{name} {variant}");
+                let measured = result.unaligned.is_none();
+                let lag = if measured {
+                    crate::voice_cache::remember_lag(cache, &lag_key, result.lag_samples);
+                    result.lag_samples
+                } else {
+                    let lags = crate::voice_cache::remembered_lags(cache);
+                    let lag = lags.get(&lag_key).and_then(Value::as_u64).unwrap_or(0) as usize;
+                    if lag > 0
+                        && let Some(raw) = result.unaligned.take()
+                    {
+                        result.voice =
+                            kino_ml::voice::mix_stems(samples, &raw, lag, amount as f32).0;
+                    }
+                    lag
+                };
                 let (voice_raw, voice, background) = (
                     work.join("voice.raw"),
                     work.join("voice.flac"),
@@ -470,17 +642,33 @@ fn make_stems(
                 }
                 run(&tools.ffmpeg_path, &args)?;
                 let _ = std::fs::remove_file(&voice_raw);
+                let details = (candidate == VoiceIsolationEngine::Apple)
+                    .then_some(ran)
+                    .flatten();
+                let stem = stem_record(
+                    name,
+                    details,
+                    amount,
+                    frames,
+                    file,
+                    source_sha256,
+                    channels,
+                    (lag, measured, result.lag_strength),
+                );
+                let kept = crate::voice_cache::finish(work, &folder, &stem)?;
                 return Ok(Stems {
                     engine: name,
-                    note: (!skipped.is_empty()).then(|| format!("Skipped {}", skipped.join(" "))),
-                    voice,
-                    background,
+                    note: note(),
+                    voice: kept.voice,
+                    background: kept.background,
+                    folder,
+                    cached: false,
                 });
             }
             Err(error) => {
                 let said = ml_message(&error);
                 if engine != "auto" {
-                    return Err(refusal(engine, said, "failed", &engines));
+                    return Err(refusal(engine, said, "failed", engines));
                 }
                 skipped.push(format!("{name}: {}.", said.trim_end_matches('.')));
                 last = Some(said);
@@ -678,8 +866,9 @@ pub async fn apply(
     // The heavy part (decode, engine, FFmpeg) runs off the async threads, one job at a time.
     let tools = FfmpegPipeConfig::default();
     let data_dir = svc.config().data_dir.clone();
-    let work = std::env::temp_dir().join(format!("kino-voice-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&work).map_err(|e| format!("A work folder could not be made: {e}"))?;
+    let cache = data_dir.join("voice");
+    let work = cache.join(format!(".media-{}", uuid::Uuid::new_v4().simple()));
+    let library = svc.media().clone();
     let own = match mime.as_str() {
         "video/mp4" => "mp4",
         "video/webm" => "webm",
@@ -711,16 +900,45 @@ pub async fn apply(
             ));
         };
         let stems = make_stems(
-            &data_dir, &tools, &job_file, channels, engine, amount, &work, runtime,
+            &data_dir, &tools, &job_file, channels, engine, amount, &cache, runtime,
         )?;
+        if !stems.cached {
+            crate::voice_cache::prune(
+                &cache,
+                &stems.folder,
+                crate::voice_cache::STEM_CACHE_ENTRIES,
+                crate::voice_cache::STEM_CACHE_BYTES,
+            );
+        }
+        // The library file made from a stem in this form before is used while it is still in
+        // the library (media.json, `media.mjs output`).
+        let slots = crate::voice_cache::media_slots(&stems.folder);
         let mut outputs = Vec::new();
         for (stem, form) in &wanted {
+            let reused = slots
+                .get(&format!("{stem}.{form}"))
+                .and_then(Value::as_str)
+                .filter(|id| library.media_path(id).is_file())
+                .and_then(|id| {
+                    library
+                        .read_record(id)
+                        .ok()
+                        .flatten()
+                        .filter(|r| r.id == id)
+                });
+            if let Some(record) = reused {
+                outputs.push((*stem, *form, Output::Reused(Box::new(record))));
+                continue;
+            }
             let path = if *stem == "voice" {
                 &stems.voice
             } else {
                 &stems.background
             };
-            outputs.push((*stem, *form, stem_file(&tools, &job_file, path, form, lead, &work)?));
+            std::fs::create_dir_all(&work)
+                .map_err(|e| format!("A work folder could not be made: {e}"))?;
+            let made = stem_file(&tools, &job_file, path, form, lead, &work)?;
+            outputs.push((*stem, *form, Output::Made(made)));
         }
         let measured = ends.map_or_else(
             || stem_levels_line(&[], &[], LEVEL_RATE as f64, 0.0, 0.0),
@@ -733,7 +951,13 @@ pub async fn apply(
                 }
             },
         );
-        Ok((stems.engine, stems.note, outputs, measured))
+        Ok((
+            stems.engine,
+            stems.note,
+            outputs,
+            measured,
+            (stems.folder, stems.cached),
+        ))
     })
     .await
     .map_err(|e| format!("isolate_voice stopped: {e}"));
@@ -744,10 +968,19 @@ pub async fn apply(
             return Err(e);
         }
     };
-    let (engine_used, engine_note, outputs, measured) = made;
+    let (engine_used, engine_note, outputs, measured, (folder, stems_cached)) = made;
     let base = media_base_name(&name);
     let mut records = Vec::new();
-    for (stem, form, path) in outputs {
+    let mut made_any = false;
+    for (stem, form, output) in outputs {
+        let path = match output {
+            Output::Reused(record) => {
+                records.push((stem, *record));
+                continue;
+            }
+            Output::Made(path) => path,
+        };
+        made_any = true;
         let label = format!("{base} ({stem}).{form}");
         let imported = Box::pin(crate::media_import::import_for_project(
             svc,
@@ -757,7 +990,14 @@ pub async fn apply(
         ))
         .await;
         match imported {
-            Ok(imported) => records.push((stem, imported.record)),
+            Ok(imported) => {
+                crate::voice_cache::remember_media(
+                    &folder,
+                    &format!("{stem}.{form}"),
+                    &imported.record.id,
+                );
+                records.push((stem, imported.record));
+            }
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&work);
                 return Err(format!(
@@ -774,6 +1014,7 @@ pub async fn apply(
         keep,
         records,
         started,
+        cached: stems_cached && !made_any,
     };
     // The document work (replace_media, the background layer) runs on its own thread: reading a
     // layer back from JSON takes a deep stack in debug builds, and the edit call is already deep.
@@ -793,6 +1034,14 @@ struct Made {
     keep: &'static str,
     records: Vec<(&'static str, kino_store::MediaRecord)>,
     started: Instant,
+    /// The stems and every library file were already made (`media.mjs make` cached).
+    cached: bool,
+}
+
+/// A library file for one stem: one made before and still there, or a new file to import.
+enum Output {
+    Reused(Box<kino_store::MediaRecord>),
+    Made(PathBuf),
 }
 
 /// Points the layer at the kept stem, adds the background layer for keep "both", and writes the
@@ -811,6 +1060,7 @@ fn point_at_stems(
         keep,
         records,
         started,
+        cached,
     } = made;
     let scene = doc
         .scenes
@@ -928,7 +1178,7 @@ fn point_at_stems(
         }
     }
     let seconds = round1(started.elapsed().as_secs_f64());
-    let mut voice = json!({ "engine": engine_used, "seconds": seconds, "cached": false, "keep": keep, "measured": measured });
+    let mut voice = json!({ "engine": engine_used, "seconds": seconds, "cached": cached, "keep": keep, "measured": measured });
     if !notes.is_empty() {
         voice["note"] = json!(notes.join("; "));
     }
@@ -962,5 +1212,54 @@ mod tests {
         );
         assert_eq!(background_name("Talk.MP4"), "Talk-background");
         assert_eq!(media_base_name("Interview.mp4"), "Interview");
+    }
+
+    #[test]
+    fn the_stem_cache_keys_keeps_and_drops_folders_as_the_original() {
+        use crate::voice_cache::*;
+        // The original's key: sha256 of JSON.stringify({format, source, engine, engineId,
+        // amount}), first 32 hex (values from node's crypto on the same text).
+        let sha = "ab".repeat(32);
+        assert_eq!(
+            stem_key(&sha, "rnnoise", "nnnoiseless@0.5.2", 0.75),
+            "727a6c861d9169ea6be29f8ca9ca3cd0"
+        );
+        assert_eq!(
+            stem_key(&sha, "apple", "kino-voice high-quality darwin 25", 1.0),
+            "23bca78a18709add7ef35c6bf984276b"
+        );
+        let cache = std::env::temp_dir().join(format!("kino-stems-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&cache).expect("cache");
+        // A work folder is found only once stem.json is in and it is renamed into place.
+        let make = |key: &str, bytes: usize| {
+            let work = cache.join(format!(".work-{key}"));
+            std::fs::create_dir_all(&work).expect("work");
+            std::fs::write(work.join("voice.flac"), vec![0u8; bytes]).expect("voice");
+            std::fs::write(work.join("background.flac"), vec![0u8; bytes]).expect("bg");
+            assert!(cached(&work).is_none());
+            finish(&work, &cache.join(key), &json!({ "format": 1 })).expect("kept");
+            assert!(!work.exists() && cached(&cache.join(key)).is_some());
+        };
+        make("a", 10);
+        make("b", 10);
+        remember_media(&cache.join("a"), "voice.mp4", "id-1.mp4");
+        remember_media(&cache.join("a"), "background.m4a", "id-2.m4a");
+        assert_eq!(media_slots(&cache.join("a"))["voice.mp4"], "id-1.mp4");
+        assert_eq!(media_slots(&cache.join("a")).len(), 2);
+        // Lags are remembered per engine and variant.
+        remember_lag(&cache, "rnnoise nnnoiseless@0.5.2", 3);
+        assert_eq!(remembered_lags(&cache)["rnnoise nnnoiseless@0.5.2"], 3);
+        // The least recently used folder goes first: "a" is used again, so "b" goes.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(cached(&cache.join("a")).is_some());
+        make("c", 10);
+        prune(&cache, &cache.join("c"), 2, u64::MAX);
+        assert!(cache.join("a").is_dir() && !cache.join("b").exists());
+        // The byte limit drops the rest but never the folder just made; a fresh work folder stays.
+        std::fs::create_dir_all(cache.join(".work-busy")).expect("busy");
+        prune(&cache, &cache.join("c"), 10, 30);
+        assert!(!cache.join("a").exists() && cache.join("c").is_dir());
+        assert!(cache.join(".work-busy").is_dir());
+        let _ = std::fs::remove_dir_all(&cache);
     }
 }
