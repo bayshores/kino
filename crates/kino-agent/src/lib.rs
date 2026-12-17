@@ -45,6 +45,7 @@ mod footage_events;
 mod footage_finder;
 mod footage_measure;
 mod footage_scans;
+mod footage_take;
 pub mod frame_op;
 mod frame_shot_op;
 mod glyph_fallback;
@@ -8649,7 +8650,7 @@ done
         let log = ws.dir.join("yt-dlp.log");
         let stub = ws.dir.join("bin").join("yt-dlp");
         let script = format!(
-            "#!/bin/sh\necho \"$@\" >> '{log}'\nfor a in \"$@\"; do\n  if [ \"$a\" = --flat-playlist ]; then cat '{results}'; exit 0; fi\n  if [ \"$a\" = -j ]; then cat '{probed}'; exit 0; fi\ndone\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = -o ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\ncp '{clip}' \"$(dirname \"$out\")/scan.0.mp4\"\n",
+            "#!/bin/sh\necho \"$@\" >> '{log}'\nfor a in \"$@\"; do\n  if [ \"$a\" = --flat-playlist ]; then cat '{results}'; exit 0; fi\n  if [ \"$a\" = -j ]; then cat '{probed}'; exit 0; fi\ndone\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = -o ]; then out=\"$a\"; fi\n  if [ \"$prev\" = --download-sections ]; then sec=\"$a\"; fi\n  prev=\"$a\"\ndone\ncase \"$out\" in *take.*) s=\"${{sec#\\*}}\"; cp '{clip}' \"$(dirname \"$out\")/take.${{s%%-*}}.mp4\"; exit 0;; esac\ncp '{clip}' \"$(dirname \"$out\")/scan.0.mp4\"\n",
             log = log.display(),
             results = results.display(),
             probed = probed.display(),
@@ -8731,6 +8732,84 @@ done
                 "{}",
                 again.text
             );
+
+            // The scan's next imports its best clean shots; the import downloads the shot's
+            // stretch at 1080p at most and keeps the credit and F code with the clip.
+            assert!(
+                scanned.next.as_deref().is_some_and(|next| next.starts_with(
+                    "project {\"action\":\"import\",\"file\":\"F3\",\"options\":{\"shots\":["
+                )),
+                "{:?}",
+                scanned.next
+            );
+            let first = shots[0]["n"].clone();
+            let import = async || {
+                Box::pin(svc.call(
+                    ToolVerb::Project,
+                    json!({ "project": pid, "action": "import", "file": "F3",
+                        "options": { "shots": [first.clone()] } }),
+                    CallerContext::for_channel("test"),
+                ))
+                .await
+                .expect("import")
+            };
+            let imported = import().await;
+            assert!(
+                imported
+                    .text
+                    .starts_with("Imported 1 clip of F3 \"Show fight scene raw 4K\" (")
+                    && imported.text.contains(
+                        "\ncredit kept with each file: \"Show fight scene raw 4K\" by Small Fan (https://www.youtube.com/watch?v=vidAAAAAAA1)"
+                    ),
+                "{}",
+                imported.text
+            );
+            let asked = std::fs::read_to_string(&log).expect("log");
+            assert!(
+                asked.contains("-S res:1080")
+                    && asked.contains("bv*[height<=1080]+ba/b[height<=1080]"),
+                "{asked}"
+            );
+            let id = imported.data["media"][0]["id"].as_str().expect("media id");
+            let record = svc
+                .media()
+                .read_all_records()
+                .expect("records")
+                .into_iter()
+                .find(|r| r.id == id)
+                .expect("record");
+            assert_eq!(record.extra["footage"]["candidate"], "clip:yt-vidAAAAAAA1");
+            assert_eq!(record.extra["footage"]["shot"], first);
+            assert_eq!(record.extra["credit"]["title"], "Show fight scene raw 4K");
+            let state = svc.agent_state().read(&pid).await.expect("state");
+            let entry = &state.extra["footage"]["candidates"]
+                .as_array()
+                .expect("candidates")
+                .iter()
+                .find(|c| c["code"] == "F3")
+                .expect("F3")["imported"];
+            assert!(
+                entry["seconds"].as_f64().is_some_and(|s| s > 0.0),
+                "{entry}"
+            );
+            // The same shot again is the clip already cut: nothing is downloaded twice.
+            let again = import().await;
+            assert!(
+                again
+                    .text
+                    .contains("; all already on this computer: reused, nothing downloaded:"),
+                "{}",
+                again.text
+            );
+            // Only scanned footage imports.
+            let unscanned = Box::pin(svc.call(
+                ToolVerb::Project,
+                json!({ "project": pid, "action": "import", "file": "F1.2" }),
+                CallerContext::for_channel("test"),
+            ))
+            .await
+            .expect("unscanned");
+            assert_eq!(unscanned.error_code.as_deref(), Some("not_ready"));
         }
         let noted = call(json!({ "topic": "footage",
             "note": { "id": "F2", "verdict": "no", "why": "text over every shot" } }))

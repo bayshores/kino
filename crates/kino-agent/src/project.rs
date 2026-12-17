@@ -650,6 +650,10 @@ async fn import_media(
     file: &str,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
+    // Found footage: F1 or F1.37 (with options {shots} or from/to), or clip:yt-<id>.
+    if crate::footage_take::is_footage_file(file) {
+        return crate::footage_take::import(svc, input, file, caller).await;
+    }
     // A built-in library sound or track (sfx:<id>, music:<id>): downloaded once, kept with its credit.
     if crate::sound_library::is_library_id(file) {
         let Some(catalog) = crate::sound_library::load_catalog(svc) else {

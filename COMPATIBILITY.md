@@ -1406,9 +1406,14 @@ How to read it:
   `scan` downloads the picked stretches at 360p (one job at a time, waits 50 s, joinable), finds,
   measures and ranks the shots without an image model and saves the scan in the original's v5
   shape; `note`, `want` and the list follow (`kino-agent/src/footage_finder.rs`). Evidence:
-  `footage_finder_searches_scans_and_lists_youtube_videos` (stub yt-dlp, a generated clip). Gaps:
-  no `project import F1` (its next names the next scan instead), captions, scan:"all", the image
-  model's match and contact sheet.
+  `footage_finder_searches_scans_and_lists_youtube_videos` (stub yt-dlp, a generated clip). The
+  scan's next is `project import file:"F1" options.shots` (its 6 best clean shots); the import
+  (`footage_take.rs`) checks the original's limits (scanned only, 60 s stretch, 5 min a call, 15 min
+  a project), downloads the joined stretches at 1080p at most, cuts each shot at FFmpeg's scene cut
+  within 0.5 s to H.264, keeps `footage` and `credit` on each record, reuses clips already cut, runs
+  one at a time (waits 60 s, joinable) and is refused offline; another project's F code and
+  `clip:yt-<id>` of a saved scan join. Gaps: captions and whisper lines of imported clips, scan:"all",
+  filter and sort, persistent marks, the search cache, the image model's match and contact sheet.
 - **Shots across every found video** (`library footage scan:"all"`): Stub-verified. One call filters
   every scanned video's saved shots (face, figure, scale), counts matches per video, names videos
   that never read a key, and each scan answer (plus scan:"all" and look board page 1) says how many

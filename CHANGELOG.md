@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native `project {action:"import", file:"F1", options:{shots}}` imports scanned shots of a found video as the original: the joined stretches download at 1080p at most, each shot is cut exactly to H.264 and keeps its credit and F code, clips already cut are reused, and the scan's next names this import again.
 - The native footage finder searches YouTube (`library {topic:"footage", search, source:"youtube"}`) with the original's filters, ranking and F codes, scans a found video's best stretches at 360p in the background and saves the ranked shots as the original's scans, which the cue rows and the variety line read; `note`, `want` and the list follow. Importing a scanned shot is not native yet.
 - Native keep_line caps a lifted line's peak under the -1 dBFS limiter ceiling and says so on its receipt, an edit that moves a shot prints the `variety:` line when the edit is narrow, the final render refuses references saved after the first build of a briefed video (with a ready waiver call), and check makes a picked deck variant's deal the project's deck, as the original.
 - Native edits that set or change a text face say whether it is loaded (`font: ... loaded from kino's font catalog`, or `not loaded: drawn in ... now` with the call that loads it) and set a face kino can fetch at once, as the original; native `look {mode:"review"}` rows carry the person's viewing log and the answer ends with the returns, bare-background and made lines.

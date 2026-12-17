@@ -3,8 +3,8 @@
 //! (kept in the project's agent state as `footage.candidates`, each with its F code), and
 //! `library {topic:"footage", scan:"F1"}` downloads the stretches worth looking at in 360p,
 //! finds their shots, measures them and saves the ranked scan (`footage_scans::keep_scan`), which
-//! the cue and variety lines read back. Importing a scanned shot (`project import file:"F1"`) is
-//! not ported yet. `note` keeps a verdict on a video, and the
+//! the cue and variety lines read back; its answer's next imports the best clean shots
+//! (`project import file:"F1"`, footage_take.rs). `note` keeps a verdict on a video, and the
 //! topic with no search lists the project's found videos.
 //!
 //! The scan runs in the background, one at a time (YouTube downloads share `ref_fetch::job_lock`;
@@ -37,7 +37,7 @@ const FOOTAGE_KEPT: usize = 24;
 /// How long a scan call waits before it answers with the scan's progress.
 const FOOTAGE_WAIT: Duration = Duration::from_secs(50);
 /// How long a finished scan's answer stays for the repeated call.
-const RESULT_KEEP: Duration = Duration::from_secs(10 * 60);
+pub(crate) const RESULT_KEEP: Duration = Duration::from_secs(10 * 60);
 /// Shots a scan answer lists.
 const SHOTS_SHOWN: usize = 12;
 const TITLE_SHOWN: usize = 70;
@@ -67,9 +67,9 @@ const SAME_RANGE: f64 = 0.5;
 const TOUCH_SECONDS: f64 = 0.1;
 const TAG_ONLY: [&str; 2] = ["logo", "dark"];
 
-const REUSED_LINE: &str = "already on this computer: reused";
-const OFFLINE: &str = "YouTube could not be reached (kino is offline), so kino searches and downloads no footage. The person's own clips, or Commons: library {topic:\"footage\", search, source:\"commons\"}.";
-const BOT_CHECK_ANSWER: &str = "YouTube asked for a bot check, so kino pauses YouTube downloads for 15 minutes (no cookies are ever sent). Use the person's own clips, or Commons: library {topic:\"footage\", search, source:\"commons\"}.";
+pub(crate) const REUSED_LINE: &str = "already on this computer: reused";
+pub(crate) const OFFLINE: &str = "YouTube could not be reached (kino is offline), so kino searches and downloads no footage. The person's own clips, or Commons: library {topic:\"footage\", search, source:\"commons\"}.";
+pub(crate) const BOT_CHECK_ANSWER: &str = "YouTube asked for a bot check, so kino pauses YouTube downloads for 15 minutes (no cookies are ever sent). Use the person's own clips, or Commons: library {topic:\"footage\", search, source:\"commons\"}.";
 
 const COMMON: [&str; 21] = [
     "the", "and", "for", "with", "from", "fight", "scene", "scenes", "clip", "clips", "episode",
@@ -121,11 +121,11 @@ static YOUTUBE_LINK: LazyLock<Regex> = LazyLock::new(|| {
 
 // ---- small words --------------------------------------------------------------------------
 
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn short(text: &str, most: usize) -> String {
+pub(crate) fn short(text: &str, most: usize) -> String {
     if text.chars().count() > most {
         let cut: String = text.chars().take(most.saturating_sub(1)).collect();
         format!("{cut}\u{2026}")
@@ -134,7 +134,7 @@ fn short(text: &str, most: usize) -> String {
     }
 }
 
-fn round_to(value: f64, places: i32) -> f64 {
+pub(crate) fn round_to(value: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
     (value * scale).round() / scale
 }
@@ -159,7 +159,7 @@ fn clock(seconds: f64) -> String {
 }
 
 /// "3:17.2": a time in a video to a tenth of a second (`stamp`).
-fn stamp(seconds: f64) -> String {
+pub(crate) fn stamp(seconds: f64) -> String {
     let tenths = (seconds.max(0.0) * 10.0).round() as u64;
     let minutes = tenths / 600;
     let rest = (tenths - minutes * 600) as f64 / 10.0;
@@ -167,7 +167,7 @@ fn stamp(seconds: f64) -> String {
 }
 
 /// `clockOf`: a stamp without its tenth.
-fn clock_of(seconds: f64) -> String {
+pub(crate) fn clock_of(seconds: f64) -> String {
     let full = stamp(seconds);
     match full.rsplit_once('.') {
         Some((head, _)) => head.to_string(),
@@ -176,7 +176,7 @@ fn clock_of(seconds: f64) -> String {
 }
 
 /// A call as the agent types it (`callText`): the tool, then its input as JSON in this order.
-fn call_text(tool: &str, fields: &[(&str, Value)]) -> String {
+pub(crate) fn call_text(tool: &str, fields: &[(&str, Value)]) -> String {
     let body: Vec<String> = fields
         .iter()
         .map(|(key, value)| format!("{}:{}", json!(key), value))
@@ -184,7 +184,7 @@ fn call_text(tool: &str, fields: &[(&str, Value)]) -> String {
     format!("{tool} {{{}}}", body.join(","))
 }
 
-fn scan_call(code: &str) -> String {
+pub(crate) fn scan_call(code: &str) -> String {
     call_text(
         "library",
         &[("topic", json!("footage")), ("scan", json!(code))],
@@ -206,7 +206,7 @@ fn list_call() -> String {
     call_text("library", &[("topic", json!("footage"))])
 }
 
-fn refuse(code: &str, message: impl Into<String>, next: Option<String>) -> ToolResponse {
+pub(crate) fn refuse(code: &str, message: impl Into<String>, next: Option<String>) -> ToolResponse {
     let answer = ToolResponse::error(code, message);
     match next {
         Some(next) => answer.with_next(next),
@@ -214,7 +214,7 @@ fn refuse(code: &str, message: impl Into<String>, next: Option<String>) -> ToolR
     }
 }
 
-fn text_of(value: Option<&Value>) -> String {
+pub(crate) fn text_of(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Number(n)) => n.to_string(),
@@ -222,7 +222,7 @@ fn text_of(value: Option<&Value>) -> String {
     }
 }
 
-fn number(value: Option<&Value>) -> Option<f64> {
+pub(crate) fn number(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Number(n) => n.as_f64(),
         Value::String(s) => s.trim().parse().ok(),
@@ -310,7 +310,7 @@ fn footage_doubt(title: &str, views: Option<f64>, verified: bool, seconds: Optio
     doubts.join(", ")
 }
 
-fn is_video_id(id: &str) -> bool {
+pub(crate) fn is_video_id(id: &str) -> bool {
     id.len() == 11
         && id
             .bytes()
@@ -484,7 +484,7 @@ struct Found {
     dropped: Dropped,
 }
 
-fn ytdlp_args(args: &[&str]) -> Vec<OsString> {
+pub(crate) fn ytdlp_args(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
 }
 
@@ -734,7 +734,7 @@ fn empty_footage() -> Value {
     json!({ "want": "", "next": 1, "order": [], "candidates": [] })
 }
 
-fn footage_of(state: &kino_store::AgentState) -> Value {
+pub(crate) fn footage_of(state: &kino_store::AgentState) -> Value {
     let mut footage = state
         .extra
         .get("footage")
@@ -749,7 +749,7 @@ fn footage_of(state: &kino_store::AgentState) -> Value {
     footage
 }
 
-fn candidates_of(footage: &Value) -> &[Value] {
+pub(crate) fn candidates_of(footage: &Value) -> &[Value] {
     footage["candidates"].as_array().map_or(&[], Vec::as_slice)
 }
 
@@ -768,7 +768,7 @@ fn kept_entry(candidate: &Value) -> bool {
 
 /// `addCandidates`: each found video gets its code (one it had keeps it), the list keeps 24 (the
 /// oldest unkept go first), and `order` becomes these videos' codes.
-fn add_candidates(footage: &mut Value, found: &[Value]) {
+pub(crate) fn add_candidates(footage: &mut Value, found: &[Value]) {
     if footage["next"].as_u64().is_none() {
         footage["next"] = json!(1);
     }
@@ -813,14 +813,14 @@ fn add_candidates(footage: &mut Value, found: &[Value]) {
     footage["order"] = json!(order);
 }
 
-enum Ref {
+pub(crate) enum Ref {
     Top,
     Code(String),
     Id(String),
 }
 
 /// `parseRef`: "top", an F code (F3 or F3.12), or a YouTube id (yt:<11>, clip:yt-<11>, a link).
-fn parse_ref(text: &str) -> Option<Ref> {
+pub(crate) fn parse_ref(text: &str) -> Option<Ref> {
     let text = one_line(text);
     if text.is_empty() || text.eq_ignore_ascii_case("top") {
         return Some(Ref::Top);
@@ -897,7 +897,7 @@ fn logo_last(candidates: Vec<Value>) -> Vec<Value> {
     list
 }
 
-fn scan_summary(id: &str, scan: &Value) -> Value {
+pub(crate) fn scan_summary(id: &str, scan: &Value) -> Value {
     json!({
         "id": id,
         "shots": scan["shots"].as_array().map_or(0, Vec::len),
@@ -1248,7 +1248,7 @@ struct Window {
 }
 
 /// `readTime`: 197, "197", "3:17" or "1:02:03" in seconds.
-fn read_time(value: &Value) -> Option<f64> {
+pub(crate) fn read_time(value: &Value) -> Option<f64> {
     match value {
         Value::Number(n) => n.as_f64().filter(|n| n.is_finite()),
         Value::String(text) => {
@@ -1496,7 +1496,7 @@ fn parse_probe(printed: &str) -> Result<Value, String> {
     }))
 }
 
-fn runtime_args(runtime: &(String, PathBuf)) -> Vec<OsString> {
+pub(crate) fn runtime_args(runtime: &(String, PathBuf)) -> Vec<OsString> {
     vec![
         "--js-runtimes".into(),
         format!("{}:{}", runtime.0, runtime.1.display()).into(),
@@ -1538,7 +1538,7 @@ fn analysis_args(
 }
 
 /// The scan's own temp folder, removed whatever happens.
-struct TempFolder(PathBuf);
+pub(crate) struct TempFolder(pub(crate) PathBuf);
 
 impl Drop for TempFolder {
     fn drop(&mut self) {
@@ -1995,7 +1995,7 @@ fn flags_of(shot: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn clean_shot(shot: &Value) -> bool {
+pub(crate) fn clean_shot(shot: &Value) -> bool {
     flags_of(shot)
         .iter()
         .all(|f| TAG_ONLY.contains(&f.as_str()))
@@ -2302,12 +2302,21 @@ fn finished_answer(
         })
         .collect();
     let id = crate::footage_scans::scan_id_of(&text_of(candidate.get("id"))).to_string();
-    // The original's next is the import of the best clean shots (project import file:"F1"
-    // options.shots), which native kino does not have yet: the next video to scan instead.
-    let next = listed
+    // The import of the best clean shots (`importPicks`), else the next video to scan.
+    let picks: Vec<Value> = shots
         .iter()
-        .find(|c| text_of(c.get("code")) != code && !is_scanned(c))
-        .map_or_else(search_call, |n| scan_call(&text_of(n.get("code"))));
+        .filter(|s| clean_shot(s))
+        .take(crate::footage_take::IMPORT_PICKS)
+        .map(|s| s["n"].clone())
+        .collect();
+    let next = if picks.is_empty() {
+        listed
+            .iter()
+            .find(|c| text_of(c.get("code")) != code && !is_scanned(c))
+            .map_or_else(search_call, |n| scan_call(&text_of(n.get("code"))))
+    } else {
+        crate::footage_take::import_call(&code, &picks)
+    };
     ToolResponse::ok(
         json!({
             "code": code, "id": id, "shots": data_shots,
