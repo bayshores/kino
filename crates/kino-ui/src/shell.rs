@@ -193,6 +193,14 @@ pub struct KinoWorkspaceView {
     meter_live: bool,
     /// A video picture is being made for the videos list (one at a time).
     poster_job_running: bool,
+    /// The waveform peaks of the timeline's sound clips' files (32 files, oldest out).
+    sound_peaks: crate::sound_waves::PeaksCache,
+    /// Counts the peaks answers, so the clips' waves are made again when one lands.
+    sound_peaks_answers: u64,
+    /// One file's peaks are being read or made (one at a time).
+    sound_peaks_job: bool,
+    /// The document, scene and answers count the waves were made for.
+    sound_waves_key: (u64, usize, u64),
     ambient_task: Option<Task<()>>,
     bridge_task: Option<Task<()>>,
     /// Counts this window's settings changes. A sync that includes an older save than this does
@@ -367,6 +375,10 @@ impl KinoWorkspaceView {
             ambient_theme_id: None,
             playback_task: None,
             poster_job_running: false,
+            sound_peaks: Default::default(),
+            sound_peaks_answers: 0,
+            sound_peaks_job: false,
+            sound_waves_key: (0, 0, 0),
             ambient_task: None,
             bridge_task: None,
             settings_rev: Cell::new(0),
@@ -807,6 +819,11 @@ impl KinoWorkspaceView {
                                 .unwrap_or_default();
                         }
                     }
+                }
+                LiveEvent::SoundPeaks { src, peaks } => {
+                    self.sound_peaks_job = false;
+                    self.sound_peaks.put(src, peaks);
+                    self.sound_peaks_answers += 1;
                 }
                 LiveEvent::ListPoster {
                     project_id,
@@ -5431,6 +5448,70 @@ impl KinoWorkspaceView {
         }
     }
 
+    /// Asks for the waveform peaks of the first sound clip the open timeline shows (nearest the
+    /// playhead first) whose file has none here yet. One file at a time, and only while the
+    /// window is in front with the timeline open; the answer redraws the clips
+    /// (`LiveEvent::SoundPeaks`).
+    fn request_sound_peaks(&mut self) {
+        if self.sound_peaks_job
+            || !self.window_active
+            || !self.state.timeline_open
+            || !self.video_on_screen()
+        {
+            return;
+        }
+        let (Some(bridge), Some(doc)) = (&self.live_bridge, &self.active_document) else {
+            return;
+        };
+        let Some(scene) = doc.scenes.get(self.state.active_scene_index) else {
+            return;
+        };
+        let view = crate::timeline::visible_time_window(
+            self.state.project.duration_secs,
+            self.state.playhead_secs,
+            self.timeline_zoom,
+        );
+        // No more files than are kept, so a scene with many never asks for the same ones again.
+        let wanted = crate::sound_waves::shown_sources(
+            scene,
+            &self.state.lanes.voice_ids,
+            self.state.playhead_secs,
+            view,
+        )
+        .into_iter()
+        .take(crate::sound_waves::KEPT_FILES)
+        .find(|src| !self.sound_peaks.has(src));
+        if let Some(src) = wanted {
+            bridge.request_sound_peaks(src);
+            self.sound_peaks_job = true;
+        }
+    }
+
+    /// Makes the shown scene's sound clip waves from the kept peaks when the document, the scene
+    /// or the peaks changed, or the lanes were built again without them.
+    fn refresh_sound_waves(&mut self) {
+        if !self.state.timeline_open {
+            return;
+        }
+        let key = (
+            self.document_count,
+            self.state.active_scene_index,
+            self.sound_peaks_answers,
+        );
+        if key == self.sound_waves_key && !self.state.lanes.waves.is_empty() {
+            return;
+        }
+        let Some(doc) = self.active_document.clone() else {
+            return;
+        };
+        let Some(scene) = doc.scenes.get(self.state.active_scene_index) else {
+            return;
+        };
+        self.state.lanes.waves =
+            crate::sound_waves::waves_for(scene, &self.state.lanes.voice_ids, &self.sound_peaks);
+        self.sound_waves_key = key;
+    }
+
     fn sample_status_toast(
         &mut self,
         window: &mut Window,
@@ -5534,6 +5615,8 @@ impl Render for KinoWorkspaceView {
             self.send_viewing(true);
         }
         self.schedule_viewing_send(cx);
+        self.refresh_sound_waves();
+        self.request_sound_peaks();
         if self.pending_focus_window {
             self.pending_focus_window = false;
             window.focus(&self.focus_handle, cx);

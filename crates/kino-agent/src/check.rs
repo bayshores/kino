@@ -802,12 +802,14 @@ pub async fn handle_check(
     // need rendered frames).
     let want_pixels = input.get("pixels").and_then(Value::as_bool) != Some(false);
     // listen: the original's full check transcribes and measures sound and people a file has none
-    // of yet; listen:false reads only the saved ones. This check never decodes (it reads the saved
-    // measures only), so listen:false is what it always does and listen:true is said to measure nothing.
+    // of yet; listen:false reads only the saved ones. This check makes only the missing waveform
+    // peaks (a full check with pixels, as the original's loudnessOf); transcripts, loudness and
+    // people are read from the saved ones, and listen:true says so.
+    let listen = input.get("listen").and_then(Value::as_bool) != Some(false);
     let listen_note = match input.get("listen") {
         None | Some(Value::Null) | Some(Value::Bool(false)) => None,
         Some(Value::Bool(true)) => Some(
-            "listen:true measured nothing new: this check reads only saved transcripts, peaks, loudness and people (no whisper, sound or people decodes)."
+            "listen:true measured only missing waveform peaks: this check reads saved transcripts, loudness and people (no whisper, loudness or people decodes)."
                 .to_string(),
         ),
         Some(_) => {
@@ -847,6 +849,11 @@ pub async fn handle_check(
         Some(sid) => doc.scenes.iter().filter(|s| s.id == sid).collect(),
         None => doc.scenes.iter().collect(),
     };
+    // A full check hears each cut: the checked scenes' sound files get their waveform peaks
+    // (`<file>.peaks`) when none are kept yet, for inspect cuts and the app's timeline.
+    if want_pixels && listen {
+        crate::audio_peaks::fill_scene_peaks(svc, &checked_scenes).await;
+    }
 
     // Every rule: each scene's report is kept by revision (data rules, or the full check with
     // pixels that the final-render gate reads), so the same check again costs nothing.

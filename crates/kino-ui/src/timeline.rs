@@ -580,13 +580,27 @@ where
                     track_w,
                 ) {
                     let local_locks: Vec<f32> = lock_xs.iter().map(|&x| x - left).collect();
+                    // The file's real loudness over the part of the clip the window shows.
+                    let wave = state.lanes.waves.get(&layer.id).map(|wave| {
+                        crate::sound_waves::visible_part(
+                            wave,
+                            layer.start_secs,
+                            layer.end_secs,
+                            view_start,
+                            view_end,
+                        )
+                        .to_vec()
+                    });
                     lane = lane.child(render_sound_clip(
                         layer,
-                        left,
-                        width,
-                        plan.sound_h,
+                        SoundClipBox {
+                            left_px: left,
+                            width_px: width,
+                            height: plan.sound_h,
+                        },
                         playhead_x - left,
                         local_locks,
+                        wave,
                         theme,
                     ));
                     lane = lane.child(change_mark(layer, left, width, theme));
@@ -1480,14 +1494,22 @@ fn layer_clip_at(
     clip
 }
 
-/// A sound clip: bars around a center line, colored by played, unplayed and locked beats.
-fn render_sound_clip(
-    layer: &TimelineLayer,
+/// Where a sound clip sits in its lane, in pixels.
+#[derive(Clone, Copy)]
+struct SoundClipBox {
     left_px: f32,
     width_px: f32,
     height: f32,
+}
+
+/// A sound clip: bars around a center line, colored by played, unplayed and locked beats. The
+/// bars follow `wave` (the file's loudness over the shown part) once its peaks are kept.
+fn render_sound_clip(
+    layer: &TimelineLayer,
+    clip: SoundClipBox,
     local_playhead_x: f32,
     local_lock_xs: Vec<f32>,
+    wave: Option<Vec<f32>>,
     theme: &KinoTheme,
 ) -> impl IntoElement {
     let (layer, theme) = (layer.clone(), *theme);
@@ -1497,11 +1519,10 @@ fn render_sound_clip(
         move |sel| {
             sound_clip_at(
                 &layer,
-                left_px,
-                width_px,
-                height,
+                clip,
                 local_playhead_x,
                 local_lock_xs,
+                wave,
                 &theme,
                 sel,
             )
@@ -1510,14 +1531,16 @@ fn render_sound_clip(
 }
 
 /// A sound clip at selection amount `sel` (0 = not selected, 1 = selected).
-#[allow(clippy::too_many_arguments)]
 fn sound_clip_at(
     layer: &TimelineLayer,
-    left_px: f32,
-    width_px: f32,
-    height: f32,
+    SoundClipBox {
+        left_px,
+        width_px,
+        height,
+    }: SoundClipBox,
     local_playhead_x: f32,
     local_lock_xs: Vec<f32>,
+    wave: Option<Vec<f32>>,
     theme: &KinoTheme,
     sel: f32,
 ) -> Div {
@@ -1589,10 +1612,15 @@ fn sound_clip_at(
                         let local_x = 2.0 + i as f32 * step;
                         let x = bounds.origin.x + px(local_x);
                         let t = i as f32 / (count.max(1) as f32);
-                        let s =
-                            (seed.wrapping_add((i as u64).wrapping_mul(2654435761)) >> 16) as f32;
-                        let pseudo = ((s * 0.017).sin() * 0.5 + 0.5)
-                            * ((t * 19.0).sin().abs() * 0.65 + 0.35);
+                        let pseudo = match &wave {
+                            Some(wave) => crate::sound_waves::bar_level(wave, i, count),
+                            None => {
+                                let s = (seed.wrapping_add((i as u64).wrapping_mul(2654435761))
+                                    >> 16) as f32;
+                                ((s * 0.017).sin() * 0.5 + 0.5)
+                                    * ((t * 19.0).sin().abs() * 0.65 + 0.35)
+                            }
+                        };
                         let near_lock = local_lock_xs.iter().any(|&lx| (lx - local_x).abs() <= 5.0);
                         let amp = if near_lock {
                             ((pseudo * 1.25).min(1.0) * (h * 0.44)).clamp(3.0, h * 0.46)

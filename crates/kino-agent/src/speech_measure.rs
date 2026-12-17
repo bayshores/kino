@@ -2,8 +2,8 @@
 //! runWithTranscript, runSyncClips): the voice's word transcript (`crate::transcripts`) for
 //! cut_speech, add_captions {speechId}, keep_line and place_broll; the kept transcripts of the
 //! voices duck_audio dips under; each sound layer's loudness over time (`<file>.lufs`); keep_line's
-//! beats; place_broll's shots from importing; and sync_clips' match of the two clips' sound curves
-//! (`<file>.sync`). Each is put in as the original puts it, replacing anything the caller sent;
+//! beats; place_broll's shots from importing; sync_clips' match of the two clips' sound curves
+//! (`<file>.sync`); and place_sounds' waveform peaks (`<file>.peaks`). Each is put in as the original puts it, replacing anything the caller sent;
 //! each measurement is kept beside the media file and made once.
 
 use std::collections::HashSet;
@@ -35,7 +35,55 @@ pub(crate) fn needs_measuring(op: &Value) -> bool {
     match op.get("type").and_then(Value::as_str).unwrap_or("") {
         "cut_speech" | "duck_audio" | "place_broll" | "keep_line" | "sync_clips" => true,
         "add_captions" => op.get("speechId").is_some_and(|v| !v.is_null()),
+        "place_sounds" => op
+            .get("sounds")
+            .and_then(Value::as_array)
+            .is_some_and(|sounds| !sounds.is_empty()),
         _ => false,
+    }
+}
+
+/// place_sounds lines each sound's loudest moment up with its mark, read from the file's waveform
+/// peaks (`soundOf`): each library sound gets its peaks, made once per call when none are kept,
+/// replacing any the caller sent. A sound outside the library is left as sent.
+async fn sound_peaks_of(svc: &AgentService, op: &mut Map<String, Value>) {
+    let Some(sounds) = op.get_mut("sounds").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let mut sources: Vec<String> = Vec::new();
+    for sound in sounds.iter() {
+        if let Some(src) = sound.get("src").and_then(Value::as_str)
+            && !sources.iter().any(|seen| seen == src)
+        {
+            sources.push(src.to_string());
+        }
+    }
+    let media = std::sync::Arc::clone(svc.media());
+    let measured: Vec<(String, Option<Option<Value>>)> = tokio::task::spawn_blocking(move || {
+        sources
+            .into_iter()
+            .map(|src| {
+                let peaks = crate::audio_peaks::library_peaks(&media, &src).map(|peaks| {
+                    peaks
+                        .available
+                        .then(|| serde_json::to_value(peaks.to_plan_peaks()).ok())
+                        .flatten()
+                });
+                (src, peaks)
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
+    for sound in sounds.iter_mut().filter_map(Value::as_object_mut) {
+        let src = sound.get("src").and_then(Value::as_str).unwrap_or_default();
+        let Some((_, Some(peaks))) = measured.iter().find(|(seen, _)| seen == src) else {
+            continue;
+        };
+        match peaks {
+            Some(peaks) => sound.insert("peaks".into(), peaks.clone()),
+            None => sound.remove("peaks"),
+        };
     }
 }
 
@@ -77,6 +125,10 @@ pub(crate) async fn prepare(
         .to_string();
     if op_type == "sync_clips" {
         Box::pin(sync_match(svc, doc, &mut op)).await?;
+        return Ok(Value::Object(op));
+    }
+    if op_type == "place_sounds" {
+        Box::pin(sound_peaks_of(svc, &mut op)).await;
         return Ok(Value::Object(op));
     }
     op.remove("transcript");

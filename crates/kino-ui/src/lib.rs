@@ -18,6 +18,7 @@ pub mod projects;
 pub mod reference;
 pub mod settings;
 pub mod shell;
+pub mod sound_waves;
 pub mod stage;
 pub mod stage_frames;
 pub mod stage_sound;

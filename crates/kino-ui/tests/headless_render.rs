@@ -87,6 +87,12 @@ fn timeline_lanes_state() -> AppState {
             name: "Claude".into(),
             blocks: vec![block(0.0, 18.0, "Music", "l-audio")],
         }],
+        // The whoosh's file peaks are kept: its clip draws them (a swell, then a tail).
+        waves: [(
+            "l-whoosh".to_string(),
+            vec![0.1, 0.3, 0.7, 1.0, 0.8, 0.5, 0.3, 0.2, 0.1, 0.05],
+        )]
+        .into(),
     };
     s
 }

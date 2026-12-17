@@ -9,7 +9,10 @@
 //!      as `no-audio` without decoding.
 //!
 //! A kept file counts while it is at least as new as the media file, so a file is decoded once.
-//! The cut list, the timeline and the level checks read it.
+//! The cut list, the timeline and the level checks read it. A file imported before peaks were
+//! kept gets them where the original made them on demand (`audioPeaks.get`): when the app's
+//! timeline shows its sound (`sound_peaks`), in a full check, in place_sounds, and from the
+//! decode `manage media peaks` already does (`keep_decoded`).
 
 use std::io::Read;
 use std::path::Path;
@@ -21,7 +24,10 @@ use kino_audio::{
     AUDIO_PEAK_VERSION, AUDIO_PEAKS_PER_SECOND, AudioPeaksEnvelope, AudioPeaksSidecar,
     MAX_AUDIO_PEAKS,
 };
+use kino_store::{MediaLibrary, is_valid_media_id, parse_media_source};
+use serde_json::Value;
 
+use crate::AgentService;
 use crate::audio_measure::{keep, kept};
 
 const SUFFIX: &str = ".peaks";
@@ -49,6 +55,11 @@ pub(crate) fn keep_peaks(ffmpeg: &Path, file: &Path, has_audio: bool) -> AudioPe
         true => extract(ffmpeg, file),
         false => AudioPeaksSidecar::unavailable("no-audio"),
     };
+    save(file, data)
+}
+
+/// Keeps `data` beside `file`: a failed decode is tried again after a minute.
+fn save(file: &Path, data: AudioPeaksSidecar) -> AudioPeaksSidecar {
     let data = match data.is_valid() {
         true => data,
         false => AudioPeaksSidecar::unavailable("decode-failed"),
@@ -65,6 +76,100 @@ pub(crate) fn keep_peaks(ffmpeg: &Path, file: &Path, has_audio: bool) -> AudioPe
         keep(file, SUFFIX, &value);
     }
     data
+}
+
+/// Keeps the peaks of a sound already decoded (planar stereo at `rate`) beside `file` when no
+/// current ones are kept, so a caller that decodes anyway needs no second decode.
+pub(crate) fn keep_decoded(file: &Path, left: &[f32], right: &[f32], rate: u32) {
+    if rate == 0 || left.is_empty() || current(file).is_some() {
+        return;
+    }
+    let mut peaks = PeakAccumulator::new(rate, MAX_AUDIO_PEAKS);
+    for (l, r) in left.iter().zip(right) {
+        peaks.push_frame(*l, *r);
+    }
+    save(file, peaks.finish());
+}
+
+/// The peaks of the library file `src` plays (`audioPeaks.get`): the kept ones, else decoded once
+/// and kept. `None` for a source outside the library. Blocking: call it off the UI thread.
+pub(crate) fn library_peaks(media: &MediaLibrary, src: &str) -> Option<AudioPeaksSidecar> {
+    let (id, file) = library_file(media, src)?;
+    // A record that says the file has no sound keeps `no-audio` without decoding; an older record
+    // without the fact is decoded and FFmpeg tells.
+    let has_audio = media
+        .read_record(&id)
+        .ok()
+        .flatten()
+        .is_none_or(|record| record.extra.get("hasAudio") != Some(&Value::Bool(false)));
+    let ffmpeg = kino_schema::tools::media_tool("ffmpeg");
+    Some(keep_peaks(&ffmpeg, &file, has_audio))
+}
+
+/// The media id and file of a library source, when the file is there.
+fn library_file(media: &MediaLibrary, src: &str) -> Option<(String, std::path::PathBuf)> {
+    let id = parse_media_source(src)
+        .map(|parsed| parsed.id)
+        .filter(|id| is_valid_media_id(id))?;
+    let file = media.media_path(&id);
+    file.is_file().then_some((id, file))
+}
+
+/// Whether `file` has measured peaks kept, told from the files' sizes and times without reading
+/// them: a sidecar as new as the file and larger than an unavailable record (`no-audio`, a failed
+/// decode to retry) holds peaks. Anything else is read by `keep_peaks`.
+fn measured_peaks_kept(file: &Path) -> bool {
+    let meta = |path: &Path| std::fs::metadata(path).ok();
+    let (Some(kept), Some(media)) = (
+        meta(&crate::audio_measure::sidecar(file, SUFFIX)),
+        meta(file),
+    ) else {
+        return false;
+    };
+    kept.len() > 512 && matches!((kept.modified(), media.modified()), (Ok(k), Ok(m)) if k >= m)
+}
+
+/// The waveform peaks of the library file `src` plays, made on a blocking thread when none are
+/// kept yet (one decode at a time, at low priority). The app's timeline asks for the sound layers
+/// it shows. `None` for a source outside the library or a sound that could not be read.
+pub async fn sound_peaks(svc: &AgentService, src: &str) -> Option<AudioPeaksSidecar> {
+    let media = Arc::clone(svc.media());
+    let src = src.to_string();
+    tokio::task::spawn_blocking(move || library_peaks(&media, &src))
+        .await
+        .ok()
+        .flatten()
+        .filter(|peaks| peaks.available)
+}
+
+/// Makes the missing peaks of every heard sound layer in `scenes` (audio and video layers with a
+/// library file), each file once, on a blocking thread: the full check's `loudnessOf` with make.
+/// Files with peaks kept cost two file lookups each, so a check again reads no sound.
+pub(crate) async fn fill_scene_peaks(svc: &AgentService, scenes: &[&kino_schema::Scene]) {
+    let mut sources: Vec<String> = Vec::new();
+    for layer in scenes.iter().flat_map(|scene| &scene.layers) {
+        let sound = matches!(
+            layer.layer_type,
+            kino_schema::LayerType::Audio | kino_schema::LayerType::Video
+        );
+        if sound && !layer.src.is_empty() && !sources.contains(&layer.src) {
+            sources.push(layer.src.clone());
+        }
+    }
+    if sources.is_empty() {
+        return;
+    }
+    let media = Arc::clone(svc.media());
+    let _ = tokio::task::spawn_blocking(move || {
+        for src in &sources {
+            let kept =
+                library_file(&media, src).is_some_and(|(_, file)| measured_peaks_kept(&file));
+            if !kept {
+                library_peaks(&media, src);
+            }
+        }
+    })
+    .await;
 }
 
 /// The kept peaks when they are valid, at least as new as the file and not due for a retry.
@@ -217,30 +322,37 @@ impl PeakAccumulator {
         let (frames, _) = tail[..end].as_chunks::<FRAME>();
         for frame in frames {
             let (samples, _) = frame.as_chunks::<4>();
-            for sample in samples {
-                let sample = f32::from_le_bytes(*sample);
-                if sample.is_finite() {
-                    self.peak = self.peak.max(sample.abs());
-                }
-            }
-            self.total_frames += 1;
-            self.frames_in_peak += 1;
-            if self.frames_in_peak == self.frames_per_peak {
-                self.peaks.push(self.peak);
-                self.frames_in_peak = 0;
-                self.peak = 0.0;
-                if self.peaks.len() >= self.max_peaks {
-                    self.peaks = self
-                        .peaks
-                        .chunks(2)
-                        .map(|pair| pair.iter().copied().fold(0.0, f32::max))
-                        .collect();
-                    self.frames_per_peak *= 2;
-                }
-            }
+            self.push_frame(
+                f32::from_le_bytes(samples[0]),
+                f32::from_le_bytes(samples[1]),
+            );
         }
         // Keep only the unfinished frame.
         self.tail = tail[end..].to_vec();
+    }
+
+    /// One stereo frame: the louder channel counts.
+    fn push_frame(&mut self, left: f32, right: f32) {
+        for sample in [left, right] {
+            if sample.is_finite() {
+                self.peak = self.peak.max(sample.abs());
+            }
+        }
+        self.total_frames += 1;
+        self.frames_in_peak += 1;
+        if self.frames_in_peak == self.frames_per_peak {
+            self.peaks.push(self.peak);
+            self.frames_in_peak = 0;
+            self.peak = 0.0;
+            if self.peaks.len() >= self.max_peaks {
+                self.peaks = self
+                    .peaks
+                    .chunks(2)
+                    .map(|pair| pair.iter().copied().fold(0.0, f32::max))
+                    .collect();
+                self.frames_per_peak *= 2;
+            }
+        }
     }
 
     fn finish(mut self) -> AudioPeaksSidecar {

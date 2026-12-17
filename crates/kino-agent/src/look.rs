@@ -157,9 +157,9 @@ pub struct HeardMedia {
     pub beats: Vec<f32>,
 }
 
-/// Decodes one media file and measures its waveform, tempo and beats. A media file never
-/// changes under its id, so the last 16 answers are kept by id. `None`: no such file, or
-/// no sound in it.
+/// Decodes one media file and measures its waveform, tempo and beats, and keeps the file's
+/// `.peaks` from the same decode when none are kept. A media file never changes under its id,
+/// so the last 16 answers are kept by id. `None`: no such file, or no sound in it.
 pub async fn hear_media(svc: &AgentService, media_id: &str) -> Option<HeardMedia> {
     static HEARD: std::sync::Mutex<Vec<(String, HeardMedia)>> = std::sync::Mutex::new(Vec::new());
     if let Some((_, kept)) = HEARD.lock().ok()?.iter().find(|(id, _)| id == media_id) {
@@ -176,6 +176,9 @@ pub async fn hear_media(svc: &AgentService, media_id: &str) -> Option<HeardMedia
         if duration <= 0.0 {
             return None;
         }
+        // The file's waveform peaks for the cut list, the timeline and the level checks, from
+        // this decode when none are kept yet.
+        crate::audio_peaks::keep_decoded(&path, &stereo.left, &stereo.right, stereo.sample_rate);
         let mono: Vec<f32> = stereo
             .left
             .iter()

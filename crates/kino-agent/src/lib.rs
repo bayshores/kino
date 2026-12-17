@@ -4,7 +4,7 @@
 
 pub mod approvals;
 mod audio_measure;
-mod audio_peaks;
+pub mod audio_peaks;
 pub mod blocks_bridge;
 pub mod board;
 mod board_beats;
@@ -1893,20 +1893,71 @@ mod tests {
         ))
         .await;
         assert!(edited.ok, "{}", edited.text);
-        let cuts = svc
-            .call(
+        let inspect_cuts = || async {
+            svc.call(
                 ToolVerb::Inspect,
                 json!({ "project": pid, "targets": "cuts" }),
-                caller,
+                caller.clone(),
             )
             .await
-            .expect("inspect cuts");
+            .expect("inspect cuts")
+        };
+        let cuts = inspect_cuts().await;
         // The tone's level comes from the peaks the import kept, so the cut has a dB change.
         assert!(
             cuts.ok && cuts.text.contains("\n1s L1 > nothing") && cuts.text.ends_with("· -60 dB"),
             "{}",
             cuts.text
         );
+
+        // A file imported before peaks were kept gets them where the original made them.
+        let id = kino_store::parse_media_source(src).expect("library src").id;
+        let kept =
+            std::path::PathBuf::from(format!("{}.peaks", svc.media().media_path(&id).display()));
+        let forget = || std::fs::remove_file(&kept).expect("remove peaks");
+        forget();
+        assert!(inspect_cuts().await.text.ends_with("dB unknown"));
+        // manage media peaks keeps them from the decode it does anyway.
+        let heard = svc
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "manage", "id": pid, "options": { "resource": "media", "action": "peaks", "id": id } }),
+                caller.clone(),
+            )
+            .await
+            .expect("peaks");
+        assert!(heard.ok && kept.is_file(), "{}", heard.text);
+        assert!(inspect_cuts().await.text.ends_with("· -60 dB"));
+        // A full check hears the sound clips it checks.
+        forget();
+        let checked = svc
+            .call(
+                ToolVerb::Check,
+                json!({ "project": pid, "rules": ["music_hard_stop"] }),
+                caller.clone(),
+            )
+            .await
+            .expect("check");
+        assert!(kept.is_file(), "{}", checked.text);
+        // place_sounds reads each sound's peaks for its loudest moment.
+        forget();
+        let scene = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap()
+            .document
+            .scenes[0]
+            .id
+            .clone();
+        let placed = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "place_sounds", "sceneId": scene,
+                "sounds": [{ "at": 0.5, "src": src }] }] }),
+        ))
+        .await;
+        assert!(placed.ok && kept.is_file(), "{}", placed.text);
     }
 
     #[tokio::test]

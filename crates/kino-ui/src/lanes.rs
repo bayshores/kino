@@ -54,6 +54,10 @@ pub struct TimelineLanes {
     /// Sound layers of the music row.
     pub music_ids: Vec<String>,
     pub agents: Vec<AgentLane>,
+    /// Each sound clip's loudness (0 to 1) across its span, by layer id, from its file's kept
+    /// waveform peaks (`crate::sound_waves`). A clip without peaks yet is drawn as before.
+    #[serde(default)]
+    pub waves: std::collections::BTreeMap<String, Vec<f32>>,
 }
 
 // The words in a sound layer's name that make it a voice or music; a layer has no such flag.

@@ -556,6 +556,11 @@ pub enum LiveEvent {
         media_id: String,
         heard: Option<kino_agent::look::HeardMedia>,
     },
+    /// The waveform peaks of a sound clip's file (`None`: outside the library, or no sound).
+    SoundPeaks {
+        src: String,
+        peaks: Option<Arc<kino_audio::AudioPeaksSidecar>>,
+    },
     /// The picture for a video in the videos list is ready (`path` is `None` when it has no
     /// picture: every sampled frame was blank, or it could not be made).
     ListPoster {
@@ -915,6 +920,21 @@ impl LiveDesktopBridge {
                     path,
                 },
             );
+        });
+    }
+
+    /// The waveform peaks of the library file a timeline sound clip plays: the kept ones, else
+    /// made once on a blocking thread (one decode at a time, low priority). The answer is
+    /// `LiveEvent::SoundPeaks`.
+    pub fn request_sound_peaks(&self, src: String) {
+        let service = Arc::clone(&self.service);
+        let queue = Arc::clone(&self.event_rx);
+        let notify = self.notify_tx.clone();
+        self.rt.spawn(async move {
+            let peaks = kino_agent::audio_peaks::sound_peaks(&service, &src)
+                .await
+                .map(Arc::new);
+            push_event(&queue, &notify, LiveEvent::SoundPeaks { src, peaks });
         });
     }
 

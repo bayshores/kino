@@ -1734,6 +1734,11 @@ How to read it:
 - **Waveform peaks**: Verified. `project manage media peaks` caches peaks beside the file; the
   dashboard draws them. Evidence: `backend/audio-peaks.test.mjs`, `engine/audioPeaks.test.js`. Partly
   verified: recovery from a corrupt cache.
+- **Native peaks for older imports**: Verified. A file without `.peaks` gets them where the original
+  made them: `manage media peaks` (from its own decode), a full check, place_sounds, and the app's
+  timeline (one file at a time in the background, shown clips nearest the playhead first).
+  Evidence: `an_imported_sound_keeps_peaks_so_cuts_read_its_level` (kino-agent),
+  `sound_waves.rs` tests and the `timeline-lanes` headless render (kino-ui).
 
 ### Cleaning a voiceover
 
