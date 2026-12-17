@@ -24,10 +24,11 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::AgentService;
+use crate::model_files::{MODEL_MIME, RIVE_MIME};
 use crate::types::AgentError;
 
 /// File endings kino imports, and the type each is kept as.
-const MEDIA_TYPES: [(&str, &str); 20] = [
+const MEDIA_TYPES: [(&str, &str); 22] = [
     ("png", "image/png"),
     ("jpg", "image/jpeg"),
     ("jpeg", "image/jpeg"),
@@ -48,6 +49,9 @@ const MEDIA_TYPES: [(&str, &str); 20] = [
     ("woff", "font/woff"),
     ("woff2", "font/woff2"),
     ("cube", "application/x-cube-lut"),
+    // A 3D model and a Rive file for a script layer's model and rive inputs (model_files.rs).
+    ("glb", MODEL_MIME),
+    ("riv", RIVE_MIME),
 ];
 
 /// The share of the upload limit a smaller copy aims for.
@@ -153,6 +157,7 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
+    let model = script_file_facts(&source, &ending, facts.len())?;
     let Some(&(ending, mime)) = MEDIA_TYPES.iter().find(|(e, _)| *e == ending) else {
         let known: Vec<&str> = MEDIA_TYPES.iter().map(|(e, _)| *e).collect();
         return Err(refused(format!(
@@ -229,6 +234,9 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
     if let Some(carried) = carried_credits(&source, facts.len()) {
         extra.insert("renderCredits".to_string(), carried);
     }
+    if let Some(model) = model {
+        extra.insert("model".to_string(), model);
+    }
     if timed {
         // The waveform the timeline draws and the cut list hears, from the sound only.
         let has_audio = extra.get("hasAudio").and_then(Value::as_bool) == Some(true);
@@ -248,6 +256,28 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
         },
         note,
     })
+}
+
+/// A 3D model or Rive file for a script layer is checked before kino keeps it (the original's
+/// glb-model.mjs and rive-file.mjs): a .glb's facts for its record, a .gltf refused with the fix.
+/// A file over the upload limit is left to the general size refusal.
+fn script_file_facts(source: &Path, ending: &str, size: u64) -> Result<Option<Value>, AgentError> {
+    use crate::model_files::{check_glb_model, check_rive_file, gltf_refusal};
+    match ending {
+        "gltf" => {
+            let small = size < 8 * 1024 * 1024;
+            let text = small.then(|| fs::read_to_string(source).ok()).flatten();
+            Err(refused(gltf_refusal(&text.unwrap_or_default())))
+        }
+        "glb" | "riv" if size <= MAX_UPLOAD_BYTES as u64 => {
+            let bytes = fs::read(source)?;
+            if ending == "riv" {
+                return check_rive_file(&bytes).map(|_| None).map_err(refused);
+            }
+            check_glb_model(&bytes).map(Some).map_err(refused)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The credits a kino render lists beside it (`<name>.credits.json`), when they are for this
@@ -312,6 +342,8 @@ fn measure(
             };
             facts.insert("lut".into(), json!({ "type": kind, "size": lut.size }));
         }
+        // Checked before the copy (script_file_facts); the script host reads them.
+        MODEL_MIME | RIVE_MIME => {}
         _ if mime.starts_with("image/") => {
             let picture = decode_image_to_rgba(&fs::read(path)?)?;
             facts.insert("width".into(), json!(picture.width));
@@ -506,8 +538,9 @@ fn megabytes(bytes: u64) -> String {
     format!("{} MB", (bytes as f64 / (1024.0 * 1024.0)).round())
 }
 
-/// The answer an agent reads: the file's facts and the edit that places it.
-pub fn imported_text(made: &ImportedMedia) -> String {
+/// The answer an agent reads: the file's facts and the edit that places it. A Rive file's edit
+/// makes its layer `frame` big (the video's width and height).
+pub fn imported_text(made: &ImportedMedia, frame: Option<(f64, f64)>) -> String {
     let record = &made.record;
     let number = |key: &str| {
         let n = record.extra.get(key).and_then(Value::as_f64);
@@ -551,6 +584,12 @@ pub fn imported_text(made: &ImportedMedia) -> String {
         text.push_str(&format!(
             ". Grade a layer with it: edit {{ops:[{{op:\"add_animation\", layer, effect:\"lut\", \
              parameters:{{lut:\"{src}\"}}}}]}}"
+        ));
+    } else if record.mime.as_deref() == Some(RIVE_MIME) {
+        text.push_str(&format!(
+            ", a Rive file. Play it with kino's Rive player (the default artboard's first \
+             animation; the rive reference shows how to pick another): {}",
+            crate::model_files::rive_edit(src, frame)
         ));
     }
     if kind == "video" {
@@ -622,7 +661,7 @@ mod tests {
         let saved = library.read_record(&made.record.id).unwrap().unwrap();
         assert_eq!(saved.project_id.as_deref(), Some("p1"));
         assert_eq!(saved.extra["width"], json!(120));
-        let text = imported_text(&made);
+        let text = imported_text(&made, None);
         assert!(text.contains("My Logo.svg (120×60)") && text.contains("layerType:\"image\""));
 
         let before = fs::read_dir(library.media_root()).unwrap().count();
@@ -633,6 +672,84 @@ mod tests {
                 .to_string()
                 .contains("could not be read")
         );
+        assert_eq!(fs::read_dir(library.media_root()).unwrap().count(), before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_model_and_a_rive_file_are_checked_kept_and_answered_with_their_layer() {
+        use crate::model_files::cube_glb;
+        let root = std::env::temp_dir().join(format!("kino-import-{}", Uuid::new_v4()));
+        let library = MediaLibrary::open(root.join("media")).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = root.join(name);
+            fs::write(&path, bytes).unwrap();
+            path
+        };
+        let cube = file("cube.glb", &cube_glb(None, None));
+        let made = import_media_file(&library, &cube, None, None)
+            .await
+            .unwrap();
+        assert_eq!(made.record.mime.as_deref(), Some(MODEL_MIME));
+        assert_eq!(
+            made.record.extra["model"],
+            json!({ "meshes": 1, "nodes": 1, "materials": 1, "images": 0, "animations": 0 })
+        );
+        assert!(made.record.id.ends_with(".glb"));
+
+        let truck =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/rive/truck.riv");
+        let made = import_media_file(&library, &truck, None, None)
+            .await
+            .unwrap();
+        let src = made.record.src.clone().unwrap();
+        assert_eq!(made.record.mime.as_deref(), Some(RIVE_MIME));
+        let text = imported_text(&made, Some((320.0, 180.0)));
+        let (said, edit) = text.split_once(": edit ").unwrap();
+        assert_eq!(
+            said,
+            format!(
+                "imported truck.riv as {src}, a Rive file. Play it with kino's Rive player (the \
+                 default artboard's first animation; the rive reference shows how to pick another)"
+            )
+        );
+        let op = &serde_json::from_str::<Value>(edit).unwrap()["ops"][0];
+        assert_eq!(
+            (&op["properties"]["width"], &op["properties"]["height"]),
+            (&json!(320), &json!(180))
+        );
+        assert_eq!(op["properties"]["values"]["file"], json!(src));
+
+        // Refused with the cause and the fix, and nothing is kept.
+        let before = fs::read_dir(library.media_root()).unwrap().count();
+        let draco = file(
+            "draco.glb",
+            &cube_glb(Some("KHR_draco_mesh_compression"), None),
+        );
+        let outside = file("outside.glb", &cube_glb(None, Some("scene.bin")));
+        let gltf = file(
+            "scene.gltf",
+            br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"scene.bin","byteLength":4}]}"#,
+        );
+        let mut old = fs::read(&truck).unwrap();
+        old[4] = 6;
+        let old = file("old.riv", &old);
+        let not_rive = file("fake.riv", b"not a rive file");
+        let fix = "export the model again as one self-contained .glb (textures embedded, no \
+                   Draco or meshopt compression, no KTX2 textures).";
+        for (path, said) in [
+            (draco, format!("This model uses Draco mesh compression (KHR_draco_mesh_compression), which needs a decoder kino does not ship; {fix}")),
+            (outside, format!("This model points to another file (scene.bin), which a script layer can't load; {fix}")),
+            (gltf, format!("This .gltf points to other files (scene.bin), which a script layer can't load; {fix}")),
+            (old, "This .riv uses Rive format 6; kino's player reads format 7. Export it again from a current Rive editor.".to_string()),
+            (not_rive, "This file is not a Rive file (.riv): it does not start with RIVE. Export it from the Rive editor as a .riv file.".to_string()),
+        ] {
+            let refusal = import_media_file(&library, &path, None, None).await;
+            assert_eq!(
+                refusal.unwrap_err().to_string(),
+                format!("invalid input: {said}")
+            );
+        }
         assert_eq!(fs::read_dir(library.media_root()).unwrap().count(), before);
         fs::remove_dir_all(root).unwrap();
     }

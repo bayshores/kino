@@ -656,10 +656,13 @@ async fn import_media(
         )));
     }
     let project_id = resolve_project_id(svc, input, caller).ok();
-    if let Some(id) = &project_id
-        && svc.store().get_project_readonly(id).await?.is_none()
-    {
-        return Err(AgentError::NotFound(format!("Project \"{id}\" not found.")));
+    // The video's size, for the layer a Rive file's answer adds.
+    let mut frame = None;
+    if let Some(id) = &project_id {
+        let Some(entry) = svc.store().get_project_readonly(id).await? else {
+            return Err(AgentError::NotFound(format!("Project \"{id}\" not found.")));
+        };
+        frame = entry.document.scenes.first().map(|s| (s.width, s.height));
     }
     let name = input.get("name").and_then(Value::as_str);
     // An import over the person's size limit needs their approval (D3).
@@ -698,10 +701,18 @@ async fn import_media(
         "projectId": project_id,
         "media": &made.record,
     });
-    Ok(
-        ToolResponse::ok(json!({ "media": &made.record }), imported_text(&made))
-            .with_events(vec![event]),
+    let mut reply = ToolResponse::ok(
+        json!({ "media": &made.record }),
+        imported_text(&made, frame),
     )
+    .with_events(vec![event]);
+    // A Rive file plays in a script layer with kino's player, as big as the video.
+    if made.record.mime.as_deref() == Some(crate::model_files::RIVE_MIME)
+        && let Some(src) = &made.record.src
+    {
+        reply = reply.with_next(crate::model_files::rive_edit(src, frame));
+    }
+    Ok(reply)
 }
 
 fn is_project_file(file: &str) -> bool {
