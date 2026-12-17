@@ -1149,6 +1149,15 @@ mod tests {
             held.text
         );
         assert!(!out.exists());
+        // The files themselves need FFmpeg, which the agent CI job does not install.
+        if std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipping the render half: no ffmpeg on PATH");
+            return;
+        }
         let waived = svc
             .call(
                 ToolVerb::Edit,
