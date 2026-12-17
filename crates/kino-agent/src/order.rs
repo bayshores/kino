@@ -1677,6 +1677,37 @@ mod tests {
             call_text(gate.tool, &gate.input),
             "notes {\"action\":\"checkpoint\",\"id\":\"board\"}"
         );
+        // That call asks with the saved board: a waiting round holds the gate and the final render
+        // until the person passes it.
+        let mut boarded = doc.clone();
+        boarded.board = Some(
+            serde_json::from_value(json!({ "rev": 1, "music": "none", "shots": [{
+                "id": "S1", "cue": 0, "dur": 10, "pacing": "beat_cut", "media": "clip.mp4", "in": 0,
+                "crop": "whole", "subject": "none", "follow": "steady", "text": "none",
+                "sound": "none", "why": "the hook" }] }))
+            .unwrap(),
+        );
+        let mut asked = state.clone();
+        let given = crate::board_ask::Given {
+            all: false,
+            fresh: None,
+            words: &Value::Null,
+            sound_files: false,
+            client: None,
+        };
+        let step =
+            crate::board_ask::checkpoint_step(&mut asked, &settings, &boarded, 2, "w", &given);
+        let step = step.map_err(|refused| refused.message).expect("asked");
+        assert_eq!(step.data["status"], "waiting_for_you");
+        assert!(board_gate(&asked, &settings, &caller, &boarded, true).is_some());
+        assert_eq!(
+            refuse_final_while_stops_open(&asked, &settings, &caller, &boarded)
+                .map(|r| r.text)
+                .as_deref(),
+            Some(
+                "A final render waits for this video's stops: board (C1 waiting). A draft render works now."
+            )
+        );
         let (_, short) = briefed(7.0);
         assert!(board_gate(&state, &settings, &caller, &short, false).is_none());
         let person = CallerContext {

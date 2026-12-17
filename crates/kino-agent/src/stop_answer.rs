@@ -26,13 +26,13 @@ use crate::brief_save::{Changes, Refusal, apply_changes, call_text, reply_count}
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// The longest reply kept, in characters (WORDS_LIMIT).
-const WORDS_LIMIT: usize = 2000;
+pub(crate) const WORDS_LIMIT: usize = 2000;
 /// An answer sooner than this after the ask was not read by anyone (ANSWER_GAP_MS).
 const ANSWER_GAP_MS: i64 = 5000;
 /// How the agent may read a reply (READ_AS).
 const READ_AS: [&str; 4] = ["approve", "approve with notes", "redo", "stop asking"];
 const SILENT: &str = "silent by the person's call";
-const DECIDE_BOARD: &str = "decide each, write your decisions in calls and empty open (edit board), then ask again: notes checkpoint {id:\"board\", fresh}.";
+pub(crate) const DECIDE_BOARD: &str = "decide each, write your decisions in calls and empty open (edit board), then ask again: notes checkpoint {id:\"board\", fresh}.";
 
 /// read_as as the agent may write it: trimmed, any case, "_" and "-" for spaces.
 fn read_as_words(value: &Value) -> String {
@@ -150,10 +150,10 @@ pub(crate) async fn notes_answer(
 }
 
 /// What one recorded reply answers.
-struct Answered {
-    text: String,
-    data: Value,
-    next_call: Option<Value>,
+pub(crate) struct Answered {
+    pub(crate) text: String,
+    pub(crate) data: Value,
+    pub(crate) next_call: Option<Value>,
     /// The stop round answered (none for "your call").
     stop: Option<String>,
 }
@@ -259,7 +259,7 @@ async fn answer_approval(
 
 /// "your call": the person leaves the treatment pick (id treatments) or the board's open items
 /// (id board) to the agent; the brief's log keeps their words.
-fn your_call_answer(
+pub(crate) fn your_call_answer(
     state: &mut AgentState,
     input: &Value,
     open: &[String],
@@ -354,7 +354,7 @@ fn your_call_answer(
 }
 
 /// How an answered round passed (howPassed), for the refusal of a second answer.
-fn how_passed(round: &Value) -> String {
+pub(crate) fn how_passed(round: &Value) -> String {
     let status = round["status"].as_str().unwrap_or("");
     if status == "allowed" {
         let at = if round["allowedAt"].is_null() {

@@ -338,7 +338,7 @@ pub(crate) fn follow_board_cuts(doc: &mut Document, scene_id: &str, moved: &[(f6
 pub(crate) struct Span {
     pub start: f64,
     pub end: f64,
-    music: Option<String>,
+    pub music: Option<String>,
     length: f64,
 }
 
@@ -448,6 +448,23 @@ fn board_coverage(shots: &[Value], span: &Span) -> Option<String> {
             sec(span.end - last)
         )
     })
+}
+
+/// The saved board's gap or overlap, if any, and the end to give it when only the last shot is
+/// short (`engine/board.js boardCoverage`'s message and end, for the storyboard stop).
+pub(crate) fn coverage_now(doc: &Document) -> Option<(String, Option<f64>)> {
+    let board = doc.board.as_ref()?;
+    let shots: Vec<Value> = board
+        .shots
+        .iter()
+        .map(|shot| json!({ "cue": shot.cue, "dur": shot.dur }))
+        .collect();
+    let span = board_span(doc, &board.music);
+    let message = board_coverage(&shots, &span)?;
+    let end = message
+        .starts_with("the shots end at")
+        .then(|| r3(span.end));
+    Some((message, end))
 }
 
 /// The board as the document keeps it, checked and rounded by the schema.

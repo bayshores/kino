@@ -7,6 +7,7 @@ mod audio_measure;
 pub mod audio_peaks;
 pub mod blocks_bridge;
 pub mod board;
+mod board_ask;
 mod board_beats;
 mod board_look;
 pub mod board_op;
@@ -4903,6 +4904,20 @@ done
             .update(&pid, |draft| draft.stops[0]["rev"] = json!(rev))
             .await
             .expect("asked at this revision");
+        // notes checkpoint {id:"board"} is the storyboard stop's own step: a brief comes first.
+        let checkpoint = svc
+            .call(
+                ToolVerb::Notes,
+                json!({ "project": pid, "action": "checkpoint", "id": "board" }),
+                caller.clone(),
+            )
+            .await
+            .expect("checkpoint");
+        assert_eq!(
+            checkpoint.data["error"], "brief_first",
+            "{}",
+            checkpoint.text
+        );
         let fast = svc
             .call(ToolVerb::Notes, answer(rev), caller.clone())
             .await
@@ -4947,6 +4962,58 @@ done
         assert_eq!(state.stops[0]["status"], "approved");
         assert_eq!(state.stops[0]["answer"], "looks great");
         assert_eq!(state.stops[0]["readAs"], "approve");
+        // Built and checked once: status says the same gates, and a final render's refusal lists
+        // them with their calls after its own words (withOpenGates); the app's own render lists none.
+        let state = svc
+            .agent_state()
+            .update(&pid, |draft| {
+                draft.checked = Some(json!({ "rev": rev }));
+                draft.clone()
+            })
+            .await
+            .expect("checked");
+        let st = svc
+            .call(ToolVerb::Status, json!({ "project": pid }), caller.clone())
+            .await
+            .expect("status");
+        assert!(
+            st.text.lines().any(|line| line
+                == "to final: 1) library inspire (save 2; the final render runs look versus) 2) render final"),
+            "{}",
+            st.text
+        );
+        let doc = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .expect("read")
+            .expect("project")
+            .document;
+        let settings = svc.dashboard_state().settings();
+        let refuse = |caller: &CallerContext| {
+            final_gates::with_open_gates(
+                &svc,
+                &pid,
+                rev,
+                &doc,
+                &state,
+                &settings,
+                caller,
+                false,
+                ToolResponse::error("needs_open", "Not finished."),
+            )
+            .text
+        };
+        let listed = refuse(&caller);
+        assert!(
+            listed.starts_with("Not finished. A final render still needs: 1) clear needs_open 2) library inspire (save 2; the final render runs look versus): library {"),
+            "{listed}"
+        );
+        assert!(listed.ends_with("} 3) render final."), "{listed}");
+        assert_eq!(
+            refuse(&CallerContext::for_channel("desktop")),
+            "Not finished."
+        );
         let again = svc
             .call(ToolVerb::Notes, answer(rev), caller.clone())
             .await
@@ -5431,6 +5498,101 @@ done
         );
         assert_eq!(state.boards.last().unwrap()["stop"], "C5");
         assert_eq!(state.boards.last().unwrap()["by"], "settings");
+
+        // The storyboard checkpoint (boardCheckpoint) asks the person with the board's shots; a
+        // re-ask after a redo says which named shots changed, changed unasked or were missed.
+        let settings = kino_schema::DashboardSettings::default();
+        let shot = |id: &str, cue: f64, dur: f64| BoardShot {
+            id: id.to_string(),
+            cue,
+            dur,
+            ..make_shot(0.0)
+        };
+        let board_a = Board {
+            shots: vec![
+                shot("S1", 0.0, 5.0),
+                shot("S2", 5.0, 7.0),
+                shot("S3", 12.0, 8.0),
+            ],
+            ..b1.clone()
+        };
+        let doc_a = with_board(&board_a);
+        let mut state = kino_store::AgentState {
+            brief: Some(json!({ "fields": { "message": { "text": "Fast local motion engine" } } })),
+            ..Default::default()
+        };
+        let nothing = Value::Null;
+        let given = board_ask::Given {
+            all: false,
+            fresh: None,
+            words: &nothing,
+            sound_files: false,
+            client: None,
+        };
+        let step = |state: &mut kino_store::AgentState, doc: &Document, rev: u64| {
+            board_ask::checkpoint_step(state, &settings, doc, rev, "w", &given)
+        };
+        let refused = step(&mut state, &doc, 8).err().expect("no board");
+        assert_eq!(refused.code, "board_first");
+        let asked = step(&mut state, &doc_a, 9)
+            .map_err(|refused| refused.message)
+            .expect("asked");
+        let ask = asked.data["ask"].as_str().unwrap().to_string();
+        let width = doc_a.scenes[0].width;
+        assert!(
+            asked
+                .text
+                .starts_with("waiting_for_you C1 board \u{b7} rev 9\nask:\n")
+        );
+        assert!(ask.starts_with(&format!(
+            "The storyboard is ready (C1): 3 shots, 20 s, {width}\u{d7}"
+        )));
+        assert!(ask.contains("\nBrief: Fast local motion engine\n"));
+        assert!(ask.contains("\nShot 2, 5\u{2013}12 s: no subject marked; no text.\n"));
+        assert!(ask.ends_with(
+            "No sound effects. Send me sound files, or say so and I add a few from kino's library.\nReply: approve \u{b7} approve with notes: ... \u{b7} redo: ..."
+        ));
+        assert_eq!(state.stops[0]["question"], ask.as_str());
+        assert_eq!(state.stops[0]["shown"], json!(["S1", "S2", "S3"]));
+        // Asked again while it waits: the same ask, nothing new.
+        let again = step(&mut state, &doc_a, 9)
+            .map_err(|refused| refused.message)
+            .expect("waits");
+        assert_eq!(
+            (again.data["ask"].as_str(), state.stops.len()),
+            (Some(ask.as_str()), 1)
+        );
+        // A redo naming shots 2 and 3; then shot 2 changes as asked, shot 1 without being asked.
+        state.stops[0]["status"] = json!("rejected");
+        state.stops[0]["readAs"] = json!("redo");
+        state.stops[0]["named"] = json!(["S2", "S3"]);
+        board::record_board_answer(&mut state, &doc_a, "C1", "redo", "chat");
+        let mut board_b = board_a.clone();
+        board_b.shots[0].pacing = BoardPacing::Free;
+        board_b.shots[1].in_point = BoardInPoint::Seconds(3.0);
+        let doc_b = with_board(&board_b);
+        let reasked = step(&mut state, &doc_b, 10)
+            .map_err(|refused| refused.message)
+            .expect("asked again");
+        let ask = reasked.data["ask"].as_str().unwrap();
+        assert!(ask.contains(
+            "\nChanged as you asked in C1: shot 2.\nChanged without being asked: shot 1 (pacing).\nNamed but not changed: shot 3.\n"
+        ));
+        assert!(reasked.text.starts_with("waiting_for_you C2 board"));
+        assert_eq!(state.stops[1]["redone"]["missed"], json!(["S3"]));
+        // Approved: asking again says the board passed.
+        state.stops[1]["status"] = json!("approved");
+        state.stops[1]["readAs"] = json!("approve");
+        board::record_board_answer(&mut state, &doc_b, "C2", "approve", "chat");
+        let passed = step(&mut state, &doc_b, 10)
+            .map_err(|refused| refused.message)
+            .expect("passed");
+        assert!(
+            passed.text.starts_with("C2 board passed at rev 10 ("),
+            "{}",
+            passed.text
+        );
+        assert!(passed.text.ends_with("; nothing changed since. Go on."));
     }
 
     #[tokio::test]

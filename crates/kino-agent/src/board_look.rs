@@ -55,8 +55,8 @@ const EYES_RANGE: (i64, i64) = (20, 45);
 /// The phone app's covered areas on a 9:16 video (`SAFE_ZONES.portrait`).
 const PORTRAIT_RIGHT: f64 = 120.0 / 1080.0;
 const PORTRAIT_BOTTOM: f64 = 707.0 / 1920.0;
-const TEXT_UNDER_CAPTIONS: &str = "text under the app's captions";
-const EYES_UNDER_CAPTIONS: &str = "eyes under the app's captions";
+pub(crate) const TEXT_UNDER_CAPTIONS: &str = "text under the app's captions";
+pub(crate) const EYES_UNDER_CAPTIONS: &str = "eyes under the app's captions";
 
 /// Where the phone app's captions start on a 9:16 video, % from the top, to a tenth.
 fn captions_top() -> f64 {
@@ -78,7 +78,7 @@ pub(crate) fn num(value: f64) -> String {
 }
 
 /// Seconds to the hundredth, as kino prints them.
-fn sec(value: f64) -> String {
+pub(crate) fn sec(value: f64) -> String {
     num((value * 100.0).round() / 100.0)
 }
 
@@ -90,12 +90,12 @@ fn span(from: f64, to: f64) -> String {
     format!("{}\u{2013}{} s", sec(from), sec(to))
 }
 
-fn plural(count: usize, word: &str) -> String {
+pub(crate) fn plural(count: usize, word: &str) -> String {
     format!("{count} {word}{}", if count == 1 { "" } else { "s" })
 }
 
 /// `text` cut to `most` characters, ending in an ellipsis when cut.
-fn clip(text: &str, most: usize) -> String {
+pub(crate) fn clip(text: &str, most: usize) -> String {
     if text.chars().count() <= most {
         return text.to_string();
     }

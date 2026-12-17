@@ -326,7 +326,7 @@ pub(crate) fn stop_rule(
 
 /// What only the person can answer in a stop's ask (stops-steps.mjs forThePerson): the
 /// treatments to pick (until one is picked) and, on the storyboard, the bans the agent guessed.
-fn for_the_person(state: &AgentState, kind: &str) -> bool {
+pub(crate) fn for_the_person(state: &AgentState, kind: &str) -> bool {
     let Some(brief) = state.brief.as_ref() else {
         return false;
     };

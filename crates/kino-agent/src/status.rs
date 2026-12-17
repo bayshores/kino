@@ -385,6 +385,17 @@ pub async fn handle_status(
     let (direction, step, call) = status_move(&state, &video, stop);
     lines.push(direction);
     lines.push(format!("step: {step}"));
+    // Past the build: every gate left before the final render (service-check.mjs status toFinal).
+    if let Some(line) = crate::final_gates::status_to_final_line(
+        svc,
+        &project_id,
+        entry.revision,
+        doc,
+        (&state, &settings),
+        &facts,
+    ) {
+        lines.push(line);
+    }
     // The deck (service-deck.mjs deckFor): dealt here when due, saved by the service's one write.
     let deck = crate::deck_notes::deck_for(svc, &project_id, doc, &state).await;
     if let Some(deck) = &deck {

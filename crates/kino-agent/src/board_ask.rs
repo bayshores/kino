@@ -1,0 +1,1767 @@
+//! The storyboard stop's ask, as the original's boardCheckpoint, boardWaiting and redoneSince
+//! (stops-board.mjs), boardAsk (board-text.mjs) and shotChanges (board.mjs): notes
+//! {action:"checkpoint", id:"board"} refuses a missing board, a gap and open items, says when an
+//! approval still stands, passes by the person's settings, or asks the person with the board's
+//! shots: one sentence a shot with kino's measured numbers, flagged and plain shots first, at
+//! most 8 unless they say "all shots". After a redo or an approve with notes, the next ask says
+//! which shots changed as asked, which changed without being asked and which were named but not
+//! changed; after a lapse, only the changed shots are listed.
+//!
+//! Not ported: the shape, crop, ask, waived and unheard-lines lines after the headline, the
+//! treatment pick lines, the guessed bans line, the style frame, and movesNeeded (a key shot
+//! with no designed move): this app keeps none of their facts yet.
+
+use std::collections::HashSet;
+
+use chrono::{SecondsFormat, Utc};
+use kino_schema::{
+    Board, BoardCrop, BoardInPoint, BoardShot, BoardSound, BoardSoundKeep, BoardSubject, BoardText,
+    DashboardSettings, Document, LayerType,
+};
+use kino_store::AgentState;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::AgentService;
+use crate::board_look::{Measures, clip, is_unplanned_shot, num, plural, sec};
+use crate::brief_save::Refusal;
+use crate::types::{AgentError, CallerContext, ToolResponse};
+
+// Shots in one ask, unless the person asks for all of them.
+const ASK_SHOTS: usize = 8;
+// Plain shots named on the "Plain" line before the rest are counted.
+const PLAIN_NAMED: usize = 6;
+// Flags named on the "Look at" line, and lapse reasons on the first line.
+const LOOK_AT: usize = 3;
+const REASONS: usize = 3;
+// A quoted text is cut to this many characters.
+const QUOTE: usize = 32;
+// The shot sentences share 35 tokens a shot at 2.5 characters a token; the lines after a redo
+// fit in 105 tokens.
+const SHOT_TOKENS: f64 = 35.0;
+const CHARS_PER_TOKEN: f64 = 2.5;
+const CHANGED_TOKENS: f64 = 105.0;
+const SENTENCE_MAX: usize = 150;
+const SENTENCE_MIN: usize = 60;
+// Shots named in one change line, and what-words for one shot, before the rest are counted.
+const CHANGE_SHOTS: usize = 3;
+const CHANGE_WORDS: usize = 2;
+const REDONE_READS: [&str; 2] = ["redo", "approve with notes"];
+const HELD_LINE: &str = "Your settings pass this stop: it waits only for the question above.";
+const REPLY_LINE: &str = "Reply: approve \u{b7} approve with notes: ... \u{b7} redo: ...";
+
+// ---- what changed between two boards (board.mjs shotChanges) --------------------------------
+
+/// One shot changed past kino's tolerances: its id, its place in the board now and what changed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ShotChange {
+    pub id: String,
+    pub what: Vec<String>,
+}
+
+/// A shot the board no longer has, by its times on the board it was on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RemovedShot {
+    pub id: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+/// What changed between two boards: the shots kept or added (in the new board's order), the
+/// shots removed, a new order (not counting the named shots moving), and another music layer.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Changes {
+    pub shots: Vec<ShotChange>,
+    pub removed: Vec<RemovedShot>,
+    pub order: bool,
+    pub music: bool,
+}
+
+fn sec_value(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+// What changed in one shot kept from `was`, in the order they are named. The cue is not counted:
+// it moves when a shot before it changes.
+fn shot_what(was: &BoardShot, shot: &BoardShot, frame: (f64, f64)) -> Vec<String> {
+    let mut what = Vec::new();
+    if was.media != shot.media {
+        what.push("footage");
+    }
+    let in_point = match (&was.in_point, &shot.in_point) {
+        (BoardInPoint::Seconds(a), BoardInPoint::Seconds(b)) => {
+            crate::board::frames_diff(*a, *b) > crate::board::CUT_FRAMES
+        }
+        (a, b) => a != b,
+    };
+    if in_point {
+        what.push("in-point");
+    }
+    if crate::board::frames_diff(was.dur, shot.dur) > crate::board::CUT_FRAMES {
+        what.push("length");
+    }
+    let crop = match (&was.crop, &shot.crop) {
+        (BoardCrop::Box(a), BoardCrop::Box(b)) => {
+            let (moved, resized) = crate::board::crop_change(*a, *b, frame.0, frame.1);
+            moved > crate::board::CROP_SHARE || resized > crate::board::CROP_SHARE
+        }
+        (a, b) => a != b,
+    };
+    if crop {
+        what.push("crop");
+    }
+    if was.follow != shot.follow {
+        what.push("follow");
+    }
+    if was.pacing != shot.pacing {
+        what.push("pacing");
+    }
+    if was.text != shot.text {
+        what.push("text");
+    }
+    if was.sound != shot.sound {
+        what.push("sound");
+    }
+    if was.move_spec != shot.move_spec {
+        what.push("move");
+    }
+    what.into_iter().map(String::from).collect()
+}
+
+/// The shots that changed between two boards past kino's tolerances (board.mjs shotChanges):
+/// what-words in this order: added, moved, footage, in-point, length, crop, follow, pacing, text,
+/// sound, move. When only the named shots moved, each says "moved" and the order is not new.
+pub(crate) fn shot_changes(
+    before: &Board,
+    after: &Board,
+    frame: (f64, f64),
+    named: &[String],
+) -> Changes {
+    let old: Vec<&str> = before.shots.iter().map(|shot| shot.id.as_str()).collect();
+    let kept: HashSet<&str> = after.shots.iter().map(|shot| shot.id.as_str()).collect();
+    let was: Vec<&str> = old.iter().copied().filter(|id| kept.contains(id)).collect();
+    let now: Vec<&str> = after
+        .shots
+        .iter()
+        .map(|shot| shot.id.as_str())
+        .filter(|id| old.contains(id))
+        .collect();
+    let others = |ids: &[&str]| -> Vec<String> {
+        ids.iter()
+            .filter(|id| !named.iter().any(|n| n == *id))
+            .map(|id| id.to_string())
+            .collect()
+    };
+    let reordered = was != now;
+    let by_named = reordered && !named.is_empty() && others(&was) == others(&now);
+    let moved: HashSet<&str> = if by_named {
+        named
+            .iter()
+            .map(String::as_str)
+            .filter(|id| {
+                was.iter().position(|w| w == id) != now.iter().position(|n| n == id)
+                    && was.contains(id)
+            })
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let mut shots = Vec::new();
+    for shot in &after.shots {
+        let what = match before.shots.iter().find(|prior| prior.id == shot.id) {
+            Some(prior) => {
+                let mut what = Vec::new();
+                if moved.contains(shot.id.as_str()) {
+                    what.push("moved".to_string());
+                }
+                what.extend(shot_what(prior, shot, frame));
+                what
+            }
+            None => vec!["added".to_string()],
+        };
+        if !what.is_empty() {
+            shots.push(ShotChange {
+                id: shot.id.clone(),
+                what,
+            });
+        }
+    }
+    let removed = before
+        .shots
+        .iter()
+        .filter(|shot| !kept.contains(shot.id.as_str()))
+        .map(|shot| RemovedShot {
+            id: shot.id.clone(),
+            start: sec_value(shot.cue),
+            end: sec_value(shot.cue + shot.dur),
+        })
+        .collect();
+    Changes {
+        shots,
+        removed,
+        order: reordered && !by_named,
+        music: before.music != after.music,
+    }
+}
+
+// ---- since the board the person answered (stops-board.mjs redoneSince) -----------------------
+
+/// What changed since the board the person answered with a redo or an approve with notes
+/// (round.redone): the shots they named, those changed as asked, those changed without being
+/// asked, those named but not changed, the removed shots and every changed shot.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Redone {
+    pub stop: String,
+    #[serde(default)]
+    pub named: Vec<String>,
+    #[serde(default)]
+    pub asked: Vec<String>,
+    #[serde(default)]
+    pub unasked: Vec<ShotChange>,
+    #[serde(default)]
+    pub missed: Vec<String>,
+    #[serde(default)]
+    pub removed: Vec<RemovedShot>,
+    #[serde(default)]
+    pub changed: Vec<ShotChange>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub order: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub music: bool,
+}
+
+fn read_of(round: &Value) -> Option<&str> {
+    round["answer"]["read_as"]
+        .as_str()
+        .or_else(|| round["readAs"].as_str())
+}
+
+/// The video's frame: the main scene's size.
+fn frame_of(doc: &Document) -> (f64, f64) {
+    doc.scenes
+        .iter()
+        .find(|scene| !scene.is_component)
+        .map_or((0.0, 0.0), |scene| (scene.width, scene.height))
+}
+
+/// After a redo or an approve with notes of the latest board round (either shape: this app's
+/// rejected or approved_with_notes with readAs and named, or the original's answered with
+/// answer.read_as and answer.named), what changed since the board it showed; else None.
+pub(crate) fn redone_since(state: &AgentState, doc: &Document) -> Option<Redone> {
+    let board = doc.board.as_ref()?;
+    let previous = state
+        .stops
+        .iter()
+        .rev()
+        .find(|round| round["kind"] == "board" && round["status"] != "lapsed")?;
+    let answered_status = matches!(
+        previous["status"].as_str(),
+        Some("answered" | "rejected" | "approved_with_notes")
+    );
+    let id = previous["id"].as_str()?;
+    let answered = state.extra.get("boardAnswered")?;
+    if !answered_status
+        || !read_of(previous).is_some_and(|read| REDONE_READS.contains(&read))
+        || answered["stop"] != id
+    {
+        return None;
+    }
+    let copy: Board = serde_json::from_value(answered["copy"].clone()).ok()?;
+    let named: Vec<String> = previous["answer"]["named"]
+        .as_array()
+        .or_else(|| previous["named"].as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let changes = shot_changes(&copy, board, frame_of(doc), &named);
+    let song = changes.music
+        || answered.get("musicFile").is_some_and(|file| {
+            *file != crate::board::music_file_of(doc, board).map_or(Value::Null, Value::from)
+        });
+    let changed_ids: HashSet<&str> = changes
+        .shots
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .chain(changes.removed.iter().map(|entry| entry.id.as_str()))
+        .collect();
+    let unasked = if named.is_empty() {
+        Vec::new()
+    } else {
+        changes
+            .shots
+            .iter()
+            .filter(|entry| !named.contains(&entry.id))
+            .cloned()
+            .collect()
+    };
+    Some(Redone {
+        stop: id.to_string(),
+        asked: named
+            .iter()
+            .filter(|id| changed_ids.contains(id.as_str()))
+            .cloned()
+            .collect(),
+        missed: named
+            .iter()
+            .filter(|id| !changed_ids.contains(id.as_str()))
+            .cloned()
+            .collect(),
+        named,
+        unasked,
+        removed: changes.removed,
+        changed: changes.shots,
+        order: changes.order,
+        music: song,
+    })
+}
+
+/// After an approval lapsed: why, the changed shots and the stop that approved the board
+/// (board.mjs lapsedChanges); else None.
+pub(crate) fn lapsed_changes(state: &AgentState, doc: &Document) -> Option<Value> {
+    let index = crate::board::active_approval(state)?;
+    let frozen: crate::board::FrozenBoard =
+        serde_json::from_value(state.boards[index].clone()).ok()?;
+    frozen.lapsed.as_ref()?;
+    let changes = crate::board::lapse_now(&frozen, doc);
+    let why = if changes.lapse.is_empty() {
+        vec![crate::board::BACK.to_string()]
+    } else {
+        changes.lapse
+    };
+    Some(json!({ "why": why, "ids": changes.changed_shots, "approved": frozen.stop }))
+}
+
+// ---- the ask's text (board-text.mjs) --------------------------------------------------------
+
+struct Entry<'a> {
+    shot: &'a BoardShot,
+    n: usize,
+    measures: Measures,
+}
+
+#[derive(Clone, Copy)]
+struct Most {
+    what: usize,
+    quote: usize,
+    sound: usize,
+}
+
+// The fields in the order they are tried, with the shortest each is cut to.
+const FIELDS: [(&str, usize); 3] = [("what", 12), ("quote", 16), ("sound", 12)];
+
+impl Most {
+    fn get(&self, field: &str) -> usize {
+        match field {
+            "what" => self.what,
+            "quote" => self.quote,
+            _ => self.sound,
+        }
+    }
+
+    fn set(&mut self, field: &str, value: usize) {
+        match field {
+            "what" => self.what = value,
+            "quote" => self.quote = value,
+            _ => self.sound = value,
+        }
+    }
+}
+
+fn numbers(list: &[usize]) -> String {
+    match list {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!(
+            "{} and {last}",
+            rest.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+fn joined(list: &[usize]) -> String {
+    list.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn span_of(shot: &BoardShot) -> String {
+    format!("{}\u{2013}{} s", sec(shot.cue), sec(shot.cue + shot.dur))
+}
+
+// "Shot 2, 1.25-3.33 s: the red dragon, 100% in crop, 4% from edge; no text." Every flag of the
+// shot is said here. The person's ask names no move (fitSentences never shows one).
+fn write_sentence(entry: &Entry, most: Most) -> String {
+    let flags = &entry.measures.flags;
+    let under = |flag: &str| {
+        if flags.iter().any(|f| f == flag) {
+            ", under the app's captions"
+        } else {
+            ""
+        }
+    };
+    let shot = entry.shot;
+    let picture = if shot.media == "none" {
+        "no footage".to_string()
+    } else if entry.measures.inside.is_empty() {
+        "no subject marked".to_string()
+    } else {
+        let what = match &shot.subject {
+            BoardSubject::Detail(subject) => subject.what.as_str(),
+            BoardSubject::None(_) => "the subject",
+        };
+        let least = entry.measures.inside.iter().min().copied().unwrap_or(0);
+        let mut picture = format!("{}, {least}% in crop", clip(what, most.what));
+        if let Some(edge) = entry.measures.edge.filter(|edge| *edge < 5) {
+            picture.push_str(&if edge == 0 {
+                ", touching its edge".to_string()
+            } else {
+                format!(", {edge}% from edge")
+            });
+        }
+        if let Some(eyes) = entry.measures.eyes {
+            picture.push_str(&if !(0..=100).contains(&eyes) {
+                ", eyes outside it".to_string()
+            } else {
+                format!(
+                    ", eyes {eyes}% from top{}",
+                    under(crate::board_look::EYES_UNDER_CAPTIONS)
+                )
+            });
+        }
+        picture
+    };
+    let text = match &shot.text {
+        BoardText::None(_) => "no text".to_string(),
+        BoardText::Spec(spec) => {
+            let more: String = spec
+                .more
+                .iter()
+                .flatten()
+                .map(|line| format!(" + \"{}\"", clip(&line.text, most.quote)))
+                .collect();
+            format!(
+                "\"{}\"{more} in {} {}{}",
+                clip(&spec.text, most.quote),
+                spec.family,
+                spec.weight,
+                under(crate::board_look::TEXT_UNDER_CAPTIONS)
+            )
+        }
+    };
+    let heard = match &shot.sound {
+        BoardSound::None(_) => String::new(),
+        BoardSound::Spec(sound) => {
+            let own = match &sound.keep {
+                Some(BoardSoundKeep::Label(label)) if label == "all" => {
+                    "the clip's own sound".to_string()
+                }
+                Some(BoardSoundKeep::Range([a, b])) => {
+                    format!("the clip's own sound {}-{} s", num(*a), num(*b))
+                }
+                _ => String::new(),
+            };
+            let what = sound
+                .what
+                .as_deref()
+                .filter(|what| !what.is_empty())
+                .map(|what| clip(what, most.sound))
+                .unwrap_or_default();
+            let parts: Vec<String> = [what, own].into_iter().filter(|s| !s.is_empty()).collect();
+            let words = if parts.is_empty() {
+                "a sound".to_string()
+            } else {
+                parts.join(" + ")
+            };
+            format!("; sound: {words}")
+        }
+    };
+    format!(
+        "Shot {}, {}: {picture}; {text}{heard}.",
+        entry.n,
+        span_of(shot)
+    )
+}
+
+// The listed shots' sentences within `room` characters in all: the longest sentence gives up 4
+// characters of its longest free word at a time, each kept between SENTENCE_MIN and SENTENCE_MAX.
+fn fit_sentences(entries: &[&Entry], room: f64) -> Vec<String> {
+    let mut most = vec![
+        Most {
+            what: 40,
+            quote: QUOTE,
+            sound: 40
+        };
+        entries.len()
+    ];
+    let mut texts: Vec<String> = entries
+        .iter()
+        .zip(&most)
+        .map(|(entry, most)| write_sentence(entry, *most))
+        .collect();
+    let length = |text: &String| text.chars().count();
+    loop {
+        let total: usize = texts.iter().map(|text| length(text) + 1).sum();
+        let shrinkable = |index: usize, floor: usize| {
+            length(&texts[index]) > floor
+                && FIELDS
+                    .iter()
+                    .any(|(field, least)| most[index].get(field) > *least)
+        };
+        let over: Vec<usize> = (0..texts.len())
+            .filter(|&index| shrinkable(index, SENTENCE_MAX))
+            .collect();
+        let pool = if !over.is_empty() {
+            over
+        } else if total as f64 > room {
+            (0..texts.len())
+                .filter(|&index| shrinkable(index, SENTENCE_MIN))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let Some(&first) = pool.first() else {
+            break;
+        };
+        let longest = pool.iter().copied().fold(first, |a, b| {
+            if length(&texts[b]) > length(&texts[a]) {
+                b
+            } else {
+                a
+            }
+        });
+        let open: Vec<&str> = FIELDS
+            .iter()
+            .filter(|(field, least)| most[longest].get(field) > *least)
+            .map(|(field, _)| *field)
+            .collect();
+        let field = open.iter().copied().fold(open[0], |a, b| {
+            if most[longest].get(a) >= most[longest].get(b) {
+                a
+            } else {
+                b
+            }
+        });
+        let least = FIELDS
+            .iter()
+            .find(|(name, _)| *name == field)
+            .map_or(0, |(_, least)| *least);
+        let value = most[longest].get(field).saturating_sub(4).max(least);
+        most[longest].set(field, value);
+        texts[longest] = write_sentence(entries[longest], most[longest]);
+    }
+    texts
+}
+
+// "shot 2 (subject 4% from the crop edge), shots 3 and 7 (no subject marked)".
+fn look_at(entries: &[&Entry]) -> String {
+    let mut by_flag: Vec<(String, Vec<usize>)> = Vec::new();
+    for entry in entries {
+        for flag in &entry.measures.flags {
+            match by_flag.iter_mut().find(|(name, _)| name == flag) {
+                Some((_, list)) => list.push(entry.n),
+                None => by_flag.push((flag.clone(), vec![entry.n])),
+            }
+        }
+    }
+    let named: Vec<String> = by_flag
+        .iter()
+        .take(LOOK_AT)
+        .map(|(flag, list)| match list.as_slice() {
+            [one] => format!("shot {one} ({flag})"),
+            list if list.len() > LOOK_AT => format!("{} shots ({flag})", list.len()),
+            [rest @ .., last] => format!("shots {} and {last} ({flag})", joined(rest)),
+            [] => String::new(),
+        })
+        .collect();
+    let more = by_flag.len() - named.len();
+    let tail = if more > 0 {
+        format!(", and {}", plural(more, "more flag"))
+    } else {
+        String::new()
+    };
+    format!("{}{tail}", named.join(", "))
+}
+
+// "Plain, footage plus words: shots 3, 4 and 7." The shots that name no move; None when none,
+// or when no shot names a move.
+fn plain_line(shots: &[Entry]) -> Option<String> {
+    if !shots.iter().any(|entry| entry.shot.move_spec.is_some()) {
+        return None;
+    }
+    let plain: Vec<usize> = shots
+        .iter()
+        .filter(|entry| is_unplanned_shot(entry.shot))
+        .map(|entry| entry.n)
+        .collect();
+    if plain.is_empty() {
+        return None;
+    }
+    if plain.len() == shots.len() && shots.len() > 1 {
+        return Some(format!(
+            "Plain, footage plus words: all {} shots (no designed move).",
+            shots.len()
+        ));
+    }
+    let named = &plain[..plain.len().min(PLAIN_NAMED)];
+    let more = plain.len() - named.len();
+    let list = if more > 0 {
+        format!("{} and {more} more", joined(named))
+    } else {
+        numbers(named)
+    };
+    let word = if plain.len() == 1 { "shot" } else { "shots" };
+    Some(format!("Plain, footage plus words: {word} {list}."))
+}
+
+// The sound effects in one line; on the video's first ask, where to get some.
+fn sound_line(shots: &[Entry], sound_files: bool, offer: bool) -> Option<String> {
+    let heard: Vec<usize> = shots
+        .iter()
+        .filter(|entry| matches!(entry.shot.sound, BoardSound::Spec(_)))
+        .map(|entry| entry.n)
+        .collect();
+    if !heard.is_empty() {
+        if heard.len() == shots.len() {
+            return None;
+        }
+        let word = if heard.len() == 1 { "shot" } else { "shots" };
+        return Some(format!("Sound effects only on {word} {}.", numbers(&heard)));
+    }
+    let offered = if offer && !sound_files {
+        " Send me sound files, or say so and I add a few from kino's library."
+    } else {
+        ""
+    };
+    Some(format!("No sound effects.{offered}"))
+}
+
+fn fresh_line(fresh: &str) -> Option<&'static str> {
+    match fresh {
+        "ran" => Some("Fresh-eyes check: ran."),
+        "skipped" => Some("Fresh-eyes check: skipped (no second agent in this app)."),
+        "not reported" => Some("Fresh-eyes check: not reported."),
+        _ => None,
+    }
+}
+
+// "crop", "crop and text", "crop, text and 2 more".
+fn what_words(what: &[String], most: usize) -> String {
+    if what.len() <= most {
+        return what.join(" and ");
+    }
+    format!("{} and {} more", what[..most].join(", "), what.len() - most)
+}
+
+/// One entry of a change line: a shot on the board now (its place and what changed), or a removed
+/// shot by its times.
+#[derive(Clone)]
+enum Changed {
+    Present {
+        id: String,
+        n: usize,
+        what: Vec<String>,
+    },
+    Removed {
+        id: String,
+        start: f64,
+        end: f64,
+    },
+}
+
+impl Changed {
+    fn id(&self) -> &str {
+        match self {
+            Self::Present { id, .. } | Self::Removed { id, .. } => id,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Limits {
+    most: usize,
+    shots: usize,
+}
+
+// "shots 3 and 5", "shot 7 (crop), the shot at 8-9 s (removed)", then ", and N more".
+fn change_list(entries: &[Changed], with_what: bool, limits: Limits) -> String {
+    let named = &entries[..entries.len().min(limits.shots)];
+    let more = entries.len() - named.len();
+    let tail = if more > 0 {
+        format!(", and {more} more")
+    } else {
+        String::new()
+    };
+    let places: Option<Vec<usize>> = named
+        .iter()
+        .map(|entry| match entry {
+            Changed::Present { n, .. } => Some(*n),
+            Changed::Removed { .. } => None,
+        })
+        .collect();
+    if !with_what && let Some(places) = places {
+        if more > 0 {
+            return if places.len() == 1 {
+                format!("shot {} and {more} more", places[0])
+            } else {
+                format!("shots {}{tail}", joined(&places))
+            };
+        }
+        return if places.len() == 1 {
+            format!("shot {}", places[0])
+        } else {
+            format!("shots {}", numbers(&places))
+        };
+    }
+    let names: Vec<String> = named
+        .iter()
+        .map(|entry| match entry {
+            Changed::Present { n, what, .. } => {
+                if with_what {
+                    format!("shot {n} ({})", what_words(what, limits.most))
+                } else {
+                    format!("shot {n}")
+                }
+            }
+            Changed::Removed { start, end, .. } => {
+                format!(
+                    "the shot at {}\u{2013}{} s (removed)",
+                    num(*start),
+                    num(*end)
+                )
+            }
+        })
+        .collect();
+    format!("{}{tail}", names.join(", "))
+}
+
+fn board_wide(redone: &Redone) -> String {
+    let wide: Vec<&str> = [
+        redone.order.then_some("the shot order"),
+        redone.music.then_some("the music"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    match wide.as_slice() {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [a, b] => format!("{a} and {b}"),
+        _ => wide.join(", "),
+    }
+}
+
+/// The lines after a redo, and the shots to list first in groups (asked, unasked, missed; or
+/// every changed shot when they named none), or None when no shot changed.
+fn redone_lines(
+    redone: &Redone,
+    places: &[(String, usize)],
+) -> (Vec<String>, Option<Vec<Vec<String>>>) {
+    let stop = &redone.stop;
+    let wide = board_wide(redone);
+    let mut what: Vec<(&str, &Vec<String>)> = Vec::new();
+    for entry in redone.changed.iter().chain(&redone.unasked) {
+        match what.iter_mut().find(|(id, _)| *id == entry.id) {
+            Some(slot) => slot.1 = &entry.what,
+            None => what.push((&entry.id, &entry.what)),
+        }
+    }
+    let place = |id: &str| places.iter().find(|(shot, _)| shot == id).map(|(_, n)| *n);
+    let present = |ids: Vec<&str>| -> Vec<Changed> {
+        let mut found: Vec<(usize, &str)> = ids
+            .into_iter()
+            .filter_map(|id| place(id).map(|n| (n, id)))
+            .collect();
+        found.sort_by_key(|(n, _)| *n);
+        found
+            .into_iter()
+            .map(|(n, id)| Changed::Present {
+                id: id.to_string(),
+                n,
+                what: what
+                    .iter()
+                    .find(|(shot, _)| *shot == id)
+                    .map(|(_, list)| (*list).clone())
+                    .unwrap_or_default(),
+            })
+            .collect()
+    };
+    let removed: Vec<Changed> = redone
+        .removed
+        .iter()
+        .map(|entry| Changed::Removed {
+            id: entry.id.clone(),
+            start: entry.start,
+            end: entry.end,
+        })
+        .collect();
+    let ids = |list: &[Changed]| -> Vec<String> {
+        list.iter()
+            .filter(|entry| matches!(entry, Changed::Present { .. }))
+            .map(|entry| entry.id().to_string())
+            .collect()
+    };
+    let full = Limits {
+        most: CHANGE_WORDS,
+        shots: CHANGE_SHOTS,
+    };
+    if redone.named.is_empty() {
+        let mut changed = present(what.iter().map(|(id, _)| *id).collect());
+        changed.extend(removed);
+        if changed.is_empty() {
+            let line = if wide.is_empty() {
+                format!("Nothing changed since {stop}.")
+            } else {
+                format!("Changed since {stop}: {wide}.")
+            };
+            return (vec![line], None);
+        }
+        let also = if wide.is_empty() {
+            String::new()
+        } else {
+            format!("; also {wide}")
+        };
+        let line = format!(
+            "Changed since {stop}: {}{also}.",
+            change_list(&changed, true, full)
+        );
+        return (vec![line], Some(vec![ids(&changed)]));
+    }
+    let is_named = |id: &str| redone.named.iter().any(|named| named == id);
+    let mut asked = present(redone.asked.iter().map(String::as_str).collect());
+    asked.extend(removed.iter().filter(|e| is_named(e.id())).cloned());
+    let mut unasked = present(redone.unasked.iter().map(|e| e.id.as_str()).collect());
+    unasked.extend(removed.iter().filter(|e| !is_named(e.id())).cloned());
+    let missed = present(redone.missed.iter().map(String::as_str).collect());
+    let write = |limits: Limits| -> Vec<String> {
+        let mut lines = Vec::new();
+        if !asked.is_empty() {
+            lines.push(format!(
+                "Changed as you asked in {stop}: {}.",
+                change_list(&asked, false, limits)
+            ));
+        }
+        if !unasked.is_empty() {
+            lines.push(format!(
+                "Changed without being asked: {}.",
+                change_list(&unasked, true, limits)
+            ));
+        }
+        if !missed.is_empty() {
+            lines.push(format!(
+                "Named but not changed: {}.",
+                change_list(&missed, false, limits)
+            ));
+        }
+        if !wide.is_empty() {
+            lines.push(format!("Also changed: {wide}."));
+        }
+        lines
+    };
+    let fits = |lines: &[String]| {
+        (lines.join("\n").chars().count() as f64 / CHARS_PER_TOKEN).ceil() <= CHANGED_TOKENS
+    };
+    let tries = [
+        full,
+        Limits {
+            most: 1,
+            shots: CHANGE_SHOTS,
+        },
+        Limits { most: 1, shots: 2 },
+        Limits { most: 1, shots: 1 },
+    ];
+    let mut lines = Vec::new();
+    for limits in tries {
+        lines = write(limits);
+        if fits(&lines) {
+            break;
+        }
+    }
+    let groups = (!asked.is_empty() || !unasked.is_empty())
+        .then(|| vec![ids(&asked), ids(&unasked), ids(&missed)]);
+    (lines, groups)
+}
+
+// What is heard besides the shots' sound effects: the music layer, else the other audio layers.
+fn audio_words(music: Option<&str>, audio: &[String]) -> String {
+    if let Some(music) = music {
+        return format!("music: {music}");
+    }
+    if audio.is_empty() {
+        return "no music".to_string();
+    }
+    let list = if audio.len() > 2 {
+        format!("{} and {} more", audio[..2].join(", "), audio.len() - 2)
+    } else {
+        audio.join(", ")
+    };
+    format!("no music, audio: {list}")
+}
+
+/// What the ask reads from the video (board.mjs boardFacts): its frame, length, music layer's
+/// name and the other audio layers' names.
+pub(crate) struct Facts {
+    frame: (f64, f64),
+    seconds: f64,
+    music: Option<String>,
+    audio: Vec<String>,
+}
+
+impl Facts {
+    pub(crate) fn of(doc: &Document) -> Self {
+        let scene = doc.scenes.iter().find(|scene| !scene.is_component);
+        let music = doc
+            .board
+            .as_ref()
+            .map_or("none", |board| board.music.as_str());
+        let name = |layer: &kino_schema::Layer| {
+            if layer.name.is_empty() {
+                layer.id.clone()
+            } else {
+                layer.name.clone()
+            }
+        };
+        Self {
+            frame: frame_of(doc),
+            seconds: scene.map_or(0.0, |scene| scene.duration),
+            music: crate::board_op::board_span(doc, music).music,
+            audio: scene
+                .map(|scene| {
+                    scene
+                        .layers
+                        .iter()
+                        .filter(|layer| layer.layer_type == LayerType::Audio && layer.id != music)
+                        .map(name)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// What one ask is built from beside the board.
+struct AskInput<'a> {
+    id: &'a str,
+    facts: &'a Facts,
+    message: Option<&'a str>,
+    idea: Option<&'a str>,
+    sound_files: bool,
+    offer_sound: bool,
+    all: bool,
+    changed: Option<&'a Value>,
+    fresh: Option<&'a str>,
+    redone: Option<&'a Redone>,
+}
+
+/// The ask's text and its counts of shots.
+struct Asked {
+    text: String,
+    listed: usize,
+    flagged: usize,
+    total: usize,
+}
+
+// Plain shots first (flagged ones first among them), then flagged shots, then the rest.
+fn flagged_first(shots: &[Entry], list: &[usize]) -> Vec<usize> {
+    let rank = |index: usize| {
+        let entry = &shots[index];
+        (if is_unplanned_shot(entry.shot) { 0 } else { 2 })
+            + usize::from(entry.measures.flags.is_empty())
+    };
+    (0..4)
+        .flat_map(|place| list.iter().copied().filter(move |i| rank(*i) == place))
+        .collect()
+}
+
+/// The ask for the board stop (board-text.mjs boardAsk).
+fn board_ask(board: &Board, input: &AskInput) -> Asked {
+    let facts = input.facts;
+    let shots: Vec<Entry> = board
+        .shots
+        .iter()
+        .enumerate()
+        .map(|(index, shot)| Entry {
+            shot,
+            n: index + 1,
+            measures: crate::board_look::shot_measures(shot, facts.frame.0, facts.frame.1),
+        })
+        .collect();
+    let mut lines = Vec::new();
+    if let Some(changed) = input.changed {
+        let why: Vec<&str> = changed["why"]
+            .as_array()
+            .map(|list| list.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let more = if why.len() > REASONS {
+            format!("; and {} more", why.len() - REASONS)
+        } else {
+            String::new()
+        };
+        let approved = changed["approved"]
+            .as_str()
+            .map(|stop| format!(" ({stop})"))
+            .unwrap_or_default();
+        lines.push(format!(
+            "The storyboard changed since you approved it{approved}; asking again ({}): {}{more}.",
+            input.id,
+            why[..why.len().min(REASONS)].join("; ")
+        ));
+    } else {
+        lines.push(format!(
+            "The storyboard is ready ({}): {}, {} s, {}\u{d7}{}, {}.",
+            input.id,
+            plural(shots.len(), "shot"),
+            sec(facts.seconds),
+            num(facts.frame.0),
+            num(facts.frame.1),
+            audio_words(facts.music.as_deref(), &facts.audio)
+        ));
+    }
+    if input.changed.is_none()
+        && let Some(message) = input.message
+    {
+        lines.push(format!("Brief: {message}"));
+    }
+    if let Some(idea) = input.idea {
+        lines.push(format!("Idea: {idea}"));
+    }
+    let places: Vec<(String, usize)> = shots
+        .iter()
+        .map(|entry| (entry.shot.id.clone(), entry.n))
+        .collect();
+    let since = input.redone.map(|redone| redone_lines(redone, &places));
+    if let Some((since_lines, _)) = &since {
+        lines.extend(since_lines.iter().cloned());
+    }
+    if !board.calls.is_empty() {
+        lines.push(format!(
+            "My calls (say no to any): {}",
+            board.calls.join(" \u{b7} ")
+        ));
+    }
+    if let Some(line) = input.fresh.and_then(fresh_line) {
+        lines.push(line.to_string());
+    }
+
+    let index_of = |id: &str| shots.iter().position(|entry| entry.shot.id == id);
+    let since_groups = since.as_ref().and_then(|(_, groups)| groups.clone());
+    let mut groups: Option<Vec<Vec<usize>>> = since_groups.as_ref().map(|groups| {
+        groups
+            .iter()
+            .map(|group| group.iter().filter_map(|id| index_of(id)).collect())
+            .collect()
+    });
+    let changed_ids: Option<Vec<String>> = input.changed.map(|changed| {
+        changed["ids"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    let is_changed = |index: usize| {
+        changed_ids
+            .as_ref()
+            .is_some_and(|ids| ids.contains(&shots[index].shot.id))
+    };
+    if let (Some(groups), Some(_)) = (groups.as_mut(), &changed_ids) {
+        // A shot the lapse names that no group has comes last.
+        let grouped: HashSet<usize> = groups.iter().flatten().copied().collect();
+        let last: Vec<usize> = (0..shots.len())
+            .filter(|i| is_changed(*i) && !grouped.contains(i))
+            .collect();
+        groups.push(last);
+    }
+    let every: Vec<usize> = (0..shots.len()).collect();
+    let (candidates, ordered): (Vec<usize>, Vec<usize>) = match &groups {
+        Some(groups) => {
+            let first: Vec<usize> = groups
+                .iter()
+                .flat_map(|group| flagged_first(&shots, group))
+                .collect();
+            if input.all {
+                let rest: Vec<usize> = every
+                    .iter()
+                    .copied()
+                    .filter(|i| !first.contains(i))
+                    .collect();
+                let mut ordered = first.clone();
+                ordered.extend(flagged_first(&shots, &rest));
+                (every.clone(), ordered)
+            } else {
+                (first.clone(), first)
+            }
+        }
+        None => {
+            let candidates: Vec<usize> = if changed_ids.is_some() && !input.all {
+                every.iter().copied().filter(|i| is_changed(*i)).collect()
+            } else {
+                every.clone()
+            };
+            let ordered = flagged_first(&shots, &candidates);
+            (candidates, ordered)
+        }
+    };
+    let mut flagged: Vec<usize> = candidates
+        .iter()
+        .copied()
+        .filter(|i| !shots[*i].measures.flags.is_empty())
+        .collect();
+    flagged.sort_unstable();
+    if let Some(plain) = plain_line(&shots) {
+        lines.push(plain);
+    }
+    if !flagged.is_empty() {
+        let entries: Vec<&Entry> = flagged.iter().map(|i| &shots[*i]).collect();
+        lines.push(format!("Look at: {}.", look_at(&entries)));
+    }
+    let listed: Vec<usize> = if input.all {
+        ordered.clone()
+    } else {
+        ordered.iter().copied().take(ASK_SHOTS).collect()
+    };
+    let missed: Vec<String> = if groups.is_some() {
+        since_groups
+            .as_ref()
+            .and_then(|groups| groups.get(2).cloned())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let left_out: Vec<usize> = candidates
+        .iter()
+        .copied()
+        .filter(|i| !listed.contains(i))
+        .collect();
+    let named_left = left_out
+        .iter()
+        .filter(|i| missed.contains(&shots[**i].shot.id))
+        .count();
+    let changed_left = left_out.len() - named_left;
+    let unchanged = shots.len() - candidates.len();
+    let mut left = Vec::new();
+    if changed_left > 0 {
+        let word = if (changed_ids.is_some() || groups.is_some()) && !input.all {
+            "more changed shot"
+        } else {
+            "more shot"
+        };
+        left.push(plural(changed_left, word));
+    }
+    if named_left > 0 {
+        left.push(plural(named_left, "more named shot"));
+    }
+    if unchanged > 0 {
+        left.push(format!("{unchanged} unchanged"));
+    }
+    let mut after = Vec::new();
+    if !left.is_empty() {
+        after.push(format!("{}: say \"all shots\".", left.join(" and ")));
+    }
+    if let Some(sound) = sound_line(
+        &shots,
+        input.sound_files,
+        input.offer_sound && input.changed.is_none(),
+    ) {
+        after.push(sound);
+    }
+    after.push(REPLY_LINE.to_string());
+    let entries: Vec<&Entry> = listed.iter().map(|i| &shots[*i]).collect();
+    lines.extend(fit_sentences(
+        &entries,
+        SHOT_TOKENS * CHARS_PER_TOKEN * listed.len() as f64,
+    ));
+    lines.extend(after);
+    Asked {
+        text: lines.join("\n"),
+        listed: listed.len(),
+        flagged: shots
+            .iter()
+            .filter(|entry| !entry.measures.flags.is_empty())
+            .count(),
+        total: shots.len(),
+    }
+}
+
+// ---- the checkpoint (stops-steps.mjs checkpointStep, stops-board.mjs boardCheckpoint) --------
+
+/// What one board checkpoint answers: its text, data and next call.
+pub(crate) struct Stepped {
+    pub text: String,
+    pub data: Value,
+    pub next: String,
+}
+
+/// What a checkpoint call gives beside the project.
+pub(crate) struct Given<'a> {
+    pub all: bool,
+    pub fresh: Option<&'a str>,
+    pub words: &'a Value,
+    pub sound_files: bool,
+    pub client: Option<&'a str>,
+}
+
+fn now_iso() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn ask_next(id: &str, rev: u64) -> String {
+    format!(
+        "send it as written, end your turn, then notes {{action:\"answer\", id:\"{id}\", rev:{rev}, words, read_as}}."
+    )
+}
+
+/// The ask of a round (boardWaiting): keeps the ask without all on the round, with the board's
+/// counts and the shot ids it showed, and answers waiting_for_you with the ask asked for.
+fn board_waiting(
+    state: &mut AgentState,
+    index: usize,
+    board: &Board,
+    facts: &Facts,
+    given: &Given,
+) -> Stepped {
+    let round = state.stops[index].clone();
+    let id = round["id"].as_str().unwrap_or("").to_string();
+    let rev = round["rev"].as_u64().unwrap_or(0);
+    let fields = state.brief.as_ref().map(|brief| &brief["fields"]);
+    let text_of = |name: &str| {
+        fields
+            .and_then(|fields| fields[name]["text"].as_str())
+            .filter(|text| !text.is_empty())
+    };
+    let redone: Option<Redone> = serde_json::from_value(round["redone"].clone()).ok();
+    let offer_sound = round["offerSound"] == true;
+    let fresh = round["fresh"]
+        .as_str()
+        .or(offer_sound.then_some("not reported"));
+    let changed = (!round["changed"].is_null()).then_some(&round["changed"]);
+    let input = AskInput {
+        id: &id,
+        facts,
+        message: text_of("message"),
+        idea: text_of("idea"),
+        sound_files: given.sound_files,
+        offer_sound,
+        all: false,
+        changed,
+        fresh,
+        redone: redone.as_ref(),
+    };
+    let held = round["held"] == true;
+    let told = |mut asked: Asked| {
+        if held {
+            asked.text = format!("{}\n{HELD_LINE}", asked.text);
+        }
+        asked
+    };
+    let kept = told(board_ask(board, &input));
+    let shown = if given.all {
+        Some(told(board_ask(board, &AskInput { all: true, ..input })))
+    } else {
+        None
+    };
+    let counts = json!({ "rev": board.rev, "shots": kept.total, "listed": kept.listed, "flagged": kept.flagged });
+    let stored = &mut state.stops[index];
+    stored["question"] = json!(kept.text);
+    stored["board"] = counts.clone();
+    stored["shown"] = json!(board.shots.iter().map(|shot| &shot.id).collect::<Vec<_>>());
+    let (ask, listed, flagged) = match &shown {
+        Some(shown) => (shown.text.clone(), shown.listed, shown.flagged),
+        None => (kept.text.clone(), kept.listed, kept.flagged),
+    };
+    let mut counts = counts;
+    counts["listed"] = json!(listed);
+    counts["flagged"] = json!(flagged);
+    waiting_answer(&id, rev, &ask, Some(counts))
+}
+
+fn waiting_answer(id: &str, rev: u64, ask: &str, board: Option<Value>) -> Stepped {
+    let next = ask_next(id, rev);
+    let mut data = json!({ "status": "waiting_for_you", "id": id, "kind": "board", "rev": rev, "ask": ask, "offer": [], "next": next });
+    if let Some(board) = board {
+        data["board"] = board;
+    }
+    Stepped {
+        text: format!("waiting_for_you {id} board \u{b7} rev {rev}\nask:\n{ask}\nstep: {next}"),
+        data,
+        next: format!(
+            "notes {}",
+            json!({ "action": "answer", "id": id, "rev": rev, "words": "<their reply, word for word>", "read_as": "<approve|approve with notes|redo>" })
+        ),
+    }
+}
+
+/// The storyboard checkpoint on the agent state (one write): closes a waiting round that no
+/// longer stands, skips a short video, re-asks a waiting board, refuses while another stop waits,
+/// then boardCheckpoint.
+pub(crate) fn checkpoint_step(
+    state: &mut AgentState,
+    settings: &DashboardSettings,
+    doc: &Document,
+    rev: u64,
+    work: &str,
+    given: &Given,
+) -> Result<Stepped, Refusal> {
+    let closed = crate::stops::settle_waiting(state, settings, Some(doc), rev, Some(work));
+    let (skip_under, allowed, by) = crate::stops::stop_rule(state, settings, "board");
+    let seconds = doc
+        .scenes
+        .iter()
+        .map(|scene| scene.duration)
+        .fold(0.0, f64::max);
+    if let Some(under) = skip_under.filter(|under| seconds < *under as f64) {
+        let no_longer = closed
+            .as_ref()
+            .filter(|round| round["kind"] == "board")
+            .and_then(|round| round["id"].as_str())
+            .map(|id| format!(" {id} no longer waits."))
+            .unwrap_or_default();
+        let reason = format!("under {under} s");
+        return Ok(Stepped {
+            text: format!(
+                "board skipped: this video is {} s, {reason}.{no_longer}",
+                sec(seconds)
+            ),
+            data: json!({ "status": "skipped", "kind": "board", "reason": reason }),
+            next: String::new(),
+        });
+    }
+    if !crate::viewer::has_brief(state) {
+        return Err(Refusal::new(
+            "brief_first",
+            "Save the brief first (library guide direction): a stop checks the work against it.",
+        ));
+    }
+    let facts = Facts::of(doc);
+    if let Some(index) = state
+        .stops
+        .iter()
+        .rposition(|round| round["status"] == "waiting")
+    {
+        let round = &state.stops[index];
+        let id = round["id"].as_str().unwrap_or("").to_string();
+        let kind = round["kind"].as_str().unwrap_or("").to_string();
+        if kind == "board" {
+            let Some(board) = doc
+                .board
+                .as_ref()
+                .filter(|_| given.all || given.fresh.is_some())
+            else {
+                let ask = round["question"]
+                    .as_str()
+                    .or_else(|| round["ask"].as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let board = (!round["board"].is_null()).then(|| round["board"].clone());
+                return Ok(waiting_answer(
+                    &id,
+                    round["rev"].as_u64().unwrap_or(rev),
+                    &ask,
+                    board,
+                ));
+            };
+            if let Some(fresh) = given.fresh {
+                state.stops[index]["fresh"] = json!(fresh);
+            }
+            return Ok(board_waiting(state, index, board, &facts, given));
+        }
+        let label = match kind.as_str() {
+            "rough" => "rough cut",
+            "color" => "color pass",
+            "sound" => "sound pass",
+            "critique" => "critic's open lines",
+            other => other,
+        };
+        let next = format!(
+            "Nothing was changed. {id} ({label}) waits for the person's answer: end your turn. Reads, look, check and notes still work."
+        );
+        let data = json!({ "waiting": id, "kind": kind, "next": next });
+        return Ok(Stepped {
+            text: data.to_string(),
+            data,
+            next: String::new(),
+        });
+    }
+    board_checkpoint(state, doc, rev, work, given, &facts, (allowed, by))
+}
+
+fn board_checkpoint(
+    state: &mut AgentState,
+    doc: &Document,
+    rev: u64,
+    work: &str,
+    given: &Given,
+    facts: &Facts,
+    (allowed, by): (bool, &str),
+) -> Result<Stepped, Refusal> {
+    let Some(board) = doc.board.as_ref() else {
+        return Err(Refusal::new(
+            "board_first",
+            "Save the storyboard first: edit {ops:[{op:\"board\", music, shots}]} (library {topic:\"op\", name:\"board\"}; library guide storyboard).",
+        ));
+    };
+    if let Some((message, end)) = crate::board_op::coverage_now(doc) {
+        let call = end.map(|end| format!("edit {{ops:[{{op:\"board\", end:{}}}]}}", num(end)));
+        let then = match &call {
+            Some(call) => format!("One call that does it: {call}, then ask again."),
+            None => "Fix the board (edit board), then ask again.".to_string(),
+        };
+        let mut refused = Refusal::new("board_gap", format!("{message} {then}"));
+        if let Some(call) = call {
+            refused = refused.with("call", json!(call));
+        }
+        return Err(refused);
+    }
+    if let Some(index) = crate::board::active_approval(state)
+        && let Ok(approval) =
+            serde_json::from_value::<crate::board::FrozenBoard>(state.boards[index].clone())
+        && approval.lapsed.is_none()
+    {
+        let round = state
+            .stops
+            .iter()
+            .find(|round| round["id"] == approval.stop.as_str())
+            .cloned()
+            .unwrap_or(Value::Null);
+        let logged = approval.revisions.len();
+        let approved_rev = approval.rev.unwrap_or(0);
+        let since = if approved_rev == rev {
+            "nothing changed since".to_string()
+        } else {
+            format!(
+                "board changes since are within kino's tolerances ({} logged)",
+                plural(logged, "revision")
+            )
+        };
+        let revisions: Vec<&str> = approval
+            .revisions
+            .iter()
+            .skip(logged.saturating_sub(8))
+            .map(|entry| entry.line.as_str())
+            .collect();
+        return Ok(Stepped {
+            text: format!(
+                "{} board passed at rev {approved_rev} ({}); {since}. Go on.",
+                approval.stop,
+                crate::stop_answer::how_passed(&round)
+            ),
+            data: json!({ "status": "passed", "id": approval.stop, "kind": "board", "rev": approved_rev, "revisions": revisions }),
+            next: String::new(),
+        });
+    }
+    let open = &board.open;
+    let words = match given.words {
+        Value::Null => None,
+        Value::String(words)
+            if !words.trim().is_empty()
+                && words.chars().count() <= crate::stop_answer::WORDS_LIMIT =>
+        {
+            Some(words.trim())
+        }
+        _ => {
+            return Err(Refusal::new(
+                "bad_input",
+                format!(
+                    "words is the person's reply to the board's open items, word for word (1\u{2013}{} characters).",
+                    crate::stop_answer::WORDS_LIMIT
+                ),
+            ));
+        }
+    };
+    if words.is_some() && open.is_empty() {
+        return Err(Refusal::new(
+            "bad_input",
+            "words goes with the board's open items, and this board has none: ask without words.",
+        ));
+    }
+    if let Some(theirs) = words
+        && crate::treatments::leaves_it_to_you(theirs)
+    {
+        let input = json!({ "id": "board", "words": theirs });
+        return crate::stop_answer::your_call_answer(state, &input, open, given.client).map(
+            |answered| Stepped {
+                text: answered.text,
+                data: answered.data,
+                next: answered
+                    .next_call
+                    .as_ref()
+                    .map(crate::brief_save::call_text)
+                    .unwrap_or_default(),
+            },
+        );
+    }
+    if !open.is_empty() {
+        let left = state
+            .left_to_agent
+            .as_ref()
+            .is_some_and(|left| left["open"] == json!(open));
+        let message = if left {
+            format!(
+                "They left these to you (\"your call\"): {}",
+                crate::stop_answer::DECIDE_BOARD
+            )
+        } else if words.is_some() {
+            "Their words do not say \"your call\": fold their answers into the board (edit board), then ask again: notes checkpoint {id:\"board\", fresh}.".to_string()
+        } else {
+            format!(
+                "The board has {}: ask the person in one message, fold their answers into the board (edit board, open emptied), then ask again: notes checkpoint {{id:\"board\", fresh}}. If they say \"your call\", send their words: notes {{action:\"checkpoint\", id:\"board\", words}}.",
+                plural(open.len(), "open item")
+            )
+        };
+        return Err(Refusal::new("open_items", message)
+            .with("open_items", json!(open.len()))
+            .with("open", json!(open)));
+    }
+    let id = format!("C{}", state.next_stop.max(1));
+    let at = now_iso();
+    let client = given.client.map_or(Value::Null, |client| json!(client));
+    if allowed && !crate::stops::for_the_person(state, "board") {
+        state.next_stop = state.next_stop.max(1) + 1;
+        state.stops.push(json!({
+            "id": id, "kind": "board", "status": "allowed", "question": "", "askedAt": at,
+            "rev": rev, "workPrint": work, "client": client, "allowedBy": by, "allowedAt": at,
+            "offer": [],
+        }));
+        crate::board::freeze_board(state, doc, &id, "settings");
+        let next = "say in one line that the storyboard passed by their settings, then build.";
+        return Ok(Stepped {
+            text: format!(
+                "{id} board allowed (the person's settings): kino keeps this board as the approved one.\nstep: {next}"
+            ),
+            data: json!({ "status": "allowed", "id": id, "kind": "board", "rev": rev, "by": "settings", "next": next }),
+            next: String::new(),
+        });
+    }
+    let changed = lapsed_changes(state, doc);
+    let redone = redone_since(state, doc);
+    let offer_sound = !state.stops.iter().any(|round| round["kind"] == "board");
+    let mut round = json!({
+        "id": id, "kind": "board", "status": "waiting", "question": "", "askedAt": at, "rev": rev,
+        "workPrint": work, "client": client, "offer": [],
+    });
+    if allowed {
+        round["held"] = json!(true);
+    }
+    if let Some(changed) = changed {
+        round["changed"] = changed;
+    }
+    if let Some(redone) = redone {
+        round["redone"] = serde_json::to_value(redone).unwrap_or(Value::Null);
+    }
+    if let Some(fresh) = given.fresh {
+        round["fresh"] = json!(fresh);
+    }
+    if offer_sound {
+        round["offerSound"] = json!(true);
+    }
+    state.next_stop = state.next_stop.max(1) + 1;
+    state.stops.push(round);
+    if state.stops.len() > kino_store::MAX_STOPS {
+        let excess = state.stops.len() - kino_store::MAX_STOPS;
+        state.stops.drain(0..excess);
+    }
+    let index = state.stops.len() - 1;
+    Ok(board_waiting(state, index, board, facts, given))
+}
+
+/// Whether the person sent sound files for this video (service-look-clips.mjs soundFilesFor): an
+/// audio file of the library allowed in this project that no layer plays.
+fn sound_files_for(svc: &AgentService, doc: &Document) -> bool {
+    let playing: HashSet<&str> = doc
+        .scenes
+        .iter()
+        .flat_map(|scene| &scene.layers)
+        .filter(|layer| layer.layer_type == LayerType::Audio)
+        .map(|layer| layer.src.as_str())
+        .collect();
+    let Ok(records) = svc.media().read_all_records() else {
+        return false;
+    };
+    records.iter().any(|record| {
+        let src = record
+            .src
+            .clone()
+            .unwrap_or_else(|| format!("/api/media/{}", record.id));
+        record
+            .mime
+            .as_deref()
+            .is_some_and(|mime| mime.starts_with("audio/"))
+            && kino_store::media_allowed_in(record, &doc.id)
+            && !playing.contains(src.as_str())
+    })
+}
+
+/// notes {action:"checkpoint", id:"board"}: the storyboard stop.
+pub(crate) async fn notes_checkpoint(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let fresh = match &input["fresh"] {
+        Value::Null => None,
+        Value::String(fresh) if fresh == "ran" || fresh == "skipped" => Some(fresh.as_str()),
+        _ => {
+            return Ok(ToolResponse::error(
+                "bad_input",
+                "fresh is \"ran\" (a second agent checked the board) or \"skipped\" (your app cannot start one).",
+            ));
+        }
+    };
+    let entry = svc
+        .store()
+        .get_project_readonly(project_id)
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
+    let doc = entry.document.as_ref();
+    let work = crate::stops::work_print(doc);
+    let settings = svc.dashboard_state().settings();
+    // The sound files matter only on the video's first board ask with no sound on any shot.
+    let before = svc.agent_state().read(project_id).await?;
+    let first_ask = !before.stops.iter().any(|round| round["kind"] == "board");
+    let silent = doc.board.as_ref().is_some_and(|board| {
+        board
+            .shots
+            .iter()
+            .all(|shot| matches!(shot.sound, BoardSound::None(_)))
+    });
+    let sound_files = first_ask && silent && sound_files_for(svc, doc);
+    let given = Given {
+        all: input["all"] == true,
+        fresh,
+        words: &input["words"],
+        sound_files,
+        client: caller.client.as_deref(),
+    };
+    let (stepped, created) = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let before = state.next_stop;
+            let stepped = checkpoint_step(state, &settings, doc, entry.revision, &work, &given);
+            let created = (state.next_stop != before)
+                .then(|| state.stops.last().cloned())
+                .flatten();
+            (stepped, created)
+        })
+        .await?;
+    match stepped {
+        Ok(stepped) => {
+            let mut response = ToolResponse::ok(stepped.data, stepped.text);
+            if !stepped.next.is_empty() {
+                response = response.with_next(stepped.next);
+            }
+            if let Some(stop) = created {
+                let event = crate::notes::emit_project_event(
+                    svc,
+                    project_id,
+                    json!({ "type": "stop_created", "projectId": project_id, "stop": stop }),
+                )
+                .await;
+                response = response.with_events(vec![event]);
+            }
+            Ok(response)
+        }
+        Err(refused) => Ok(crate::notes::refusal_response(refused)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(text: &str, prefix: &str) -> Option<String> {
+        text.lines()
+            .find(|line| line.starts_with(prefix))
+            .map(String::from)
+    }
+
+    #[test]
+    fn redone_lines_name_asked_unasked_and_missed_shots() {
+        let places: Vec<(String, usize)> = ["a", "b", "c", "d"]
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.to_string(), i + 1))
+            .collect();
+        let redone = Redone {
+            stop: "C1".into(),
+            named: vec!["b".into(), "d".into()],
+            asked: vec!["b".into()],
+            unasked: vec![ShotChange {
+                id: "c".into(),
+                what: vec!["crop".into(), "text".into(), "sound".into()],
+            }],
+            missed: vec!["d".into()],
+            changed: vec![
+                ShotChange {
+                    id: "b".into(),
+                    what: vec!["length".into()],
+                },
+                ShotChange {
+                    id: "c".into(),
+                    what: vec!["crop".into(), "text".into(), "sound".into()],
+                },
+            ],
+            music: true,
+            ..Redone::default()
+        };
+        let (lines, groups) = redone_lines(&redone, &places);
+        let text = lines.join("\n");
+        assert_eq!(
+            line(&text, "Changed as you").as_deref(),
+            Some("Changed as you asked in C1: shot 2.")
+        );
+        assert_eq!(
+            line(&text, "Changed without").as_deref(),
+            Some("Changed without being asked: shot 3 (crop, text and 1 more).")
+        );
+        assert_eq!(
+            line(&text, "Named but").as_deref(),
+            Some("Named but not changed: shot 4.")
+        );
+        assert_eq!(
+            line(&text, "Also").as_deref(),
+            Some("Also changed: the music.")
+        );
+        assert_eq!(
+            groups,
+            Some(vec![vec!["b".into()], vec!["c".into()], vec!["d".into()]])
+        );
+        // Named nothing: every changed shot with what changed, removed shots by their times.
+        let plain = Redone {
+            stop: "C1".into(),
+            changed: redone.changed.clone(),
+            removed: vec![RemovedShot {
+                id: "z".into(),
+                start: 8.0,
+                end: 9.5,
+            }],
+            ..Redone::default()
+        };
+        let (lines, _) = redone_lines(&plain, &places);
+        assert_eq!(
+            lines,
+            vec![
+                "Changed since C1: shot 2 (length), shot 3 (crop, text and 1 more), the shot at 8\u{2013}9.5 s (removed)."
+            ]
+        );
+        let (lines, groups) = redone_lines(
+            &Redone {
+                stop: "C1".into(),
+                ..Redone::default()
+            },
+            &places,
+        );
+        assert_eq!(lines, vec!["Nothing changed since C1."]);
+        assert!(groups.is_none());
+    }
+}

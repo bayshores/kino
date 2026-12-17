@@ -108,7 +108,11 @@ fn author_name(input: &Value, caller: &CallerContext) -> String {
         .unwrap_or_else(|| caller.channel.clone())
 }
 
-async fn emit_project_event(svc: &AgentService, project_id: &str, event: Value) -> Value {
+pub(crate) async fn emit_project_event(
+    svc: &AgentService,
+    project_id: &str,
+    event: Value,
+) -> Value {
     svc.emit_event(event.clone());
     let _ = svc
         .agent_state()
@@ -189,6 +193,9 @@ pub async fn handle_notes(
         "unpin" => action_pin(svc, &project_id, input, false).await,
         "approve" => action_approval_decision(svc, &project_id, input, true).await,
         "reject" => action_approval_decision(svc, &project_id, input, false).await,
+        "stop" | "checkpoint" if asks_for_board(input) => {
+            crate::board_ask::notes_checkpoint(svc, &project_id, input, caller).await
+        }
         "stop" | "checkpoint" => action_stop(svc, &project_id, input, caller).await,
         "clear_stop" | "clear-stop" => action_clear_stop(svc, &project_id, input).await,
         "board" => action_board(svc, &project_id, input).await,
@@ -1524,6 +1531,16 @@ async fn action_approval_decision(
         format!("Stop {id} {status_val}."),
     )
     .with_events(vec![event]))
+}
+
+/// A checkpoint for the storyboard stop (id or kind "board" or "storyboard").
+fn asks_for_board(input: &Value) -> bool {
+    ["id", "kind"].iter().any(|key| {
+        input[*key]
+            .as_str()
+            .map(|value| value.trim().to_lowercase())
+            .is_some_and(|value| value == "board" || value == "storyboard")
+    })
 }
 
 async fn action_stop(

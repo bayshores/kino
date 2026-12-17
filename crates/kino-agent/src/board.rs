@@ -79,7 +79,7 @@ static HANDED_OVER: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock
     .unwrap()
 });
 // A lapsed approval whose board is back as approved still needs asking again (a lapse sticks).
-const BACK: &str = "changed, then changed back to what you approved";
+pub(crate) const BACK: &str = "changed, then changed back to what you approved";
 
 /// Diff comparing an approved storyboard copy against the current document board.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,7 +97,7 @@ impl BoardDiff {
     }
 }
 
-fn frames_diff(a: f64, b: f64) -> i64 {
+pub(crate) fn frames_diff(a: f64, b: f64) -> i64 {
     ((a - b).abs() * BOARD_FPS).round() as i64
 }
 
@@ -132,7 +132,12 @@ fn text_without_until(text: &BoardText) -> Value {
     }
 }
 
-fn crop_change(before: [f64; 4], after: [f64; 4], frame_w: f64, frame_h: f64) -> (f64, f64) {
+pub(crate) fn crop_change(
+    before: [f64; 4],
+    after: [f64; 4],
+    frame_w: f64,
+    frame_h: f64,
+) -> (f64, f64) {
     let [x, y, w, h] = before;
     let [x2, y2, w2, h2] = after;
     let safe_w = w.abs().max(1e-6);
@@ -161,7 +166,7 @@ fn near_beat(time: f64, beats: &[f64]) -> Option<f64> {
         .find(|b| (time - *b).abs() <= ONE_FRAME + 1e-9)
 }
 
-fn music_file_of(doc: &Document, board: &Board) -> Option<String> {
+pub(crate) fn music_file_of(doc: &Document, board: &Board) -> Option<String> {
     if board.music == "none" {
         return None;
     }
@@ -808,7 +813,7 @@ fn handed_over(round: Option<&Value>) -> Option<String> {
 }
 
 // The board's changes now against the approval's copy, with the music file and its gaps.
-fn lapse_now(frozen: &FrozenBoard, doc: &Document) -> BoardDiff {
+pub(crate) fn lapse_now(frozen: &FrozenBoard, doc: &Document) -> BoardDiff {
     let Some(board) = &doc.board else {
         return BoardDiff {
             lapse: vec!["board removed".to_string()],

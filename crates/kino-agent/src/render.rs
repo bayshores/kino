@@ -260,6 +260,23 @@ pub async fn handle_render(
     }
 }
 
+/// A final render's refusal with every gate still open after its own words (withOpenGates).
+async fn open_gates(
+    svc: &AgentService,
+    project_id: &str,
+    rev: u64,
+    doc: &kino_schema::Document,
+    caller: &CallerContext,
+    still: bool,
+    refused: ToolResponse,
+) -> Result<ToolResponse, AgentError> {
+    let state = svc.agent_state().read(project_id).await?;
+    let settings = svc.dashboard_state().settings();
+    Ok(crate::final_gates::with_open_gates(
+        svc, project_id, rev, doc, &state, &settings, caller, still, refused,
+    ))
+}
+
 async fn action_list(svc: &AgentService) -> Result<ToolResponse, AgentError> {
     let jobs: Vec<Value> = svc.render_jobs().read().await.values().cloned().collect();
     Ok(ToolResponse::ok(
@@ -450,16 +467,19 @@ async fn action_queue(
         if let Some(refused) =
             crate::order::refuse_final_while_stops_open(&state, &settings, caller, &doc)
         {
-            return Ok(refused);
+            let still = format.is_still();
+            return open_gates(svc, &project_id, rev, &doc, caller, still, refused).await;
         }
     }
     if quality_tier == RenderQualityTier::Final
         && let Some(words) =
             final_render_blockers(svc, &project_id, rev, &doc, &scene, format.is_still()).await?
     {
-        return Ok(ToolResponse::error("check_failed", words).with_next(
+        let refused = ToolResponse::error("check_failed", words).with_next(
             "check {fix:\"auto\"} applies the safe fixes; fix the rest with edit. A draft render is allowed now.",
-        ));
+        );
+        let still = format.is_still();
+        return open_gates(svc, &project_id, rev, &doc, caller, still, refused).await;
     }
 
     // What a final render no longer waits on, said on its receipt: the review, viewer and critic passes
@@ -491,7 +511,8 @@ async fn action_queue(
             format.is_still(),
             input.get("duration").and_then(Value::as_f64),
         ) {
-            return Ok(refusal);
+            let still = format.is_still();
+            return open_gates(svc, &project_id, rev, &doc, caller, still, refusal).await;
         }
     }
     // The reference gate runs last, as the original's does: a refusal of its own, or the lines
@@ -510,7 +531,10 @@ async fn action_queue(
         .await?;
         match gate {
             Ok(versus) => open_notes.push_str(&versus),
-            Err(refusal) => return Ok(refusal),
+            Err(refusal) => {
+                let still = format.is_still();
+                return open_gates(svc, &project_id, rev, &doc, caller, still, refusal).await;
+            }
         }
     }
 
