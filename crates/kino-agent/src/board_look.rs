@@ -1050,6 +1050,8 @@ fn pace_and_bank_lines(
         shows.as_ref(),
         &used,
         root,
+        crate::board_pace::BANK_CUES,
+        false,
     ));
     lines
 }

@@ -1633,12 +1633,32 @@ pub(crate) fn brief_data(state: &AgentState, step: &str) -> Value {
         shown
     });
     let (count, questions, playbacks, stops) = reply_count(state);
-    json!({
+    let mut data = json!({
         "brief": brief,
         "missing": missing_lines(state.brief.as_ref()),
         "replies": { "count": count, "limit": REPLY_LIMIT, "questions": questions, "playbacks": playbacks, "stops": stops },
         "next": step,
-    })
+    });
+    // The deck: its line and any swaps with their reasons.
+    if let Some(deck) = &state.deck {
+        data["deck"] =
+            json!({ "line": crate::deck_notes::deck_line(deck), "swaps": deck_swaps(deck) });
+    }
+    data
+}
+
+/// The deck's swaps (`deck.swaps`), none when it has none.
+fn deck_swaps(deck: &Value) -> Vec<Value> {
+    deck["swaps"].as_array().cloned().unwrap_or_default()
+}
+
+/// A swap's word as the original prints it (`undefined` when missing).
+fn text_or_undefined(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => "undefined".to_string(),
+        other => other.to_string(),
+    }
 }
 
 fn line_text(name: &str, line: &Value) -> String {
@@ -1668,7 +1688,7 @@ fn length_line(brief: &Value) -> Option<String> {
 }
 
 /// The answer to notes {action:"brief"} with nothing to save (the original's briefText, without
-/// the shape, origin, style, treatments, deck and controls lines).
+/// the shape, origin, style, treatments and controls lines).
 pub(crate) fn brief_text(state: &AgentState, step: &str) -> String {
     let brief = state.brief.as_ref();
     let missing = missing_lines(brief);
@@ -1718,6 +1738,18 @@ pub(crate) fn brief_text(state: &AgentState, step: &str) -> String {
         lines.push(ASK_NONE_LINE.to_string());
     }
     lines.extend(length_line(saved));
+    // The deck the brief dealt, and each swap with its reason.
+    if let Some(deck) = &state.deck {
+        lines.push(crate::deck_notes::deck_line(deck));
+        lines.extend(deck_swaps(deck).iter().map(|swap| {
+            format!(
+                "deck swap: {} \u{2192} {} ({})",
+                text_or_undefined(&swap["out"]),
+                text_or_undefined(&swap["in"]),
+                text_or_undefined(&swap["why"])
+            )
+        }));
+    }
     if let Some(reason) = saved["noPlayback"]["reason"].as_str() {
         lines.push(format!("no playback: {reason}"));
     }

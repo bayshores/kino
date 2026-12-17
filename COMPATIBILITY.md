@@ -459,8 +459,19 @@ How to read it:
   `kino-quality`, `check_variety_line_offers_unused_scanned_shots_of_one_found_video` and
   `footage_scans_are_kept_read_and_pruned_least_recently_used_first`. An edit that moves, adds or
   drops a shot prints it on its receipt only when narrow (the original's `onlyNarrow`), same test.
-  Gap: no applied mix or scene cue lines; the returns line has no picture likeness
-  (endsLikeness); the final needs note leaves out the bible font gap.
+  The scene cue lines (sceneCueLinesFor, `kino-agent/src/scene_cues.rs`) follow: what plays on the
+  song's drop and section starts (its kept song shape, read once per file size and modified time,
+  32 kept) and on the spine's payoff, whether it was shown before, unused scanned shots that differ
+  most, one Move Bank drop line, and when the scene was built from the board, where the saved
+  board and the built scene disagree (`check_variety_line_offers_unused_scanned_shots_of_one_found_video`,
+  `cue_rows_say_what_repeats_on_the_drop_and_the_story`). With pixels the returns line adds
+  `first and last picture alike: N` (endsLikeness: two look-tile frames drawn by the native
+  renderer, kept per revision and scene, 64 entries): the returns test above.
+  Gap: no applied mix lines; the final needs note leaves out the bible font gap.
+- **Native brief read deals the deck**: Test-verified. `notes {action:"brief"}` with no fields deals
+  the deck as service-stops.mjs does once the brief is settled, saves it in the call's one
+  bookkeeping write, and prints the deck line and swaps in the brief and `data.deck`:
+  `notes_deck_deals_rerolls_and_swaps_and_publish_answers`.
 - **Effects by name**: Verified. `library {topic:"effects"}` lists the whole catalog in one small answer by group; with `name` it gives the effect's fields, ranges and defaults (plain words such as "depth of field" reach focus-band, a misspelling gets close names); saved text effects are `library {topic:"text-effects"}`. Evidence: `backend/agent-answers.test.mjs`, `backend/agent-reach-workspace.test.mjs`.
 - **Look words reach a maker**: Verified. Search maps vignette, edges, rim, streak, depth of field, grain, neon, scrawl, brush, typed and highlight to the effect, move or font help that makes them; letterbox bars and lightning say they are built from shapes. Evidence: `backend/agent-answers.test.mjs`, `backend/agent-inspire.test.mjs`.
 - **Font class and script search**: Verified. `library {topic:"fonts", search:"brush"}` (also marker, handwritten, scrawl, stencil, slab, blackletter, a script such as japanese) answers from catalog categories, subsets and name parts, alone or combined. Evidence: `backend/agent-fonts.test.mjs`.

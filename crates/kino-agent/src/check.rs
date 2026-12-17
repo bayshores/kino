@@ -462,6 +462,9 @@ fn first_check(project_id: &str, record: bool) -> bool {
     true
 }
 
+/// The scenes' reports and, for `ends`, the likeness of its first and last picture.
+type PixelReports = (Vec<CheckReport>, Option<f64>);
+
 /// The scenes' reports with the pixel rules on rendered frames, worked out on a big stack (the
 /// renderer's pipelines validate their shaders recursively). `Ok(Err(why))` when no graphics
 /// adapter can draw them.
@@ -472,7 +475,8 @@ fn pixel_reports(
     fonts: &FontRegistry,
     media: &Arc<StageMedia>,
     facts: &CheckFacts,
-) -> Result<Result<Vec<CheckReport>, String>, AgentError> {
+    ends: Option<&Scene>,
+) -> Result<Result<PixelReports, String>, AgentError> {
     crate::shot_fix_ops::on_big_stack(|| {
         let compositor = match media.compositor(doc) {
             Ok(compositor) => compositor,
@@ -480,8 +484,88 @@ fn pixel_reports(
         };
         let provider = GpuFrameProvider::with_compositor(doc.clone(), compositor)
             .with_external(Arc::clone(media) as _);
-        run_reports(doc, scene_id, options, fonts, Some(&provider), facts).map(Ok)
+        let reports = run_reports(doc, scene_id, options, fonts, Some(&provider), facts)?;
+        // The returns scene's first and last picture, drawn by the same renderer.
+        let likeness = ends.and_then(|scene| ends_likeness(&provider, scene));
+        Ok(Ok((reports, likeness)))
     })
+}
+
+/// The scene check's returns line reads: the checked scene, else the video scene.
+fn returns_scene_of<'a>(doc: &'a Document, target: Option<&str>) -> Option<&'a Scene> {
+    match target {
+        Some(sid) => doc.scenes.iter().find(|scene| scene.id == sid),
+        None => check_facts::video_scene(doc),
+    }
+}
+
+/// look's endsLikeness: how alike the scene's first frame (0 s) and last frame (0.05 s before its
+/// end) are, as the share of pixels of two small frames (the look tile's size) that did not change
+/// past the threshold look changed uses: 1 is the same picture. `None` when a frame will not draw.
+fn ends_likeness(provider: &GpuFrameProvider, scene: &Scene) -> Option<f64> {
+    use kino_quality::FrameProvider;
+    use kino_render_gpu::ffmpeg_pipe::RgbaFrameBuffer;
+    use kino_render_gpu::look::{TILE_LONG_EDGE, changed_pixels, tile_size};
+    let (width, height, _) = tile_size(scene.width, scene.height, TILE_LONG_EDGE);
+    let draw = |time: f64| {
+        provider
+            .render_rgba(&scene.id, time, width, height)
+            .ok()
+            .map(|frame| RgbaFrameBuffer {
+                width: frame.width,
+                height: frame.height,
+                data: frame.pixels,
+            })
+    };
+    let first = draw(0.0)?;
+    let last = draw((scene.duration - 0.05).max(0.0))?;
+    let total = (width as usize) * (height as usize);
+    let changed = changed_pixels(&first, &last).min(total);
+    Some(((1.0 - changed as f64 / total as f64) * 100.0).round() / 100.0)
+}
+
+/// The likeness drawn for a revision of a scene, so a check of one revision draws its two frames
+/// once (service-look.mjs returnsLineFor): `(project, revision, scene)`, the newest
+/// `ENDS_KEPT_MOST`, the oldest out first.
+type EndsKey = (String, u64, String);
+static ENDS_KEPT: std::sync::Mutex<Vec<(EndsKey, f64)>> = std::sync::Mutex::new(Vec::new());
+const ENDS_KEPT_MOST: usize = 64;
+
+fn keep_ends(key: EndsKey, likeness: f64) {
+    if let Ok(mut kept) = ENDS_KEPT.lock() {
+        kept.retain(|(at, _)| *at != key);
+        kept.push((key, likeness));
+        let over = kept.len().saturating_sub(ENDS_KEPT_MOST);
+        kept.drain(..over);
+    }
+}
+
+fn kept_ends(key: &EndsKey) -> Option<f64> {
+    let kept = ENDS_KEPT.lock().ok()?;
+    kept.iter()
+        .find(|(at, _)| at == key)
+        .map(|(_, value)| *value)
+}
+
+/// The likeness of `scene` at this revision: kept, else drawn now on its own renderer (a check
+/// whose reports were kept from an earlier call of another scene). `None` without a GPU.
+fn ends_likeness_for(
+    doc: &Document,
+    scene: &Scene,
+    media: &Arc<StageMedia>,
+    key: EndsKey,
+) -> Option<f64> {
+    if let Some(kept) = kept_ends(&key) {
+        return Some(kept);
+    }
+    let drawn = crate::shot_fix_ops::on_big_stack(|| {
+        let compositor = media.compositor(doc).ok()?;
+        let provider = GpuFrameProvider::with_compositor(doc.clone(), compositor)
+            .with_external(Arc::clone(media) as _);
+        ends_likeness(&provider, scene)
+    })?;
+    keep_ends(key, drawn);
+    Some(drawn)
 }
 
 pub(crate) fn run_reports(
@@ -1015,8 +1099,8 @@ pub(crate) async fn final_render_blockers(
                 reuse_still: true,
             };
             let media = Arc::new(media);
-            match pixel_reports(doc, Some(&scene.id), &options, &fonts, &media, &facts)? {
-                Ok(mut reports) if !reports.is_empty() => {
+            match pixel_reports(doc, Some(&scene.id), &options, &fonts, &media, &facts, None)? {
+                Ok((mut reports, _)) if !reports.is_empty() => {
                     let report = reports.remove(0);
                     svc.keep_full_check(project_id, rev, None, &facts, &report);
                     report
@@ -1247,6 +1331,7 @@ pub async fn handle_check(
     }
     if reports.is_empty() {
         reports = if options.pixels {
+            let ends = returns_scene_of(&doc, target_scene_id.as_deref());
             match pixel_reports(
                 &doc,
                 target_scene_id.as_deref(),
@@ -1254,8 +1339,14 @@ pub async fn handle_check(
                 &fonts,
                 &media,
                 &facts,
+                ends,
             )? {
-                Ok(reports) => reports,
+                Ok((reports, likeness)) => {
+                    if let (Some(scene), Some(likeness)) = (ends, likeness) {
+                        keep_ends((project_id.clone(), rev, scene.id.clone()), likeness);
+                    }
+                    reports
+                }
                 Err(err) => {
                     pixel_note = Some(format!(
                         "pixel checks skipped (GPU adapter unavailable: {err})"
@@ -1393,6 +1484,7 @@ pub async fn handle_check(
             // The media and the brief do not change with a fix; the video's length can.
             facts.remeasure_video(&doc);
             let pixels_again = if options.pixels {
+                let ends = returns_scene_of(&doc, target_scene_id.as_deref());
                 pixel_reports(
                     &doc,
                     target_scene_id.as_deref(),
@@ -1400,8 +1492,15 @@ pub async fn handle_check(
                     &fonts,
                     &media,
                     &facts,
+                    ends,
                 )?
                 .ok()
+                .map(|(again, likeness)| {
+                    if let (Some(scene), Some(likeness)) = (ends, likeness) {
+                        keep_ends((project_id.clone(), rev, scene.id.clone()), likeness);
+                    }
+                    again
+                })
             } else {
                 None
             };
@@ -1627,12 +1726,21 @@ pub async fn handle_check(
         if spec { "spec" } else { "kino default" }
     ));
     // What comes back in the checked (or main) scene: a fact beside techniques, never a finding.
-    let returns_scene = match target_scene_id.as_deref() {
-        Some(sid) => doc.scenes.iter().find(|scene| scene.id == sid),
-        None => check_facts::video_scene(&doc),
-    };
+    let returns_scene = returns_scene_of(&doc, target_scene_id.as_deref());
     if let Some(scene) = returns_scene {
-        lines.push(crate::returns::scene_returns_line(scene, &doc.scenes));
+        // With pixels, how alike its first and last picture are (returnsLineFor).
+        let likeness = options.pixels.then(|| {
+            ends_likeness_for(
+                &doc,
+                scene,
+                &media,
+                (project_id.clone(), rev, scene.id.clone()),
+            )
+        });
+        lines.push(crate::returns::with_likeness(
+            crate::returns::scene_returns_line(scene, &doc.scenes),
+            likeness.flatten(),
+        ));
         // Where the background shows between shots, and the full-frame pictures that leave a
         // strip uncovered (bareGapLines, bareStripLines).
         lines.extend(svc.bare_lines(&project_id, rev, scene, &codes));
@@ -1653,6 +1761,15 @@ pub async fn handle_check(
         if !variety.is_empty() {
             lines.push(variety);
         }
+        // What plays on the song's drop and section starts, and whether it was shown before:
+        // facts (sceneCueLinesFor).
+        lines.extend(crate::scene_cues::scene_cue_lines_for(
+            svc,
+            &doc,
+            &state,
+            scene,
+            &techniques,
+        ));
     }
     // Where the mix passes the limiter, measured without a render: a fact line when the scene has
     // sound.

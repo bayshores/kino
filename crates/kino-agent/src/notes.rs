@@ -1727,8 +1727,23 @@ async fn action_brief(
         (step, next, data)
     };
     if !saving {
-        let state = svc.agent_state().read(project_id).await?;
-        let (step, next, data) = answer(&state);
+        let mut state = svc.agent_state().read(project_id).await?;
+        // A settled brief reads back with its deck (service-stops.mjs notesBrief): one dealt now is
+        // saved in the call's one bookkeeping write (service.rs, DEALT_KEY).
+        let dealt = match doc {
+            Some(doc) => crate::deck_notes::deck_for(svc, project_id, doc, &state)
+                .await
+                .filter(|deck| deck.fresh)
+                .map(|deck| deck.deck),
+            None => None,
+        };
+        if let Some(deck) = &dealt {
+            state.deck = Some(deck.clone());
+        }
+        let (step, next, mut data) = answer(&state);
+        if let Some(deck) = dealt {
+            data[crate::deck_notes::DEALT_KEY] = deck;
+        }
         return Ok(ToolResponse::ok(data, brief_text(&state, &step)).with_next(next));
     }
     let client = caller.client.clone();

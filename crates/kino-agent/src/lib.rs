@@ -100,6 +100,7 @@ pub mod render;
 pub mod render_checks;
 mod returns;
 mod review;
+mod scene_cues;
 mod scene_ops;
 mod script_frames;
 mod seen_names;
@@ -6453,6 +6454,22 @@ done
             "{}",
             second.text
         );
+        // A brief read deals the deck the same way (notesBrief) and reads back with it.
+        let briefed = create_sample_project(&svc, "Deck Brief").await;
+        let settled =
+            json!({ "rev": 1, "confirmedRev": 1, "treatments": { "picked": { "index": 0 } } });
+        svc.agent_state()
+            .update(&briefed, |state| state.brief = Some(settled))
+            .await
+            .expect("brief");
+        let read = notes(json!({ "project": briefed, "action": "brief" }))
+            .await
+            .expect("brief read");
+        let kept = svc.agent_state().read(&briefed).await.expect("state");
+        let kept = kept.deck.expect("the brief read dealt a deck");
+        let line = crate::deck_notes::deck_line(&kept);
+        assert!(read.text.lines().any(|one| one == line), "{}", read.text);
+        assert_eq!(read.data["deck"]["line"], json!(line));
         // Labels saved after the deal deal again by themselves: the basis counts what each shows,
         // and every labeled reference counts in "seen in 1 of your 2 references".
         let label = |words: &str| json!([{ "at": 1.0, "kinds": ["overlay"], "words": words }]);
@@ -8875,6 +8892,17 @@ done
             clip.media_duration = 2.0;
             doc.scenes[0].layers.push(clip);
         }
+        // A song whose saved shape has its drop at 7 s, inside Clip 3's shot (6 to 8 s).
+        let mut song = kino_schema::create_layer(kino_schema::LayerType::Audio);
+        song.name = "Song".to_string();
+        song.src = "/api/media/50-0001.wav".to_string();
+        song.media_duration = 12.0;
+        doc.scenes[0].layers.push(song);
+        let shape = json!({ "version": 7, "sections": [
+            { "at": 0.0, "kind": "intro", "weight": 1.0 }, { "at": 7.0, "kind": "drop", "weight": 1.0 },
+        ] });
+        let song_file = svc.media().media_path("50-0001.wav");
+        std::fs::write(format!("{}.song", song_file.display()), shape.to_string()).expect("song");
         let created = svc.store().create_project(doc, None).await.expect("create");
         let pid = created.document.id.clone();
         svc.agent_state()
@@ -8918,6 +8946,18 @@ done
         let variety = text.find("\nvariety: 6 shots from 1 source (6 files all cut from one video; 1 effective; longest run 6 from Found Video; ").unwrap_or_else(|| panic!("{text}"));
         assert!(made < variety, "{text}");
         assert!(text.contains("offer (advice, never a gate): every shot comes from one video (Found Video): notes {action:\"needs\"} asks for other footage, and library {topic:\"footage\", search} finds other sources; unused scanned shots: gs shot 7, gs shot 9"), "{text}");
+        // After it, what plays on the song's drop (sceneCueLinesFor), from the kept song shape.
+        let cue = text
+            .find("\non the drop at 7.00 s: layer Clip 3 (part 3.mp4) on screen since 6 s (no cut on it)")
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(variety < cue, "{text}");
+        // The shape is kept by the file's size and modified time: a new save is read again.
+        let kept = crate::timeline_ops::saved_song_shape(&song_file).expect("kept shape");
+        assert_eq!(kept["sections"][1]["at"], json!(7.0));
+        let moved = json!({ "version": 7, "sections": [{ "at": 10.25, "kind": "drop" }] });
+        std::fs::write(format!("{}.song", song_file.display()), moved.to_string()).expect("song");
+        let read = crate::timeline_ops::saved_song_shape(&song_file).expect("new shape");
+        assert_eq!(read["sections"][0]["at"], json!(10.25));
         // An edit that moves a shot says the line when the scene is narrow (service-edit
         // onlyNarrow); one that moves no shot does not.
         let edit = |ops: Value| {
@@ -9057,6 +9097,14 @@ done
                     "by time: type 100%) · deck: 2 of 2 cards unused (match_cut, whip_pan)\n"
                 ),
             "{text}"
+        );
+        // With pixels, the returns line says how alike the first and last picture are (a still
+        // title: the same picture); without a graphics adapter the line is as it was.
+        let drawn = check(json!({ "project": pid, "rules": ["empty_text"] })).await;
+        let alike = " · first and last picture alike: 1 (1 is the same picture)\n";
+        assert!(
+            drawn.contains(alike) != drawn.contains("pixel checks skipped"),
+            "{drawn}"
         );
         // Tried fixes left out group by rule and reason (groupFixLines).
         let dropped = [

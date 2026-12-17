@@ -28,7 +28,7 @@ const TIMES_SHOWN: usize = 7;
 const SNAP_CALL: &str = "board {snap:\"beats\"}";
 const EPS: f64 = 1e-3;
 /// Song cues the Move Bank lines name.
-const BANK_CUES: usize = 2;
+pub(crate) const BANK_CUES: usize = 2;
 /// Picks a bank line offers.
 const PICKS: usize = 3;
 
@@ -243,9 +243,10 @@ pub(crate) fn cue_show_lines(facts: &CueFacts) -> Vec<String> {
                     None => format!("{head} {shot} new (no footage)"),
                 };
             };
+            let fresh = fresh_words(&row.fresh);
             if row.seen_at.is_empty() {
                 return match on_since {
-                    Some(words) => format!("{head} {shot} {words}"),
+                    Some(words) => format!("{head} {shot} {words}{fresh}"),
                     None => format!("{head} {shot} new"),
                 };
             }
@@ -274,7 +275,7 @@ pub(crate) fn cue_show_lines(facts: &CueFacts) -> Vec<String> {
                 )
             };
             let since = on_since.map_or(String::new(), |words| format!(", {words}"));
-            format!("{head} {shot} {what}{since}")
+            format!("{head} {shot} {what}{since}{fresh}")
         })
         .collect();
     for take in &facts.takes {
@@ -286,6 +287,117 @@ pub(crate) fn cue_show_lines(facts: &CueFacts) -> Vec<String> {
         ));
     }
     lines
+}
+
+/// `tagWords`: "light 120, face, 30%", a scanned shot's tags, short.
+fn tag_words(tags: &Value) -> String {
+    let light = tags["light"]
+        .as_f64()
+        .map(|light| format!("light {}", num(light)));
+    let face = tags["face"]
+        .as_bool()
+        .map(|face| if face { "face" } else { "no face" }.to_string());
+    let size = tags["size"]
+        .as_f64()
+        .map(|size| format!("{}%", (size + 0.5).floor()));
+    [light, face, size]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The cue line's end naming the unused scanned shots that differ most, or "".
+fn fresh_words(fresh: &[Value]) -> String {
+    if fresh.is_empty() {
+        return String::new();
+    }
+    let shots: Vec<String> = fresh
+        .iter()
+        .map(|entry| {
+            let label = entry["label"].as_str().unwrap_or("");
+            match tag_words(&entry["tags"]) {
+                words if words.is_empty() => label.to_string(),
+                words => format!("{label} ({words})"),
+            }
+        })
+        .collect();
+    format!(
+        "; unused scanned shots that differ most: {}",
+        shots.join(", ")
+    )
+}
+
+/// `cueState`: what a cue row says about its shot, as `(key, words)`.
+fn cue_state(row: &CueRow) -> (&'static str, String) {
+    let shot = row.shot.as_deref().unwrap_or("null");
+    if row.file.is_none() {
+        let words = match &row.shot {
+            None => "no footage".to_string(),
+            Some(shot) => format!("{shot} with no footage"),
+        };
+        return ("drawn", words);
+    }
+    if !row.seen_at.is_empty() {
+        let what = if row.still {
+            "showing a still again"
+        } else if row.shared > 0.0 {
+            "repeating file time"
+        } else {
+            "continuing the file"
+        };
+        return ("seen", format!("{shot} {what}"));
+    }
+    if let Some(since) = row.since {
+        return ("since", format!("{shot} on screen since {} s", s1(since)));
+    }
+    ("new", format!("{shot} new"))
+}
+
+/// `cueDisagreement`: one line when the saved board's cue rows and the built scene's say different
+/// things about the same cue (matched by name, a length in brackets left out); `None` when they
+/// agree or share no cue.
+pub(crate) fn cue_disagreement(board: &CueFacts, scene: &CueFacts) -> Option<String> {
+    let name_of = |row: &CueRow| {
+        let mut out = String::new();
+        let mut rest = row.kind.as_str();
+        while let Some(open) = rest.find(" (") {
+            match rest[open..].find(')') {
+                Some(close) => {
+                    out.push_str(&rest[..open]);
+                    rest = &rest[open + close + 1..];
+                }
+                None => break,
+            }
+        }
+        out.push_str(rest);
+        out
+    };
+    let found: Vec<String> = scene
+        .cues
+        .iter()
+        .filter_map(|built| {
+            let name = name_of(built);
+            let saved = board.cues.iter().find(|row| name_of(row) == name)?;
+            let (was, now) = (cue_state(saved), cue_state(built));
+            (was.0 != now.0).then(|| {
+                format!(
+                    "the {name}: the saved board has {} at {} s, the built scene has {} at {} s",
+                    was.1,
+                    s2(saved.at),
+                    now.1,
+                    s2(built.at)
+                )
+            })
+        })
+        .collect();
+    if found.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the saved board and the built scene disagree on {}; compose {{from:\"board\"}} builds the scene from the board again",
+        found[..found.len().min(3)].join("; ")
+    ))
 }
 
 fn is_image(name: &str) -> bool {
@@ -425,7 +537,7 @@ fn payoff_index(shots: &[BoardShot], beat: Option<(f64, f64)>) -> Option<usize> 
 
 /// `boardStoryCues`: the payoff (a shot with drop:true, else shotRoles' payoff) and the longest
 /// footage shot; none on a board with no footage.
-fn board_story_cues(board: &Board, spine: Option<&Value>, start: f64) -> Vec<Cue> {
+pub(crate) fn board_story_cues(board: &Board, spine: Option<&Value>, start: f64) -> Vec<Cue> {
     let shots = &board.shots;
     if !shots.iter().any(has_media) {
         return Vec::new();
@@ -754,17 +866,21 @@ pub(crate) fn edit_uses(scene: Option<&Scene>, deck: Option<&Value>) -> Vec<Stri
 }
 
 /// `bankCueLines`: the Move Bank's line for each song cue of the board (the drop first, two at
-/// most), each cue's picks away from the moves the edit uses and from the cues before it.
+/// most), each cue's picks away from the moves the edit uses and from the cues before it. `most`
+/// cues at most (`BANK_CUES` for the board); `drop_only` reads the drop alone (check's line).
 pub(crate) fn bank_cue_lines(
     shows: Option<&CueFacts>,
     used: &[String],
     repo_root: Option<&Path>,
+    most: usize,
+    drop_only: bool,
 ) -> Vec<String> {
     let rows: Vec<(&CueRow, &str)> = shows
         .map(|s| s.cues.as_slice())
         .unwrap_or_default()
         .iter()
         .filter_map(|row| Some((row, bank_section(&row.kind)?)))
+        .filter(|(_, section)| !drop_only || *section == "drop")
         .collect();
     if rows.is_empty() {
         return Vec::new();
@@ -776,7 +892,7 @@ pub(crate) fn bank_cue_lines(
         .iter()
         .filter(|(_, s)| *s == "drop")
         .chain(rows.iter().filter(|(_, s)| *s != "drop"))
-        .take(BANK_CUES);
+        .take(most);
     let mut taken: Vec<String> = used.to_vec();
     let mut lines = Vec::new();
     for (row, section) in ordered {
@@ -897,5 +1013,24 @@ mod tests {
         );
         assert_eq!(bank_section("drop and last shot"), None);
         assert_eq!(bank_section("Vocal-in (x)"), Some("drop"));
+        // The built scene plays another file on the cue: one line names both (cueDisagreement).
+        let mut built = shots.clone();
+        built[2].media = "/api/media/z.mp4".to_string();
+        let built_spans = board_spans(&built, &name_of, &|_| None, &scene);
+        let built = cue_shows(&built_spans, &[(5.0, "drop".into())], &story, 10.0, &[]);
+        assert_eq!(cue_disagreement(&facts, &facts), None);
+        assert_eq!(
+            cue_disagreement(&facts, &built).as_deref(),
+            Some(
+                "the saved board and the built scene disagree on the drop and last shot, the longest shot: the saved board has shot 3 repeating file time at 5.00 s, the built scene has shot 3 new at 5.00 s; compose {from:\"board\"} builds the scene from the board again"
+            )
+        );
+        // The unused scanned shots end a cue line with their tags (tagWords).
+        let fresh =
+            json!({ "label": "gs shot 7", "tags": { "light": 128.0, "face": true, "size": 25.4 } });
+        assert_eq!(
+            fresh_words(&[fresh, json!({ "label": "gs shot 9", "tags": null })]),
+            "; unused scanned shots that differ most: gs shot 7 (light 128, face, 25%), gs shot 9"
+        );
     }
 }

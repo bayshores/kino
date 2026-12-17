@@ -1,9 +1,8 @@
 //! What comes back in a scene (engine/quality/returns.js sceneReturnsLine): each made layer, word,
 //! move or shot shown at two or more places, what changes between its first and last place, and
 //! what the first second and the last frame share. A fact for check's answer, never a finding.
-//!
-//! Not ported: the pixel likeness of the first and last picture (look's endsLikeness), which the
-//! original adds to a check with pixels.
+//! A check with pixels adds how alike the first and last picture are (look's endsLikeness, drawn
+//! in check.rs).
 
 use std::sync::LazyLock;
 
@@ -475,6 +474,19 @@ pub(crate) fn scene_returns_line(scene: &Scene, scenes: &[Scene]) -> String {
         &open_and_close(scene, scenes),
         4,
     )
+}
+
+/// The line with `likeness` (0 to 1, the share of two small frames' pixels that match) beside the
+/// share: the layers can share while the pictures differ, or the pictures match with nothing
+/// shared.
+pub(crate) fn with_likeness(line: String, likeness: Option<f64>) -> String {
+    match likeness.filter(|value| value.is_finite()) {
+        Some(value) => format!(
+            "{line} \u{b7} first and last picture alike: {} (1 is the same picture)",
+            num(value)
+        ),
+        None => line,
+    }
 }
 
 #[cfg(test)]

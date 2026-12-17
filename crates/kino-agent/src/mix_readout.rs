@@ -17,7 +17,6 @@ use kino_audio_plan::music::{
     song_plays,
 };
 use kino_audio_plan::peaks::{MixPeaks, PeakWindow};
-use kino_blocks::footage_plan::pace::{PlayWindow, song_sections_played};
 use kino_schema::{Document, LayerType, Scene};
 
 use crate::AgentService;
@@ -97,23 +96,9 @@ pub(crate) fn mix_readout_for(
     let name = short_name(layer);
     let mut lines = Vec::new();
 
-    let sections = match &song.shape {
-        Some(shape) if !plays.is_empty() => {
-            let windows: Vec<PlayWindow<'_>> = plays
-                .iter()
-                .map(|play| PlayWindow {
-                    from: play.from,
-                    to: play.to,
-                    full: play.full,
-                    at: Box::new(move |time| play.at(time).unwrap_or(f64::NAN)),
-                })
-                .collect();
-            song_sections_played(shape, &windows, &[], scene.duration, 1.0)
-                .map(|found| found.sections)
-                .unwrap_or_default()
-        }
-        _ => Vec::new(),
-    };
+    let sections = song.shape.as_ref().map_or_else(Vec::new, |shape| {
+        crate::scene_cues::played_sections(&plays, shape, scene.duration)
+    });
     let cues: Vec<(f64, &str)> = sections
         .iter()
         .filter(|part| {

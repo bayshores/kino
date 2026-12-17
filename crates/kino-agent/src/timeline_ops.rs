@@ -5,7 +5,7 @@
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use kino_anim::{has_media_play, retime_behavior};
 use kino_audio_plan::music::{SongEventGrid, snap_text, song_event_grid};
@@ -462,15 +462,40 @@ pub(crate) fn sidecar(path: &Path, suffix: &str) -> Option<Value> {
 }
 
 /// The file's saved song shape (`.song`): it counts from version 5 (the sections are the same
-/// since), as song-shape.mjs saved().
+/// since), as song-shape.mjs saved(). Kept by the sidecar's path, size and modified time (the
+/// newest `SHAPES_KEPT`, the least recently read out first), so a check, a look and an edit of one
+/// song parse its shape once.
 pub(crate) fn saved_song_shape(path: &Path) -> Option<Value> {
-    sidecar(path, ".song").filter(|shape| {
+    let file = PathBuf::from(format!("{}.song", path.display()));
+    let meta = fs::metadata(&file).ok()?;
+    let key = (file, meta.len(), meta.modified().ok());
+    if let Ok(mut kept) = SHAPES.lock()
+        && let Some(index) = kept.iter().position(|(at, _)| *at == key)
+    {
+        let entry = kept.remove(index);
+        let shape = entry.1.clone();
+        kept.push(entry);
+        return shape;
+    }
+    let shape = sidecar(path, ".song").filter(|shape| {
         shape["version"]
             .as_f64()
             .is_some_and(|v| (5.0..=SONG_SHAPE_VERSION).contains(&v))
             && shape["sections"].is_array()
-    })
+    });
+    if let Ok(mut kept) = SHAPES.lock() {
+        kept.retain(|(at, _)| at.0 != key.0);
+        kept.push((key, shape.clone()));
+        let over = kept.len().saturating_sub(SHAPES_KEPT);
+        kept.drain(..over);
+    }
+    shape
 }
+
+/// Song shapes kept: one entry a song file.
+const SHAPES_KEPT: usize = 32;
+type ShapeKey = (PathBuf, u64, Option<std::time::SystemTime>);
+static SHAPES: std::sync::Mutex<Vec<(ShapeKey, Option<Value>)>> = std::sync::Mutex::new(Vec::new());
 
 /// The file's saved `.beats` when the file is a song (`service-edit-ops.mjs isMusicFile`): not a
 /// sound effect, and a steady beat (a tempo kino is sure of) or a found song (a music or YouTube
