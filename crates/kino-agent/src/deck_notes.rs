@@ -8,8 +8,9 @@
 //! basis, material, awayFrom, dealtAt, used, media, story, facts?}, so check (deck_unused), the
 //! direction lock, the recent-decks index and variants {vary:"deck"} read it as they read the
 //! original's. The deal reads the labeled references ("seen" cards, deckEvidence refs), the files
-//! with a face, the lines saved transcripts hold and subjects the agent marked. Not here yet: the
-//! brief's asked moves.
+//! with a face, the lines saved transcripts hold and subjects the agent marked, and the moves the
+//! brief's stored ask names (deck.mjs askedMoves: the set piece, the deck answer and status list
+//! them).
 
 use std::collections::HashSet;
 
@@ -20,8 +21,8 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::deck_variant::{
-    DealInputs, Evidence, FootageFacts, Material, RECENT_PROJECTS, card_names, deal_deck,
-    label_evidence, material_of, media_keys, recent_tags, shares_material, story_of,
+    DealInputs, Evidence, FootageFacts, Material, RECENT_PROJECTS, asked_moves, card_names,
+    deal_deck, label_evidence, material_of, media_keys, recent_tags, shares_material, story_of,
 };
 use crate::types::{AgentError, ToolResponse};
 
@@ -256,7 +257,14 @@ fn card_text(name: &str, card: Option<&Value>, deck: &Value) -> String {
         );
     }
     let fits = dealt_move(name).map_or("a move", |sheet| sheet.fits.as_str());
-    format!("- {name} (set piece, move {{name:\"{name}\"}}): {fits}")
+    let piece = deck
+        .get("setPiece")
+        .filter(|piece| str_of(piece, "name") == name);
+    let word = piece
+        .map(|piece| str_of(piece, "word"))
+        .filter(|word| !word.is_empty())
+        .map_or(String::new(), |word| format!(" · your words: \"{word}\""));
+    format!("- {name} (set piece, move {{name:\"{name}\"}}): {fits}{word}")
 }
 
 /// The answer of notes {action:"deck"}: the hand, each card in a line, and how to change it
@@ -306,6 +314,10 @@ pub(crate) fn deck_text(deck: &Value, said: &str) -> String {
     );
     if let Some(piece) = deck.get("setPiece").filter(|piece| piece.is_object()) {
         lines.push(card_text(str_of(piece, "name"), None, deck));
+    }
+    // Every move the ask's words name, dealt or not.
+    if let Some(asked) = deck.get("asked").and_then(Value::as_array) {
+        lines.push(ask_line(asked));
     }
     for swap in deck
         .get("swaps")
@@ -601,6 +613,8 @@ struct Reading {
     /// What the labeled references show, and how many references are labeled.
     evidence: Vec<Evidence>,
     labeled_refs: usize,
+    /// The moves the brief's stored ask names ([`asked_moves`]).
+    asked: Vec<Value>,
 }
 
 fn reading(document: &Value, state: &kino_store::AgentState, found: DeckEvidence) -> Reading {
@@ -646,7 +660,15 @@ fn reading(document: &Value, state: &kino_store::AgentState, found: DeckEvidence
             .collect();
         basis["seen"] = json!(seen);
     }
+    // The moves the person's own words name (their stored ask against each move's about and fits).
+    let asks: Vec<String> = brief.asks.iter().map(|ask| ask.text.clone()).collect();
+    let asked = asked_moves(&asks);
+    if !asked.is_empty() {
+        let names: Vec<&Value> = asked.iter().map(|entry| &entry["name"]).collect();
+        basis["asked"] = json!(names);
+    }
     Reading {
+        asked,
         style,
         basis: basis.to_string(),
         media: media_keys(document),
@@ -671,6 +693,7 @@ fn new_deal(
         material: &read.material,
         recent: recent_tags(recent, &read.media, &read.story),
         evidence: &read.evidence,
+        asked: &read.asked,
     };
     let mut deck = deal_deck(project_id, reroll, &inputs);
     let away: Vec<&str> = recent
@@ -680,6 +703,9 @@ fn new_deal(
         .collect();
     deck["swaps"] = json!([]);
     deck["basis"] = json!(read.basis);
+    if !read.asked.is_empty() {
+        deck["asked"] = json!(read.asked);
+    }
     deck["material"] = json!(material_words(&read.material));
     deck["awayFrom"] = json!(away);
     deck["dealtAt"] = json!(now);
@@ -1290,6 +1316,20 @@ mod tests {
         assert_eq!(
             deck_status_line(&deck, "c"),
             format!("{head} (material or spec changed: notes deck reroll:true deals again)\n{why}")
+        );
+        // A set piece their words named says so; the answer and status list every asked move.
+        let mut asked = deck.clone();
+        asked["setPiece"]["word"] = json!("glow");
+        asked["asked"] = json!([{ "word": "glow", "name": "light-shape", "named": false }]);
+        let text = deck_text(&asked, "");
+        assert!(
+            text.contains(
+                "halos · your words: \"glow\"\nfor your words: \"glow\" -> light-shape\nBuild"
+            ),
+            "{text}"
+        );
+        assert!(
+            deck_status_line(&asked, "b").ends_with("\nfor your words: \"glow\" -> light-shape")
         );
         // A made card's call names the project's own clip, line and song (facts.slots).
         let slots =

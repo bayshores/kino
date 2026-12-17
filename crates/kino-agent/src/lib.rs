@@ -4753,6 +4753,13 @@ done
             .set_hold(false, "")
             .await
             .expect("release hold");
+        // The sample video is under the 8 s the storyboard stop needs by default.
+        let mut settings = svc.dashboard_state().settings();
+        settings.limits.skip_board_under = 0;
+        svc.dashboard_state()
+            .replace_settings(settings)
+            .await
+            .expect("settings");
         let stop = svc
             .agent_state()
             .update(&pid, |draft| {
@@ -5174,6 +5181,97 @@ done
         };
         let d_lapse = board::diff_boards(&b1, &b_lapse, 1920.0, 1080.0, &[]);
         assert!(!d_lapse.lapse.is_empty());
+
+        // A board approval freezes the board shown; a later change within the tolerances is a
+        // revision, past them it lapses the approval, and an undo back does not restore it.
+        let entry = svc.store().get_project_readonly(&pid).await.expect("read");
+        let mut doc = (*entry.expect("project").document).clone();
+        doc.scenes[0].duration = 20.0;
+        let with_board = |board: &Board| {
+            let mut doc = doc.clone();
+            doc.board = Some(board.clone());
+            doc
+        };
+        let (doc1, doc_nudge, doc_lapse) =
+            (with_board(&b1), with_board(&b_nudge), with_board(&b_lapse));
+        let mut state = kino_store::AgentState::default();
+        state.stops.push(json!({ "id": "C1", "kind": "board", "status": "approved", "rev": 5, "readAs": "approve", "via": "chat", "answer": "looks good" }));
+        board::record_board_answer(&mut state, &doc1, "C1", "approve", "chat");
+        assert_eq!(state.boards.len(), 1);
+        assert_eq!(state.boards[0]["stop"], "C1");
+        assert_eq!(state.boards[0]["by"], "chat");
+        assert_eq!(state.boards[0]["read_as"], "approve");
+        assert_eq!(state.boards[0]["rev"], 5);
+        assert_eq!(board::settle_board(&mut state, &doc1, &doc1, 6), None);
+        let nudged = board::settle_board(&mut state, &doc1, &doc_nudge, 6).expect("revised");
+        assert_eq!(nudged["approval"], "C1");
+        assert!(
+            nudged.get("next").is_none() && !nudged["revisions"].as_array().unwrap().is_empty()
+        );
+        let lapsed = board::settle_board(&mut state, &doc_nudge, &doc_lapse, 7).expect("lapsed");
+        assert_eq!(
+            lapsed["next"],
+            "C1 approved the board as it was; this change lapses that approval: ask again (notes checkpoint {id:\"board\"}); kino lists only the changed shots."
+        );
+        let back = board::settle_board(&mut state, &doc_lapse, &doc1, 8).expect("back");
+        assert_eq!(
+            back["lapsed"],
+            json!(["changed, then changed back to what you approved"])
+        );
+        assert!(
+            back["next"]
+                .as_str()
+                .unwrap()
+                .contains("that approval has lapsed")
+        );
+        assert_eq!(state.boards[0]["lapsed"]["rev"], 7);
+        board::record_board_answer(&mut state, &doc_lapse, "C1", "redo", "chat");
+        assert_eq!(state.extra["boardAnswered"]["stop"], "C1");
+
+        // A waiting round settles: moved work lapses it, a video under the skip length has no
+        // such stop, and the settings or the brief's controls allow it (a board then freezes).
+        let mut settings = kino_schema::DashboardSettings::default();
+        let waiting = |id: &str, kind: &str| json!({ "id": id, "kind": kind, "status": "waiting", "rev": 3, "workPrint": "w1" });
+        state.stops.push(waiting("C2", "rough"));
+        assert_eq!(
+            stops::settle_waiting(&mut state, &settings, Some(&doc1), 4, Some("w1")),
+            None
+        );
+        settings.approvals.insert(
+            "checkpoint-rough".to_string(),
+            kino_schema::ApprovalPolicy::Allow,
+        );
+        let allowed = stops::settle_waiting(&mut state, &settings, Some(&doc1), 4, Some("w1"))
+            .expect("allowed");
+        assert_eq!(
+            (&allowed["status"], &allowed["allowedBy"]),
+            (&json!("allowed"), &json!("settings"))
+        );
+        state.stops.push(waiting("C3", "board"));
+        let moved = stops::settle_waiting(&mut state, &settings, Some(&doc1), 4, Some("w2"))
+            .expect("moved");
+        assert_eq!(
+            (&moved["status"], &moved["lapsedRev"]),
+            (&json!("lapsed"), &json!(4))
+        );
+        state.stops.push(waiting("C4", "board"));
+        let mut short = doc1.clone();
+        short.scenes[0].duration = 5.0;
+        let skipped = stops::settle_waiting(&mut state, &settings, Some(&short), 3, Some("w1"))
+            .expect("skipped");
+        assert_eq!(skipped["lapsedFor"], "under 8 s");
+        state.brief =
+            Some(json!({ "controls": { "stops": { "board": "go" }, "quote": "no need to ask" } }));
+        state.stops.push(waiting("C5", "board"));
+        let go = stops::settle_waiting(&mut state, &settings, Some(&doc1), 3, Some("w1"))
+            .expect("controls");
+        assert_eq!(go["allowedBy"], "controls");
+        assert_eq!(
+            state.inbox.last().unwrap()["text"],
+            "C5 board goes on: the brief's controls say go (\"no need to ask\")."
+        );
+        assert_eq!(state.boards.last().unwrap()["stop"], "C5");
+        assert_eq!(state.boards.last().unwrap()["by"], "settings");
     }
 
     #[tokio::test]

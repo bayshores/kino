@@ -142,6 +142,27 @@ fn default_next(verb: ToolVerb, ok: bool) -> Option<String> {
     }
 }
 
+/// Settles the project's waiting stop against the project as it is now (settleWaiting) and
+/// returns the agent state after, or None when the project or the state cannot be read.
+async fn settle_before_gate(svc: &AgentService, pid: &str) -> Option<kino_store::AgentState> {
+    let entry = svc.store().get_project_readonly(pid).await.ok()??;
+    let settings = svc.dashboard_state().settings();
+    let work = crate::stops::work_print(&entry.document);
+    svc.agent_state()
+        .update(pid, |state| {
+            crate::stops::settle_waiting(
+                state,
+                &settings,
+                Some(&entry.document),
+                entry.revision,
+                Some(&work),
+            );
+            state.clone()
+        })
+        .await
+        .ok()
+}
+
 /// Execute the complete agent dispatch pipeline for `AgentService::call`.
 pub async fn dispatch(
     svc: &AgentService,
@@ -184,11 +205,20 @@ pub async fn dispatch(
     // 2. Enforce hold and checkpoint stop gates on mutating calls.
     if is_mutating_call(verb, &input) {
         let hold = svc.dashboard_state().hold();
-        let state_for_gate = if let Some(pid) = &project_id {
+        let mut state_for_gate = if let Some(pid) = &project_id {
             svc.agent_state().read(pid).await.unwrap_or_default()
         } else {
             Default::default()
         };
+        // A stop about to block the write settles first: a round whose work moved on, that the
+        // video no longer has, or that the settings now allow no longer blocks (settleWaiting).
+        if let (Some(pid), Err(AgentError::Stopped(_))) = (
+            &project_id,
+            check_write_gate(&state_for_gate, &hold, &caller),
+        ) && let Some(settled) = Box::pin(settle_before_gate(svc, pid)).await
+        {
+            state_for_gate = settled;
+        }
         if let Err(gate_err) = check_write_gate(&state_for_gate, &hold, &caller) {
             svc.crew().presence_done(
                 svc,

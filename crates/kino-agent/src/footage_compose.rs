@@ -1137,11 +1137,14 @@ pub(crate) async fn apply(
                 .get("message")
                 .map_or(String::new(), |l| l.text.clone());
             let story = crate::deck_variant::story_of(&message);
+            let asks: Vec<String> = brief.asks.iter().map(|ask| ask.text.clone()).collect();
+            let asked = crate::deck_variant::asked_moves(&asks);
             let inputs = crate::deck_variant::DealInputs {
                 style: style.as_ref(),
                 material: &material,
                 recent: crate::deck_variant::recent_tags(&recent, &media, &story),
                 evidence: &[],
+                asked: &asked,
             };
             let reroll = input.get("seed").and_then(Value::as_u64).unwrap_or(0) as u32;
             let mut deck = crate::deck_variant::deal_deck(&doc.id, reroll, &inputs);

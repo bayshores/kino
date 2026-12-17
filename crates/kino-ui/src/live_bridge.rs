@@ -3058,10 +3058,40 @@ async fn answer_decision_live(
                 };
                 let stop_id = stop.id.clone();
                 let note_opt = (!note_str.trim().is_empty()).then_some(note_str.as_str());
+                // A storyboard answer freezes the board it showed (approve) or keeps it (redo).
+                let board_doc = if stop.kind == kino_agent::stops::StopKind::Board {
+                    service
+                        .store()
+                        .get_project_readonly(&pid)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|entry| entry.document)
+                } else {
+                    None
+                };
+                let read_as = match decision {
+                    StopDecision::Approve => "approve",
+                    StopDecision::ApproveWithNotes => "approve with notes",
+                    StopDecision::Reject => "redo",
+                };
                 let res = service
                     .agent_state()
                     .update(&pid, |draft| {
-                        answer_stop(draft, Some(&stop_id), decision, note_opt, "desktop")
+                        let answered =
+                            answer_stop(draft, Some(&stop_id), decision, note_opt, "desktop");
+                        if answered.is_ok()
+                            && let Some(doc) = &board_doc
+                        {
+                            kino_agent::board::record_board_answer(
+                                draft,
+                                doc,
+                                &stop_id,
+                                read_as,
+                                "dashboard",
+                            );
+                        }
+                        answered
                     })
                     .await
                     .map_err(|e| format!("Save stop answer failed: {e}"))?;

@@ -58,6 +58,10 @@ pub enum StopStatus {
     ApprovedWithNotes,
     Rejected,
     Cleared,
+    /// Closed without an answer: the work it showed moved on, or the video has no such stop now.
+    Lapsed,
+    /// Passed by the person's settings or the brief's controls ([`settle_waiting`]).
+    Allowed,
 }
 
 impl StopStatus {
@@ -68,6 +72,8 @@ impl StopStatus {
             Self::ApprovedWithNotes => "approved_with_notes",
             Self::Rejected => "rejected",
             Self::Cleared => "cleared",
+            Self::Lapsed => "lapsed",
+            Self::Allowed => "allowed",
         }
     }
 
@@ -76,7 +82,10 @@ impl StopStatus {
     }
 
     pub fn is_passing(self) -> bool {
-        matches!(self, Self::Approved | Self::ApprovedWithNotes)
+        matches!(
+            self,
+            Self::Approved | Self::ApprovedWithNotes | Self::Allowed
+        )
     }
 }
 
@@ -283,6 +292,142 @@ pub fn clear_stop(
         cleared.push(record);
     }
     cleared
+}
+
+/// What the brief's controls, else the person's settings, say for one stop kind (stops-steps.mjs
+/// rulesOf with controls.mjs withControls): the skip-under length in seconds (None: never
+/// skipped), whether the stop is allowed without the person, and who said so.
+fn stop_rule(
+    state: &AgentState,
+    settings: &kino_schema::DashboardSettings,
+    kind: &str,
+) -> (Option<u64>, bool, &'static str) {
+    let controls = state.brief.as_ref().map(|brief| &brief["controls"]);
+    let limits = &settings.limits;
+    let set_under = match kind {
+        "board" => Some(limits.skip_board_under),
+        "rough" => Some(limits.skip_rough_under),
+        "color" => Some(limits.skip_color_under),
+        "sound" => Some(limits.skip_sound_under),
+        _ => None,
+    };
+    let skip_under = controls
+        .and_then(|c| c["skipUnder"][kind].as_u64())
+        .or(set_under);
+    match controls.and_then(|c| c["stops"][kind].as_str()) {
+        Some(value) if !value.is_empty() => (skip_under, value == "go", "controls"),
+        _ => {
+            let key = format!("checkpoint-{kind}");
+            let allowed = settings.approvals.get(&key) == Some(&kino_schema::ApprovalPolicy::Allow);
+            (skip_under, allowed, "settings")
+        }
+    }
+}
+
+/// What only the person can answer in a stop's ask (stops-steps.mjs forThePerson): the
+/// treatments to pick (until one is picked) and, on the storyboard, the bans the agent guessed.
+fn for_the_person(state: &AgentState, kind: &str) -> bool {
+    let Some(brief) = state.brief.as_ref() else {
+        return false;
+    };
+    let truthy = |value: &Value| !matches!(value, Value::Null | Value::Bool(false));
+    let just_start = brief["noPlayback"]["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.to_lowercase().contains("just start"));
+    let pick_open = truthy(&brief["treatments"]["list"])
+        && !truthy(&brief["treatments"]["picked"])
+        && !just_start;
+    if pick_open {
+        return true;
+    }
+    if kind != "board" {
+        return false;
+    }
+    static NONE_SAID: std::sync::LazyLock<regex_lite::Regex> =
+        std::sync::LazyLock::new(|| regex_lite::Regex::new(r"(?i)^\s*none( said)?\W*$").unwrap());
+    let never = &brief["fields"]["never"];
+    let guessed_never = never["text"]
+        .as_str()
+        .is_some_and(|text| !text.is_empty() && !NONE_SAID.is_match(text))
+        && never["by"] != "you";
+    let guessed_avoids = crate::check_facts::style_context(&brief["style"])
+        .is_some_and(|style| !style.avoids_by_you && !style.avoids.is_empty());
+    guessed_never || guessed_avoids
+}
+
+/// Closes the waiting round when it no longer stands for what the person would answer, and
+/// returns it (else None), as stops-steps.mjs settleWaiting: the project moved on from the work it
+/// showed (`work` is the project's workPrint now, so Trash and back or a new name do not count),
+/// or the video has no such stop now (shorter than the skip-under length): lapsed; or the brief's
+/// controls or the person's settings now allow it and nothing in its ask is theirs alone to
+/// answer: allowed (a storyboard round freezes the board it showed). Without `doc`, only the
+/// work is compared. Runs before an answer is recorded and before a stop blocks a write.
+pub(crate) fn settle_waiting(
+    state: &mut AgentState,
+    settings: &kino_schema::DashboardSettings,
+    doc: Option<&Document>,
+    rev: u64,
+    work: Option<&str>,
+) -> Option<Value> {
+    let index = state
+        .stops
+        .iter()
+        .rposition(|round| round["status"] == "waiting")?;
+    let round = state.stops[index].clone();
+    let kind = round["kind"].as_str().unwrap_or("").to_string();
+    let (skip_under, allowed, by) = stop_rule(state, settings, &kind);
+    let seconds = doc.map(|doc| {
+        doc.scenes
+            .iter()
+            .map(|scene| scene.duration)
+            .fold(0.0, f64::max)
+    });
+    let skipped = match (seconds, skip_under) {
+        (Some(seconds), Some(under)) if seconds < under as f64 => Some(format!("under {under} s")),
+        _ => None,
+    };
+    let round_work = round["work"]
+        .as_str()
+        .or_else(|| round["workPrint"].as_str());
+    // A round asked without a revision (the notes stop action) has nothing to compare.
+    let moved = round["rev"].as_u64().is_some_and(|asked| asked != rev)
+        && !(work.is_some() && round_work == work);
+    let at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let id = round["id"].as_str().unwrap_or("").to_string();
+    if moved || skipped.is_some() {
+        let stored = &mut state.stops[index];
+        stored["status"] = json!("lapsed");
+        stored["lapsedAt"] = json!(at);
+        stored["lapsedRev"] = json!(rev);
+        if let Some(why) = skipped {
+            stored["lapsedFor"] = json!(why);
+        }
+    } else {
+        // Allowed only with the project read (a board freezes it) and nothing theirs to answer.
+        let doc = doc.filter(|_| allowed && !for_the_person(state, &kind))?;
+        let stored = &mut state.stops[index];
+        stored["status"] = json!("allowed");
+        stored["allowedBy"] = json!(by);
+        stored["allowedAt"] = json!(at);
+        if by == "controls" {
+            let quote = state
+                .brief
+                .as_ref()
+                .and_then(|brief| brief["controls"]["quote"].as_str())
+                .unwrap_or("")
+                .to_string();
+            state.inbox.push(json!({
+                "id": format!("inbox-{}", Utc::now().timestamp_millis()),
+                "kind": "stops",
+                "text": format!("{id} {kind} goes on: the brief's controls say go (\"{quote}\")."),
+                "at": at,
+            }));
+        }
+        if kind == "board" {
+            crate::board::freeze_board(state, doc, &id, "settings");
+        }
+    }
+    Some(state.stops[index].clone())
 }
 
 /// Enforce workspace hold and project checkpoint stop gates before a mutating operation.

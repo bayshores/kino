@@ -1042,7 +1042,7 @@ pub async fn handle_edit(
                 "layers": touched_layer_ids(&entry.document, final_doc),
             }));
             crate::references::save_ids(draft, &borrowed_refs);
-            settle_board(draft, final_doc)
+            settle_board(draft, &entry.document, final_doc, new_rev)
         })
         .await?;
 
@@ -1062,10 +1062,21 @@ pub async fn handle_edit(
     if !block_notes.is_empty() {
         summary_parts.push(block_notes.join("; "));
     }
-    if let Some(bd) = &board_diff
-        && !bd.lapse.is_empty()
-    {
-        summary_parts.push(format!("board approval lapsed: {}", bd.lapse.join("; ")));
+    // The approval this change lapsed, or that stands again: its reasons and what to do.
+    if let Some(next) = board_diff.as_ref().and_then(|bd| bd["next"].as_str()) {
+        let lapsed: Vec<&str> = board_diff.as_ref().map_or(Vec::new(), |bd| {
+            bd["lapsed"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect()
+        });
+        summary_parts.push(if lapsed.is_empty() {
+            format!("board: {next}")
+        } else {
+            format!("board lapsed ({}): {next}", lapsed.join("; "))
+        });
     }
 
     if let Some(plan) = &plan {

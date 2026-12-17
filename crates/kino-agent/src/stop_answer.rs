@@ -9,9 +9,12 @@
 //! words and `readAs` the reading. Any other round (a critique stop) takes the original's shape:
 //! `status:"answered"` and `answer:{via, words, read_as, at, client, afterSeconds}`.
 //!
-//! Not ported: the storyboard copy an answer freezes (recordBoardAnswer) and the shots a board
-//! redo names, the shape question's plays_on line (saveShape and the scene it reshapes), closing
-//! rounds that lapsed (settleWaiting) and the final gates line after the last stop.
+//! A waiting round that no longer stands closes before the answer (stops::settle_waiting), and a
+//! board answer freezes the board it showed or keeps it for the next round
+//! (board::record_board_answer, by "chat").
+//!
+//! Not ported: the shots a board redo names, the shape question's plays_on line (saveShape and
+//! the scene it reshapes) and the final gates line after the last stop.
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use kino_store::{AgentState, ApprovalAnswer, ApprovalRecord, StoreError};
@@ -88,13 +91,16 @@ pub(crate) async fn notes_answer(
         .unwrap_or_default();
     let client = caller.client.clone();
     let your_call = read_as_words(&input["read_as"]) == "your call";
+    let settings = svc.dashboard_state().settings();
     let answered = svc
         .agent_state()
         .update(project_id, |state| {
             if your_call {
                 your_call_answer(state, input, &open, client.as_deref())
             } else {
-                answer_step(state, input, rev, work.as_deref(), client.as_deref())
+                // A waiting round that no longer stands closes first (lapsed or allowed).
+                crate::stops::settle_waiting(state, &settings, doc, rev, work.as_deref());
+                answer_step(state, input, (rev, doc), work.as_deref(), client.as_deref())
             }
         })
         .await?;
@@ -392,10 +398,11 @@ fn closest_read(read: &str) -> Option<&'static str> {
 fn answer_step(
     state: &mut AgentState,
     input: &Value,
-    rev: u64,
+    found: (u64, Option<&kino_schema::Document>),
     work: Option<&str>,
     client: Option<&str>,
 ) -> Result<Answered, Refusal> {
+    let (rev, doc) = found;
     let asked = input["id"].as_str().unwrap_or("").trim().to_string();
     let lower = asked.to_lowercase();
     let id_of = |round: &Value| round["id"].as_str().unwrap_or("").to_string();
@@ -621,6 +628,12 @@ fn answer_step(
             answer["silent"] = json!(true);
         }
         stored["answer"] = answer;
+    }
+    // A board answer freezes the board it showed (approve), or keeps it for the next round (redo).
+    if kind == "board"
+        && let Some(doc) = doc
+    {
+        crate::board::record_board_answer(state, doc, &id, &read_as, "chat");
     }
     if read_as == "stop asking" {
         state.stop_asking = Some(json!({

@@ -18,23 +18,68 @@ const BOARDS_KEPT: usize = 20;
 const REVISIONS_KEPT: usize = 50;
 const ONE_FRAME: f64 = 1.0 / 30.0;
 
-/// Frozen copy of an approved storyboard persisted inside `AgentState.boards`.
+/// One approval of the storyboard kept in `AgentState.boards`, in the original's shape
+/// (board.mjs freezeBoard): the board round it passed (`stop`), the board's own rev, the project
+/// rev the round showed, who passed it ("chat", "settings" or "dashboard"), the reply's reading,
+/// the file its music layer played, a copy of the board, and what happened since.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FrozenBoard {
-    pub round_id: String,
-    pub frozen_at: String,
-    pub rev: u64,
-    pub copy: Board,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: String,
+    #[serde(default)]
+    pub board: Option<u64>,
+    #[serde(default)]
+    pub rev: Option<u64>,
+    pub at: String,
+    pub by: String,
+    #[serde(default, rename = "read_as")]
+    pub read_as: Option<String>,
+    #[serde(default)]
     pub music_file: Option<String>,
+    pub copy: Board,
+    /// Set while the approval no longer stands; `gap` when only a gap or overlap lapsed it.
     #[serde(default)]
-    pub revisions: Vec<String>,
+    pub lapsed: Option<Lapse>,
     #[serde(default)]
-    pub lapsed: bool,
-    #[serde(default)]
-    pub lapse_reasons: Vec<String>,
+    pub revisions: Vec<RevisionLine>,
 }
+
+/// Why and since when an approval lapsed (board.mjs settleBoard).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lapse {
+    pub at: String,
+    #[serde(default)]
+    pub rev: Option<u64>,
+    pub why: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gap: bool,
+}
+
+/// A small change logged against an approval that still stands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RevisionLine {
+    pub at: String,
+    #[serde(default)]
+    pub rev: Option<u64>,
+    pub line: String,
+}
+
+// The readings that pass a stop, and the stops after the storyboard whose answer supersedes its
+// lapse; after one, only these still lapse the board (the person would not recognize the video).
+const PASSING_READS: [&str; 2] = ["approve", "approve with notes"];
+const LATER_KINDS: [&str; 3] = ["rough", "color", "sound"];
+static MAJOR: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
+    regex_lite::Regex::new(r"music|shot order changed|removed|added|media changed|sound changed")
+        .unwrap()
+});
+static HANDED_OVER: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
+    regex_lite::Regex::new(
+        r"(?i)^\s*(?:it'?s\s+)?(?:your call|up to you|you decide|you pick|whatever you think)[\s.!]*$",
+    )
+    .unwrap()
+});
+// A lapsed approval whose board is back as approved still needs asking again (a lapse sticks).
+const BACK: &str = "changed, then changed back to what you approved";
 
 /// Diff comparing an approved storyboard copy against the current document board.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,23 +478,61 @@ pub fn diff_boards(
     diff
 }
 
-/// Freeze the document's current storyboard as an approved copy on `state.boards`.
+// How a round was read: the original's answer object, or this app's flat readAs.
+fn read_of(round: &Value) -> Option<&str> {
+    round["answer"]["read_as"]
+        .as_str()
+        .or_else(|| round["readAs"].as_str())
+}
+
+/// True when a board round passed: allowed by the person's settings, or answered approve or
+/// approve with notes (this app stores those as approved and approved_with_notes).
+fn round_passed(round: &Value) -> bool {
+    match round["status"].as_str().unwrap_or("") {
+        "allowed" | "approved" | "approved_with_notes" => true,
+        "answered" => read_of(round).is_some_and(|read| PASSING_READS.contains(&read)),
+        _ => false,
+    }
+}
+
+/// The index in `state.boards` of the approval the board stands on: the frozen entry of the
+/// latest board round when that round passed, else None (board.mjs activeApproval). A redo, a
+/// round still waiting or one that lapsed has none. The entry may itself have lapsed.
+pub fn active_approval(state: &AgentState) -> Option<usize> {
+    let round = state
+        .stops
+        .iter()
+        .rev()
+        .find(|round| round["kind"] == "board")?;
+    if !round_passed(round) {
+        return None;
+    }
+    let id = round["id"].as_str()?;
+    state.boards.iter().rposition(|entry| entry["stop"] == id)
+}
+
+/// A board round passed: keeps a copy of the board it showed and the file its music layer played
+/// (board.mjs freezeBoard; the last 20). An approval adds an entry and never changes one.
+/// `by`: "chat" (the agent recorded the person's reply), "settings" or "dashboard".
 pub fn freeze_board(
     state: &mut AgentState,
     doc: &Document,
     round_id: &str,
-    rev: u64,
+    by: &str,
 ) -> Option<FrozenBoard> {
     let board = doc.board.clone()?;
+    let round = state.stops.iter().find(|round| round["id"] == round_id);
     let frozen = FrozenBoard {
-        round_id: round_id.to_string(),
-        frozen_at: Utc::now().to_rfc3339(),
-        rev,
+        stop: round_id.to_string(),
+        board: Some(board.rev),
+        rev: round.and_then(|round| round["rev"].as_u64()),
+        at: now_iso(),
+        by: by.to_string(),
+        read_as: round.and_then(read_of).map(String::from),
         music_file: music_file_of(doc, &board),
         copy: board,
+        lapsed: None,
         revisions: Vec::new(),
-        lapsed: false,
-        lapse_reasons: Vec::new(),
     };
     if let Ok(val) = serde_json::to_value(&frozen) {
         state.boards.push(val);
@@ -461,60 +544,279 @@ pub fn freeze_board(
     Some(frozen)
 }
 
-/// Compare the latest frozen board against `doc.board` and update its revision/lapse log.
-pub fn settle_board(state: &mut AgentState, doc: &Document) -> Option<BoardDiff> {
-    let last_val = state.boards.last_mut()?;
-    let mut frozen: FrozenBoard = serde_json::from_value(last_val.clone()).ok()?;
+/// Records what a board answer means for the board (stops-board.mjs recordBoardAnswer): approve
+/// and approve with notes freeze the board shown; redo and approve with notes keep it as the
+/// board answered (`boardAnswered`), so the next round can name what changed since.
+pub fn record_board_answer(
+    state: &mut AgentState,
+    doc: &Document,
+    round_id: &str,
+    read_as: &str,
+    by: &str,
+) {
+    if PASSING_READS.contains(&read_as)
+        && freeze_board(state, doc, round_id, by).is_some()
+        && let Some(entry) = state.boards.last_mut()
+        && entry["read_as"].is_null()
+    {
+        // A dashboard answer keeps no read on the round: the reply's own.
+        entry["read_as"] = json!(read_as);
+    }
+    if matches!(read_as, "redo" | "approve with notes")
+        && let Some(board) = &doc.board
+    {
+        state.extra.insert(
+            "boardAnswered".to_string(),
+            json!({ "stop": round_id, "rev": board.rev, "copy": board, "musicFile": music_file_of(doc, board) }),
+        );
+    }
+}
+
+fn now_iso() -> String {
+    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+// What the board, its coverage and its music file are: a change to any is a board change
+// (board.mjs boardPrint).
+fn board_print(doc: &Document) -> Value {
+    json!([
+        doc.board,
+        doc.board.as_ref().map(board_coverage_issues),
+        doc.board
+            .as_ref()
+            .and_then(|board| music_file_of(doc, board)),
+    ])
+}
+
+/// The rough, color or sound round answered after the approval's board round (board.mjs
+/// laterAnswer): (id, kind), or None. Rounds allowed without an answer do not count.
+fn later_answer(state: &AgentState, stop: &str) -> Option<(String, String)> {
+    let from = state.stops.iter().position(|round| round["id"] == stop)?;
+    state.stops[from + 1..]
+        .iter()
+        .find(|round| {
+            LATER_KINDS.contains(&round["kind"].as_str().unwrap_or(""))
+                && !matches!(round.get("answer"), None | Some(Value::Null))
+        })
+        .map(|round| {
+            (
+                round["id"].as_str().unwrap_or("").to_string(),
+                round["kind"].as_str().unwrap_or("").to_string(),
+            )
+        })
+}
+
+// The person handed the board over in chat ("your call"): their words, or None.
+fn handed_over(round: Option<&Value>) -> Option<String> {
+    let round = round?;
+    let via = round["answer"]["via"]
+        .as_str()
+        .or_else(|| round["via"].as_str());
+    let words = round["answer"]["words"]
+        .as_str()
+        .or_else(|| round["answer"].as_str())?;
+    (via == Some("chat") && HANDED_OVER.is_match(words)).then(|| words.trim().to_string())
+}
+
+// The board's changes now against the approval's copy, with the music file and its gaps.
+fn lapse_now(frozen: &FrozenBoard, doc: &Document) -> BoardDiff {
+    let Some(board) = &doc.board else {
+        return BoardDiff {
+            lapse: vec!["board removed".to_string()],
+            ..BoardDiff::default()
+        };
+    };
     let (frame_w, frame_h) = doc
         .scenes
         .first()
         .map(|s| (s.width, s.height))
         .unwrap_or((1920.0, 1080.0));
-    let beats = beat_times_of(doc);
-
-    let mut diff = match &doc.board {
-        Some(board) => {
-            let mut d = diff_boards(&frozen.copy, board, frame_w, frame_h, &beats);
-            let current_music = music_file_of(doc, board);
-            if frozen.copy.music != "none"
-                && frozen.copy.music == board.music
-                && frozen.music_file != current_music
-            {
-                let msg = if current_music.is_some() {
-                    "music file changed"
-                } else {
-                    "music removed"
-                };
-                d.lapse.insert(0, msg.to_string());
-            }
-            d
-        }
-        None => BoardDiff {
-            lapse: vec!["board removed".to_string()],
-            ..BoardDiff::default()
-        },
-    };
-
-    frozen.lapsed = !diff.lapse.is_empty();
-    frozen.lapse_reasons = diff.lapse.clone();
-    for rev_line in &diff.revisions {
-        if !frozen.revisions.contains(rev_line) {
-            frozen.revisions.push(rev_line.clone());
-        }
+    let mut diff = diff_boards(&frozen.copy, board, frame_w, frame_h, &beat_times_of(doc));
+    let music_now = music_file_of(doc, board);
+    if frozen.copy.music != "none"
+        && frozen.copy.music == board.music
+        && frozen.music_file != music_now
+    {
+        let line = if music_now.is_some() {
+            "music file changed"
+        } else {
+            "music removed"
+        };
+        diff.lapse.insert(0, line.to_string());
     }
+    diff
+}
+
+// Logs the lines not logged yet; returns those.
+fn log_revisions(frozen: &mut FrozenBoard, lines: Vec<String>, at: &str, rev: u64) -> Vec<String> {
+    let added: Vec<String> = lines
+        .into_iter()
+        .filter(|line| !frozen.revisions.iter().any(|entry| &entry.line == line))
+        .collect();
+    frozen
+        .revisions
+        .extend(added.iter().map(|line| RevisionLine {
+            at: at.to_string(),
+            rev: Some(rev),
+            line: line.clone(),
+        }));
     if frozen.revisions.len() > REVISIONS_KEPT {
         let excess = frozen.revisions.len() - REVISIONS_KEPT;
         frozen.revisions.drain(0..excess);
     }
+    added
+}
 
+/// What settling the board against its approval found (board.mjs settleBoard).
+struct Settled {
+    lapsed: Option<Vec<String>>,
+    earlier: bool,
+    revisions: Vec<String>,
+    stands: bool,
+}
+
+fn settle_entry(state: &AgentState, frozen: &mut FrozenBoard, doc: &Document, rev: u64) -> Settled {
+    let at = now_iso();
+    let mut changes = lapse_now(frozen, doc);
+    let round = state
+        .stops
+        .iter()
+        .find(|round| round["id"] == frozen.stop.as_str());
+    let done = |frozen: &mut FrozenBoard, lines: Vec<String>, stands: bool| Settled {
+        lapsed: None,
+        earlier: false,
+        revisions: log_revisions(frozen, lines, &at, rev),
+        stands,
+    };
+    if let Some(words) = handed_over(round) {
+        frozen.lapsed = None;
+        let mut lines = changes.revisions.clone();
+        lines.extend(
+            changes
+                .lapse
+                .iter()
+                .filter(|line| !changes.gaps.contains(line))
+                .map(|line| format!("after \"{words}\": {line}")),
+        );
+        return done(frozen, lines, false);
+    }
+    if let Some((id, kind)) = later_answer(state, &frozen.stop) {
+        // Past the board: fixes are logged with the later stop; another song, other footage or
+        // shots added, removed or reordered still lapse it.
+        let (major, minor): (Vec<String>, Vec<String>) = changes
+            .lapse
+            .iter()
+            .cloned()
+            .partition(|line| MAJOR.is_match(line));
+        let minor: Vec<String> = minor
+            .into_iter()
+            .map(|line| format!("after {id} {kind}: {line}"))
+            .collect();
+        if major.is_empty() {
+            frozen.lapsed = None;
+            let mut lines = changes.revisions.clone();
+            lines.extend(minor);
+            return done(frozen, lines, false);
+        }
+        changes.revisions.extend(minor);
+        changes.lapse = major;
+        changes.gaps.clear();
+    }
+    let earlier = frozen.lapsed.is_some();
+    if let Some(lapse) = frozen.lapsed.as_mut().filter(|lapse| !lapse.gap) {
+        lapse.why = if changes.lapse.is_empty() {
+            vec![BACK.to_string()]
+        } else {
+            changes.lapse
+        };
+        return Settled {
+            lapsed: Some(lapse.why.clone()),
+            earlier,
+            revisions: Vec::new(),
+            stands: false,
+        };
+    }
+    if !changes.lapse.is_empty() {
+        let gap = changes.lapse.len() == changes.gaps.len();
+        let (since, since_rev) = frozen
+            .lapsed
+            .as_ref()
+            .map_or((at.clone(), Some(rev)), |lapse| {
+                (lapse.at.clone(), lapse.rev)
+            });
+        frozen.lapsed = Some(Lapse {
+            at: since,
+            rev: since_rev,
+            why: changes.lapse.clone(),
+            gap,
+        });
+        return Settled {
+            lapsed: Some(changes.lapse),
+            earlier,
+            revisions: Vec::new(),
+            stands: false,
+        };
+    }
+    frozen.lapsed = None;
+    done(frozen, changes.revisions, earlier)
+}
+
+/// After a save that changed the board, its coverage or its music file (an edit, undo or
+/// restore from `before` to `doc`): compares the board with the active approval's copy, saves
+/// what that means and returns the answer's `board` field (service-stops.mjs settleBoardAfter
+/// and boardAnswer): `{rev, approval, lapsed, next}` when the approval lapsed, `{rev, approval,
+/// revisions, next}` when a gap's lapse just ended, else `{rev, approval, revisions}`. None
+/// when the board did not change or no approval stands. A lapse past the tolerances sticks: an
+/// undo back to the copy does not restore it, and asking again makes a new entry.
+pub fn settle_board(
+    state: &mut AgentState,
+    before: &Document,
+    doc: &Document,
+    project_rev: u64,
+) -> Option<Value> {
+    if board_print(before) == board_print(doc) {
+        return None;
+    }
+    let index = active_approval(state)?;
+    let mut frozen: FrozenBoard = serde_json::from_value(state.boards[index].clone()).ok()?;
+    let settled = settle_entry(state, &mut frozen, doc, project_rev);
     if let Ok(updated) = serde_json::to_value(&frozen) {
-        *last_val = updated;
+        state.boards[index] = updated;
     }
-
-    if diff.is_empty() {
-        diff.revisions.clear();
+    let approval = frozen.stop.clone();
+    let rev = doc.board.as_ref().map(|board| board.rev);
+    let few = |lines: &[String]| -> Vec<String> {
+        if lines.len() > 8 {
+            let mut kept = lines[..8].to_vec();
+            kept.push(format!("\u{2026} and {} more", lines.len() - 8));
+            kept
+        } else {
+            lines.to_vec()
+        }
+    };
+    if let Some(lapsed) = &settled.lapsed {
+        let how = if settled.earlier {
+            "that approval has lapsed"
+        } else {
+            "this change lapses that approval"
+        };
+        return Some(json!({
+            "rev": rev, "approval": approval, "lapsed": few(lapsed),
+            "next": format!("{approval} approved the board as it was; {how}: ask again (notes checkpoint {{id:\"board\"}}); kino lists only the changed shots."),
+        }));
     }
-    Some(diff)
+    if settled.stands {
+        let covers = if frozen.copy.music == "none" {
+            "video"
+        } else {
+            "music"
+        };
+        return Some(json!({
+            "rev": rev, "approval": approval, "revisions": few(&settled.revisions),
+            "next": format!("the board covers the {covers} again within kino's tolerances: {approval} stands; no need to ask again."),
+        }));
+    }
+    Some(json!({ "rev": rev, "approval": approval, "revisions": few(&settled.revisions) }))
 }
 
 /// Paginate storyboard shots cleanly for compact agent responses.

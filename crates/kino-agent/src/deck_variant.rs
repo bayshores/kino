@@ -381,11 +381,14 @@ pub(crate) fn next_decks(
             .get("message")
             .map_or(String::new(), |l| l.text.clone()),
     );
+    let asks: Vec<String> = brief.asks.iter().map(|ask| ask.text.clone()).collect();
+    let asked = asked_moves(&asks);
     let inputs = DealInputs {
         style: style.as_ref(),
         material: &material,
         recent: recent_tags(recent, &media, &story),
         evidence,
+        asked: &asked,
     };
     let current = state
         .deck
@@ -566,6 +569,215 @@ pub(crate) struct DealInputs<'a> {
     pub recent: HashSet<String>,
     /// What the labeled references show ([`label_evidence`]).
     pub evidence: &'a [Evidence],
+    /// The moves the person's stored ask names ([`asked_moves`]).
+    pub asked: &'a [Value],
+}
+
+/// The moves the deck may deal as a set piece. The original's move list ends with each renamed
+/// move's new sheet again (kicker-headline is headline-write), so the same seed draws the same set
+/// piece and a word counts the same moves.
+fn dealt_moves() -> Vec<&'static Sheet> {
+    let renamed = RENAMED_MOVES
+        .iter()
+        .filter_map(|name| SHEETS.iter().find(|sheet| sheet.name == *name));
+    SHEETS
+        .iter()
+        .chain(renamed)
+        .filter(|sheet| sheet.deal)
+        .collect()
+}
+
+// Words too plain to point at one move (engine/askWords.js PLAIN).
+const PLAIN_WORDS: &[&str] = &[
+    "about",
+    "after",
+    "again",
+    "also",
+    "back",
+    "before",
+    "being",
+    "best",
+    "both",
+    "come",
+    "could",
+    "each",
+    "edit",
+    "even",
+    "every",
+    "from",
+    "give",
+    "have",
+    "here",
+    "into",
+    "just",
+    "like",
+    "look",
+    "make",
+    "made",
+    "more",
+    "most",
+    "much",
+    "need",
+    "only",
+    "over",
+    "some",
+    "such",
+    "than",
+    "that",
+    "their",
+    "them",
+    "then",
+    "there",
+    "these",
+    "they",
+    "this",
+    "very",
+    "want",
+    "what",
+    "when",
+    "where",
+    "which",
+    "while",
+    "with",
+    "would",
+    "your",
+    "video",
+    "clip",
+    "clips",
+    "shot",
+    "shots",
+    "second",
+    "seconds",
+    "please",
+    "something",
+    "really",
+    "the",
+    "and",
+    "for",
+    "our",
+    "new",
+    "its",
+    "you",
+    "can",
+    "get",
+    "has",
+    "his",
+    "her",
+    "one",
+    "two",
+    "all",
+    "any",
+    "but",
+    "not",
+    "out",
+    "own",
+    "how",
+    "why",
+    "who",
+    "use",
+    "via",
+    "per",
+    "way",
+    "let",
+    "too",
+    "off",
+    "now",
+    "lot",
+    "bit",
+    "yet",
+    "are",
+    "was",
+    "him",
+    "she",
+    "my",
+    "end",
+    "big",
+    "few",
+    "set",
+    "put",
+    "add",
+    "app",
+];
+
+// Lowercase words of 3 or more letters, plain words left out, each once (askWords.js askWords).
+fn plain_ask_words(text: &str) -> Vec<String> {
+    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[a-z][a-z']*[a-z]").unwrap());
+    let lower = text.to_lowercase();
+    let mut found: Vec<String> = Vec::new();
+    for word in WORD.find_iter(&lower) {
+        let word = word.as_str();
+        let word = word.strip_suffix("'s").unwrap_or(word).to_string();
+        if word.len() >= 3 && !PLAIN_WORDS.contains(&word.as_str()) && !found.contains(&word) {
+            found.push(word);
+        }
+    }
+    found
+}
+
+// A word and its plural or -ing form count as the same word (askWords.js forms).
+fn word_forms(word: &str) -> Vec<String> {
+    let stem = word
+        .strip_suffix("es")
+        .or_else(|| word.strip_suffix('s'))
+        .or_else(|| word.strip_suffix("ing"))
+        .unwrap_or(word);
+    vec![
+        word.to_string(),
+        format!("{word}s"),
+        format!("{word}es"),
+        format!("{word}ing"),
+        stem.to_string(),
+    ]
+}
+
+/// The moves the brief's stored ask names: `[{word, name, named?}]`, one per move in the ask's
+/// word order (deck.mjs askedMoves with engine/askWords.js askMatches). named: the word is in the
+/// move's own name, the strong match. A word found in more than 3 moves points at none of them.
+pub(crate) fn asked_moves(asks: &[String]) -> Vec<Value> {
+    let text = asks.join(" ");
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    static LETTERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[a-z]+").unwrap());
+    let words_of = |text: &str| -> HashSet<String> {
+        LETTERS
+            .find_iter(&text.to_lowercase())
+            .map(|m| m.as_str().to_string())
+            .collect()
+    };
+    let tokens: Vec<(&str, HashSet<String>, HashSet<String>)> = dealt_moves()
+        .into_iter()
+        .map(|sheet| {
+            let all = format!("{} {} {}", sheet.name, sheet.about, sheet.fits);
+            (sheet.name.as_str(), words_of(&sheet.name), words_of(&all))
+        })
+        .collect();
+    let mut found = Vec::new();
+    let mut named: HashSet<&str> = HashSet::new();
+    for word in plain_ask_words(&text) {
+        let variants: Vec<String> = word_forms(&word)
+            .into_iter()
+            .filter(|form| form.len() >= 3)
+            .collect();
+        let hits: Vec<&(&str, HashSet<String>, HashSet<String>)> = tokens
+            .iter()
+            .filter(|(_, _, words)| variants.iter().any(|form| words.contains(form)))
+            .collect();
+        if hits.is_empty() || hits.len() > 3 {
+            continue;
+        }
+        for (name, own, _) in hits {
+            if !named.insert(name) {
+                continue;
+            }
+            let mut entry = json!({ "word": word, "name": name });
+            if variants.iter().any(|form| own.contains(form)) {
+                entry["named"] = json!(true);
+            }
+            found.push(entry);
+        }
+    }
+    found
 }
 
 // The label caps of one deal: a label card is dealt only while they allow.
@@ -602,7 +814,7 @@ impl<'a> Labels<'a> {
 }
 
 /// One hand: `{seed, reroll, cards:[{tag, group, why, refs?}], setPiece:{kind, name, tags, why?}|null}`
-/// (engine/deck.js dealDeck, without the person's asked moves).
+/// (engine/deck.js dealDeck).
 pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> Value {
     let seed = project_seed(project_id).wrapping_add(reroll);
     let mut rng = Seeded::new(f64::from(scramble(seed)));
@@ -668,16 +880,13 @@ pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> V
             })
             .collect()
     };
-    // The original's move list ends with each renamed move's new sheet again (kicker-headline is
-    // headline-write), so the same seed draws the same set piece.
-    let renamed = RENAMED_MOVES
-        .iter()
-        .filter_map(|name| SHEETS.iter().find(|sheet| sheet.name == *name));
-    let moves: Vec<&Sheet> = SHEETS
-        .iter()
-        .chain(renamed)
-        .filter(|sheet| sheet.deal)
-        .collect();
+    let moves = dealt_moves();
+    // asked: [{word, name, named?}], the moves the person's own words name ([`asked_moves`]).
+    // One whose own name holds the word ("aura" -> energy-aura) and fits the material is the set
+    // piece; a word found only in a move's about or fits text weighs it 4x (as a backed tag), since
+    // adjectives match loosely there ("calm" -> logo-settle).
+    let asked = inputs.asked;
+    let asked_name = |entry: &Value| entry["name"].as_str().unwrap_or("").to_string();
     // At most one set piece: a move when one fits, else split-screen when it fits. For the
     // signature (`force`) there always is one when anything fits: a set-piece technique last.
     let draw_set_piece = |rng: &mut Seeded,
@@ -694,6 +903,23 @@ pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> V
                     .any(|tag| avoids.contains(tag.as_str()) || LOUD_TAGS.contains(&tag.as_str()))
             })
             .collect();
+        let named: Vec<&Value> = asked
+            .iter()
+            .filter(|entry| {
+                entry["named"] == json!(true)
+                    && usable.iter().any(|sheet| sheet.name == asked_name(entry))
+            })
+            .collect();
+        if !named.is_empty() {
+            let index = ((rng.roll() * named.len() as f64).floor() as usize) % named.len();
+            let entry = named[index];
+            let sheet = usable
+                .iter()
+                .find(|sheet| sheet.name == asked_name(entry))?;
+            return Some(
+                json!({ "kind": "move", "name": sheet.name, "tags": sheet.tags, "word": entry["word"] }),
+            );
+        }
         if !usable.is_empty() {
             let entries: Vec<(&str, f64)> = usable
                 .iter()
@@ -711,13 +937,21 @@ pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> V
                         0.3
                     } else {
                         1.0
+                    } * if asked.iter().any(|entry| asked_name(entry) == sheet.name) {
+                        4.0
+                    } else {
+                        1.0
                     };
                     (sheet.name.as_str(), weight)
                 })
                 .collect();
             let name = pick_weighted(rng, &entries)?;
             let sheet = usable.iter().find(|sheet| sheet.name == name)?;
-            return Some(json!({ "kind": "move", "name": sheet.name, "tags": sheet.tags }));
+            let mut piece = json!({ "kind": "move", "name": sheet.name, "tags": sheet.tags });
+            if let Some(entry) = asked.iter().find(|entry| asked_name(entry) == sheet.name) {
+                piece["word"] = entry["word"].clone();
+            }
+            return Some(piece);
         }
         if !avoids.contains("split-screen")
             && fits("split-screen", material)
@@ -1337,6 +1571,7 @@ mod tests {
             material: &material,
             recent: HashSet::new(),
             evidence: &[],
+            asked: &[],
         };
         let first = deal_deck("project-a", 1, &inputs);
         assert_eq!(first, deal_deck("project-a", 1, &inputs));
@@ -1381,6 +1616,7 @@ mod tests {
             material: &words,
             recent: HashSet::new(),
             evidence: &[],
+            asked: &[],
         };
         let hand = |reroll| {
             let deck = deal_deck("project-a", reroll, &inputs);
@@ -1422,6 +1658,41 @@ mod tests {
                 json!("headline-write")
             )
         );
+        // The person's words name moves (deck.mjs askedMoves): a move named by the word is the set
+        // piece when it fits, a word only in a move's about weighs it 4x; the same as the original.
+        let aura = asked_moves(&["Make an aura edit, glitchy and calm".to_string()]);
+        assert_eq!(
+            aura,
+            [
+                json!({ "word": "aura", "name": "energy-aura", "named": true }),
+                json!({ "word": "calm", "name": "logo-settle" }),
+                json!({ "word": "calm", "name": "ui-plane" }),
+            ]
+        );
+        let asked_hand = |asked: &[Value], reroll| {
+            let inputs = DealInputs {
+                style: None,
+                material: &words,
+                recent: HashSet::new(),
+                evidence: &[],
+                asked,
+            };
+            let deck = deal_deck("project-a", reroll, &inputs);
+            (card_tags(&deck), deck["setPiece"].clone())
+        };
+        assert_eq!(asked_hand(&aura, 1).0, hand(1).1);
+        assert_eq!(
+            asked_hand(&aura, 2).1,
+            json!({ "kind": "move", "name": "energy-aura", "tags": ["particles"], "word": "aura" })
+        );
+        let loose = asked_moves(&["slow calm trailer".to_string()]);
+        assert_eq!(loose.len(), 5);
+        assert_eq!(asked_hand(&loose, 1).1["name"], "energy-aura");
+        assert_eq!(asked_hand(&loose, 2).1["name"], "headline-write");
+        // A named move that does not fit the material is not dealt.
+        let shatter = asked_moves(&["a shatter title with fog".to_string()]);
+        assert_eq!(shatter[0]["named"], true);
+        assert_eq!(asked_hand(&shatter, 1).1["name"], "light-shape");
     }
 
     #[test]
@@ -1482,6 +1753,7 @@ mod tests {
             material: &material,
             recent: HashSet::new(),
             evidence: &evidence,
+            asked: &[],
         };
         let hand = |reroll| {
             let deck = deal_deck("project-a", reroll, &inputs);
