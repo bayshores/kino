@@ -8,13 +8,13 @@
 //!
 //! References saved after the first build (`firstBuild`, kept by the edit that built first) ask
 //! for the waiver. Not ported: the person's judge picking the references, as this app keeps no
-//! judge rounds. The check gate's call is always check {fix:"auto"} (the original sends a fixable error's own
-//! op as an edit). The style bible's font gap (bibleFontGap) shows in the check's counts line and
-//! after the refusal; the refusal leaves out the waived count.
+//! judge rounds. The check gate's call sends the first blocking error's own ops as an edit, else
+//! check {fix:"auto"}. The style bible's font gap (bibleFontGap) shows in the check's counts line
+//! and after the refusal, which ends with the waived count (waivedNote).
 //! Speech without footage does not count for needs_unchecked, as at the needs gate.
 
 use kino_quality::{Finding, FixSpec, blocks_final};
-use kino_schema::{DashboardSettings, Document, Layer, LayerType, Scene};
+use kino_schema::{CheckWaiver, DashboardSettings, Document, Layer, LayerType, Scene};
 use kino_store::{AgentCodes, AgentState};
 use kino_text::FontRegistry;
 use serde_json::{Value, json};
@@ -291,8 +291,10 @@ fn check_gate(
             &own
         }
     };
+    let codes = crate::refs::assign_codes(&state.codes, doc, &Default::default());
     let mut blocking = 0;
     let mut rules: Vec<String> = Vec::new();
+    let mut fixable: Option<Vec<Value>> = None;
     for scene in &whole {
         let report = match svc.cached_full_check(project_id, revision, &scene.id, None, facts) {
             Some(report) => report,
@@ -304,9 +306,17 @@ fn check_gate(
                 rules.push(finding.rule.clone());
             }
         }
+        if fixable.is_none() {
+            fixable = crate::check::first_fixable_error(&report, &codes, real);
+        }
     }
     if blocking > 0 {
         rules.truncate(3);
+        // A blocking error with ops as its fix: those ops as the call, else check fix:"auto".
+        let next = match fixable {
+            Some(ops) => call("edit", json!({ "ops": ops })),
+            None => call("check", json!({ "fix": "auto" })),
+        };
         gates.push(gate(
             "check_failed",
             format!(
@@ -314,10 +324,117 @@ fn check_gate(
                 crate::viewer::plural(blocking, "finding"),
                 rules.join(", ")
             ),
-            call("check", json!({ "fix": "auto" })),
+            next,
         ));
     }
     Ok(())
+}
+
+/// "49 waived (narrow_window 24, crop_no_subject 17, held_static all)" (stops-steps.mjs
+/// waivedLine): the waivers counted by rule, the top 3, most first, then by name; a rule waived on
+/// "*" says "all". "" when none.
+pub(crate) fn waived_line<'a>(waivers: impl IntoIterator<Item = &'a CheckWaiver>) -> String {
+    let mut by_rule: Vec<(&str, usize, bool)> = Vec::new();
+    for waiver in waivers.into_iter().filter(|w| !w.code.is_empty()) {
+        match by_rule.iter_mut().find(|(code, _, _)| *code == waiver.code) {
+            Some(entry) => {
+                entry.1 += 1;
+                entry.2 |= waiver.target == "*";
+            }
+            None => by_rule.push((&waiver.code, 1, waiver.target == "*")),
+        }
+    }
+    if by_rule.is_empty() {
+        return String::new();
+    }
+    let total: usize = by_rule.iter().map(|(_, count, _)| count).sum();
+    by_rule.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let top: Vec<String> = by_rule
+        .iter()
+        .take(3)
+        .map(|(code, count, all)| {
+            if *all {
+                format!("{code} all")
+            } else {
+                format!("{code} {count}")
+            }
+        })
+        .collect();
+    format!("{total} waived ({})", top.join(", "))
+}
+
+/// The project's waivers that still silence a finding (waiversInUse): every waiver but those no
+/// rule used in any whole scene, from the reports this revision kept, else the data rules.
+pub(crate) fn waivers_in_use(
+    svc: &AgentService,
+    project_id: &str,
+    revision: u64,
+    doc: &Document,
+    facts: &crate::check_facts::CheckFacts,
+) -> Vec<CheckWaiver> {
+    if doc.check_waivers.as_ref().is_none_or(Vec::is_empty) {
+        return Vec::new();
+    }
+    let reports: Vec<kino_quality::CheckReport> = whole_scenes(doc)
+        .into_iter()
+        .filter_map(|scene| {
+            svc.cached_full_check(project_id, revision, &scene.id, None, facts)
+                .or_else(|| {
+                    svc.cached_data_check(project_id, revision, doc, scene, None, facts)
+                        .ok()
+                })
+        })
+        .collect();
+    let stale = crate::check::stale_everywhere(&reports);
+    doc.check_waivers
+        .iter()
+        .flatten()
+        .filter(|waiver| {
+            !stale
+                .iter()
+                .any(|gone| crate::check::same_waiver(gone, waiver))
+        })
+        .cloned()
+        .collect()
+}
+
+/// " 39 waived (crop_no_subject 17, held_static 9).": how many findings the agent called fine, at
+/// the last step (the final gate's refusal and the final render's receipt), or "" (waivedNote).
+pub(crate) fn waived_note_for(
+    svc: &AgentService,
+    project_id: &str,
+    revision: u64,
+    doc: &Document,
+    state: &AgentState,
+) -> String {
+    waived_note(&live_waivers(svc, project_id, revision, doc, state))
+}
+
+/// waivers_in_use with the check facts gathered here; no work when the project waives nothing.
+pub(crate) fn live_waivers(
+    svc: &AgentService,
+    project_id: &str,
+    revision: u64,
+    doc: &Document,
+    state: &AgentState,
+) -> Vec<CheckWaiver> {
+    if doc.check_waivers.as_ref().is_none_or(Vec::is_empty) {
+        return Vec::new();
+    }
+    let mut fonts = FontRegistry::with_bundled();
+    StageMedia::new(svc.media()).register_fonts(&mut fonts, doc);
+    let facts = crate::check_facts::gather(svc, project_id, doc, state, Some(&fonts));
+    waivers_in_use(svc, project_id, revision, doc, &facts)
+}
+
+/// The waived note of `waivers` (waivedNote over waivers already in use).
+pub(crate) fn waived_note(waivers: &[CheckWaiver]) -> String {
+    let line = waived_line(waivers);
+    if line.is_empty() {
+        line
+    } else {
+        format!(" {line}.")
+    }
 }
 
 /// A gate's call in a few words (shortCall): the tool, then its action, mode, topic or first
@@ -676,15 +793,26 @@ pub(crate) fn with_open_gates(
     still: bool,
     mut refused: crate::ToolResponse,
 ) -> crate::ToolResponse {
-    if caller.channel == "desktop" || caller.approved.is_some() {
+    // The person's own render lists no gates; one they approved lists none but still sees what
+    // is waived.
+    if caller.channel == "desktop" {
         return refused;
     }
     let Some(code) = refused.error_code.clone().filter(|_| !refused.ok) else {
         return refused;
     };
+    if caller.approved.is_some() {
+        let waived = waived_note_for(svc, project_id, revision, doc, state);
+        refused.text.push_str(&waived);
+        if let Some(reason) = refused.data["reason"].as_str() {
+            refused.data["reason"] = json!(format!("{reason}{waived}"));
+        }
+        return refused;
+    }
     let mut fonts = FontRegistry::with_bundled();
     StageMedia::new(svc.media()).register_fonts(&mut fonts, doc);
     let facts = crate::check_facts::gather(svc, project_id, doc, state, Some(&fonts));
+    let waived = waived_note(&waivers_in_use(svc, project_id, revision, doc, &facts));
     let Ok(mut gates) = final_gates(
         svc,
         project_id,
@@ -739,7 +867,7 @@ pub(crate) fn with_open_gates(
         })
         .unwrap_or_default();
     let message = format!(
-        "{} {}.{fonts}",
+        "{} {}.{fonts}{waived}",
         refused.text,
         to_final_line_with(&gates, "A final render still needs:", true)
     );
@@ -772,6 +900,27 @@ mod tests {
             to_final_line(&gates),
             "to final: 1) notes checkpoint rough 2) clear needs_open 3) render final"
         );
+    }
+
+    #[test]
+    fn the_waived_line_counts_by_rule_and_says_all_for_a_whole_video_waiver() {
+        let waiver = |code: &str, target: &str| CheckWaiver {
+            code: code.into(),
+            target: target.into(),
+            reason: "fine".into(),
+            detail: None,
+            extra: Default::default(),
+        };
+        let waivers = [
+            waiver("held_static", "*"),
+            waiver("crop_no_subject", "L1"),
+            waiver("crop_no_subject", "L2"),
+        ];
+        assert_eq!(
+            waived_note(&waivers),
+            " 3 waived (crop_no_subject 2, held_static all)."
+        );
+        assert_eq!(waived_note(&[]), "");
     }
 
     #[test]

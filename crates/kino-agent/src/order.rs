@@ -1694,6 +1694,7 @@ mod tests {
             words: &Value::Null,
             sound_files: false,
             client: None,
+            waived: "",
         };
         let step =
             crate::board_ask::checkpoint_step(&mut asked, &settings, &boarded, 2, "w", &given);

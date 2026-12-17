@@ -1112,6 +1112,16 @@ pub struct RepeatOptions {
     pub with_moves: Option<bool>,
     /// `{field: [first, last]}` or `{field: [one value per place]}`, with `at`.
     pub vary: Option<Map<String, Value>>,
+    /// The id and name chosen for copy n (`copies[n-1]`), each keyed by the original's id, so
+    /// later ops of the same edit can name the copies (`duplicate.js` options.copies).
+    pub copies: Vec<ChosenCopy>,
+}
+
+/// One copy's chosen ids and names, keyed by the original layer's id.
+#[derive(Debug, Clone, Default)]
+pub struct ChosenCopy {
+    pub ids: HashMap<String, String>,
+    pub names: HashMap<String, String>,
 }
 
 /// What `duplicate_repeated` made. `first` and `report` are set with `at`: the time the
@@ -1276,14 +1286,15 @@ pub fn duplicate_repeated(
             let base: String = name.chars().take(240).collect();
             format!("{base} {}", numbers_for(&base)[n - 1])
         };
+        let chosen = options.copies.get(n - 1);
         let res = duplicate_selection(
             &next,
             scene_id,
             layer_ids,
             dx,
             dy,
-            None,
-            None,
+            chosen.map(|c| &c.ids),
+            chosen.map(|c| &c.names),
             Some(&name_copy),
         )?;
         let delay = match &timed {

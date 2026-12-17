@@ -237,6 +237,24 @@ pub(crate) fn entries<'a>(
         .collect()
 }
 
+/// The ops of the first error in `report` that blocks a final render and has ops as its fix
+/// (finalGates' `fixable`), as the edit call sends them; None when no such error has them.
+pub(crate) fn first_fixable_error(
+    report: &CheckReport,
+    codes: &kino_store::AgentCodes,
+    real: bool,
+) -> Option<Vec<Value>> {
+    entries(report, codes)
+        .into_iter()
+        .filter(|e| kino_quality::blocks_final(e.finding, real))
+        .filter(|e| matches!(e.finding.severity, Severity::Error))
+        .find_map(|e| match e.fix_value {
+            Some(Value::Array(ops)) => Some(ops),
+            Some(op @ Value::Object(_)) => Some(vec![op]),
+            _ => None,
+        })
+}
+
 /// One finding's line (service-check.mjs findingLines): "E rule ref @at: message fix(auto): ...".
 fn finding_line(entry: &Entry<'_>) -> String {
     let f = entry.finding;
@@ -2034,7 +2052,7 @@ pub async fn handle_check(
 }
 
 /// The waivers no rule used in any checked scene (each scene's report judges its own).
-fn stale_everywhere(reports: &[CheckReport]) -> Vec<CheckWaiver> {
+pub(crate) fn stale_everywhere(reports: &[CheckReport]) -> Vec<CheckWaiver> {
     let Some((first, rest)) = reports.split_first() else {
         return Vec::new();
     };
@@ -2049,7 +2067,7 @@ fn stale_everywhere(reports: &[CheckReport]) -> Vec<CheckWaiver> {
         .collect()
 }
 
-fn same_waiver(a: &CheckWaiver, b: &CheckWaiver) -> bool {
+pub(crate) fn same_waiver(a: &CheckWaiver, b: &CheckWaiver) -> bool {
     a.code == b.code && a.target == b.target && a.reason == b.reason
 }
 

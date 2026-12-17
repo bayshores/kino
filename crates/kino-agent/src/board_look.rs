@@ -1091,7 +1091,13 @@ pub(crate) async fn look_board(
             .map(|record| FileFacts::of(&record));
         records.insert(shot.media.clone(), found);
     }
-    let plan = plan_page(doc, board, page, &records, false)?;
+    let plan = plan_page(
+        doc,
+        board,
+        page,
+        &records,
+        crate::sound_search::search_on(svc),
+    )?;
     // Page 1 also says the board's pace beside the references, the song's beats after its drop,
     // what plays on the song's and the story's cues, the Move Bank's picks for those cues and
     // where the picked heroes are.

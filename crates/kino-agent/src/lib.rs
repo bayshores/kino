@@ -4860,11 +4860,13 @@ done
         .await;
         assert!(imported.ok, "{}", imported.text);
 
-        // One copy can be named in the same edit; count makes numbered copies; a move carries.
+        // One copy can be named in the same edit; count makes numbered copies, also named in
+        // the same edit; a move carries.
         let geometry = edit(&source, json!([
             { "op": "duplicate_layers", "layers": ["Title"] },
             { "op": "update_layer", "layer": "Title copy", "properties": { "y": 300 } },
             { "op": "duplicate_layers", "layers": ["Title"], "count": 2, "layout": "line", "spacing": { "x": 50, "y": 0 } },
+            { "op": "update_layer", "layer": "Title 3", "properties": { "y": 333 } },
             { "op": "multi_transform", "layers": ["Title"], "action": { "kind": "move", "dx": 10, "dy": 0 } },
             { "op": "import_svg", "svg": "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='#f00'/></svg>", "name": "Mark", "x": 5 },
         ])).await;
@@ -4880,6 +4882,14 @@ done
             names
                 .iter()
                 .any(|(n, x, _)| n == "Title" && (*x - 110.0).abs() < 1e-6),
+            "{names:?}"
+        );
+        let placed = doc_of(source.clone()).await;
+        assert!(
+            placed.scenes[0]
+                .layers
+                .iter()
+                .any(|l| l.name == "Title 3" && (l.y - 333.0).abs() < 1e-6),
             "{names:?}"
         );
         // at puts copy n at the n-th time, its animations moved by the difference; vary steps a
@@ -6026,6 +6036,13 @@ done
             .await
             .expect("render");
         assert!(done.ok, "{}", done.text);
+        // The receipt says what was called fine.
+        assert!(
+            done.text
+                .contains(" 2 waived (default_font all, pure_frame all)."),
+            "{}",
+            done.text
+        );
         // The finished file was probed and its picture compared with the frames it should hold.
         assert!(done.text.contains("file checks passed"), "{}", done.text);
         assert_eq!(done.data["job"]["validation"]["ok"], json!(true));
@@ -7290,7 +7307,9 @@ done
         };
         let doc_a = with_board(&board_a);
         let mut state = kino_store::AgentState {
-            brief: Some(json!({ "fields": { "message": { "text": "Fast local motion engine" } } })),
+            brief: Some(
+                json!({ "fields": { "message": { "text": "Fast local motion engine" }, "never": { "text": "no glow", "by": "agent" } } }),
+            ),
             ..Default::default()
         };
         let nothing = Value::Null;
@@ -7300,6 +7319,7 @@ done
             words: &nothing,
             sound_files: false,
             client: None,
+            waived: "3 waived (crop_no_subject 2, held_static all)",
         };
         let step = |state: &mut kino_store::AgentState, doc: &Document, rev: u64| {
             board_ask::checkpoint_step(state, &settings, doc, rev, "w", &given)
@@ -7319,7 +7339,10 @@ done
         assert!(ask.starts_with(&format!(
             "The storyboard is ready (C1): 3 shots, 20 s, {width}\u{d7}"
         )));
-        assert!(ask.contains("\nBrief: Fast local motion engine\n"));
+        assert!(ask.contains(
+            "\n3 waived (crop_no_subject 2, held_static all)\nBrief: Fast local motion engine\n"
+        ));
+        assert!(ask.contains("\nBans I guessed (which are yours?): never: no glow\n"));
         assert!(ask.contains("\nShot 2, 5\u{2013}12 s: no subject marked; no text.\n"));
         assert!(ask.ends_with(
             "No sound effects. Send me sound files, or say so and I add a few from kino's library.\nReply: approve \u{b7} approve with notes: ... \u{b7} redo: ..."
@@ -8605,6 +8628,24 @@ done
             board.next.as_deref(),
             Some("notes {action:\"checkpoint\", id:\"board\"}")
         );
+        // The header says whether sound search is on in Settings.
+        let mut settings = svc.dashboard_state().settings();
+        settings.sounds.search = true;
+        svc.dashboard_state()
+            .replace_settings(settings.clone())
+            .await
+            .expect("settings");
+        let searching = look(json!({ "mode": "board" })).await.expect("board");
+        assert!(
+            searching.text.contains(", music none, sound search on\n"),
+            "{}",
+            searching.text
+        );
+        settings.sounds.search = false;
+        svc.dashboard_state()
+            .replace_settings(settings)
+            .await
+            .expect("settings");
         assert_eq!(
             (board.data["page"].clone(), board.data["pages"].clone()),
             (json!(1), json!(1))

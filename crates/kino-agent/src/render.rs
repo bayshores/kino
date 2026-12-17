@@ -499,6 +499,12 @@ async fn action_queue(
     } else {
         String::new()
     };
+    // A final render's receipt says how many findings the agent called fine (waivedNote).
+    if quality_tier == RenderQualityTier::Final {
+        let state = svc.agent_state().read(&project_id).await?;
+        let waived = crate::final_gates::waived_note_for(svc, &project_id, rev, &doc, &state);
+        open_notes.insert_str(0, &waived);
+    }
     // The needs gate, before the reference gate as the original's: what the person was asked
     // for and not answered, sent or made yet.
     if quality_tier == RenderQualityTier::Final {

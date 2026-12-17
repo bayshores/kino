@@ -189,7 +189,7 @@ pub fn prepare(
         Some(id) => obj.insert("sceneId".into(), json!(id)),
         None => obj.remove("sceneId"),
     };
-    if op_type == "split_layer" || (op_type == "duplicate_layers" && !counted(obj)) {
+    if op_type == "split_layer" || op_type == "duplicate_layers" {
         name_copies(obj, &op_type, resolver);
     }
     if op_type == "trace_image" {
@@ -210,12 +210,26 @@ const REPEAT_FIELDS: &[&str] = &[
     "count", "layout", "spacing", "columns", "radius", "stagger", "at", "vary",
 ];
 
-fn counted(obj: &Map<String, Value>) -> bool {
-    REPEAT_FIELDS.iter().any(|f| obj.contains_key(*f))
+/// How many copies duplicate_layers makes (`translate.mjs copyNames`): `count`, else one per `at`
+/// time; one when the number is out of range (the op then refuses it) or neither is given.
+fn copy_count(obj: &Map<String, Value>, op_type: &str) -> (bool, usize) {
+    let counted =
+        op_type == "duplicate_layers" && (obj.contains_key("count") || obj.contains_key("at"));
+    let wanted = match (obj.get("count"), obj.get("at")) {
+        (Some(count), _) => count.as_u64().map(|n| n as usize),
+        (None, Some(Value::Array(times))) => Some(times.len()),
+        _ => Some(1),
+    };
+    let count = match wanted {
+        Some(n) if counted && (1..=kino_ops::MAX_COPIES).contains(&n) => n,
+        _ => 1,
+    };
+    (counted, count)
 }
 
-/// Chooses the copy's id and name and declares them, so later ops of the same edit can name the
-/// copy (`translate.mjs copyNames`). One copy is "<name> copy"; a split piece is "<name> N".
+/// Chooses each copy's id and name and declares them, so later ops of the same edit can name the
+/// copies (`translate.mjs copyNames`). One copy is "<name> copy"; a split piece, or a copy made
+/// with count or at, is "<name> N" with the next number no layer has.
 fn name_copies(obj: &mut Map<String, Value>, op_type: &str, resolver: &mut RefResolver) {
     let originals = if op_type == "split_layer" {
         strings(obj.get("layerId"))
@@ -229,36 +243,39 @@ fn name_copies(obj: &mut Map<String, Value>, op_type: &str, resolver: &mut RefRe
     else {
         return;
     };
-    let mut copy = Map::new();
+    let (counted, count) = copy_count(obj, op_type);
+    let mut copies = vec![Map::new(); count];
     for original in originals {
         let Some(name) = resolver.layer_name(&original).map(str::to_string) else {
             continue;
         };
-        let name = if op_type == "split_layer" {
-            let stripped = name
-                .rsplit_once(' ')
-                .filter(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-                .map(|(base, _)| base.to_string());
-            let base: String = match stripped {
-                Some(base) if resolver.layer_name_taken(&base) => base,
-                _ => name,
-            }
-            .chars()
-            .take(240)
-            .collect();
-            let mut number = 2;
-            while resolver.layer_name_taken(&format!("{base} {number}")) {
-                number += 1;
-            }
-            format!("{base} {number}")
-        } else {
-            kino_ops::copy_name(&name)
-        };
-        let id = uuid::Uuid::new_v4().to_string();
-        resolver.declare_layer(id.clone(), scene.clone(), name.clone());
-        copy.insert(original, json!({ "id": id, "name": name }));
+        let stripped = name
+            .rsplit_once(' ')
+            .filter(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+            .map(|(base, _)| base.to_string());
+        let base: String = match stripped {
+            Some(base) if op_type == "split_layer" && resolver.layer_name_taken(&base) => base,
+            _ => name,
+        }
+        .chars()
+        .take(240)
+        .collect();
+        for copy in &mut copies {
+            let name = if counted || op_type == "split_layer" {
+                let mut number = 2;
+                while resolver.layer_name_taken(&format!("{base} {number}")) {
+                    number += 1;
+                }
+                format!("{base} {number}")
+            } else {
+                kino_ops::copy_name(&base)
+            };
+            let id = uuid::Uuid::new_v4().to_string();
+            resolver.declare_layer(id.clone(), scene.clone(), name.clone());
+            copy.insert(original.clone(), json!({ "id": id, "name": name }));
+        }
     }
-    obj.insert("copies".into(), json!([copy]));
+    obj.insert("copies".into(), json!(copies));
 }
 
 /// An item by id, or by a name only one item has (`reach-operations.mjs namedItem`).
@@ -725,26 +742,27 @@ fn scene_layers<'a>(
     Ok((scene, ids))
 }
 
-/// The id and name translate chose for each original's copy.
-fn chosen(
-    op: &Value,
-) -> (
-    std::collections::HashMap<String, String>,
-    std::collections::HashMap<String, String>,
-) {
-    let mut ids = std::collections::HashMap::new();
-    let mut names = std::collections::HashMap::new();
-    if let Some(copy) = op.pointer("/copies/0").and_then(Value::as_object) {
-        for (original, picked) in copy {
-            if let Some(id) = picked["id"].as_str() {
-                ids.insert(original.clone(), id.to_string());
+/// The id and name translate chose for each original's copies, one entry per copy
+/// (`reach-geometry.mjs chosenCopies`).
+fn chosen(op: &Value) -> Vec<kino_ops::ChosenCopy> {
+    let Some(copies) = op.get("copies").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    copies
+        .iter()
+        .map(|copy| {
+            let mut chosen = kino_ops::ChosenCopy::default();
+            for (original, picked) in copy.as_object().into_iter().flatten() {
+                if let Some(id) = picked["id"].as_str() {
+                    chosen.ids.insert(original.clone(), id.to_string());
+                }
+                if let Some(name) = picked["name"].as_str() {
+                    chosen.names.insert(original.clone(), name.to_string());
+                }
             }
-            if let Some(name) = picked["name"].as_str() {
-                names.insert(original.clone(), name.to_string());
-            }
-        }
-    }
-    (ids, names)
+            chosen
+        })
+        .collect()
 }
 
 /// A value as the receipt says it: text without quotes, numbers as written.
@@ -813,15 +831,15 @@ async fn duplicate(
     let offset = number(op, "offset", Some(24.0))?;
     let err = |e: kino_ops::OpsError| e.to_string();
     if !REPEAT_FIELDS.iter().any(|f| op.get(*f).is_some()) && op.get("withMoves").is_none() {
-        let (chosen_ids, names) = chosen(op);
+        let first = chosen(op).into_iter().next().unwrap_or_default();
         let made = kino_ops::duplicate_selection(
             doc,
             &scene.id,
             &ids,
             offset,
             offset,
-            Some(&chosen_ids),
-            Some(&names),
+            Some(&first.ids),
+            Some(&first.names),
             None,
         )
         .map_err(err)?;
@@ -884,6 +902,7 @@ async fn duplicate(
         at: at.clone(),
         with_moves,
         vary,
+        copies: chosen(op),
     };
     let made = kino_ops::duplicate_repeated(doc, &scene.id, &ids, &options, fonts).map_err(err)?;
     let (Some(first), Some(at)) = (made.first, at) else {

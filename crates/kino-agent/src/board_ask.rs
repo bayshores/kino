@@ -7,9 +7,11 @@
 //! which shots changed as asked, which changed without being asked and which were named but not
 //! changed; after a lapse, only the changed shots are listed.
 //!
-//! Not ported: the shape, crop, ask, waived and unheard-lines lines after the headline, the
-//! treatment pick lines, the guessed bans line, the style frame, and movesNeeded (a key shot
-//! with no designed move): this app keeps none of their facts yet.
+//! The waived line follows the headline and the guessed bans line follows the calls.
+//!
+//! Not ported: the shape, crop, ask and unheard-lines lines after the headline, the treatment
+//! pick lines, the style frame, and movesNeeded (a key shot with no designed move): this app
+//! keeps none of their facts yet.
 
 use std::collections::HashSet;
 
@@ -958,6 +960,8 @@ struct AskInput<'a> {
     changed: Option<&'a Value>,
     fresh: Option<&'a str>,
     redone: Option<&'a Redone>,
+    bans: &'a [String],
+    waived: &'a str,
 }
 
 /// The ask's text and its counts of shots.
@@ -1024,6 +1028,10 @@ fn board_ask(board: &Board, input: &AskInput) -> Asked {
             audio_words(facts.music.as_deref(), &facts.audio)
         ));
     }
+    // Right after the headline: the findings called fine.
+    if !input.waived.is_empty() {
+        lines.push(input.waived.to_string());
+    }
     if input.changed.is_none()
         && let Some(message) = input.message
     {
@@ -1044,6 +1052,13 @@ fn board_ask(board: &Board, input: &AskInput) -> Asked {
         lines.push(format!(
             "My calls (say no to any): {}",
             board.calls.join(" \u{b7} ")
+        ));
+    }
+    // A ban is the person's words: the ones the agent guessed are asked, never applied as gates.
+    if !input.bans.is_empty() {
+        lines.push(format!(
+            "Bans I guessed (which are yours?): {}",
+            input.bans.join(" \u{b7} ")
         ));
     }
     if let Some(line) = input.fresh.and_then(fresh_line) {
@@ -1209,6 +1224,42 @@ pub(crate) struct Given<'a> {
     pub words: &'a Value,
     pub sound_files: bool,
     pub client: Option<&'a str>,
+    /// The findings called fine (waivedLine over the waivers in use), or "".
+    pub waived: &'a str,
+}
+
+/// The bans the agent guessed, as the board stop asks about them (brief-direction.mjs
+/// guessedBans): the brief's never line when it is not the person's, and the style spec's avoids
+/// unless they are the person's quoted words. Empty when every ban is the person's.
+pub(crate) fn guessed_bans(brief: Option<&Value>) -> Vec<String> {
+    let Some(brief) = brief else {
+        return Vec::new();
+    };
+    let mut bans = Vec::new();
+    let never = &brief["fields"]["never"];
+    if let Some(text) = never["text"].as_str().filter(|text| !text.is_empty())
+        && never["by"] != "you"
+        && !says_none(text)
+    {
+        bans.push(format!("never: {text}"));
+    }
+    if let Some(style) = crate::check_facts::style_context(&brief["style"])
+        && !style.avoids_by_you
+        && !style.avoids.is_empty()
+    {
+        bans.push(format!("avoids: {}", style.avoids.join(", ")));
+    }
+    bans
+}
+
+// "none" or "none said", any case, with trailing punctuation (/^\s*none( said)?\W*$/i).
+fn says_none(text: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let core = text
+        .trim_start()
+        .trim_end_matches(|c: char| !word(c))
+        .to_ascii_lowercase();
+    core == "none" || core == "none said"
 }
 
 fn now_iso() -> String {
@@ -1245,7 +1296,10 @@ fn board_waiting(
         .as_str()
         .or(offer_sound.then_some("not reported"));
     let changed = (!round["changed"].is_null()).then_some(&round["changed"]);
+    let bans = guessed_bans(state.brief.as_ref());
     let input = AskInput {
+        bans: &bans,
+        waived: given.waived,
         id: &id,
         facts,
         message: text_of("message"),
@@ -1636,12 +1690,20 @@ pub(crate) async fn notes_checkpoint(
             .all(|shot| matches!(shot.sound, BoardSound::None(_)))
     });
     let sound_files = first_ask && silent && sound_files_for(svc, doc);
+    let waived = crate::final_gates::waived_line(&crate::final_gates::live_waivers(
+        svc,
+        project_id,
+        entry.revision,
+        doc,
+        &before,
+    ));
     let given = Given {
         all: input["all"] == true,
         fresh,
         words: &input["words"],
         sound_files,
         client: caller.client.as_deref(),
+        waived: &waived,
     };
     let (stepped, created) = svc
         .agent_state()
@@ -1678,6 +1740,27 @@ pub(crate) async fn notes_checkpoint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guessed_bans_skip_the_persons_own_and_a_none() {
+        let brief =
+            |never: Value, style: Value| json!({ "fields": { "never": never }, "style": style });
+        let avoids = json!({ "avoids": ["glow", "lens flare"] });
+        assert_eq!(
+            guessed_bans(Some(&brief(json!({ "text": "no stock" }), avoids.clone()))),
+            vec!["never: no stock", "avoids: glow, lens flare"]
+        );
+        let theirs = json!({ "text": "no stock", "by": "you" });
+        assert_eq!(
+            guessed_bans(Some(&brief(theirs, json!(null)))),
+            Vec::<String>::new()
+        );
+        let none = json!({ "text": "None said." });
+        assert_eq!(
+            guessed_bans(Some(&brief(none, json!(null)))),
+            Vec::<String>::new()
+        );
+    }
 
     fn line(text: &str, prefix: &str) -> Option<String> {
         text.lines()
