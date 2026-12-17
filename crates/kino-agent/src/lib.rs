@@ -75,6 +75,7 @@ pub mod reactions;
 pub mod ready;
 pub mod recorder;
 mod ref_fetch;
+mod ref_heard;
 pub mod references;
 pub mod refs;
 pub mod render;
@@ -1872,6 +1873,9 @@ mod tests {
                 "duration": 12.0, "look": { "brightness": look, "contrast": 0.3 } });
             if id == "r1" {
                 record["heard"] = heard.clone();
+            } else {
+                record["look"]["darkShare"] = json!(0.25);
+                record["file"] = json!(wav.to_string_lossy());
             }
             std::fs::write(records.join(format!("{id}.json")), record.to_string()).expect("record");
         }
@@ -1906,6 +1910,29 @@ mod tests {
             (Some(vec![vec![0.5, 2.0]]), Some(4.0))
         );
         assert!(facts.range_refs[1].heard.is_none() && !facts.range_refs[1].heard_pending);
+        let dark = facts.range_refs[1].fingerprint.as_ref();
+        assert_eq!(dark.and_then(|f| f.dark_share), Some(0.25));
+        // A full check that listens queues r2's sound measure once (measureHeardLater): pending
+        // until its heard facts are kept on the record, then read from it.
+        crate::ref_heard::listen_later(&ws.dir, &state);
+        let facts = crate::check_facts::gather(&svc, &pid, &entry.document, &state, None);
+        assert!(facts.range_refs[1].heard_pending && !facts.range_refs[0].heard_pending);
+        let mut kept = None;
+        for _ in 0..600 {
+            kept = crate::references::read_record(&ws.dir, "r2").and_then(|r| r.heard);
+            if kept.is_some() && !crate::ref_heard::is_pending("r2") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let kept = kept.expect("r2 heard");
+        assert!(kept["by"] == "whisper" || (kept["by"] == "none" && kept["voice"].is_null()));
+        assert!(
+            kept["lufs"].is_number() && kept.get("change").is_some(),
+            "{kept}"
+        );
+        let facts = crate::check_facts::gather(&svc, &pid, &entry.document, &state, None);
+        assert!(facts.range_refs[1].heard.is_some() && !facts.range_refs[1].heard_pending);
         // A whole line only Take plays (the cut Voice pieces play part of it), in scene seconds.
         let said = json!({ "version": 2, "model": model, "duration": 4.0, "tail": 4.0, "words": [
             { "text": "We", "start": 0.25, "end": 0.5, "p": 0.95 },
@@ -5609,6 +5636,10 @@ done
         let saved = call(ToolVerb::Library, save).await.expect("save");
         assert!(saved.data["strips"].as_u64() >= Some(1), "{}", saved.text);
         assert!(ws.dir.join("inspire/clips/dQw4w9WgXcQ.mp4").is_file());
+        // The scan keeps its dark share (darkShare): the blue half is dark, the red half is not.
+        let look = crate::references::read_record(&ws.dir, id).and_then(|r| r.look);
+        let dark = look.and_then(|look| look.dark_share).expect("dark share");
+        assert!((0.4..=0.6).contains(&dark), "{dark}");
         let again = call(ToolVerb::Library, measure).await.expect("measure");
         assert!(
             again.text.starts_with("Measured yt:dQw4w9WgXcQ again: "),

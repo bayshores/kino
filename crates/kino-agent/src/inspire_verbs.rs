@@ -537,7 +537,7 @@ async fn measure(
             .map(std::path::PathBuf::from)
             .filter(|path| path.is_file() && !id.starts_with("yt:"))
     });
-    let fresh = match study_reference(svc, &id, file).await {
+    let fresh = match study_reference(svc, &id, file, true).await {
         Ok(fresh) => fresh,
         Err(why) => {
             return Err(AgentError::InvalidInput(format!(

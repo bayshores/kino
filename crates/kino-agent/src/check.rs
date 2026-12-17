@@ -838,6 +838,11 @@ pub async fn handle_check(
     let media = Arc::new(StageMedia::new(svc.media()));
     let mut fonts = FontRegistry::with_bundled();
     media.register_fonts(&mut fonts, &doc);
+    // A full check that listens queues the sound measure of saved references that have none yet
+    // (ref_heard.rs); until it is kept they count as heardPending.
+    if want_pixels && listen {
+        crate::ref_heard::listen_later(&svc.config().data_dir, &state);
+    }
     let mut facts = check_facts::gather(svc, &project_id, &doc, &state, Some(&fonts));
     let mut pixel_note: Option<String> = None;
     let mut options = CheckOptions {

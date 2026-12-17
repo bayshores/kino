@@ -2582,6 +2582,7 @@ mod tests {
         let look = |brightness, contrast| RefLook {
             brightness,
             contrast: Some(contrast),
+            dark_share: None,
         };
         let levels = reference_levels(&[look(0.3, 0.2), look(0.6, 0.4), look(0.45, 0.3)]);
         let range = levels.brightness.expect("2 or more");

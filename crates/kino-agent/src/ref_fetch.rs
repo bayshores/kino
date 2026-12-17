@@ -11,7 +11,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use kino_render_gpu::FfmpegPipeConfig;
@@ -42,10 +42,35 @@ const TOOL_FOLDERS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 const HOME_TOOL_FOLDERS: [&str; 3] = [".deno/bin", ".bun/bin", ".local/bin"];
 const JS_RUNTIMES: [&str; 3] = ["deno", "node", "bun"];
 
+/// After YouTube's bot check, kino downloads nothing for this long unless asked to
+/// (`process-slots.mjs BOT_CHECK_PAUSE_MS`).
+const BOT_CHECK_PAUSE: Duration = Duration::from_secs(15 * 60);
+
 /// The one reference job at a time: a download and its study, or a local file's study.
 pub(crate) fn job_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Until when YouTube downloads wait after its bot check (`createYouTubeGate` pausedUntil).
+fn paused_until() -> &'static Mutex<Option<Instant>> {
+    static UNTIL: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+    UNTIL.get_or_init(Mutex::default)
+}
+
+/// Whether `until` still holds downloads back at `now`.
+fn is_paused(until: Option<Instant>, now: Instant) -> bool {
+    until.is_some_and(|until| now < until)
+}
+
+/// The pause after a bot check met at `now`: a check met while paused (a forced try) does not
+/// stretch it (`noteBotCheck`).
+fn pause_after_check(until: Option<Instant>, now: Instant) -> Option<Instant> {
+    if is_paused(until, now) {
+        until
+    } else {
+        Some(now + BOT_CHECK_PAUSE)
+    }
 }
 
 /// The yt-dlp kino runs: the configured one, else KINO_YTDLP, else Homebrew's, else the PATH's.
@@ -333,13 +358,28 @@ pub(crate) fn prune_clips(dir: &Path, max_bytes: u64, keep: &Path) {
 }
 
 /// The copy of a YouTube video kino studies: the kept one (marked as just used), else downloaded
-/// once into the clip cache. Blocking; the caller holds `job_lock`.
-fn fetch_clip(data_dir: &Path, video_id: &str, command: &Path) -> Result<PathBuf, String> {
+/// once into the clip cache. For 15 minutes after YouTube's bot check nothing is downloaded,
+/// unless `force` (the agent asked to measure it again). Blocking; the caller holds `job_lock`.
+fn fetch_clip(
+    data_dir: &Path,
+    video_id: &str,
+    command: &Path,
+    force: bool,
+) -> Result<PathBuf, String> {
     if let Some(kept) = kept_clip(data_dir, video_id) {
         if let Ok(file) = fs::File::options().write(true).open(&kept) {
             let _ = file.set_modified(SystemTime::now());
         }
         return Ok(kept);
+    }
+    let pause = paused_until();
+    if !force
+        && is_paused(
+            *pause.lock().unwrap_or_else(|e| e.into_inner()),
+            Instant::now(),
+        )
+    {
+        return Err(BOT_CHECK.to_string());
     }
     let dir = clips_dir(data_dir);
     let work = dir.join(format!(".{video_id}.partial"));
@@ -351,6 +391,10 @@ fn fetch_clip(data_dir: &Path, video_id: &str, command: &Path) -> Result<PathBuf
     let ffmpeg = ffmpeg.is_absolute().then_some(ffmpeg.as_path());
     let args = download_args(video_id, &work, ffmpeg, runtime.as_ref());
     let ran = run_ytdlp(command, &args, Duration::from_secs(DOWNLOAD_SECONDS));
+    if ran.as_ref().is_err_and(|why| why == BOT_CHECK) {
+        let mut until = pause.lock().unwrap_or_else(|e| e.into_inner());
+        *until = pause_after_check(*until, Instant::now());
+    }
     let made = ran.and_then(|()| {
         let file = fs::read_dir(&work)
             .map_err(|e| e.to_string())?
@@ -382,19 +426,19 @@ fn fetch_clip(data_dir: &Path, video_id: &str, command: &Path) -> Result<PathBuf
 }
 
 /// Downloads (once) and studies a YouTube reference: its cuts, picture changes, frame strips,
-/// look and measured length, under its search title and maker. Blocking; the caller holds
-/// `job_lock`.
+/// look and measured length, under its search title and maker. `force` downloads even in the
+/// pause after a bot check. Blocking; the caller holds `job_lock`.
 pub(crate) fn study_youtube(
     data_dir: &Path,
     id: &str,
     command: &Path,
-    title: Option<String>,
-    maker: Option<String>,
+    (title, maker): (Option<String>, Option<String>),
+    force: bool,
 ) -> Result<RefRecord, String> {
     let video_id = id
         .strip_prefix("yt:")
         .ok_or_else(|| format!("{id} is not a YouTube reference"))?;
-    let clip = fetch_clip(data_dir, video_id, command)?;
+    let clip = fetch_clip(data_dir, video_id, command, force)?;
     let mut record = measure_file(data_dir, id, &clip);
     record.title = title.unwrap_or_else(|| id.to_string());
     record.channel = maker.unwrap_or_else(|| "YouTube".to_string());
@@ -424,6 +468,23 @@ mod tests {
         let left: Vec<bool> = names.iter().map(|n| dir.join(n).is_file()).collect();
         assert_eq!(left, vec![false, false, true, true]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bot_check_holds_downloads_back_15_minutes_without_stretching() {
+        let now = Instant::now();
+        let until = pause_after_check(None, now);
+        assert_eq!(until, Some(now + BOT_CHECK_PAUSE));
+        assert!(is_paused(until, now + Duration::from_secs(14 * 60)));
+        assert!(!is_paused(until, now + BOT_CHECK_PAUSE));
+        // A forced try that meets the check again while paused keeps the first pause.
+        let later = now + Duration::from_secs(60);
+        assert_eq!(pause_after_check(until, later), until);
+        let after = now + Duration::from_secs(16 * 60);
+        assert_eq!(
+            pause_after_check(until, after),
+            Some(after + BOT_CHECK_PAUSE)
+        );
     }
 
     #[test]

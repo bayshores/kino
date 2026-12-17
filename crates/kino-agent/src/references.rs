@@ -57,6 +57,8 @@ const MAX_EDGE: u32 = 1920;
 /// How much of a reference is scanned for cuts, and how often.
 const SCAN_SECONDS: f64 = 600.0;
 const SCAN_FPS: f64 = 12.0;
+/// A frame with a mean luma under this is dark (`fingerprint.mjs` darkShare).
+const DARK_LUMA: f64 = 0.15;
 const VERSUS_ROWS: usize = 6;
 const VERSUS_EDGE: u32 = 320;
 const KEY_HINT: &str = "letters, digits, - and _ (up to 48), such as phone-film or teaser-2026";
@@ -270,12 +272,15 @@ pub(crate) struct RefRecord {
 /// A reference's look as the original's fingerprint keeps it (`fingerprint.mjs look`): the
 /// median frame brightness (mean display luma) and contrast (2 x the spread of its 16 x 9 cell
 /// lumas), 0 to 1, 2 decimals. Read on the strip frames, so a saved reference costs no other
-/// decode.
+/// decode. Its dark share (`darkShare`: the share of all its frames, 12 a second, with a mean
+/// luma under 0.15, 2 decimals) is read on the scan's frames when it is measured.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub(crate) struct RefLook {
     pub brightness: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contrast: Option<f64>,
+    #[serde(default, rename = "darkShare", skip_serializing_if = "Option::is_none")]
+    pub dark_share: Option<f64>,
 }
 
 /// The middle value, the mean of the two middle ones for an even count (`fingerprint.mjs median`).
@@ -320,6 +325,7 @@ pub(crate) fn measure_look(strips: &[Strip]) -> Option<RefLook> {
     Some(RefLook {
         brightness: round2(middle_of(&mut lumas)?),
         contrast: middle_of(&mut contrasts).map(round2),
+        dark_share: None,
     })
 }
 
@@ -563,6 +569,8 @@ struct Scan {
     cuts: Vec<f64>,
     changes: Vec<f64>,
     fps: Option<f64>,
+    /// The share of its frames that are dark, 2 decimals.
+    dark_share: f64,
 }
 
 /// Cuts and picture changes of a local video, from 32x18 gray frames at 12 a second.
@@ -598,6 +606,7 @@ fn scan_reference(path: &Path) -> Result<Scan, String> {
     let mut detector = StreamingShotDetector::new((duration * SCAN_FPS).ceil() as usize + 8);
     let mut frame = [0u8; 32 * 18];
     let mut count = 0usize;
+    let mut dark = 0usize;
     if let Some(mut out) = child.stdout.take() {
         while out.read_exact(&mut frame).is_ok() {
             if detector
@@ -607,6 +616,9 @@ fn scan_reference(path: &Path) -> Result<Scan, String> {
                 break;
             }
             count += 1;
+            if is_dark_frame(&frame) {
+                dark += 1;
+            }
         }
     }
     let _ = child.wait();
@@ -629,7 +641,15 @@ fn scan_reference(path: &Path) -> Result<Scan, String> {
             .flat_map(|shot| shot.picture_changes.iter().copied())
             .collect(),
         fps: probe.fps.filter(|fps| *fps > 0.0),
+        dark_share: round2(dark as f64 / count as f64),
     })
+}
+
+/// A frame whose mean luma is under 0.15 (`fingerprint.mjs` darkShare). The scan's gray frames
+/// are full-range luma, so their mean stands for the mean display luma the original reads.
+fn is_dark_frame(gray: &[u8]) -> bool {
+    let sum: u64 = gray.iter().map(|&v| u64::from(v)).sum();
+    (sum as f64 / gray.len().max(1) as f64 / 255.0) < DARK_LUMA
 }
 
 /// The ffmpeg arguments for one strip: 6 frames at 12 a second from 0.25 s before `at`.
@@ -727,17 +747,22 @@ pub(crate) fn measure_file(data_dir: &Path, id: &str, path: &Path) -> RefRecord 
         record.no_strips = Some("ffmpeg made no strip from it".into());
         return record;
     }
-    record.look = measure_look(&strips);
+    record.look = measure_look(&strips).map(|look| RefLook {
+        dark_share: Some(scan.dark_share),
+        ..look
+    });
     record.strips = strips;
     record
 }
 
 /// Studies a reference as the one reference job at a time, on a blocking thread: a video on this
-/// Mac, else a YouTube reference's copy (downloaded once). The error says why it has no strips.
+/// Mac, else a YouTube reference's copy (downloaded once; `force`, the agent's measure, downloads
+/// even in the pause after YouTube's bot check). The error says why it has no strips.
 pub(crate) async fn study_reference(
     svc: &AgentService,
     id: &str,
     local: Option<PathBuf>,
+    force: bool,
 ) -> Result<RefRecord, String> {
     let data_dir = svc.config().data_dir.clone();
     let rid = id.to_string();
@@ -766,7 +791,7 @@ pub(crate) async fn study_reference(
     let _job = crate::ref_fetch::job_lock().lock().await;
     tokio::task::spawn_blocking(move || match local {
         Some(file) => Ok(measure_file(&data_dir, &rid, &file)),
-        None => crate::ref_fetch::study_youtube(&data_dir, &rid, &command, title, maker),
+        None => crate::ref_fetch::study_youtube(&data_dir, &rid, &command, (title, maker), force),
     })
     .await
     .map_err(|e| format!("its measure stopped: {e}"))?
@@ -873,7 +898,7 @@ pub(crate) async fn handle_save(
         }
         Some(record) if local.is_none() && !youtube => record,
         before => {
-            let record = match study_reference(svc, &id, local.clone()).await {
+            let record = match study_reference(svc, &id, local.clone(), false).await {
                 Ok(record) => record,
                 Err(why) => {
                     let title = list_cached_refs(&data_dir)

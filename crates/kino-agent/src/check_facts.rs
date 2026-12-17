@@ -279,20 +279,23 @@ fn seen_refs(saved: &crate::references::SavedRefs) -> Vec<ReferenceSpec> {
 }
 
 /// A measured saved reference as reference_range reads it (`savedFingerprints`): the look kept on
-/// its record and what its sound measure heard. Read only; a record without a look stays without
-/// one (match_references measures it). Native kino has no reference listening job yet, so a
-/// reference is never `heardPending`.
+/// its record and what its sound measure heard, or `heardPending` while a full check's sound
+/// measure of it waits in the queue (ref_heard.rs). Read only; a record without a look stays
+/// without one (match_references measures it).
 fn range_ref(id: &str, record: crate::references::RefRecord) -> ReferenceSpec {
+    let heard = record
+        .heard
+        .and_then(|heard| serde_json::from_value::<ReferenceHeard>(heard).ok());
     ReferenceSpec {
         id: id.to_string(),
         fingerprint: record.look.map(|look| ReferenceFingerprint {
             brightness: Some(look.brightness),
+            dark_share: look.dark_share,
             contrast: look.contrast,
             ..ReferenceFingerprint::default()
         }),
-        heard: record
-            .heard
-            .and_then(|heard| serde_json::from_value::<ReferenceHeard>(heard).ok()),
+        heard_pending: heard.is_none() && crate::ref_heard::is_pending(id),
+        heard,
         ..ReferenceSpec::default()
     }
 }
