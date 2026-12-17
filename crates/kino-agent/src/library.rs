@@ -117,13 +117,20 @@ pub fn describe_media_kind(name_or_mime: &str) -> &'static str {
     }
 }
 
+/// kino's six bundled catalogs: the checkout's `assets/` (and `backend/`) when kino runs from one,
+/// else the folder `kino_platform::discover_asset` finds them in (the app bundle's `Resources/`,
+/// where scripts/package-macos-app.sh copies every one).
 fn load_catalogs(svc: &AgentService) -> Option<AssetCatalogs> {
-    if let Some(root) = svc.config().repo_root.as_deref()
+    let root = svc.config().repo_root.as_deref();
+    if let Some(root) = root
         && let Ok(cat) = AssetCatalogs::load_from_repo_root(root)
     {
         return Some(cat);
     }
-    None
+    let folder = kino_platform::discover_asset("sound-library.json", root)?
+        .parent()?
+        .to_path_buf();
+    AssetCatalogs::load_from_dirs(&folder, None).ok()
 }
 
 fn normalize_topic(raw: &str) -> String {
@@ -214,6 +221,29 @@ pub async fn handle_library(
         "formats" => topic_formats(name, search),
         "stage_themes" => topic_stage_themes(name, search),
         "music" => topic_music(svc, search),
+        // name:"openverse" searches Openverse instead (sound_search.rs), only with the Settings switch on.
+        "sfx" if name == Some("openverse") => {
+            let max_seconds = input
+                .get("max_seconds")
+                .or_else(|| input.get("maxSeconds"))
+                .and_then(Value::as_f64)
+                .or_else(|| {
+                    (input.get("full").and_then(Value::as_bool) == Some(true))
+                        .then_some(crate::sound_search::MAX_SECONDS)
+                });
+            let words = if search.is_empty() {
+                "openverse"
+            } else {
+                search
+            };
+            let found = crate::sound_search::search(svc, words, max_seconds).await?;
+            let mut data = crate::sound_search::sounds_data(&found);
+            data["topic"] = json!("sfx");
+            Ok(ToolResponse::ok(
+                data,
+                crate::sound_search::sounds_text(&found),
+            ))
+        }
         "sfx" => topic_sfx(svc, search),
         "stickers" => topic_stickers(svc, search),
         "luts" => topic_luts(search),

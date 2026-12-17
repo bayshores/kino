@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- The native app's library sounds work from the app bundle (every catalog ships in it), library tracks are measured for their beat on import, a person's own short sounds are heard at edit time, and Openverse (and Freesound with a key) sound search and import work behind the Settings switch.
 - The native app brings built-in library sounds in itself: place_sounds (`at:"all"`, `what`, `kind`, `sfx:<id>`) and `project import file:"sfx:<id>"` download a pack once, take the sound out of it (or make a footstep or cloth), import it with its credit and reuse it; the app bundle now carries the sound library's catalog.
 - Native check answers name the deck's unused cards with a ready call for the first, offer faces that fit the brief for a default sans, and say why each auto fix was not applied, as the original; a deck with a set piece no longer stops deck_unused from running.
 - The native server takes .glb models and .riv files uploaded with no type, by their name's ending, and checks them as an import does; importing a piece checks its .glb and .riv files the same way.

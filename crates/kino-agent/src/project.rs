@@ -658,6 +658,13 @@ async fn import_media(
             ));
         };
         let record = crate::sound_library::import_item(svc, &catalog, file).await?;
+        // A track is measured once, now (its beat), as a soundtrack import is.
+        if file.trim().starts_with("music:") {
+            let path = svc.media().media_path(&record.id);
+            let _ =
+                tokio::task::spawn_blocking(move || crate::audio_measure::measure(&path, false))
+                    .await;
+        }
         let line = record
             .extra
             .get("credit")
@@ -668,6 +675,26 @@ async fn import_media(
         let made = crate::media_import::ImportedMedia { record, note: None };
         let text = format!(
             "{}\ncredit kept with the file: {line}.",
+            imported_text(&made, None)
+        );
+        return Ok(ToolResponse::ok(json!({ "media": &made.record }), text));
+    }
+    // A found sound (openverse:<id> or freesound:<id> from library sounds name:"openverse"):
+    // kino downloads it with its credit.
+    if crate::sound_search::is_found_id(file) {
+        let record = crate::sound_search::import_sound(svc, file).await?;
+        let credit = record.extra.get("credit");
+        let field = |key: &str| {
+            credit
+                .and_then(|c| c.get(key))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let (line, kept) = (field("line"), field("file"));
+        let made = crate::media_import::ImportedMedia { record, note: None };
+        let text = format!(
+            "{}\ncredit kept with the file: {line} ({kept}).",
             imported_text(&made, None)
         );
         return Ok(ToolResponse::ok(json!({ "media": &made.record }), text));

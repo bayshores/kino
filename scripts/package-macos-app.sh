@@ -189,8 +189,12 @@ if [[ -d "${THEMES_SRC}" ]]; then
   cp -R "${THEMES_SRC}/." "${RESOURCES_DIR}/stage-themes/"
 fi
 
-# The sound library's catalog (kino_platform::discover_asset); each sound downloads on first use.
-cp "${REPO_ROOT}/assets/sound-library.json" "${RESOURCES_DIR}/sound-library.json"
+# The catalogs library and place_sounds read (kino_platform::discover_asset, AssetCatalogs): the
+# sound library (each sound downloads on first use), fonts, moves and the label and lane vectors.
+for catalog in sound-library.json foundry-fonts.json hero-prompt-vectors.json sound-label-vectors.json move-bank.json; do
+  cp "${REPO_ROOT}/assets/${catalog}" "${RESOURCES_DIR}/${catalog}"
+done
+cp "${REPO_ROOT}/backend/music-lane-vectors.json" "${RESOURCES_DIR}/music-lane-vectors.json"
 
 # The instructions kino copies into each agent's skill folder (Settings > Agents, kino setup)
 mkdir -p "${RESOURCES_DIR}/skills/kino"

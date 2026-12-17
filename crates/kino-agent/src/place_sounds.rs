@@ -385,8 +385,9 @@ fn held_sound_for<'a>(
     best.map(|(item, _)| item)
 }
 
-/// The not_found answer (`missingSoundText`); native has no Openverse search.
-fn missing_sound_text(words: &str, nearest: &[String]) -> String {
+/// The not_found answer (`missingSoundText`): nearest library kinds, then the sound finders filled
+/// in with the same words (Openverse too when sound search is on in Settings).
+fn missing_sound_text(words: &str, nearest: &[String], search_on: bool) -> String {
     let asked = json!(words).to_string();
     let near = match nearest.first() {
         Some(first) => format!(
@@ -396,8 +397,13 @@ fn missing_sound_text(words: &str, nearest: &[String]) -> String {
         ),
         None => String::new(),
     };
+    let openverse = if search_on {
+        format!(" or library {{topic:\"sounds\", name:\"openverse\", search:{asked}}}")
+    } else {
+        String::new()
+    };
     format!(
-        "place_sounds: no library sound for {asked}.{near} To find one: library {{topic:\"inspire\", search:{asked}, kind:\"sounds\"}}, then project {{action:\"import\", file:\"<its id>\"}} and place_sounds {{at, sound:\"<its name>\"}}."
+        "place_sounds: no library sound for {asked}.{near} To find one: library {{topic:\"inspire\", search:{asked}, kind:\"sounds\"}}{openverse}, then project {{action:\"import\", file:\"<its id>\"}} and place_sounds {{at, sound:\"<its name>\"}}."
     )
 }
 
@@ -838,11 +844,23 @@ impl<'a> Run<'a> {
         let level = listed
             .as_ref()
             .and_then(|s| catalog_level(Some(s.lufs), Some(s.peak)));
-        // What it sounds like: the catalog's stored record (a file heard now is not native yet).
-        let heard = listed.as_ref().and_then(|s| s.heard.clone());
-        let theme_asked = match listed.as_ref().and_then(heard_of) {
-            Some(h) if THEMED_FAMILIES.contains(&h.family.as_str()) => {
-                self.themes_asked().asked.contains(&h.family)
+        // What it sounds like: the catalog's stored record, else a short file of the person's heard
+        // now (sound_heard.rs: facts and CLAP labels, kept by the file's size and modified time).
+        let mut heard = listed.as_ref().and_then(|s| s.heard.clone());
+        if heard.is_none() && duration.is_some_and(|d| d <= crate::sound_heard::HEARD_MAX_SECONDS) {
+            let on_disk = media_id(&src).map(|id| self.svc.media().media_path(&id));
+            if let Some(path) = on_disk.filter(|f| f.is_file()) {
+                heard = crate::sound_heard::heard_file(&self.svc.config().data_dir, &path).await;
+            }
+        }
+        let heard_family = heard
+            .as_ref()
+            .and_then(|h| h.get("family"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let theme_asked = match heard_family {
+            Some(family) if THEMED_FAMILIES.contains(&family.as_str()) => {
+                self.themes_asked().asked.contains(&family)
             }
             _ => false,
         };
@@ -1159,7 +1177,8 @@ pub(crate) async fn resolve(
                             .library()
                             .map(|lib| lib.nearest_kinds(&words_asked, 3))
                             .unwrap_or_default();
-                        return Err(missing_sound_text(&words_asked, &nearest));
+                        let search_on = crate::sound_search::search_on(run.svc);
+                        return Err(missing_sound_text(&words_asked, &nearest, search_on));
                     }
                 }
             };
@@ -1464,8 +1483,12 @@ mod tests {
         // Words no sound has: the nearest kinds, else the everyday ones.
         assert_eq!(library.nearest_kinds("lasers", 3), ["laser"]);
         assert_eq!(
-            missing_sound_text("zzqx", &library.nearest_kinds("zzqx", 3)),
+            missing_sound_text("zzqx", &library.nearest_kinds("zzqx", 3), false),
             "place_sounds: no library sound for \"zzqx\". Nearest library kinds: swish, click, impact (library {topic:\"sounds\", search:\"swish\"}). To find one: library {topic:\"inspire\", search:\"zzqx\", kind:\"sounds\"}, then project {action:\"import\", file:\"<its id>\"} and place_sounds {at, sound:\"<its name>\"}."
+        );
+        // Sound search on in Settings: Openverse is the other finder.
+        assert!(
+            missing_sound_text("zzqx", &[], true).contains(" To find one: library {topic:\"inspire\", search:\"zzqx\", kind:\"sounds\"} or library {topic:\"sounds\", name:\"openverse\", search:\"zzqx\"}, then ")
         );
     }
 }

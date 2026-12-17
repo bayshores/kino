@@ -93,8 +93,10 @@ pub mod service;
 pub mod setup;
 mod shot_fix_ops;
 mod skeleton;
+mod sound_heard;
 mod sound_library;
 mod sound_map;
+mod sound_search;
 mod speech_measure;
 mod stabilize_op;
 pub mod stage_media;
@@ -2296,6 +2298,165 @@ mod tests {
                 pass.text
             );
         }
+
+        // Without a checkout (as the packaged app runs) library sounds finds its catalog through
+        // kino_platform::discover_asset.
+        let library = |input: Value| Box::pin(svc.call(ToolVerb::Library, input, caller.clone()));
+        let sounds = library(json!({ "topic": "sounds", "search": "whoosh" }))
+            .await
+            .expect("library sounds");
+        assert!(
+            svc.config().repo_root.is_none()
+                && sounds.data["sounds"]
+                    .as_array()
+                    .is_some_and(|list| !list.is_empty()),
+            "{}",
+            sounds.text
+        );
+
+        // A library track is measured for its beat when it comes in (a kept 1.5 s click track).
+        let catalog = crate::sound_library::load_catalog(&svc).expect("catalog");
+        let track = &catalog.music[0];
+        assert!(track.url.ends_with(".mp3"), "{}", track.url);
+        let clicks: Vec<f32> = (0..rate * 3 / 2)
+            .map(|i| if i % (rate / 4) < 80 { 0.8 } else { 0.0 })
+            .collect();
+        let click_audio = kino_audio::StereoAudio::new(clicks.clone(), clicks, rate, rate, 2);
+        let kept_track = kept_packs.join(format!("music-{}.mp3", track.id));
+        kino_audio::write_wav_file(
+            &kept_track,
+            &click_audio,
+            kino_audio::WavSampleFormat::Pcm16,
+        )
+        .expect("click track");
+        let music = Box::pin(svc.call(
+            ToolVerb::Project,
+            json!({ "action": "import", "file": format!("music:{}", track.id) }),
+            caller.clone(),
+        ))
+        .await
+        .expect("music import");
+        let music_id = music.data["media"]["id"].as_str().expect("media id");
+        let beats = PathBuf::from(format!(
+            "{}.beats",
+            svc.media().media_path(music_id).display()
+        ));
+        assert!(beats.is_file(), "{}", music.text);
+
+        // Openverse (a local stub here; nothing leaves this computer): off until Settings turns
+        // sound search on, then found sounds list with their license and import with their credit.
+        let off = library(json!({ "topic": "sounds", "name": "openverse", "search": "door slam" }))
+            .await
+            .expect_err("search off");
+        assert!(off.to_string().contains("Sound search is off"), "{off}");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("stub");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let heads = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let id = "0e3c2b4a-1111-2222-3333-444455556666";
+        let record = json!({ "id": id, "title": "Door slam", "creator": "ann", "license": "cc0",
+            "duration": 500, "url": format!("{base}/files/door.wav"), "provider": "freesound",
+            "foreign_landing_url": "https://freesound.org/s/1/" });
+        let listing = json!({ "result_count": 2, "results": [record.clone(),
+            { "id": "x", "title": "No", "license": "by-nc", "duration": 500, "url": format!("{base}/files/no.wav") }] });
+        let door = {
+            let short: Vec<f32> = tone_half(rate);
+            let path = ws.dir.join("door.wav");
+            let audio = kino_audio::StereoAudio::new(short.clone(), short, rate, rate, 2);
+            kino_audio::write_wav_file(&path, &audio, kino_audio::WavSampleFormat::Pcm16)
+                .expect("door");
+            std::fs::read(&path).expect("door bytes")
+        };
+        let seen = heads.clone();
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match socket.read(&mut byte).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&byte[..n]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&head).to_lowercase();
+                let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+                seen.lock().expect("heads").push(head);
+                let (kind, body) = if path.starts_with("/v1/audio/?") {
+                    ("application/json", listing.to_string().into_bytes())
+                } else if path == format!("/v1/audio/{id}/") {
+                    ("application/json", record.to_string().into_bytes())
+                } else if path == "/files/door.wav" {
+                    ("audio/wav", door.clone())
+                } else {
+                    ("text/plain", Vec::new())
+                };
+                let status = if body.is_empty() {
+                    "404 Not Found"
+                } else {
+                    "200 OK"
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            }
+        });
+        crate::sound_search::stub_api(Some(format!("{base}/v1/audio/")));
+        let mut settings = svc.dashboard_state().settings();
+        settings.sounds.search = true;
+        svc.dashboard_state()
+            .replace_settings(settings)
+            .await
+            .expect("settings");
+        let found =
+            library(json!({ "topic": "sounds", "name": "openverse", "search": "door  slam" }))
+                .await
+                .expect("openverse search");
+        assert_eq!(
+            found.text,
+            format!(
+                "1 commercial-use sounds for \"door slam\" (10 s or less; Freesound previews are MP3s):\nopenverse:{id} 'Door slam' 0.5s by ann (freesound, CC0)\nImport one: project {{action:\"import\", file:\"<id>\"}}; kino keeps its credit (license, creator, page) with the file.\nFreesound is not searched: no Freesound API key in kino Settings (optional, free).\nMade using Openverse. Not endorsed or certified by Openverse."
+            )
+        );
+        let brought = Box::pin(svc.call(
+            ToolVerb::Project,
+            json!({ "action": "import", "file": format!("openverse:{}", id.to_uppercase()) }),
+            caller.clone(),
+        ))
+        .await
+        .expect("openverse import");
+        assert!(
+            brought.text.ends_with("\ncredit kept with the file: \"Door slam\" by ann, CC0 (https://freesound.org/s/1/) (Freesound preview (MP3), not the original file).")
+                && brought.data["media"]["credit"]["source"] == "openverse",
+            "{}",
+            brought.text
+        );
+        crate::sound_search::stub_api(None);
+        server.abort();
+        // Each request named kino and asked for nothing about the person.
+        let heads = heads.lock().expect("heads").clone();
+        assert!(
+            heads.len() == 3
+                && heads.iter().all(|h| h
+                    .contains("\r\nuser-agent: kino (https://github.com/bayshores/kino)\r\n")
+                    && !h.contains("cookie")
+                    && !h.contains("authorization")),
+            "{heads:?}"
+        );
+    }
+
+    /// A 0.5 s tone at `rate` (a found sound in the Openverse stub).
+    fn tone_half(rate: u32) -> Vec<f32> {
+        (0..rate / 2)
+            .map(|i| 0.4 * (i as f32 * 660.0 * std::f32::consts::TAU / rate as f32).sin())
+            .collect()
     }
 
     #[tokio::test]
