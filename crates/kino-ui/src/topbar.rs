@@ -319,7 +319,7 @@ where
 
     // Separate macOS Tahoe Liquid Glass traffic-light capsule behind native macOS window controls.
     // It starts on the page margin, so it lines up with the panels below it.
-    if !fullscreen && !crate::theme::matte_look() {
+    if !fullscreen {
         bar = bar.child(
             palette
                 .pod(theme, "pod-traffic")

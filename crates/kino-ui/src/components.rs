@@ -1016,11 +1016,33 @@ pub fn liquid_glass_stage_pod(theme: &KinoTheme, radius: f32) -> Div {
         .items_center()
         .gap(px(4.0))
         .px(px(6.0))
-        // Matte look: top bar controls over the stage photo are plain ink, with no box.
+        // Matte look: a dark smoked shelter with a faint light edge holds the controls, so they
+        // read as one group over any photo instead of loose words on it.
+        .when(matte, |d| d.child(stage_shelter(radius)))
         .when(!matte, |d| {
             d.shadow(optical_drop_shadows(mat, false, theme))
                 .child(optical_surface_backdrop_inner(mat, radius, theme))
         })
+}
+
+/// The matte look's shelter behind top bar controls over the stage photo: a smoked dark fill,
+/// a faint light edge and a soft shadow, rounded to `radius` (capped so it is never a pill).
+pub fn stage_shelter(radius: f32) -> Div {
+    let radius = radius.min(13.0);
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(radius))
+        .bg(hsla(225.0 / 360.0, 0.10, 0.07, 0.62))
+        .border_1()
+        .border_color(hsla(0.0, 0.0, 1.0, 0.085))
+        .shadow(vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.28),
+            offset: point(px(0.0), px(6.0)),
+            blur_radius: px(18.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
 }
 
 /// A card that is part of a page (a choice, a shot tray, a reference). Matte look: a faint
