@@ -208,11 +208,6 @@ const NOT_HERE_YET: &[(&str, &str)] = &[];
 /// Ops that need analysis or a model the native app does not have. They are refused in plain
 /// words instead of being called unknown (or, worse, faked).
 const NOT_IN_APP: &[(&str, &str)] = &[
-    ("isolate_voice", "separating a voice from music and noise"),
-    (
-        "match_color",
-        "reading the colors of a reference to grade footage",
-    ),
     ("cut_out", "finding and cutting out a subject from footage"),
     (
         "borrow_rhythm",

@@ -503,6 +503,8 @@ pub async fn apply(
         "track" => Box::pin(crate::track_op::track(svc, doc, op)).await,
         "pin" => crate::track_op::pin(doc, op),
         "stabilize" => Box::pin(crate::stabilize_op::apply(svc, doc, op)).await,
+        "match_color" => crate::color_match::apply(svc, doc, op),
+        "isolate_voice" => Box::pin(crate::voice_op::apply(svc, doc, op)).await,
         t if crate::shot_fix_ops::help(t).is_some() => {
             Box::pin(crate::shot_fix_ops::apply(svc, doc, op, fonts)).await
         }

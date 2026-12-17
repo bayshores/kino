@@ -10,6 +10,7 @@ pub mod brief;
 pub mod chat;
 pub mod check;
 pub mod check_facts;
+mod color_match;
 pub mod connections;
 pub mod crew;
 mod critique;
@@ -60,6 +61,7 @@ pub mod translate;
 pub mod tries;
 pub mod types;
 mod viewer;
+mod voice_op;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
@@ -2270,6 +2272,79 @@ done
                     built.text
                 );
             }
+            // match_color grades the grey clip toward a warm one with sound; isolate_voice then
+            // splits the warm clip's sound (RNNoise, no audio played) and keeps both parts.
+            let warm = ws.dir.join("warm.mp4");
+            let made_warm = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i"])
+                .arg("color=c=0xa05020:s=160x90:d=1")
+                .args(["-f", "lavfi", "-i"])
+                .arg("sine=frequency=300:duration=1:sample_rate=48000")
+                .args(["-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
+                .arg(&warm)
+                .status()
+                .is_ok_and(|s| s.success());
+            // Boxed so this block's state lives on the heap, not the test thread's small stack.
+            Box::pin(async {
+            if made_warm {
+                let imported = call(
+                    ToolVerb::Project,
+                    json!({ "action": "import", "file": warm, "project": clips }),
+                )
+                .await;
+                let warm_src = imported.data["media"]["src"].as_str().expect("src");
+                let added = edit(
+                    &clips,
+                    json!([{ "op": "add_layer", "layerType": "video", "name": "Warm",
+                    "properties": { "src": warm_src, "x": 0, "y": 0, "width": 1920, "height": 1080 } }]),
+                )
+                .await;
+                assert!(added.ok, "{}", added.text);
+                let matched = edit(
+                    &clips,
+                    json!([{ "op": "match_color", "layer": "Clip", "to": "Warm" }]),
+                )
+                .await;
+                assert!(
+                    matched.ok
+                        && matched
+                            .text
+                            .contains("Clip matched to Warm: color distance"),
+                    "{}",
+                    matched.text
+                );
+                let clip_doc = doc_of(clips.clone()).await;
+                let graded =
+                    serde_json::to_value(&clip_doc.scenes[0].layers[0].animations).expect("json");
+                let wheels = graded
+                    .as_array()
+                    .and_then(|list| list.iter().find(|a| a["name"] == "Color match"))
+                    .expect("Color match effect");
+                assert_eq!(wheels["effect"], "color-wheels", "{graded}");
+                let split = edit(
+                    &clips,
+                    json!([{ "op": "isolate_voice", "layer": "Warm", "engine": "rnnoise", "keep": "both" }]),
+                )
+                .await;
+                assert!(
+                    split.ok
+                        && split.text.contains("\"engine\":\"rnnoise\"")
+                        && split.text.contains("\"measured\":\"file 0-"),
+                    "{}",
+                    split.text
+                );
+                let split_doc = doc_of(clips.clone()).await;
+                let layers = &split_doc.scenes[0].layers;
+                let warm_layer = layers.iter().find(|l| l.name == "Warm").expect("Warm");
+                assert_ne!(warm_layer.src, warm_src);
+                let background = layers
+                    .iter()
+                    .find(|l| l.name == "Warm-background")
+                    .expect("background layer");
+                assert_eq!(background.layer_type, kino_schema::LayerType::Audio);
+            }
+            })
+            .await;
         }
 
         // Templates, a project as a JSON document, and a scene as a Bulk Create CSV.

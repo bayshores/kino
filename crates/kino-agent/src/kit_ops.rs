@@ -21,6 +21,8 @@ pub const KIT_OP_TYPES: &[&str] = &[
     "deblock_upscaled",
     "match_references",
     "board",
+    "match_color",
+    "isolate_voice",
 ];
 
 /// `engine/sources.js SOURCE_LIMITS`.
@@ -38,6 +40,8 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         "frame" => crate::frame_op::help(),
         "mark_subject" => crate::subject_op::help(),
         "board" => crate::board_op::help(),
+        "match_color" => crate::color_match::HELP,
+        "isolate_voice" => crate::voice_op::HELP,
         "remove_brand" => "remove_brand {name}: removes a brand kit (scenes keep their colors).",
         "source" => {
             "source {name, text}: saves material the person gave you (their message, a README, a script, a transcript), word for word: up to 8000 characters each, 12 in all; the same name replaces it, text:null removes it."
@@ -56,8 +60,45 @@ fn round(value: f64) -> f64 {
 /// split_image: chooses each piece's id and declares "<layer>-<part>" and "<layer>-<part>-px",
 /// so later ops of the same edit can animate a piece.
 pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) {
-    if obj.get("type").and_then(Value::as_str) != Some("split_image") {
-        return;
+    match obj.get("type").and_then(Value::as_str) {
+        Some("split_image") => {}
+        Some("match_color") => {
+            // to: the reference layer, by name or code (a ref that does not resolve is kept, so
+            // apply says which layer is missing).
+            if let Some(raw) = obj
+                .remove("to")
+                .or_else(|| obj.get("toId").cloned())
+                .and_then(|v| v.as_str().map(str::to_string))
+            {
+                let id = resolver
+                    .resolve(&raw, crate::refs::RefKind::Layer)
+                    .unwrap_or(raw);
+                obj.insert("toId".into(), json!(id));
+            }
+            return;
+        }
+        Some("isolate_voice") => {
+            // keep "both" declares the background layer, so later ops of the edit can name it.
+            let (Some(layer), Some(scene)) = (
+                obj.get("layerId").and_then(Value::as_str),
+                obj.get("sceneId").and_then(Value::as_str),
+            ) else {
+                return;
+            };
+            if obj.get("keep").and_then(Value::as_str) != Some("both") {
+                return;
+            }
+            let Some(base) = resolver.layer_name(layer) else {
+                return;
+            };
+            let name = crate::voice_op::background_name(base);
+            let (id, scene) = (uuid::Uuid::new_v4().to_string(), scene.to_string());
+            resolver.declare_layer(id.clone(), scene, name.clone());
+            obj.insert("backgroundId".into(), json!(id));
+            obj.insert("backgroundName".into(), json!(name));
+            return;
+        }
+        _ => return,
     }
     let (Some(layer), Some(scene)) = (
         obj.get("layerId")
