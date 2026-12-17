@@ -835,16 +835,10 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
     // The mix's limiter places (limiterPlaces): windows over the ceiling under 0.3 s apart are one
     // place, at its loudest window, with the factor that clears it; "auto"'s gain shifts them.
     use crate::peaks::{self, PeakWindow, RoomDip, RoomEntry};
-    let windows: Vec<PeakWindow> = [
-        (0.0, -6.0),
-        (0.1, 0.8),
-        (0.2, -0.4),
-        (0.3, -9.0),
-        (1.0, 2.0),
-    ]
-    .iter()
-    .map(|&(t, peak)| PeakWindow { t, peak, m: -20.0 })
-    .collect();
+    let windows: Vec<PeakWindow> = [(0.0, -5.5), (0.1, 1.3), (0.2, 0.1), (0.3, -8.5), (1.0, 2.5)]
+        .iter()
+        .map(|&(t, peak)| PeakWindow { t, peak, m: -20.0 })
+        .collect();
     let places = peaks::limiter_places(&windows, peaks::LIMITER_CEILING_DB);
     assert_eq!(places.len(), 2);
     assert_eq!(
@@ -852,7 +846,7 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
         (0.1, 0.1, 0.3)
     );
     assert_eq!((places[0].over_db, places[0].factor), (2.3, 0.76));
-    assert_eq!(peaks::peak_over(&windows, 0.1, 0.3), Some(0.8));
+    assert_eq!(peaks::peak_over(&windows, 0.1, 0.3), Some(1.3));
     assert_eq!(
         peaks::shifted_limiter_summary(&windows, -3.0),
         (1, Some((1.0, 0.5)))
@@ -863,7 +857,7 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
     );
     let mix = peaks::MixPeaks {
         integrated_lufs: Some(-12.0),
-        true_peak_dbtp: Some(2.0),
+        true_peak_dbtp: Some(2.5),
         limited_lufs: None,
         places,
         auto: None,
@@ -872,7 +866,7 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
     };
     assert_eq!(
         peaks::describe_mix_peaks(&mix, 1, "; all of them: look", "mix"),
-        "mix: -12 LUFS, true peak +2 dBTP with render loudness \"off\"; the limiter (ceiling -1.5 dBFS) works at 2 places, worst 1: 1 s +2 dBTP, 3.5 dB over x0.66 (xN: multiply the volumes playing there by N to clear it); all of them: look"
+        "mix: -12 LUFS, true peak +2.5 dBTP with render loudness \"off\"; the limiter (ceiling -1 dBFS) works at 2 places, worst 1: 1 s +2.5 dBTP, 3.5 dB over x0.66 (xN: multiply the volumes playing there by N to clear it); all of them: look"
     );
     // place_sounds' receipt clause for one effect (roomLine).
     let entry = RoomEntry {

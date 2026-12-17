@@ -39,7 +39,7 @@ Measured facts after `check`'s mix line and the limiter line of `look {mode:"mot
 - By action, place_sounds picks by measured kind: a flash or impact gets a boom, a whip or zoom a whoosh as bright as the song, a glitch a glitch; never an interface pack sound, tone, voice, game, sci-fi or cartoon sound, or one file twice in a row.
 - The receipt names each placed sound (`heard whoosh: airy swish`); a game, sci-fi or cartoon one nobody asked for gets a `sound:` note with the swap call.
 - Effects under music: place_sounds sets the level from the song ({at:8.4, what:"door"} or {at:8.4, sound:"sfx:<id>"}), by kind (impact 0 LU under, whoosh 2, click 5), read at its own loudest window; by hand, volume 0.4-0.7. Name each in the board's `sound`.
-- place_sounds turns a new sound down where the mix passes the limiter (-1.5 dBFS); the `peak:` clause gives the factor and new volume.
+- place_sounds turns a new sound down where the mix passes the limiter (-1 dBFS); the `peak:` clause gives the factor and new volume.
 - At volume 2 and still short, `sounds.louder` gives a louder sound and the swap call.
 - `what:"footstep"` and `what:"cloth"` are made in code (0.3 s). `what:` first takes an import of 10 s or less whose name or credit has every word, then the library; with neither, the refusal names the nearest kinds and the `inspire kind:"sounds"` call.
 

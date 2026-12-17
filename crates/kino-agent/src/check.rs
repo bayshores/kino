@@ -1620,6 +1620,9 @@ pub async fn handle_check(
     };
     if let Some(scene) = returns_scene {
         lines.push(crate::returns::scene_returns_line(scene, &doc.scenes));
+        // Where the background shows between shots, and the full-frame pictures that leave a
+        // strip uncovered (bareGapLines, bareStripLines).
+        lines.extend(svc.bare_lines(&project_id, rev, scene, &codes));
     }
     // Where the mix passes the limiter, measured without a render: a fact line when the scene has
     // sound.

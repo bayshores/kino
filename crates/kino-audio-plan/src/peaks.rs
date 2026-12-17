@@ -11,8 +11,10 @@ use serde_json::{Value, json};
 use crate::mix::keep_line_stretches;
 use crate::music::{PeakPlace, PeakPlayingClip, PeakTrimPlaceSummary, PeakTrimsResult, follow_dip};
 
-/// The master limiter's ceiling the mix lines name (dBFS).
-pub const LIMITER_CEILING_DB: f64 = -1.5;
+/// The master limiter's ceiling the mix lines name (dBFS): the one the native render limits at
+/// (`kino_audio::TRUE_PEAK_TARGET_DBTP`, the mixer's default), so the `mix:` line and the `cue:`
+/// lines name one number. The original's ffmpeg render limited at -1.5.
+pub const LIMITER_CEILING_DB: f64 = -1.0;
 /// Windows over the ceiling this close (s) are one place.
 const PLACE_GAP: f64 = 0.3;
 /// A dip's ramp in and out (s), as check {fix:"auto"} makes it.

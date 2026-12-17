@@ -5,6 +5,7 @@
 pub mod approvals;
 mod audio_measure;
 pub mod audio_peaks;
+mod bare_gaps;
 pub mod blocks_bridge;
 pub mod board;
 mod board_ask;
@@ -221,8 +222,15 @@ pub struct AgentService {
     refused_edits: Arc<Mutex<()>>,
     render_jobs: Arc<RwLock<HashMap<String, Value>>>,
     check_cache: Arc<StdMutex<BoundedCheckCache>>,
+    /// check's bare background and bare strip lines, kept by (project, revision, scene), at most
+    /// [`MAX_BARE_LINES_ENTRIES`], oldest dropped first.
+    bare_lines: Arc<StdMutex<VecDeque<BareLinesEntry>>>,
     recorder: Arc<recorder::Recorder>,
 }
+
+/// One scene's kept bare lines: (project id, revision, scene id, lines).
+type BareLinesEntry = (String, u64, String, Vec<String>);
+const MAX_BARE_LINES_ENTRIES: usize = 32;
 
 impl AgentService {
     /// Construct an `AgentService` around an already-opened [`Store`] and [`ServiceConfig`].
@@ -270,6 +278,7 @@ impl AgentService {
             refused_edits: Arc::new(Mutex::new(())),
             render_jobs: Arc::new(RwLock::new(HashMap::new())),
             check_cache: Arc::new(StdMutex::new(BoundedCheckCache::default())),
+            bare_lines: Arc::new(StdMutex::new(VecDeque::new())),
             recorder: Arc::new(recorder::Recorder::default()),
         })
     }
@@ -358,6 +367,40 @@ impl AgentService {
 
     /// Run a deterministic data-only scene quality check cached by `(project_id, revision,
     /// scene_id, sample_fps, facts fingerprint)`. At most 64 entries, oldest dropped first.
+    /// check's bare background and bare strip lines for `scene` at `revision`, measured once per
+    /// revision (the codes they name are the revision's).
+    pub(crate) fn bare_lines(
+        &self,
+        project_id: &str,
+        revision: u64,
+        scene: &Scene,
+        codes: &kino_store::AgentCodes,
+    ) -> Vec<String> {
+        let same = |(project, rev, scene_id, _): &BareLinesEntry| {
+            project == project_id && *rev == revision && *scene_id == scene.id
+        };
+        if let Ok(kept) = self.bare_lines.lock()
+            && let Some((.., lines)) = kept.iter().find(|entry| same(entry))
+        {
+            return lines.clone();
+        }
+        let mut lines = bare_gaps::bare_gap_lines(scene, codes);
+        lines.extend(bare_gaps::bare_strip_lines(scene, codes));
+        if let Ok(mut kept) = self.bare_lines.lock() {
+            kept.retain(|entry| !same(entry));
+            while kept.len() >= MAX_BARE_LINES_ENTRIES {
+                kept.pop_front();
+            }
+            kept.push_back((
+                project_id.to_string(),
+                revision,
+                scene.id.clone(),
+                lines.clone(),
+            ));
+        }
+        lines
+    }
+
     pub(crate) fn cached_data_check(
         &self,
         project_id: &str,
@@ -2702,7 +2745,7 @@ mod tests {
                 && summary.contains(" dB over the rest of the mix (-26 dBFS) at 0.")
                 && summary.contains(": Bed dips 8 dB for 0.")
                 && summary.contains(
-                    " (alone it passes the ceiling); so the mix stays under the limiter (-1.5 dBFS)"
+                    " (alone it passes the ceiling); so the mix stays under the limiter (-1 dBFS)"
                 )
                 && receipt["peaks"][0]["dip"]["layers"] == json!(["Bed"]),
             "{receipt}"
@@ -8163,6 +8206,64 @@ done
             [
                 "pure_frame s1, s2: it did not clear the finding",
                 "text_contrast L1: refused (no layer)"
+            ]
+        );
+    }
+
+    #[test]
+    fn check_names_a_bare_background_between_shots_and_a_bare_strip() {
+        let codes = kino_store::AgentCodes::default();
+        let full = |id: &str, layer_type, fill: &str, animations: Value| {
+            let mut layer = kino_schema::create_layer(layer_type);
+            layer.id = id.to_string();
+            (layer.x, layer.y, layer.width, layer.height) = (0.0, 0.0, 1920.0, 1080.0);
+            layer.fill = kino_schema::Paint::solid(fill);
+            layer.animations = serde_json::from_value(animations).expect("animations");
+            layer
+        };
+        let mut scene = create_document().scenes.remove(0);
+        (scene.width, scene.height, scene.duration) = (1920.0, 1080.0, 3.0);
+        scene.background = kino_schema::Paint::solid("#ffffff");
+        scene.background_enabled = true;
+        // The shot before hides at 1 s, the shot after shows at 1.1 s: three white frames.
+        scene.layers = vec![
+            full(
+                "a",
+                kino_schema::LayerType::Rectangle,
+                "#000000",
+                json!([{ "id": "a.hide", "name": "Hide", "kind": "hide", "start": 1.0 }]),
+            ),
+            full(
+                "b",
+                kino_schema::LayerType::Rectangle,
+                "#101010",
+                json!([{ "id": "b.show", "name": "Show", "kind": "show", "start": 1.1 }]),
+            ),
+        ];
+        assert_eq!(
+            crate::bare_gaps::bare_gap_lines(&scene, &codes),
+            [
+                "bare background @1s: 3 frames (1–1.1 s) show the scene background #ffffff (brightness 255) between a (brightness 0) and b (brightness 16), cover 0% at the lowest (30 fps, measured on the layers' own animations); close it with {op:\"update_animation\", animation:\"a.hide\", properties:{start:1.1}} keeps a until b is whole"
+            ]
+        );
+        assert!(crate::bare_gaps::bare_strip_lines(&scene, &codes).is_empty());
+        // A move that ends before the gap keeps its state; Hide still ends the shot at 1 s.
+        let before = crate::bare_gaps::bare_gap_lines(&scene, &codes);
+        scene.layers[0].animations = serde_json::from_value(json!([
+            { "id": "a.move", "name": "Move", "kind": "custom", "start": 0.0, "duration": 0.5, "easing": "linear", "from": { "x": -400 }, "to": { "x": 0 } },
+            { "id": "a.hide", "name": "Hide", "kind": "hide", "start": 1.0 }
+        ]))
+        .expect("animations");
+        assert_eq!(crate::bare_gaps::bare_gap_lines(&scene, &codes), before);
+        // A full-frame clip 40 px to the right leaves the left edge bare for its whole shot.
+        let mut clip = full("v", kino_schema::LayerType::Video, "#000000", json!([]));
+        clip.x = 40.0;
+        scene.layers = vec![clip];
+        assert!(crate::bare_gaps::bare_gap_lines(&scene, &codes).is_empty());
+        assert_eq!(
+            crate::bare_gaps::bare_strip_lines(&scene, &codes),
+            [
+                "bare strip: v leaves 40 px at the left of the frame uncovered for its whole shot (0–3 s; nothing else covers it, 5 samples); scale it ×1.04 about its pivot: {op:\"update_layer\", layer:\"v\", properties:{scaleX:1.042, scaleY:1.042}} or move it: {op:\"update_layer\", layer:\"v\", properties:{x:0}}"
             ]
         );
     }
