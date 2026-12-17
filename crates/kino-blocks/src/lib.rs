@@ -7,7 +7,6 @@ pub mod draw;
 pub mod footage;
 pub mod formats;
 pub mod looks;
-pub mod moves;
 pub mod scene;
 
 #[cfg(test)]
@@ -100,11 +99,4 @@ pub use looks::{
     animation_window, backdrop_layers, duration_from_token, duration_of, easing_of, feel_of,
     headline_floor, hold_motion, last_entrance_end, look_of, parse_at, read_seconds, resolve_at,
     screen_push, seeded_look, seeded_rng, style_for, type_floor, with_alpha,
-};
-pub use moves::{
-    ALL_MOVE_NAMES, CANONICAL_MOVE_COUNT, ClickEvent, CursorSample, DEFAULT_CLICK_ZOOM,
-    DEFAULT_ZOOM_HOLD, MoveContext, MoveInfo, MoveResult, RESOLVED_MOVE_COUNT, RecordingData,
-    TypingRun, ZoomSegment, auto_zooms, clamp_zoom_offset, compact_recording, cursor_hidden,
-    list_moves, move_info, place_move_ops, pointer_path, remove_move_ops, resolve_move_name,
-    run_move, smooth_cursor, spring_ease, spring_seconds, thin_path, typing_runs,
 };

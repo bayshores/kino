@@ -1,26 +1,20 @@
 //! Differential parity tests comparing Node JS `engine/blocks/` and `engine/deck.js`
 //! against the Rust `kino-blocks` crate.
 
-use std::collections::BTreeSet;
-
 use kino_blocks::{
-    ALL_MOVE_NAMES, DealOptions, LOOK_NAMES, deal_deck, deal_seed, list_moves, look_of,
-    project_seed, resolve_move_name,
+    DealOptions, LOOK_NAMES, deal_deck, deal_seed, look_of, project_seed,
+    scene::moves::{behavior_of, fields::SHEETS, sheet_named},
     scene::recipes::{RECIPES, describe, recipe_names},
 };
 use kino_parity::{assert_json_approx_eq, eval_node_json};
 use serde_json::{Value, json};
 
 #[test]
-fn blocks_moves_catalog_all_64_parity() {
+fn every_move_of_the_original_has_a_sheet_and_a_behavior() {
     let script = r#"
 import { MOVE_NAMES, RENAMED_MOVES } from "./engine/blocks/moves/index.js";
-console.log(JSON.stringify({
-  canonical: [...MOVE_NAMES].sort(),
-  renamed: RENAMED_MOVES,
-}));
+console.log(JSON.stringify({ canonical: [...MOVE_NAMES].sort(), renamed: RENAMED_MOVES }));
 "#;
-
     let node_out = eval_node_json(script).expect("Node moves catalog");
     let node_canonical: Vec<String> = node_out["canonical"]
         .as_array()
@@ -28,42 +22,16 @@ console.log(JSON.stringify({
         .iter()
         .map(|v| v.as_str().unwrap().to_string())
         .collect();
-    let renamed = node_out["renamed"].as_object().unwrap();
-
-    // Rust canonical moves (from list_moves) + ALL_MOVE_NAMES (64 resolved including renamed aliases).
-    let mut rust_canonical: Vec<String> = list_moves().iter().map(|m| m.name.to_string()).collect();
+    let mut rust_canonical: Vec<String> = SHEETS.iter().map(|m| m.name.clone()).collect();
     rust_canonical.sort();
-
-    assert_eq!(
-        node_canonical,
-        rust_canonical,
-        "canonical moves catalog mismatch between Node MOVE_NAMES ({}) and Rust list_moves ({})",
-        node_canonical.len(),
-        rust_canonical.len()
-    );
-
-    let mut expected_all: BTreeSet<String> = node_canonical.iter().cloned().collect();
-    for (alias, target) in renamed {
-        expected_all.insert(alias.clone());
-        let resolved = resolve_move_name(alias);
-        assert_eq!(
-            resolved,
-            target.as_str(),
-            "renamed move alias `{alias}` should resolve to `{}`",
-            target
-        );
+    assert_eq!(node_canonical, rust_canonical);
+    for name in &rust_canonical {
+        assert!(behavior_of(name).is_some(), "move {name} has no behavior");
     }
-
-    let rust_all: BTreeSet<String> = ALL_MOVE_NAMES.iter().map(|s| s.to_string()).collect();
-    assert_eq!(
-        expected_all.len(),
-        64,
-        "expected 64 total resolved move names"
-    );
-    assert_eq!(
-        expected_all, rust_all,
-        "ALL_MOVE_NAMES must match Node MOVE_NAMES union RENAMED_MOVES"
-    );
+    for (alias, target) in node_out["renamed"].as_object().unwrap() {
+        let resolved = sheet_named(alias).map(|sheet| sheet.name.as_str());
+        assert_eq!(resolved, target.as_str(), "renamed move {alias}");
+    }
 }
 
 #[test]

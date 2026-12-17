@@ -32,12 +32,6 @@ use crate::looks::{
     LOOK_NAMES, TimingContext, backdrop_layers, duration_of, easing_of, look_of, parse_at,
     resolve_at, seeded_look, style_for,
 };
-use crate::moves::{
-    ALL_MOVE_NAMES, CANONICAL_MOVE_COUNT, ClickEvent, CursorSample, MoveContext,
-    RESOLVED_MOVE_COUNT, RecordingData, auto_zooms, compact_recording, list_moves, move_info,
-    place_move_ops, remove_move_ops, resolve_move_name, run_move, smooth_cursor, spring_ease,
-    spring_seconds, typing_runs,
-};
 
 fn base_doc() -> (Document, String) {
     let doc = create_document();
@@ -126,162 +120,6 @@ fn all_5_looks_tokens_and_zero_eyebrow_labels() {
     };
     let beat5 = parse_at(&json!("beat:5")).unwrap();
     assert!((resolve_at(&beat5, &tctx) - 2.0).abs() < 1e-6);
-}
-
-#[test]
-fn all_64_moves_resolve_and_apply_cleanly_with_deterministic_seeds() {
-    assert_eq!(list_moves().len(), CANONICAL_MOVE_COUNT);
-    assert_eq!(ALL_MOVE_NAMES.len(), RESOLVED_MOVE_COUNT);
-    assert_eq!(resolve_move_name("kicker-headline"), Some("headline-write"));
-
-    for &name in &ALL_MOVE_NAMES {
-        assert!(move_info(name).is_some(), "move_info missing for {name}");
-        let (doc, scene_id) = base_doc();
-        let ctx = MoveContext::default_for(&scene_id, 1920.0, 1080.0, Some("crisp"), 1337)
-            .expect("MoveContext");
-        let mut params = BTreeMap::new();
-        params.insert("text".to_string(), json!("Ship faster"));
-        params.insert("kicker".to_string(), json!("RETIRED EYEBROW"));
-
-        let res1 =
-            run_move(name, &params, &ctx).unwrap_or_else(|e| panic!("move {name} failed: {e}"));
-        let res2 = run_move(name, &params, &ctx).unwrap();
-        assert_eq!(
-            res1.seed, res2.seed,
-            "move {name} seed must be deterministic"
-        );
-        assert_eq!(
-            res1.operations, res2.operations,
-            "move {name} ops must be deterministic"
-        );
-        assert!(
-            !res1.layers.is_empty(),
-            "move {name} must produce at least one layer"
-        );
-        assert!(
-            !res1.operations.is_empty(),
-            "move {name} must emit kino_ops"
-        );
-
-        // Ensure retired kicker eyebrow text is never rendered
-        for layer in &res1.layers {
-            if let Some(txt) = layer.get("text").and_then(Value::as_str) {
-                assert_ne!(
-                    txt, "RETIRED EYEBROW",
-                    "move {name} emitted retired eyebrow label"
-                );
-            }
-        }
-
-        // Apply through kino_ops + schema roundtrip
-        let (placed, ops) = place_move_ops(&doc.scenes[0], name, &params, &ctx).unwrap();
-        let next = apply_and_roundtrip(&doc, &ops);
-        assert!(
-            next.scenes[0]
-                .moves
-                .as_ref()
-                .is_some_and(|m| m.iter().any(|r| r.id == placed.id)),
-            "move {name} should persist re-runnable SceneMove record"
-        );
-
-        // Remove move cleanly
-        let rem_ops = remove_move_ops(&next.scenes[0], &placed.id);
-        let after_rem = apply_and_roundtrip(&next, &rem_ops);
-        assert!(
-            after_rem.scenes[0]
-                .layers
-                .iter()
-                .all(|l| l.move_ref.as_ref().is_none_or(|m| m.instance != placed.id)),
-            "remove_move_ops should clean up all layers for {name}"
-        );
-    }
-}
-
-#[test]
-fn screen_recording_move_zooms_cursor_rings_and_typing() {
-    let (doc, scene_id) = base_doc();
-    let mut ctx = MoveContext::default_for(&scene_id, 1920.0, 1080.0, Some("crisp"), 99).unwrap();
-    ctx.duration = Some(5.0);
-
-    let rec = RecordingData {
-        width: Some(1920.0),
-        height: Some(1080.0),
-        duration: Some(5.0),
-        cursor: vec![
-            CursorSample {
-                t: 0.0,
-                x: 0.15,
-                y: 0.2,
-            },
-            CursorSample {
-                t: 1.0,
-                x: 0.52,
-                y: 0.45,
-            },
-            CursorSample {
-                t: 2.5,
-                x: 0.78,
-                y: 0.62,
-            },
-            CursorSample {
-                t: 4.5,
-                x: 0.35,
-                y: 0.55,
-            },
-        ],
-        clicks: vec![
-            ClickEvent {
-                t: 1.0,
-                x: 0.52,
-                y: 0.45,
-                button: Some("left".to_string()),
-            },
-            ClickEvent {
-                t: 3.2,
-                x: 0.78,
-                y: 0.62,
-                button: Some("left".to_string()),
-            },
-        ],
-        key_times: vec![1.5, 1.65, 1.8, 1.95, 2.1],
-    };
-
-    let compact = compact_recording(&rec);
-    let smoothed = smooth_cursor(&compact.cursor, 0.5);
-    assert_eq!(smoothed.len(), compact.cursor.len());
-    let settle = spring_seconds(190.0, 26.0);
-    assert!((0.18..=1.25).contains(&settle));
-    let ease = spring_ease(190.0, 26.0);
-    assert!(ease[0] >= 0.0 && ease[0] <= 1.0 && ease[2] >= 0.0 && ease[2] <= 1.0);
-    let zooms = auto_zooms(&compact.clicks, 5.0, 1.9, 1.0, settle);
-    assert_eq!(zooms.len(), 2);
-    let runs = typing_runs(&compact.key_times, 0.55);
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].keys, 5);
-
-    let mut params = BTreeMap::new();
-    params.insert("src".to_string(), json!("demo-capture.mp4"));
-    params.insert("recording".to_string(), serde_json::to_value(&rec).unwrap());
-    let res = run_move("screen-recording", &params, &ctx).unwrap();
-    assert!(
-        res.layers.len() >= 4,
-        "frame + video + click rings + cursor"
-    );
-    assert!(res.cues.len() >= 3, "2 click cues + 1 typing cue");
-
-    let next = apply_and_roundtrip(&doc, &res.operations);
-    assert!(
-        next.scenes[0]
-            .layers
-            .iter()
-            .any(|l| l.name == "Screen Recording")
-    );
-    assert!(
-        next.scenes[0]
-            .layers
-            .iter()
-            .any(|l| l.name == "Pointer Cursor")
-    );
 }
 
 #[test]
@@ -665,7 +503,6 @@ fn procedural_drawing_ops_are_deterministic_and_valid() {
 #[test]
 fn brand_overrides_timing_anchors_and_error_paths() {
     use crate::looks::with_alpha;
-    use crate::moves::{clamp_zoom_offset, cursor_hidden};
     use kino_schema::{Brand, BrandColors, BrandFont, Cue, CueKind, MotionFeel};
 
     let brand = Brand {
@@ -727,32 +564,7 @@ fn brand_overrides_timing_anchors_and_error_paths() {
         10.5
     );
 
-    // Screen recording cursor idle and zoom clamping
-    let idle_samples = vec![
-        CursorSample {
-            t: 0.0,
-            x: 0.5,
-            y: 0.5,
-        },
-        CursorSample {
-            t: 0.5,
-            x: 0.5,
-            y: 0.5,
-        },
-        CursorSample {
-            t: 1.0,
-            x: 0.5,
-            y: 0.5,
-        },
-    ];
-    assert!(cursor_hidden(&idle_samples, 1.0, 0.8));
-    let box_rect = crate::formats::RectBox::new(0.0, 0.0, 1920.0, 1080.0);
-    let (zx, zy) = clamp_zoom_offset(box_rect, 0.0, 0.0, 2.0);
-    assert!(zx.abs() <= 960.0 && zy.abs() <= 540.0);
-
-    // Unknown move / format / look error cleanly
-    let ctx = MoveContext::default_for("s1", 1920.0, 1080.0, None, 1).unwrap();
-    assert!(run_move("does-not-exist", &BTreeMap::new(), &ctx).is_err());
+    // Unknown format / look error cleanly
     assert!(parse_format(Some("not-a-format")).is_err());
     assert!(look_of(Some("nonexistent-look")).is_err());
 }

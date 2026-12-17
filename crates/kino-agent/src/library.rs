@@ -9,7 +9,7 @@ use kino_blocks::scene::transitions::{TRANSITIONS, transition_names};
 use kino_blocks::scene::video_formats::{VIDEO_FORMATS, video_formats_text};
 use kino_blocks::{
     DOODLE_KINDS, FORMATS, LOOK_NAMES, NAMED_SLOTS, TECHNIQUES as DECK_TECHNIQUES, VIDEO_ASPECTS,
-    VIDEO_RESOLUTIONS, list_moves, look_of, move_info,
+    VIDEO_RESOLUTIONS, look_of,
 };
 use kino_ml::{AssetCatalogs, MUSIC_LANES};
 use kino_ops::ENGINE_OPERATION_TYPES;
@@ -20,8 +20,10 @@ use serde_json::{Value, json};
 use crate::AgentService;
 use crate::blocks_bridge::BLOCK_OP_TYPES;
 use crate::inspire::{handle_footage_search, handle_inspire};
-use crate::scene_ops::{SCENE_OP_TYPES, scene_op_help};
+use crate::scene_ops::{SCENE_OP_TYPES, moves_library_text, scene_op_help};
 use crate::types::{AgentError, CallerContext, ToolResponse};
+use kino_blocks::scene::moves::fields::SHEETS;
+use kino_blocks::scene::moves::sheet_named;
 
 /// All 20 canonical `library` topics.
 pub const LIBRARY_TOPICS: [&str; 27] = [
@@ -251,7 +253,7 @@ fn topic_summary(svc: &AgentService) -> Result<ToolResponse, AgentError> {
 
     let counts = json!({
         "looks": LOOK_NAMES.len(),
-        "moves": list_moves().len(),
+        "moves": SHEETS.len(),
         "recipes": RECIPES.len(),
         "transitions": TRANSITIONS.len(),
         "effects": effects().len(),
@@ -273,7 +275,7 @@ fn topic_summary(svc: &AgentService) -> Result<ToolResponse, AgentError> {
         "Library topics ({}): looks ({}), moves ({}), recipes ({}), transitions ({}), effects ({}), presets ({}), stage_themes ({}), techniques ({}), rules ({}), media ({}), pieces ({}).",
         LIBRARY_TOPICS.len(),
         LOOK_NAMES.len(),
-        list_moves().len(),
+        SHEETS.len(),
         RECIPES.len(),
         TRANSITIONS.len(),
         effects().len(),
@@ -324,47 +326,30 @@ fn topic_moves(
     name: Option<&str>,
     search: &str,
 ) -> Result<ToolResponse, AgentError> {
-    if let Some(wanted) = name {
-        if let Some(info) = move_info(wanted) {
-            return Ok(ToolResponse::ok(
-                json!({
-                    "topic": "moves",
-                    "move": {
-                        "name": info.name,
-                        "category": info.category,
-                        "description": info.description,
-                        "tags": info.tags,
-                        "defaultLength": info.default_length,
-                    }
-                }),
-                format!(
-                    "Move {} [{}]: {}",
-                    info.name, info.category, info.description
-                ),
-            ));
-        }
-        return Err(AgentError::NotFound(format!("Unknown move \"{wanted}\".")));
+    if name.is_some() || search.trim().is_empty() {
+        let text = moves_library_text(name).map_err(|(message, near)| {
+            AgentError::NotFound(match near.as_slice() {
+                [] => message,
+                near => format!("{message} Did you mean {}?", near.join(", ")),
+            })
+        })?;
+        let data = match name.and_then(sheet_named) {
+            Some(sheet) => json!({ "topic": "moves", "move": sheet.name }),
+            None => json!({ "topic": "moves", "count": SHEETS.len() }),
+        };
+        return Ok(ToolResponse::ok(data, text));
     }
 
     let q = search.to_ascii_lowercase();
-    let builtin: Vec<Value> = list_moves()
+    let builtin: Vec<Value> = SHEETS
         .iter()
         .filter(|m| {
-            q.is_empty()
-                || m.name.to_ascii_lowercase().contains(&q)
-                || m.category.to_ascii_lowercase().contains(&q)
-                || m.description.to_ascii_lowercase().contains(&q)
+            m.name.to_ascii_lowercase().contains(&q)
+                || m.about.to_ascii_lowercase().contains(&q)
+                || m.fits.to_ascii_lowercase().contains(&q)
                 || m.tags.iter().any(|t| t.to_ascii_lowercase().contains(&q))
         })
-        .map(|m| {
-            json!({
-                "name": m.name,
-                "category": m.category,
-                "description": m.description,
-                "tags": m.tags,
-                "defaultLength": m.default_length,
-            })
-        })
+        .map(|m| json!({ "name": m.name, "tags": m.tags, "about": m.about, "fits": m.fits }))
         .collect();
 
     let bank_hits: Vec<Value> = if !q.is_empty() {
@@ -1167,9 +1152,9 @@ fn topic_blocks(search: &str) -> Result<ToolResponse, AgentError> {
         .into_iter()
         .filter(|n| q.is_empty() || n.to_ascii_lowercase().contains(&q))
         .collect();
-    let moves: Vec<String> = list_moves()
+    let moves: Vec<String> = SHEETS
         .iter()
-        .map(|m| m.name.to_string())
+        .map(|m| m.name.clone())
         .filter(|n| q.is_empty() || n.to_ascii_lowercase().contains(&q))
         .collect();
     Ok(ToolResponse::ok(

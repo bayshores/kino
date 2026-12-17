@@ -32,7 +32,11 @@ use crate::doc_ops::DocExpansion;
 use crate::refs::{RefKind, RefResolver, closest, is_uuid_like};
 use crate::times::{TimeLookup, entrance_window, ids_in_document, resolve_at};
 
+mod move_op;
+pub use move_op::moves_library_text;
+
 pub const SCENE_OP_TYPES: &[&str] = &[
+    "move",
     "recipe",
     "transition",
     "compose",
@@ -48,6 +52,9 @@ pub fn is_scene_op(op_type: &str) -> bool {
 /// What `library {topic:"op"}` says about one of these ops.
 pub fn scene_op_help(op_type: &str) -> Option<&'static str> {
     Some(match op_type {
+        "move" => {
+            "move {name, id?, at?, align?, dur?, seed?, reduced?, look?, brand?, feel?, scene?, remove?, and the move's own fields (layer, layers, text, ...)}: a set piece made from the scene's layers. at: seconds or a time such as \"cue:drop\"; a move at a cue lands its hit on it (align:\"start\" starts it there instead). The same id again makes it again with your changes; remove:true takes it away. library {topic:\"moves\", name} gives a move's fields."
+        }
         "recipe" | "transition" => {
             "recipe {name, scene?, id?, at?, dur?, slot?, copy or its fields (text, sub, ...), media?, look?, brand?, feel?, seed?, align?, enter?, uppercase?, hero?, box?, color?, corner?, role?, reduced?}: adds a recipe's layers (box, color and corner: callout only). at: seconds, \"f12\" (a frame), \"after:<layer or animation>\", \"with:<...>+0.1\", \"cue:<name>\" or \"auto\" (the default: when the last entrance ends). dur: seconds until it has left (left out, it stays to the end). The same id again makes it again with your changes. Between two recipes: recipe {name:\"push\"|\"cut-on-motion\"|\"mask-wipe\", out:<recipe id>, in:<recipe id>, at?}. library {topic:\"recipes\", name} gives a recipe's fields."
         }
@@ -236,6 +243,7 @@ pub fn prepare(
         op.insert("name".into(), name);
     }
     match kind.as_str() {
+        "move" => move_op::prepare_move(op, doc, resolver, default_scene),
         "recipe" | "transition" => prepare_recipe(op, resolver, default_scene),
         "compose" | "format" => prepare_compose(op, &kind, doc, resolver),
         "variants" => prepare_variants(op, doc),
@@ -736,6 +744,7 @@ impl SceneBuilder<'_> {
         let empty = Object::new();
         let op = op.as_object().unwrap_or(&empty);
         let made = match text(op, "type").unwrap_or_default() {
+            "move" => self.move_op(op),
             "recipe" | "transition" => self.recipe(op),
             "compose" => self.compose(op).map(|(planned, _)| expansion(planned)),
             "format" => self.format(op),
@@ -865,9 +874,9 @@ impl SceneBuilder<'_> {
         })
     }
 
-    // An imported picture or video by ID, address or name; this project's own files come first.
-    fn media(&self, name: &str) -> Made<Media> {
-        let records = self.records.get_or_init(|| {
+    // The media library, read once for an answer: this project's own files first.
+    fn records_read(&self) -> &[MediaRecord] {
+        self.records.get_or_init(|| {
             let mut all = self.library.read_all_records().unwrap_or_default();
             all.retain(|record| {
                 let mime = record.mime.as_deref().unwrap_or_default();
@@ -876,7 +885,12 @@ impl SceneBuilder<'_> {
             let own = |record: &MediaRecord| record.project_id.as_deref() == Some(&self.doc.id);
             all.sort_by_key(|record| !own(record));
             all
-        });
+        })
+    }
+
+    // An imported picture or video by ID, address or name; this project's own files come first.
+    fn media(&self, name: &str) -> Made<Media> {
+        let records = self.records_read();
         let pictures: Vec<&MediaRecord> = records
             .iter()
             .filter(|record| !is_sound(record.mime.as_deref().unwrap_or_default()))
