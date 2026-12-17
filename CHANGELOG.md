@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native `look {mode:"sound"}` and `look {mode:"motion", ref:"sound"}` draw the scene's sound map (mix, music and the rest measured in process, lines over music, beats, song sections, dips, cuts, mix check), and `look {mode:"motion", ref:"lines"}` hears each kept line in the mix with whisper; before, `motion` ignored `ref`.
 - Native `check` answers in the original's words (the `rev · err · warn` header, one line a finding with its ref, time, fix and auto-fix ops, ten findings at most, the advice and auto-fix summary, the Rules line on the first check), checks every scene and runs pixel checks unless `pixels:false` (about 0.45 s on a short project, 0 s for the same revision again), and the final render gate reuses that full check; `listen` is true or false.
 - Native `inspect {targets:["cuts"]}` (and `cuts[from=N]`) lists every cut of the video with the clips on each side, the kept words around it (MID-SENTENCE when a sentence is cut) and the loudness change, as the original does; before, it was refused. Named layers past the first 10 now stop at the original's 12,000 characters, with the call that reads the rest.
 - The Mac app's timeline shows a Voice lane of spoken sentences, caption blocks, separate Music and Sound rows, and a pinned lane per agent with the parts it holds; empty lanes are hidden and a click on a block moves the playhead.

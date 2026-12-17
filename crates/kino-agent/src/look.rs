@@ -35,7 +35,7 @@ use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// Every `look` mode this app has.
-pub const LOOK_MODES: [&str; 28] = [
+pub const LOOK_MODES: [&str; 29] = [
     "sheet",
     "frame",
     "frames",
@@ -49,6 +49,7 @@ pub const LOOK_MODES: [&str; 28] = [
     "review",
     "filmstrip",
     "motion",
+    "sound",
     "grid",
     "safe",
     "alpha",
@@ -298,6 +299,7 @@ fn normalize_mode(raw: &str) -> &str {
         "review" => "review",
         "filmstrip" => "filmstrip",
         "motion" => "motion",
+        "sound" => "sound",
         "grid" => "grid",
         "safe" | "safe-area" => "safe",
         "alpha" | "matte" => "alpha",
@@ -433,6 +435,28 @@ pub async fn handle_look(
             &doc,
             &state,
             input,
+        ))
+        .await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
+    let asked_ref = input.get("ref").and_then(Value::as_str);
+    if mode == "motion" && asked_ref == Some("lines") {
+        return Box::pin(crate::lines_heard::look_lines(
+            svc, rev, &doc, &scene, &codes, &state,
+        ))
+        .await;
+    }
+    if mode == "sound" || (mode == "motion" && asked_ref == Some("sound")) {
+        let mut answer = Box::pin(crate::sound_map::look_sound(
+            svc,
+            &project_id,
+            rev,
+            &doc,
+            &scene,
+            &codes,
+            &state,
+            mode,
         ))
         .await?;
         attach_pictures(&mut answer, input)?;

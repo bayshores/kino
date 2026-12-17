@@ -145,7 +145,7 @@ fn effect_transcript() -> Transcript {
 
 /// The model set up here (`whisperSetup`): its path and name, or the original's error with the
 /// install step.
-fn setup(config: &WhisperCliConfig) -> Result<(PathBuf, String), String> {
+pub(crate) fn setup(config: &WhisperCliConfig) -> Result<(PathBuf, String), String> {
     let model = config
         .default_model_path
         .clone()
@@ -250,7 +250,7 @@ pub(crate) fn saved(
 /// Files whisper failed on lately, by transcript path (never more than FAILED_LIMIT).
 static FAILED: Mutex<Vec<(PathBuf, Instant, String)>> = Mutex::new(Vec::new());
 /// One whisper run at a time in this process.
-static HEARING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static HEARING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn failed_lately(path: &Path) -> Option<String> {
     let failed = FAILED.lock().ok()?;

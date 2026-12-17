@@ -48,6 +48,7 @@ pub mod kit_ops;
 pub mod layout_ops;
 pub mod library;
 pub mod line_art;
+mod lines_heard;
 pub mod look;
 mod look_frames;
 mod look_plan;
@@ -80,6 +81,7 @@ pub mod service;
 pub mod setup;
 mod shot_fix_ops;
 mod skeleton;
+mod sound_map;
 mod speech_measure;
 mod stabilize_op;
 pub mod stage_media;
@@ -5241,6 +5243,28 @@ done
             motion.text
         );
         assert!(motion.data["images"][0]["data"].is_string());
+        // The sound map (look sound, or motion ref:"sound") of a scene with no sound, and lines
+        // heard (motion ref:"lines") with no kept line.
+        for input in [
+            json!({ "mode": "sound" }),
+            json!({ "mode": "motion", "ref": "sound" }),
+        ] {
+            let sound = look(input).await.expect("sound");
+            let head = sound.text.lines().next().unwrap_or_default();
+            assert_eq!(
+                head,
+                "sound s1 5 s: short-term loudness every 0.5 s, loudest -70 LUFS at 0 s (nothing is heard)"
+            );
+            assert!(sound.text.contains("\nmix check: passed"), "{}", sound.text);
+            assert!(sound.data["images"][0]["data"].is_string());
+        }
+        let lines = look(json!({ "mode": "motion", "ref": "lines" }))
+            .await
+            .expect("lines heard");
+        assert_eq!(
+            lines.text,
+            "lines heard s1: no kept lines here (keep_line keeps one; this listens to each in the mix)"
+        );
 
         // A second box comes in at 3 s: only the time after that changed.
         let seen = strip.data["rev"].clone();
