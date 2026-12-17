@@ -212,10 +212,6 @@ const NOT_HERE_YET: &[(&str, &str)] = &[
         "generate",
         "generate is not in this app yet: use the splatter op, or layerType rectangle, ellipse, star or path.",
     ),
-    (
-        "outlineGlow",
-        "outlineGlow is not in this app yet: set stroke, strokeWidth and shadows by hand.",
-    ),
 ];
 
 /// Ops that need analysis or a model the native app does not have. They are refused in plain
@@ -238,6 +234,83 @@ pub fn not_in_app_message(op_type: &str) -> Option<String> {
     Some(format!(
         "{op_type} is not in this app yet: it needs {what}, which the native app cannot do. Nothing was changed and nothing was made up in its place."
     ))
+}
+
+/// The outline-glow text look (`engine/outlineGlow.js`): hollow letters with a lit outline and a
+/// glow that spreads from it. `{outlineGlow: true | {stroke?, fill?, glow?, width?}}` becomes plain
+/// fill, strokes and shadows, scaled for `font_size` (the props' own fontSize wins); fields given
+/// beside it win. Defaults are the reference study's measured colors at a 175 px font.
+pub fn expand_outline_glow(props: &mut Map<String, Value>, font_size: f64) -> Result<(), String> {
+    const KEYS: [&str; 4] = ["stroke", "fill", "glow", "width"];
+    let Some(look) = props.remove("outlineGlow") else {
+        return Ok(());
+    };
+    let given = match look {
+        Value::Null | Value::Bool(false) => return Ok(()),
+        Value::Bool(true) => Map::new(),
+        Value::Object(map) => map,
+        _ => {
+            return Err(
+                "outlineGlow is true or {stroke?, fill?, glow?, width?}: colors are hex, width is pixels."
+                    .into(),
+            );
+        }
+    };
+    let extra: Vec<&str> = given
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !KEYS.contains(k))
+        .collect();
+    if !extra.is_empty() {
+        return Err(format!(
+            "outlineGlow has no {}; it takes {}.",
+            extra.join(", "),
+            KEYS.join(", ")
+        ));
+    }
+    let color = |key: &str, default: &str| -> Result<String, String> {
+        match given.get(key) {
+            None => Ok(default.to_string()),
+            Some(Value::String(hex)) => Ok(hex.clone()),
+            Some(_) => Err(format!(
+                "outlineGlow {key} is a hex color such as \"#1F7A29\"."
+            )),
+        }
+    };
+    let size = props
+        .get("fontSize")
+        .and_then(Value::as_f64)
+        .unwrap_or(font_size);
+    let width = match given.get("width") {
+        None => ((50.0 * size / 175.0).round() / 10.0).max(1.0),
+        Some(w) => match w.as_f64() {
+            Some(w) if w > 0.0 && w <= 200.0 => w,
+            _ => return Err("outlineGlow width is pixels, above 0 and up to 200.".into()),
+        },
+    };
+    let glow = color("glow", "#2BD43A")?;
+    let look = [
+        ("fill", Value::String(color("fill", "#0A1F0C")?)),
+        (
+            "strokes",
+            serde_json::json!([{ "color": color("stroke", "#1F7A29")?, "width": width, "join": "round" }]),
+        ),
+        (
+            "shadows",
+            Value::Array(
+                [(0.05, 0.5), (0.12, 0.2)]
+                    .iter()
+                    .map(|(blur, opacity)| {
+                        serde_json::json!({ "color": glow, "x": 0, "y": 0, "blur": (size * blur).round().max(1.0), "opacity": opacity })
+                    })
+                    .collect(),
+            ),
+        ),
+    ];
+    for (key, value) in look {
+        props.entry(key.to_string()).or_insert(value);
+    }
+    Ok(())
 }
 
 /// The names in `props` that are not layer fields.
@@ -375,6 +448,22 @@ mod tests {
         assert!(message.contains("\"fontSise\""), "{message}");
         assert_eq!(near.first().map(String::as_str), Some("fontSize"));
         assert!(layer_property_problem(&object(json!({ "fontSize": 40, "x": 1 }))).is_none());
+        // outlineGlow becomes fill, a round stroke and two glow shadows scaled for the font.
+        let mut glow = object(json!({ "outlineGlow": { "glow": "#00FF00" }, "fill": "#000000" }));
+        expand_outline_glow(&mut glow, 350.0).expect("expands");
+        assert_eq!(glow["fill"], json!("#000000"));
+        assert_eq!(glow["strokes"][0]["width"], json!(10.0));
+        assert_eq!(
+            glow["shadows"][1],
+            json!({ "color": "#00FF00", "x": 0, "y": 0, "blur": 42.0, "opacity": 0.2 })
+        );
+        assert!(layer_property_problem(&glow).is_none());
+        let mut bad = object(json!({ "outlineGlow": { "size": 3 } }));
+        assert!(
+            expand_outline_glow(&mut bad, 48.0)
+                .unwrap_err()
+                .contains("no size")
+        );
         let (hidden, near) =
             layer_property_problem(&object(json!({ "hidden": true }))).expect("refused");
         assert_eq!(near, vec!["visible".to_string()]);
