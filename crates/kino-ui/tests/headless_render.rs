@@ -387,6 +387,44 @@ fn main() {
             ThemeMode::Light,
         ),
         (
+            // A saved note pinned on the frame, a new spot clicked for the next note, and the
+            // person's good and bad marks on the scrub bar.
+            "stage-pinned-notes",
+            {
+                let mut s = AppState::demo_populated();
+                s.stage_notes = vec![kino_ui::state::PinnedStageNote {
+                    id: "N1".into(),
+                    time_secs: s.playhead_secs,
+                    x_norm: 0.62,
+                    y_norm: 0.3,
+                    w_norm: None,
+                    h_norm: None,
+                    layer_name: None,
+                    text: "Move the logo up".into(),
+                    status: "open".into(),
+                    urgent: false,
+                }];
+                s.pointed_spot = Some((0.25, 0.7));
+                let mark = |id: &str, t: f64, kind| kino_ui::state::ReactionMark {
+                    id: id.into(),
+                    time_secs: t,
+                    end_secs: None,
+                    kind,
+                    scene_id: String::new(),
+                };
+                let dur = s.project.duration_secs;
+                s.reactions = vec![
+                    mark("R1", dur * 0.2, kino_ui::state::ReactionKind::Good),
+                    mark("R2", dur * 0.7, kino_ui::state::ReactionKind::Bad),
+                ];
+                s.drawer_tab = DrawerTab::Chat;
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
             // A range pointed at on the timeline, and the note box about it.
             "timeline-pointed-range",
             {

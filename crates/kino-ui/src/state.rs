@@ -147,6 +147,10 @@ pub enum ProjectsFilter {
     Trash,
 }
 
+/// A mark made while playing starts this long before the press: people mark a moment 1 to 6 s
+/// after it passed.
+pub const REACTION_MARK_LAG_SECS: f64 = 3.0;
+
 /// Good or Bad reaction mark placed on the stage scrub bar (`m` / `Shift+M`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ReactionKind {
@@ -160,6 +164,9 @@ pub struct ReactionMark {
     pub time_secs: f64,
     pub end_secs: Option<f64>,
     pub kind: ReactionKind,
+    /// The scene the mark was made in (empty: the only scene).
+    #[serde(default)]
+    pub scene_id: String,
 }
 
 /// Spatially-pinned note marker on the main stage canvas.
@@ -1273,6 +1280,10 @@ pub struct AppState {
     /// while it is up is about that range.
     #[serde(default)]
     pub pointed_range: Option<(f64, f64)>,
+    /// The spot the person clicked on the frame while writing a frame note (0..1 of the
+    /// picture's width and height); the note is pinned there.
+    #[serde(default)]
+    pub pointed_spot: Option<(f32, f32)>,
     pub projects_filter: ProjectsFilter,
     pub projects_query: String,
     pub selected_project_index: usize,
@@ -1441,6 +1452,7 @@ impl AppState {
             render_open_when_done: false,
             render_done: None,
             pointed_range: None,
+            pointed_spot: None,
             projects_filter: ProjectsFilter::Mine,
             projects_query: String::new(),
             selected_project_index: 0,

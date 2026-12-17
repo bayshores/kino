@@ -774,6 +774,26 @@ mod tests {
         )
         .await;
         assert!(backwards.is_err());
+        // A note pinned on the frame keeps its spot, and the agent reads where it points.
+        let pinned = notes(
+            json!({ "action": "add", "text": "Logo too big", "time": 1.0,
+                    "area": { "x": 640, "y": 360, "width": 1, "height": 1 } }),
+            you.clone(),
+        )
+        .await
+        .expect("pinned note");
+        assert_eq!(pinned.data["note"]["point"], json!({ "x": 640, "y": 360 }));
+        assert!(pinned.text.contains("area 640,360 1×1"), "{}", pinned.text);
+        let listed = notes(json!({ "action": "list" }), agent.clone())
+            .await
+            .expect("list pinned");
+        assert!(listed.text.contains("area 640,360 1×1"), "{}", listed.text);
+        let bad_area = notes(
+            json!({ "action": "add", "text": "x", "area": { "x": 1, "y": 1, "width": 0, "height": 1 } }),
+            you.clone(),
+        )
+        .await;
+        assert!(bad_area.is_err());
         notes(json!({ "action": "reopen", "id": "N1" }), you.clone())
             .await
             .expect("reopen");

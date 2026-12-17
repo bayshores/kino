@@ -1904,6 +1904,12 @@ impl KinoWorkspaceView {
             Some((start, _)) => Some(start),
             None => self.comment_on_frame.then_some(self.state.playhead_secs),
         };
+        // A spot clicked on the frame pins the note there.
+        let spot = self
+            .comment_on_frame
+            .then(|| self.state.pointed_spot.take())
+            .flatten()
+            .filter(|_| range.is_none());
         let next_id = self.state.chat_messages.len() + 1;
         self.state.chat_messages.push(ChatMessage {
             id: format!("msg-local-{next_id}"),
@@ -1917,11 +1923,18 @@ impl KinoWorkspaceView {
         });
         self.state.voice.working = true;
         self.state.voice.headline = "Working on your note...".to_string();
-        match range {
-            Some((start, end)) => {
+        let (w, h) = (self.state.project.width, self.state.project.height);
+        match (range, spot, frame_time) {
+            (Some((start, end)), _, _) => {
                 self.send_bridge_cmd(UiCommand::SendRangeNote { text, start, end })
             }
-            None => self.send_bridge_cmd(UiCommand::SendChat { text, frame_time }),
+            (None, Some((x, y)), Some(time)) => self.send_bridge_cmd(UiCommand::SendSpotNote {
+                text,
+                time,
+                x: (x * w as f32).round() as i64,
+                y: (y * h as f32).round() as i64,
+            }),
+            _ => self.send_bridge_cmd(UiCommand::SendChat { text, frame_time }),
         }
     }
 
@@ -2248,6 +2261,9 @@ impl KinoWorkspaceView {
             }
             DrawerEvent::ToggleCommentOnFrame => {
                 self.comment_on_frame = !self.comment_on_frame;
+                if !self.comment_on_frame {
+                    self.state.pointed_spot = None;
+                }
                 self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
             }
             DrawerEvent::ToggleTools => {
@@ -2615,48 +2631,25 @@ impl KinoWorkspaceView {
                 self.active_field = ActiveTextField::ChatComposer;
                 self.pending_focus_window = true;
             }
-            StageEvent::MarkGoodFrame => {
-                let t = self.state.playhead_secs;
-                let ts = format_short_time(t);
-                let next_id = format!("rx-{}", self.state.reactions.len() + 1);
-                self.state.reactions.push(ReactionMark {
-                    id: next_id,
-                    time_secs: t,
-                    end_secs: None,
-                    kind: ReactionKind::Good,
-                });
-                self.state.status_flash = Some(format!("Marked frame at {ts} as good."));
-                self.send_bridge_cmd(UiCommand::MarkReaction {
-                    time_secs: t,
-                    kind: ReactionKind::Good,
-                });
+            StageEvent::PinSpot(x, y) => {
+                // A second click on the same spot takes the pin away.
+                let same = self
+                    .state
+                    .pointed_spot
+                    .is_some_and(|(px, py)| (px - x).abs() < 0.01 && (py - y).abs() < 0.01);
+                self.state.pointed_spot = (!same).then_some((x, y));
+                self.active_field = ActiveTextField::ChatComposer;
+                self.pending_focus_window = true;
             }
-            StageEvent::MarkBadFrame => {
-                let t = self.state.playhead_secs;
-                let ts = format_short_time(t);
-                let next_id = format!("rx-{}", self.state.reactions.len() + 1);
-                self.state.reactions.push(ReactionMark {
-                    id: next_id,
-                    time_secs: t,
-                    end_secs: None,
-                    kind: ReactionKind::Bad,
-                });
-                self.state.status_flash = Some(format!("Marked frame at {ts} to fix."));
-                self.send_bridge_cmd(UiCommand::MarkReaction {
-                    time_secs: t,
-                    kind: ReactionKind::Bad,
-                });
-            }
+            StageEvent::MarkGoodFrame => self.mark_reaction(ReactionKind::Good),
+            StageEvent::MarkBadFrame => self.mark_reaction(ReactionKind::Bad),
             StageEvent::ToggleLockBeat => {
                 let t = self.state.playhead_secs;
                 let ts = format_short_time(t);
                 let locked = self.state.toggle_lock_beat(t);
                 if locked {
                     self.state.status_flash = Some(format!("Locked beat at {ts}."));
-                    self.send_bridge_cmd(UiCommand::MarkReaction {
-                        time_secs: t,
-                        kind: ReactionKind::Good,
-                    });
+                    self.send_bridge_cmd(self.reaction_cmd(ReactionKind::Good));
                 } else {
                     self.state.status_flash = Some(format!("Unlocked beat at {ts}."));
                 }
@@ -2690,10 +2683,7 @@ impl KinoWorkspaceView {
                     is_frame_note: true,
                     work_steps: Vec::new(),
                 });
-                self.send_bridge_cmd(UiCommand::MarkReaction {
-                    time_secs: t,
-                    kind: ReactionKind::Bad,
-                });
+                self.send_bridge_cmd(self.reaction_cmd(ReactionKind::Bad));
                 self.send_bridge_cmd(UiCommand::SendChat {
                     text: msg,
                     frame_time: Some(t),
@@ -3811,6 +3801,47 @@ impl KinoWorkspaceView {
         }
     }
 
+    /// The person's good or bad mark at the playhead: a tick on the scrub bar now, kept for the
+    /// agent as a reaction on the viewing log.
+    fn mark_reaction(&mut self, kind: ReactionKind) {
+        let cmd = self.reaction_cmd(kind);
+        let t = self.state.playhead_secs;
+        let lag = if self.state.playing {
+            crate::state::REACTION_MARK_LAG_SECS
+        } else {
+            0.0
+        };
+        self.state.reactions.push(ReactionMark {
+            id: format!("rx-{}", self.state.reactions.len() + 1),
+            time_secs: (t - lag).max(0.0),
+            end_secs: (lag > 0.0).then_some(t),
+            kind,
+            scene_id: self.shown_scene_id().unwrap_or_default(),
+        });
+        let ts = format_short_time(t);
+        self.state.status_flash = Some(match kind {
+            ReactionKind::Good => format!("Marked {ts} good."),
+            ReactionKind::Bad => format!("Marked {ts} to fix."),
+        });
+        self.send_bridge_cmd(cmd);
+    }
+
+    fn reaction_cmd(&self, kind: ReactionKind) -> UiCommand {
+        UiCommand::MarkReaction {
+            time_secs: self.state.playhead_secs,
+            kind,
+            playing: self.state.playing,
+            scene_id: self.shown_scene_id(),
+        }
+    }
+
+    fn shown_scene_id(&self) -> Option<String> {
+        self.state
+            .scenes
+            .get(self.state.active_scene_index)
+            .map(|scene| scene.id.clone())
+    }
+
     fn go_crew_or_agents(&mut self) {
         if self.state.show_crew_bar() {
             self.state.screen = AppScreen::YourVideo;
@@ -4628,6 +4659,7 @@ impl KinoWorkspaceView {
                 show_safe_area: self.show_safe_area,
                 show_grid: self.show_grid,
                 show_bounds: self.show_bounds,
+                pin_armed: self.comment_on_frame,
                 shot_note_draft: Some(self.shot_note_draft.clone()),
                 shot_note_focused: self.active_field == ActiveTextField::ShotNote,
                 decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
@@ -4827,6 +4859,7 @@ impl KinoWorkspaceView {
                     show_safe_area: self.show_safe_area,
                     show_grid: self.show_grid,
                     show_bounds: self.show_bounds,
+                    pin_armed: self.comment_on_frame,
                     shot_note_draft: Some(self.shot_note_draft.clone()),
                     shot_note_focused: self.active_field == ActiveTextField::ShotNote,
                     decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
@@ -4939,6 +4972,7 @@ impl KinoWorkspaceView {
                 show_safe_area: self.show_safe_area,
                 show_grid: self.show_grid,
                 show_bounds: self.show_bounds,
+                pin_armed: self.comment_on_frame,
                 shot_note_draft: Some(self.shot_note_draft.clone()),
                 shot_note_focused: self.active_field == ActiveTextField::ShotNote,
                 decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
@@ -5089,6 +5123,7 @@ impl KinoWorkspaceView {
                 show_safe_area: self.show_safe_area,
                 show_grid: self.show_grid,
                 show_bounds: self.show_bounds,
+                pin_armed: self.comment_on_frame,
                 shot_note_draft: Some(self.shot_note_draft.clone()),
                 shot_note_focused: self.active_field == ActiveTextField::ShotNote,
                 decision_note_focused: self.active_field == ActiveTextField::DecisionNote,

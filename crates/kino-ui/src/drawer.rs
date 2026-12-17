@@ -1380,6 +1380,10 @@ where
     // A range pointed at on the timeline names the stretch the note is about.
     let frame_label = match state.pointed_range {
         Some((start, end)) if input.comment_on_frame => crate::timeline::range_label(start, end),
+        // A spot clicked on the picture: the note is pinned there.
+        _ if input.comment_on_frame && state.pointed_spot.is_some() => {
+            format!("{} pin", format_short_time(state.playhead_secs))
+        }
         _ => format_short_time(state.playhead_secs),
     };
     let on_focus = on_event.clone();

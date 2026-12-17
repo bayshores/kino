@@ -107,6 +107,9 @@ pub enum StageEvent {
     RevealDoneRender,
     /// The done card: put it away.
     DismissRenderDone,
+    /// While a frame note is written, a click on the picture pins it there (0..1 of the
+    /// picture's width and height).
+    PinSpot(f32, f32),
 }
 
 /// Optional callback invoked when the user clicks a control in the Morphing Stage.
@@ -125,6 +128,8 @@ pub struct StageOptions {
     pub show_safe_area: bool,
     pub show_grid: bool,
     pub show_bounds: bool,
+    /// A frame note is being written: a click on the picture pins it to that spot.
+    pub pin_armed: bool,
     pub shot_note_draft: Option<String>,
     pub shot_note_focused: bool,
     pub decision_note_focused: bool,
@@ -155,6 +160,23 @@ pub fn compute_video_frame_size(
         let height_limited_w = (safe_h * aspect).min(safe_w);
         (height_limited_w.floor().max(120.0), safe_h.floor())
     }
+}
+
+/// Where the picture sits inside a `frame_w` x `frame_h` frame (it is fitted whole, centered):
+/// left, top, width, height.
+pub fn picture_rect(
+    frame_w: f32,
+    frame_h: f32,
+    project_w: u32,
+    project_h: u32,
+) -> (f32, f32, f32, f32) {
+    let aspect = (project_w.max(1) as f32) / (project_h.max(1) as f32);
+    let (w, h) = if frame_w / frame_h.max(1.0) > aspect {
+        (frame_h * aspect, frame_h)
+    } else {
+        (frame_w, frame_w / aspect)
+    };
+    ((frame_w - w) / 2.0, (frame_h - h) / 2.0, w, h)
 }
 
 /// Primary Morphing Stage entry point used by `shell.rs` and headless snapshot harnesses.
@@ -718,6 +740,11 @@ fn render_video_canvas(
             state, theme, fonts, frame_w, frame_h,
         ));
     }
+    if options.pin_armed || state.pointed_spot.is_some() {
+        frame = frame.child(render_pin_spot_overlay(
+            state, theme, frame_w, frame_h, options,
+        ));
+    }
     let dock = state.voice.active_render.as_ref().map(|render| {
         (
             render.format_label.clone(),
@@ -976,8 +1003,14 @@ fn render_pinned_notes_overlay(
             shown_count += 1;
             (shown_count - 1, note.text.clone())
         });
-        let left_px = (note.x_norm.clamp(0.05, 0.92) * frame_w).round();
-        let top_px = (note.y_norm.clamp(0.08, 0.90) * frame_h).round();
+        // The note's spot is in the picture, which may sit letterboxed inside the frame. A
+        // chip on the right half ends at its spot so it stays inside the picture.
+        let (pic_x, pic_y, pic_w, pic_h) =
+            picture_rect(frame_w, frame_h, state.project.width, state.project.height);
+        let spot_x = pic_x + note.x_norm.clamp(0.0, 1.0) * pic_w;
+        let top_px = (pic_y + note.y_norm.clamp(0.04, 0.92) * pic_h).round();
+        let on_right = note.x_norm > 0.55;
+        let max_chip_w = (pic_w * 0.45).max(120.0);
         let (theme, ui_sans) = (*theme, fonts.ui_sans.clone());
         container = container.child(crate::motion::presence_keep(
             ("stage-pin-in", note_idx),
@@ -987,13 +1020,13 @@ fn render_pinned_notes_overlay(
                 div()
                     .id(("stage-pin", idx))
                     .absolute()
-                    .left(px(left_px))
+                    .when(on_right, |el| el.right(px((frame_w - spot_x).round())))
+                    .when(!on_right, |el| el.left(px(spot_x.round())))
                     .top(px(top_px))
                     .when(t < 1.0, |el| el.opacity(t))
                     .px(px(8.0))
                     .py(px(3.0))
                     .rounded(px(999.0))
-                    .relative()
                     .shadow(optical_drop_shadows(
                         OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
                         false,
@@ -1008,11 +1041,93 @@ fn render_pinned_notes_overlay(
                         999.0,
                         theme,
                     ))
-                    .child(format!("{} {}", idx + 1, text))
+                    .max_w(px(max_chip_w))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(format!("{} {}", idx + 1, text)),
+                    )
             },
         ));
     }
     container
+}
+
+/// While a frame note is written, the picture takes a click to pin the note to a spot, and
+/// the chosen spot shows as a ring that eases in and out.
+fn render_pin_spot_overlay(
+    state: &AppState,
+    theme: &KinoTheme,
+    frame_w: f32,
+    frame_h: f32,
+    options: &StageOptions,
+) -> impl IntoElement {
+    let last_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+    let paint_bounds = Rc::clone(&last_bounds);
+    let click_cb = options.on_event.clone();
+    let (project_w, project_h) = (state.project.width, state.project.height);
+    let (pic_x, pic_y, pic_w, pic_h) = picture_rect(frame_w, frame_h, project_w, project_h);
+    let ring_at = state.pointed_spot.map(|(x, y)| {
+        (
+            (pic_x + x.clamp(0.0, 1.0) * pic_w).round(),
+            (pic_y + y.clamp(0.0, 1.0) * pic_h).round(),
+        )
+    });
+    let ring_color = theme.sapphire_ink;
+    let catcher = div()
+        .id("stage-pin-catcher")
+        .absolute()
+        .inset_0()
+        .cursor_crosshair()
+        .aria_label(if state.pointed_spot.is_some() {
+            "Pinned spot. Click again to remove it, or elsewhere to move it".to_string()
+        } else {
+            "Click the picture to pin the note".to_string()
+        })
+        .on_mouse_down(MouseButton::Left, move |event, _window, cx| {
+            let Some(bounds) = last_bounds.get() else {
+                return;
+            };
+            let (fw, fh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let (px0, py0, pw, ph) = picture_rect(fw, fh, project_w, project_h);
+            let x = (f32::from(event.position.x - bounds.origin.x) - px0) / pw.max(1.0);
+            let y = (f32::from(event.position.y - bounds.origin.y) - py0) / ph.max(1.0);
+            // A click on the bars beside the picture pins nothing.
+            if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+                return;
+            }
+            if let Some(cb) = &click_cb {
+                cb(StageEvent::PinSpot(x, y));
+            }
+            cx.stop_propagation();
+        })
+        .child(
+            canvas(
+                move |bounds, _window, _cx| paint_bounds.set(Some(bounds)),
+                |_, (), _, _| {},
+            )
+            .size_full(),
+        );
+    catcher.child(crate::motion::presence_keep(
+        "stage-pin-spot",
+        ring_at,
+        move |(left, top), t| {
+            let d = 18.0;
+            div()
+                .absolute()
+                .left(px(left - d / 2.0))
+                .top(px(top - d / 2.0))
+                .size(px(d))
+                .rounded(px(999.0))
+                .border_2()
+                .border_color(ring_color)
+                .bg(ring_color.opacity(0.25))
+                .when(t < 1.0, |el| el.opacity(t))
+        },
+    ))
 }
 
 fn render_stage_render_dock(
@@ -1230,9 +1345,16 @@ fn render_stage_scrub_bar(
         .take(24)
         .map(|t| (*t / dur).clamp(0.0, 1.0) as f32)
         .collect();
+    // Marks are in scene time: only the shown scene's marks (or ones with no scene) are ticked.
+    let shown_scene = state
+        .scenes
+        .get(state.active_scene_index)
+        .map(|s| s.id.as_str());
     let reaction_marks: Vec<(f32, bool)> = state
         .reactions
         .iter()
+        .filter(|m| m.scene_id.is_empty() || Some(m.scene_id.as_str()) == shown_scene)
+        .rev()
         .take(24)
         .map(|m| {
             (

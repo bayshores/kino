@@ -46,10 +46,11 @@ use crate::state::{
     ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckSeverity, CrewMember,
     DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab, InspectedFrame,
     InstalledStagePack, LayerKind, MaterialNeed, MediaItem, NeedOption, NeedsItem, NewVideoPopover,
-    NoteRow, NoteStatus, NotesView, OverlayState, ProjectMeta, ProjectsFilter, QualityCheck,
-    ReactionKind, RenderRecord, SceneSummary, SettingsState, ShareLinkItem, StageBackgroundMode,
-    StageMode, StageMotionMode, StopCheckpoint, StoppedEdit, StoryboardShot, StudioReferenceItem,
-    TimelineLayer, ToolCallItem, ViewerComment, VoiceState, WorkStep, format_short_time,
+    NoteRow, NoteStatus, NotesView, OverlayState, PinnedStageNote, ProjectMeta, ProjectsFilter,
+    QualityCheck, REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark, RenderRecord, SceneSummary,
+    SettingsState, ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint,
+    StoppedEdit, StoryboardShot, StudioReferenceItem, TimelineLayer, ToolCallItem, ViewerComment,
+    VoiceState, WorkStep, format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
 
@@ -135,9 +136,19 @@ pub enum UiCommand {
         kind: String,
         policy: String,
     },
+    /// A good or bad mark on the viewing log; made while playing, it covers the seconds before.
     MarkReaction {
         time_secs: f64,
         kind: ReactionKind,
+        playing: bool,
+        scene_id: Option<String>,
+    },
+    /// A frame note pinned on a spot of the picture (`x`, `y` in scene pixels).
+    SendSpotNote {
+        text: String,
+        time: f64,
+        x: i64,
+        y: i64,
     },
     /// The person's Stop on the top bar's recording button: the agent is told at its next step.
     StopRecording,
@@ -257,6 +268,10 @@ pub struct WorkspaceSyncPayload {
     pub stops: Vec<StopCheckpoint>,
     pub needs_items: Vec<NeedsItem>,
     pub notes_view: NotesView,
+    /// Open notes pinned on a spot of the frame.
+    pub stage_notes: Vec<PinnedStageNote>,
+    /// The person's saved good and bad marks.
+    pub reactions: Vec<ReactionMark>,
     pub viewer_comments: Vec<ViewerComment>,
     pub media: Vec<MediaItem>,
     pub studio_references: Vec<StudioReferenceItem>,
@@ -393,6 +408,8 @@ impl WorkspaceSyncPayload {
             state.stops = self.stops.clone();
             state.needs_items = self.needs_items.clone();
             state.notes_view = self.notes_view.clone();
+            state.stage_notes = self.stage_notes.clone();
+            state.reactions = self.reactions.clone();
             state.viewer_comments = self.viewer_comments.clone();
             state.media = self.media.clone();
             state.renders = self.renders.clone();
@@ -470,6 +487,8 @@ impl WorkspaceSyncPayload {
             // Stops waiting in other projects still need the person.
             state.needs_items = self.needs_items.clone();
             state.notes_view = NotesView::default();
+            state.stage_notes.clear();
+            state.reactions.clear();
             state.viewer_comments.clear();
             state.media.clear();
             state.renders.clear();
@@ -1025,6 +1044,7 @@ pub fn build_clean_empty_state(
         render_open_when_done: false,
         render_done: None,
         pointed_range: None,
+        pointed_spot: None,
         projects_filter: ProjectsFilter::Mine,
         projects_query: String::new(),
         selected_project_index: 0,
@@ -1683,8 +1703,16 @@ async fn handle_ui_command(
                                 desktop_caller(Some(pid.clone())),
                             )
                             .await;
-                        match send_chat_message_live(service, rt, &pid, &full_prompt, None, None)
-                            .await
+                        match send_chat_message_live(
+                            service,
+                            rt,
+                            &pid,
+                            &full_prompt,
+                            None,
+                            None,
+                            None,
+                        )
+                        .await
                         {
                             Ok(note) => {
                                 flash = format!("Created \"{title}\". {note}");
@@ -1863,12 +1891,17 @@ async fn handle_ui_command(
             }
         }
 
-        UiCommand::SendChat { .. } | UiCommand::SendRangeNote { .. } => {
-            let (text, frame_time, range) = match cmd {
+        UiCommand::SendChat { .. }
+        | UiCommand::SendRangeNote { .. }
+        | UiCommand::SendSpotNote { .. } => {
+            let (text, frame_time, range, spot) = match cmd {
                 UiCommand::SendRangeNote { text, start, end } => {
-                    (text, Some(start), Some((start, end)))
+                    (text, Some(start), Some((start, end)), None)
                 }
-                UiCommand::SendChat { text, frame_time } => (text, frame_time, None),
+                UiCommand::SendChat { text, frame_time } => (text, frame_time, None, None),
+                UiCommand::SendSpotNote { text, time, x, y } => {
+                    (text, Some(time), None, Some((x, y)))
+                }
                 _ => return,
             };
             let trimmed = text.trim();
@@ -1885,7 +1918,8 @@ async fn handle_ui_command(
                 );
                 return;
             };
-            match send_chat_message_live(service, rt, &pid, trimmed, frame_time, range).await {
+            match send_chat_message_live(service, rt, &pid, trimmed, frame_time, range, spot).await
+            {
                 Ok(flash) => {
                     bridge_state.mark_storage_dirty();
                     emit_full_sync(service, bridge_state, queue, notify).await;
@@ -2244,25 +2278,24 @@ async fn handle_ui_command(
             }
         }
 
-        UiCommand::MarkReaction { time_secs, kind } => {
+        UiCommand::MarkReaction {
+            time_secs,
+            kind,
+            playing,
+            scene_id,
+        } => {
             if let Some(pid) = service.current_project().read() {
-                let tag = match kind {
-                    ReactionKind::Good => "Good frame",
-                    ReactionKind::Bad => "Needs fix",
-                };
-                let _ = service
-                    .call(
-                        ToolVerb::Notes,
-                        json!({
-                            "action": "add",
-                            "project": pid,
-                            "text": format!("{tag} at {}", format_short_time(time_secs)),
-                            "time": time_secs,
-                            "author": "You",
-                        }),
-                        desktop_caller(Some(pid)),
-                    )
-                    .await;
+                let input = reaction_input(&pid, time_secs, kind, playing, scene_id.as_deref());
+                if let Err(err) = service
+                    .call(ToolVerb::Notes, input, desktop_caller(Some(pid)))
+                    .await
+                {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Mark not saved: {err}")),
+                    );
+                }
                 emit_full_sync(service, bridge_state, queue, notify).await;
             }
         }
@@ -2725,9 +2758,12 @@ async fn send_chat_message_live(
     text: &str,
     frame_time: Option<f64>,
     range: Option<(f64, f64)>,
+    spot: Option<(i64, i64)>,
 ) -> Result<String, String> {
     // A pointed range starts where the note's time is.
     let frame_time = range.map(|(start, _)| start).or(frame_time);
+    // A spot clicked on the frame: the note points at that 1×1 area of the scene.
+    let area = spot.map(|(x, y)| json!({ "x": x, "y": y, "width": 1, "height": 1 }));
     // 1. If pinned to a frame timestamp, persist as a real frame-pinned note + store comment.
     let mut note_id: Option<String> = None;
     if let Some(t) = frame_time {
@@ -2741,6 +2777,10 @@ async fn send_chat_message_live(
         });
         if let Some((start, end)) = range {
             note["range"] = json!([start, end]);
+        }
+        if let (Some(area), Some((x, y))) = (&area, spot) {
+            note["area"] = area.clone();
+            note["point"] = json!({ "x": x, "y": y });
         }
         let added = service
             .call(
@@ -2782,6 +2822,10 @@ async fn send_chat_message_live(
         .map_err(|e| format!("Could not save chat message: {e}"))?;
 
     // 3. Enqueue an inbox message so any connected external MCP/CLI agent sees it immediately.
+    let inbox_text = match spot {
+        Some((x, y)) => format!("{display_text} (pinned at {x},{y} on the frame)"),
+        None => display_text.clone(),
+    };
     let _ = service
         .agent_state()
         .update(project_id, |st| {
@@ -2790,9 +2834,10 @@ async fn send_chat_message_live(
             st.inbox.push(json!({
                 "id": id,
                 "from": "You",
-                "text": display_text,
+                "text": inbox_text,
                 "time": frame_time,
                 "range": range.map(|(start, end)| json!([start, end])),
+                "area": area,
                 "noteId": note_id,
             }));
         })
@@ -3187,6 +3232,8 @@ async fn build_workspace_snapshot_inner(
     let mut stops = Vec::new();
     let mut needs_items = Vec::new();
     let mut notes_view = NotesView::default();
+    let mut stage_notes = Vec::new();
+    let mut reactions = Vec::new();
     let mut viewer_comments = Vec::new();
     let mut media = Vec::new();
     let mut studio_references = Vec::new();
@@ -3223,6 +3270,8 @@ async fn build_workspace_snapshot_inner(
         stops = project_stops(&agent_state, &dash_settings.approvals);
         needs_items = project_needs_items(service, &pid, &agent_state);
         viewer_comments = project_viewer_comments(&agent_state);
+        stage_notes = project_stage_notes(&agent_state, meta.width, meta.height);
+        reactions = project_reaction_marks(&agent_state);
         studio_references = project_studio_references(service, &pid);
 
         let thread = service
@@ -3448,6 +3497,8 @@ async fn build_workspace_snapshot_inner(
         stops,
         needs_items,
         notes_view,
+        stage_notes,
+        reactions,
         viewer_comments,
         media,
         studio_references,
@@ -3769,6 +3820,107 @@ fn project_chat_messages(
     }
 
     out
+}
+
+/// The `notes {action:"reactions"}` call for one good or bad mark. A mark made while playing
+/// covers the seconds before the press, as people mark a moment after it passed.
+fn reaction_input(
+    project_id: &str,
+    time_secs: f64,
+    kind: ReactionKind,
+    playing: bool,
+    scene_id: Option<&str>,
+) -> Value {
+    let lag = if playing { REACTION_MARK_LAG_SECS } else { 0.0 };
+    let mut entry = json!({
+        "kind": match kind {
+            ReactionKind::Good => "good",
+            ReactionKind::Bad => "bad",
+        },
+        "a": (time_secs - lag).max(0.0),
+        "b": time_secs,
+        "playing": playing,
+    });
+    if let Some(scene) = scene_id {
+        entry["scene"] = json!(scene);
+    }
+    json!({ "action": "reactions", "project": project_id, "quiet": true, "entries": [entry] })
+}
+
+/// The person's saved good and bad marks, as ticks on the scrub bar (never the viewing log).
+fn project_reaction_marks(agent_state: &AgentState) -> Vec<ReactionMark> {
+    kino_agent::reactions::reaction_marks(agent_state)
+        .iter()
+        .filter_map(|mark| {
+            let kind = match mark.get("kind").and_then(Value::as_str)? {
+                "good" => ReactionKind::Good,
+                "bad" => ReactionKind::Bad,
+                _ => return None,
+            };
+            let start = mark.get("a").and_then(Value::as_f64)?;
+            let end = mark.get("b").and_then(Value::as_f64).unwrap_or(start);
+            Some(ReactionMark {
+                id: mark.get("id").and_then(Value::as_str)?.to_string(),
+                time_secs: start,
+                end_secs: (end > start).then_some(end),
+                kind,
+                scene_id: mark
+                    .get("scene")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Open notes pinned on a spot of the frame, placed as 0..1 of a `width` x `height` picture.
+fn project_stage_notes(agent_state: &AgentState, width: u32, height: u32) -> Vec<PinnedStageNote> {
+    let (w, h) = (width.max(1) as f32, height.max(1) as f32);
+    agent_state
+        .notes
+        .iter()
+        .filter(|note| note.get("status").and_then(Value::as_str) != Some("resolved"))
+        .filter_map(|note| {
+            let time_secs = note.get("time").and_then(Value::as_f64)?;
+            let coord = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64);
+            let area = note.get("area");
+            let (x, y) = match note.get("point") {
+                Some(p) => (coord(p, "x")?, coord(p, "y")?),
+                None => {
+                    let a = area?;
+                    (
+                        coord(a, "x")? + coord(a, "width").unwrap_or(1.0) / 2.0,
+                        coord(a, "y")? + coord(a, "height").unwrap_or(1.0) / 2.0,
+                    )
+                }
+            };
+            // A layer's box (wider than the clicked spot) is outlined; a bare spot is not.
+            let size = area
+                .and_then(|a| Some((coord(a, "width")?, coord(a, "height")?)))
+                .filter(|(aw, ah)| *aw > 1.0 || *ah > 1.0);
+            Some(PinnedStageNote {
+                id: note.get("id").and_then(Value::as_str)?.to_string(),
+                time_secs,
+                x_norm: (x as f32 / w).clamp(0.0, 1.0),
+                y_norm: (y as f32 / h).clamp(0.0, 1.0),
+                w_norm: size.map(|(aw, _)| (aw as f32 / w).clamp(0.0, 1.0)),
+                h_norm: size.map(|(_, ah)| (ah as f32 / h).clamp(0.0, 1.0)),
+                layer_name: None,
+                text: note
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                status: note
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("open")
+                    .to_string(),
+                urgent: note.get("urgent").and_then(Value::as_bool) == Some(true),
+            })
+        })
+        .collect()
 }
 
 /// The notes lifecycle for the chat view: each frame note's state (linked to its chat message),
@@ -5396,6 +5548,90 @@ mod tests {
     }
 
     #[test]
+    fn good_and_bad_marks_are_saved_as_reactions_and_come_back_as_ticks() {
+        // A mark while playing covers the seconds before the press, in the shown scene.
+        let input = reaction_input("p1", 5.0, ReactionKind::Bad, true, Some("s2"));
+        assert_eq!(input["action"], "reactions");
+        assert_eq!(input["quiet"], true);
+        let entry = &input["entries"][0];
+        assert_eq!(
+            (
+                entry["kind"].as_str(),
+                entry["a"].as_f64(),
+                entry["b"].as_f64()
+            ),
+            (Some("bad"), Some(5.0 - REACTION_MARK_LAG_SECS), Some(5.0))
+        );
+        assert_eq!(entry["scene"], "s2");
+        let paused = reaction_input("p1", 1.0, ReactionKind::Good, false, None);
+        assert_eq!(paused["entries"][0]["a"].as_f64(), Some(1.0));
+
+        // Saved marks come back for the scrub bar; the viewing log's other entries do not.
+        let mut state = AgentState::default();
+        state.extra.insert(
+            "reactions".into(),
+            json!({ "entries": [
+                { "id": "R1", "kind": "played", "scene": "s2", "a": 0.0, "b": 4.0 },
+                { "id": "R2", "kind": "bad", "scene": "s2", "a": 2.0, "b": 5.0 },
+                { "id": "R3", "kind": "good", "scene": "s1", "a": 1.0, "b": 1.0 },
+            ]}),
+        );
+        let marks = project_reaction_marks(&state);
+        assert_eq!(marks.len(), 2);
+        assert_eq!(
+            (
+                marks[0].kind,
+                marks[0].time_secs,
+                marks[0].end_secs,
+                marks[0].scene_id.as_str()
+            ),
+            (ReactionKind::Bad, 2.0, Some(5.0), "s2")
+        );
+        assert_eq!(
+            (marks[1].kind, marks[1].end_secs),
+            (ReactionKind::Good, None)
+        );
+    }
+
+    #[test]
+    fn notes_pinned_on_a_spot_are_placed_on_the_frame() {
+        let state = AgentState {
+            notes: vec![
+                json!({ "id": "N1", "text": "move the logo", "time": 2.0, "status": "open",
+                        "area": { "x": 960, "y": 270, "width": 1, "height": 1 },
+                        "point": { "x": 960, "y": 270 } }),
+                json!({ "id": "N2", "text": "box", "time": 3.0, "status": "seen",
+                        "area": { "x": 0, "y": 0, "width": 480, "height": 540 } }),
+                json!({ "id": "N3", "text": "no spot", "time": 1.0, "status": "open" }),
+                json!({ "id": "N4", "text": "done", "time": 1.0, "status": "resolved",
+                        "point": { "x": 10, "y": 10 } }),
+            ],
+            ..AgentState::default()
+        };
+        let pins = project_stage_notes(&state, 1920, 1080);
+        assert_eq!(pins.len(), 2);
+        assert_eq!(
+            (
+                pins[0].id.as_str(),
+                pins[0].x_norm,
+                pins[0].y_norm,
+                pins[0].w_norm
+            ),
+            ("N1", 0.5, 0.25, None)
+        );
+        // A box with no point pins at its middle and keeps its size.
+        assert_eq!(
+            (
+                pins[1].x_norm,
+                pins[1].y_norm,
+                pins[1].w_norm,
+                pins[1].h_norm
+            ),
+            (0.125, 0.25, Some(0.25), Some(0.5))
+        );
+    }
+
+    #[test]
     fn turns_carry_changed_layers_revert_and_the_frames_the_agent_looked_at() {
         let turn = |id: &str, started: &str, edits: Vec<Value>, reverted: Option<bool>| {
             kino_store::AgentTurn {
@@ -5674,6 +5910,31 @@ mod tests {
                 .any(|m| m.is_frame_note && m.text == "Tighten the fade")
         );
 
+        // 3b. A note pinned on a spot of the frame comes back as a pin; a bad mark as a tick.
+        bridge.send(UiCommand::SendSpotNote {
+            text: "Logo here".to_string(),
+            time: 1.0,
+            x: 540,
+            y: 480,
+        });
+        let (patch_pinned, _) =
+            wait_for_sync_until(&bridge, &mut wake, |p, _| !p.stage_notes.is_empty()).await;
+        let pin = &patch_pinned.stage_notes[0];
+        assert_eq!(
+            (pin.x_norm, pin.y_norm, pin.text.as_str()),
+            (0.5, 0.25, "Logo here")
+        );
+        let scene_id = doc.scenes[0].id.clone();
+        bridge.send(UiCommand::MarkReaction {
+            time_secs: 1.0,
+            kind: ReactionKind::Bad,
+            playing: false,
+            scene_id: Some(scene_id),
+        });
+        let (patch_marked, _) =
+            wait_for_sync_until(&bridge, &mut wake, |p, _| !p.reactions.is_empty()).await;
+        assert_eq!(patch_marked.reactions[0].kind, ReactionKind::Bad);
+
         // 4. Undo last edit restores empty layer list.
         bridge.send(UiCommand::UndoLastEdit);
         let (patch_undone, _) =
@@ -5844,6 +6105,8 @@ mod tests {
             stops: state.stops.clone(),
             needs_items: state.needs_items.clone(),
             notes_view: state.notes_view.clone(),
+            stage_notes: state.stage_notes.clone(),
+            reactions: state.reactions.clone(),
             viewer_comments: state.viewer_comments.clone(),
             media: state.media.clone(),
             studio_references: state.studio_references.clone(),
