@@ -23,11 +23,12 @@ use kino_ui::live_bridge::build_clean_empty_state;
 use kino_ui::{
     AboutKino, AppScreen, AppState, CheckForUpdates, CopyText, CutText, DockLayout, DrawerTab,
     Geometry, GoProjects, GoSettings, GoStudioReferences, GoYourVideo, HideApp, HideOtherApps,
-    KinoWorkspaceView, MinimizeWindow, OpenPalette, OpenProjectPage, OpenReleaseNotes, OpenTools,
-    OverlayState, PasteText, RedoTurn, SettingsSection, ShowAllApps, StageMode, StartRender,
-    StepBack, StepForward, ThemeMode, ThemePreference, ToggleDrawer, ToggleFollowAgent,
-    ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn,
-    ZoomWindow, capture_workspace_png, register_bundled_fonts, register_workspace_keybindings,
+    KinoWorkspaceView, MinimizeWindow, OpenLicenses, OpenPalette, OpenProjectPage,
+    OpenReleaseNotes, OpenTools, OverlayState, PasteText, RedoTurn, SettingsSection, ShowAllApps,
+    StageMode, StartRender, StepBack, StepForward, ThemeMode, ThemePreference, ToggleDrawer,
+    ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
+    UndoTurn, ZoomWindow, capture_workspace_png, register_bundled_fonts,
+    register_workspace_keybindings,
 };
 
 actions!(kino_app, [QuitApp]);
@@ -481,6 +482,8 @@ fn build_app_menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Release Notes", OpenReleaseNotes),
                 MenuItem::action("kino on GitHub", OpenProjectPage),
+                MenuItem::separator(),
+                MenuItem::action("Licenses", OpenLicenses),
             ],
             disabled: false,
         },

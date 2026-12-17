@@ -57,10 +57,11 @@ use crate::state::{
 use crate::state::{
     ActiveRender, AppScreen, AppState, ChatMessage, CheckForUpdates, CloseOverlay, CopyText,
     CutText, DecisionKind, DrawerTab, GoProjects, GoSettings, GoStudioReferences, GoYourVideo,
-    NewVideoPopover, OpenPalette, OpenTools, OverlayState, PasteText, ReactionKind, ReactionMark,
-    ReferencePayload, SettingsSection, StageBackgroundMode, StageMode, StageMotionMode,
-    StartRender, StepBack, StepForward, ToggleDrawer, ToggleFollowAgent, TogglePlay,
-    ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn, VoiceState, format_short_time,
+    NewVideoPopover, OpenLicenses, OpenPalette, OpenTools, OverlayState, PasteText, ReactionKind,
+    ReactionMark, ReferencePayload, SettingsSection, StageBackgroundMode, StageMode,
+    StageMotionMode, StartRender, StepBack, StepForward, ToggleDrawer, ToggleFollowAgent,
+    TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn, VoiceState,
+    format_short_time,
 };
 use crate::statusbar::render_status_toast;
 use crate::studio::{StudioEvent, render_studio_with_focus};
@@ -3727,6 +3728,14 @@ impl KinoWorkspaceView {
                 self.state.status_flash = Some(format!("Could not open link: {err}"));
                 cx.notify();
             }
+        } else if action.is::<OpenLicenses>() {
+            let shown = licenses_file()
+                .ok_or_else(|| "the license files are not beside this kino".to_string())
+                .and_then(|file| kino_platform::reveal_in_finder(&file).map_err(|e| e.to_string()));
+            if let Err(err) = shown {
+                self.state.status_flash = Some(format!("Could not show the licenses: {err}"));
+                cx.notify();
+            }
         } else if action.is::<HideApp>() {
             cx.hide();
         } else if action.is::<HideOtherApps>() {
@@ -5229,6 +5238,7 @@ impl Render for KinoWorkspaceView {
             .on_action(cx.listener(Self::on_window_command::<ZoomWindow>))
             .on_action(cx.listener(Self::on_window_command::<ToggleFullScreen>))
             .on_action(cx.listener(Self::on_window_command::<OpenReleaseNotes>))
+            .on_action(cx.listener(Self::on_window_command::<OpenLicenses>))
             .on_action(cx.listener(Self::on_window_command::<OpenProjectPage>))
             .on_action(cx.listener(Self::on_start_render))
             .on_action(cx.listener(Self::on_open_palette))
@@ -5305,9 +5315,34 @@ fn parse_duration_label_secs(label: &str) -> f64 {
     24.0
 }
 
+/// The third-party notices: in the app's `Contents/Resources/licenses`, or, run from the source
+/// folder, the repository's own `THIRD_PARTY_NOTICES.md`.
+fn licenses_file() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    exe.ancestors().skip(1).find_map(|folder| {
+        [
+            folder.join("Resources/licenses/THIRD_PARTY_NOTICES.md"),
+            folder.join("THIRD_PARTY_NOTICES.md"),
+        ]
+        .into_iter()
+        .find(|file| file.is_file())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_licenses_are_found_beside_kino() {
+        // Run from the source folder, the repository's notices are the ones shown.
+        let file = licenses_file().expect("notices");
+        assert!(
+            file.ends_with("THIRD_PARTY_NOTICES.md"),
+            "{}",
+            file.display()
+        );
+    }
 
     #[gpui::test]
     fn keys_add_tools_to_the_note(cx: &mut gpui::TestAppContext) {

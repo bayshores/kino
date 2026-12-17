@@ -41,6 +41,7 @@ actions!(
         OpenReleaseNotes,
         OpenProjectPage,
         CloseOverlay,
+        OpenLicenses,
         CutText,
         CopyText,
         PasteText,
