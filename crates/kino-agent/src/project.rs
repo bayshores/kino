@@ -220,7 +220,16 @@ async fn action_new(svc: &AgentService, input: &Value) -> Result<ToolResponse, A
         }
     }
 
-    let folder_id = input.get("folderId").and_then(Value::as_str);
+    // folder: the group this video sits in on the Projects screen, so one job holds several
+    // videos. A name or an id; a name no folder has makes the folder.
+    let folder = match input.get("folder") {
+        Some(value) => Some(folder_for(svc, value).await?),
+        None => None,
+    };
+    let folder_id = folder
+        .as_ref()
+        .map(|f| f.id.as_str())
+        .or_else(|| input.get("folderId").and_then(Value::as_str));
     let created = svc.store().create_project(doc, folder_id).await?;
     svc.current_project()
         .set(Some(created.document.id.clone()))?;
@@ -235,10 +244,14 @@ async fn action_new(svc: &AgentService, input: &Value) -> Result<ToolResponse, A
 
     let scene = &created.document.scenes[0];
     let text = format!(
-        "Created {} (\"{}\") rev {} and opened it: {}x{}, {:.2}s.",
+        "Created {} (\"{}\") rev {}{} and opened it: {}x{}, {:.2}s.",
         created.document.id,
         created.document.name,
         created.revision,
+        folder
+            .as_ref()
+            .map(|f| format!(" in folder '{}'", f.name))
+            .unwrap_or_default(),
         scene.width.round() as u32,
         scene.height.round() as u32,
         scene.duration
@@ -254,10 +267,33 @@ async fn action_new(svc: &AgentService, input: &Value) -> Result<ToolResponse, A
             "height": scene.height,
             "duration": scene.duration,
             "fps": created.document.fps.map(|r| r.as_f64()).unwrap_or(30.0),
+            "folderId": folder.as_ref().map(|f| f.id.clone()),
         }),
         text,
     )
     .with_events(vec![event]))
+}
+
+/// The folder a new video goes in: by id or by name (case ignored), made when none has the name.
+async fn folder_for(
+    svc: &AgentService,
+    value: &Value,
+) -> Result<kino_store::FolderSummary, AgentError> {
+    let words = value.as_str().map(str::trim).unwrap_or_default();
+    if words.is_empty() {
+        return Err(AgentError::InvalidInput(
+            "folder is the name of the group this video belongs to, such as \"Launch videos\"."
+                .to_string(),
+        ));
+    }
+    let folders = svc.store().list_folders().await?;
+    if let Some(known) = folders
+        .into_iter()
+        .find(|f| f.id == words || f.name.eq_ignore_ascii_case(words))
+    {
+        return Ok(known);
+    }
+    Ok(svc.store().create_folder(words).await?)
 }
 
 async fn action_open(

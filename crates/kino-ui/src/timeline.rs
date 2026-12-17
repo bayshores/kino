@@ -31,6 +31,34 @@ pub enum TimelineEvent {
     SelectLayer(String),
     SelectShot(usize),
     MarkSeen,
+    /// A drag along the ruler points at a stretch of time (start, end seconds).
+    PointRange(f64, f64),
+    /// Write a note about the pointed range.
+    NoteRange,
+    /// Let go of the pointed range.
+    ClearRange,
+}
+
+/// How far the pointer moves along the ruler before a press becomes a range (px).
+const RANGE_DRAG_PX: f32 = 4.0;
+
+thread_local! {
+    /// Where the left button went down on the ruler (x in px, time in seconds), while held.
+    static RULER_PRESS: std::cell::Cell<Option<(f32, f64)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The range a drag from `press` to `x_now` points at, once it moved far enough.
+fn dragged_range(press: (f32, f64), x_now: f32, t_now: f64) -> Option<(f64, f64)> {
+    let (x0, t0) = press;
+    if (x_now - x0).abs() < RANGE_DRAG_PX || (t_now - t0).abs() < 1e-3 {
+        return None;
+    }
+    Some((t0.min(t_now), t0.max(t_now)))
+}
+
+/// "2.1 to 3.4 s": the words on the pointed range and on the note box's chip.
+pub fn range_label(start: f64, end: f64) -> String {
+    format!("{start:.1} to {end:.1} s")
 }
 
 /// Renders the expanded `G10` timeline when `state.timeline_open` is true,
@@ -118,13 +146,29 @@ fn scrub_time_from_click(
     view_dur: f64,
     fallback_w: f32,
 ) -> f64 {
+    time_at_x(
+        f32::from(ev.position.x),
+        bounds_slot,
+        view_start,
+        view_dur,
+        fallback_w,
+    )
+}
+
+fn time_at_x(
+    window_x: f32,
+    bounds_slot: &Arc<Mutex<Option<Bounds<Pixels>>>>,
+    view_start: f64,
+    view_dur: f64,
+    fallback_w: f32,
+) -> f64 {
     let (origin_x, width) = bounds_slot
         .lock()
         .ok()
         .and_then(|g| *g)
         .map(|b| (f32::from(b.origin.x), f32::from(b.size.width).max(1.0)))
         .unwrap_or((0.0, fallback_w.max(1.0)));
-    let local_x = f32::from(ev.position.x) - origin_x;
+    let local_x = window_x - origin_x;
     let ratio = (local_x / width).clamp(0.0, 1.0) as f64;
     (view_start + ratio * view_dur).max(0.0)
 }
@@ -1319,6 +1363,103 @@ fn ruler_button(
         .child(label)
 }
 
+/// The pointed range on the ruler: a tinted band over the stretch, and a chip with its times,
+/// Note and Let go.
+#[allow(clippy::too_many_arguments)]
+fn render_pointed_range<F>(
+    start: f64,
+    end: f64,
+    view_start: f64,
+    view_dur: f64,
+    track_w: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> impl IntoElement
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let to_x = |t: f64| (((t - view_start) / view_dur) as f32 * track_w).clamp(0.0, track_w);
+    let (left, right) = (to_x(start), to_x(end));
+    let width = (right - left).max(2.0);
+    let label = range_label(start, end);
+    let chip_w = 190.0_f32;
+    let chip_left = ((left + right) * 0.5 - chip_w * 0.5).clamp(0.0, (track_w - chip_w).max(0.0));
+    let on_note = on_event.clone();
+    let on_clear = on_event;
+    let action = |id: &'static str, words: &'static str| {
+        div()
+            .id(id)
+            .h(px(18.0))
+            .px(px(7.0))
+            .rounded(px(999.0))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .text_color(theme.fg0)
+            .role(gpui::Role::Button)
+            .aria_label(words)
+            .child(crate::components::control_wash(999.0, false, theme))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(words)
+    };
+    let band = div()
+        .absolute()
+        .left(px(left))
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .w(px(width))
+        .bg(theme.accent.opacity(0.16))
+        .border_l_1()
+        .border_r_1()
+        .border_color(theme.accent.opacity(0.7));
+    let chip = liquid_chip(theme)
+        .id("timeline-pointed-range")
+        .role(gpui::Role::Group)
+        .aria_label(format!("Pointing {label}"))
+        .absolute()
+        .left(px(chip_left))
+        .top(px(6.0))
+        .h(px(24.0))
+        .px(px(8.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .font_family(fonts.display.clone())
+        .text_size(px(10.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.fg0)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(div().whitespace_nowrap().mr(px(2.0)).child(label))
+        .child(
+            action("timeline-range-note", "Note").on_click(move |_, window, cx| {
+                on_note(TimelineEvent::NoteRange, window, cx);
+            }),
+        )
+        .child(
+            action("timeline-range-clear", "Let go").on_click(move |_, window, cx| {
+                on_clear(TimelineEvent::ClearRange, window, cx);
+            }),
+        );
+    crate::motion::entrance(
+        "timeline-pointed-range-in",
+        div().absolute().inset_0().child(band).child(chip),
+    )
+    .rise(0.0)
+    .duration(crate::motion::MotionSpec::ITEM_ENTER)
+}
+
+/// The small solid pill the pointed range's times sit on.
+fn liquid_chip(theme: &KinoTheme) -> Div {
+    div()
+        .rounded(px(999.0))
+        .bg(theme.bg1)
+        .shadow_sm()
+        .border_1()
+        .border_color(theme.accent.opacity(0.55))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_timeline_ruler<F>(
     state: &AppState,
@@ -1342,7 +1483,9 @@ where
     let view_end = view_start + view_dur;
     let ruler_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
     let ruler_bounds_click = Arc::clone(&ruler_bounds);
+    let ruler_bounds_drag = Arc::clone(&ruler_bounds);
     let on_seek = on_event.clone();
+    let on_point = on_event.clone();
 
     // Matte look: the playhead is a small solid head, the time is read in the play bar.
     let matte = crate::theme::matte_look();
@@ -1359,7 +1502,26 @@ where
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
             let t = scrub_time_from_click(ev, &ruler_bounds_click, view_start, view_dur, track_w);
+            RULER_PRESS.with(|press| press.set(Some((f32::from(ev.position.x), t))));
             on_seek(TimelineEvent::SeekTo(t), window, cx);
+        })
+        // Dragging along the ruler points at a stretch of time for a note.
+        .on_mouse_move(move |ev, window, cx| {
+            let Some(press) = RULER_PRESS.with(|press| press.get()) else {
+                return;
+            };
+            if ev.pressed_button != Some(MouseButton::Left) {
+                RULER_PRESS.with(|press| press.set(None));
+                return;
+            }
+            let x = f32::from(ev.position.x);
+            let t = time_at_x(x, &ruler_bounds_drag, view_start, view_dur, track_w);
+            if let Some((start, end)) = dragged_range(press, x, t) {
+                on_point(TimelineEvent::PointRange(start, end), window, cx);
+            }
+        })
+        .on_mouse_up(MouseButton::Left, |_, _, _| {
+            RULER_PRESS.with(|press| press.set(None));
         })
         .child(bounds_tracker(ruler_bounds));
 
@@ -1642,6 +1804,20 @@ where
                 .child(tc_text),
         )
     };
+
+    // The pointed range sits over the ticks and the playhead, so its chip stays readable.
+    if let Some((start, end)) = state.pointed_range {
+        lane = lane.child(render_pointed_range(
+            start,
+            end,
+            view_start,
+            view_dur,
+            track_w,
+            theme,
+            fonts,
+            on_event.clone(),
+        ));
+    }
 
     // Left corner: zoom, and pan plus Fit while zoomed in.
     let on_out = on_event.clone();
@@ -2005,6 +2181,14 @@ fn choose_tick_step(duration: f64, track_w: f32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ruler_drag_points_at_a_range_and_a_click_does_not() {
+        // A few pixels is still a click (it seeks); farther is a range, in either direction.
+        assert_eq!(dragged_range((100.0, 2.0), 102.0, 2.1), None);
+        assert_eq!(dragged_range((100.0, 3.4), 40.0, 2.1), Some((2.1, 3.4)));
+        assert_eq!(range_label(2.1, 3.4), "2.1 to 3.4 s");
+    }
 
     #[test]
     fn tick_step_and_decision_span_math() {

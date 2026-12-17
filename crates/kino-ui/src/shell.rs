@@ -819,6 +819,7 @@ impl KinoWorkspaceView {
                     self.state.voice.active_render = None;
                     self.state.status_flash = Some(message);
                 }
+                LiveEvent::RenderDone(card) => self.show_render_done(card, cx),
                 LiveEvent::ErrorFlash(msg) => {
                     self.state.status_flash = Some(msg);
                 }
@@ -1032,6 +1033,77 @@ impl KinoWorkspaceView {
         {
             sound.pause();
         }
+        self.tell_now_playing();
+    }
+
+    /// Shows the open video in the macOS Now Playing panel (name, length, place, playing or
+    /// paused). macOS is told only when one of those changed, never every frame.
+    fn tell_now_playing(&self) {
+        let project = &self.state.project;
+        let info = (project.id != "untitled").then(|| kino_platform::NowPlaying {
+            title: project.title.clone(),
+            duration_secs: project.duration_secs,
+            elapsed_secs: self.state.playhead_secs,
+            playing: self.state.playing,
+        });
+        kino_platform::set_now_playing(info);
+    }
+
+    /// A media key (play, pause, play/pause) from the keyboard or headphones.
+    pub fn handle_media_key(
+        &mut self,
+        action: kino_platform::MediaKeyAction,
+        cx: &mut Context<Self>,
+    ) {
+        let play = match action {
+            kino_platform::MediaKeyAction::Play => true,
+            kino_platform::MediaKeyAction::Pause => false,
+            kino_platform::MediaKeyAction::Toggle => !self.state.playing,
+        };
+        if play != self.state.playing {
+            self.handle_stage_event(StageEvent::TogglePlay, cx);
+        }
+    }
+
+    /// Open or Show in Finder on the done card; the card goes away.
+    fn use_done_render(
+        &mut self,
+        open: fn(&std::path::Path) -> Result<(), kino_platform::PlatformError>,
+    ) {
+        if let Some(card) = self.state.render_done.take()
+            && let Err(e) = open(std::path::Path::new(&card.path))
+        {
+            self.state.status_flash = Some(format!("Could not open the render: {e}"));
+        }
+    }
+
+    /// The card of a finished render: opens the file when "Open when done" was ticked, and puts
+    /// itself away after 12 s.
+    fn show_render_done(&mut self, card: crate::state::RenderDoneCard, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.state.render_open_when_done)
+            && let Err(e) = kino_platform::open_file(std::path::Path::new(&card.path))
+        {
+            self.state.status_flash = Some(format!("Could not open the render: {e}"));
+        }
+        let path = card.path.clone();
+        self.state.render_done = Some(card);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(12))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view
+                    .state
+                    .render_done
+                    .as_ref()
+                    .is_some_and(|c| c.path == path)
+                {
+                    view.state.render_done = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// The playhead's next place while the video plays. The sound's clock leads when there is
@@ -1083,6 +1155,7 @@ impl KinoWorkspaceView {
             self.end_playback();
             return;
         }
+        self.tell_now_playing();
         if self.playback_task.is_some() {
             return;
         }
@@ -1822,7 +1895,15 @@ impl KinoWorkspaceView {
         self.chat_draft.clear();
         self.state.chat_tools.clear();
         self.close_tools(true);
-        let frame_time = self.comment_on_frame.then_some(self.state.playhead_secs);
+        // A pointed range makes the note about that stretch ("from 2.1 to 3.4 s").
+        let range = self
+            .comment_on_frame
+            .then(|| self.state.pointed_range.take())
+            .flatten();
+        let frame_time = match range {
+            Some((start, _)) => Some(start),
+            None => self.comment_on_frame.then_some(self.state.playhead_secs),
+        };
         let next_id = self.state.chat_messages.len() + 1;
         self.state.chat_messages.push(ChatMessage {
             id: format!("msg-local-{next_id}"),
@@ -1836,7 +1917,12 @@ impl KinoWorkspaceView {
         });
         self.state.voice.working = true;
         self.state.voice.headline = "Working on your note...".to_string();
-        self.send_bridge_cmd(UiCommand::SendChat { text, frame_time });
+        match range {
+            Some((start, end)) => {
+                self.send_bridge_cmd(UiCommand::SendRangeNote { text, start, end })
+            }
+            None => self.send_bridge_cmd(UiCommand::SendChat { text, frame_time }),
+        }
     }
 
     /// Opens the tool browser over the chat box. Tools go on a note about a video, so on Home
@@ -2418,6 +2504,20 @@ impl KinoWorkspaceView {
             TimelineEvent::MarkSeen => {
                 crate::turn_review::mark_seen(&mut self.state);
             }
+            TimelineEvent::PointRange(start, end) => {
+                self.state.pointed_range = Some((start, end));
+            }
+            TimelineEvent::ClearRange => self.state.pointed_range = None,
+            TimelineEvent::NoteRange => {
+                // The note box opens on the pointed range, as a note on a frame does.
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Chat;
+                self.state.chat_notes_only = true;
+                self.comment_on_frame = true;
+                self.active_field = ActiveTextField::ChatComposer;
+                self.pending_focus_window = true;
+            }
         }
     }
 
@@ -2489,7 +2589,14 @@ impl KinoWorkspaceView {
                 self.state.voice.active_render = None;
                 self.state.status_flash = Some("Render canceled.".to_string());
                 self.send_bridge_cmd(UiCommand::CancelRender);
+                self.state.render_open_when_done = false;
             }
+            StageEvent::ToggleOpenWhenDone => {
+                self.state.render_open_when_done = !self.state.render_open_when_done;
+            }
+            StageEvent::OpenDoneRender => self.use_done_render(kino_platform::open_file),
+            StageEvent::RevealDoneRender => self.use_done_render(kino_platform::reveal_in_finder),
+            StageEvent::DismissRenderDone => self.state.render_done = None,
             StageEvent::ReleaseHold => {
                 self.state.held = false;
                 self.send_bridge_cmd(UiCommand::ToggleHold { held: false });

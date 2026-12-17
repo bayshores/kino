@@ -595,6 +595,34 @@ pub fn reveal_in_finder(path: &Path) -> Result<(), PlatformError> {
     }
 }
 
+/// Opens a file kino wrote (a finished render) in the app macOS picks for it.
+///
+/// Refuses when `KINO_NO_OUTSIDE=1` is set or when `path` does not exist.
+pub fn open_file(path: &Path) -> Result<(), PlatformError> {
+    if is_outside_blocked() {
+        return Err(PlatformError::NotAllowed(
+            "kino runs with KINO_NO_OUTSIDE=1, so nothing opens outside the app.".into(),
+        ));
+    }
+    if !path.is_file() {
+        return Err(PlatformError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("file does not exist: {}", path.display()),
+        )));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        macos::open_file(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(PlatformError::Unavailable(
+            "opening files is only available on macOS.".into(),
+        ))
+    }
+}
+
 /// Writes the private `0o700` `.command` script that runs the allowlisted sign-in command for
 /// `kind` in Terminal.app (`desktop/agent-connect.mjs`).
 pub fn write_agent_sign_in_script(
@@ -783,6 +811,20 @@ mod macos {
         let workspace = NSWorkspace::sharedWorkspace();
         workspace.activateFileViewerSelectingURLs(&urls);
         Ok(())
+    }
+
+    pub(super) fn open_file(path: &Path) -> Result<(), PlatformError> {
+        let path_str = path
+            .to_str()
+            .ok_or_else(|| PlatformError::Platform("path is not valid UTF-8".into()))?;
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path_str));
+        if NSWorkspace::sharedWorkspace().openURL(&url) {
+            Ok(())
+        } else {
+            Err(PlatformError::Platform(format!(
+                "NSWorkspace could not open {path_str}"
+            )))
+        }
     }
 
     pub(super) fn supports_liquid_glass() -> bool {

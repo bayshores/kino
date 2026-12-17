@@ -94,6 +94,12 @@ pub enum UiCommand {
         text: String,
         frame_time: Option<f64>,
     },
+    /// A note about the stretch of time the person pointed at on the timeline.
+    SendRangeNote {
+        text: String,
+        start: f64,
+        end: f64,
+    },
     StopAgent,
     UndoLastEdit,
     /// Take back one turn the person reviewed, newest or older (`history` undo of that turn).
@@ -237,6 +243,8 @@ impl NoteActionKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceSyncPayload {
     pub projects: Vec<ProjectMeta>,
+    /// Folder names in the order agents made them.
+    pub folders: Vec<String>,
     pub active_project: Option<ProjectMeta>,
     pub layers: Vec<TimelineLayer>,
     pub scenes: Vec<SceneSummary>,
@@ -296,6 +304,7 @@ impl WorkspaceSyncPayload {
     /// local UI navigation state unless a project opened, closed, or entered a decision gate.
     pub fn apply_to(&self, state: &mut AppState) {
         state.projects = self.projects.clone();
+        state.folders = self.folders.clone();
         state.held = self.held;
         state.recording = self.recording_secs.is_some();
         state.recording_elapsed_secs = self.recording_secs.unwrap_or(0);
@@ -446,6 +455,7 @@ impl WorkspaceSyncPayload {
                 updated_label: String::new(),
                 aspect_label: "16:9 1080p".to_string(),
                 trashed: false,
+                folder: None,
             };
             state.layers.clear();
             state.scenes.clear();
@@ -489,6 +499,8 @@ pub enum LiveEvent {
         path: Option<String>,
         message: String,
     },
+    /// A render wrote its file: the card with open, show in Finder, size and length.
+    RenderDone(crate::state::RenderDoneCard),
     ErrorFlash(String),
     /// The updater moved on (a check ended, a download percent, an error).
     UpdateChanged(AppUpdaterState),
@@ -957,6 +969,7 @@ pub fn build_clean_empty_state(
             updated_label: String::new(),
             aspect_label: "16:9 1080p".to_string(),
             trashed: false,
+            folder: None,
         },
         brief_summary: String::new(),
         plan_steps: Vec::new(),
@@ -1008,6 +1021,10 @@ pub fn build_clean_empty_state(
         followed_rev: 0,
         looked_times: Vec::new(),
         projects: Vec::new(),
+        folders: Vec::new(),
+        render_open_when_done: false,
+        render_done: None,
+        pointed_range: None,
         projects_filter: ProjectsFilter::Mine,
         projects_query: String::new(),
         selected_project_index: 0,
@@ -1070,6 +1087,7 @@ pub fn project_meta_for_scene(doc: &Document, rev: u64, scene_index: usize) -> P
         updated_label: "Just now".to_string(),
         aspect_label,
         trashed: false,
+        folder: None,
     }
 }
 
@@ -1524,7 +1542,23 @@ fn forward_render_event(
                 Some(p) => format!("Render finished: {p}"),
                 None => "Render finished.".to_string(),
             };
-            push_event(queue, notify, LiveEvent::RenderFinished { path, message });
+            push_event(
+                queue,
+                notify,
+                LiveEvent::RenderFinished {
+                    path: path.clone(),
+                    message,
+                },
+            );
+            if let Some(path) = path {
+                let bytes = event.get("bytes").and_then(Value::as_u64);
+                let secs = event.get("durationSecs").and_then(Value::as_f64);
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::RenderDone(crate::state::RenderDoneCard::new(path, bytes, secs)),
+                );
+            }
         }
         "render_failed" => {
             let err = event
@@ -1649,7 +1683,9 @@ async fn handle_ui_command(
                                 desktop_caller(Some(pid.clone())),
                             )
                             .await;
-                        match send_chat_message_live(service, rt, &pid, &full_prompt, None).await {
+                        match send_chat_message_live(service, rt, &pid, &full_prompt, None, None)
+                            .await
+                        {
                             Ok(note) => {
                                 flash = format!("Created \"{title}\". {note}");
                             }
@@ -1827,7 +1863,14 @@ async fn handle_ui_command(
             }
         }
 
-        UiCommand::SendChat { text, frame_time } => {
+        UiCommand::SendChat { .. } | UiCommand::SendRangeNote { .. } => {
+            let (text, frame_time, range) = match cmd {
+                UiCommand::SendRangeNote { text, start, end } => {
+                    (text, Some(start), Some((start, end)))
+                }
+                UiCommand::SendChat { text, frame_time } => (text, frame_time, None),
+                _ => return,
+            };
             let trimmed = text.trim();
             if trimmed.is_empty() {
                 return;
@@ -1842,7 +1885,7 @@ async fn handle_ui_command(
                 );
                 return;
             };
-            match send_chat_message_live(service, rt, &pid, trimmed, frame_time).await {
+            match send_chat_message_live(service, rt, &pid, trimmed, frame_time, range).await {
                 Ok(flash) => {
                     bridge_state.mark_storage_dirty();
                     emit_full_sync(service, bridge_state, queue, notify).await;
@@ -2681,21 +2724,28 @@ async fn send_chat_message_live(
     project_id: &str,
     text: &str,
     frame_time: Option<f64>,
+    range: Option<(f64, f64)>,
 ) -> Result<String, String> {
+    // A pointed range starts where the note's time is.
+    let frame_time = range.map(|(start, _)| start).or(frame_time);
     // 1. If pinned to a frame timestamp, persist as a real frame-pinned note + store comment.
     let mut note_id: Option<String> = None;
     if let Some(t) = frame_time {
+        let mut note = json!({
+            "action": "add",
+            "project": project_id,
+            "text": text,
+            "time": t,
+            "author": "You",
+            "comment": true,
+        });
+        if let Some((start, end)) = range {
+            note["range"] = json!([start, end]);
+        }
         let added = service
             .call(
                 ToolVerb::Notes,
-                json!({
-                    "action": "add",
-                    "project": project_id,
-                    "text": text,
-                    "time": t,
-                    "author": "You",
-                    "comment": true,
-                }),
+                note,
                 desktop_caller(Some(project_id.to_string())),
             )
             .await
@@ -2721,10 +2771,10 @@ async fn send_chat_message_live(
         Err(err) => return Err(format!("Could not load chat thread: {err}")),
     };
 
-    let display_text = if let Some(t) = frame_time {
-        format!("[{}] {}", format_short_time(t), text)
-    } else {
-        text.to_string()
+    let display_text = match (range, frame_time) {
+        (Some((start, end)), _) => format!("[from {start:.1} to {end:.1} s] {text}"),
+        (None, Some(t)) => format!("[{}] {}", format_short_time(t), text),
+        (None, None) => text.to_string(),
     };
     service
         .chat()
@@ -2742,6 +2792,7 @@ async fn send_chat_message_live(
                 "from": "You",
                 "text": display_text,
                 "time": frame_time,
+                "range": range.map(|(start, end)| json!([start, end])),
                 "noteId": note_id,
             }));
         })
@@ -3049,6 +3100,12 @@ async fn build_workspace_snapshot_inner(
         .list_trashed_projects()
         .await
         .unwrap_or_default();
+    // Folder names, so the Projects screen groups videos the way agents filed them.
+    let folders = service.store().list_folders().await.unwrap_or_default();
+    let folder_name = |id: &Option<String>| -> Option<String> {
+        let id = id.as_deref()?;
+        folders.iter().find(|f| f.id == id).map(|f| f.name.clone())
+    };
 
     let mut projects: Vec<ProjectMeta> =
         Vec::with_capacity(active_summaries.len() + trashed_summaries.len());
@@ -3064,6 +3121,7 @@ async fn build_workspace_snapshot_inner(
             updated_label: friendly_updated_label(&summary.updated_at, now_epoch_ms() / 1000),
             aspect_label: "16:9 1080p".to_string(),
             trashed: false,
+            folder: folder_name(&summary.folder_id),
         };
         if let Some(cached) = bridge_state.get_cached_project_dims(&summary.id, summary.revision) {
             meta.width = cached.width;
@@ -3106,6 +3164,7 @@ async fn build_workspace_snapshot_inner(
             updated_label: friendly_updated_label(&summary.updated_at, now_epoch_ms() / 1000),
             aspect_label: "16:9 1080p".to_string(),
             trashed: true,
+            folder: folder_name(&summary.folder_id),
         });
     }
 
@@ -3376,6 +3435,7 @@ async fn build_workspace_snapshot_inner(
 
     let payload = WorkspaceSyncPayload {
         projects,
+        folders: folders.into_iter().map(|f| f.name).collect(),
         active_project,
         layers,
         scenes,
@@ -5771,6 +5831,7 @@ mod tests {
 
         let payload = WorkspaceSyncPayload {
             projects: state.projects.clone(),
+            folders: Vec::new(),
             active_project: Some(state.project.clone()),
             layers: fresh_layers,
             scenes: state.scenes.clone(),

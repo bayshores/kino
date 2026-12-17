@@ -23,8 +23,8 @@ use crate::decision::render_decision_with_focus;
 use crate::new_video::render_new_video_with_motion;
 use crate::reference::render_reference;
 use crate::state::{
-    AppState, NewVideoPopover, ReactionKind, StageMode, TogglePlay, UndoTurn, format_short_time,
-    format_timecode,
+    AppState, NewVideoPopover, ReactionKind, RenderDoneCard, StageMode, TogglePlay, UndoTurn,
+    format_short_time, format_timecode,
 };
 use crate::storyboard::render_storyboard_with_draft;
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
@@ -99,6 +99,14 @@ pub enum StageEvent {
     FocusStoryboardNote,
     /// The scene chip: show the next scene, wrapping around (`}`).
     NextScene,
+    /// "Open when done" on the running render.
+    ToggleOpenWhenDone,
+    /// The done card: open the finished file.
+    OpenDoneRender,
+    /// The done card: show the finished file in Finder.
+    RevealDoneRender,
+    /// The done card: put it away.
+    DismissRenderDone,
 }
 
 /// Optional callback invoked when the user clicks a control in the Morphing Stage.
@@ -710,23 +718,47 @@ fn render_video_canvas(
             state, theme, fonts, frame_w, frame_h,
         ));
     }
-    let dock = state
-        .voice
-        .active_render
-        .as_ref()
-        .map(|render| (render.format_label.clone(), render.progress_pct));
+    let dock = state.voice.active_render.as_ref().map(|render| {
+        (
+            render.format_label.clone(),
+            render.progress_pct,
+            state.render_open_when_done,
+        )
+    });
     let (dock_theme, dock_fonts) = (*theme, fonts.clone());
     let dock_cb = options.on_event.clone();
     frame = frame.child(crate::motion::presence_keep(
         "stage-render-dock",
         dock,
-        move |(label, pct), t| {
-            render_stage_render_dock(&label, pct, &dock_theme, &dock_fonts, dock_cb.as_ref())
+        move |(label, pct, open_when_done), t| {
+            render_stage_render_dock(
+                &label,
+                pct,
+                open_when_done,
+                &dock_theme,
+                &dock_fonts,
+                dock_cb.as_ref(),
+            )
+            .when(t < 1.0, |el| el.opacity(t))
+        },
+    ));
+    // The finished render's card takes the dock's place once the dock is gone.
+    let done = state
+        .render_done
+        .clone()
+        .filter(|_| state.voice.active_render.is_none());
+    let (done_theme, done_fonts) = (*theme, fonts.clone());
+    let done_cb = options.on_event.clone();
+    frame = frame.child(crate::motion::presence_keep(
+        "stage-render-done",
+        done,
+        move |card, t| {
+            render_stage_render_done(&card, &done_theme, &done_fonts, done_cb.as_ref())
                 .when(t < 1.0, |el| el.opacity(t))
         },
     ));
     if state.scenes.len() > 1 {
-        let below_dock = state.voice.active_render.is_some();
+        let below_dock = state.voice.active_render.is_some() || state.render_done.is_some();
         frame = frame.child(render_scene_chip(
             state,
             below_dock,
@@ -986,12 +1018,14 @@ fn render_pinned_notes_overlay(
 fn render_stage_render_dock(
     label: &str,
     pct: u8,
+    open_when_done: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
 ) -> Div {
     let cancel_cb = on_event.cloned();
     let open_cb = on_event.cloned();
+    let toggle_cb = on_event.cloned();
     let pct_clamped = pct.min(100);
     liquid_glass_sheet(theme, 16.0)
         .absolute()
@@ -1051,6 +1085,26 @@ fn render_stage_render_dock(
                 ),
         )
         .child(
+            compact_button(
+                "stage-render-dock-open-when-done",
+                "Open when done",
+                open_when_done,
+                theme,
+            )
+            .role(gpui::Role::Switch)
+            .aria_label("Open when done")
+            .aria_toggled(if open_when_done {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .on_click(move |_ev, _window, _cx| {
+                if let Some(h) = &toggle_cb {
+                    h(StageEvent::ToggleOpenWhenDone);
+                }
+            }),
+        )
+        .child(
             compact_button("stage-render-dock-cancel", "Cancel", false, theme).on_click(
                 move |_ev, _window, _cx| {
                     if let Some(h) = &cancel_cb {
@@ -1058,6 +1112,106 @@ fn render_stage_render_dock(
                     }
                 },
             ),
+        )
+}
+
+/// The card a finished render leaves at the top right: the file's name, its length and size as
+/// chips, Open, Show in Finder and a close mark.
+fn render_stage_render_done(
+    card: &RenderDoneCard,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: Option<&StageEventHandler>,
+) -> gpui::Stateful<Div> {
+    let open_cb = on_event.cloned();
+    let reveal_cb = on_event.cloned();
+    let dismiss_cb = on_event.cloned();
+    let fact = |words: &str| {
+        div()
+            .px(px(7.0))
+            .py(px(2.0))
+            .rounded(px(999.0))
+            .bg(theme.bg2)
+            .text_size(px(11.0))
+            .text_color(theme.fg1)
+            .whitespace_nowrap()
+            .child(words.to_string())
+    };
+    let mut facts = div().flex().flex_row().gap(px(6.0));
+    for words in [&card.length_label, &card.size_label] {
+        if !words.is_empty() {
+            facts = facts.child(fact(words));
+        }
+    }
+    let spoken = [card.file_name(), &card.length_label, &card.size_label]
+        .iter()
+        .filter(|w| !w.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    liquid_glass_sheet(theme, 16.0)
+        .id("stage-render-done")
+        .role(gpui::Role::Status)
+        .aria_label(format!("Render done: {spoken}"))
+        .absolute()
+        .right(px(14.0))
+        .top(px(14.0))
+        .px(px(12.0))
+        .py(px(10.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .max_w(px(220.0))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.fg0)
+                        .child(card.file_name().to_string()),
+                )
+                .child(facts),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(8.0))
+                .child(
+                    compact_button("stage-render-done-open", "Open", true, theme)
+                        .aria_label(format!("Open {}", card.file_name()))
+                        .on_click(move |_ev, _window, _cx| {
+                            if let Some(h) = &open_cb {
+                                h(StageEvent::OpenDoneRender);
+                            }
+                        }),
+                )
+                .child(
+                    compact_button("stage-render-done-reveal", "Show in Finder", false, theme)
+                        .on_click(move |_ev, _window, _cx| {
+                            if let Some(h) = &reveal_cb {
+                                h(StageEvent::RevealDoneRender);
+                            }
+                        }),
+                )
+                .child(
+                    compact_button("stage-render-done-dismiss", "Close", false, theme).on_click(
+                        move |_ev, _window, _cx| {
+                            if let Some(h) = &dismiss_cb {
+                                h(StageEvent::DismissRenderDone);
+                            }
+                        },
+                    ),
+                ),
         )
 }
 

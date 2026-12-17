@@ -682,10 +682,27 @@ where
     } else {
         let mut grid = div().w_full().flex().flex_col().gap(px(card_gap));
         let mut card_index = 0usize;
-        for (row_index, chunk) in visible.chunks(cols).enumerate() {
-            let row_top = row_index as f32 * row_h;
+        // Videos of one folder sit together under its name (one job, several videos); the
+        // Trash stays one list.
+        let sections = if showing_trash {
+            vec![(None, visible.clone())]
+        } else {
+            folder_sections(&visible, &state.folders)
+        };
+        let mut row_top = 0.0f32;
+        let rows = sections.iter().flat_map(|(folder, videos)| {
+            videos.chunks(cols).enumerate().map(move |(at, chunk)| {
+                ((at == 0).then_some(*folder).flatten(), videos.len(), chunk)
+            })
+        });
+        for (folder, folder_count, chunk) in rows {
+            if let Some(name) = folder {
+                grid = grid.child(render_folder_header(name, folder_count, theme, fonts));
+                row_top += FOLDER_HEADER_H + card_gap;
+            }
             let on_screen =
                 row_top + row_h * 2.0 >= scroll_top && row_top <= scroll_top + view_h + row_h;
+            row_top += row_h;
             let mut row = div()
                 .w_full()
                 .flex()
@@ -742,6 +759,74 @@ where
                 .px(px(gutter))
                 .pb(px(28.0))
                 .child(body),
+        )
+}
+
+/// Height of the name line over a folder's videos.
+const FOLDER_HEADER_H: f32 = 28.0;
+
+/// The videos in the order the page shows them: those in no folder first, then each folder's
+/// videos together, folders in the order agents made them (a folder with no video here is left
+/// out). Each section is (folder name or none, its videos).
+pub fn folder_sections<'a>(
+    videos: &[&'a ProjectMeta],
+    folders: &'a [String],
+) -> Vec<(Option<&'a str>, Vec<&'a ProjectMeta>)> {
+    let filed = |p: &&ProjectMeta| p.folder.as_ref().is_some_and(|f| folders.contains(f));
+    let mut sections = vec![(None, videos.iter().copied().filter(|p| !filed(p)).collect())];
+    for name in folders {
+        let inside: Vec<&ProjectMeta> = videos
+            .iter()
+            .copied()
+            .filter(|p| p.folder.as_deref() == Some(name.as_str()))
+            .collect();
+        if !inside.is_empty() {
+            sections.push((Some(name.as_str()), inside));
+        }
+    }
+    sections.retain(|(folder, inside)| folder.is_some() || !inside.is_empty());
+    sections
+}
+
+fn render_folder_header(
+    name: &str,
+    count: usize,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+) -> impl IntoElement {
+    let label: String = name.chars().take(60).collect();
+    let count_label = if count == 1 {
+        "1 video".to_string()
+    } else {
+        format!("{count} videos")
+    };
+    div()
+        .id(SharedString::from(format!("projects-folder-{name}")))
+        .role(gpui::Role::Heading)
+        .aria_label(format!("{label}, {count_label}"))
+        .h(px(FOLDER_HEADER_H))
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_end()
+        .gap(px(10.0))
+        .child(
+            div()
+                .font_family(fonts.display.clone())
+                .text_size(px(16.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.fg0)
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .overflow_hidden()
+                .child(label),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(theme.fg2)
+                .whitespace_nowrap()
+                .child(count_label),
         )
 }
 
@@ -1378,6 +1463,33 @@ fn render_card_body(card: CardBody) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn videos_in_folders_sit_under_the_folder_and_loose_ones_come_first() {
+        let video = |id: &str, folder: Option<&str>| ProjectMeta {
+            id: id.to_string(),
+            folder: folder.map(str::to_string),
+            ..ProjectMeta::default()
+        };
+        let all = [
+            video("a", Some("Ads")),
+            video("b", None),
+            video("c", Some("Ads")),
+            video("d", Some("Gone")),
+        ];
+        let refs: Vec<&ProjectMeta> = all.iter().collect();
+        let folders = vec!["Ads".to_string(), "Empty".to_string()];
+        let sections = folder_sections(&refs, &folders);
+        let ids: Vec<(Option<&str>, Vec<&str>)> = sections
+            .iter()
+            .map(|(f, v)| (*f, v.iter().map(|p| p.id.as_str()).collect()))
+            .collect();
+        // A folder that is no longer listed keeps its video loose; an empty folder shows nothing.
+        assert_eq!(
+            ids,
+            vec![(None, vec!["b", "d"]), (Some("Ads"), vec!["a", "c"])]
+        );
+    }
 
     #[test]
     fn poster_memory_keeps_a_limited_number_of_videos() {

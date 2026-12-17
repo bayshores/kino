@@ -9,6 +9,7 @@ use thiserror::Error;
 pub mod a11y;
 pub mod fonts;
 pub mod helpers;
+pub mod media_keys;
 pub mod notify;
 pub mod script_host;
 pub mod shell;
@@ -57,6 +58,9 @@ pub use helpers::{
     HelperKind, HelperStaleness, MeasureHelper, MeasureJobs, RecorderHelper, VoiceHelper,
     compute_file_sha256,
 };
+pub use media_keys::{
+    MediaKeyAction, NowPlaying, disable_media_keys, set_now_playing, start_media_keys,
+};
 pub use script_host::{
     DrawFrameRequest, DrawFrameResult, MountScriptRequest, MountScriptResult, ScriptHost,
     ScriptHostConfig, WkWebViewScriptHost,
@@ -64,7 +68,7 @@ pub use script_host::{
 pub use shell::{
     AgentAppKind, DesktopLink, InstanceLock, ProjectLink, WindowSurfaceMaterial, desktop_link_url,
     format_dock_badge, is_allowed_external_url, is_outside_blocked, launch_agent_sign_in,
-    open_external_url, parse_desktop_link, resolve_window_material, reveal_in_finder,
+    open_external_url, open_file, parse_desktop_link, resolve_window_material, reveal_in_finder,
     set_dock_badge, supports_liquid_glass, write_agent_sign_in_script,
 };
 pub use updater::{

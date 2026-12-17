@@ -666,6 +666,9 @@ async fn action_queue(
                     "jobId": job_id_bg,
                     "projectId": project_id_bg,
                     "outputPath": artifact.output_path,
+                    // The file's size and length, for the card the app shows when it is done.
+                    "bytes": artifact.size_bytes,
+                    "durationSecs": artifact.duration_secs,
                 }));
             }
             Err(err) => {

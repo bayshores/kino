@@ -354,6 +354,76 @@ fn main() {
     let full_matrix = std::env::var_os("KINO_FULL_MATRIX").is_some();
     let extended_scenarios: Vec<(&str, AppState, u32, u32, ThemeMode)> = vec![
         (
+            // A running render with "Open when done" ticked.
+            "stage-render-open-when-done",
+            {
+                let mut s = AppState::demo_populated();
+                s.voice.active_render = Some(kino_ui::state::ActiveRender {
+                    format_label: "MP4 1080p".to_string(),
+                    progress_pct: 42,
+                    eta_label: "0:08".to_string(),
+                });
+                s.render_open_when_done = true;
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            // The card a finished render leaves: open, show in Finder, length and size.
+            "stage-render-done",
+            {
+                let mut s = AppState::demo_populated();
+                s.render_done = Some(kino_ui::state::RenderDoneCard::new(
+                    "/tmp/kino-no-such-render/launch-final.mp4".to_string(),
+                    Some(4_200_000),
+                    Some(12.0),
+                ));
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Light,
+        ),
+        (
+            // A range pointed at on the timeline, and the note box about it.
+            "timeline-pointed-range",
+            {
+                let mut s = AppState::demo_populated();
+                s.timeline_open = true;
+                s.pointed_range = Some((2.1, 3.4));
+                s.drawer_tab = DrawerTab::Chat;
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            // Videos an agent filed in a folder sit together under its name.
+            "screen-projects-folders",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Projects;
+                s.folders = vec!["Launch videos".to_string()];
+                let mut teaser = s.projects[0].clone();
+                teaser.id = "teaser".to_string();
+                teaser.title = "Teaser".to_string();
+                teaser.folder = Some("Launch videos".to_string());
+                s.projects.push(teaser);
+                let mut loose = s.projects[0].clone();
+                loose.id = "loose".to_string();
+                loose.title = "Loose cut".to_string();
+                s.projects.push(loose);
+                s.projects[0].folder = Some("Launch videos".to_string());
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Light,
+        ),
+        (
             "settings-agents",
             {
                 let mut s = AppState::demo_populated();

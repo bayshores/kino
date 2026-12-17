@@ -106,6 +106,7 @@ fn run_cli(args: &[String]) {
 
 fn run_snapshot(opts: SnapshotOptions) {
     kino_platform::notify::disable_notifications();
+    kino_platform::disable_media_keys();
     if let Some(script_path) = &opts.drive {
         return run_drive(&opts, script_path);
     }
@@ -568,6 +569,26 @@ fn run_desktop(opts: DesktopOptions) {
         };
         let opened = open_workspace_window(cx, &launch);
         cx.set_global(launch.clone());
+
+        // The keyboard's play/pause keys reach the open window; Now Playing names its video.
+        let (key_tx, mut key_rx) =
+            tokio::sync::mpsc::unbounded_channel::<kino_platform::MediaKeyAction>();
+        if kino_platform::start_media_keys(move |action| {
+            let _ = key_tx.send(action);
+        }) {
+            cx.spawn(async move |cx| {
+                while let Some(action) = key_rx.recv().await {
+                    if let Some(window_handle) = cx.update(workspace_window) {
+                        cx.update(|cx| {
+                            let _ = window_handle.update(cx, |view, _window, cx| {
+                                view.handle_media_key(action, cx);
+                            });
+                        });
+                    }
+                }
+            })
+            .detach();
+        }
 
         let incoming_links_rx = link_rx.lock().ok().and_then(|mut slot| slot.take());
         cx.spawn(async move |cx| {

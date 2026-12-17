@@ -677,6 +677,9 @@ pub struct ProjectMeta {
     pub updated_label: String,
     pub aspect_label: String,
     pub trashed: bool,
+    /// The folder the video sits in on the Projects screen (its name), set by agents.
+    #[serde(default)]
+    pub folder: Option<String>,
 }
 
 impl Default for ProjectMeta {
@@ -692,6 +695,7 @@ impl Default for ProjectMeta {
             updated_label: "Just now".to_string(),
             aspect_label: "16:9 1080p".to_string(),
             trashed: false,
+            folder: None,
         }
     }
 }
@@ -745,6 +749,52 @@ pub struct ActiveRender {
     pub format_label: String,
     pub progress_pct: u8,
     pub eta_label: String,
+}
+
+/// The card a finished render leaves on the stage: open the file, show it in Finder, its size
+/// and its length.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RenderDoneCard {
+    pub path: String,
+    /// "4.2 MB"; empty when the size is unknown.
+    pub size_label: String,
+    /// "0:12"; empty when the length is unknown.
+    pub length_label: String,
+}
+
+impl RenderDoneCard {
+    pub fn new(path: String, bytes: Option<u64>, duration_secs: Option<f64>) -> Self {
+        let bytes = bytes.or_else(|| std::fs::metadata(&path).ok().map(|m| m.len()));
+        Self {
+            size_label: bytes.map(format_file_size).unwrap_or_default(),
+            length_label: duration_secs
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .map(format_short_time)
+                .unwrap_or_default(),
+            path,
+        }
+    }
+
+    /// The file's name, shown on the card.
+    pub fn file_name(&self) -> &str {
+        std::path::Path::new(&self.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&self.path)
+    }
+}
+
+/// "812 KB", "4.2 MB", "1.3 GB".
+pub fn format_file_size(bytes: u64) -> String {
+    const KB: f64 = 1000.0;
+    let b = bytes as f64;
+    if b < KB * KB {
+        format!("{} KB", (b / KB).round().max(1.0) as u64)
+    } else if b < KB * KB * KB {
+        format!("{:.1} MB", b / (KB * KB))
+    } else {
+        format!("{:.1} GB", b / (KB * KB * KB))
+    }
 }
 
 /// Collapsible step summary rendered inside an agent `Chat` message.
@@ -1210,6 +1260,19 @@ pub struct AppState {
 
     // Secondary screens & overlays parity state
     pub projects: Vec<ProjectMeta>,
+    /// Folder names in the order agents made them; videos in one folder sit together.
+    #[serde(default)]
+    pub folders: Vec<String>,
+    /// "Open when done" is ticked on the running render: its file opens when it finishes.
+    #[serde(default)]
+    pub render_open_when_done: bool,
+    /// The card of the render that just finished (hides itself after a while).
+    #[serde(default)]
+    pub render_done: Option<RenderDoneCard>,
+    /// The time range the person pointed at on the timeline (start, end seconds); a note sent
+    /// while it is up is about that range.
+    #[serde(default)]
+    pub pointed_range: Option<(f64, f64)>,
     pub projects_filter: ProjectsFilter,
     pub projects_query: String,
     pub selected_project_index: usize,
@@ -1297,6 +1360,7 @@ impl AppState {
             updated_label: "Just now".to_string(),
             aspect_label: "16:9 1080p".to_string(),
             trashed: false,
+            folder: None,
         };
 
         Self {
@@ -1373,6 +1437,10 @@ impl AppState {
             followed_rev: 0,
             looked_times: Vec::new(),
             projects: vec![project],
+            folders: Vec::new(),
+            render_open_when_done: false,
+            render_done: None,
+            pointed_range: None,
             projects_filter: ProjectsFilter::Mine,
             projects_query: String::new(),
             selected_project_index: 0,
@@ -1403,6 +1471,7 @@ impl AppState {
             updated_label: "2 min ago".to_string(),
             aspect_label: "16:9 1080p".to_string(),
             trashed: false,
+            folder: None,
         };
 
         let mut state = Self::demo_empty_1s();
@@ -1692,6 +1761,7 @@ impl AppState {
                 updated_label: "Yesterday".to_string(),
                 aspect_label: "16:9 1080p".to_string(),
                 trashed: false,
+                folder: None,
             },
             ProjectMeta {
                 id: "vertical-cut".to_string(),
@@ -1704,6 +1774,7 @@ impl AppState {
                 updated_label: "3 days ago".to_string(),
                 aspect_label: "9:16 Vertical".to_string(),
                 trashed: false,
+                folder: None,
             },
         ];
         state.studio_references = vec![
@@ -1831,6 +1902,19 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finished_render_card_names_the_file_its_size_and_length() {
+        let card = RenderDoneCard::new("/x/launch-final.mp4".into(), Some(4_200_000), Some(72.0));
+        assert_eq!(card.file_name(), "launch-final.mp4");
+        assert_eq!(card.size_label, "4.2 MB");
+        assert_eq!(card.length_label, "1:12");
+        assert_eq!(format_file_size(812_000), "812 KB");
+        assert_eq!(format_file_size(1_300_000_000), "1.3 GB");
+        // A missing file and no length leave the chips empty rather than wrong.
+        let bare = RenderDoneCard::new("/no/such/kino-render.gif".into(), None, None);
+        assert!(bare.size_label.is_empty() && bare.length_label.is_empty());
+    }
 
     #[test]
     fn agent_labels_use_plain_names_and_crew_threshold() {

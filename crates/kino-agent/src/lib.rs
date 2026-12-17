@@ -751,6 +751,22 @@ mod tests {
         .expect("reply");
         let state = svc.agent_state().read(&pid).await.expect("state");
         assert_eq!(note_of(&state)["status"], "addressed");
+        // A note about a pointed range keeps [start, end] and starts at its time.
+        let ranged = notes(
+            json!({ "action": "add", "text": "Too slow here", "range": [2.1, 3.4] }),
+            you.clone(),
+        )
+        .await
+        .expect("range note");
+        assert_eq!(ranged.data["note"]["range"], json!([2.1, 3.4]));
+        assert_eq!(ranged.data["note"]["time"], json!(2.1));
+        assert!(ranged.text.contains("@2.1-3.4"), "{}", ranged.text);
+        let backwards = notes(
+            json!({ "action": "add", "text": "x", "range": [3.0, 1.0] }),
+            you.clone(),
+        )
+        .await;
+        assert!(backwards.is_err());
         notes(json!({ "action": "reopen", "id": "N1" }), you.clone())
             .await
             .expect("reopen");
@@ -2640,6 +2656,43 @@ done
             "{}",
             refused.text
         );
+    }
+
+    #[tokio::test]
+    async fn create_files_a_video_in_a_folder_by_name_and_makes_a_new_one() {
+        let ws = TempWorkspace::new("create-folder");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let ads = svc.store().create_folder("Ads").await.expect("folder");
+        let create = |id: &'static str, folder: &'static str| {
+            let svc = &svc;
+            let caller = caller.clone();
+            async move {
+                svc.call(
+                    ToolVerb::Project,
+                    json!({ "action": "create", "id": id, "folder": folder }),
+                    caller,
+                )
+                .await
+            }
+        };
+        // A known name (case ignored) files it there; the receipt names the folder.
+        let into_ads = create("ads-two", "ads").await.expect("create in Ads");
+        assert_eq!(into_ads.data["folderId"], json!(ads.id));
+        assert!(
+            into_ads.text.contains("in folder 'Ads'"),
+            "{}",
+            into_ads.text
+        );
+        // A new name makes the folder.
+        let fresh = create("loop-one", "Setup loops").await.expect("new folder");
+        let folders = svc.store().list_folders().await.expect("folders");
+        let made = folders
+            .iter()
+            .find(|f| f.name == "Setup loops")
+            .expect("made");
+        assert_eq!(fresh.data["folderId"], json!(made.id));
+        assert!(create("no-folder", "  ").await.is_err());
     }
 
     #[tokio::test]

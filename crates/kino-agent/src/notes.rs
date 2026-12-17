@@ -270,11 +270,15 @@ async fn action_add(
         .or_else(|| input.get("always"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let time = input
-        .get("time")
-        .or_else(|| input.get("at"))
-        .or_else(|| input.get("t"))
-        .and_then(Value::as_f64);
+    // range: the stretch of time the note is about ("from 2.1 to 3.4 s"); it starts at time.
+    let range = note_range(input.get("range"))?;
+    let time = range.map(|(start, _)| start).or_else(|| {
+        input
+            .get("time")
+            .or_else(|| input.get("at"))
+            .or_else(|| input.get("t"))
+            .and_then(Value::as_f64)
+    });
     let scene_id = input
         .get("scene")
         .or_else(|| input.get("sceneId"))
@@ -293,7 +297,7 @@ async fn action_add(
             let id = format!("N{}", state.next_note);
             state.next_note += 1;
             let now = Utc::now().to_rfc3339();
-            let item = json!({
+            let mut item = json!({
                 "id": id,
                 "status": "open",
                 "pinned": pinned,
@@ -308,6 +312,9 @@ async fn action_add(
                 "createdAt": now,
                 "updatedAt": now,
             });
+            if let Some((start, end)) = range {
+                item["range"] = json!([start, end]);
+            }
             state.notes.push(item.clone());
             if state.notes.len() > MAX_NOTES {
                 let drop_n = state.notes.len() - MAX_NOTES;
@@ -340,11 +347,41 @@ async fn action_add(
     )
     .await;
     let id = note.get("id").and_then(Value::as_str).unwrap_or("?");
+    let place = range
+        .map(|(start, end)| format!(" @{}-{}", trim_secs(start), trim_secs(end)))
+        .unwrap_or_default();
     Ok(ToolResponse::ok(
         json!({ "projectId": project_id, "note": note }),
-        format!("Added note {id}: \"{text}\""),
+        format!("Added note {id}{place}: \"{text}\""),
     )
     .with_events(vec![event]))
+}
+
+/// A note's `range`: [start, end] seconds, start before end.
+fn note_range(value: Option<&Value>) -> Result<Option<(f64, f64)>, AgentError> {
+    let Some(value) = value.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let pair = value.as_array().and_then(|items| match items.as_slice() {
+        [a, b] => Some((a.as_f64()?, b.as_f64()?)),
+        _ => None,
+    });
+    match pair {
+        Some((start, end))
+            if start.is_finite() && end.is_finite() && start >= 0.0 && end > start =>
+        {
+            Ok(Some((start, end)))
+        }
+        _ => Err(AgentError::InvalidInput(
+            "range is [start, end] in seconds, start before end.".to_string(),
+        )),
+    }
+}
+
+/// 2.1 stays 2.1, 3.0 reads 3.
+fn trim_secs(secs: f64) -> String {
+    let rounded = (secs * 100.0).round() / 100.0;
+    format!("{rounded}")
 }
 
 async fn action_reply(

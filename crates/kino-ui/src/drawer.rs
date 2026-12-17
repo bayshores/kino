@@ -1377,7 +1377,11 @@ fn render_chat_composer<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let frame_label = format_short_time(state.playhead_secs);
+    // A range pointed at on the timeline names the stretch the note is about.
+    let frame_label = match state.pointed_range {
+        Some((start, end)) if input.comment_on_frame => crate::timeline::range_label(start, end),
+        _ => format_short_time(state.playhead_secs),
+    };
     let on_focus = on_event.clone();
     let on_toggle_picker = on_event.clone();
     let on_comment = on_event.clone();
