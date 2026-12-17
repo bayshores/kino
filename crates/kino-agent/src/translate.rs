@@ -18,7 +18,8 @@ use uuid::Uuid;
 use crate::blocks_bridge::{BLOCK_OP_TYPES, is_block_op};
 use crate::doc_ops::DOC_OP_TYPES;
 use crate::op_fields::{
-    LAYER_PROPERTY_NAMES, layer_property_problem, not_in_app_message, op_field_problem,
+    LAYER_PROPERTY_NAMES, expand_outline_glow, layer_property_problem, not_in_app_message,
+    op_field_problem,
 };
 use crate::refs::{RefKind, RefResolver, closest};
 use crate::scene_ops::{self, SCENE_OP_TYPES, is_scene_op};
@@ -1139,6 +1140,37 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
     vec![Value::Object(obj)]
 }
 
+/// The font size of a named text layer, for shorthands that scale with it.
+fn layer_font_size(doc: &Document, resolver: &RefResolver, name: &str) -> Option<f64> {
+    let id = resolver
+        .resolve(name, RefKind::Layer)
+        .unwrap_or_else(|_| name.to_string());
+    doc.scenes
+        .iter()
+        .flat_map(|scene| scene.layers.iter())
+        .find(|layer| layer.id == id || layer.name == name)
+        .map(|layer| layer.font_size)
+}
+
+/// The size an outlineGlow on an update_layer scales for: the layer's own, else 100.
+fn outline_glow_size(doc: &Document, resolver: &RefResolver, obj: &Map<String, Value>) -> f64 {
+    ["layerId", "layer"]
+        .iter()
+        .filter_map(|key| obj.get(*key).and_then(Value::as_str))
+        .find_map(|name| layer_font_size(doc, resolver, name))
+        .unwrap_or(100.0)
+}
+
+/// The layer names an update_layers names.
+fn obj_layer_names(obj: &Map<String, Value>) -> Vec<String> {
+    ["layerIds", "layers"]
+        .iter()
+        .filter_map(|key| obj.get(*key).and_then(Value::as_array))
+        .flatten()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect()
+}
+
 /// Translate a list of ergonomic agent operations into canonical `kino_ops` (and block) operations.
 #[allow(clippy::result_large_err)]
 pub fn translate_operations(
@@ -1395,6 +1427,19 @@ pub fn translate_operations(
                     }
                 }
 
+                let glow_size = if op_type == "add_layer" {
+                    48.0
+                } else {
+                    outline_glow_size(doc, resolver, &obj)
+                };
+                if let Err(message) = expand_outline_glow(&mut props, glow_size) {
+                    return Err(unknown_properties_error(
+                        raw_idx,
+                        &op_type,
+                        message,
+                        Vec::new(),
+                    ));
+                }
                 fix_layer_properties(&mut props, &mut fixes);
                 if let Some((message, suggestions)) = layer_property_problem(&props) {
                     return Err(unknown_properties_error(
@@ -1427,9 +1472,24 @@ pub fn translate_operations(
             }
 
             // `update_layers` carries the same layer properties as `update_layer`.
+            let update_names = obj_layer_names(&obj);
             if op_type == "update_layers"
                 && let Some(Value::Object(props)) = obj.get_mut("properties")
             {
+                if props.contains_key("outlineGlow") {
+                    let size = update_names
+                        .iter()
+                        .find_map(|name| layer_font_size(doc, resolver, name))
+                        .unwrap_or(100.0);
+                    if let Err(message) = expand_outline_glow(props, size) {
+                        return Err(unknown_properties_error(
+                            raw_idx,
+                            &op_type,
+                            message,
+                            Vec::new(),
+                        ));
+                    }
+                }
                 fix_layer_properties(props, &mut fixes);
                 if let Some((message, suggestions)) = layer_property_problem(props) {
                     return Err(unknown_properties_error(

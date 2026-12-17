@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `library {topic:"moves"}` in the native app lists every move's fields, and with a name gives one move's fields and an example.
 - `render` in the native app writes caption files (`.srt`, `.vtt`) beside a video by default (`captions:false` leaves them out), a `.credits.json` of the found files it plays beside each picture or video file, and a `.credits.txt` to paste beside a final video.
 - In the native app, agents can save a text layer's animation as an effect (`effects save {name, sourceAnimation}`).
+- In the native app, `outlineGlow` gives text the hollow glowing look.
 - The native app shows macOS notifications when an agent needs you or a render fails.
 - In the native app, `mark_subject` keeps the agent's subject boxes on video layers.
 - In the native app, `frame` moves a 2D camera so a region of a layer fills the frame.

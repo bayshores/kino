@@ -1745,6 +1745,27 @@ done
             missing.text
         );
 
+        // outlineGlow on add_layer becomes plain fill, strokes and shadows at the text's 48 px.
+        let glowed = edit(
+            &pics,
+            json!([{ "op": "add_layer", "layerType": "text", "name": "Glow", "properties": { "text": "Hi", "outlineGlow": true } }]),
+        )
+        .await;
+        assert!(glowed.ok, "{}", glowed.text);
+        let glow_doc = doc_of(pics.clone()).await;
+        let glow = glow_doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Glow")
+            .expect("glow");
+        assert_eq!(
+            (
+                glow.strokes.as_ref().map(Vec::len),
+                glow.shadows.as_ref().map(Vec::len)
+            ),
+            (Some(1), Some(2))
+        );
+
         // A cue marks a moment; shift inserts a second there; a cue can follow a layer by name.
         let timeline = create_sample_project(&svc, "Timeline").await;
         let timed = edit(&timeline, json!([
