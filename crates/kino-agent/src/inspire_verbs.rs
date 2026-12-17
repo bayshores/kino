@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 use crate::AgentService;
 use crate::inspire::extract_ref_id;
 use crate::references::{
-    RefRecord, SEEN_KEPT, SavedRefs, SeenLabel, keep_moments, local_path, measure_file,
-    moments_left, numbers_line, onscreen_moments, put_saved, read_record, saved_refs, with_call,
+    RefRecord, SEEN_KEPT, SavedRefs, SeenLabel, keep_moments, local_path, moments_left,
+    numbers_line, onscreen_moments, put_saved, read_record, saved_refs, study_reference, with_call,
     write_record,
 };
 use crate::types::{AgentError, CallerContext, ToolResponse};
@@ -384,7 +384,7 @@ async fn build_next(
 
 /// `measure <ref>`: measures a reference again. A video on this Mac (its full path, or a saved
 /// reference made from one) is scanned again for its cuts and strips; a YouTube reference is
-/// refused, as this app does not download reference videos.
+/// studied again from its kept copy, downloaded again when the copy was deleted.
 async fn measure(
     svc: &AgentService,
     caller: &CallerContext,
@@ -405,29 +405,22 @@ async fn measure(
         })?,
     };
     let record = read_record(&data_dir, &id);
+    // A YouTube reference's kept copy is studied again; with none it is downloaded again.
     let file = local.or_else(|| {
         record
             .as_ref()
             .and_then(|r| r.file.as_deref())
             .map(std::path::PathBuf::from)
-            .filter(|path| path.is_file())
+            .filter(|path| path.is_file() && !id.starts_with("yt:"))
     });
-    let Some(file) = file else {
-        let why = match &record {
-            Some(r) if r.file.is_some() => "its video file is no longer on this Mac",
-            Some(_) => "this app does not download reference videos",
-            None => {
-                "it is not in kino's references and this app does not download reference videos"
-            }
-        };
-        return Err(AgentError::InvalidInput(format!(
-            "kino could not measure {id} again: {why}. library {{topic:\"inspire\", name:\"save <full path to a copy on this Mac>\", take:\"<what this edit takes>\"}} saves a local copy with its frames."
-        )));
+    let fresh = match study_reference(svc, &id, file).await {
+        Ok(fresh) => fresh,
+        Err(why) => {
+            return Err(AgentError::InvalidInput(format!(
+                "kino could not measure {id} again: {why}. library {{topic:\"inspire\", name:\"save <full path to a copy on this Mac>\", take:\"<what this edit takes>\"}} saves a local copy with its frames."
+            )));
+        }
     };
-    let (dir, rid) = (data_dir.clone(), id.clone());
-    let fresh = tokio::task::spawn_blocking(move || measure_file(&dir, &rid, &file))
-        .await
-        .map_err(|e| AgentError::Internal(format!("reference measure failed: {e}")))?;
     write_record(&data_dir, &fresh)?;
     if saved.saved.contains(&id) {
         svc.agent_state()

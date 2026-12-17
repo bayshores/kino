@@ -71,6 +71,7 @@ pub mod reach_ops;
 pub mod reactions;
 pub mod ready;
 pub mod recorder;
+mod ref_fetch;
 pub mod references;
 pub mod refs;
 pub mod render;
@@ -5177,6 +5178,90 @@ done
             Ok(None) | Err(AgentError::Render(_)) => {}
             Err(err) => panic!("list poster: {err}"),
         }
+    }
+
+    /// A YouTube reference is downloaded once with yt-dlp (here a stub that copies a local clip)
+    /// and studied like a file on this Mac: strips, then measure and borrow_rhythm work on it.
+    /// Without yt-dlp the save and measure say how to install it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_youtube_reference_is_downloaded_once_and_studied() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("yt-ref");
+        let stub = ws.dir.join("bin").join("yt-dlp");
+        let mut cfg = ServiceConfig::new(&ws.dir);
+        cfg.ytdlp = Some(stub.clone());
+        let svc = AgentService::open(cfg).expect("open AgentService");
+        let pid = create_sample_project(&svc, "Refs").await;
+        let call = async |verb, mut input: serde_json::Value| {
+            input["project"] = json!(pid);
+            svc.call(verb, input, CallerContext::for_channel("test"))
+                .await
+        };
+        let id = "yt:dQw4w9WgXcQ";
+        let take = "pacing: one hard cut at the middle";
+        let save = json!({ "topic": "inspire", "name": format!("save {id}"), "take": take });
+        let measure = json!({ "topic": "inspire", "name": format!("measure {id}") });
+        let borrow = json!({ "ops": [{ "op": "borrow_rhythm", "ref": id }] });
+        let missing = call(ToolVerb::Library, save.clone()).await.expect("save");
+        assert!(
+            missing.text.contains("(yt-dlp is not installed") && missing.data["strips"] == 0,
+            "{}",
+            missing.text
+        );
+        let refused = call(ToolVerb::Library, measure.clone()).await.unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("Install it (brew install yt-dlp)"),
+            "{refused}"
+        );
+        let unmeasured = call(ToolVerb::Edit, borrow.clone()).await.expect("edit");
+        assert!(
+            !unmeasured.ok && unmeasured.text.contains("name:\"measure yt:dQw4w9WgXcQ\"}"),
+            "{}",
+            unmeasured.text
+        );
+
+        let clip = ws.dir.join("two-shots.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg("color=c=red:s=320x180:d=0.9:r=24")
+            .args(["-f", "lavfi", "-i", "color=c=blue:s=320x180:d=0.9:r=24"])
+            .args(["-filter_complex", "[0][1]concat=n=2:v=1"])
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            return; // No ffmpeg on this machine.
+        }
+        let log = ws.dir.join("yt-dlp.log");
+        std::fs::create_dir_all(ws.dir.join("bin")).expect("bin");
+        let script = format!(
+            "#!/bin/sh\necho run >> '{}'\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = -o ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\ncp '{}' \"$(dirname \"$out\")/clip.mp4\"\n",
+            log.display(),
+            clip.display()
+        );
+        std::fs::write(&stub, script).expect("stub");
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let saved = call(ToolVerb::Library, save).await.expect("save");
+        assert!(saved.data["strips"].as_u64() >= Some(1), "{}", saved.text);
+        assert!(ws.dir.join("inspire/clips/dQw4w9WgXcQ.mp4").is_file());
+        let again = call(ToolVerb::Library, measure).await.expect("measure");
+        assert!(
+            again.text.starts_with("Measured yt:dQw4w9WgXcQ again: "),
+            "{}",
+            again.text
+        );
+        let runs = std::fs::read_to_string(&log).expect("log");
+        assert_eq!(runs.lines().count(), 1, "downloaded once");
+        let lent = call(ToolVerb::Edit, borrow).await.expect("edit");
+        assert!(
+            lent.ok && lent.text.contains("borrow_rhythm from yt:dQw4w9WgXcQ"),
+            "{}",
+            lent.text
+        );
     }
 
     #[tokio::test]

@@ -369,7 +369,7 @@ pub fn keep_for_compare(state: &mut kino_store::AgentState, input: &Value, data:
     }
 }
 
-fn is_offline(svc: &AgentService) -> bool {
+pub(crate) fn is_offline(svc: &AgentService) -> bool {
     svc.config().no_outside || std::env::var("KINO_NO_OUTSIDE").ok().as_deref() == Some("1")
 }
 

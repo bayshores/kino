@@ -167,7 +167,7 @@ fn no_stream(said: &str) -> bool {
 }
 
 /// FFmpeg runs at low priority, so the preview and an export keep the fast cores.
-fn lower_priority(command: &mut Command) {
+pub(crate) fn lower_priority(command: &mut Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

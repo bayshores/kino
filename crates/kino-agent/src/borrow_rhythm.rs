@@ -62,7 +62,12 @@ pub(crate) fn apply(
             "{id} is not in kino's references: search for it first (library {{topic:\"inspire\", search}})."
         ));
     };
-    let save_copy = "library {topic:\"inspire\", name:\"save <full path to a copy on this Mac>\", take:\"<what this edit takes>\"} measures a local copy";
+    // A YouTube reference is downloaded and measured by the measure verb (crate::ref_fetch).
+    let save_copy = if id.starts_with("yt:") {
+        format!("library {{topic:\"inspire\", name:\"measure {id}\"}} downloads and measures it")
+    } else {
+        "library {topic:\"inspire\", name:\"save <full path to a copy on this Mac>\", take:\"<what this edit takes>\"} measures a local copy".to_string()
+    };
     if record.duration <= 0.0 {
         let why = record
             .no_strips
@@ -79,7 +84,7 @@ pub(crate) fn apply(
             Some(file) => format!(
                 "library {{topic:\"inspire\", name:\"save {file}\", take:\"<what this edit takes>\"}} measures it again"
             ),
-            None => save_copy.to_string(),
+            None => save_copy,
         };
         return Err(format!(
             "{id} was saved before kino kept its cut times ({}): {again}.",

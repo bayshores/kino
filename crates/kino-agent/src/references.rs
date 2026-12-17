@@ -4,10 +4,11 @@
 //! gate.
 //!
 //! A reference saved from a video file on this Mac gets frame strips: 6 frames 1/12 s apart from
-//! 0.25 s before each cut or picture change, 240 px wide, one ffmpeg run at a time. This app does
-//! not download reference videos, so a YouTube reference is saved with its take but no strips.
-//! Records and strips live under `<data_dir>/inspire/`; at most `KEPT_RECORDS` references keep
-//! them, the oldest deleted first. A project's saved list is in its agent state.
+//! 0.25 s before each cut or picture change, 240 px wide, one ffmpeg run at a time. A YouTube
+//! reference is downloaded once with yt-dlp (`crate::ref_fetch`) and studied the same way; offline
+//! (no_outside) it is saved with its take but no strips. Records and strips live under
+//! `<data_dir>/inspire/`; at most `KEPT_RECORDS` references keep them, the oldest deleted first.
+//! A project's saved list is in its agent state.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -575,8 +576,8 @@ fn scan_reference(path: &Path) -> Result<Scan, String> {
     if duration <= 0.0 {
         return Err("it has no length".into());
     }
-    let mut child = Command::new(&cfg.ffmpeg_path)
-        .args(["-hide_banner", "-nostdin", "-v", "error", "-t"])
+    let mut scan = Command::new(&cfg.ffmpeg_path);
+    scan.args(["-hide_banner", "-nostdin", "-v", "error", "-t"])
         .arg(format!("{duration:.3}"))
         .arg("-i")
         .arg(path)
@@ -584,7 +585,9 @@ fn scan_reference(path: &Path) -> Result<Scan, String> {
         .arg(format!("fps={SCAN_FPS},scale=32:18:flags=area,format=gray"))
         .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    crate::audio_peaks::lower_priority(&mut scan);
+    let mut child = scan
         .spawn()
         .map_err(|e| format!("ffmpeg could not start: {e}"))?;
     let mut detector = StreamingShotDetector::new((duration * SCAN_FPS).ceil() as usize + 8);
@@ -642,6 +645,7 @@ fn strip_command(file: &Path, at: f64, out: &Path) -> Command {
         .arg(out)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    crate::audio_peaks::lower_priority(&mut cmd);
     cmd
 }
 
@@ -720,6 +724,46 @@ pub(crate) fn measure_file(data_dir: &Path, id: &str, path: &Path) -> RefRecord 
     record.look = measure_look(&strips);
     record.strips = strips;
     record
+}
+
+/// Studies a reference as the one reference job at a time, on a blocking thread: a video on this
+/// Mac, else a YouTube reference's copy (downloaded once). The error says why it has no strips.
+pub(crate) async fn study_reference(
+    svc: &AgentService,
+    id: &str,
+    local: Option<PathBuf>,
+) -> Result<RefRecord, String> {
+    let data_dir = svc.config().data_dir.clone();
+    let rid = id.to_string();
+    if local.is_none() {
+        if !id.starts_with("yt:") {
+            return Err("its video file is no longer on this Mac".into());
+        }
+        if crate::inspire::is_offline(svc) {
+            return Err("kino is offline (no_outside), so it downloads no reference videos".into());
+        }
+    }
+    let command = crate::ref_fetch::ytdlp_command(svc.config().ytdlp.as_deref());
+    let found = list_cached_refs(&data_dir)
+        .into_iter()
+        .find(|one| one["id"].as_str() == Some(id));
+    let text = |key: &str| {
+        found
+            .as_ref()
+            .and_then(|one| one[key].as_str())
+            .map(str::to_string)
+    };
+    let (title, maker) = (
+        text("title").or_else(|| read_record(&data_dir, id).map(|r| r.title)),
+        text("maker"),
+    );
+    let _job = crate::ref_fetch::job_lock().lock().await;
+    tokio::task::spawn_blocking(move || match local {
+        Some(file) => Ok(measure_file(&data_dir, &rid, &file)),
+        None => crate::ref_fetch::study_youtube(&data_dir, &rid, &command, title, maker),
+    })
+    .await
+    .map_err(|e| format!("its measure stopped: {e}"))?
 }
 
 fn project_of(
@@ -813,36 +857,39 @@ pub(crate) async fn handle_save(
         take_gate(&id, key.as_deref(), take.as_deref())?;
     }
 
-    let record = match (read_record(&data_dir, &id), &local) {
+    let youtube = local.is_none() && id.starts_with("yt:");
+    let record = match read_record(&data_dir, &id) {
         // A record saved before cut times were kept is measured again.
-        (Some(record), Some(_)) if strips_ready(&record) && record.cuts.is_some() => record,
-        (_, Some(path)) => {
-            let (dir, rid, file) = (data_dir.clone(), id.clone(), path.clone());
-            let record = tokio::task::spawn_blocking(move || measure_file(&dir, &rid, &file))
-                .await
-                .map_err(|e| AgentError::Internal(format!("reference measure failed: {e}")))?;
-            write_record(&data_dir, &record)?;
+        Some(record)
+            if (local.is_some() || youtube) && strips_ready(&record) && record.cuts.is_some() =>
+        {
             record
         }
-        (Some(record), None) => record,
-        (None, None) => {
-            let title = list_cached_refs(&data_dir)
-                .into_iter()
-                .find(|one| one["id"].as_str() == Some(id.as_str()))
-                .and_then(|one| one["title"].as_str().map(str::to_string))
-                .unwrap_or_else(|| id.clone());
-            let record = RefRecord {
-                id: id.clone(),
-                title,
-                channel: "YouTube".to_string(),
-                file: None,
-                duration: 0.0,
-                shots: 0,
-                strips: Vec::new(),
-                no_strips: Some("this app does not download reference videos".to_string()),
-                cuts: None,
-                fps: None,
-                look: None,
+        Some(record) if local.is_none() && !youtube => record,
+        before => {
+            let record = match study_reference(svc, &id, local.clone()).await {
+                Ok(record) => record,
+                Err(why) => {
+                    let title = list_cached_refs(&data_dir)
+                        .into_iter()
+                        .find(|one| one["id"].as_str() == Some(id.as_str()))
+                        .and_then(|one| one["title"].as_str().map(str::to_string))
+                        .or_else(|| before.map(|r| r.title))
+                        .unwrap_or_else(|| id.clone());
+                    RefRecord {
+                        id: id.clone(),
+                        title,
+                        channel: if youtube { "YouTube" } else { "local file" }.to_string(),
+                        file: None,
+                        duration: 0.0,
+                        shots: 0,
+                        strips: Vec::new(),
+                        no_strips: Some(why),
+                        cuts: None,
+                        fps: None,
+                        look: None,
+                    }
+                }
             };
             write_record(&data_dir, &record)?;
             record
@@ -903,10 +950,15 @@ pub(crate) fn no_strips_line(record: &RefRecord) -> String {
         .no_strips
         .as_deref()
         .unwrap_or("its strips were deleted to keep the disk small");
-    format!(
-        "{} has no frame strips ({why}). library {{topic:\"inspire\", name:\"save <full path to a copy on this Mac>\", take:\"<what this edit takes>\"}} saves a local copy with its frames.",
-        record.id
-    )
+    let id = &record.id;
+    let again = if id.starts_with("yt:") {
+        format!(
+            "library {{topic:\"inspire\", name:\"measure {id}\"}} downloads and measures it again, or library {{topic:\"inspire\", name:\"save <full path to a copy on this Mac>\", take:\"<what this edit takes>\"}} saves a local copy with its frames."
+        )
+    } else {
+        "library {topic:\"inspire\", name:\"save <full path to a copy on this Mac>\", take:\"<what this edit takes>\"} saves a local copy with its frames.".to_string()
+    };
+    format!("{id} has no frame strips ({why}). {again}")
 }
 
 /// The original's save gate for a take: said, filled in and naming what the edit takes.

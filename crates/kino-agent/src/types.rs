@@ -232,6 +232,10 @@ pub struct ServiceConfig {
     pub repo_root: Option<PathBuf>,
     pub base_url: Option<String>,
     pub no_outside: bool,
+    /// The yt-dlp that downloads YouTube references (None: KINO_YTDLP, else Homebrew's, else the
+    /// one on the PATH).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ytdlp: Option<PathBuf>,
 }
 
 impl ServiceConfig {
@@ -242,6 +246,7 @@ impl ServiceConfig {
             repo_root: None,
             base_url: None,
             no_outside: false,
+            ytdlp: None,
         }
     }
 }

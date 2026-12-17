@@ -1,0 +1,447 @@
+//! YouTube references downloaded for study, as the original's inspire does
+//! (`inspire-ytdlp.mjs runYtDlp` and `downloadArgs`, `inspire-measure.mjs keepClip`): yt-dlp with
+//! its own user agent, no config, cookies or cache, a copy of the first 90 s at 360p when it can
+//! (never over 1080p), kept as `<data_dir>/inspire/clips/<video id>.<ext>` (512 MiB in all, the
+//! oldest deleted first) and studied like a video on this Mac (`references::measure_file`).
+//! One reference job (a download, then its ffmpeg study) runs at a time, at low priority, on a
+//! blocking thread, and a download that takes over 180 s is stopped.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime};
+
+use kino_render_gpu::FfmpegPipeConfig;
+
+use crate::references::{RefRecord, measure_file};
+
+/// The original's words when yt-dlp is not there (`inspire-ytdlp.mjs NO_YTDLP`).
+pub(crate) const NO_YTDLP: &str = "yt-dlp is not installed, so kino cannot search YouTube. Install it (brew install yt-dlp) or set KINO_YTDLP to its path.";
+/// Added to a failed download when kino found no JavaScript runtime for yt-dlp.
+const NO_JS_RUNTIME: &str = "yt-dlp needs a JavaScript runtime (deno, node or bun) to download from YouTube, and kino found none. Install deno (brew install deno) or set KINO_YTDLP_JS to one.";
+const BOT_CHECK: &str = "YouTube asked to sign in to prove this is not a bot. kino never signs in or sends cookies, so it cannot read this video's cuts from this network now.";
+/// The part of each video kino measures, the picture height it asks for first, and the most it
+/// ever takes.
+const MEASURE_SECONDS: u32 = 90;
+const WANTED_HEIGHT: u32 = 360;
+const MAX_HEIGHT: u32 = 1080;
+/// Downloaded copies kept on disk; the oldest are deleted first (`inspire.mjs CLIPS_KEPT_BYTES`).
+pub(crate) const CLIPS_KEPT_BYTES: u64 = 512 * 1024 * 1024;
+const DOWNLOAD_SECONDS: u64 = 180;
+const PRIVATE_ARGS: [&str; 5] = [
+    "--ignore-config",
+    "--no-cookies",
+    "--no-cache-dir",
+    "--no-warnings",
+    "--no-color",
+];
+const TOOL_FOLDERS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+const HOME_TOOL_FOLDERS: [&str; 3] = [".deno/bin", ".bun/bin", ".local/bin"];
+const JS_RUNTIMES: [&str; 3] = ["deno", "node", "bun"];
+
+/// The one reference job at a time: a download and its study, or a local file's study.
+pub(crate) fn job_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// The yt-dlp kino runs: the configured one, else KINO_YTDLP, else Homebrew's, else the PATH's.
+pub(crate) fn ytdlp_command(configured: Option<&Path>) -> PathBuf {
+    if let Some(path) = configured {
+        return path.to_path_buf();
+    }
+    if let Some(path) = std::env::var_os("KINO_YTDLP").filter(|p| !p.is_empty()) {
+        return PathBuf::from(path);
+    }
+    TOOL_FOLDERS
+        .iter()
+        .map(|folder| Path::new(folder).join("yt-dlp"))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("yt-dlp"))
+}
+
+/// The folders yt-dlp looks in for ffmpeg and a JavaScript runtime: kino's PATH, then the usual
+/// install folders.
+fn tool_folders() -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let extra = TOOL_FOLDERS.iter().map(PathBuf::from).chain(
+        home.iter()
+            .flat_map(|home| HOME_TOOL_FOLDERS.iter().map(move |f| home.join(f))),
+    );
+    for folder in extra {
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    folders
+}
+
+/// yt-dlp's JavaScript runtime for YouTube's challenge: KINO_YTDLP_JS (`name:path` or a path),
+/// else deno, node or bun from the tool folders.
+fn js_runtime(folders: &[PathBuf]) -> Option<(String, PathBuf)> {
+    if let Some(wanted) = std::env::var("KINO_YTDLP_JS")
+        .ok()
+        .filter(|w| !w.is_empty())
+    {
+        if let Some((name, path)) = wanted.split_once(':')
+            && ["deno", "node", "bun", "quickjs"].contains(&name)
+        {
+            return Some((name.to_string(), PathBuf::from(path)));
+        }
+        let path = PathBuf::from(&wanted);
+        let base = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let name = JS_RUNTIMES
+            .iter()
+            .find(|name| base.as_deref().is_some_and(|b| b.starts_with(*name)))
+            .unwrap_or(&"node");
+        return Some((name.to_string(), path));
+    }
+    JS_RUNTIMES.iter().find_map(|name| {
+        folders
+            .iter()
+            .map(|folder| folder.join(name))
+            .find(|path| path.is_file())
+            .map(|path| (name.to_string(), path))
+    })
+}
+
+/// The yt-dlp arguments that download the copy kino measures into `folder` (after PRIVATE_ARGS).
+pub(crate) fn download_args(
+    video_id: &str,
+    folder: &Path,
+    ffmpeg: Option<&Path>,
+    runtime: Option<&(String, PathBuf)>,
+) -> Vec<OsString> {
+    let mut args: Vec<OsString> = Vec::new();
+    if let Some((name, path)) = runtime {
+        args.push("--js-runtimes".into());
+        args.push(format!("{name}:{}", path.display()).into());
+    }
+    let capped = format!("[height<={MAX_HEIGHT}]");
+    for arg in [
+        "--no-playlist",
+        "--no-part",
+        "--no-mtime",
+        "--no-write-thumbnail",
+        "--no-write-info-json",
+        "-f",
+        &format!("b{capped}/bv*{capped}+ba/w{capped}"),
+        "-S",
+        &format!("res:{WANTED_HEIGHT}"),
+        "--download-sections",
+        &format!("*0-{MEASURE_SECONDS}"),
+    ] {
+        args.push(arg.into());
+    }
+    if let Some(ffmpeg) = ffmpeg {
+        args.push("--ffmpeg-location".into());
+        args.push(ffmpeg.into());
+    }
+    args.push("--merge-output-format".into());
+    args.push("mp4".into());
+    args.push("-o".into());
+    args.push(folder.join("clip.%(ext)s").into());
+    args.push(format!("https://www.youtube.com/watch?v={video_id}").into());
+    args
+}
+
+fn clips_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("inspire").join("clips")
+}
+
+/// The kept copy of a video, if one is on disk.
+fn kept_clip(data_dir: &Path, video_id: &str) -> Option<PathBuf> {
+    ["mp4", "webm"]
+        .iter()
+        .map(|ext| clips_dir(data_dir).join(format!("{video_id}.{ext}")))
+        .find(|path| fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0))
+}
+
+/// Why yt-dlp can never play a video from here, or None (`inspire-ytdlp.mjs cannotPlayReason`).
+fn cannot_play(line: &str) -> Option<&'static str> {
+    let lower = line.to_ascii_lowercase();
+    let any = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+    if any(&[
+        "in your country",
+        "from your location",
+        "geo restrict",
+        "geo-restrict",
+        "georestrict",
+    ]) {
+        Some("region")
+    } else if any(&[
+        "members only",
+        "members-only",
+        "channel's members",
+        "join this channel",
+    ]) {
+        Some("members only")
+    } else if any(&[
+        "confirm your age",
+        "age restrict",
+        "age-restrict",
+        "inappropriate for some users",
+    ]) {
+        Some("age")
+    } else if lower.contains("private video") {
+        Some("private")
+    } else {
+        None
+    }
+}
+
+/// Runs yt-dlp at low priority in its own process group, stopped after `limit`. The error is the
+/// original's plain reason.
+fn run_ytdlp(command: &Path, args: &[OsString], limit: Duration) -> Result<(), String> {
+    let folders = tool_folders();
+    let mut cmd = Command::new(command);
+    cmd.args(PRIVATE_ARGS)
+        .args(args)
+        .env(
+            "PATH",
+            std::env::join_paths(&folders).unwrap_or_else(|_| OsString::from("/usr/bin:/bin")),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    crate::audio_peaks::lower_priority(&mut cmd);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            NO_YTDLP.to_string()
+        } else {
+            format!("yt-dlp could not start: {e}")
+        }
+    })?;
+    let stderr = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        if let Some(mut stderr) = stderr {
+            let _ = stderr.read_to_end(&mut said);
+        }
+        let said = String::from_utf8_lossy(&said).into_owned();
+        let from = said.len().saturating_sub(4000);
+        let from = (from..said.len())
+            .find(|i| said.is_char_boundary(*i))
+            .unwrap_or(said.len());
+        said[from..].to_string()
+    });
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() >= deadline => {
+                stop_group(&mut child);
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => {
+                stop_group(&mut child);
+                return Err(format!("yt-dlp could not be watched: {e}"));
+            }
+        }
+    };
+    let said = reader.join().unwrap_or_default();
+    let Some(status) = status else {
+        return Err(format!("yt-dlp took longer than {} s.", limit.as_secs()));
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let lines: Vec<&str> = said
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let line = lines
+        .iter()
+        .find(|l| l.starts_with("ERROR"))
+        .or(lines.last())
+        .copied()
+        .unwrap_or("");
+    if let Some(reason) = cannot_play(line) {
+        return Err(format!(
+            "yt-dlp cannot play this video from here ({reason})."
+        ));
+    }
+    if line.to_ascii_lowercase().contains("sign in to confirm") {
+        return Err(BOT_CHECK.to_string());
+    }
+    let line: String = line
+        .trim_start_matches("ERROR:")
+        .trim()
+        .chars()
+        .take(200)
+        .collect();
+    if line.is_empty() {
+        Err(format!(
+            "yt-dlp failed: exit code {}",
+            status.code().unwrap_or(-1)
+        ))
+    } else {
+        Err(format!("yt-dlp failed: {line}"))
+    }
+}
+
+/// Stops yt-dlp and the ffmpeg it started.
+fn stop_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(child.id()) {
+        // SAFETY: kill only sends a signal to the process group this call started.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Keeps the newest copies within `max_bytes`, deleting the oldest (by modified time) first;
+/// `keep` stays whatever its age.
+pub(crate) fn prune_clips(dir: &Path, max_bytes: u64, keep: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut found: Vec<(SystemTime, u64, PathBuf)> = entries
+        .flatten()
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok().filter(fs::Metadata::is_file)?;
+            Some((meta.modified().ok()?, meta.len(), entry.path()))
+        })
+        .collect();
+    let mut total: u64 = found.iter().map(|(_, size, _)| size).sum();
+    found.sort();
+    for (_, size, path) in found {
+        if total <= max_bytes {
+            break;
+        }
+        if path != keep && fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
+}
+
+/// The copy of a YouTube video kino studies: the kept one (marked as just used), else downloaded
+/// once into the clip cache. Blocking; the caller holds `job_lock`.
+fn fetch_clip(data_dir: &Path, video_id: &str, command: &Path) -> Result<PathBuf, String> {
+    if let Some(kept) = kept_clip(data_dir, video_id) {
+        if let Ok(file) = fs::File::options().write(true).open(&kept) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+        return Ok(kept);
+    }
+    let dir = clips_dir(data_dir);
+    let work = dir.join(format!(".{video_id}.partial"));
+    let _ = fs::remove_dir_all(&work);
+    fs::create_dir_all(&work).map_err(|e| format!("its download folder could not be made: {e}"))?;
+    let folders = tool_folders();
+    let runtime = js_runtime(&folders);
+    let ffmpeg = FfmpegPipeConfig::default().ffmpeg_path;
+    let ffmpeg = ffmpeg.is_absolute().then_some(ffmpeg.as_path());
+    let args = download_args(video_id, &work, ffmpeg, runtime.as_ref());
+    let ran = run_ytdlp(command, &args, Duration::from_secs(DOWNLOAD_SECONDS));
+    let made = ran.and_then(|()| {
+        let file = fs::read_dir(&work)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_stem().is_some_and(|s| s == "clip")
+                    && path
+                        .extension()
+                        .is_some_and(|ext| ext == "mp4" || ext == "webm")
+            })
+            .ok_or("yt-dlp downloaded nothing.")?;
+        let ext = file.extension().map(|e| e.to_string_lossy().into_owned());
+        let kept = dir.join(format!("{video_id}.{}", ext.unwrap_or_default()));
+        fs::rename(&file, &kept).map_err(|e| format!("its copy could not be kept: {e}"))?;
+        Ok(kept)
+    });
+    let _ = fs::remove_dir_all(&work);
+    match made {
+        Ok(kept) => {
+            prune_clips(&dir, CLIPS_KEPT_BYTES, &kept);
+            Ok(kept)
+        }
+        Err(why) if runtime.is_none() && why.starts_with("yt-dlp failed") => {
+            Err(format!("{why} {NO_JS_RUNTIME}"))
+        }
+        Err(why) => Err(why),
+    }
+}
+
+/// Downloads (once) and studies a YouTube reference: its cuts, picture changes, frame strips,
+/// look and measured length, under its search title and maker. Blocking; the caller holds
+/// `job_lock`.
+pub(crate) fn study_youtube(
+    data_dir: &Path,
+    id: &str,
+    command: &Path,
+    title: Option<String>,
+    maker: Option<String>,
+) -> Result<RefRecord, String> {
+    let video_id = id
+        .strip_prefix("yt:")
+        .ok_or_else(|| format!("{id} is not a YouTube reference"))?;
+    let clip = fetch_clip(data_dir, video_id, command)?;
+    let mut record = measure_file(data_dir, id, &clip);
+    record.title = title.unwrap_or_else(|| id.to_string());
+    record.channel = maker.unwrap_or_else(|| "YouTube".to_string());
+    Ok(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clip_cache_deletes_the_oldest_past_its_limit() {
+        let dir = std::env::temp_dir().join(format!("kino-ref-clips-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let now = SystemTime::now();
+        let names = ["old.mp4", "middle.mp4", "new.mp4", "kept.mp4"];
+        for (age, name) in [40u64, 30, 20, 50].iter().zip(names) {
+            let path = dir.join(name);
+            fs::write(&path, [0u8; 100]).expect("clip");
+            let file = fs::File::options().write(true).open(&path).expect("open");
+            file.set_modified(now - Duration::from_secs(*age))
+                .expect("age");
+        }
+        // 400 bytes in 4 copies, 250 allowed: the two oldest go, but never the one just kept.
+        prune_clips(&dir, 250, &dir.join("kept.mp4"));
+        let left: Vec<bool> = names.iter().map(|n| dir.join(n).is_file()).collect();
+        assert_eq!(left, vec![false, false, true, true]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_download_asks_for_a_small_copy_and_sends_nothing_personal() {
+        let args = download_args("dQw4w9WgXcQ", Path::new("/tmp/x"), None, None);
+        let text: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let joined = text.join(" ");
+        assert!(
+            joined.contains("-f b[height<=1080]/bv*[height<=1080]+ba/w[height<=1080] -S res:360")
+        );
+        assert!(joined.contains("--download-sections *0-90"));
+        assert!(
+            joined.ends_with("-o /tmp/x/clip.%(ext)s https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        );
+        assert!(!joined.contains("cookies-from") && !joined.contains("user-agent"));
+        assert!(PRIVATE_ARGS.contains(&"--no-cookies"));
+    }
+}
