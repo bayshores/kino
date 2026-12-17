@@ -3195,6 +3195,11 @@ impl KinoWorkspaceView {
                     Instant::now(),
                     self.state.settings.reduce_motion,
                 );
+                // Home closes the side panel; a video opened from there shows its chat again.
+                if self.state.stage_mode == StageMode::NewVideo {
+                    self.state.drawer_open = true;
+                    self.state.drawer_idle_rail = false;
+                }
                 self.state.screen = AppScreen::YourVideo;
                 self.state.stage_mode = StageMode::Live;
                 self.state.playhead_secs = 0.0;

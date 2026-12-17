@@ -14,7 +14,7 @@ use kino_platform::DisplayAccessibilityState;
 use kino_schema::Document;
 use kino_server::{RunningServer, ServerConfig, ServerOptions};
 use kino_ui::live_bridge::{LiveDesktopBridge, build_clean_empty_state, build_workspace_snapshot};
-use kino_ui::{AppState, ThemeMode, ThemePreference};
+use kino_ui::{AppState, StageMode, ThemeMode, ThemePreference};
 
 /// Live desktop session holding the in-process `AgentService`, background HTTP/SSE server,
 /// live UI bridge, and dedicated Tokio runtime thread.
@@ -105,6 +105,10 @@ impl DesktopRuntime {
             ._tokio_rt
             .block_on(build_workspace_snapshot(&self.service));
         snapshot.apply_to(&mut state);
+        // kino opens on Home. The last video is loaded, and one click away.
+        state.stage_mode = StageMode::NewVideo;
+        state.drawer_open = false;
+        state.timeline_open = false;
 
         // Explicit CLI `--theme` override takes precedence over persisted preference.
         if let Some(explicit_theme) = theme_override {
@@ -122,7 +126,7 @@ impl DesktopRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kino_ui::{DockLayout, StageMode};
+    use kino_ui::DockLayout;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -216,7 +220,9 @@ mod tests {
         };
         let (state, active_doc) = rt2.build_initial_state(a11y, None);
         assert!(active_doc.is_some());
-        assert_eq!(state.stage_mode, StageMode::Live);
+        // kino opens on Home, with the last video loaded.
+        assert_eq!(state.stage_mode, StageMode::NewVideo);
+        assert!(!state.drawer_open);
         assert_eq!(state.projects.len(), 1);
         assert_eq!(state.project.title, "Studio intro reel");
         assert_eq!(state.brief_summary, "Studio intro reel");

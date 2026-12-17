@@ -2667,8 +2667,9 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   names or addresses. Evidence: `crates/kino-ui/src/live_bridge.rs` (`activity_and_check_wording_is_plain`).
 - **Home lettering and the kino name in the native app**: Test-verified and seen offscreen. Home shows each
   theme's drawn lettering again, sized to the free room, with plain type when there is no backdrop or no room.
-  The kino name in the corner always opens Home with the videos panel closed. Evidence:
-  `crates/kino-ui/src/new_video.rs` (`lettering_fits_the_free_room_or_gives_way_to_type`).
+  The kino name in the corner always opens Home with the videos panel closed, and the app starts on Home.
+  Evidence: `crates/kino-ui/src/new_video.rs` (`lettering_fits_the_free_room_or_gives_way_to_type`),
+  `crates/kino-app/src/runtime.rs` (`startup_loads_persisted_appearance_and_real_project_document`).
 - **Scene keys in the native app**: Test-verified and seen offscreen. `{` and `}` step through scenes, wrapping
   around; the stage, timeline, storyboard and sound follow, and a chip on the stage names the scene. Timeline zoom
   moved to `<` and `>`. Evidence: `crates/kino-ui/src/shell.rs`

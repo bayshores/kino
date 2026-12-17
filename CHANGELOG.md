@@ -80,6 +80,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 - Top bar groups over the Home photo sit in dark rounded shelters with a faint edge, and the window buttons get one too, so they read as controls instead of loose words.
+- The native app opens on Home instead of inside the last video; a question you already saw no longer pulls you off Home.
 - Settings > Appearance: one click on a picture makes it Home's background, and a check mark shows which one is in use. The Preview and Pin buttons and the repeated Pinned labels are gone. Switches in Settings show a track, so on and off look different, and Home's background button no longer snaps back while one background is kept.
 
 ## [0.2.0] - 2026-12-15

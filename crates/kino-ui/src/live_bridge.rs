@@ -438,6 +438,10 @@ impl WorkspaceSyncPayload {
                     }
                 }
             }
+            // A question the window already knows does not pull the person off Home.
+            let known_decision = !switched_project
+                && matches!((&state.decision, &self.decision), (Some(old), Some(new))
+                    if old.kind == new.kind && old.question == new.question);
             state.decision = self.decision.clone();
             state.voice = self.voice.clone();
 
@@ -460,7 +464,9 @@ impl WorkspaceSyncPayload {
             }
 
             if let Some(dec) = &self.decision {
-                state.stage_mode = StageMode::Decision(dec.kind);
+                if state.stage_mode != StageMode::NewVideo || !known_decision {
+                    state.stage_mode = StageMode::Decision(dec.kind);
+                }
             } else if matches!(state.stage_mode, StageMode::Decision(_))
                 || (state.stage_mode == StageMode::NewVideo && switched_project)
             {
@@ -6281,7 +6287,7 @@ mod tests {
             shot.note = None;
         }
 
-        let payload = WorkspaceSyncPayload {
+        let mut payload = WorkspaceSyncPayload {
             projects: state.projects.clone(),
             folders: Vec::new(),
             active_project: Some(state.project.clone()),
@@ -6346,6 +6352,15 @@ mod tests {
             state.storyboard[1].note.as_deref(),
             Some("Keep rim glow crisp")
         );
+
+        // A new question opens over Home; once known, later syncs leave the person on Home.
+        payload.decision = AppState::demo_decision_try().decision;
+        state.stage_mode = StageMode::NewVideo;
+        payload.apply_to(&mut state);
+        assert!(matches!(state.stage_mode, StageMode::Decision(_)));
+        state.stage_mode = StageMode::NewVideo;
+        payload.apply_to(&mut state);
+        assert_eq!(state.stage_mode, StageMode::NewVideo);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
