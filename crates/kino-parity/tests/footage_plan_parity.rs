@@ -946,6 +946,173 @@ fn burned_text_and_face_parts_match_the_original() {
     }
 }
 
+const CUE_SCRIPT: &str = r#"
+import { cueShows } from "./engine/footage/cueShows.js";
+let text = "";
+for await (const chunk of process.stdin) text += chunk;
+const input = JSON.parse(text);
+const spanOf = (span) => ({ ...span, fileAt: span.still ? () => 0 : (time) => span.in + (time - span.at) * span.speed });
+process.stdout.write(JSON.stringify(input.map((entry) => cueShows({ ...entry, spans: entry.spans.map(spanOf) }))));
+"#;
+
+#[test]
+fn cue_shows_match_the_original() {
+    use kino_blocks::footage_plan::cue_shows::{CueSpan, cue_shows};
+    let span = |at: f64, end: f64, file: Option<&str>, start: f64, speed: f64| {
+        json!({"at": at, "end": end, "label": format!("shot at {at}"), "name": file.map(|f| format!("{f}.mp4")),
+            "file": file, "in": start, "speed": speed, "still": false, "tags": null})
+    };
+    let mut spans = vec![
+        span(0.0, 2.0, Some("a"), 1.0, 1.0),
+        span(2.0, 3.0, Some("b"), 0.0, 1.0),
+        span(3.0, 5.0, Some("a"), 2.0, 1.0),
+        span(5.0, 6.0, Some("a"), 3.5, 1.0),
+        span(6.0, 8.0, Some("a"), 9.0, -1.0),
+        span(8.0, 9.0, None, 0.0, 1.0),
+        span(9.0, 12.0, Some("c"), 0.0, 1.0),
+        span(14.0, 15.0, Some("a"), 9.5, 1.0),
+        span(15.0, 16.0, Some("a"), 0.5, 2.0),
+        span(16.0, 17.0, Some("a"), 0.2, 1.0),
+    ];
+    spans.push(json!({"at": 12.0, "end": 13.0, "label": "pic", "name": "p.png", "file": "p", "in": 0, "speed": 1, "still": true, "tags": {"light": 200, "size": 10, "face": false}}));
+    spans.push(json!({"at": 13.0, "end": 14.0, "label": "pic again", "name": "p.png", "file": "p", "in": 0, "speed": 1, "still": true, "tags": null}));
+    spans[0]["tags"] = json!({"light": 80, "size": 40, "face": true});
+    spans[1]["tags"] = json!({"light": 120, "face": null});
+    let cues = json!([
+        [3.0, "section start"],
+        [5.0, "drop"],
+        [6.0, "section start"],
+        [7.5, "section start"],
+        [8.5, "section start"],
+        [13.0, "verse"],
+    ]);
+    let story = json!([
+        [5.05, "payoff beat"],
+        [9.5, "longest shot (3 s)"],
+        [13.0, "still"],
+        [14.0, "late"],
+        [15.0, "later still"],
+        [16.0, "later"],
+        [18.0, "past the end"]
+    ]);
+    let pool = json!([
+        {"label": "scan 1", "tags": {"light": 30, "size": 90, "face": false}},
+        {"label": "scan 2", "tags": {"light": 120}},
+        {"label": "scan 3", "tags": {}},
+        {"label": "scan 4"},
+        {"label": "scan 5", "tags": {"face": true, "size": 5}},
+        {"label": "scan 6", "tags": {"size": 60, "face": false}},
+    ]);
+    let pair = |list: &Value| -> Vec<(f64, String)> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|cue| {
+                (
+                    cue[0].as_f64().unwrap(),
+                    cue[1].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    let object = |list: &Value| -> Value {
+        Value::Array(
+            list.as_array()
+                .unwrap()
+                .iter()
+                .map(|cue| json!({"at": cue[0], "kind": cue[1]}))
+                .collect(),
+        )
+    };
+    let cases = [
+        (
+            json!(spans),
+            cues.clone(),
+            story.clone(),
+            17.0,
+            pool.clone(),
+        ),
+        (json!(spans), cues.clone(), json!([]), 0.0, json!([])),
+        (
+            json!(spans[..3]),
+            json!([[2.5, "drop"]]),
+            json!([[1.0, "payoff"]]),
+            3.0,
+            pool,
+        ),
+        (json!([]), json!([[1.0, "drop"]]), json!([]), 4.0, json!([])),
+    ];
+    let input: Vec<Value> = cases
+        .iter()
+        .map(|(spans, cues, story, seconds, pool)| {
+            json!({"spans": spans, "cues": object(cues), "story": object(story), "seconds": seconds, "pool": pool})
+        })
+        .collect();
+    let js = eval_node_json_with_stdin(CUE_SCRIPT, &json!(input)).expect("node runs cueShows");
+    for (index, (list, cues, story, seconds, pool)) in cases.iter().enumerate() {
+        let native: Vec<CueSpan<'_>> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|span| {
+                let (at, start, speed) = (
+                    span["at"].as_f64().unwrap(),
+                    span["in"].as_f64().unwrap(),
+                    span["speed"].as_f64().unwrap(),
+                );
+                let still = span["still"].as_bool().unwrap();
+                CueSpan {
+                    at,
+                    end: span["end"].as_f64().unwrap(),
+                    label: span["label"].as_str().unwrap().to_string(),
+                    name: span["name"].as_str().map(str::to_string),
+                    file: span["file"].as_str().map(str::to_string),
+                    file_at: if still {
+                        Box::new(|_| 0.0)
+                    } else {
+                        Box::new(move |time| start + (time - at) * speed)
+                    },
+                    still,
+                    tags: Some(span["tags"].clone()).filter(|tags| !tags.is_null()),
+                }
+            })
+            .collect();
+        let facts = cue_shows(
+            &native,
+            &pair(cues),
+            &pair(story),
+            *seconds,
+            pool.as_array().unwrap(),
+        );
+        assert_json_approx_eq(
+            &facts.to_value(),
+            &js[index],
+            1e-9,
+            &format!("cues[{index}]"),
+        )
+        .unwrap();
+    }
+    // The cases reach a repeat, a continuation, a still seen again, a cue on no shot, fresh scans
+    // and a take.
+    let rows = js[0]["cues"].as_array().unwrap();
+    assert!(
+        rows.iter().any(|row| row["shared"].as_f64() > Some(0.0)),
+        "{}",
+        js[0]
+    );
+    assert!(rows.iter().any(|row| row["near"].is_number()), "{}", js[0]);
+    assert!(
+        rows.iter()
+            .any(|row| row["still"] == true && !row["seenAt"].as_array().unwrap().is_empty())
+    );
+    assert!(rows.iter().any(|row| row["shot"].is_null()));
+    assert!(
+        rows.iter()
+            .any(|row| row["fresh"].as_array().unwrap().len() == 3)
+    );
+    assert!(!js[0]["takes"].as_array().unwrap().is_empty());
+}
+
 #[test]
 fn footage_plans_match_the_original() {
     let plans = cases();

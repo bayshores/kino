@@ -1,7 +1,8 @@
 //! The plan of a whole edit from footage (compose {footage}), ported one to one from
 //! `engine/footage/plan.js` and the modules it reads: `cuts.js`, `moments.js`, `pace.js`,
 //! `lines.js`, `cards.js`, `treatments.js`, the shot layout and `frameShot` of `layout.js`,
-//! `burned.js` (crop, ways out, burned text, subtitle ranges), `faceParts.js` and `refPace.js`;
+//! `burned.js` (crop, ways out, burned text, subtitle ranges), `faceParts.js`, `cueShows.js`
+//! and `refPace.js`;
 //! and the edit ops that build the plan (`ops.js`, [`footage_ops`]).
 //!
 //! Plain data in, plain data out: [`plan_edit`] takes the same measured-clip JSON the original
@@ -15,6 +16,7 @@
 pub mod burned;
 pub mod burned_text;
 pub mod cards;
+pub mod cue_shows;
 pub mod cuts;
 pub mod face_parts;
 pub mod input;

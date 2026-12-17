@@ -12,6 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use kino_audio_plan::music::song_plays;
+use kino_blocks::footage_plan::cue_shows::{
+    Cue, CueFacts, CueRow, CueSpan, ON_CUE_SECONDS, SEEN_MOST, cue_shows,
+};
 use kino_blocks::footage_plan::pace::{PlayWindow, song_sections_played};
 use kino_ml::{MoveBankCatalog, MoveEntry};
 use kino_schema::board::{Board, BoardInPoint, BoardShot};
@@ -23,16 +26,6 @@ use crate::board_look::num;
 /// Beat times listed in the look's text (the snap uses them all, to the board's end).
 const TIMES_SHOWN: usize = 7;
 const SNAP_CALL: &str = "board {snap:\"beats\"}";
-/// A file stretch within this many file seconds of an earlier one continues it.
-const NEAR_SECONDS: f64 = 1.0;
-/// A file that fills more than this share of the edit's runtime is named.
-const TAKE_SHARE: f64 = 0.5;
-/// Cues listed (the drop first, then the earliest section starts).
-const CUES_MOST: usize = 4;
-/// Earlier stretches named on one line (the latest ones; the rest are counted).
-const SEEN_MOST: usize = 3;
-/// A shot that started more than this before the cue was already on screen: no cut on the cue.
-const ON_CUE_SECONDS: f64 = 0.1;
 const EPS: f64 = 1e-3;
 /// Song cues the Move Bank lines name.
 const BANK_CUES: usize = 2;
@@ -227,176 +220,6 @@ pub(crate) fn beat_line(
 
 // ---- what plays on the cues (engine/footage/cueShows.js) ---------------------------------------
 
-/// One shot in edit time: its file and how the file plays.
-pub(crate) struct CueSpan<'a> {
-    at: f64,
-    end: f64,
-    label: String,
-    name: Option<String>,
-    file: Option<String>,
-    file_at: Box<dyn Fn(f64) -> f64 + 'a>,
-    still: bool,
-}
-
-/// A cue: `(at, kind)`.
-type Cue = (f64, String);
-
-/// One cue row (`cueShows` rows; no scanned shots without the footage finder's scans).
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct CueRow {
-    pub at: f64,
-    pub kind: String,
-    shot: Option<String>,
-    name: Option<String>,
-    file: Option<[f64; 2]>,
-    shared: f64,
-    near: Option<f64>,
-    seen_at: Vec<[f64; 2]>,
-    since: Option<f64>,
-    still: bool,
-}
-
-/// `cueShows`: the rows and each file that fills over half the edit (`(name, seconds, share)`).
-#[derive(Debug, Clone, PartialEq, Default)]
-pub(crate) struct CueFacts {
-    pub cues: Vec<CueRow>,
-    takes: Vec<(Option<String>, f64, f64)>,
-}
-
-fn union_length(ranges: &[[f64; 2]]) -> f64 {
-    let mut sorted: Vec<[f64; 2]> = ranges
-        .iter()
-        .copied()
-        .filter(|r| r[1] - r[0] > EPS)
-        .collect();
-    sorted.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    let (mut total, mut end) = (0.0, f64::NEG_INFINITY);
-    for [lo, hi] in sorted {
-        if hi <= end {
-            continue;
-        }
-        total += hi - lo.max(end);
-        end = hi;
-    }
-    total
-}
-
-fn file_range(span: &CueSpan<'_>, from: f64, to: f64) -> [f64; 2] {
-    let (a, b) = ((span.file_at)(from), (span.file_at)(to));
-    [a.min(b), a.max(b)]
-}
-
-pub(crate) fn cue_shows(
-    spans: &[CueSpan<'_>],
-    cues: &[Cue],
-    story: &[Cue],
-    seconds: f64,
-) -> CueFacts {
-    let mut ordered: Vec<&CueSpan<'_>> = spans.iter().collect();
-    ordered.sort_by(|a, b| a.at.total_cmp(&b.at));
-    let drop: Vec<Cue> = cues
-        .iter()
-        .filter(|c| c.1.contains("drop"))
-        .cloned()
-        .collect();
-    let rest = cues.iter().filter(|c| !c.1.contains("drop")).cloned();
-    let mut chosen: Vec<Cue> = drop.into_iter().chain(rest).take(CUES_MOST).collect();
-    for cue in story {
-        match chosen
-            .iter_mut()
-            .find(|other| (other.0 - cue.0).abs() <= ON_CUE_SECONDS)
-        {
-            Some(same) => same.1 = format!("{} and {}", same.1, cue.1),
-            None => chosen.push(cue.clone()),
-        }
-    }
-    chosen.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let rows = chosen
-        .into_iter()
-        .map(|(at, kind)| {
-            let on = ordered
-                .iter()
-                .rev()
-                .find(|span| span.at <= at + EPS && span.end > at + EPS)
-                .copied();
-            let since = on
-                .filter(|span| span.at < at - ON_CUE_SECONDS)
-                .map(|span| span.at);
-            let mut row = CueRow {
-                at,
-                kind,
-                shot: on.map(|span| span.label.clone()),
-                name: on.and_then(|span| span.name.clone()),
-                file: None,
-                shared: 0.0,
-                near: None,
-                seen_at: Vec::new(),
-                since,
-                still: on.is_some_and(|span| span.still),
-            };
-            let Some(on) = on.filter(|span| span.file.is_some()) else {
-                return row;
-            };
-            let [lo, hi] = file_range(on, at, on.end);
-            row.file = Some([lo, hi]);
-            let mut overlaps = Vec::new();
-            for other in &ordered {
-                if std::ptr::eq(*other, on) || other.file != on.file || other.at >= at - EPS {
-                    continue;
-                }
-                let until = other.end.min(at);
-                if on.still || other.still {
-                    row.still = true;
-                    row.seen_at.push([other.at, until]);
-                    continue;
-                }
-                let [a, b] = file_range(other, other.at, until);
-                let overlap = [lo.max(a), hi.min(b)];
-                let gap = (a - hi).max(lo - b);
-                if overlap[1] - overlap[0] > EPS {
-                    overlaps.push(overlap);
-                } else if gap <= NEAR_SECONDS {
-                    let gap = gap.max(0.0);
-                    row.near = Some(row.near.map_or(gap, |near| near.min(gap)));
-                } else {
-                    continue;
-                }
-                row.seen_at.push([other.at, until]);
-            }
-            row.shared = round_to(union_length(&overlaps), 2);
-            if row.shared > 0.0 {
-                row.near = None;
-            }
-            row
-        })
-        .collect();
-    let mut by_file: Vec<(String, Option<String>, Vec<[f64; 2]>)> = Vec::new();
-    for span in &ordered {
-        let Some(file) = &span.file else { continue };
-        let time = [
-            span.at.max(0.0),
-            span.end.min(if seconds > 0.0 { seconds } else { span.end }),
-        ];
-        match by_file.iter_mut().find(|entry| &entry.0 == file) {
-            Some(entry) => entry.2.push(time),
-            None => by_file.push((file.clone(), span.name.clone(), vec![time])),
-        }
-    }
-    let takes = if seconds > 0.0 {
-        by_file
-            .into_iter()
-            .map(|(_, name, times)| {
-                let length = union_length(&times);
-                (name, length, length / seconds)
-            })
-            .filter(|take| take.2 > TAKE_SHARE)
-            .collect()
-    } else {
-        Vec::new()
-    };
-    CueFacts { cues: rows, takes }
-}
-
 /// `cueShowLines`: one line per cue, then the takes.
 pub(crate) fn cue_show_lines(facts: &CueFacts) -> Vec<String> {
     let mut lines: Vec<String> = facts
@@ -454,12 +277,12 @@ pub(crate) fn cue_show_lines(facts: &CueFacts) -> Vec<String> {
             format!("{head} {shot} {what}{since}")
         })
         .collect();
-    for (name, seconds, share) in &facts.takes {
+    for take in &facts.takes {
         lines.push(format!(
             "one take fills {}% of the edit: {} ({} s)",
-            (share * 100.0 + 0.5).floor(),
-            name.as_deref().unwrap_or("null"),
-            s1(*seconds)
+            (take.share * 100.0 + 0.5).floor(),
+            take.name.as_deref().unwrap_or("null"),
+            s1(take.seconds)
         ));
     }
     lines
@@ -527,6 +350,7 @@ fn board_spans<'a>(
                 file: media.then(|| shot.media.clone()),
                 file_at,
                 still,
+                tags: None,
             }
         })
         .collect()
@@ -700,7 +524,7 @@ pub(crate) fn board_pace_lines(input: &PaceInput<'_>) -> (Vec<String>, Option<Cu
     let story = board_story_cues(board, input.spine, start);
     let shows = (!cues.is_empty() || !story.is_empty()).then(|| {
         let spans = board_spans(&board.shots, input.name_of, scene);
-        cue_shows(&spans, &cues, &story, end - start)
+        cue_shows(&spans, &cues, &story, end - start, &[])
     });
     let cue_lines = shows.as_ref().map(cue_show_lines).unwrap_or_default();
 
@@ -1058,7 +882,7 @@ mod tests {
             story,
             vec![(5.0, "last shot, the longest shot (5 s)".to_string())]
         );
-        let facts = cue_shows(&spans, &[(5.0, "drop".into())], &story, 10.0);
+        let facts = cue_shows(&spans, &[(5.0, "drop".into())], &story, 10.0, &[]);
         assert_eq!(
             cue_show_lines(&facts),
             vec![
