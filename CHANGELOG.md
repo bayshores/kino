@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - Native check reads the song beside its `mix:` line as the original: the mix over the second before and after each drop and section cue (read as a default render plays it), how the song ends with the hits near the end and the one edit that ends on a hit, how long the song is out or under half its volume, and the `mix:` line's under-half-volume clause with its keep_line call.
+- The native app's `add_captions {replace}` on a found song looks its synced lyrics up on LRCLIB as the original (only artist, title and length sent, kept beside the file and never asked twice, a miss remembered a week, nothing asked offline).
 - Native place_sounds makes room under the master limiter as the original (the sounds under a new effect dip, the effect comes down for the rest, and the receipt says so in its `peak:` clause), and native check names where the mix passes the limiter on its `mix:` line; `check {fix:"auto"}` turns those places down and measures the mix before and after.
 - The native app fetches open-license foundry catalog fonts for set_font and the caption face (checked, kept and never fetched again), and keep_line `{sound}` hears a clip's sounds with Apple's sound classifier, as the original.
 - The native app's set_font also fetches Fontsource (Google) families, one file per Unicode subset the text uses, kept and never fetched again; with no weight given it sets the fetched nearest weight, and it refuses unknown names and class words with the original's words.

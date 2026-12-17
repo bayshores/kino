@@ -349,6 +349,16 @@ pub(crate) async fn prepare(
         && !skip_words
     {
         let file = library_file_or_refuse(svc, layer)?;
+        // add_captions {replace}: a found song's synced lyrics (LRCLIB, kept beside the file) are
+        // its words, whole lines with their start times; whisper on the mixed song is the fallback
+        // (offline, no lyrics).
+        if op_type == "add_captions"
+            && op.contains_key("replace")
+            && let Some(lyrics) = Box::pin(crate::lyrics_lookup::lyrics_of(svc, &file)).await
+        {
+            op.insert("lyrics".into(), lyrics);
+            return Ok(Value::Object(op));
+        }
         // keep_line, and add_captions {replace}, read the transcript the agent was shown, also one
         // heard before the brief's names changed, instead of hearing the clip again.
         let shown = (op_type == "keep_line"
