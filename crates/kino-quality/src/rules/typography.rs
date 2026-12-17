@@ -920,7 +920,7 @@ pub fn names_family(text: &str, family: &str) -> bool {
 /// person's "never" field and a negated mention name nothing. `strict` (kino's own families): a line
 /// counts only when its ref is one of the project's saved references, and the spec's fonts only when
 /// they are the person's own (an agent's guessed fonts choose nothing).
-fn chosen_families(ctx: &CheckContext<'_>, strict: bool) -> HashSet<String> {
+pub(crate) fn chosen_families(ctx: &CheckContext<'_>, strict: bool) -> HashSet<String> {
     let mut chosen: HashSet<String> = HashSet::new();
     let style = ctx.style.as_ref();
     if let Some(style) = style

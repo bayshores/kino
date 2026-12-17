@@ -1047,6 +1047,65 @@ fn default_font_counts_only_a_saved_reference_line_or_the_persons_fonts_for_kino
 }
 
 #[test]
+fn role_font_drift_holds_display_text_to_the_style_bibles_face() {
+    let (mut doc, mut scene) = make_doc_and_scene(4.0);
+    let mut one = make_text_layer("one", "Night drive", 200.0, 200.0, 96.0, 0.0, 2.0, 4.0);
+    let mut two = make_text_layer("two", "Day break", 200.0, 600.0, 96.0, 2.0, 4.0, 4.0);
+    one.font_family = "Space Grotesk".to_string();
+    two.font_family = "Space Grotesk".to_string();
+    scene.layers = vec![one, two];
+    doc.scenes = vec![scene.clone()];
+    let opts = CheckOptions {
+        codes: Some(vec!["role_font_drift".to_string()]),
+        ..CheckOptions::data_only()
+    };
+    let drift = |ctx: &CheckContext<'_>| {
+        check_scene(&doc, &scene, &opts, ctx)
+            .unwrap()
+            .findings
+            .into_iter()
+            .filter(|f| f.rule == "role_font_drift")
+            .collect::<Vec<_>>()
+    };
+    // One family and no bible: nothing to hold.
+    let mut ctx = CheckContext::new();
+    assert!(drift(&ctx).is_empty());
+    // The bible's display face differs from the one on screen: both texts go back to it.
+    ctx.style = Some(StyleContext {
+        fonts: [("display".to_string(), json!({ "family": "Anton" }))].into(),
+        ..Default::default()
+    });
+    let found = drift(&ctx);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].message,
+        "display text uses 1 families: \"one\", \"two\" differ from Anton. One family per role keeps the video one voice."
+    );
+    assert_eq!(
+        found[0].measured.as_deref(),
+        Some("display in Space Grotesk ×2")
+    );
+    assert_eq!(
+        found[0].required.as_deref(),
+        Some("the style bible's Anton for display text")
+    );
+    match &found[0].fix {
+        Some(FixSpec::Font {
+            item_ids,
+            family,
+            nearest,
+            auto,
+            ..
+        }) => {
+            assert_eq!(item_ids, &vec!["one".to_string(), "two".to_string()]);
+            assert_eq!(family, "Anton");
+            assert!(*nearest && *auto);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn default_font_fix_points_at_the_first_moment_labeled_type() {
     let mut ctx = CheckContext::new();
     ctx.saved_ref_ids = vec!["r1".to_string()];

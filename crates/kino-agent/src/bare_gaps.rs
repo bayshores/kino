@@ -7,8 +7,8 @@
 //! (normal blend); the frame's cover is the mean over a 16 by 9 grid of points. Under half is
 //! "bare". A layer is placed by its world matrix (groups, pushes, slides and tilts count).
 //!
-//! Not ported: the brightness of a video or image beside a gap (the original reads one small
-//! decoded frame, shot-color.mjs boxColor); a rectangle's fill and the background keep theirs.
+//! A shot's brightness: a rectangle's fill, or a video's or image's mean color on one small frame
+//! of its file (shot-color.mjs boxColor, shot_brightness), read only for the lines written.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -16,10 +16,12 @@ use std::rc::Rc;
 
 use kino_anim::EvalContext;
 use kino_geom::{Affine2D, RectangleSpec, pivot_of, resolved_corner_radii};
+use kino_render_gpu::ExternalLayerSource;
 use kino_schema::{Animation, Layer, LayerType, MaskMode, Paint, Scene};
-use kino_store::AgentCodes;
+use kino_store::{AgentCodes, MediaLibrary, parse_media_source};
 
 use crate::refs::ref_name;
+use crate::stage_media::StageMedia;
 
 /// Cover under this is a bare frame.
 const HALF: f64 = 0.5;
@@ -984,22 +986,125 @@ fn brightness(hex: &str) -> Option<i64> {
     )
 }
 
-/// A rectangle's fill brightness; a picture's is not measured here.
-fn lit(layer: &Layer) -> Option<i64> {
+/// A shot's brightness beside a gap: a rectangle's fill, a video's or image's picture at `time`
+/// (`measure`, shot_brightness), else none.
+fn lit(layer: &Layer, time: f64, measure: &dyn Fn(&Layer, f64) -> Option<i64>) -> Option<i64> {
     match (&layer.layer_type, &layer.fill) {
         (LayerType::Rectangle, Paint::Solid(color)) => brightness(color),
+        (LayerType::Rectangle, _) => None,
+        (LayerType::Video | LayerType::Image, _) => measure(layer, time),
         _ => None,
     }
 }
 
+/// The width of the small frame a shot's brightness is read from (shot-color.mjs WIDTH).
+const SHOT_FRAME_WIDTH: u32 = 48;
+/// The longest side, in pixels, of a video a small frame is decoded from (DECODE_MOST): a larger
+/// file (4K) is never decoded here.
+const DECODE_MOST: f64 = 1920.0;
+
+/// The brightness (0 to 255, Rec. 709) of a video's or image's picture at scene time `time`, as
+/// the original's boxColor over the whole frame: the mean color, rounded per channel, of the
+/// pixels at least half opaque of one small frame of its file (48 px wide, the file's shape, read
+/// through the renderer's own media source at the layer's source time), over the part of the
+/// layer's box inside the scene. The picture is taken as drawn across the layer's own box (a cover
+/// crop's trim is not mapped, as there). `None` for a video over 1920 px on its long side (its
+/// saved size), a file that will not read, or a box outside the scene.
+pub(crate) fn shot_brightness(
+    media: &StageMedia,
+    library: &MediaLibrary,
+    scene: &Scene,
+    layer: &Layer,
+    time: f64,
+) -> Option<i64> {
+    let video = layer.layer_type == LayerType::Video;
+    let id = parse_media_source(&layer.src)?.id;
+    let record = library.read_record(&id).ok().flatten();
+    let saved = record.as_ref().and_then(|record| {
+        let number = |key: &str| record.extra.get(key).and_then(serde_json::Value::as_f64);
+        Some((number("width")?, number("height")?)).filter(|(w, h)| *w > 0.0 && *h > 0.0)
+    });
+    if video && saved.is_some_and(|(w, h)| w.max(h) > DECODE_MOST) {
+        return None;
+    }
+    let width = (layer.width * layer.scale_x).abs();
+    let height = (layer.height * layer.scale_y).abs();
+    if !(width > 0.0 && height > 0.0) {
+        return None;
+    }
+    let (file_w, file_h) = saved.unwrap_or((width, height));
+    let rows_wanted = ((f64::from(SHOT_FRAME_WIDTH) * file_h / file_w).round() as u32).max(1);
+    let frame = if video {
+        let at = kino_anim::playback::media_frame_state(layer, time)
+            .source_time
+            .max(0.0);
+        media.video_frame(&layer.id, &layer.src, at, SHOT_FRAME_WIDTH, rows_wanted)
+    } else {
+        media.image_frame(&layer.id, &layer.src, 0.0, SHOT_FRAME_WIDTH, rows_wanted)
+    }?;
+    let (columns, rows) = (frame.width as usize, frame.height as usize);
+    if columns == 0 || rows == 0 || frame.rgba.len() < columns * rows * 4 {
+        return None;
+    }
+    let clamp = |value: f64| value.clamp(0.0, 1.0);
+    let (left, right) = (
+        clamp(-layer.x / width),
+        clamp((scene.width - layer.x) / width),
+    );
+    let (top, bottom) = (
+        clamp(-layer.y / height),
+        clamp((scene.height - layer.y) / height),
+    );
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let mut sum = [0.0f64; 3];
+    let mut count = 0usize;
+    let row_end = ((bottom * rows as f64).ceil() as usize).min(rows);
+    let column_end = ((right * columns as f64).ceil() as usize).min(columns);
+    for row in (top * rows as f64).floor() as usize..row_end {
+        for column in (left * columns as f64).floor() as usize..column_end {
+            let at = (row * columns + column) * 4;
+            let alpha = frame.rgba[at + 3];
+            if alpha < 128 {
+                continue;
+            }
+            for (channel, total) in sum.iter_mut().enumerate() {
+                let value = f64::from(frame.rgba[at + channel]);
+                *total += if frame.premultiplied && alpha < 255 {
+                    (value * 255.0 / f64::from(alpha)).min(255.0)
+                } else {
+                    value
+                };
+            }
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let hex = format!(
+        "#{:02x}{:02x}{:02x}",
+        (sum[0] / count as f64).round() as u8,
+        (sum[1] / count as f64).round() as u8,
+        (sum[2] / count as f64).round() as u8
+    );
+    brightness(&hex)
+}
+
 /// check's `bare background` lines (bareGapLines): the scene's first and last stretch first, at
-/// most two, then a count of the rest.
-pub(crate) fn bare_gap_lines(scene: &Scene, codes: &AgentCodes) -> Vec<String> {
+/// most two, then a count of the rest. `measure` reads a video's or image's brightness beside a
+/// gap (shot_brightness); only the shots of the lines written are measured.
+pub(crate) fn bare_gap_lines(
+    scene: &Scene,
+    codes: &AgentCodes,
+    measure: &dyn Fn(&Layer, f64) -> Option<i64>,
+) -> Vec<String> {
     let mut gaps = bare_gaps(scene);
     gaps.sort_by_key(|gap| gap.edge.is_none());
     let mut lines = Vec::new();
     let name = |layer: &Layer| ref_name(&layer.id, codes);
-    let shot = |layer: &Layer| match lit(layer) {
+    let shot = |layer: &Layer, time: f64| match lit(layer, time, measure) {
         Some(value) => format!("{} (brightness {value})", name(layer)),
         None => name(layer),
     };
@@ -1021,7 +1126,7 @@ pub(crate) fn bare_gap_lines(scene: &Scene, codes: &AgentCodes) -> Vec<String> {
         let measured = "30 fps, measured on the layers' own animations";
         match gap.edge {
             Some("end") => {
-                let Some((before, _)) = gap.before else {
+                let Some((before, before_at)) = gap.before else {
                     continue;
                 };
                 let mut calls = Vec::new();
@@ -1042,12 +1147,12 @@ pub(crate) fn bare_gap_lines(scene: &Scene, codes: &AgentCodes) -> Vec<String> {
                     sec(gap.start),
                     sec(gap.start),
                     sec(gap.end),
-                    shot(before),
+                    shot(before, before_at),
                     calls.join(", or ")
                 ));
             }
             Some(_) => {
-                let Some((after, _)) = gap.after else {
+                let Some((after, after_at)) = gap.after else {
                     continue;
                 };
                 let close = match &closes.earlier {
@@ -1062,11 +1167,12 @@ pub(crate) fn bare_gap_lines(scene: &Scene, codes: &AgentCodes) -> Vec<String> {
                 lines.push(format!(
                     "bare background @0s: {frames} (0–{} s) at the start of the scene show {background} before {}, cover {cover}% at the lowest ({measured}); close it with {close}",
                     sec(gap.end),
-                    shot(after)
+                    shot(after, after_at)
                 ));
             }
             None => {
-                let (Some((before, _)), Some((after, _))) = (gap.before, gap.after) else {
+                let (Some((before, before_at)), Some((after, after_at))) = (gap.before, gap.after)
+                else {
                     continue;
                 };
                 let mut calls = Vec::new();
@@ -1095,8 +1201,8 @@ pub(crate) fn bare_gap_lines(scene: &Scene, codes: &AgentCodes) -> Vec<String> {
                     sec(gap.start),
                     sec(gap.start),
                     sec(gap.end),
-                    shot(before),
-                    shot(after)
+                    shot(before, before_at),
+                    shot(after, after_at)
                 ));
             }
         }

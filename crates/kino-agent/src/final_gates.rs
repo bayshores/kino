@@ -9,16 +9,18 @@
 //! References saved after the first build (`firstBuild`, kept by the edit that built first) ask
 //! for the waiver. Not ported: the person's judge picking the references, as this app keeps no
 //! judge rounds. The check gate's call is always check {fix:"auto"} (the original sends a fixable error's own
-//! op as an edit). The refusal leaves out the style bible's font gap and the waived count.
+//! op as an edit). The style bible's font gap (bibleFontGap) shows in the check's counts line and
+//! after the refusal; the refusal leaves out the waived count.
 //! Speech without footage does not count for needs_unchecked, as at the needs gate.
 
-use kino_quality::blocks_final;
-use kino_schema::{DashboardSettings, Document, LayerType, Scene};
-use kino_store::AgentState;
+use kino_quality::{Finding, FixSpec, blocks_final};
+use kino_schema::{DashboardSettings, Document, Layer, LayerType, Scene};
+use kino_store::{AgentCodes, AgentState};
 use kino_text::FontRegistry;
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::refs::ref_name;
 use crate::stage_media::StageMedia;
 
 /// One open gate: its code, the words of the step, the call that clears it, and what the check's
@@ -344,8 +346,184 @@ fn short_call(call: &Value) -> String {
     parts.join(" ")
 }
 
+/// Where the style bible's fonts and the faces on screen differ (bibleFontGap): what differs, the
+/// call that writes the screen's faces into the bible and the call that sets the layers back.
+pub(crate) struct BibleFontGap {
+    pub words: String,
+    pub update: Value,
+    pub back: Value,
+}
+
+/// The style bible's fonts against the faces on screen (bibleFontGap): the role_font_drift
+/// findings that hold layers to the bible's face. A director who changed faces after the bible was
+/// written (set_font) gets which layers differ, the one call that writes what is on screen into
+/// the bible, and the one call that sets the layers back. The layers of the same role, in the same
+/// face and within a quarter of a named layer's size go back with them, each beside a named layer
+/// of its weight (else its own weight: set_font takes the nearest). `None` when none differ.
+pub(crate) fn bible_font_gap(
+    findings: &[&Finding],
+    doc: &Document,
+    codes: &AgentCodes,
+    state: &AgentState,
+) -> Option<BibleFontGap> {
+    let style = state.brief.as_ref()?.get("style")?;
+    let bible = style.get("fonts")?.as_object()?;
+    if bible.is_empty() {
+        return None;
+    }
+    let layers: Vec<&Layer> = doc.scenes.iter().flat_map(|s| s.layers.iter()).collect();
+    let layer_of = |id: &str| layers.iter().copied().find(|layer| layer.id == id);
+    let name = |id: &str| ref_name(id, codes);
+    let mut fonts = serde_json::Map::new();
+    let mut parts: Vec<String> = Vec::new();
+    let mut ops: Vec<Value> = Vec::new();
+    for finding in findings {
+        if finding.rule != "role_font_drift"
+            || finding.waived
+            || !finding
+                .required
+                .as_deref()
+                .is_some_and(|r| r.starts_with("the style bible's"))
+        {
+            continue;
+        }
+        let Some(FixSpec::Font {
+            item_ids,
+            family: bible_family,
+            ..
+        }) = &finding.fix
+        else {
+            continue;
+        };
+        let measured = finding.measured.as_deref().unwrap_or("");
+        let role = measured.split(" in ").next().unwrap_or("");
+        let role = role.split(" (voice").next().unwrap_or(role);
+        let key = if role == "speech" {
+            if bible.contains_key("quote") {
+                "quote"
+            } else {
+                "caption"
+            }
+        } else {
+            role
+        };
+        let mut ids: Vec<String> = Vec::new();
+        for id in item_ids {
+            if layer_of(id).is_some() && !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        // The face most of the named layers are in now.
+        let mut counts: Vec<(&str, usize)> = Vec::new();
+        for id in &ids {
+            let family = layer_of(id).map_or("", |layer| layer.font_family.as_str());
+            if family.is_empty() {
+                continue;
+            }
+            match counts.iter_mut().find(|(f, _)| *f == family) {
+                Some(entry) => entry.1 += 1,
+                None => counts.push((family, 1)),
+            }
+        }
+        let screen = counts
+            .iter()
+            .fold(None::<(&str, usize)>, |best, &(family, n)| match best {
+                Some((_, most)) if most >= n => best,
+                _ => Some((family, n)),
+            })
+            .map(|(family, _)| family.to_string());
+        let Some(screen) = screen else { continue };
+        if fonts.contains_key(key) {
+            continue;
+        }
+        fonts.insert(key.to_string(), json!({ "family": screen }));
+        let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        let named: Vec<&Layer> = ids.iter().filter_map(|id| layer_of(id)).collect();
+        let alike = |layer: &Layer| {
+            named.iter().any(|other| {
+                other.role.is_some()
+                    && other.role == layer.role
+                    && (layer.font_size - other.font_size).abs() <= 0.25 * other.font_size
+            })
+        };
+        // The named layers back in the bible's face, one call per weight.
+        let mut back: Vec<(f64, Vec<String>)> = Vec::new();
+        for layer in &named {
+            match back.iter_mut().find(|(w, _)| *w == layer.font_weight) {
+                Some(entry) => entry.1.push(layer.id.clone()),
+                None => back.push((layer.font_weight, vec![layer.id.clone()])),
+            }
+        }
+        for layer in &layers {
+            if ids.contains(&layer.id)
+                || layer.layer_type != LayerType::Text
+                || !alike(layer)
+                || !same(&layer.font_family, &screen)
+            {
+                continue;
+            }
+            match back.iter_mut().find(|(w, _)| *w == layer.font_weight) {
+                Some(entry) => entry.1.push(layer.id.clone()),
+                None => back.push((layer.font_weight, vec![layer.id.clone()])),
+            }
+            ids.push(layer.id.clone());
+        }
+        ops.extend(back.iter().map(|(weight, ids)| {
+            let mut op = json!({
+                "op": "set_font",
+                "layerIds": ids.iter().map(|id| name(id)).collect::<Vec<_>>(),
+                "family": bible_family,
+            });
+            if *weight > 0.0 {
+                op["weight"] = if weight.fract() == 0.0 {
+                    json!(*weight as i64)
+                } else {
+                    json!(weight)
+                };
+            }
+            op
+        }));
+        let shown: Vec<String> = ids.iter().take(3).map(|id| name(id)).collect();
+        let more = if ids.len() > 3 {
+            format!(" +{}", ids.len() - 3)
+        } else {
+            String::new()
+        };
+        parts.push(format!(
+            "{key} {}{more} in {screen} (bible {bible_family})",
+            shown.join(" ")
+        ));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let mut style = json!({ "fonts": fonts });
+    if style_by_you(state) {
+        style["by"] = json!("you");
+        style["quote"] = json!("<their words approving it>");
+    } else {
+        style["by"] = json!("guessed");
+    }
+    Some(BibleFontGap {
+        words: parts.join("; "),
+        update: json!({ "tool": "notes", "input": { "action": "brief", "fields": { "style": style } } }),
+        back: json!({ "tool": "edit", "input": { "ops": ops } }),
+    })
+}
+
+fn style_by_you(state: &AgentState) -> bool {
+    state
+        .brief
+        .as_ref()
+        .and_then(|brief| brief.get("style"))
+        .and_then(|style| style.get("by"))
+        .and_then(Value::as_str)
+        == Some("you")
+}
+
 /// The check's counts line extra (finalNeedsNote): every open gate but the check (its findings
-/// are counted) and the critic round (offered once), each by name with the tool that clears it:
+/// are counted) and the critic round (offered once), each by name with the tool that clears it,
+/// and where the style bible's fonts differ from the screen (`findings`, the check's own):
 /// "a final render also needs: stop board (notes checkpoint board), 3 saved reference edits
 /// (library inspire)", or "" when nothing is missing.
 pub(crate) fn final_needs_note(
@@ -354,6 +532,7 @@ pub(crate) fn final_needs_note(
     revision: u64,
     doc: &Document,
     (state, settings): (&AgentState, &DashboardSettings),
+    (findings, codes): (&[&Finding], &AgentCodes),
 ) -> String {
     let Ok(gates) = gates_of(
         svc,
@@ -366,7 +545,7 @@ pub(crate) fn final_needs_note(
     ) else {
         return String::new();
     };
-    let items: Vec<String> = gates
+    let mut items: Vec<String> = gates
         .iter()
         .filter(|gate| !matches!(gate.code, "check_failed" | "critique_needed"))
         .map(|gate| {
@@ -377,6 +556,12 @@ pub(crate) fn final_needs_note(
             }
         })
         .collect();
+    if let Some(gap) = bible_font_gap(findings, doc, codes, state) {
+        items.push(format!(
+            "style fonts differ on screen: {} (update the bible: notes brief; or set the layers back: edit set_font)",
+            gap.words
+        ));
+    }
     if items.is_empty() {
         return String::new();
     }
@@ -497,7 +682,18 @@ pub(crate) fn with_open_gates(
     let Some(code) = refused.error_code.clone().filter(|_| !refused.ok) else {
         return refused;
     };
-    let Ok(mut gates) = final_gates(svc, project_id, revision, doc, state, settings, None) else {
+    let mut fonts = FontRegistry::with_bundled();
+    StageMedia::new(svc.media()).register_fonts(&mut fonts, doc);
+    let facts = crate::check_facts::gather(svc, project_id, doc, state, Some(&fonts));
+    let Ok(mut gates) = final_gates(
+        svc,
+        project_id,
+        revision,
+        doc,
+        state,
+        settings,
+        Some(&facts),
+    ) else {
         return refused;
     };
     if still {
@@ -518,8 +714,32 @@ pub(crate) fn with_open_gates(
         };
         gates.insert(0, gate("refused", words, None));
     }
+    // Where the style bible's fonts and the screen differ, from the reports this revision kept.
+    let mut findings: Vec<Finding> = Vec::new();
+    for scene in whole_scenes(doc) {
+        let report = match svc.cached_full_check(project_id, revision, &scene.id, None, &facts) {
+            Some(report) => report,
+            None => match svc.cached_data_check(project_id, revision, doc, scene, None, &facts) {
+                Ok(report) => report,
+                Err(_) => continue,
+            },
+        };
+        findings.extend(report.findings.iter().cloned());
+    }
+    let findings: Vec<&Finding> = findings.iter().collect();
+    let codes = crate::refs::assign_codes(&state.codes, doc, &Default::default());
+    let fonts = bible_font_gap(&findings, doc, &codes, state)
+        .map(|gap| {
+            format!(
+                " The style bible's fonts differ from the screen ({}); update the bible to the screen: {} or set the layers back: {}.",
+                gap.words,
+                call_text(&gap.update),
+                call_text(&gap.back)
+            )
+        })
+        .unwrap_or_default();
     let message = format!(
-        "{} {}.",
+        "{} {}.{fonts}",
         refused.text,
         to_final_line_with(&gates, "A final render still needs:", true)
     );
@@ -552,5 +772,63 @@ mod tests {
             to_final_line(&gates),
             "to final: 1) notes checkpoint rough 2) clear needs_open 3) render final"
         );
+    }
+
+    #[test]
+    fn the_bible_font_gap_names_the_layers_off_the_bible_and_both_calls() {
+        let mut doc = kino_schema::create_document();
+        let text = |id: &str, size: f64, weight: f64| {
+            let mut layer = kino_schema::create_layer(LayerType::Text);
+            layer.id = id.to_string();
+            layer.name = id.to_string();
+            layer.font_family = "Syne".to_string();
+            layer.font_size = size;
+            layer.font_weight = weight;
+            layer.role = Some(kino_schema::LayerRole::Caption);
+            layer
+        };
+        // Two named captions, a third of the same role, face and size goes back with them; a
+        // much bigger one stays.
+        doc.scenes[0].layers = vec![
+            text("c1", 40.0, 400.0),
+            text("c2", 40.0, 700.0),
+            text("c3", 44.0, 400.0),
+            text("big", 120.0, 400.0),
+        ];
+        let finding = Finding::new("role_font_drift", kino_quality::Severity::Warn, "drift")
+            .with_measured(
+                "caption (voice #ffffff) in Syne ×2",
+                "the style bible's Inter for caption text",
+            )
+            .with_fix(FixSpec::Font {
+                item_ids: vec!["c1".to_string(), "c2".to_string()],
+                family: "Inter".to_string(),
+                weight: None,
+                style: None,
+                nearest: true,
+                auto: true,
+                why: None,
+            });
+        let mut state = AgentState::default();
+        let codes = AgentCodes::default();
+        assert!(bible_font_gap(&[&finding], &doc, &codes, &state).is_none());
+        state.brief = Some(json!({ "style": { "fonts": { "caption": { "family": "Inter" } } } }));
+        let gap = bible_font_gap(&[&finding], &doc, &codes, &state).expect("gap");
+        assert_eq!(gap.words, "caption c1 c2 c3 in Syne (bible Inter)");
+        assert_eq!(
+            gap.update,
+            json!({ "tool": "notes", "input": { "action": "brief", "fields": { "style": { "fonts": { "caption": { "family": "Syne" } }, "by": "guessed" } } } })
+        );
+        assert_eq!(
+            gap.back["input"]["ops"],
+            json!([
+                { "op": "set_font", "layerIds": ["c1", "c3"], "family": "Inter", "weight": 400 },
+                { "op": "set_font", "layerIds": ["c2"], "family": "Inter", "weight": 700 },
+            ])
+        );
+        // A waived finding is no gap.
+        let mut waived = finding.clone();
+        waived.waived = true;
+        assert!(bible_font_gap(&[&waived], &doc, &codes, &state).is_none());
     }
 }

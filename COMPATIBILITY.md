@@ -446,7 +446,8 @@ How to read it:
   video or image that leaves an edge uncovered, with the scale and move calls) follow the returns
   line (bareGaps.js, `bare_gaps.rs`, kept per revision and scene, 32 entries):
   `check_names_a_bare_background_between_shots_and_a_bare_strip`. A video or image shot is named
-  without its brightness (the original reads it from a decoded frame).
+  with its brightness from one 48 px wide frame (shot-color.mjs), and a video over 1920 px is never
+  decoded; the cover crop's trim is not mapped yet.
   The `made:` line (madeShare.js, `kino-quality/src/made_share.rs`) follows them for the video scene
   or the scene asked: designed time and frame area on a 48x27 grid, by kind, captions apart, the
   deck's unused cards and the references' made labels: the same test and
@@ -467,7 +468,12 @@ How to read it:
   `cue_rows_say_what_repeats_on_the_drop_and_the_story`). With pixels the returns line adds
   `first and last picture alike: N` (endsLikeness: two look-tile frames drawn by the native
   renderer, kept per revision and scene, 64 entries): the returns test above.
-  Gap: no applied mix lines; the final needs note leaves out the bible font gap.
+  A fix:"auto" answer's data carries `applied` (ops, rev, fixed, dropped, mix). The final needs note
+  and the final render's refusal name where the style bible's fonts differ from the screen, with
+  the notes brief call that updates the bible and the set_font edit that sets the layers back
+  (bibleFontGap, `final_gates.rs`); role_font_drift holds a role to the bible's face and offers a
+  set_font fix: `the_bible_font_gap_names_the_layers_off_the_bible_and_both_calls`,
+  `role_font_drift_holds_display_text_to_the_style_bibles_face` and the final-needs test above.
 - **Native brief read deals the deck**: Test-verified. `notes {action:"brief"}` with no fields deals
   the deck as service-stops.mjs does once the brief is settled, saves it in the call's one
   bookkeeping write, and prints the deck line and swaps in the brief and `data.deck`:

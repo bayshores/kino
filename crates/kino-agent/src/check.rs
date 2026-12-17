@@ -1265,8 +1265,7 @@ pub async fn handle_check(
         let later = crate::ref_heard::Later::of(svc, listen);
         crate::ref_heard::measure_later(&svc.config().data_dir, &state, &later);
     }
-    let mut facts = check_facts::gather(svc, &project_id, &doc, &state, Some(&fonts));
-    // A settled brief has a deck by the time the video is checked (deck_unused counts it), and a
+    let mut facts = check_facts::gather(svc, &project_id, &doc, &state, Some(&fonts)); // A settled brief has a deck by the time the video is checked (deck_unused counts it), and a
     // picked deck variant's deck becomes the project's (service-check.mjs deckFor). A new deal is
     // saved in the call's one bookkeeping write (service.rs).
     let dealt = crate::deck_notes::deck_for(svc, &project_id, &doc, &state)
@@ -1389,6 +1388,7 @@ pub async fn handle_check(
     let mut mix_before: Option<Arc<peaks::MixPeaks>> = None;
     let mut mix_trimmed: Option<Vec<kino_audio_plan::music::PeakTrimPlaceSummary>> = None;
     let mut applied_mix: Option<String> = None;
+    let mut applied_data: Option<Value> = None;
     if auto_fix {
         let scene_ids: Vec<String> = reports.iter().map(|r| r.scene_id.clone()).collect();
         let trial = trial_fixes(&doc, &scene_ids, options.sample_fps, &fonts, &facts, &[]);
@@ -1539,6 +1539,15 @@ pub async fn handle_check(
                 ));
             }
         }
+        // The answer's data.applied, as the original's: what was saved and what was left.
+        let mut data = json!({ "ops": fix_ops, "fixed": fixed, "dropped": dropped });
+        if fix_ops > 0 {
+            data["rev"] = json!(rev);
+        }
+        if let Some(mix) = &applied_mix {
+            data["mix"] = json!(mix);
+        }
+        applied_data = Some(data);
     }
 
     let total_errors: usize = reports.iter().map(|r| r.counts.error).sum();
@@ -1563,7 +1572,14 @@ pub async fn handle_check(
     // What a final render needs beyond the counted findings (finalNeedsNote), on a whole check.
     let final_note = if target_scene_id.is_none() && crate::final_gates::has_layers(&doc) {
         let settings = svc.dashboard_state().settings();
-        crate::final_gates::final_needs_note(svc, &project_id, rev, &doc, (&state, &settings))
+        crate::final_gates::final_needs_note(
+            svc,
+            &project_id,
+            rev,
+            &doc,
+            (&state, &settings),
+            (&all_findings, &codes),
+        )
     } else {
         String::new()
     };
@@ -1815,7 +1831,7 @@ pub async fn handle_check(
         .map(|e| format_finding(e, &codes))
         .collect();
 
-    let data = json!({
+    let mut data = json!({
         "project": doc.id,
         "rev": rev,
         "scope": scope,
@@ -1837,6 +1853,9 @@ pub async fn handle_check(
             .map(|(tag, count)| (tag.clone(), json!(count)))
             .collect::<serde_json::Map<String, Value>>(),
     });
+    if let Some(applied) = applied_data {
+        data["applied"] = applied;
+    }
 
     // The same check again from the same agent session, on the same revision, with the same
     // findings, within 15 minutes: one line instead of the findings again.

@@ -461,7 +461,14 @@ impl AgentService {
         {
             return lines.clone();
         }
-        let mut lines = bare_gaps::bare_gap_lines(scene, codes);
+        // A video's or image's brightness beside a gap is read from one small frame of its file,
+        // through one media source made only when a line names such a shot.
+        let media: std::cell::OnceCell<stage_media::StageMedia> = std::cell::OnceCell::new();
+        let measure = |layer: &kino_schema::Layer, time: f64| {
+            let media = media.get_or_init(|| stage_media::StageMedia::new(self.media()));
+            bare_gaps::shot_brightness(media, self.media(), scene, layer, time)
+        };
+        let mut lines = bare_gaps::bare_gap_lines(scene, codes, &measure);
         lines.extend(bare_gaps::bare_strip_lines(scene, codes));
         if let Ok(mut kept) = self.bare_lines.lock() {
             kept.retain(|entry| !same(entry));
@@ -2998,6 +3005,16 @@ mod tests {
                     .any(|l| l.starts_with("mix fix: the limiter works at 1 -> ")),
             "{}",
             fixed.text
+        );
+        // data.applied says the same: the ops saved, the new revision and the mix line.
+        let applied = &fixed.data["applied"];
+        assert!(
+            applied["ops"].as_u64().is_some_and(|ops| ops > 0)
+                && applied["rev"] == fixed.data["rev"]
+                && applied["mix"]
+                    .as_str()
+                    .is_some_and(|mix| mix.starts_with("mix fix: the limiter works at 1 -> ")),
+            "{applied}"
         );
 
         // A library sound comes into the media library once, with its credit, and is reused: a
@@ -9327,6 +9344,35 @@ done
             drawn.contains(alike) != drawn.contains("pixel checks skipped"),
             "{drawn}"
         );
+        // A style bible whose display face differs from the title on screen: the counts line names
+        // the gap with both ways to close it (bibleFontGap).
+        let mut doc = create_document();
+        doc.scenes[0].duration = 4.0;
+        let mut title = kino_schema::create_layer(kino_schema::LayerType::Text);
+        (title.name, title.text) = ("Title".to_string(), "Night drive".to_string());
+        (title.font_family, title.font_size) = ("Inter".to_string(), 120.0);
+        (title.x, title.y, title.width, title.height) = (360.0, 440.0, 1200.0, 200.0);
+        doc.scenes[0].layers.push(title);
+        let pid = svc
+            .store()
+            .create_project(doc, None)
+            .await
+            .expect("create")
+            .document
+            .id;
+        svc.agent_state()
+            .update(&pid, |state| {
+                state.brief =
+                    Some(json!({ "style": { "fonts": { "display": { "family": "Anton" } } } }));
+            })
+            .await
+            .expect("brief");
+        let text = check(json!({ "project": pid, "pixels": false })).await;
+        assert!(
+            text.lines().next().is_some_and(|line| line.contains("style fonts differ on screen: display ")
+                && line.contains(" in Inter (bible Anton) (update the bible: notes brief; or set the layers back: edit set_font)")),
+            "{text}"
+        );
         // Tried fixes left out group by rule and reason (groupFixLines).
         let dropped = [
             "pure_frame s1: it did not clear the finding",
@@ -9373,26 +9419,61 @@ done
                 json!([{ "id": "b.show", "name": "Show", "kind": "show", "start": 1.1 }]),
             ),
         ];
+        let unmeasured = |_: &kino_schema::Layer, _: f64| None;
         assert_eq!(
-            crate::bare_gaps::bare_gap_lines(&scene, &codes),
+            crate::bare_gaps::bare_gap_lines(&scene, &codes, &unmeasured),
             [
                 "bare background @1s: 3 frames (1–1.1 s) show the scene background #ffffff (brightness 255) between a (brightness 0) and b (brightness 16), cover 0% at the lowest (30 fps, measured on the layers' own animations); close it with {op:\"update_animation\", animation:\"a.hide\", properties:{start:1.1}} keeps a until b is whole"
             ]
         );
         assert!(crate::bare_gaps::bare_strip_lines(&scene, &codes).is_empty());
+        // A picture after the gap is named with its brightness, read from one small frame of its
+        // file (boxColor): rgb(100, 150, 200) is 143.
+        let root = std::env::temp_dir().join(format!(
+            "kino-bare-lit-{}",
+            &Uuid::new_v4().to_string()[..8]
+        ));
+        let library = kino_store::MediaLibrary::open(&root).expect("library");
+        let file = library.media_path("b1e0.png");
+        std::fs::create_dir_all(file.parent().expect("folder")).expect("media folder");
+        image::RgbaImage::from_pixel(64, 36, image::Rgba([100, 150, 200, 255]))
+            .save(&file)
+            .expect("blue.png");
+        let media = crate::stage_media::StageMedia::new(&library);
+        let measure = |layer: &kino_schema::Layer, time: f64| {
+            crate::bare_gaps::shot_brightness(&media, &library, &scene, layer, time)
+        };
+        let mut lit = scene.clone();
+        let mut picture = full(
+            "p",
+            kino_schema::LayerType::Image,
+            "#000000",
+            json!([{ "id": "p.show", "name": "Show", "kind": "show", "start": 1.1 }]),
+        );
+        picture.src = "/api/media/b1e0.png".to_string();
+        lit.layers[1] = picture;
+        let line = crate::bare_gaps::bare_gap_lines(&lit, &codes, &measure);
+        assert!(
+            line[0].contains(" between a (brightness 0) and p (brightness 143), "),
+            "{line:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
         // A move that ends before the gap keeps its state; Hide still ends the shot at 1 s.
-        let before = crate::bare_gaps::bare_gap_lines(&scene, &codes);
+        let before = crate::bare_gaps::bare_gap_lines(&scene, &codes, &unmeasured);
         scene.layers[0].animations = serde_json::from_value(json!([
             { "id": "a.move", "name": "Move", "kind": "custom", "start": 0.0, "duration": 0.5, "easing": "linear", "from": { "x": -400 }, "to": { "x": 0 } },
             { "id": "a.hide", "name": "Hide", "kind": "hide", "start": 1.0 }
         ]))
         .expect("animations");
-        assert_eq!(crate::bare_gaps::bare_gap_lines(&scene, &codes), before);
+        assert_eq!(
+            crate::bare_gaps::bare_gap_lines(&scene, &codes, &unmeasured),
+            before
+        );
         // A full-frame clip 40 px to the right leaves the left edge bare for its whole shot.
         let mut clip = full("v", kino_schema::LayerType::Video, "#000000", json!([]));
         clip.x = 40.0;
         scene.layers = vec![clip];
-        assert!(crate::bare_gaps::bare_gap_lines(&scene, &codes).is_empty());
+        assert!(crate::bare_gaps::bare_gap_lines(&scene, &codes, &unmeasured).is_empty());
         assert_eq!(
             crate::bare_gaps::bare_strip_lines(&scene, &codes),
             [

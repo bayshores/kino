@@ -424,11 +424,30 @@ pub fn check_role_font_drift(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
             } else {
                 role.to_string()
             };
-            let bible_has_role = v_idx == 0
-                && ctx
+            // The style bible's face for the role (speech uses the quote face, else the caption
+            // face); only the role's main voice keeps it.
+            let bible_role = if role == "speech" {
+                if ctx
                     .style
                     .as_ref()
-                    .is_some_and(|s| s.fonts.contains_key(role));
+                    .is_some_and(|s| s.fonts.contains_key("quote"))
+                {
+                    "quote"
+                } else {
+                    "caption"
+                }
+            } else {
+                role
+            };
+            let bible = (v_idx == 0)
+                .then(|| ctx.style.as_ref().and_then(|s| s.fonts.get(bible_role)))
+                .flatten();
+            let bible_has_role = bible.is_some();
+            let bible_family: Option<String> = bible
+                .and_then(|face| face.get("family"))
+                .and_then(|family| family.as_str())
+                .filter(|family| !family.trim().is_empty())
+                .map(str::to_string);
             let items: Vec<&ViewItem> = if role == "label" {
                 if bible_has_role {
                     all.into_iter()
@@ -444,60 +463,99 @@ pub fn check_role_font_drift(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
                 continue;
             }
 
-            let mut families: BTreeMap<String, (String, Vec<&ViewItem>)> = BTreeMap::new();
+            // The families in the order they first show: (key, family, items).
+            let mut families: Vec<(String, String, Vec<&ViewItem>)> = Vec::new();
             for &it in &items {
                 let key = family_key(it.font_family.as_deref());
-                families
-                    .entry(key)
-                    .or_insert_with(|| {
-                        (
-                            it.font_family
-                                .clone()
-                                .unwrap_or_else(|| "Inter".to_string()),
-                            Vec::new(),
-                        )
-                    })
-                    .1
-                    .push(it);
+                match families.iter_mut().find(|(k, ..)| *k == key) {
+                    Some(entry) => entry.2.push(it),
+                    None => families.push((
+                        key,
+                        it.font_family
+                            .clone()
+                            .unwrap_or_else(|| "Inter".to_string()),
+                        vec![it],
+                    )),
+                }
             }
             let brand_pair = role == "display"
                 && !bible_has_role
                 && !brand_keys.is_empty()
-                && families.keys().all(|k| brand_keys.contains(k));
-            if !brand_pair && families.len() > 1 {
-                let mut ranked: Vec<(&String, &(String, Vec<&ViewItem>))> =
-                    families.iter().collect();
-                ranked.sort_by_key(|a| std::cmp::Reverse(a.1.1.len()));
-                let keep = ranked
-                    .iter()
-                    .find(|(k, _)| brand_keys.contains(k))
-                    .unwrap_or(&ranked[0])
-                    .1
-                    .0
-                    .clone();
+                && families.iter().all(|(k, ..)| brand_keys.contains(k));
+            let off_bible = bible_family.as_ref().is_some_and(|family| {
+                let key = family_key(Some(family));
+                !families.iter().any(|(k, ..)| *k == key)
+            });
+            if !brand_pair && (families.len() > 1 || off_bible) {
+                // Keep the bible's family, else the most used one the brand allows.
+                let mut ranked: Vec<&(String, String, Vec<&ViewItem>)> = families.iter().collect();
+                ranked.sort_by_key(|a| std::cmp::Reverse(a.2.len()));
+                let keep = bible_family.clone().unwrap_or_else(|| {
+                    ranked
+                        .iter()
+                        .find(|(k, ..)| brand_keys.contains(k))
+                        .unwrap_or(&ranked[0])
+                        .1
+                        .clone()
+                });
                 let keep_key = keep.trim().to_ascii_lowercase();
                 let off: Vec<&ViewItem> = items
                     .iter()
                     .copied()
                     .filter(|it| family_key(it.font_family.as_deref()) != keep_key)
                     .collect();
+                // A family of kino's own that no reference and not the person chose is never what
+                // a line is moved to on its own: the fix stays a call for the agent.
+                let keep_name = super::typography::family_key(&keep);
+                let unchosen = ctx.saved_ref_count > 0
+                    && super::typography::kino_own().contains(&keep_name)
+                    && !super::typography::DEFAULT_FONTS.contains(&keep_name.as_str())
+                    && !brand_keys.contains(&keep_name)
+                    && !super::typography::chosen_families(ctx, true).contains(&keep_name);
                 if let Some(&first_off) = off.first() {
                     let (t0, _) = item_span(view, first_off);
+                    let names: Vec<String> = off
+                        .iter()
+                        .take(3)
+                        .map(|i| ctx.format_item_name(Some(&i.name)))
+                        .collect();
+                    let more = if off.len() > 3 {
+                        format!(" +{}", off.len() - 3)
+                    } else {
+                        String::new()
+                    };
+                    let measured = families
+                        .iter()
+                        .map(|(_, family, items)| format!("{family} ×{}", items.len()))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let required = match &bible_family {
+                        Some(family) => format!("the style bible's {family} for {role_name} text"),
+                        None => format!("one family for {role_name} text"),
+                    };
                     out.push(
                         Finding::new(
                             "role_font_drift",
                             Severity::Warn,
                             format!(
-                                "{role_name} text uses {} families instead of one ({keep}).",
-                                families.len()
+                                "{role_name} text uses {} families: {}{more} differ from {keep}. One family per role keeps the video one voice.",
+                                families.len(),
+                                names.join(", ")
                             ),
                         )
                         .with_item(first_off.id.clone())
                         .with_items(off.iter().map(|i| i.id.clone()).collect())
                         .with_time(t0)
-                        .with_fix(FixSpec::hint(
-                            "Unify the font family within each typography role.",
-                        )),
+                        .with_measured(format!("{role_name} in {measured}"), required)
+                        .with_fix(FixSpec::Font {
+                            item_ids: off.iter().map(|i| i.id.clone()).collect(),
+                            family: keep.clone(),
+                            weight: None,
+                            style: None,
+                            nearest: true,
+                            auto: !unchosen,
+                            why: Some(format!("{role_name} text in {keep}")),
+                        }),
                     );
                 }
             }
