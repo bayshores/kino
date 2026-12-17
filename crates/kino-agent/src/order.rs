@@ -49,11 +49,6 @@ impl Step {
         }
     }
 
-    /// The call as the agent types it: `look {"mode":"reference"}`.
-    pub fn call_text(&self) -> String {
-        call_text(self.tool, &self.input)
-    }
-
     fn next_call(&self) -> Value {
         json!({ "tool": self.tool, "input": self.input })
     }
@@ -1013,7 +1008,7 @@ mod tests {
         assert_eq!(gate.step, "save the storyboard");
         let gate = board_gate(&state, &settings, &caller, &doc, true).unwrap();
         assert_eq!(
-            gate.call_text(),
+            call_text(gate.tool, &gate.input),
             "notes {\"action\":\"checkpoint\",\"id\":\"board\"}"
         );
         let (_, short) = briefed(7.0);

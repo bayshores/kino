@@ -4128,12 +4128,22 @@ done
             .expect("length");
         assert!(lengthened.ok, "{}", lengthened.text);
 
-        // status names the person's message first, then the build refuses with every open part.
+        // status asks the brief's questions first (the original's nextMove), then the build refuses
+        // with every open part.
         let st = Box::pin(svc.call(ToolVerb::Status, json!({ "project": pid }), caller.clone()))
             .await
             .expect("status");
-        assert_eq!(st.data["step"], "save their message (ask)");
-        assert!(st.next.as_deref().unwrap_or("").starts_with("notes "));
+        assert_eq!(st.data["step"], "ask about message, or guess it");
+        assert!(
+            st.text
+                .contains("direction: brief r1, unconfirmed \u{b7} replies 0/"),
+            "{}",
+            st.text
+        );
+        let next = st.next.as_deref().unwrap_or("");
+        assert!(
+            next.starts_with("notes ") && next.contains("\"message\":\"<your guess: message>\"")
+        );
         let build = json!({ "project": pid, "ops": [
             { "op": "add_layer", "layerType": "text", "name": "Title", "properties": { "text": "Hi" } }] });
         let order = Box::pin(svc.call(ToolVerb::Edit, build.clone(), caller.clone()))
@@ -4290,6 +4300,15 @@ done
             .await
             .expect("built");
         assert!(built.ok, "{}", built.text);
+        let st = Box::pin(svc.call(ToolVerb::Status, json!({ "project": pid }), caller.clone()))
+            .await
+            .expect("status after the board");
+        assert!(
+            st.text
+                .contains("direction: C1 board approved \u{b7} replies "),
+            "{}",
+            st.text
+        );
 
         // The agent's full check is saved for its revision (what makes the video built), in the
         // call's one bookkeeping write and never in the answer.

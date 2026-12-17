@@ -1392,6 +1392,38 @@ fn brief_state(brief: &Value) -> &'static str {
     }
 }
 
+/// Status's direction line before any stop (the original's directionLines): the brief's revision,
+/// its guessed lines and whether it is confirmed, and the replies used.
+pub(crate) fn direction_line(state: &AgentState) -> String {
+    let brief = state.brief.as_ref();
+    let direction = match brief {
+        _ if !has_brief(brief) => "no brief".to_string(),
+        Some(b) if !truthy(&b["rev"]) => if truthy(&b["noPlayback"]) {
+            "no brief lines, no playback"
+        } else {
+            "no brief lines"
+        }
+        .to_string(),
+        Some(b) => {
+            let guessed = b["fields"].as_object().map_or(0, |fields| {
+                fields
+                    .values()
+                    .filter(|line| line["by"] == "guessed")
+                    .count()
+            });
+            let note = if guessed > 0 {
+                format!(" ({guessed} guessed)")
+            } else {
+                String::new()
+            };
+            format!("brief r{}{note}, {}", b["rev"], brief_state(b))
+        }
+        None => "no brief".to_string(),
+    };
+    let (count, _, _, _) = reply_count(state);
+    format!("direction: {direction} \u{b7} replies {count}/{REPLY_LIMIT}")
+}
+
 /// The video facts the next step reads: its layers and length, and whether it is built.
 pub(crate) struct Video<'a> {
     pub doc: Option<&'a kino_schema::Document>,
@@ -1996,6 +2028,52 @@ mod tests {
         )
         .unwrap_err();
         assert!(none.message.contains("no message of theirs is stored"));
+    }
+
+    #[test]
+    fn the_next_step_plays_the_brief_back_then_boards_and_follows_the_latest_stop() {
+        let mut fields = Map::new();
+        fields.insert("ask".into(), json!([{ "text": "a bus edit", "at": "" }]));
+        fields.insert("about".into(), json!({ "text": "a bus", "by": "guessed" }));
+        for name in REQUIRED_FIELDS {
+            fields.insert((*name).into(), json!({ "text": "x", "by": "guessed" }));
+        }
+        let mut state = state_with(json!({ "rev": 2, "fields": fields, "log": [] }));
+        let none = Video { doc: None };
+        let (step, call) = next_move(&state, &none, Some("board"));
+        assert_eq!(step, "play the brief back (5\u{2013}8 lines)");
+        assert_eq!(call.unwrap()["input"]["log"][0]["rev"], 2);
+        let guessed = REQUIRED_FIELDS.len() + 1;
+        assert_eq!(
+            direction_line(&state),
+            format!("direction: brief r2 ({guessed} guessed), unconfirmed \u{b7} replies 0/10")
+        );
+        state.brief.as_mut().unwrap()["confirmedRev"] = json!(2);
+        let (step, call) = next_move(&state, &none, Some("board"));
+        assert_eq!(
+            step,
+            "notes set_plan, board a move per shot (library {topic:\"moves\"}), ask board, then build"
+        );
+        assert_eq!(
+            call.unwrap()["input"]["steps"][1],
+            "Ask board (notes checkpoint)"
+        );
+        // After a stop round, status follows it: a waiting one ends the turn, a passed one goes on.
+        state.stops.push(json!({ "id": "C1", "kind": "board", "status": "waiting", "askedAt": "2026-12-17T09:30:00Z", "rev": 4 }));
+        let (direction, step, call) = crate::status::status_move(&state, &none, Some("board"));
+        assert_eq!(
+            direction,
+            "direction: C1 board waiting since 09:30 \u{b7} replies 0/10"
+        );
+        assert_eq!(step, "end your turn until they answer");
+        assert_eq!(call.unwrap()["input"]["rev"], 4);
+        state.stops[0]["status"] = json!("approved");
+        let (direction, step, _) = crate::status::status_move(&state, &none, None);
+        assert_eq!(
+            direction,
+            "direction: C1 board approved \u{b7} replies 0/10"
+        );
+        assert_eq!(step, "notes set_plan, then build");
     }
 
     #[test]

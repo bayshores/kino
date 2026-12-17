@@ -66,6 +66,112 @@ fn plural(count: usize, singular: &str) -> String {
     }
 }
 
+/// What status says comes next (the original's statusMove): its direction line, its step and the
+/// exact call for the step (none when the step is building). Before any stop round they are the
+/// brief's (`brief_save::next_move`), whose step names the board stop once the brief is settled;
+/// after, they follow the latest round. A critique round counts only while it waits. Not ported:
+/// the other stops of the plan (rough, color, sound), an earlier stop that opened again and a
+/// storyboard approval that lapsed.
+pub(crate) fn status_move(
+    state: &kino_store::AgentState,
+    video: &crate::brief_save::Video,
+    stop: Option<&str>,
+) -> (String, String, Option<Value>) {
+    use crate::brief_save::{direction_line, next_move, reply_count};
+    let latest = state
+        .stops
+        .iter()
+        .rev()
+        .find(|round| round["kind"] != "critique" || round["status"] == "waiting");
+    let Some(round) = latest else {
+        let (step, call) = next_move(state, video, stop);
+        return (direction_line(state), step, call);
+    };
+    let (count, _, _, _) = reply_count(state);
+    let kind = round["kind"].as_str().unwrap_or("");
+    let ask =
+        |kind: &str| json!({ "tool": "notes", "input": { "action": "checkpoint", "id": kind } });
+    let is_board = kind == "board";
+    let (check_first, check_then) = if is_board {
+        ("", "")
+    } else {
+        ("check, ", "check, then ")
+    };
+    let check_then_ask = || {
+        let call = if is_board {
+            ask(kind)
+        } else {
+            json!({ "tool": "check", "input": { "fix": "auto" } })
+        };
+        (format!("{check_then}ask {kind} again"), Some(call))
+    };
+    let onward = || {
+        if stop == Some("board") {
+            (
+                "ask board, then follow the plan".to_string(),
+                Some(ask("board")),
+            )
+        } else {
+            next_move(state, video, None)
+        }
+    };
+    let status = round["status"].as_str().unwrap_or("");
+    let read = round["answer"]["read_as"].as_str();
+    let (words, (step, call)) = match status {
+        "waiting" => {
+            let at: String = round["askedAt"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .skip(11)
+                .take(5)
+                .collect();
+            let answer = json!({ "tool": "notes", "input": { "action": "answer", "id": round["id"], "rev": round["rev"], "words": "<their reply, word for word>", "read_as": "approve" } });
+            (
+                format!("waiting since {at}"),
+                ("end your turn until they answer".to_string(), Some(answer)),
+            )
+        }
+        "lapsed" => ("lapsed".to_string(), check_then_ask()),
+        // A redo (this app stores it as rejected).
+        "rejected" | "answered" if status == "rejected" || read == Some("redo") => {
+            let fix = json!({ "tool": "edit", "input": { "ops": [{ "op": "update_layer", "layer": "<the layer they named>", "properties": { "<field>": "<new value>" } }] } });
+            (
+                "redo".to_string(),
+                (
+                    format!("fix what they named, {check_first}ask {kind} again"),
+                    Some(fix),
+                ),
+            )
+        }
+        // Reopened by the person (this app stores it as cleared).
+        "reopened" | "cleared" => ("reopened".to_string(), check_then_ask()),
+        _ => {
+            let words = if status == "allowed" {
+                if round["allowedBy"] == "chat" {
+                    "allowed in chat"
+                } else {
+                    "allowed"
+                }
+            } else {
+                match read {
+                    Some("stop asking") => "allowed in chat",
+                    Some("approve with notes") => "approved (notes)",
+                    _ if status == "approved_with_notes" => "approved (notes)",
+                    _ => "approved",
+                }
+            };
+            (words.to_string(), onward())
+        }
+    };
+    let id = round["id"].as_str().unwrap_or("");
+    let direction = format!(
+        "direction: {id} {kind} {words} \u{b7} replies {count}/{}",
+        crate::brief::REPLY_LIMIT
+    );
+    (direction, step, call)
+}
+
 /// Execute the `status` verb (strictly read-only on `store.json`).
 pub async fn handle_status(
     svc: &AgentService,
@@ -263,14 +369,19 @@ pub async fn handle_status(
         }
     }
 
-    // The idea before the template (the original's orderStep): the person's message, then the
-    // references and their study. Building before it is refused (order_needed).
-    let order = crate::order::order_steps(&state, doc, true)
-        .into_iter()
-        .next();
-    if let Some(step) = &order {
-        lines.push(format!("step: {}", step.step));
-    }
+    // What to do next (the original's directionLines and nextMove): the brief's questions and
+    // playback, then the idea before the template (the order: their message, the references and
+    // their study, treatments), then the board stop and the build. Building before the order is
+    // done is refused (order_needed).
+    let settings = svc.dashboard_state().settings();
+    let stop = crate::order::board_gate(&state, &settings, caller, doc, doc.board.is_some())
+        .map(|_| "board");
+    let video = crate::brief_save::Video {
+        doc: Some(doc.as_ref()),
+    };
+    let (direction, step, call) = status_move(&state, &video, stop);
+    lines.push(direction);
+    lines.push(format!("step: {step}"));
     let next = if hold.on {
         "Wait for the person to release hold, or run `inspect` / `check`.".to_string()
     } else if let Some(stop) = &waiting {
@@ -279,8 +390,8 @@ pub async fn handle_status(
             stop.id,
             stop.kind.as_str()
         )
-    } else if let Some(step) = &order {
-        step.call_text()
+    } else if let Some(call) = &call {
+        crate::brief_save::call_text(call)
     } else if focus.layers.is_empty() {
         "edit {ops:[{op:\"recipe\", name:\"headline-reveal\", title:\"Hello\"}]}".to_string()
     } else if err_count > 0 {
@@ -308,7 +419,7 @@ pub async fn handle_status(
         },
         "held": hold.on,
         "waitingStop": waiting.as_ref().map(|s| &s.id),
-        "step": order.as_ref().map(|s| &s.step),
+        "step": step,
         "brief": brief_check,
         "board": board_pace,
         "page": clamped_page,
