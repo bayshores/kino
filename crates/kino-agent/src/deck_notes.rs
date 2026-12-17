@@ -194,10 +194,32 @@ fn card_why(card: &Value, deck: &Value) -> String {
 }
 
 /// The ready call for a card: a made card's own op, a move's library entry, else the technique
-/// search (deck.mjs cardCall; the project's own names are not filled in here yet).
-fn card_call(name: &str) -> String {
+/// search (deck.mjs cardCall). A made card's call names the project's own clip, line and song
+/// where the deal found them (`slots`, the deck's facts.slots).
+pub(crate) fn card_call(name: &str, slots: Option<&Value>) -> String {
     if let Some(made) = made_of(name) {
-        return format!("edit {{ops:[{}]}}", made.call);
+        let slot = |key: &str| {
+            slots
+                .and_then(|slots| slots.get(key))
+                .and_then(Value::as_str)
+                .map(|text| format!("\"{}\"", text.replace('"', "'")))
+        };
+        let mut call = made.call.to_string();
+        if name == "keep_line" {
+            if let Some(clip) = slot("lineClip") {
+                call = call.replacen("\"<clip>\"", &clip, 1);
+            }
+            if let Some(line) = slot("line") {
+                call = call.replacen("\"<its words>\"", &line, 1);
+            }
+        }
+        if let Some(song) = slot("song") {
+            call = call.replacen("\"<song>\"", &song, 1);
+        }
+        if let Some(clip) = slot("clip") {
+            call = call.replacen("\"<clip>\"", &clip, 1);
+        }
+        return format!("edit {{ops:[{call}]}}");
     }
     if dealt_move(name).is_some() {
         return format!("library {{topic:\"moves\", name:\"{name}\"}}");
@@ -227,7 +249,7 @@ fn card_text(name: &str, card: Option<&Value>, deck: &Value) -> String {
             "- {name} (made, {}): {}; {}{tail}",
             made.kind,
             made.line,
-            card_call(name)
+            card_call(name, deck.get("facts").and_then(|facts| facts.get("slots")))
         );
     }
     let fits = dealt_move(name).map_or("a move", |sheet| sheet.fits.as_str());
@@ -570,6 +592,8 @@ struct Reading {
     basis: String,
     media: Vec<String>,
     story: String,
+    /// The project's own names for made-card calls ([`deck_slots`]), kept as the deck's facts.slots.
+    slots: Option<Value>,
 }
 
 fn reading(document: &Value, state: &kino_store::AgentState) -> Reading {
@@ -613,6 +637,7 @@ fn reading(document: &Value, state: &kino_store::AgentState) -> Reading {
         media: media_keys(document),
         story: story_of(&message),
         material,
+        slots: None,
     }
 }
 
@@ -643,8 +668,15 @@ fn new_deal(
     deck["used"] = json!([]);
     deck["media"] = json!(read.media);
     deck["story"] = json!(read.story);
+    let mut facts = serde_json::Map::new();
     if read.material.subject_clips > 0 {
-        deck["facts"] = json!({ "subjectClips": read.material.subject_clips });
+        facts.insert("subjectClips".into(), json!(read.material.subject_clips));
+    }
+    if let Some(slots) = &read.slots {
+        facts.insert("slots".into(), slots.clone());
+    }
+    if !facts.is_empty() {
+        deck["facts"] = Value::Object(facts);
     }
     deck
 }
@@ -658,6 +690,291 @@ fn picked_deck(document: &kino_schema::Document) -> Option<Value> {
             .flatten()
             .filter(|deck| !deck.is_null())
     })
+}
+
+/// Whether the saved deck stays or a new one is dealt (service-deck.mjs deckFor): the reading,
+/// the picked deck variant's reroll, whether it is adopted, and whether the saved deck stays when
+/// no reroll is asked.
+struct DealPlan {
+    read: Reading,
+    picked_reroll: Option<u64>,
+    adopt: bool,
+    stays: bool,
+}
+
+/// Whether a people scan kept beside a media file found a face (`.people-v1` samples with
+/// faces; the original's peopleCache.saved). Never a new scan.
+fn has_saved_face(svc: &AgentService, src: &str) -> bool {
+    let Some(id) = kino_store::parse_media_source(src)
+        .map(|source| source.id)
+        .filter(|id| kino_store::is_valid_media_id(id))
+    else {
+        return false;
+    };
+    let mut path = svc.media().media_path(&id).into_os_string();
+    path.push(".people-v1");
+    let saved = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    saved
+        .as_ref()
+        .and_then(|saved| saved.get("samples"))
+        .and_then(Value::as_array)
+        .is_some_and(|samples| {
+            samples.iter().any(|sample| {
+                sample
+                    .get("faces")
+                    .and_then(Value::as_array)
+                    .is_some_and(|faces| !faces.is_empty())
+            })
+        })
+}
+
+/// The project's own names a made card's call is filled with (service-deck.mjs deckEvidence
+/// slots): `clip`, the first clip with a face kino found or a subject the agent marked, and
+/// `song`, the scene's music layer. Empty slots are left out; None when there are none.
+fn deck_slots(svc: &AgentService, doc: &kino_schema::Document, doc_value: &Value) -> Option<Value> {
+    let scene = crate::check_facts::video_scene(doc)?;
+    let clips: Vec<&kino_schema::Layer> = scene
+        .layers
+        .iter()
+        .filter(|layer| {
+            layer.layer_type == kino_schema::LayerType::Video
+                && !layer.src.is_empty()
+                && kino_audio_plan::common::layer_enabled(layer)
+        })
+        .collect();
+    let mut srcs: Vec<&str> = Vec::new();
+    for layer in &clips {
+        if !srcs.contains(&layer.src.as_str()) {
+            srcs.push(&layer.src);
+        }
+    }
+    // One at speed 1 first, as keep_line needs it.
+    let layer_of = |src: &str| {
+        let own: Vec<&&kino_schema::Layer> =
+            clips.iter().filter(|layer| layer.src == src).collect();
+        own.iter()
+            .find(|layer| !kino_anim::playback::is_remapped(layer))
+            .or(own.first())
+            .map(|layer| layer.name.clone())
+    };
+    let mut slots = serde_json::Map::new();
+    if let Some(name) = srcs
+        .iter()
+        .find(|src| has_saved_face(svc, src))
+        .and_then(|src| layer_of(src))
+    {
+        slots.insert("clip".into(), json!(name));
+    }
+    // A clip with a box the agent marked is a subject too (engine/deck.js materialOf).
+    if !slots.contains_key("clip") {
+        let layers = doc_value["scenes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|one| one["id"].as_str() == Some(scene.id.as_str()))
+            .and_then(|one| one["layers"].as_array());
+        let marked = layers.into_iter().flatten().find(|layer| {
+            let boxes = &layer["subjectBoxes"];
+            clips
+                .iter()
+                .any(|clip| layer["id"].as_str() == Some(clip.id.as_str()))
+                && boxes["src"] == layer["src"]
+                && boxes["boxes"]
+                    .as_array()
+                    .is_some_and(|list| !list.is_empty())
+        });
+        if let Some(name) = marked.and_then(|layer| layer["name"].as_str()) {
+            slots.insert("clip".into(), json!(name));
+        }
+    }
+    let song = scene.layers.iter().find(|layer| {
+        !srcs.contains(&layer.src.as_str())
+            && kino_audio_plan::common::is_music_layer(layer, scene, None, false)
+    });
+    if let Some(song) = song {
+        slots.insert("song".into(), json!(song.name));
+    }
+    slots.retain(|_, value| value.as_str().is_some_and(|text| !text.is_empty()));
+    (!slots.is_empty()).then_some(Value::Object(slots))
+}
+
+fn deal_plan(
+    svc: &AgentService,
+    doc: &kino_schema::Document,
+    state: &kino_store::AgentState,
+) -> DealPlan {
+    let doc_value = serde_json::to_value(doc).unwrap_or_default();
+    let mut read = reading(&doc_value, state);
+    read.slots = deck_slots(svc, doc, &doc_value);
+    let picked = picked_deck(doc);
+    let same = |key: &str| {
+        picked.as_ref().map(|deck| deck.get(key))
+            == Some(state.deck.as_ref().and_then(|deck| deck.get(key)))
+    };
+    let adopt = picked.is_some() && !(same("seed") && same("reroll"));
+    // Labels or footage facts that arrive after the deal deal again by themselves while no card
+    // is used.
+    let holds: Vec<String> = doc
+        .scenes
+        .iter()
+        .flat_map(|scene| crate::board_pace::edit_uses(Some(scene), None))
+        .collect();
+    // The deck variant the person picked stays.
+    let chosen = picked.is_some() && !adopt && state.deck.is_some();
+    let stays = !adopt && (chosen || !deal_due(state.deck.as_ref(), &read.basis, &holds));
+    let picked_reroll = picked
+        .as_ref()
+        .and_then(|deck| deck.get("reroll"))
+        .and_then(Value::as_u64);
+    DealPlan {
+        read,
+        picked_reroll,
+        adopt,
+        stays,
+    }
+}
+
+/// The deck status shows, as service-deck.mjs deckFor reads it: the saved deck, or a new deal
+/// when one is due (then `fresh`, for the caller's one bookkeeping write). None before the brief
+/// is settled with no deck yet, and while the treatment pick is open.
+/// A deck status dealt rides on the answer under this key; the service takes it out and saves it
+/// as the agent state's `deck` in the call's one bookkeeping write (status writes nothing itself).
+pub(crate) const DEALT_KEY: &str = "dealtDeck";
+
+pub(crate) struct DeckFor {
+    pub deck: Value,
+    pub basis: String,
+    pub fresh: bool,
+}
+
+/// The pick of a treatment is still open (brief-direction.mjs pickOpen).
+fn pick_open(state: &kino_store::AgentState, doc: &kino_schema::Document) -> bool {
+    let seconds = doc
+        .scenes
+        .iter()
+        .map(|scene| scene.duration)
+        .fold(0.0, f64::max);
+    let waived = doc
+        .check_waivers
+        .iter()
+        .flatten()
+        .any(|waiver| waiver.code == "treatments" && waiver.target == "*");
+    let picked = state
+        .brief
+        .as_ref()
+        .and_then(|brief| brief.get("treatments"))
+        .and_then(|treatments| treatments.get("picked"))
+        .is_some_and(crate::brief_save::truthy);
+    crate::brief_save::has_brief(state.brief.as_ref())
+        && seconds >= crate::references::REFERENCE_SKIP_UNDER
+        && !waived
+        && !picked
+}
+
+pub(crate) async fn deck_for(
+    svc: &AgentService,
+    project_id: &str,
+    doc: &kino_schema::Document,
+    state: &kino_store::AgentState,
+) -> Option<DeckFor> {
+    let settled = state
+        .brief
+        .as_ref()
+        .is_some_and(crate::brief_save::is_settled);
+    if (state.deck.is_none() && !settled) || pick_open(state, doc) {
+        return None;
+    }
+    let plan = deal_plan(svc, doc, state);
+    if plan.stays {
+        let deck = state.deck.clone()?;
+        return Some(DeckFor {
+            deck,
+            basis: plan.read.basis,
+            fresh: false,
+        });
+    }
+    let recent = svc
+        .agent_state()
+        .recent_decks(project_id, RECENT_PROJECTS)
+        .await
+        .unwrap_or_default();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let current = state
+        .deck
+        .as_ref()
+        .and_then(|deck| deck.get("reroll"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let reroll = if plan.adopt {
+        plan.picked_reroll.unwrap_or(0)
+    } else {
+        current
+    };
+    let mut deck = new_deal(project_id, reroll as u32, &plan.read, &recent, &now);
+    if plan.adopt {
+        deck["lockedBy"] = json!("pick");
+    }
+    Some(DeckFor {
+        deck,
+        basis: plan.read.basis,
+        fresh: true,
+    })
+}
+
+/// "for your words: "glow" -> accent-hit; ..." (engine/askWords.js askLine), or "".
+fn ask_line(asked: &[Value]) -> String {
+    let found: Vec<String> = asked
+        .iter()
+        .map(|entry| format!("\"{}\" -> {}", str_of(entry, "word"), str_of(entry, "name")))
+        .collect();
+    if found.is_empty() {
+        String::new()
+    } else {
+        format!("for your words: {}", found.join("; "))
+    }
+}
+
+/// The cards dealt on the person's labels or the footage's facts, each with its why
+/// (deck.mjs deckWhyLine), or "".
+fn deck_why_line(deck: &Value) -> String {
+    let told: Vec<String> = cards_of(deck)
+        .into_iter()
+        .filter(|card| matches!(str_of(card, "why"), "seen" | "fact"))
+        .map(|card| format!("{} {}", str_of(card, "tag"), card_why(card, deck)))
+        .collect();
+    if told.is_empty() {
+        String::new()
+    } else {
+        format!("from: {}", told.join(" · "))
+    }
+}
+
+/// The deck's lines in status (deck.mjs deckStatusLine): the hand, a note when the material or
+/// the spec changed since the deal, why cards were dealt, and the moves the person's words asked.
+pub(crate) fn deck_status_line(deck: &Value, basis: &str) -> String {
+    let changed = if deck.get("basis").and_then(Value::as_str) == Some(basis) {
+        ""
+    } else {
+        " (material or spec changed: notes deck reroll:true deals again)"
+    };
+    let mut line = format!("{}{changed}", deck_line(deck));
+    let why = deck_why_line(deck);
+    if !why.is_empty() {
+        line.push('\n');
+        line.push_str(&why);
+    }
+    let asked = deck
+        .get("asked")
+        .and_then(Value::as_array)
+        .map(|list| ask_line(list))
+        .unwrap_or_default();
+    if !asked.is_empty() {
+        line.push('\n');
+        line.push_str(&asked);
+    }
+    line
 }
 
 /// notes {action:"deck"}: read the hand, deal again (reroll) or swap a card. A deal is saved in
@@ -675,23 +992,13 @@ pub(crate) async fn notes_deck(
         .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
     let doc = &entry.document;
     let state = svc.agent_state().read(project_id).await?;
-    let doc_value = serde_json::to_value(doc.as_ref()).unwrap_or_default();
-    let read = reading(&doc_value, &state);
-    let picked = picked_deck(doc);
-    let same = |key: &str| {
-        picked.as_ref().map(|deck| deck.get(key))
-            == Some(state.deck.as_ref().and_then(|deck| deck.get(key)))
-    };
-    let adopt = picked.is_some() && !(same("seed") && same("reroll"));
-    let holds: Vec<String> = doc
-        .scenes
-        .iter()
-        .flat_map(|scene| crate::board_pace::edit_uses(Some(scene), None))
-        .collect();
-    let chosen = picked.is_some() && !adopt && state.deck.is_some();
-    let keep = !request.reroll
-        && !adopt
-        && (chosen || !deal_due(state.deck.as_ref(), &read.basis, &holds));
+    let DealPlan {
+        read,
+        picked_reroll,
+        adopt,
+        stays,
+    } = deal_plan(svc, doc, &state);
+    let keep = !request.reroll && stays;
     if keep && request.swap.is_none() {
         let deck = state.deck.clone().unwrap_or(Value::Null);
         return Ok(ToolResponse::ok(deck_data(&deck), deck_text(&deck, "")));
@@ -705,10 +1012,6 @@ pub(crate) async fn notes_deck(
             .unwrap_or_default()
     };
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let picked_reroll = picked
-        .as_ref()
-        .and_then(|deck| deck.get("reroll"))
-        .and_then(Value::as_u64);
     let avoids = read
         .style
         .as_ref()
@@ -811,6 +1114,25 @@ mod tests {
                 "Build each card where it fits (deck_unused warns under half). swap {out, in, why} (2 left); reroll:true deals again.",
             ]
             .join("\n")
+        );
+        // status: the hand, the change note when the basis moved, and the cards dealt on facts.
+        let head = "deck (seed 784): blur-through, type-letters, cut_out, set piece: light-shape; swaps left 2";
+        let why = "from: cut_out a face or marked subject in 2 clips";
+        assert_eq!(deck_status_line(&deck, "b"), format!("{head}\n{why}"));
+        assert_eq!(
+            deck_status_line(&deck, "c"),
+            format!("{head} (material or spec changed: notes deck reroll:true deals again)\n{why}")
+        );
+        // A made card's call names the project's own clip, line and song (facts.slots).
+        let slots =
+            json!({ "clip": "Hero", "lineClip": "Talk", "line": "say \"hi\"", "song": "Song" });
+        assert_eq!(
+            card_call("keep_line", Some(&slots)),
+            "edit {ops:[{op:\"keep_line\", layer:\"Talk\", line:\"say 'hi'\", duck:\"Song\"}]}"
+        );
+        assert_eq!(
+            card_call("cut_out", Some(&slots)),
+            "edit {ops:[{op:\"cut_out\", layer:\"Hero\", output:\"outline\"}]}"
         );
         let ask = |swap: Value| swap_problem(&deck, &swap, &[]);
         assert_eq!(

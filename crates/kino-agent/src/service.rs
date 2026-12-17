@@ -274,6 +274,11 @@ pub async fn dispatch(
             .data
             .as_object_mut()
             .and_then(|data| data.remove(crate::check::CHECKED_KEY));
+        // A deck status dealt (deck_notes.rs deck_for), saved in the same write.
+        let dealt = resp
+            .data
+            .as_object_mut()
+            .and_then(|data| data.remove(crate::deck_notes::DEALT_KEY));
 
         if let Ok(inbox) = svc
             .agent_state()
@@ -304,6 +309,9 @@ pub async fn dispatch(
                 }
                 if let Some(record) = &checked {
                     draft.checked = Some(record.clone());
+                }
+                if let Some(deck) = &dealt {
+                    draft.deck = Some(deck.clone());
                 }
 
                 // The inbox is for agents: the person's own calls from the app leave it for them.

@@ -4992,7 +4992,35 @@ done
             swapped.text
         );
         let state = svc.agent_state().read(&pid).await.expect("state");
-        assert_eq!(state.deck.expect("deck")["swaps"][0]["in"], json!(incoming));
+        let deck = state.deck.expect("deck");
+        assert_eq!(deck["swaps"][0]["in"], json!(incoming));
+        // status shows the saved deck in the line notes deck starts with.
+        let status =
+            |pid: String| svc.call(ToolVerb::Status, json!({ "project": pid }), caller.clone());
+        let shown = status(pid.clone()).await.expect("status");
+        let line = crate::deck_notes::deck_line(&deck);
+        assert!(shown.text.lines().any(|one| one == line), "{}", shown.text);
+        // With a settled brief and its treatment picked, status deals the deck and the call's one
+        // bookkeeping write keeps it; the next status shows the same hand.
+        let fresh = create_sample_project(&svc, "Deck Status").await;
+        let brief =
+            json!({ "rev": 1, "confirmedRev": 1, "treatments": { "picked": { "index": 0 } } });
+        svc.agent_state()
+            .update(&fresh, |state| state.brief = Some(brief))
+            .await
+            .expect("brief");
+        let first = status(fresh.clone()).await.expect("status");
+        assert!(first.data.get(crate::deck_notes::DEALT_KEY).is_none());
+        let dealt_now = svc.agent_state().read(&fresh).await.expect("state");
+        let dealt_now = dealt_now.deck.expect("status dealt a deck");
+        let line = crate::deck_notes::deck_line(&dealt_now);
+        assert!(first.text.lines().any(|one| one == line), "{}", first.text);
+        let second = status(fresh.clone()).await.expect("status");
+        assert!(
+            second.text.lines().any(|one| one == line),
+            "{}",
+            second.text
+        );
         let refused = notes(json!({ "project": pid, "action": "deck", "seed": 3 }))
             .await
             .expect_err("seed is not a deck field");
@@ -6299,6 +6327,26 @@ done
             ..Default::default()
         };
         assert_eq!(facts.seen_refs, [expected]);
+
+        // `copy <project>` saves another project's references here, in the original's words.
+        let other = svc.store().create_project(create_document(), None).await;
+        let other = other.expect("second project").document.id;
+        let copy = |name: String| {
+            let input = json!({ "project": other, "topic": "inspire", "name": name });
+            svc.call(ToolVerb::Library, input, CallerContext::for_channel("test"))
+        };
+        let copied = copy(format!("copy {pid}")).await.expect("copy");
+        let take = "library {topic:\"inspire\", name:\"save r1\", take:\"<structure, pacing, type, transitions or sound: what this edit takes>\"}";
+        assert_eq!(
+            copied.text,
+            format!(
+                "Copied 2 saved references from {pid} to {other} (2 saved): r1, {id}. Say what this edit takes from r1 (and 1 more): {take}."
+            )
+        );
+        assert_eq!(copied.data["noTake"], json!(["r1", id]));
+        let unknown = copy("copy nowhere".into()).await.expect("refusal");
+        assert_eq!(unknown.error_code.as_deref(), Some("unknown_project"));
+        assert!(unknown.text.contains("; there is no project \"nowhere\"."));
     }
 
     #[tokio::test]

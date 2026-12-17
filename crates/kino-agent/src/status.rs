@@ -385,6 +385,11 @@ pub async fn handle_status(
     let (direction, step, call) = status_move(&state, &video, stop);
     lines.push(direction);
     lines.push(format!("step: {step}"));
+    // The deck (service-deck.mjs deckFor): dealt here when due, saved by the service's one write.
+    let deck = crate::deck_notes::deck_for(svc, &project_id, doc, &state).await;
+    if let Some(deck) = &deck {
+        lines.push(crate::deck_notes::deck_status_line(&deck.deck, &deck.basis));
+    }
     let next = if hold.on {
         "Wait for the person to release hold, or run `inspect` / `check`.".to_string()
     } else if let Some(stop) = &waiting {
@@ -403,7 +408,7 @@ pub async fn handle_status(
         "look {mode:\"sheet\"} or render {format:\"mp4\"}".to_string()
     };
 
-    let data = json!({
+    let mut data = json!({
         "project": doc.id,
         "name": doc.name,
         "rev": entry.revision,
@@ -429,6 +434,9 @@ pub async fn handle_status(
         "totalPages": total_pages,
         "recentRenders": active_renders,
     });
+    if let Some(deck) = deck.filter(|deck| deck.fresh) {
+        data[crate::deck_notes::DEALT_KEY] = deck.deck;
+    }
 
     Ok(ToolResponse::ok(data, lines.join("\n")).with_next(next))
 }

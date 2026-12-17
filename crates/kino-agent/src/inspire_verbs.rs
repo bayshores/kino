@@ -1,6 +1,7 @@
 //! The `library {topic:"inspire", name:"<verb> ..."}` verbs besides save and unsave, as the
 //! original's service-library.mjs answers them: `seen` (label what a reference's moment shows on
-//! screen), `measure`, `cancel`, `forget`, `use` and `no`.
+//! screen), `measure`, `copy` (another project's saved references), `cancel`, `forget`, `use`
+//! and `no`.
 //!
 //! `seen` labels are kept beside the project's saved list (references.rs `SavedRefs.seen`, the
 //! original's inspire project state `seen`), `{at, kinds, words}` per reference, and feed check's
@@ -37,7 +38,7 @@ pub(crate) const ONSCREEN_KINDS: [&str; 8] = [
 const WORDS_MAX: usize = 120;
 
 static VERB: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?is)^(cancel|measure|forget|use|no|seen)\b\s*(.*)$").expect("verb pattern")
+    Regex::new(r"(?is)^(cancel|measure|forget|use|no|seen|copy)\b\s*(.*)$").expect("verb pattern")
 });
 /// "seen <id> @<s> <kinds>: <words>"; a comma or "s" after the time is accepted, and commas,
 /// "+", "&" and "/" separate kinds.
@@ -72,8 +73,120 @@ pub(crate) async fn handle_verb(
         "measure" => Box::pin(measure(svc, caller, input, rest)).await,
         "cancel" => cancel(rest),
         "forget" => forget(rest),
+        "copy" => copy(svc, caller, input, rest).await,
         _ => sound_taste(verb),
     }
+}
+
+/// `copy <project>`: the source project's saved references (and their takes) saved in this one,
+/// in one bookkeeping write (the original's copyReferences, word for word).
+async fn copy(
+    svc: &AgentService,
+    caller: &CallerContext,
+    input: &Value,
+    from: &str,
+) -> Result<ToolResponse, AgentError> {
+    let project_id = crate::look::resolve_project_id(svc, input, caller)?;
+    let projects = svc.store().list_projects().await?;
+    let source = projects
+        .iter()
+        .find(|project| project.id == from)
+        .or_else(|| projects.iter().find(|project| project.name == from));
+    let Some(source) = source.filter(|_| !from.is_empty()) else {
+        let there = if from.is_empty() {
+            String::new()
+        } else {
+            format!("; there is no project \"{from}\"")
+        };
+        let mut refused = ToolResponse::error(
+            "unknown_project",
+            format!(
+                "copy names the project to copy saved references from: library {{topic:\"inspire\", name:\"copy <project>\"}}{there}."
+            ),
+        );
+        let names: Vec<String> = projects
+            .iter()
+            .flat_map(|project| [project.id.clone(), project.name.clone()])
+            .collect();
+        refused.data["didYouMean"] = json!(crate::refs::closest(from, &names, 3));
+        return Ok(refused);
+    };
+    let source_id = source.id.clone();
+    let from_saved = saved_refs(&svc.agent_state().read(&source_id).await?);
+    let data_dir = svc.config().data_dir.clone();
+    let mut copied: Vec<(String, RefRecord)> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    for id in &from_saved.saved {
+        match read_record(&data_dir, id) {
+            Some(record) => copied.push((id.clone(), record)),
+            None => missing.push(id.clone()),
+        }
+    }
+    let count = svc
+        .agent_state()
+        .update(&project_id, |draft| {
+            let mut kept = saved_refs(draft);
+            for (id, record) in &copied {
+                if !kept.saved.contains(id) {
+                    kept.saved.push(id.clone());
+                }
+                if let Some(take) = from_saved.takes.get(id) {
+                    kept.takes.insert(id.clone(), take.clone());
+                }
+                keep_moments(&mut kept, id, record);
+            }
+            if !copied.is_empty() {
+                kept.labels_rev += 1;
+            }
+            put_saved(draft, &kept);
+            kept.saved.len()
+        })
+        .await?;
+    let ids: Vec<String> = copied.into_iter().map(|(id, _)| id).collect();
+    let untaken: Vec<&String> = ids
+        .iter()
+        .filter(|id| !from_saved.takes.contains_key(*id))
+        .collect();
+    let take_call = match untaken.first() {
+        Some(first) => {
+            let more = if untaken.len() > 1 {
+                format!(" (and {} more)", untaken.len() - 1)
+            } else {
+                String::new()
+            };
+            format!(
+                " Say what this edit takes from {first}{more}: library {{topic:\"inspire\", name:\"save {first}\", take:\"<structure, pacing, type, transitions or sound: what this edit takes>\"}}."
+            )
+        }
+        None => String::new(),
+    };
+    let listed = if ids.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", ids.join(", "))
+    };
+    let skipped = if missing.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Skipped {}: kino no longer keeps {}.",
+            missing.join(", "),
+            if missing.len() == 1 { "it" } else { "them" }
+        )
+    };
+    let text = format!(
+        "Copied {} saved reference{} from {source_id} to {project_id} ({count} saved){listed}.{skipped}{take_call}",
+        ids.len(),
+        if ids.len() == 1 { "" } else { "s" }
+    );
+    let mut data = json!({ "copied": ids, "saved": count });
+    if !missing.is_empty() {
+        data["missing"] = json!(missing);
+    }
+    if !untaken.is_empty() {
+        data["noTake"] = json!(untaken);
+    }
+    Ok(ToolResponse::ok(data, text))
 }
 
 /// A reference id from a seen line or a verb: `file:<16 hex>`, a saved key, a YouTube id or link.
