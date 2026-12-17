@@ -115,6 +115,7 @@ fn all_known_ops() -> Vec<String> {
         .chain(BLOCK_OP_TYPES.iter())
         .chain(DOC_OP_TYPES.iter())
         .chain(SCENE_OP_TYPES.iter())
+        .chain(crate::reach_ops::REACH_OP_TYPES.iter())
         .map(|s| (*s).to_string())
         .collect();
     ops.sort();
@@ -1238,6 +1239,24 @@ pub fn translate_operations(
                 && let Some(val) = obj.remove("animation")
             {
                 obj.insert("animationId".to_string(), val);
+            }
+
+            if crate::reach_ops::is_reach_op(&op_type) {
+                crate::reach_ops::prepare(&mut obj, resolver, default_scene_id).map_err(
+                    |message| TranslationError {
+                        index: raw_idx,
+                        op_type: Some(op_type.clone()),
+                        message,
+                        fix_hint: Some(
+                            "Run `status` or `inspect` to see layer and animation codes."
+                                .to_string(),
+                        ),
+                        suggestions: Vec::new(),
+                        example: None,
+                    },
+                )?;
+                out_ops.push(Value::Object(obj));
+                continue;
             }
 
             if is_scene_op(&op_type) {

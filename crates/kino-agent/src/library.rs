@@ -1099,6 +1099,7 @@ fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError
         .iter()
         .chain(BLOCK_OP_TYPES.iter())
         .chain(SCENE_OP_TYPES.iter())
+        .chain(crate::reach_ops::REACH_OP_TYPES.iter())
         .copied()
         .collect();
     all_ops.sort_unstable();
@@ -1107,7 +1108,7 @@ fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError
     if let Some(wanted) = name {
         let lower = wanted.to_ascii_lowercase().replace('-', "_");
         if let Some(&matched) = all_ops.iter().find(|op| op.eq_ignore_ascii_case(&lower)) {
-            let help = scene_op_help(matched);
+            let help = scene_op_help(matched).or_else(|| crate::reach_ops::help(matched));
             let is_block = BLOCK_OP_TYPES.contains(&matched) || help.is_some();
             let kind = if is_block { "block" } else { "engine" };
             let text = match help {

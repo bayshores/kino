@@ -573,6 +573,23 @@ pub async fn handle_edit(
                     return Ok(refusal(&retry_code, "op_failed", number, op_type, &message));
                 }
             }
+        } else if crate::reach_ops::is_reach_op(op_type) {
+            if font_registry.is_none() {
+                let mut fonts = kino_text::FontRegistry::with_bundled();
+                StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
+                font_registry = Some(fonts);
+            }
+            match crate::reach_ops::apply(svc, &working_doc, op, font_registry.as_ref()).await {
+                Ok(reached) => {
+                    block_notes.extend(reached.notes);
+                    working_doc = reached.document;
+                    engine_ops_applied.push(op.clone());
+                }
+                Err(message) => {
+                    let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
+                    return Ok(refusal(&retry_code, "op_failed", number, op_type, &message));
+                }
+            }
         } else if is_block_op(op_type) {
             let scene_id = op
                 .get("sceneId")

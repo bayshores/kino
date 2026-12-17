@@ -18,7 +18,8 @@ use crate::types::{AgentError, CallerContext, ToolResponse, ToolVerb};
 /// A field an update may leave alone (None), clear (Some(None)) or set.
 type Clearable = Option<Option<String>>;
 
-const RESOURCES: &str = "projects, folders, trash, comments, shares, easings, effects, media";
+const RESOURCES: &str =
+    "projects, folders, trash, comments, shares, easings, effects, pieces, media";
 
 fn bad(message: impl Into<String>) -> AgentError {
     AgentError::InvalidInput(message.into())
@@ -356,6 +357,7 @@ pub async fn manage(
             let words = format!("{} media files.", media.len());
             answer(json!({ "media": media }), words)
         }
+        ("pieces", _) => crate::pieces::manage(svc, options, &action, project.clone()).await,
         ("media", "credit") => media_credit(svc, options).await,
         ("media", "credits") => media_credits(svc, &need_project()?).await,
         _ => Err(bad(format!(

@@ -1282,6 +1282,7 @@ How to read it:
 - **Native Cut, Copy and Paste**: Verified. The Edit menu has Cut, Copy and Paste, and Cmd+X, Cmd+C and Cmd+V act on the focused text field (the whole text: fields have no selection yet). `keys_add_tools_to_the_note` in `kino-ui/src/shell.rs` drives the keys.
 - **Native licenses**: Verified. Help > Licenses shows the bundled THIRD_PARTY_NOTICES.md in Finder (from the source folder, the repository's). `the_licenses_are_found_beside_kino` in `kino-ui/src/shell.rs`.
 - **Native effects from an animation**: Verified. `manage effects save {name, sourceAnimation}` saves a text layer's animation (by name or code) as a portable effect, without its id, start or text, with the layer's rest values. `manage_keeps_folders_comments_trash_and_credits` in `kino-agent/src/lib.rs`.
+- **Native reuse ops and pieces**: Verified. Native `edit` runs `copy_layers`, `copy_scene`, `copy_animations` (across projects by id or name), `apply_easing`, `apply_text_effect` and `use_piece` (at, x, y, name); `manage pieces` lists, saves, renames, deletes, exports and imports `.kinopiece` files. `reach_ops_copy_apply_and_use_saved_pieces` in `kino-agent/src/lib.rs`.
   video with its pointer and click data, gives a video layer that plays it that data, and the top
   bar's REC button stops it for the person. Evidence: kino-agent
   `record_keeps_the_video_with_its_pointer_and_clicks` (stand-in helper, real FFmpeg clip).

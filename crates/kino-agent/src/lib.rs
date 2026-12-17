@@ -25,9 +25,11 @@ pub mod manage;
 pub mod media_import;
 pub mod notes;
 mod op_fields;
+pub mod pieces;
 pub mod project;
 pub mod providers;
 pub mod publish;
+pub mod reach_ops;
 pub mod reactions;
 pub mod ready;
 pub mod recorder;
@@ -1229,6 +1231,166 @@ done
             serde_json::to_value(layer).expect("layer json")["recording"]["clicks"][0][3],
             json!("left")
         );
+    }
+
+    #[tokio::test]
+    async fn reach_ops_copy_apply_and_use_saved_pieces() {
+        let ws = TempWorkspace::new("reach");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let source = create_sample_project(&svc, "Source").await;
+        let target = create_sample_project(&svc, "Target").await;
+        let call = |verb: ToolVerb, input: Value| {
+            let svc = &svc;
+            let caller = caller.clone();
+            async move { svc.call(verb, input, caller).await.expect("call") }
+        };
+        let edit = |project: &str, ops: Value| {
+            call(ToolVerb::Edit, json!({ "project": project, "ops": ops }))
+        };
+        let manage = |project: &str, options: Value| {
+            call(
+                ToolVerb::Project,
+                json!({ "action": "manage", "id": project, "options": options }),
+            )
+        };
+        let layers = |doc: &kino_schema::Document| -> Vec<(String, f64, usize)> {
+            doc.scenes[0]
+                .layers
+                .iter()
+                .map(|l| (l.name.clone(), l.x, l.animations.len()))
+                .collect()
+        };
+        let doc_of = |id: String| {
+            let svc = &svc;
+            async move {
+                svc.store()
+                    .get_project(&id)
+                    .await
+                    .expect("read")
+                    .expect("project")
+                    .document
+            }
+        };
+
+        let made = edit(&source, json!([
+            { "op": "add_layer", "layerType": "text", "name": "Title", "properties": { "text": "Hi", "x": 100, "y": 80 } },
+            { "op": "add_animation", "layer": "Title", "preset": "preset-fade", "start": 0.5, "duration": 0.6 },
+        ])).await;
+        assert!(made.ok, "{}", made.text);
+
+        // copy_layers brings Title across projects; copy_animations puts its fade on another layer.
+        let copied = edit(&target, json!([
+            { "op": "add_layer", "layerType": "text", "name": "Label", "properties": { "text": "Yo" } },
+            { "op": "copy_layers", "fromProject": "Source", "layers": ["Title"] },
+            { "op": "copy_animations", "fromProject": "Source", "sourceAnimations": ["Title.in"], "layers": ["Label"] },
+        ])).await;
+        assert!(copied.ok, "{}", copied.text);
+        let names = layers(&doc_of(target.clone()).await);
+        assert!(
+            names.iter().any(|(n, _, a)| n == "Title" && *a == 1),
+            "{names:?}"
+        );
+        assert!(
+            names.iter().any(|(n, _, a)| n == "Label" && *a == 1),
+            "{names:?}"
+        );
+
+        // A saved easing and a saved text effect apply by name.
+        let saved = manage(&target, json!({ "resource": "easings", "action": "save", "name": "Snap", "easing": "back-out" })).await;
+        assert!(saved.ok, "{}", saved.text);
+        let effect = manage(&source, json!({ "resource": "effects", "action": "save", "name": "Rise", "sourceAnimation": "Title.in" })).await;
+        assert!(effect.ok, "{}", effect.text);
+        let applied = edit(&target, json!([
+            { "op": "apply_easing", "name": "Snap", "animations": ["Label.in"] },
+            { "op": "add_layer", "layerType": "text", "name": "Plain", "properties": { "text": "Ok" } },
+            { "op": "apply_text_effect", "name": "Rise", "layers": ["Plain"], "time": 1 },
+        ])).await;
+        assert!(applied.ok, "{}", applied.text);
+        let doc = doc_of(target.clone()).await;
+        let label = doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Label")
+            .expect("label");
+        let eased = serde_json::to_value(&label.animations[0]).expect("json");
+        assert_eq!(eased["easing"], json!("back-out"), "{eased}");
+        let plain = doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Plain")
+            .expect("plain");
+        assert_eq!(plain.animations.len(), 1);
+        assert!((plain.animations[0].start() - 1.0).abs() < 1e-9);
+
+        // A piece saved from the source goes into the target at a time and a place, renamed.
+        let piece = manage(
+            &source,
+            json!({ "resource": "pieces", "action": "save", "name": "Badge", "layers": ["Title"] }),
+        )
+        .await;
+        assert!(piece.ok, "{}", piece.text);
+        assert_eq!(piece.data["layers"], json!(1), "{}", piece.data);
+        let listed = manage(&target, json!({ "resource": "pieces", "action": "list" })).await;
+        assert!(
+            listed.text.contains("Badge (layers Title)"),
+            "{}",
+            listed.text
+        );
+        let used = edit(
+            &target,
+            json!([{ "op": "use_piece", "piece": "Badge", "at": 2, "x": 400, "name": "Badge" }]),
+        )
+        .await;
+        assert!(used.ok, "{}", used.text);
+        let doc = doc_of(target.clone()).await;
+        let badge = doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Badge")
+            .expect("badge");
+        assert!((badge.x - 400.0).abs() < 1e-6, "x {}", badge.x);
+        assert!(
+            (badge.animations[0].start() - 2.0).abs() < 1e-6,
+            "{:?}",
+            badge.animations
+        );
+
+        // copy_scene adds the source's scene; an unknown piece is refused by name.
+        let scened = edit(
+            &target,
+            json!([{ "op": "copy_scene", "fromProject": source }]),
+        )
+        .await;
+        assert!(scened.ok, "{}", scened.text);
+        assert_eq!(doc_of(target.clone()).await.scenes.len(), 2);
+        let missing = edit(&target, json!([{ "op": "use_piece", "piece": "Nope" }])).await;
+        assert!(
+            !missing.ok && missing.text.contains("Nope"),
+            "{}",
+            missing.text
+        );
+
+        // Export and import round-trip the piece file.
+        let out = ws.dir.join("badge.kinopiece");
+        let exported = manage(
+            &target,
+            json!({ "resource": "pieces", "action": "export", "piece": "Badge", "out": out }),
+        )
+        .await;
+        assert!(exported.ok && out.is_file(), "{}", exported.text);
+        let deleted = manage(
+            &target,
+            json!({ "resource": "pieces", "action": "delete", "piece": "Badge" }),
+        )
+        .await;
+        assert!(deleted.ok, "{}", deleted.text);
+        let imported = manage(
+            &target,
+            json!({ "resource": "pieces", "action": "import", "file": out }),
+        )
+        .await;
+        assert!(imported.ok, "{}", imported.text);
     }
 
     #[tokio::test]
