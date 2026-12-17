@@ -32,7 +32,7 @@ pub const REACH_OP_TYPES: &[&str] = &[
 ];
 
 pub fn is_reach_op(op_type: &str) -> bool {
-    REACH_OP_TYPES.contains(&op_type)
+    REACH_OP_TYPES.contains(&op_type) || crate::kit_ops::KIT_OP_TYPES.contains(&op_type)
 }
 
 /// `library {topic:"op", name}` for these ops (`reach-operations.mjs REACH_HELP`).
@@ -71,7 +71,7 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         "trace_image" => {
             "trace_image {layer|media, time?, region?, colors?:4, smooth?:1, minArea?:16, background?, as?, name?}: region [x,y,w,h]; colors 2-12; smooth 0-2; background \"auto\"|\"none\"|\"#rrggbb\"; as \"fill\"|\"outline\". A region of a frame becomes a group of flat-color vector paths (\"<name> 1\" largest first) at the region's place; then stroke, roughen, trim-path or animate them. From a layer the region is in scene pixels and time is scene time; from media (an imported src) it is in the file's pixels and seconds into the file."
         }
-        _ => return None,
+        other => return crate::kit_ops::help(other),
     })
 }
 
@@ -173,6 +173,7 @@ pub fn prepare(
     if op_type == "trace_image" {
         crate::trace_op::prepare(obj, resolver);
     }
+    crate::kit_ops::prepare(obj, resolver);
     Ok(())
 }
 
@@ -475,6 +476,7 @@ pub async fn apply(
         "multi_transform" => transform(doc, op, fonts),
         "import_svg" => import_svg(doc, op),
         "trace_image" => crate::trace_op::apply(&svc.media().media_path(""), doc, op).await,
+        kit if crate::kit_ops::KIT_OP_TYPES.contains(&kit) => crate::kit_ops::apply(svc, doc, op),
         other => Err(format!("Unknown operation {other}.")),
     }
 }

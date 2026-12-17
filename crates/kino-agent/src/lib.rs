@@ -16,6 +16,7 @@ pub mod edit;
 pub mod history;
 pub mod inspect;
 pub mod inspire;
+pub mod kit_ops;
 pub mod library;
 pub mod look;
 mod look_frames;
@@ -1513,6 +1514,60 @@ done
             !lines.ok && lines.text.contains("cut-out"),
             "{}",
             lines.text
+        );
+
+        // Brand kits, saved source material, and a picture cut into pieces of real pixels.
+        let kit = edit(
+            &pics,
+            json!([
+                { "op": "set_brand", "name": "Acme", "colors": { "accent": "#f80" }, "fonts": ["Inter"] },
+                { "op": "source", "name": "README", "text": "Acme makes rockets." },
+                { "op": "split_image", "layer": "Pic", "boxes": [
+                    { "name": "top", "rect": [0, 0, 100, 50] },
+                    { "name": "bottom", "rect": [0, 50, 100, 50] },
+                ] },
+                { "op": "update_layer", "layer": "Pic-top", "properties": { "opacity": 0.5 } },
+            ]),
+        )
+        .await;
+        assert!(kit.ok, "{}", kit.text);
+        let kit_doc = doc_of(pics.clone()).await;
+        let brand = &kit_doc.brands.as_ref().expect("brands")[0];
+        assert_eq!(
+            brand.colors.as_ref().and_then(|c| c.accent.as_deref()),
+            Some("#ff8800")
+        );
+        assert_eq!(kit_doc.sources.as_ref().map(Vec::len), Some(1));
+        let names: Vec<&str> = kit_doc.scenes[0]
+            .layers
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect();
+        assert!(
+            !names.contains(&"Pic") && names.contains(&"Pic-bottom-px"),
+            "{names:?}"
+        );
+        let top = kit_doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Pic-top")
+            .expect("top");
+        assert!(
+            top.clip_content
+                && (top.opacity - 0.5).abs() < 1e-9
+                && (top.height - 150.0).abs() < 0.01
+        );
+        let gone = edit(
+            &pics,
+            json!([{ "op": "remove_brand", "name": "Acme" }, { "op": "source", "name": "readme", "text": null }]),
+        )
+        .await;
+        assert!(gone.ok, "{}", gone.text);
+        let missing = edit(&pics, json!([{ "op": "remove_brand", "name": "Acme" }])).await;
+        assert!(
+            !missing.ok && missing.text.contains("No brand kit"),
+            "{}",
+            missing.text
         );
 
         // Templates, a project as a JSON document, and a scene as a Bulk Create CSV.
