@@ -435,6 +435,22 @@ pub(crate) async fn apply_agent_ops(
             }
             // variants {vary:"deck"} builds with the project's next decks, dealt here where the
             // agent state and the recent decks are at hand.
+            // set_font with a family of kino's font catalog this app lacks fetches its face first.
+            let fetched;
+            let op = if op_type == "set_font"
+                && let Some(fonts) = font_registry.as_mut()
+            {
+                match crate::font_catalog::prepare_set_font(svc, &working_doc, op, fonts).await {
+                    Ok(Some(prepared)) => {
+                        fetched = prepared;
+                        &fetched
+                    }
+                    Ok(None) => op,
+                    Err(message) => return Err(refuse("op_failed", number, op_type, message)),
+                }
+            } else {
+                op
+            };
             let dealt;
             let op = if op_type == "variants"
                 && op.get("vary").and_then(Value::as_str) == Some("deck")
@@ -601,12 +617,14 @@ pub(crate) async fn apply_agent_ops(
             } else if crate::speech_measure::needs_measuring(op) {
                 // The speech and mix ops: the voice's transcript, levels, beats, shots or match.
                 let mut sent = op.as_object().cloned().unwrap_or_default();
-                if let Some(note) = crate::speech_measure::caption_face(
+                if let Some(note) = Box::pin(crate::speech_measure::caption_face(
                     svc,
                     &working_doc,
                     &mut sent,
                     state.brief.as_ref(),
-                ) {
+                ))
+                .await
+                {
                     block_notes.push(note);
                 }
                 match Box::pin(crate::speech_measure::prepare(

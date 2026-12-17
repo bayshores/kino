@@ -604,7 +604,7 @@ fn topic_fonts(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentEr
         return Ok(ToolResponse::ok(
             json!({ "topic": "fonts", "fonts": items, "total": cat.foundry_fonts.families.len() }),
             format!(
-                "{} font family match(es) (of {} in foundry catalog).",
+                "{} font family match(es) (of {} in foundry catalog).\nset_font {{layerIds, family, weight}} downloads a catalog font when needed.",
                 items.len(),
                 cat.foundry_fonts.families.len()
             ),

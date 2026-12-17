@@ -166,17 +166,19 @@ fn set_font(
         }
     }
 
+    // A face of kino's font catalog, fetched before this ran (`crate::font_catalog`).
+    let source = op.get("catalogSource").and_then(Value::as_str);
     for id in &ids {
         let Some(layer) = find_layer(doc, id) else {
             // A layer made earlier in the same edit is not in the document yet; set it anyway.
-            operations.push(font_op(doc, id, family, set_weight, style));
+            operations.push(font_op(doc, id, family, set_weight, style, source));
             continue;
         };
         if layer.layer_type != LayerType::Text {
             skipped.push(label_of(&layer.name, id));
             continue;
         }
-        operations.push(font_op(doc, id, family, set_weight, style));
+        operations.push(font_op(doc, id, family, set_weight, style, source));
     }
     if operations.is_empty() {
         let (noun, verb) = if skipped.len() == 1 {
@@ -204,6 +206,7 @@ fn font_op(
     family: &str,
     weight: Option<f64>,
     style: Option<FontStyle>,
+    source: Option<&str>,
 ) -> Value {
     let scene_id = doc
         .scenes
@@ -214,6 +217,9 @@ fn font_op(
         .unwrap_or_default();
     let mut props = serde_json::Map::new();
     props.insert("fontFamily".to_string(), json!(family));
+    if let Some(source) = source {
+        props.insert("fontSource".to_string(), json!(source));
+    }
     if let Some(w) = weight {
         props.insert("fontWeight".to_string(), json!(w));
     }

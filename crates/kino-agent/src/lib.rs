@@ -18,6 +18,7 @@ pub mod brief_save;
 pub mod chat;
 pub mod check;
 pub mod check_facts;
+mod clip_sounds;
 mod color_match;
 pub mod connections;
 mod controls;
@@ -35,6 +36,7 @@ mod direction_lock;
 mod doc_ops;
 pub mod edit;
 mod final_gates;
+mod font_catalog;
 mod footage_compose;
 mod footage_events;
 mod footage_measure;
@@ -1378,6 +1380,119 @@ mod tests {
         .await;
         assert!(!none.ok);
         assert!(none.text.contains("text layers"), "{}", none.text);
+
+        // A family of kino's font catalog this app lacks: its commit-pinned face is fetched from
+        // the (stub) font host, checked against its SHA-256, kept under <data>/fonts/faces with the
+        // original's face record, and set as the layer's fontSource; a face that does not match its
+        // checksum refuses the op.
+        let ws = TempWorkspace::new("catalog-font");
+        let font = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/Inter-400.ttf"
+        ))
+        .expect("test font");
+        let sha = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&font));
+        let commit = "e1ba5d9a00000000000000000000000000000000";
+        let row = |id: &str, family: &str, sha: &str| {
+            json!({ "id": id, "family": family, "version": "1.0.0", "source": "https://github.com/o/r",
+                "commit": commit, "category": "sans-serif",
+                "license": { "type": "OFL-1.1", "text": "SIL Open Font License 1.1" },
+                "faces": [{ "weight": 400, "style": "normal", "file": format!("{id}.ttf"), "bytes": font.len(), "sha256": sha }] })
+        };
+        let assets = ws.dir.join("repo/assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(
+            assets.join("foundry-fonts.json"),
+            serde_json::to_vec(&json!({ "version": 1, "families": [
+                row("testface", "Testface", &sha),
+                row("badface", "Badface", &"0".repeat(64)),
+            ] }))
+            .unwrap(),
+        )
+        .unwrap();
+        let url = |id: &str| format!("https://raw.githubusercontent.com/o/r/{commit}/{id}.ttf");
+        *crate::font_catalog::tests::FONT_HOST.lock().unwrap() = Some(
+            [
+                (url("testface"), font.clone()),
+                (url("badface"), font.clone()),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let mut cfg = ServiceConfig::new(&ws.dir);
+        cfg.repo_root = Some(ws.dir.join("repo"));
+        let svc = AgentService::open(cfg).expect("open AgentService");
+        let pid = create_sample_project(&svc, "Catalog").await;
+        let set = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "add_text", "name": "Headline", "text": "Hello" },
+                { "op": "set_font", "layers": ["Headline"], "family": "testface", "weight": 700 }
+            ] }),
+        )
+        .await;
+        assert!(set.ok, "{}", set.text);
+        assert!(
+            set.text
+                .contains("Testface has no weight 700; used the nearest, 400"),
+            "{}",
+            set.text
+        );
+        let doc = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .unwrap()
+            .unwrap()
+            .document;
+        let headline = &doc.scenes[0].layers[0];
+        assert_eq!(
+            (
+                headline.font_family.as_str(),
+                headline.font_source.as_str(),
+                headline.font_weight
+            ),
+            (
+                "Testface",
+                "/api/fonts/fs-testface--1.0.0--400-normal.ttf",
+                400.0
+            )
+        );
+        let faces = ws.dir.join("fonts/faces");
+        assert!(faces.join(format!("{sha}.ttf")).is_file());
+        let mut fonts = kino_text::FontRegistry::with_bundled();
+        crate::stage_media::StageMedia::new(svc.media()).register_fonts(&mut fonts, &doc);
+        assert!(
+            fonts
+                .entries()
+                .iter()
+                .any(|e| e.id == "testface/1.0.0/400/normal/latin"),
+            "the kept face is drawn"
+        );
+        // Kept: no second fetch (the host is gone).
+        *crate::font_catalog::tests::FONT_HOST.lock().unwrap() = None;
+        let again = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "set_font", "layers": ["Headline"], "family": "Testface" }] }),
+        )
+        .await;
+        assert!(again.ok, "{}", again.text);
+        *crate::font_catalog::tests::FONT_HOST.lock().unwrap() =
+            Some([(url("badface"), font.clone())].into_iter().collect());
+        let bad = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "set_font", "layers": ["Headline"], "family": "Badface" }] }),
+        )
+        .await;
+        assert!(
+            !bad.ok
+                && bad
+                    .text
+                    .contains("Font download did not match the catalog's checksum."),
+            "{}",
+            bad.text
+        );
+        *crate::font_catalog::tests::FONT_HOST.lock().unwrap() = None;
     }
 
     #[tokio::test]
@@ -1833,7 +1948,7 @@ mod tests {
         ] {
             let mut sent = op.as_object().cloned().unwrap();
             assert_eq!(
-                crate::speech_measure::caption_face(&svc, &doc, &mut sent, Some(&brief)),
+                crate::speech_measure::caption_face(&svc, &doc, &mut sent, Some(&brief)).await,
                 None
             );
             assert_eq!(Value::Object(sent), op);
@@ -2043,6 +2158,38 @@ mod tests {
         let mut ctx = kino_quality::CheckContext::default();
         facts.apply(&mut ctx, &entry.document.scenes[0].id);
         assert_eq!((ctx.clip_lines.len(), ctx.range_refs.len()), (1, 2));
+        // keep_line {sound} reads the clip's classified sounds kept beside the file (`.sounds-v1`,
+        // as the kino-measure helper's --sounds answer would have kept them) as events.
+        let laugh_id = "0123abcd-0000-4000-8000-00000000c12d.wav";
+        let laugh_wav = svc.media().media_path(laugh_id);
+        std::fs::copy(&wav, &laugh_wav).expect("second clip");
+        crate::audio_measure::keep(
+            &laugh_wav,
+            ".sounds-v1",
+            &json!({ "version": 1, "windows": [
+                { "t": 0.0, "d": 0.4, "top": [["laughter", 0.9]], "db": -20.0 },
+                { "t": 0.2, "d": 0.4, "top": [["laughter", 0.85]], "db": -21.0 },
+            ] }),
+        );
+        let laugh = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "add_layer", "layerType": "audio", "name": "Laugh", "properties": { "src": format!("/api/media/{laugh_id}") } },
+                { "op": "keep_line", "layer": "Laugh", "sound": "laughter" },
+            ] }),
+        ))
+        .await;
+        assert!(laugh.ok, "{}", laugh.text);
+        let laughed = laugh.data["reports"]
+            .as_array()
+            .and_then(|r| r.iter().find(|r| r["operationType"] == json!("keep_line")))
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            laughed["report"]["sound"]["label"],
+            json!("laughter"),
+            "{laughed}"
+        );
     }
 
     #[tokio::test]

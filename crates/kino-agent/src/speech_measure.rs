@@ -26,9 +26,6 @@ const LOUDNESS_CURVE_VERSION: u64 = 1;
 const LOUDNESS_RATE: u32 = 48_000;
 /// A sync curve value is kept as one byte, in steps of 1/8 (`clip-sync.mjs` STEPS).
 const SYNC_STEPS: f32 = 8.0;
-/// keep_line {sound} needs the clip's classified sounds, which this app does not measure.
-const NO_SOUND_CLASSIFIER: &str =
-    "this app has no sound classifier yet, so a clip's sounds are not labeled";
 
 /// The ops measured here before they run.
 pub(crate) fn needs_measuring(op: &Value) -> bool {
@@ -112,24 +109,48 @@ fn ids_of(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Whether `family` is a face this app can draw: one of its bundled faces or a font file in the
-/// media library (`briefPicks` has; this app fetches no catalog fonts).
-fn face_installed(svc: &AgentService, family: &str) -> bool {
+/// Whether `family` is a face this app can draw (`briefPicks` has): one of its bundled faces, a
+/// font file in the media library or a kept face of kino's font catalog; else a family of that
+/// catalog, whose face at `weight` (nearest, normal) is fetched now as the original's face-at-call
+/// load does. A face that cannot be fetched (offline, a failed download) is not had.
+async fn face_had(svc: &AgentService, family: &str, weight: Option<f64>) -> bool {
     let mut fonts = kino_text::FontRegistry::with_bundled();
     crate::stage_media::StageMedia::new(svc.media())
         .register_families(&mut fonts, std::iter::once(family.to_string()).collect());
-    fonts.entries().iter().any(|entry| {
+    let here = fonts.entries().iter().any(|entry| {
         std::iter::once(&entry.family)
             .chain(&entry.aliases)
             .any(|name| name.eq_ignore_ascii_case(family))
-    })
+    });
+    if here {
+        return true;
+    }
+    let Some(listed) = crate::font_catalog::family(svc.config().repo_root.as_deref(), family)
+    else {
+        return false;
+    };
+    let Some((weight, style)) =
+        crate::font_catalog::nearest(&listed, weight.unwrap_or(400.0), "normal")
+    else {
+        return false;
+    };
+    crate::font_catalog::ensure_face(
+        &svc.config().data_dir,
+        &listed,
+        weight,
+        &style,
+        crate::font_catalog::downloads_on(svc),
+    )
+    .await
+    .is_ok()
 }
 
 /// add_captions {speechId} with no fontFamily, in a look drawn in Inter or Montserrat (or no
 /// look), takes the brief's caption face (`runWithTranscript`, `briefPicks` subtitle): the style
-/// bible's caption font when it is here, else kino's caption face for the brief's kind of edit.
-/// fontWeight is set only when the op has none. Returns the receipt's note.
-pub(crate) fn caption_face(
+/// bible's caption font when it is here (or in kino's font catalog, fetched now), else kino's
+/// caption face for the brief's kind of edit. fontWeight is set only when the op has none.
+/// Returns the receipt's note.
+pub(crate) async fn caption_face(
     svc: &AgentService,
     doc: &Document,
     op: &mut Map<String, Value>,
@@ -151,35 +172,38 @@ pub(crate) fn caption_face(
     let brief = brief.filter(|brief| !brief.is_null())?;
     let saved = &brief["style"]["fonts"]["caption"];
     let saved_family = saved["family"].as_str().filter(|family| !family.is_empty());
-    let (family, weight, from) =
-        if let Some(family) = saved_family.filter(|family| face_installed(svc, family)) {
-            let weight = match &saved["weight"] {
-                Value::Number(n) => n.as_f64(),
-                Value::String(s) => s.trim().parse::<f64>().ok(),
-                _ => None,
-            }
-            .filter(|w| *w != 0.0 && w.is_finite());
-            (
-                family.to_string(),
-                weight,
-                format!("the style bible's caption font {family}"),
-            )
-        } else {
-            let kind = kino_blocks::edit_kind(&crate::direction_lock::brief_words(brief))?;
-            let (entry, pair) = kino_blocks::kind_faces(kind, &doc.id)?;
-            let face = pair.caption;
-            if !face_installed(svc, face.family) {
-                return None;
-            }
-            (
-                face.family.to_string(),
-                Some(f64::from(face.weight)),
-                format!(
-                    "{} {}, kino's caption face for {} ({})",
-                    face.family, face.weight, entry.about, pair.why
-                ),
-            )
-        };
+    let saved_weight = match &saved["weight"] {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+    .filter(|w| *w != 0.0 && w.is_finite());
+    let saved_had = match saved_family {
+        Some(family) => face_had(svc, family, saved_weight).await,
+        None => false,
+    };
+    let (family, weight, from) = if let Some(family) = saved_family.filter(|_| saved_had) {
+        (
+            family.to_string(),
+            saved_weight,
+            format!("the style bible's caption font {family}"),
+        )
+    } else {
+        let kind = kino_blocks::edit_kind(&crate::direction_lock::brief_words(brief))?;
+        let (entry, pair) = kino_blocks::kind_faces(kind, &doc.id)?;
+        let face = pair.caption;
+        if !face_had(svc, face.family, Some(f64::from(face.weight))).await {
+            return None;
+        }
+        (
+            face.family.to_string(),
+            Some(f64::from(face.weight)),
+            format!(
+                "{} {}, kino's caption face for {} ({})",
+                face.family, face.weight, entry.about, pair.why
+            ),
+        )
+    };
     op.insert("fontFamily".into(), json!(family));
     if !op.contains_key("fontWeight")
         && let Some(weight) = weight
@@ -284,9 +308,21 @@ pub(crate) async fn prepare(
             }
         }
         op.insert("beats".into(), Value::Object(beats));
-        if op.get("sound").is_some_and(|v| !v.is_null()) && owner.is_some_and(|o| !o.src.is_empty())
+        if op.get("sound").is_some_and(|v| !v.is_null())
+            && let Some(owner) = owner.filter(|o| !o.src.is_empty())
         {
-            op.insert("eventsWhy".into(), NO_SOUND_CLASSIFIER.into());
+            // The clip's classified sounds, listed down to SOUND_LISTED (`clipSounds`).
+            let file = library_file_or_refuse(svc, owner)?;
+            let found = Box::pin(crate::clip_sounds::clip_sounds(
+                &file,
+                svc.config().repo_root.clone(),
+                kino_audio_plan::speech::SOUND_LISTED,
+            ))
+            .await;
+            match found {
+                Ok(found) => op.insert("events".into(), json!(found.events)),
+                Err(why) => op.insert("eventsWhy".into(), why.into()),
+            };
         }
     }
     if op_type == "place_broll" {

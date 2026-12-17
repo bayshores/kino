@@ -210,6 +210,14 @@ impl StageMedia {
         for layer in doc.scenes.iter().flat_map(|s| &s.layers) {
             collect_fonts(layer, &mut sources, &mut families);
         }
+        let catalog: BTreeSet<String> = sources
+            .iter()
+            .filter(|source| source.starts_with("/api/fonts/fs-"))
+            .cloned()
+            .collect();
+        if let Some(data_dir) = self.library.media_root().parent() {
+            crate::font_catalog::register_kept(fonts, data_dir, &BTreeSet::new(), &catalog);
+        }
         for source in &sources {
             let Some(media) = parse_media_source(source) else {
                 continue;
@@ -225,7 +233,8 @@ impl StageMedia {
         self.register_families(fonts, families);
     }
 
-    /// Adds the uploaded files of `families`, looked up by name in the library.
+    /// Adds the uploaded files of `families`, looked up by name in the library, then the faces of
+    /// kino's font catalog kept on this computer (`crate::font_catalog`).
     pub fn register_families(&self, fonts: &mut FontRegistry, mut families: BTreeSet<String>) {
         let known = |fonts: &FontRegistry, family: &str| {
             fonts.entries().iter().any(|entry| {
@@ -246,6 +255,10 @@ impl StageMedia {
             {
                 self.register_font(fonts, &record.id, record.name.as_deref());
             }
+        }
+        families.retain(|family| !known(fonts, family));
+        if let Some(data_dir) = self.library.media_root().parent() {
+            crate::font_catalog::register_kept(fonts, data_dir, &families, &BTreeSet::new());
         }
     }
 
