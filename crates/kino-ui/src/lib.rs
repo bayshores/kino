@@ -85,12 +85,12 @@ pub use stage::{
 };
 pub use state::{
     AboutKino, ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckForUpdates,
-    CheckSeverity, CloseOverlay, CopyText, CrewMember, CutText, DecisionKind, DecisionOption,
-    DecisionPayload, DockLayout, DrawerTab, GoProjects, GoSettings, GoStudioReferences,
-    GoYourVideo, HideApp, HideOtherApps, InspectedFrame, InstalledStagePack, LayerKind,
-    MaterialNeed, MediaItem, MinimizeWindow, NeedOption, NeedsItem, NewVideoPopover, NoteRow,
-    NoteStatus, NotesView, OpenLicenses, OpenPalette, OpenProjectPage, OpenReleaseNotes, OpenTools,
-    OverlayState, PasteText, PinnedStageNote, ProjectMeta, ProjectsFilter, QualityCheck,
+    CheckSeverity, CloseOverlay, CloseWindow, CopyText, CrewMember, CutText, DecisionKind,
+    DecisionOption, DecisionPayload, DockLayout, DrawerTab, GoProjects, GoSettings,
+    GoStudioReferences, GoYourVideo, HideApp, HideOtherApps, InspectedFrame, InstalledStagePack,
+    LayerKind, MaterialNeed, MediaItem, MinimizeWindow, NeedOption, NeedsItem, NewVideoPopover,
+    NoteRow, NoteStatus, NotesView, OpenLicenses, OpenPalette, OpenProjectPage, OpenReleaseNotes,
+    OpenTools, OverlayState, PasteText, PinnedStageNote, ProjectMeta, ProjectsFilter, QualityCheck,
     ReactionKind, ReactionMark, RedoTurn, ReferencePayload, RenderRecord, STAGE_THEMES,
     SceneSummary, SettingsSection, SettingsState, ShareLinkItem, ShowAllApps, StageBackgroundMode,
     StageMode, StageMotionMode, StageThemeMeta, StartRender, StepBack, StepForward, StopCheckpoint,

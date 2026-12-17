@@ -45,6 +45,7 @@ actions!(
         CutText,
         CopyText,
         PasteText,
+        CloseWindow,
     ]
 );
 
@@ -1179,6 +1180,9 @@ pub struct AppState {
     pub projects_query: String,
     pub selected_project_index: usize,
     pub studio_query: String,
+    /// Words the Activity log is narrowed to (`/` puts the caret in it); empty shows every turn.
+    #[serde(default)]
+    pub activity_filter: String,
     pub studio_references: Vec<StudioReferenceItem>,
     /// Tools added to the note being written, in the order they were added (ids from
     /// `tool_browser::STUDIO_TOOLS`).
@@ -1335,6 +1339,7 @@ impl AppState {
             projects_query: String::new(),
             selected_project_index: 0,
             studio_query: String::new(),
+            activity_filter: String::new(),
             studio_references: Vec::new(),
             chat_tools: Vec::new(),
             tools_open: false,

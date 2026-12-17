@@ -17,7 +17,7 @@ const READY: u8 = 1;
 const PLAYING: u8 = 2;
 
 enum Order {
-    Scene(Arc<Document>),
+    Scene(Arc<Document>, usize),
     Play(f64),
     Seek(f64),
     Pause,
@@ -87,11 +87,14 @@ impl StageSound {
         let _ = self.orders.send(order);
     }
 
-    pub fn set_document(&mut self, document: &Arc<Document>) {
-        let heard = sound_of(document);
+    /// The sound of scene `scene_index` of `document`, the scene the stage shows.
+    pub fn set_document(&mut self, document: &Arc<Document>, scene_index: usize) {
+        let heard = sound_of(document, scene_index);
         if heard != self.heard {
             self.heard = heard;
-            let _ = self.orders.send(Order::Scene(Arc::clone(document)));
+            let _ = self
+                .orders
+                .send(Order::Scene(Arc::clone(document), scene_index));
         }
     }
 
@@ -134,8 +137,8 @@ impl StageSound {
 }
 
 /// Everything in a document that changes how it sounds.
-fn sound_of(document: &Document) -> String {
-    let Some(scene) = document.scenes.first() else {
+fn sound_of(document: &Document, scene_index: usize) -> String {
+    let Some(scene) = document.scenes.get(scene_index) else {
         return String::new();
     };
     let layers: Vec<_> = scene
@@ -147,7 +150,7 @@ fn sound_of(document: &Document) -> String {
         return String::new();
     }
     let layers = serde_json::to_string(&layers).unwrap_or_default();
-    format!("{} {} {layers}", document.id, scene.duration)
+    format!("{} {} {} {layers}", document.id, scene.id, scene.duration)
 }
 
 fn run(
@@ -167,8 +170,8 @@ fn run(
     let mut has_sound = false;
     while let Ok(order) = inbox.recv() {
         match order {
-            Order::Scene(document) => {
-                let Some(scene) = document.scenes.first() else {
+            Order::Scene(document, scene_index) => {
+                let Some(scene) = document.scenes.get(scene_index) else {
                     continue;
                 };
                 let mix = scene_sound(library, scene, &cache);
@@ -232,17 +235,23 @@ mod tests {
         let mut scene = kino_schema::create_scene();
         let mut document = kino_schema::create_document();
         document.scenes.clear();
-        assert_eq!(sound_of(&document), "");
+        assert_eq!(sound_of(&document, 0), "");
         scene.layers = vec![
             kino_schema::create_layer(LayerType::Text),
             kino_schema::create_layer(LayerType::Audio),
         ];
         document.scenes = vec![scene];
-        let before = sound_of(&document);
+        let before = sound_of(&document, 0);
         document.scenes[0].layers[0].x += 10.0;
-        assert_eq!(sound_of(&document), before);
+        assert_eq!(sound_of(&document, 0), before);
         document.scenes[0].layers[1].volume = 0.5;
-        assert_ne!(sound_of(&document), before);
+        assert_ne!(sound_of(&document, 0), before);
+        // The stage on another scene hears that scene's sound.
+        let mut second = kino_schema::create_scene();
+        second.layers = vec![kino_schema::create_layer(LayerType::Audio)];
+        document.scenes.push(second);
+        assert_ne!(sound_of(&document, 1), sound_of(&document, 0));
+        assert_eq!(sound_of(&document, 2), "");
     }
 
     /// Opens the real sound output, with a silent file: `cargo test -p kino-ui -- --ignored`.
@@ -271,7 +280,7 @@ mod tests {
         let pause = || std::thread::sleep(std::time::Duration::from_millis(400));
         let mut sound = StageSound::start(library).unwrap();
         assert_eq!(sound.clock(), SoundClock::Silent);
-        sound.set_document(&Arc::new(document));
+        sound.set_document(&Arc::new(document), 0);
         pause();
         assert_eq!(sound.take_problems(), Vec::<String>::new());
         assert_eq!(sound.clock(), SoundClock::Ready);

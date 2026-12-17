@@ -191,6 +191,33 @@ fn main() {
             800,
         ),
         (
+            // A filtered log, and the scene chip that two scenes bring.
+            "drawer-activity-filter",
+            {
+                let mut s = AppState::demo_populated();
+                s.drawer_tab = DrawerTab::Activity;
+                s.activity_filter = "title".to_string();
+                let mut outro = s.scenes[0].clone();
+                outro.id = "scene-2".to_string();
+                outro.name = "Outro".to_string();
+                s.scenes.push(outro);
+                s.active_scene_index = 1;
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "stage-zoomed",
+            {
+                let mut s = AppState::demo_populated();
+                s.stage_maximized = true;
+                s
+            },
+            1280,
+            800,
+        ),
+        (
             "drawer-project",
             {
                 let mut s = AppState::demo_populated();

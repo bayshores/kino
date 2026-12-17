@@ -2650,6 +2650,20 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   theme's drawn lettering again, sized to the free room, with plain type when there is no backdrop or no room.
   The kino name in the corner always opens Home with the videos panel closed. Evidence:
   `crates/kino-ui/src/new_video.rs` (`lettering_fits_the_free_room_or_gives_way_to_type`).
+- **Scene keys in the native app**: Test-verified and seen offscreen. `{` and `}` step through scenes, wrapping
+  around; the stage, timeline, storyboard and sound follow, and a chip on the stage names the scene. Timeline zoom
+  moved to `<` and `>`. Evidence: `crates/kino-ui/src/shell.rs`
+  (`keys_step_scenes_zoom_the_stage_filter_the_log_and_close`), headless scene `drawer-activity-filter`.
+- **Full quality frame in the native app**: Test-verified. `o` draws the stage at the project's own size until
+  pressed again. Evidence: `crates/kino-ui/src/stage_frames.rs`
+  (`a_full_quality_frame_is_drawn_at_the_projects_own_size`).
+- **Stage zoom and log filter in the native app**: Test-verified and seen offscreen. `+` glides the stage over the
+  timeline and side panel, `_` brings them back (instant with reduced motion); `/` opens Activity with the caret
+  in a filter that keeps turns holding every word. Evidence: `keys_step_scenes_zoom_the_stage_filter_the_log_and_close`,
+  headless scene `stage-zoomed`.
+- **Close Window in the native app**: Test-verified. File > Close Window and Cmd+W close the window and leave the app
+  running for agents; the Dock icon or a kino link opens it again. Evidence:
+  `keys_step_scenes_zoom_the_stage_filter_the_log_and_close`.
 - **Log rows merge only when they say the same**: Test-verified. Calls in a row merge into one counted row only
   when their verb, words, why and result match; three song moves of one edit verb stay three rows. Evidence:
   `frontend/dashboardAgentView.test.js`.

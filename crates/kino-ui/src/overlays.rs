@@ -758,6 +758,8 @@ where
                 ("Toggle safe area", "s"),
                 ("Toggle alignment grid", "g"),
                 ("Toggle layer bounds", "b"),
+                ("Previous or next scene", "{ / }"),
+                ("Full quality frame", "o"),
             ],
         ),
         (
@@ -768,6 +770,9 @@ where
                 ("Focus timeline", "3"),
                 ("Raw tool calls", "t"),
                 ("Mark timeline changes seen", "l"),
+                ("Zoom or restore stage", "+ / _"),
+                ("Filter the log", "/"),
+                ("Zoom the timeline", "< / >"),
             ],
         ),
         (

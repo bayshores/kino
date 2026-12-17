@@ -27,6 +27,19 @@ pub struct FrameAsk {
     pub time_secs: f64,
     /// Height of the picture on screen, in physical pixels.
     pub shown_height: f32,
+    /// The scene shown on the stage (index into `document.scenes`).
+    pub scene_index: usize,
+    /// Drawn at the project's own size instead of the nearest sharp step (`o`).
+    pub full_quality: bool,
+}
+
+/// The size to draw a scene at: its own size at full quality, else the smallest sharp step.
+pub fn ask_size(width: u32, height: u32, shown_height: f32, full_quality: bool) -> (u32, u32) {
+    if full_quality {
+        (width.max(1), height.max(1))
+    } else {
+        draw_size(width, height, shown_height)
+    }
 }
 
 /// What the drawing thread sends back.
@@ -200,10 +213,15 @@ fn draw(
     media: &StageMedia,
     ask: &FrameAsk,
 ) -> Result<Option<Arc<RenderImage>>, kino_render_gpu::RenderError> {
-    let Some(scene) = ask.document.scenes.first() else {
+    let Some(scene) = ask.document.scenes.get(ask.scene_index) else {
         return Ok(None);
     };
-    let (width, height) = draw_size(scene.width as u32, scene.height as u32, ask.shown_height);
+    let (width, height) = ask_size(
+        scene.width as u32,
+        scene.height as u32,
+        ask.shown_height,
+        ask.full_quality,
+    );
     let fps = ask.document.fps.map_or(30.0, |fps| fps.as_f64());
     let options = RenderFrameOptions {
         width: Some(width),
@@ -233,5 +251,12 @@ mod tests {
         assert_eq!(draw_size(3840, 2160, 2000.0), (1920, 1080));
         assert_eq!(draw_size(1080, 1920, 1100.0), (720, 1280));
         assert_eq!(draw_size(320, 180, 900.0), (320, 180), "never enlarged");
+    }
+
+    #[test]
+    fn a_full_quality_frame_is_drawn_at_the_projects_own_size() {
+        assert_eq!(ask_size(1920, 1080, 300.0, true), (1920, 1080));
+        assert_eq!(ask_size(3840, 2160, 300.0, true), (3840, 2160));
+        assert_eq!(ask_size(1920, 1080, 300.0, false), (640, 360));
     }
 }

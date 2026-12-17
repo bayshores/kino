@@ -407,6 +407,12 @@ impl WorkspaceSyncPayload {
             if switched_project {
                 state.playhead_secs = 0.0;
                 state.playing = false;
+                state.active_scene_index = 0;
+            } else if state.active_scene_index > 0 {
+                // The window follows its own scene; `KinoWorkspaceView` projects it again.
+                state.active_scene_index = state
+                    .active_scene_index
+                    .min(state.scenes.len().saturating_sub(1));
             } else if state.playhead_secs > max_t {
                 state.playhead_secs = max_t;
             }
@@ -435,6 +441,7 @@ impl WorkspaceSyncPayload {
             };
             state.layers.clear();
             state.scenes.clear();
+            state.active_scene_index = 0;
             state.brief_summary.clear();
             state.plan_steps.clear();
             state.chat_messages.clear();
@@ -993,6 +1000,7 @@ pub fn build_clean_empty_state(
         projects_query: String::new(),
         selected_project_index: 0,
         studio_query: String::new(),
+        activity_filter: String::new(),
         studio_references: Vec::new(),
         chat_tools: Vec::new(),
         tools_open: false,
@@ -1016,7 +1024,12 @@ pub async fn build_workspace_snapshot(
 
 /// Maps a persisted `Document` + revision into `ProjectMeta`.
 pub fn project_meta_from_document(doc: &Document, rev: u64) -> ProjectMeta {
-    let scene = doc.scenes.first();
+    project_meta_for_scene(doc, rev, 0)
+}
+
+/// Like [`project_meta_from_document`], sized and timed by scene `scene_index`.
+pub fn project_meta_for_scene(doc: &Document, rev: u64, scene_index: usize) -> ProjectMeta {
+    let scene = doc.scenes.get(scene_index).or(doc.scenes.first());
     let width = scene
         .map(|s| s.width.round().max(1.0) as u32)
         .unwrap_or(1920);
@@ -1048,9 +1061,14 @@ pub fn project_meta_from_document(doc: &Document, rev: u64) -> ProjectMeta {
     }
 }
 
-/// Projects the active scene's layers from a `Document` into `TimelineLayer` rows.
+/// Projects the first scene's layers from a `Document` into `TimelineLayer` rows.
 pub fn timeline_layers_from_document(doc: &Document) -> Vec<TimelineLayer> {
-    let Some(scene) = doc.scenes.first() else {
+    timeline_layers_for_scene(doc, 0)
+}
+
+/// Projects scene `scene_index`'s layers into `TimelineLayer` rows (none past the last scene).
+pub fn timeline_layers_for_scene(doc: &Document, scene_index: usize) -> Vec<TimelineLayer> {
+    let Some(scene) = doc.scenes.get(scene_index) else {
         return Vec::new();
     };
     let scene_dur = scene.duration.max(0.1);
@@ -4037,7 +4055,7 @@ async fn project_share_links(
         .collect()
 }
 
-fn storyboard_from_document(doc: &Document) -> Vec<StoryboardShot> {
+pub(crate) fn storyboard_from_document(doc: &Document) -> Vec<StoryboardShot> {
     if let Some(board) = &doc.board {
         return board
             .shots
@@ -4114,7 +4132,7 @@ fn extract_plan_steps(state: &AgentState) -> Vec<String> {
         .collect()
 }
 
-fn scenes_from_document(doc: &Document) -> Vec<SceneSummary> {
+pub(crate) fn scenes_from_document(doc: &Document) -> Vec<SceneSummary> {
     doc.scenes
         .iter()
         .enumerate()

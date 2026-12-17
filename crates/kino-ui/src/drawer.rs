@@ -35,6 +35,8 @@ pub struct DrawerInputState<'a> {
     /// Fade (0 to 1) and rise in pixels of the view under the tabs while it changes; the tabs
     /// themselves stay still. `None` shows the view at rest.
     pub body_reveal: Option<(f32, f32)>,
+    /// The caret is in the Activity log's filter (`/`).
+    pub activity_filter_focused: bool,
 }
 
 /// One left and right edge for everything in the panel.
@@ -73,6 +75,26 @@ pub enum DrawerEvent {
     AddFiles,
     SeekToTime(f64),
     RevealRender(String),
+    /// The Activity log's filter line was clicked.
+    FocusActivityFilter,
+}
+
+/// Whether a turn matches the Activity log's filter: every word, in its summary or a call.
+pub fn turn_matches_filter(turn: &ActivityTurn, filter: &str) -> bool {
+    let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        return true;
+    }
+    let mut text = turn.summary.to_lowercase();
+    for call in &turn.calls {
+        text.push(' ');
+        text.push_str(&call.summary.to_lowercase());
+        text.push(' ');
+        text.push_str(&call.tool_name.to_lowercase());
+        text.push(' ');
+        text.push_str(&call.detail.to_lowercase());
+    }
+    words.iter().all(|word| text.contains(word.as_str()))
 }
 
 /// Renders the 3-view drawer or its slim `36px` idle-folded edge rail with default action dispatch.
@@ -114,7 +136,13 @@ where
 
     let body = match state.drawer_tab {
         DrawerTab::Chat => render_chat_view(state, theme, fonts, width, input, on_event.clone()),
-        DrawerTab::Activity => render_activity_view(state, theme, fonts, on_event.clone()),
+        DrawerTab::Activity => render_activity_view(
+            state,
+            theme,
+            fonts,
+            input.activity_filter_focused,
+            on_event.clone(),
+        ),
         DrawerTab::Project => render_project_view(state, theme, fonts, on_event.clone()),
     };
 
@@ -1614,6 +1642,7 @@ fn render_activity_view<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
+    filter_focused: bool,
     on_event: F,
 ) -> Div
 where
@@ -1631,6 +1660,47 @@ where
             on_event.clone(),
         ));
     }
+
+    // The filter line (`/`) shows while it has the caret or words, and eases in and out.
+    let filter_shown = filter_focused || !state.activity_filter.is_empty();
+    let filter_text = state.activity_filter.clone();
+    let filter_theme = *theme;
+    let filter_cb = on_event.clone();
+    container = container.child(crate::motion::presence(
+        "activity-filter",
+        filter_shown,
+        move |t| {
+            div()
+                .id("activity-filter")
+                .mx(px(if matte { PANEL_INSET } else { 12.0 }))
+                .mb(px(8.0 * t))
+                .h(px(30.0 * t))
+                .opacity(t)
+                .overflow_hidden()
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .rounded(px(8.0))
+                .bg(filter_theme.bg2)
+                .cursor_text()
+                .text_size(px(13.0))
+                .child(crate::input::render_editable_line(
+                    &filter_text,
+                    "Filter",
+                    filter_focused,
+                    filter_theme.fg2,
+                    &filter_theme,
+                ))
+                .on_click(move |_, window, cx| {
+                    filter_cb(DrawerEvent::FocusActivityFilter, window, cx)
+                })
+        },
+    ));
+    let turns: Vec<&ActivityTurn> = state
+        .activity_turns
+        .iter()
+        .filter(|turn| turn_matches_filter(turn, &state.activity_filter))
+        .collect();
 
     let mut list = div()
         .id("drawer-activity-scroll")
@@ -1654,9 +1724,18 @@ where
                 .text_color(theme.fg1)
                 .child("Edits appear here as the agent works."),
         );
+    } else if turns.is_empty() {
+        list = list.child(
+            div()
+                .py(px(12.0))
+                .when(!matte, |d| d.px(px(8.0)))
+                .text_size(px(13.5))
+                .text_color(theme.fg1)
+                .child("No matches"),
+        );
     } else {
         // A new turn fades and rises in once.
-        for turn in &state.activity_turns {
+        for turn in turns {
             list = list.child(
                 crate::motion::entrance(
                     SharedString::from(format!("activity-turn-{}", turn.id)),

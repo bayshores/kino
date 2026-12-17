@@ -36,6 +36,8 @@ pub enum ActiveTextField {
     SettingsPackPath,
     SettingsExportFolder,
     SettingsFreesoundKey,
+    /// The words the Activity log is narrowed to (`/`).
+    ActivityFilter,
 }
 
 impl ActiveTextField {
@@ -57,6 +59,7 @@ impl ActiveTextField {
                 | Self::SettingsPackPath
                 | Self::SettingsExportFolder
                 | Self::SettingsFreesoundKey
+                | Self::ActivityFilter
         )
     }
 }

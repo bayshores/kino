@@ -80,7 +80,9 @@ pub enum StageEvent {
     DismissUnlockBanner,
     PickDecisionOption(usize),
     WatchDecisionOption(usize),
-    ApproveDecision { with_note: bool },
+    ApproveDecision {
+        with_note: bool,
+    },
     AlwaysAllowDecision,
     NeverAllowDecision,
     RejectDecision,
@@ -95,6 +97,8 @@ pub enum StageEvent {
     SelectStoryboardShot(usize),
     AddStoryboardShotNote(usize),
     FocusStoryboardNote,
+    /// The scene chip: show the next scene, wrapping around (`}`).
+    NextScene,
 }
 
 /// Optional callback invoked when the user clicks a control in the Morphing Stage.
@@ -721,8 +725,58 @@ fn render_video_canvas(
                 .when(t < 1.0, |el| el.opacity(t))
         },
     ));
+    if state.scenes.len() > 1 {
+        let below_dock = state.voice.active_render.is_some();
+        frame = frame.child(render_scene_chip(
+            state,
+            below_dock,
+            options.on_event.clone(),
+        ));
+    }
 
     frame
+}
+
+/// The scene on the stage, top right ("2/3 Intro"). Its words cross-fade when the scene
+/// changes; a click shows the next scene.
+fn render_scene_chip(
+    state: &AppState,
+    below_dock: bool,
+    on_event: Option<StageEventHandler>,
+) -> impl IntoElement {
+    let count = state.scenes.len();
+    let index = state.active_scene_index.min(count.saturating_sub(1));
+    let name = state
+        .scenes
+        .get(index)
+        .map(|scene| scene.name.as_str())
+        .unwrap_or_default();
+    let label = format!("{}/{count} {name}", index + 1);
+    div()
+        .id("stage-scene-chip")
+        .absolute()
+        .right(px(14.0))
+        .top(px(if below_dock { 62.0 } else { 14.0 }))
+        .max_w(px(220.0))
+        .h(px(26.0))
+        .px(px(9.0))
+        .rounded(px(6.0))
+        .bg(hexa(0x00000099))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(hexa(0xf3f5f9d9))
+        .child(crate::motion::text_swap("stage-scene-words", label))
+        .on_click(move |_, _, _| {
+            if let Some(handler) = &on_event {
+                handler(StageEvent::NextScene);
+            }
+        })
 }
 
 /// The dark field shown until the first frame of the video is drawn.

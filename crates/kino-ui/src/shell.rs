@@ -48,11 +48,11 @@ use crate::settings::{SettingsEvent, render_settings_with};
 use crate::stage::{
     StageEvent, StageEventHandler, StageOptions, TRANSPORT_BELOW_H, render_stage_with_options,
 };
-use crate::stage_frames::{FrameAsk, StageFrame, StagePainter, draw_size};
+use crate::stage_frames::{FrameAsk, StageFrame, StagePainter, ask_size};
 use crate::stage_sound::{SoundClock, StageSound};
 use crate::state::{
-    AboutKino, HideApp, HideOtherApps, MinimizeWindow, OpenProjectPage, OpenReleaseNotes, RedoTurn,
-    ShowAllApps, ToggleFullScreen, ZoomWindow,
+    AboutKino, CloseWindow, HideApp, HideOtherApps, MinimizeWindow, OpenProjectPage,
+    OpenReleaseNotes, RedoTurn, ShowAllApps, ToggleFullScreen, ZoomWindow,
 };
 use crate::state::{
     ActiveRender, AppScreen, AppState, ChatMessage, CheckForUpdates, CloseOverlay, CopyText,
@@ -98,6 +98,7 @@ pub fn register_workspace_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-h", HideApp, None),
         KeyBinding::new("cmd-alt-h", HideOtherApps, None),
         KeyBinding::new("cmd-m", MinimizeWindow, None),
+        KeyBinding::new("cmd-w", CloseWindow, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("cmd-k", OpenPalette, None),
         KeyBinding::new("cmd-p", GoProjects, None),
@@ -218,6 +219,8 @@ pub struct KinoWorkspaceView {
     timeline_height_anim: AnimatedFloat,
     /// The zoom the timeline is drawn at. It glides to `timeline_zoom`, so a zoom is not a jump.
     timeline_zoom_anim: AnimatedFloat,
+    /// How far the stage has grown over the timeline and drawer (`+`): 0 = panes, 1 = stage only.
+    stage_max_anim: AnimatedFloat,
     /// How open the side panel under the stage is in a narrow window (0 to 1); set on first use.
     stacked_drawer_anim: Option<AnimatedFloat>,
     vault_anim: AnimatedFloat,
@@ -308,6 +311,7 @@ impl KinoWorkspaceView {
 
         let initial_home_vault = state.home_vault_open;
         let initial_redo_open = state.redo_popover_open;
+        let initial_stage_max = if state.stage_maximized { 1.0 } else { 0.0 };
         let initial_new_video_popover = state.new_video_popover;
 
         Self {
@@ -384,6 +388,7 @@ impl KinoWorkspaceView {
                 MotionSpec::PANEL_GLIDE,
             ),
             timeline_zoom_anim: AnimatedFloat::settled(1.0, MotionSpec::PANEL_GLIDE),
+            stage_max_anim: AnimatedFloat::settled(initial_stage_max, MotionSpec::PANEL_GLIDE),
             stacked_drawer_anim: None,
             vault_anim: AnimatedFloat::settled(
                 if initial_home_vault { 1.0 } else { 0.0 },
@@ -768,6 +773,10 @@ impl KinoWorkspaceView {
                     if let Some(doc) = active_document {
                         self.set_active_document(doc);
                     }
+                    if self.state.active_scene_index > 0 {
+                        // The sync described the first scene; this window shows another.
+                        self.project_active_scene();
+                    }
                     self.sync_ambient_player(cx);
                     self.sync_playback_loop(cx);
                     self.sync_recording_clock(cx);
@@ -895,12 +904,14 @@ impl KinoWorkspaceView {
             && self.sound_document != self.document_count
         {
             self.sound_document = self.document_count;
-            sound.set_document(&document);
+            sound.set_document(&document, self.state.active_scene_index);
         }
         let Some(painter) = &self.painter else {
             return;
         };
-        let Some(scene) = document.scenes.first() else {
+        let scene_index = self.state.active_scene_index;
+        let full_quality = self.state.stage_full_quality;
+        let Some(scene) = document.scenes.get(scene_index) else {
             return;
         };
         let fps = document.fps.map_or(30.0, |fps| fps.as_f64()).max(1.0);
@@ -909,7 +920,12 @@ impl KinoWorkspaceView {
             .floor()
             .min(last)
             .max(0.0);
-        let size = draw_size(scene.width as u32, scene.height as u32, shown_height);
+        let size = ask_size(
+            scene.width as u32,
+            scene.height as u32,
+            shown_height,
+            full_quality,
+        );
         let ask = (self.document_count, frame as u64, size);
         if self.last_ask == Some(ask) {
             return;
@@ -919,7 +935,64 @@ impl KinoWorkspaceView {
             time_secs: frame / fps,
             document,
             shown_height,
+            scene_index,
+            full_quality,
         });
+    }
+
+    /// Shows scene `index` on the stage, timeline and storyboard (wrapping around), from the
+    /// start of that scene. One scene, or no document, changes nothing.
+    fn show_scene(&mut self, index: usize) {
+        let count = self.state.scenes.len();
+        if count < 2 {
+            return;
+        }
+        let index = index % count;
+        if index == self.state.active_scene_index {
+            return;
+        }
+        self.state.active_scene_index = index;
+        self.project_active_scene();
+        self.state.playing = false;
+        self.end_playback();
+        self.state.playhead_secs = 0.0;
+        self.document_count += 1;
+    }
+
+    /// Steps `delta` scenes forward or back, wrapping around (`{` and `}`).
+    fn step_scene(&mut self, delta: isize) {
+        let count = self.state.scenes.len() as isize;
+        if count < 2 {
+            return;
+        }
+        let at = self.state.active_scene_index as isize;
+        self.show_scene((at + delta).rem_euclid(count) as usize);
+    }
+
+    /// Fills the timeline rows, the size and length, and the storyboard selection from the
+    /// active scene of the shown document.
+    fn project_active_scene(&mut self) {
+        let index = self.state.active_scene_index;
+        if let Some(doc) = self.active_document.clone()
+            && index < doc.scenes.len()
+        {
+            self.state.layers = crate::live_bridge::timeline_layers_for_scene(&doc, index);
+            let meta =
+                crate::live_bridge::project_meta_for_scene(&doc, self.state.project.rev, index);
+            let project = &mut self.state.project;
+            project.width = meta.width;
+            project.height = meta.height;
+            project.duration_secs = meta.duration_secs;
+            project.aspect_label = meta.aspect_label;
+            self.state.playhead_secs = self.state.playhead_secs.min(meta.duration_secs);
+        }
+        if let Some(scene) = self.state.scenes.get(index)
+            && let Some(shot) = self.state.storyboard.iter().position(|s| s.id == scene.id)
+        {
+            for (i, s) in self.state.storyboard.iter_mut().enumerate() {
+                s.selected = i == shot;
+            }
+        }
     }
 
     fn end_playback(&mut self) {
@@ -1252,6 +1325,11 @@ impl KinoWorkspaceView {
                     }
                     ("o", false) => {
                         self.state.stage_full_quality = !self.state.stage_full_quality;
+                        self.state.status_flash = Some(if self.state.stage_full_quality {
+                            "Full quality".to_string()
+                        } else {
+                            "Preview quality".to_string()
+                        });
                         true
                     }
                     ("a", false) => {
@@ -1315,11 +1393,34 @@ impl KinoWorkspaceView {
                         true
                     }
                     ("{", _) => {
-                        self.timeline_zoom = (self.timeline_zoom / 1.5).clamp(1.0, 32.0);
+                        self.step_scene(-1);
                         true
                     }
                     ("}", _) => {
+                        self.step_scene(1);
+                        true
+                    }
+                    ("<", _) => {
+                        self.timeline_zoom = (self.timeline_zoom / 1.5).clamp(1.0, 32.0);
+                        true
+                    }
+                    (">", _) => {
                         self.timeline_zoom = (self.timeline_zoom * 1.5).clamp(1.0, 32.0);
+                        true
+                    }
+                    ("+", _) | ("=", false) => {
+                        self.state.stage_maximized = true;
+                        true
+                    }
+                    ("_", _) | ("-", true) => {
+                        self.state.stage_maximized = false;
+                        true
+                    }
+                    ("/", false) => {
+                        self.state.drawer_tab = DrawerTab::Activity;
+                        self.state.drawer_open = true;
+                        self.state.stage_maximized = false;
+                        self.active_field = ActiveTextField::ActivityFilter;
                         true
                     }
                     ("m", false) if !self.state.reactions.is_empty() => {
@@ -1466,6 +1567,12 @@ impl KinoWorkspaceView {
                 event,
                 clipboard.as_deref(),
             ),
+            ActiveTextField::ActivityFilter => apply_key_down(
+                field,
+                &mut self.state.activity_filter,
+                event,
+                clipboard.as_deref(),
+            ),
         };
 
         match outcome {
@@ -1562,7 +1669,9 @@ impl KinoWorkspaceView {
                     None => self.close_tools(true),
                 }
             }
-            ActiveTextField::StudioSearch | ActiveTextField::ProjectsSearch => {
+            ActiveTextField::StudioSearch
+            | ActiveTextField::ProjectsSearch
+            | ActiveTextField::ActivityFilter => {
                 self.active_field = ActiveTextField::None;
             }
             ActiveTextField::ShareLabel => {
@@ -1849,9 +1958,11 @@ impl KinoWorkspaceView {
             }
             TopbarEvent::ToggleTimeline => {
                 self.preserve_explicit_layout = true;
+                self.state.stage_maximized = false;
                 self.state.timeline_open = !self.state.timeline_open;
             }
             TopbarEvent::ToggleDrawer => {
+                self.state.stage_maximized = false;
                 if self.state.drawer_idle_rail {
                     self.state.drawer_idle_rail = false;
                     self.state.drawer_open = true;
@@ -2212,6 +2323,9 @@ impl KinoWorkspaceView {
                     let _ = kino_platform::reveal_in_finder(std::path::Path::new(&path));
                 }
                 self.state.status_flash = Some("Opened render in Finder.".to_string());
+            }
+            DrawerEvent::FocusActivityFilter => {
+                self.focus_text_field(ActiveTextField::ActivityFilter, window, cx);
             }
         }
     }
@@ -2731,6 +2845,7 @@ impl KinoWorkspaceView {
                 }
                 self.sync_playback_loop(cx);
             }
+            StageEvent::NextScene => self.step_scene(1),
             StageEvent::SelectStoryboardShot(idx) => {
                 let mut accum = 0.0_f64;
                 for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
@@ -2742,7 +2857,20 @@ impl KinoWorkspaceView {
                 if let Some(shot) = self.state.storyboard.get(idx) {
                     self.shot_note_draft = shot.note.clone().unwrap_or_default();
                 }
-                self.seek_to(accum);
+                // A storyboard made of the scenes themselves: the shot is its scene.
+                let scene = self.state.storyboard.get(idx).and_then(|shot| {
+                    self.state
+                        .scenes
+                        .iter()
+                        .position(|scene| scene.id == shot.id)
+                });
+                match scene {
+                    Some(scene) if self.state.scenes.len() > 1 => {
+                        self.show_scene(scene);
+                        self.seek_to(0.0);
+                    }
+                    _ => self.seek_to(accum),
+                }
             }
             StageEvent::AddStoryboardShotNote(idx) => {
                 for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
@@ -3547,6 +3675,7 @@ impl KinoWorkspaceView {
             return;
         }
         self.preserve_explicit_layout = true;
+        self.state.stage_maximized = false;
         self.state.timeline_open = !self.state.timeline_open;
         cx.notify();
     }
@@ -3555,6 +3684,7 @@ impl KinoWorkspaceView {
         if !self.video_on_screen() {
             return;
         }
+        self.state.stage_maximized = false;
         if self.state.drawer_idle_rail {
             self.state.drawer_idle_rail = false;
             self.state.drawer_open = true;
@@ -3627,6 +3757,7 @@ impl KinoWorkspaceView {
             ActiveTextField::SettingsPackPath => &mut self.pack_path_draft,
             ActiveTextField::SettingsExportFolder => &mut self.state.settings.export_folder,
             ActiveTextField::SettingsFreesoundKey => &mut self.state.settings.freesound_key,
+            ActiveTextField::ActivityFilter => &mut self.state.activity_filter,
         })
     }
 
@@ -3846,6 +3977,9 @@ impl KinoWorkspaceView {
             cx.unhide_other_apps();
         } else if action.is::<MinimizeWindow>() {
             window.minimize_window();
+        } else if action.is::<CloseWindow>() {
+            // As the red button: kino keeps running and the Dock icon opens the window again.
+            window.remove_window();
         } else if action.is::<ZoomWindow>() {
             window.zoom_window();
         } else if action.is::<ToggleFullScreen>() {
@@ -3995,6 +4129,7 @@ impl KinoWorkspaceView {
                 composer_focused: self.active_field == ActiveTextField::ChatComposer,
                 comment_on_frame: self.comment_on_frame,
                 body_reveal: Some(body_reveal),
+                activity_filter_focused: self.active_field == ActiveTextField::ActivityFilter,
             },
             move |event, window, cx| {
                 entity.update(cx, |view, cx| {
@@ -4242,8 +4377,17 @@ impl KinoWorkspaceView {
         let show_drawer = self.state.drawer_open;
         let idle_rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
 
+        // `+` grows the stage over the timeline and drawer; `keep` is how much of them is left.
+        let keep = 1.0
+            - self
+                .stage_max_anim
+                .sample(window, reduce_motion)
+                .clamp(0.0, 1.0);
+        let timeline_h = timeline_h * keep;
+        let timeline_gap = gap * keep;
+
         // The stage takes every pixel the timeline leaves: panels fill the page frame.
-        let stage_h = (inner_h - timeline_h - gap).max(200.0);
+        let stage_h = (inner_h - timeline_h - timeline_gap).max(200.0);
 
         let full_drawer_w =
             Geometry::drawer_width_for_inner(inner_w).min((inner_w - gap - 480.0).max(320.0));
@@ -4270,7 +4414,8 @@ impl KinoWorkspaceView {
         let drawer_w = self
             .drawer_width_anim
             .sample(window, reduce_motion)
-            .max(0.0);
+            .max(0.0)
+            * keep;
 
         let side_gap = if drawer_w > 1.0 {
             gap * (drawer_w / Geometry::DRAWER_RAIL_W).clamp(0.0, 1.0)
@@ -4285,7 +4430,7 @@ impl KinoWorkspaceView {
             reduce_motion,
         );
         let redo_popover_t = self.redo_popover_anim.sample(window, reduce_motion);
-        let aligned_row_h = (stage_h + gap + timeline_h).min(inner_h);
+        let aligned_row_h = (stage_h + timeline_gap + timeline_h).min(inner_h);
         let stage_el = render_stage_with_options(
             &self.state,
             theme,
@@ -4311,20 +4456,25 @@ impl KinoWorkspaceView {
                 on_event: Some(self.stage_event_handler()),
             },
         );
-        let timeline_el =
-            self.render_timeline_interactive(theme, left_col_w, viewport_w, open_timeline_h, cx);
-
-        let left_column = div()
+        let mut left_column = div()
             .w(px(left_col_w))
             .h(px(aligned_row_h))
             .flex_shrink_0()
             .flex()
             .flex_col()
             .justify_between()
-            .gap(px(gap))
+            .gap(px(timeline_gap))
             .overflow_hidden()
-            .child(stage_el)
-            .child(
+            .child(stage_el);
+        if timeline_h >= 1.0 {
+            let timeline_el = self.render_timeline_interactive(
+                theme,
+                left_col_w,
+                viewport_w,
+                open_timeline_h,
+                cx,
+            );
+            left_column = left_column.child(
                 div()
                     .w(px(left_col_w))
                     .h(px(timeline_h))
@@ -4332,6 +4482,7 @@ impl KinoWorkspaceView {
                     .overflow_hidden()
                     .child(timeline_el),
             );
+        }
 
         let mut row = div()
             .h(px(aligned_row_h))
@@ -4420,6 +4571,15 @@ impl KinoWorkspaceView {
         let show_drawer = self.state.drawer_open;
         let idle_rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
 
+        // `+` grows the stage over the timeline and drawer; `keep` is how much of them is left.
+        let keep = 1.0
+            - self
+                .stage_max_anim
+                .sample(window, reduce_motion)
+                .clamp(0.0, 1.0);
+        let timeline_h = timeline_h * keep;
+        let timeline_gap = stack_gap * keep;
+
         self.redo_popover_anim.animate_popover(
             self.state.redo_popover_open,
             Instant::now(),
@@ -4455,9 +4615,10 @@ impl KinoWorkspaceView {
             let animated_drawer_w = self
                 .drawer_width_anim
                 .sample(window, reduce_motion)
-                .max(0.0);
+                .max(0.0)
+                * keep;
 
-            let max_stage_h = (inner_h - timeline_h - stack_gap).max(200.0);
+            let max_stage_h = (inner_h - timeline_h - timeline_gap).max(200.0);
             let drawer_reserve = if animated_drawer_w > 1.0 {
                 side_gap * (animated_drawer_w / Geometry::DRAWER_RAIL_W).clamp(0.0, 1.0)
                     + animated_drawer_w
@@ -4467,7 +4628,7 @@ impl KinoWorkspaceView {
             let max_left_w = (inner_w - drawer_reserve).max(360.0);
 
             let (left_col_w, stage_h) = (max_left_w, max_stage_h);
-            let aligned_row_h = (stage_h + stack_gap + timeline_h).min(inner_h);
+            let aligned_row_h = (stage_h + timeline_gap + timeline_h).min(inner_h);
 
             let stage_el = render_stage_with_options(
                 &self.state,
@@ -4494,25 +4655,25 @@ impl KinoWorkspaceView {
                     on_event: Some(self.stage_event_handler()),
                 },
             );
-            let timeline_el = self.render_timeline_interactive(
-                theme,
-                left_col_w,
-                viewport_w,
-                open_timeline_h,
-                cx,
-            );
-
-            let left_column = div()
+            let mut left_column = div()
                 .w(px(left_col_w))
                 .h(px(aligned_row_h))
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
                 .justify_between()
-                .gap(px(stack_gap))
+                .gap(px(timeline_gap))
                 .overflow_hidden()
-                .child(stage_el)
-                .child(
+                .child(stage_el);
+            if timeline_h >= 1.0 {
+                let timeline_el = self.render_timeline_interactive(
+                    theme,
+                    left_col_w,
+                    viewport_w,
+                    open_timeline_h,
+                    cx,
+                );
+                left_column = left_column.child(
                     div()
                         .w(px(left_col_w))
                         .h(px(timeline_h))
@@ -4520,6 +4681,7 @@ impl KinoWorkspaceView {
                         .overflow_hidden()
                         .child(timeline_el),
                 );
+            }
 
             let active_gap = if animated_drawer_w > 1.0 {
                 side_gap * (animated_drawer_w / Geometry::DRAWER_RAIL_W).clamp(0.0, 1.0)
@@ -4571,9 +4733,9 @@ impl KinoWorkspaceView {
             .stacked_drawer_anim
             .get_or_insert_with(|| AnimatedFloat::settled(stacked_target, MotionSpec::PANEL_GLIDE));
         stacked_anim.animate_to(stacked_target, Instant::now(), reduce_motion);
-        let stacked_open = stacked_anim.sample(window, reduce_motion);
+        let stacked_open = stacked_anim.sample(window, reduce_motion) * keep;
         let full_drawer_h = (inner_h * 0.42).clamp(240.0, 290.0);
-        let gaps_total = stack_gap * (1.0 + stacked_open);
+        let gaps_total = timeline_gap + stack_gap * stacked_open;
         let drawer_h = full_drawer_h * stacked_open;
         let (col_w, stage_h) = (
             inner_w,
@@ -4605,19 +4767,19 @@ impl KinoWorkspaceView {
                 on_event: Some(self.stage_event_handler()),
             },
         );
-        let timeline_el =
-            self.render_timeline_interactive(theme, col_w, viewport_w, open_timeline_h, cx);
-
         let mut col = div()
             .w(px(col_w))
             .h(px(inner_h))
             .flex()
             .flex_col()
             .justify_between()
-            .gap(px(stack_gap))
+            .gap(px(timeline_gap))
             .overflow_hidden()
-            .child(stage_el)
-            .child(
+            .child(stage_el);
+        if timeline_h >= 1.0 {
+            let timeline_el =
+                self.render_timeline_interactive(theme, col_w, viewport_w, open_timeline_h, cx);
+            col = col.child(
                 div()
                     .w(px(col_w))
                     .h(px(timeline_h))
@@ -4625,8 +4787,9 @@ impl KinoWorkspaceView {
                     .overflow_hidden()
                     .child(timeline_el),
             );
+        }
 
-        if stacked_open > 0.0 {
+        if stacked_open > 0.001 {
             let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
             let drawer_el = self.render_drawer_interactive(
                 theme,
@@ -4682,9 +4845,19 @@ impl KinoWorkspaceView {
         let gutter = Geometry::page_margin_for_width(viewport_w);
         let col_w = (viewport_w - 2.0 * gutter).max(280.0);
         let under_stage_h = TRANSPORT_BELOW_H;
-        let frame_h = (col_w * (self.state.project.height.max(1) as f32)
-            / (self.state.project.width.max(1) as f32))
-            .clamp(160.0, (body_h * 0.44).max(200.0));
+        let natural_frame_h = col_w * (self.state.project.height.max(1) as f32)
+            / (self.state.project.width.max(1) as f32);
+        let frame_h = natural_frame_h.clamp(160.0, (body_h * 0.44).max(200.0));
+        // `+` grows the stage over the timeline and drawer; `keep` is how much of them is left.
+        let keep = 1.0
+            - self
+                .stage_max_anim
+                .sample(window, reduce_motion)
+                .clamp(0.0, 1.0);
+        let max_frame_h = natural_frame_h
+            .min(body_h - 20.0 - under_stage_h)
+            .max(frame_h);
+        let frame_h = frame_h + (max_frame_h - frame_h) * (1.0 - keep);
         let stage_h = frame_h + under_stage_h;
 
         let open_timeline_h = Geometry::timeline_height_for_window(viewport_h).min(240.0);
@@ -4744,8 +4917,7 @@ impl KinoWorkspaceView {
                 on_event: Some(self.stage_event_handler()),
             },
         );
-        let timeline_el =
-            self.render_timeline_interactive(theme, col_w, viewport_w, open_timeline_h, cx);
+        let timeline_h = timeline_h * keep;
 
         let mut scroll_body = div()
             .id("narrow-workspace-scroll")
@@ -4757,9 +4929,12 @@ impl KinoWorkspaceView {
             .py(px(10.0))
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .child(stage_el)
-            .child(
+            .gap(px(10.0 * keep))
+            .child(stage_el);
+        if timeline_h >= 1.0 {
+            let timeline_el =
+                self.render_timeline_interactive(theme, col_w, viewport_w, open_timeline_h, cx);
+            scroll_body = scroll_body.child(
                 div()
                     .w(px(col_w))
                     .h(px(timeline_h))
@@ -4767,8 +4942,9 @@ impl KinoWorkspaceView {
                     .overflow_hidden()
                     .child(timeline_el),
             );
+        }
 
-        if self.state.drawer_open {
+        if self.state.drawer_open && keep > 0.001 {
             let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
             let drawer_el = self.render_drawer_interactive(
                 theme,
@@ -4780,10 +4956,11 @@ impl KinoWorkspaceView {
             scroll_body = scroll_body.child(
                 div()
                     .w(px(col_w))
-                    .h(px(340.0))
+                    .h(px(340.0 * keep))
                     .flex_shrink_0()
                     .overflow_hidden()
-                    .child(drawer_el),
+                    .opacity(keep)
+                    .child(div().w(px(col_w)).h(px(340.0)).child(drawer_el)),
             );
         }
 
@@ -5113,6 +5290,9 @@ impl Render for KinoWorkspaceView {
         self.timeline_zoom_anim
             .animate_to(self.timeline_zoom, Instant::now(), reduce_motion);
         self.timeline_zoom_anim.sample(window, reduce_motion);
+        let stage_max = if self.state.stage_maximized { 1.0 } else { 0.0 };
+        self.stage_max_anim
+            .animate_to(stage_max, Instant::now(), reduce_motion);
 
         let (page_alpha, page_offset_y) = self.page_reveal.sample(window, reduce_motion);
         let theme_mode = self.state.settings.theme_mode;
@@ -5338,6 +5518,7 @@ impl Render for KinoWorkspaceView {
             .on_action(cx.listener(Self::on_window_command::<HideOtherApps>))
             .on_action(cx.listener(Self::on_window_command::<ShowAllApps>))
             .on_action(cx.listener(Self::on_window_command::<MinimizeWindow>))
+            .on_action(cx.listener(Self::on_window_command::<CloseWindow>))
             .on_action(cx.listener(Self::on_window_command::<ZoomWindow>))
             .on_action(cx.listener(Self::on_window_command::<ToggleFullScreen>))
             .on_action(cx.listener(Self::on_window_command::<OpenReleaseNotes>))
@@ -5544,6 +5725,74 @@ mod tests {
             assert_ne!(shown, "seascape");
             assert_eq!(kept(v), keep(&shown));
         });
+    }
+
+    #[gpui::test]
+    fn keys_step_scenes_zoom_the_stage_filter_the_log_and_close(cx: &mut gpui::TestAppContext) {
+        cx.update(register_workspace_keybindings);
+        let mut doc = kino_schema::create_document();
+        let mut outro = kino_schema::create_scene();
+        outro.id = "outro".to_string();
+        outro.duration = 2.0;
+        outro.width = 1080.0;
+        outro.height = 1920.0;
+        outro.layers = vec![kino_schema::create_layer(kino_schema::LayerType::Text)];
+        doc.scenes.push(outro);
+        let mut state = AppState::demo_populated();
+        state.settings.reduce_motion = true;
+        state.scenes = crate::live_bridge::scenes_from_document(&doc);
+        state.storyboard = crate::live_bridge::storyboard_from_document(&doc);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view =
+                KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx);
+            view.set_active_document(doc);
+            view
+        });
+        cx.focus(&view);
+
+        // `}` shows the next scene on the stage, timeline and storyboard; `{` wraps back around.
+        cx.simulate_keystrokes("}");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.active_scene_index, 1);
+            assert_eq!(
+                (v.state.project.width, v.state.project.height),
+                (1080, 1920)
+            );
+            assert_eq!(v.state.project.duration_secs, 2.0);
+            assert_eq!(v.state.layers.len(), 1);
+            assert!(v.state.storyboard[1].selected && !v.state.storyboard[0].selected);
+        });
+        cx.simulate_keystrokes("{ {");
+        view.read_with(cx, |v, _| assert_eq!(v.state.active_scene_index, 1));
+        // Timeline zoom moved to `<` and `>`.
+        cx.simulate_keystrokes(">");
+        view.read_with(cx, |v, _| assert_eq!(v.timeline_zoom, 1.5));
+
+        // `o` draws the stage at full quality; `+` zooms the stage over the panes, `_` restores.
+        cx.simulate_keystrokes("o +");
+        view.read_with(cx, |v, _| {
+            assert!(v.state.stage_full_quality);
+            assert!(v.state.stage_maximized);
+        });
+        cx.simulate_keystrokes("_");
+        view.read_with(cx, |v, _| assert!(!v.state.stage_maximized));
+
+        // `/` opens the Activity log with the caret in its filter.
+        cx.simulate_keystrokes("/ t i t l e");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.drawer_tab, DrawerTab::Activity);
+            assert_eq!(v.active_field, ActiveTextField::ActivityFilter);
+            assert_eq!(v.state.activity_filter, "title");
+            // Every word must be in the turn's summary or one of its calls.
+            let turn = &v.state.activity_turns[0];
+            assert!(crate::drawer::turn_matches_filter(turn, "TITLE frames"));
+            assert!(!crate::drawer::turn_matches_filter(turn, "title zebra"));
+        });
+
+        // Cmd+W closes the window.
+        cx.simulate_keystrokes("cmd-w");
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
     }
 
     #[test]
