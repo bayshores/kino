@@ -89,6 +89,7 @@ fn main() {
 
 fn run_cli(args: &[String]) {
     let rt = match tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(kino_agent::WORKER_STACK)
         .enable_all()
         .build()
     {

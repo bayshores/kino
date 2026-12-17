@@ -106,6 +106,11 @@ pub use types::{AgentError, CallerContext, ServiceConfig, ToolResponse, ToolVerb
 /// Default window (ms) during which a dashboard read counts as an active viewer.
 pub const APP_SEEN_MS: i64 = 15_000;
 
+/// The stack each async worker that runs agent calls gets (the app, the CLI and the server):
+/// an edit that composes footage and runs check's fixes goes deeper than the 2 MiB default in
+/// a debug build. Only touched pages use memory, so the size costs nothing until it is needed.
+pub const WORKER_STACK: usize = 16 << 20;
+
 /// Broadcast channel capacity for live activity and dashboard events.
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 

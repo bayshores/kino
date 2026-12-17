@@ -213,6 +213,7 @@ const TOP_SUBCOMMANDS: &[&str] = &["mcp", "serve", "setup", "doctor", "watch", "
 pub fn run_from_env() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rt = match tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(kino_agent::WORKER_STACK)
         .enable_all()
         .build()
     {

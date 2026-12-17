@@ -5995,271 +5995,285 @@ mod tests {
         assert!(!state.timeline_open);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn live_bridge_dispatches_real_commands_and_external_edits() {
-        let temp = TempDir::new("e2e");
-        let mut cfg = ServiceConfig::new(&temp.path);
-        cfg.no_outside = true;
-        let service = Arc::new(AgentService::open(cfg).expect("open AgentService"));
+    #[test]
+    fn live_bridge_dispatches_real_commands_and_external_edits() {
+        // Workers get the app's own stack size: the edit path is deep in a debug build.
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_stack_size(kino_agent::WORKER_STACK)
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let temp = TempDir::new("e2e");
+                let mut cfg = ServiceConfig::new(&temp.path);
+                cfg.no_outside = true;
+                let service = Arc::new(AgentService::open(cfg).expect("open AgentService"));
 
-        let bridge =
-            LiveDesktopBridge::start(Arc::clone(&service), tokio::runtime::Handle::current());
-        let mut wake = bridge.subscribe_wake();
+                let bridge = LiveDesktopBridge::start(
+                    Arc::clone(&service),
+                    tokio::runtime::Handle::current(),
+                );
+                let mut wake = bridge.subscribe_wake();
 
-        // 1. Create a real project from a prompt.
-        bridge.send(UiCommand::CreateProject {
-            prompt: "Product launch opener".to_string(),
-            aspect_label: "9:16 Vertical".to_string(),
-            fps: 30,
-            starter: None,
-            attachments: Vec::new(),
-        });
-        let (patch, doc) = wait_for_sync_until(&bridge, &mut wake, |p, d| {
-            d.is_some() && !p.chat_messages.is_empty()
-        })
-        .await;
-        let doc = doc.expect("active document after create");
-        assert_eq!(patch.projects.len(), 1);
-        assert_eq!(doc.scenes[0].width, 1080.0);
-        assert_eq!(doc.scenes[0].height, 1920.0);
-        assert_eq!(patch.brief_summary, "Product launch opener");
-        assert_eq!(patch.chat_messages.len(), 1);
-        let pid = doc.id.clone();
+                // 1. Create a real project from a prompt.
+                bridge.send(UiCommand::CreateProject {
+                    prompt: "Product launch opener".to_string(),
+                    aspect_label: "9:16 Vertical".to_string(),
+                    fps: 30,
+                    starter: None,
+                    attachments: Vec::new(),
+                });
+                let (patch, doc) = wait_for_sync_until(&bridge, &mut wake, |p, d| {
+                    d.is_some() && !p.chat_messages.is_empty()
+                })
+                .await;
+                let doc = doc.expect("active document after create");
+                assert_eq!(patch.projects.len(), 1);
+                assert_eq!(doc.scenes[0].width, 1080.0);
+                assert_eq!(doc.scenes[0].height, 1920.0);
+                assert_eq!(patch.brief_summary, "Product launch opener");
+                assert_eq!(patch.chat_messages.len(), 1);
+                let pid = doc.id.clone();
 
-        // 2. External agent edit wakes the bridge automatically and updates layers.
-        let edit_resp = service
-            .call(
-                ToolVerb::Edit,
-                json!({
-                    "project": pid,
-                    "ops": [{
-                        "op": "add_text",
-                        "name": "Headline",
-                        "text": "Live Engine",
-                        "width": 600,
-                        "height": 80
-                    }]
-                }),
-                CallerContext::for_channel("mcp"),
-            )
-            .await
-            .expect("external edit");
-        assert!(edit_resp.ok);
-        let (patch_after_edit, doc_after_edit) =
-            wait_for_sync_until(&bridge, &mut wake, |p, _| p.layers.len() == 1).await;
-        assert_eq!(patch_after_edit.layers[0].name, "Headline");
-        assert_eq!(doc_after_edit.expect("doc").scenes[0].layers.len(), 1);
-        // The agent shows on the crew card with its latest call, also when it works alone.
-        let agent = patch_after_edit
-            .crew
-            .first()
-            .expect("the agent on the crew card");
-        assert_eq!(agent.recent.first().map(|c| c.verb.as_str()), Some("edit"));
-        assert_eq!(
-            (
-                agent_app_label("claude-code"),
-                agent_app_label("codex-mcp-client")
-            ),
-            ("Claude Code", "Codex")
-        );
+                // 2. External agent edit wakes the bridge automatically and updates layers.
+                let edit_resp = service
+                    .call(
+                        ToolVerb::Edit,
+                        json!({
+                            "project": pid,
+                            "ops": [{
+                                "op": "add_text",
+                                "name": "Headline",
+                                "text": "Live Engine",
+                                "width": 600,
+                                "height": 80
+                            }]
+                        }),
+                        CallerContext::for_channel("mcp"),
+                    )
+                    .await
+                    .expect("external edit");
+                assert!(edit_resp.ok);
+                let (patch_after_edit, doc_after_edit) =
+                    wait_for_sync_until(&bridge, &mut wake, |p, _| p.layers.len() == 1).await;
+                assert_eq!(patch_after_edit.layers[0].name, "Headline");
+                assert_eq!(doc_after_edit.expect("doc").scenes[0].layers.len(), 1);
+                // The agent shows on the crew card with its latest call, also when it works alone.
+                let agent = patch_after_edit
+                    .crew
+                    .first()
+                    .expect("the agent on the crew card");
+                assert_eq!(agent.recent.first().map(|c| c.verb.as_str()), Some("edit"));
+                assert_eq!(
+                    (
+                        agent_app_label("claude-code"),
+                        agent_app_label("codex-mcp-client")
+                    ),
+                    ("Claude Code", "Codex")
+                );
 
-        // A file the person adds joins the video's media; a broken one is refused by name.
-        let (logo, broken) = (temp.path.join("logo.svg"), temp.path.join("bad.png"));
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="6"/>"#;
-        std::fs::write(&logo, svg).unwrap();
-        std::fs::write(&broken, b"no picture").unwrap();
-        bridge.import_files(vec![logo, broken], false);
-        wait_for_sync_until(&bridge, &mut wake, |p, _| {
-            p.media.iter().any(|m| m.name == "logo.svg")
-        })
-        .await;
+                // A file the person adds joins the video's media; a broken one is refused by name.
+                let (logo, broken) = (temp.path.join("logo.svg"), temp.path.join("bad.png"));
+                let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="6"/>"#;
+                std::fs::write(&logo, svg).unwrap();
+                std::fs::write(&broken, b"no picture").unwrap();
+                bridge.import_files(vec![logo, broken], false);
+                wait_for_sync_until(&bridge, &mut wake, |p, _| {
+                    p.media.iter().any(|m| m.name == "logo.svg")
+                })
+                .await;
 
-        // 3. Send a frame-pinned chat note.
-        bridge.send(UiCommand::SendChat {
-            text: "Tighten the fade".to_string(),
-            frame_time: Some(1.5),
-        });
-        let (patch_after_note, _) = wait_for_sync_until(&bridge, &mut wake, |p, _| {
-            p.chat_messages
-                .iter()
-                .any(|m| m.is_frame_note && m.text == "Tighten the fade")
-        })
-        .await;
-        assert!(
-            patch_after_note
-                .chat_messages
-                .iter()
-                .any(|m| m.is_frame_note && m.text == "Tighten the fade")
-        );
+                // 3. Send a frame-pinned chat note.
+                bridge.send(UiCommand::SendChat {
+                    text: "Tighten the fade".to_string(),
+                    frame_time: Some(1.5),
+                });
+                let (patch_after_note, _) = wait_for_sync_until(&bridge, &mut wake, |p, _| {
+                    p.chat_messages
+                        .iter()
+                        .any(|m| m.is_frame_note && m.text == "Tighten the fade")
+                })
+                .await;
+                assert!(
+                    patch_after_note
+                        .chat_messages
+                        .iter()
+                        .any(|m| m.is_frame_note && m.text == "Tighten the fade")
+                );
 
-        // 3b. A note pinned on a spot of the frame comes back as a pin; a bad mark as a tick.
-        bridge.send(UiCommand::SendSpotNote {
-            text: "Logo here".to_string(),
-            time: 1.0,
-            x: 540,
-            y: 480,
-        });
-        let (patch_pinned, _) =
-            wait_for_sync_until(&bridge, &mut wake, |p, _| !p.stage_notes.is_empty()).await;
-        let pin = &patch_pinned.stage_notes[0];
-        assert_eq!(
-            (pin.x_norm, pin.y_norm, pin.text.as_str()),
-            (0.5, 0.25, "Logo here")
-        );
-        let scene_id = doc.scenes[0].id.clone();
-        // The viewing log goes in one quiet batch; the person never sees it as ticks.
-        bridge.send(UiCommand::LogViewing {
-            project_id: pid.clone(),
-            entries: vec![
-                json!({ "kind": "played", "scene": scene_id, "a": 0.0, "b": 2.0 }),
-                json!({ "kind": "again", "scene": scene_id, "a": 0.5, "b": 2.0 }),
-            ],
-        });
-        bridge.send(UiCommand::MarkReaction {
-            time_secs: 1.0,
-            kind: ReactionKind::Bad,
-            playing: false,
-            scene_id: Some(scene_id),
-        });
-        let (patch_marked, _) =
-            wait_for_sync_until(&bridge, &mut wake, |p, _| !p.reactions.is_empty()).await;
-        assert_eq!(patch_marked.reactions[0].kind, ReactionKind::Bad);
-        assert_eq!(patch_marked.reactions.len(), 1);
-        let logged = service.agent_state().read(&pid).await.expect("agent state");
-        let kinds: Vec<&str> = logged.extra["reactions"]["entries"]
-            .as_array()
-            .map(|list| list.iter().filter_map(|e| e["kind"].as_str()).collect())
-            .unwrap_or_default();
-        assert_eq!(kinds, ["played", "again", "bad"]);
+                // 3b. A note pinned on a spot of the frame comes back as a pin; a bad mark as a tick.
+                bridge.send(UiCommand::SendSpotNote {
+                    text: "Logo here".to_string(),
+                    time: 1.0,
+                    x: 540,
+                    y: 480,
+                });
+                let (patch_pinned, _) =
+                    wait_for_sync_until(&bridge, &mut wake, |p, _| !p.stage_notes.is_empty()).await;
+                let pin = &patch_pinned.stage_notes[0];
+                assert_eq!(
+                    (pin.x_norm, pin.y_norm, pin.text.as_str()),
+                    (0.5, 0.25, "Logo here")
+                );
+                let scene_id = doc.scenes[0].id.clone();
+                // The viewing log goes in one quiet batch; the person never sees it as ticks.
+                bridge.send(UiCommand::LogViewing {
+                    project_id: pid.clone(),
+                    entries: vec![
+                        json!({ "kind": "played", "scene": scene_id, "a": 0.0, "b": 2.0 }),
+                        json!({ "kind": "again", "scene": scene_id, "a": 0.5, "b": 2.0 }),
+                    ],
+                });
+                bridge.send(UiCommand::MarkReaction {
+                    time_secs: 1.0,
+                    kind: ReactionKind::Bad,
+                    playing: false,
+                    scene_id: Some(scene_id),
+                });
+                let (patch_marked, _) =
+                    wait_for_sync_until(&bridge, &mut wake, |p, _| !p.reactions.is_empty()).await;
+                assert_eq!(patch_marked.reactions[0].kind, ReactionKind::Bad);
+                assert_eq!(patch_marked.reactions.len(), 1);
+                let logged = service.agent_state().read(&pid).await.expect("agent state");
+                let kinds: Vec<&str> = logged.extra["reactions"]["entries"]
+                    .as_array()
+                    .map(|list| list.iter().filter_map(|e| e["kind"].as_str()).collect())
+                    .unwrap_or_default();
+                assert_eq!(kinds, ["played", "again", "bad"]);
 
-        // 4. Undo last edit restores empty layer list.
-        bridge.send(UiCommand::UndoLastEdit);
-        let (patch_undone, _) =
-            wait_for_sync_until(&bridge, &mut wake, |p, _| p.layers.is_empty()).await;
-        assert!(patch_undone.layers.is_empty());
+                // 4. Undo last edit restores empty layer list.
+                bridge.send(UiCommand::UndoLastEdit);
+                let (patch_undone, _) =
+                    wait_for_sync_until(&bridge, &mut wake, |p, _| p.layers.is_empty()).await;
+                assert!(patch_undone.layers.is_empty());
 
-        // 4b. Redo brings the layer back.
-        bridge.send(UiCommand::RedoLastEdit);
-        let (patch_redone, _) =
-            wait_for_sync_until(&bridge, &mut wake, |p, _| !p.layers.is_empty()).await;
-        assert!(!patch_redone.layers.is_empty());
-        bridge.send(UiCommand::UndoLastEdit);
-        wait_for_sync_until(&bridge, &mut wake, |p, _| p.layers.is_empty()).await;
+                // 4b. Redo brings the layer back.
+                bridge.send(UiCommand::RedoLastEdit);
+                let (patch_redone, _) =
+                    wait_for_sync_until(&bridge, &mut wake, |p, _| !p.layers.is_empty()).await;
+                assert!(!patch_redone.layers.is_empty());
+                bridge.send(UiCommand::UndoLastEdit);
+                wait_for_sync_until(&bridge, &mut wake, |p, _| p.layers.is_empty()).await;
 
-        // 5. Toggle hold on and off.
-        bridge.send(UiCommand::ToggleHold { held: true });
-        let (patch_held, _) = wait_for_sync_until(&bridge, &mut wake, |p, _| p.held).await;
-        assert!(patch_held.held);
+                // 5. Toggle hold on and off.
+                bridge.send(UiCommand::ToggleHold { held: true });
+                let (patch_held, _) = wait_for_sync_until(&bridge, &mut wake, |p, _| p.held).await;
+                assert!(patch_held.held);
 
-        bridge.send(UiCommand::ToggleHold { held: false });
-        let (patch_unheld, _) = wait_for_sync_until(&bridge, &mut wake, |p, _| !p.held).await;
-        assert!(!patch_unheld.held);
+                bridge.send(UiCommand::ToggleHold { held: false });
+                let (patch_unheld, _) =
+                    wait_for_sync_until(&bridge, &mut wake, |p, _| !p.held).await;
+                assert!(!patch_unheld.held);
 
-        // 6. Save appearance and verify persistence across fresh AgentService::open.
-        bridge.send(UiCommand::SaveAppearance {
-            theme_mode: ThemeMode::Light,
-            stage_theme_id: "mist-pine".to_string(),
-            dock_layout: DockLayout::SplitIslands,
-            scrim_pct: 34,
-        });
-        let (patch_appearance, _) = wait_for_sync_until(&bridge, &mut wake, |p, _| {
-            p.stage_theme_id == "mist-pine"
-                && p.dock_layout == DockLayout::SplitIslands
-                && p.scrim_pct == 34
-        })
-        .await;
-        assert_eq!(
-            patch_appearance.persisted_theme_mode,
-            Some(ThemeMode::Light)
-        );
+                // 6. Save appearance and verify persistence across fresh AgentService::open.
+                bridge.send(UiCommand::SaveAppearance {
+                    theme_mode: ThemeMode::Light,
+                    stage_theme_id: "mist-pine".to_string(),
+                    dock_layout: DockLayout::SplitIslands,
+                    scrim_pct: 34,
+                });
+                let (patch_appearance, _) = wait_for_sync_until(&bridge, &mut wake, |p, _| {
+                    p.stage_theme_id == "mist-pine"
+                        && p.dock_layout == DockLayout::SplitIslands
+                        && p.scrim_pct == 34
+                })
+                .await;
+                assert_eq!(
+                    patch_appearance.persisted_theme_mode,
+                    Some(ThemeMode::Light)
+                );
 
-        let reopened = AgentService::open(ServiceConfig::new(&temp.path)).expect("reopen");
-        let persisted = reopened.dashboard_state().settings();
-        assert_eq!(persisted.appearance.pinned_stage_id, "mist-pine");
-        assert_eq!(persisted.appearance.dock_layout, DockLayoutId::SplitIslands);
-        assert_eq!(persisted.appearance.scrim_opacity, 34);
-        assert_eq!(
-            read_persisted_theme_mode(&temp.path),
-            Some(ThemeMode::Light)
-        );
+                let reopened = AgentService::open(ServiceConfig::new(&temp.path)).expect("reopen");
+                let persisted = reopened.dashboard_state().settings();
+                assert_eq!(persisted.appearance.pinned_stage_id, "mist-pine");
+                assert_eq!(persisted.appearance.dock_layout, DockLayoutId::SplitIslands);
+                assert_eq!(persisted.appearance.scrim_opacity, 34);
+                assert_eq!(
+                    read_persisted_theme_mode(&temp.path),
+                    Some(ThemeMode::Light)
+                );
 
-        // 7. Create and revoke a real share link.
-        bridge.send(UiCommand::CreateShare {
-            role: "comment".to_string(),
-            label: "Client review".to_string(),
-        });
-        let (patch_share, _) =
-            wait_for_sync_until(&bridge, &mut wake, |p, _| p.share_links.len() == 1).await;
-        let share_id = patch_share.share_links[0].id.clone();
+                // 7. Create and revoke a real share link.
+                bridge.send(UiCommand::CreateShare {
+                    role: "comment".to_string(),
+                    label: "Client review".to_string(),
+                });
+                let (patch_share, _) =
+                    wait_for_sync_until(&bridge, &mut wake, |p, _| p.share_links.len() == 1).await;
+                let share_id = patch_share.share_links[0].id.clone();
 
-        bridge.send(UiCommand::RevokeShare { share_id });
-        let (patch_revoked, _) =
-            wait_for_sync_until(&bridge, &mut wake, |p, _| p.share_links.is_empty()).await;
-        assert!(patch_revoked.share_links.is_empty());
+                bridge.send(UiCommand::RevokeShare { share_id });
+                let (patch_revoked, _) =
+                    wait_for_sync_until(&bridge, &mut wake, |p, _| p.share_links.is_empty()).await;
+                assert!(patch_revoked.share_links.is_empty());
 
-        // 8. Decision overlay: open a real try round via notes verb and answer it via bridge.
-        service
-            .call(
-                ToolVerb::Notes,
-                json!({
-                    "action": "tries",
-                    "project": pid,
-                    "question": "Which title cut?",
-                    "options": ["Snappy wipe", "Soft fade"]
-                }),
-                CallerContext::for_channel("mcp"),
-            )
-            .await
-            .expect("create try round");
-        let (patch_dec, _) =
-            wait_for_sync_until(&bridge, &mut wake, |p, _| p.decision.is_some()).await;
-        let dec = patch_dec.decision.expect("open try decision");
-        assert_eq!(dec.question, "Which title cut?");
-        assert_eq!(dec.options.len(), 2);
+                // 8. Decision overlay: open a real try round via notes verb and answer it via bridge.
+                service
+                    .call(
+                        ToolVerb::Notes,
+                        json!({
+                            "action": "tries",
+                            "project": pid,
+                            "question": "Which title cut?",
+                            "options": ["Snappy wipe", "Soft fade"]
+                        }),
+                        CallerContext::for_channel("mcp"),
+                    )
+                    .await
+                    .expect("create try round");
+                let (patch_dec, _) =
+                    wait_for_sync_until(&bridge, &mut wake, |p, _| p.decision.is_some()).await;
+                let dec = patch_dec.decision.expect("open try decision");
+                assert_eq!(dec.question, "Which title cut?");
+                assert_eq!(dec.options.len(), 2);
 
-        bridge.send(UiCommand::AnswerDecision {
-            kind: dec.kind,
-            choice_index: Some(1),
-            approved: Some(true),
-            note: Some("Prefer soft fade".to_string()),
-        });
-        let (patch_dec_done, _) =
-            wait_for_sync_until(&bridge, &mut wake, |p, _| p.decision.is_none()).await;
-        assert!(patch_dec_done.decision.is_none());
+                bridge.send(UiCommand::AnswerDecision {
+                    kind: dec.kind,
+                    choice_index: Some(1),
+                    approved: Some(true),
+                    note: Some("Prefer soft fade".to_string()),
+                });
+                let (patch_dec_done, _) =
+                    wait_for_sync_until(&bridge, &mut wake, |p, _| p.decision.is_none()).await;
+                assert!(patch_dec_done.decision.is_none());
 
-        // 9. Trash and restore project.
-        bridge.send(UiCommand::TrashProject {
-            project_id: pid.clone(),
-        });
-        let (patch_trashed, doc_trashed) = wait_for_sync_until(&bridge, &mut wake, |p, d| {
-            d.is_none() && p.projects.iter().any(|item| item.id == pid && item.trashed)
-        })
-        .await;
-        assert!(doc_trashed.is_none());
-        assert!(
-            patch_trashed
-                .projects
-                .iter()
-                .any(|p| p.id == pid && p.trashed)
-        );
+                // 9. Trash and restore project.
+                bridge.send(UiCommand::TrashProject {
+                    project_id: pid.clone(),
+                });
+                let (patch_trashed, doc_trashed) =
+                    wait_for_sync_until(&bridge, &mut wake, |p, d| {
+                        d.is_none() && p.projects.iter().any(|item| item.id == pid && item.trashed)
+                    })
+                    .await;
+                assert!(doc_trashed.is_none());
+                assert!(
+                    patch_trashed
+                        .projects
+                        .iter()
+                        .any(|p| p.id == pid && p.trashed)
+                );
 
-        bridge.send(UiCommand::RestoreProject {
-            project_id: pid.clone(),
-        });
-        let (patch_restored, doc_restored) = wait_for_sync_until(&bridge, &mut wake, |p, d| {
-            d.is_some()
-                && p.projects
-                    .iter()
-                    .any(|item| item.id == pid && !item.trashed)
-        })
-        .await;
-        assert!(doc_restored.is_some());
-        assert!(
-            patch_restored
-                .projects
-                .iter()
-                .any(|p| p.id == pid && !p.trashed)
-        );
+                bridge.send(UiCommand::RestoreProject {
+                    project_id: pid.clone(),
+                });
+                let (patch_restored, doc_restored) =
+                    wait_for_sync_until(&bridge, &mut wake, |p, d| {
+                        d.is_some()
+                            && p.projects
+                                .iter()
+                                .any(|item| item.id == pid && !item.trashed)
+                    })
+                    .await;
+                assert!(doc_restored.is_some());
+                assert!(
+                    patch_restored
+                        .projects
+                        .iter()
+                        .any(|p| p.id == pid && !p.trashed)
+                );
+            });
     }
 
     #[test]

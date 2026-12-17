@@ -51,6 +51,7 @@ impl DesktopRuntime {
 
         let tokio_rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
+            .thread_stack_size(kino_agent::WORKER_STACK)
             .enable_all()
             .build()
             .map_err(|err| format!("create desktop tokio runtime failed: {err}"))?;
