@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Settings > Agents installs the `kino` command for Terminal as a link to the app, so it is always the app's own version.
 - `move` in the native app runs all 63 moves the JavaScript engine has, from your layers, pictures, brand and fonts (before, a move made simplified layers). The same id makes a move again with your changes; `remove:true` takes it away; a move at a cue lands on it; its cues are written and taken away with it.
 - `library {topic:"moves"}` in the native app lists every move's fields, and with a name gives one move's fields and an example.
+- `render` in the native app writes caption files (`.srt`, `.vtt`) beside a video by default (`captions:false` leaves them out), a `.credits.json` of the found files it plays beside each picture or video file, and a `.credits.txt` to paste beside a final video.
 
 ### Fixed
 - The packaged app includes the kino skill, so `kino setup` works outside the project folder.

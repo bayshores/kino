@@ -24,6 +24,7 @@ pub mod notes;
 mod op_fields;
 pub mod project;
 pub mod providers;
+pub mod publish;
 pub mod reactions;
 pub mod ready;
 pub mod refs;
@@ -994,6 +995,53 @@ mod tests {
         )
         .await;
         assert!(looked.text.contains("#141414"), "{}", looked.text);
+    }
+
+    #[tokio::test]
+    async fn final_render_writes_captions_and_credits_beside_the_video() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("render-sidecars");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Sidecars").await;
+        let edit = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [
+                    { "op": "update_scene", "properties": { "duration": 1.0, "width": 320, "height": 180 } },
+                    { "op": "add_layer", "layerType": "text", "name": "Line", "properties": {
+                        "text": "Hello there", "role": "caption", "fontFamily": "Inter", "fontSize": 24 } },
+                ] }),
+                caller.clone(),
+            )
+            .await
+            .expect("edit");
+        assert!(edit.ok, "{}", edit.text);
+
+        let out = ws.dir.join("final.mp4");
+        let done = svc
+            .call(
+                ToolVerb::Render,
+                json!({ "project": pid, "quality": "final", "out": out, "wait": true }),
+                caller.clone(),
+            )
+            .await
+            .expect("render");
+        assert!(done.ok, "{}", done.text);
+        let read = |suffix: &str| std::fs::read_to_string(ws.dir.join(format!("final{suffix}")));
+        assert!(read(".srt").expect("srt").contains("Hello there"));
+        assert!(read(".vtt").expect("vtt").starts_with("WEBVTT"));
+        // Only the person's own text plays: nothing to credit but the font.
+        assert_eq!(
+            read(".credits.txt").expect("credits"),
+            "Fonts: Inter (SIL OFL)\n"
+        );
+        assert!(read(".credits.json").is_err());
+        assert!(
+            done.text.contains("final.srt") && done.text.contains("final.credits.txt"),
+            "{}",
+            done.text
+        );
     }
 
     #[tokio::test]

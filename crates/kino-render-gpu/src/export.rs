@@ -940,9 +940,27 @@ where
     {
         sidecars.push(cpath);
     }
-    if job.options.write_captions && job.options.format.is_video() {
-        let events =
-            extract_caption_events(&job.document, &job.scene_id, fps, Some(duration_secs))?;
+    // A reversed or ping-pong file does not follow the scene's clock, so it gets no captions. A
+    // from/to stretch gets the captions inside it, timed from its start (render-range.mjs).
+    if job.options.write_captions
+        && job.options.format.is_video()
+        && job.options.playback_direction == PlaybackDirection::Normal
+    {
+        let from = job.options.from_secs.unwrap_or(0.0).max(0.0);
+        let events: Vec<_> = extract_caption_events(
+            &job.document,
+            &job.scene_id,
+            fps,
+            Some(from + duration_secs),
+        )?
+        .into_iter()
+        .map(|mut event| {
+            event.start = (event.start - from).max(0.0);
+            event.end = (event.end - from).min(duration_secs);
+            event
+        })
+        .filter(|event| event.end > event.start)
+        .collect();
         if !events.is_empty() {
             let (srt, vtt) = write_caption_sidecars(&job.options.output_path, &events)?;
             sidecars.push(srt);

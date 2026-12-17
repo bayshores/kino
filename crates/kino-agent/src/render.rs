@@ -18,16 +18,17 @@ use kino_render_gpu::export::{
 };
 use kino_render_gpu::ffmpeg_pipe::{
     AudioMuxInput, FinishedJobSample, FrameRenderer, RgbaFrameBuffer, SegmentCache, estimate_words,
-    render_estimate,
+    render_estimate, sidecar_path,
 };
 use kino_render_gpu::{CompositorFrameRenderer, FfmpegPipeConfig, RenderError, RenderFrameOptions};
-use kino_schema::{Document, Scene, VideoEncoder, VideoQuality};
+use kino_schema::{Document, LayerType, Scene, VideoEncoder, VideoQuality};
 use kino_store::{CachePruner, DraftRenderPruneOptions};
 use kino_text::FontRegistry;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::AgentService;
+use crate::publish::{Sources, credits_text, sources_of};
 use crate::stage_media::{StageMedia, scene_sound};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
@@ -368,10 +369,24 @@ async fn action_queue(
         .get("transparent")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    // Captions in the scene go into .srt and .vtt files beside a video (caption-export.mjs);
+    // `captions:false` leaves them out.
     options.write_captions = input
         .get("captions")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(true);
+    // Every render of one picture or video file lists the credits of what it plays in a
+    // .credits.json beside it, so importing the file into another project brings them along;
+    // a final video also gets a .credits.txt to paste (publish.mjs).
+    let credits_txt = credit_sources(svc, &doc, &scene, format, &options).and_then(|facts| {
+        options.credits = facts.sources.clone();
+        (quality_tier == RenderQualityTier::Final && format.is_video()).then(|| {
+            (
+                sidecar_path(&output_path, ".credits.txt"),
+                credits_text(&facts),
+            )
+        })
+    });
     options.project_name = Some(doc.name.clone());
     options.revision = Some(rev);
     options.segment_cache_dir = Some(seg_cache_dir);
@@ -507,7 +522,15 @@ async fn action_queue(
 
         let finished_ms = Utc::now().timestamp_millis().max(0) as u64;
         match result {
-            Ok(artifact) => {
+            Ok(mut artifact) => {
+                if let Some((path, text)) = credits_txt {
+                    match write_private(&path, &text) {
+                        Ok(()) => artifact.sidecars.push(path),
+                        Err(e) => artifact
+                            .warnings
+                            .push(format!("credits file not written: {e}")),
+                    }
+                }
                 if let Ok(mut hist) = finished_samples().lock() {
                     hist.push(FinishedJobSample {
                         project_id: project_id_bg.clone(),
@@ -652,7 +675,14 @@ fn ended_job_response(job_id: &str, job: Value) -> ToolResponse {
     match field("status") {
         "completed" => {
             let path = job["artifact"]["outputPath"].as_str().unwrap_or("");
-            let text = format!("Rendered {path} (job {job_id}).");
+            let beside: Vec<&str> = job["artifact"]["sidecars"]
+                .as_array()
+                .map(|list| list.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let mut text = format!("Rendered {path} (job {job_id}).");
+            if !beside.is_empty() {
+                text.push_str(&format!(" Beside it: {}.", beside.join(", ")));
+            }
             ToolResponse::ok(json!({ "job": job }), text)
         }
         "failed" => {
@@ -666,6 +696,60 @@ fn ended_job_response(job_id: &str, job: Value) -> ToolResponse {
             ToolResponse::ok(json!({ "job": job }), text)
         }
     }
+}
+
+/// The sources a render of one picture or video file plays, for its credits files: only its
+/// scene and, for a from/to stretch, what plays inside it. `None` for formats with no credits.
+fn credit_sources(
+    svc: &AgentService,
+    doc: &Document,
+    scene: &Scene,
+    format: ExportOutputFormat,
+    options: &ExportOptions,
+) -> Option<Sources> {
+    let credited = format.is_video()
+        || matches!(
+            format,
+            ExportOutputFormat::Gif
+                | ExportOutputFormat::Apng
+                | ExportOutputFormat::Png
+                | ExportOutputFormat::Jpeg
+        );
+    if !credited {
+        return None;
+    }
+    let plays = scene.layers.iter().any(|layer| {
+        !layer.src.is_empty()
+            && matches!(
+                layer.layer_type,
+                LayerType::Audio | LayerType::Video | LayerType::Image
+            )
+    });
+    let media = if plays {
+        svc.media().read_all_records().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let range = (options.from_secs.is_some() || options.to_secs.is_some()).then(|| {
+        (
+            options.from_secs.unwrap_or(0.0),
+            options.to_secs.unwrap_or(scene.duration),
+        )
+    });
+    Some(sources_of(doc, &media, &[scene.id.as_str()], range))
+}
+
+/// Write a file only its owner can read (a credits file names what the video plays).
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(text.as_bytes())
 }
 
 /// Mix the scene's sound into `wav_out`. `false`: the scene has no sound.
