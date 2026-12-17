@@ -47,6 +47,7 @@ pub mod stage_media;
 pub mod status;
 pub mod stops;
 pub mod subject_op;
+mod timeline_ops;
 mod times;
 pub mod trace_op;
 pub mod translate;
@@ -1711,6 +1712,64 @@ done
             !missing.ok && missing.text.contains("No brand kit"),
             "{}",
             missing.text
+        );
+
+        // A cue marks a moment; shift inserts a second there; a cue can follow a layer by name.
+        let timeline = create_sample_project(&svc, "Timeline").await;
+        let timed = edit(&timeline, json!([
+            { "op": "add_layer", "layerType": "text", "name": "Head", "properties": { "text": "Go" } },
+            { "op": "add_animation", "layer": "Head", "preset": "preset-fade", "start": 2, "duration": 0.5 },
+            { "op": "set_cue", "name": "drop", "at": 1 },
+            { "op": "shift", "at": "cue:drop", "by": 1 },
+            { "op": "set_cue", "name": "end", "at": "after:Head" },
+        ])).await;
+        assert!(timed.ok, "{}", timed.text);
+        let doc = doc_of(timeline.clone()).await;
+        let head = &doc.scenes[0].layers[0];
+        assert_eq!(
+            (doc.scenes[0].duration, head.animations[0].start()),
+            (6.0, 3.0)
+        );
+        let cues = doc.cues.clone().unwrap_or_default();
+        assert!(
+            cues.iter()
+                .any(|c| c.name == "end" && (c.time - 3.5).abs() < 1e-9),
+            "{cues:?}"
+        );
+        // A template keeps its first and last 15% and stretches the middle; use_template copies
+        // it into a new scene with a field set, retimed, and a later op can name that scene.
+        let scene = doc.scenes[0].id.clone();
+        let templated = edit(&timeline, json!([
+            { "op": "make_template", "scene": scene },
+            { "op": "retime", "scene": scene, "duration": 8 },
+            { "op": "use_template", "template": scene, "id": "copy", "values": { "head": "Hi" }, "duration": 4 },
+            { "op": "retime", "scene": "copy", "duration": 5 },
+            { "op": "remove_cue", "name": "drop" },
+        ])).await;
+        assert!(templated.ok, "{}", templated.text);
+        let doc = doc_of(timeline.clone()).await;
+        assert_eq!(doc.scenes[0].duration, 8.0);
+        assert!((doc.scenes[0].layers[0].animations[0].start() - 4.0).abs() < 1e-9);
+        assert_eq!(
+            (doc.scenes[1].id.as_str(), doc.scenes[1].duration),
+            ("copy", 5.0)
+        );
+        assert_eq!(doc.scenes[1].layers[0].text, "Hi");
+        assert!(
+            !doc.cues
+                .unwrap_or_default()
+                .iter()
+                .any(|c| c.name == "drop")
+        );
+        let snap = edit(
+            &timeline,
+            json!([{ "op": "retime", "scene": scene, "snap": "song", "from": 0, "to": 2 }]),
+        )
+        .await;
+        assert!(
+            !snap.ok && snap.text.contains("not in this app yet"),
+            "{}",
+            snap.text
         );
 
         // Templates, a project as a JSON document, and a scene as a Bulk Create CSV.

@@ -118,7 +118,7 @@ fn set(op: &Object, key: &str) -> bool {
     op.get(key).is_some_and(|value| !value.is_null())
 }
 
-fn slug(words: &str) -> String {
+pub(crate) fn slug(words: &str) -> String {
     let mut out = String::new();
     for letter in words.to_lowercase().chars() {
         if letter.is_ascii_alphanumeric() {
@@ -132,7 +132,7 @@ fn slug(words: &str) -> String {
 }
 
 /// What a scene's layers are named after: its ID, or its name when the ID is a random one.
-fn id_base(scene: &Scene) -> String {
+pub(crate) fn id_base(scene: &Scene) -> String {
     if !is_uuid_like(&scene.id) {
         return scene.id.clone();
     }
@@ -144,7 +144,7 @@ fn id_base(scene: &Scene) -> String {
     }
 }
 
-fn label(scene: &Scene) -> String {
+pub(crate) fn label(scene: &Scene) -> String {
     if is_uuid_like(&scene.id) {
         format!("'{}'", scene.name)
     } else {
@@ -889,7 +889,7 @@ impl SceneBuilder<'_> {
     }
 
     // An imported picture or video by ID, address or name; this project's own files come first.
-    fn media(&self, name: &str) -> Made<Media> {
+    pub(crate) fn media(&self, name: &str) -> Made<Media> {
         let records = self.records_read();
         let pictures: Vec<&MediaRecord> = records
             .iter()

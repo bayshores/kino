@@ -29,6 +29,12 @@ pub const REACH_OP_TYPES: &[&str] = &[
     "multi_transform",
     "import_svg",
     "trace_image",
+    "set_cue",
+    "remove_cue",
+    "make_template",
+    "use_template",
+    "retime",
+    "shift",
 ];
 
 pub fn is_reach_op(op_type: &str) -> bool {
@@ -71,7 +77,9 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         "trace_image" => {
             "trace_image {layer|media, time?, region?, colors?:4, smooth?:1, minArea?:16, background?, as?, name?}: region [x,y,w,h]; colors 2-12; smooth 0-2; background \"auto\"|\"none\"|\"#rrggbb\"; as \"fill\"|\"outline\". A region of a frame becomes a group of flat-color vector paths (\"<name> 1\" largest first) at the region's place; then stroke, roughen, trim-path or animate them. From a layer the region is in scene pixels and time is scene time; from media (an imported src) it is in the file's pixels and seconds into the file."
         }
-        other => return crate::kit_ops::help(other),
+        other => {
+            return crate::kit_ops::help(other).or_else(|| crate::timeline_ops::help(other));
+        }
     })
 }
 
@@ -105,6 +113,9 @@ pub fn prepare(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    if crate::timeline_ops::TIMELINE_OP_TYPES.contains(&op_type.as_str()) {
+        return crate::timeline_ops::prepare(obj, resolver, default_scene);
+    }
     let resolve_all = |resolver: &RefResolver,
                        values: Vec<String>,
                        kind: RefKind|
@@ -482,6 +493,9 @@ pub async fn apply(
         "frame" => crate::frame_op::apply(svc, doc, op, fonts).await,
         "mark_subject" => crate::subject_op::apply(doc, op),
         kit if crate::kit_ops::KIT_OP_TYPES.contains(&kit) => crate::kit_ops::apply(svc, doc, op),
+        t if crate::timeline_ops::TIMELINE_OP_TYPES.contains(&t) => {
+            crate::timeline_ops::apply(svc, doc, op, fonts).await
+        }
         other => Err(format!("Unknown operation {other}.")),
     }
 }

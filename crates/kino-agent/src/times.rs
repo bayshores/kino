@@ -136,13 +136,17 @@ fn last_entrance(look: &TimeLookup) -> f64 {
 fn cue(name: &str, look: &TimeLookup) -> Result<f64, String> {
     let cues = look.doc.cues.as_deref().unwrap_or_default();
     if let Some(cue) = cues.iter().find(|cue| cue.name == name) {
-        return Ok(cue.time);
+        // A footage cue follows its clip as earlier ops in this edit left it.
+        let placed = cue.layer.as_deref().and_then(|layer| {
+            kino_audio_plan::footage_cue_time(look.doc, layer, cue.media.unwrap_or(0.0)).ok()
+        });
+        return Ok(placed.map_or(cue.time, |placed| {
+            round(placed.time).clamp(0.0, kino_schema::MAX_TIME)
+        }));
     }
     let names: Vec<String> = cues.iter().map(|cue| cue.name.clone()).collect();
     Err(match closest(name, &names, 3) {
-        _ if names.is_empty() => {
-            format!("No cue \"{name}\": the project has no cues. set_cues adds them.")
-        }
+        _ if names.is_empty() => format!("No cue \"{name}\". set_cue {{name, at}} makes one."),
         near if near.is_empty() => format!("No cue \"{name}\"."),
         near => format!("No cue \"{name}\". Did you mean {}?", near.join(", ")),
     })

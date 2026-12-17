@@ -608,6 +608,15 @@ impl RefResolver {
             .map(|(_, name)| name.as_str())
     }
 
+    /// The scenes still there, in order, with their names.
+    pub fn scenes(&self) -> Vec<(&str, &str)> {
+        self.scene_order
+            .iter()
+            .filter(|id| !self.is_removed(RefKind::Scene, id))
+            .filter_map(|id| Some((id.as_str(), self.scenes.get(id)?.as_str())))
+            .collect()
+    }
+
     /// Whether a layer that is still there has this exact name.
     pub fn layer_name_taken(&self, name: &str) -> bool {
         self.layers
