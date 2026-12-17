@@ -1897,16 +1897,7 @@ done
                 .iter()
                 .any(|c| c.name == "drop")
         );
-        let snap = edit(
-            &timeline,
-            json!([{ "op": "retime", "scene": scene, "snap": "song", "from": 0, "to": 2 }]),
-        )
-        .await;
-        assert!(
-            !snap.ok && snap.text.contains("not in this app yet"),
-            "{}",
-            snap.text
-        );
+        Box::pin(retime_snaps_cuts_to_the_song(&svc, &caller)).await;
 
         // Footage fixes: lift_dark lifts a dark clip with a curve read from its rendered frames,
         // deblock_upscaled measures a blown-up clip's block grid, match_references is refused.
@@ -2027,6 +2018,91 @@ done
             .await;
         assert!(format!("{peaks:?}").contains("No media"), "{peaks:?}");
         assert_eq!(layers(&doc_of(clips).await).len(), 2);
+    }
+
+    /// retime snap:"song" moves a picture cut onto the song's strong onset, read from the song
+    /// file's saved .beats through the piece that plays it; with no saved grid it says so.
+    /// borrow_rhythm is refused in plain words. (Its own future: the caller's is near the stack's size.)
+    async fn retime_snaps_cuts_to_the_song(svc: &AgentService, caller: &CallerContext) {
+        let edit = |project: &str, ops: Value| {
+            let input = json!({ "project": project, "ops": ops });
+            async move {
+                svc.call(ToolVerb::Edit, input, caller.clone())
+                    .await
+                    .expect("call")
+            }
+        };
+        let mut song_doc = create_document();
+        for (name, start) in [("A", 0.0), ("B", 1.0)] {
+            let mut shot = kino_schema::create_layer(kino_schema::LayerType::Video);
+            shot.name = name.into();
+            shot.src = "/api/media/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.mp4".into();
+            (shot.media_start, shot.media_duration) = (start, if start > 0.0 { 2.0 } else { 1.0 });
+            (shot.media_offset, shot.media_source_duration) = (2.0, 10.0);
+            song_doc.scenes[0].layers.push(shot);
+        }
+        let song_id = "cccccccc-cccc-cccc-cccc-cccccccccccc.mp3";
+        let mut song = kino_schema::create_layer(kino_schema::LayerType::Audio);
+        song.name = "Song".into();
+        song.src = format!("/api/media/{song_id}");
+        (song.media_duration, song.media_offset) = (3.0, 2.0);
+        song_doc.scenes[0].layers.push(song);
+        let snapped = svc
+            .store()
+            .create_project(song_doc, None)
+            .await
+            .expect("song project")
+            .document
+            .id;
+        let snap_op =
+            json!([{ "op": "retime", "snap": "song", "from": 0, "to": 3, "reach": 0.25 }]);
+        let none = edit(&snapped, snap_op.clone()).await;
+        assert!(
+            none.ok
+                && none
+                    .text
+                    .contains("snap to song: no change (no song with saved beats in"),
+            "{}",
+            none.text
+        );
+        let song_file = svc.media().media_path(song_id);
+        std::fs::create_dir_all(song_file.parent().expect("media root")).expect("media root");
+        std::fs::write(
+            format!("{}.beats", song_file.display()),
+            r#"{"bpm":120,"confidence":0.9,"duration":30,"beats":[2.5,3,3.5],"onsets":[{"time":3.1,"weight":0.9}]}"#,
+        )
+        .expect("beats");
+        let snap = edit(&snapped, snap_op).await;
+        assert!(
+            snap.ok && snap.text.contains("snap to song: 1 cut moved, reach 0.25 s (given), each layer keeps its file time: 1→1.1 (onset 0.9)"),
+            "{}",
+            snap.text
+        );
+        let moved = svc
+            .store()
+            .get_project(&snapped)
+            .await
+            .expect("read")
+            .expect("project")
+            .document;
+        let b = &moved.scenes[0].layers[1];
+        assert_eq!(
+            (b.media_start, b.media_duration, b.media_offset),
+            (1.1, 1.9, 2.1)
+        );
+        let refused = edit(
+            &snapped,
+            json!([{ "op": "borrow_rhythm", "ref": "yt:dQw4w9WgXcQ" }]),
+        )
+        .await;
+        assert!(
+            !refused.ok
+                && refused
+                    .text
+                    .contains("borrow_rhythm is not in this app yet"),
+            "{}",
+            refused.text
+        );
     }
 
     #[tokio::test]

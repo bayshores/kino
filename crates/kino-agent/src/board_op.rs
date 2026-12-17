@@ -11,7 +11,7 @@ use std::cell::{Cell, OnceCell};
 use std::collections::HashSet;
 
 use kino_ops::{OperationContext, apply_operations};
-use kino_schema::{Board, Document, LayerType};
+use kino_schema::{Board, BoardInPoint, Document, LayerType};
 use kino_store::MediaRecord;
 use kino_text::FontRegistry;
 use serde_json::{Map, Value, json};
@@ -297,6 +297,41 @@ impl Problems {
 
 fn main_scene(doc: &Document) -> Option<usize> {
     doc.scenes.iter().position(|s| !s.is_component)
+}
+
+/// The saved board's shot boundaries follow retime {snap:"song"} cuts (`blocks-board.mjs
+/// followBoardCuts`): `moved` is each cut's (from, to) in the main scene's seconds.
+pub(crate) fn follow_board_cuts(doc: &mut Document, scene_id: &str, moved: &[(f64, f64)]) {
+    if moved.is_empty() || main_scene(doc).map(|i| doc.scenes[i].id.as_str()) != Some(scene_id) {
+        return;
+    }
+    let Some(board) = doc.board.as_mut().filter(|b| !b.shots.is_empty()) else {
+        return;
+    };
+    let near = |a: f64, b: f64| (a - b).abs() <= 0.002;
+    let mut shots = board.shots.clone();
+    let mut changed = false;
+    for &(from, to) in moved {
+        let by = to - from;
+        for shot in &mut shots {
+            if near(shot.cue, from) {
+                shot.cue = r3(to);
+                shot.dur = r3(shot.dur - by);
+                if let BoardInPoint::Seconds(at) = shot.in_point {
+                    let speed = shot.speed.filter(|s| *s > 0.0).unwrap_or(1.0);
+                    shot.in_point = BoardInPoint::Seconds(r3(at + by * speed));
+                }
+                changed = true;
+            } else if near(shot.cue + shot.dur, from) {
+                shot.dur = r3(shot.dur + by);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        board.shots = shots;
+        board.rev += 1;
+    }
 }
 
 /// What the shots must cover (`engine/board.js boardSpan`): the music layer's play range, else
@@ -603,7 +638,7 @@ fn snap_board(
 ) -> Result<(), String> {
     let beats = snap == &json!(true) || snap == &json!("beat") || snap == &json!("beats");
     if beats {
-        return Err("board {snap:\"beats\"} is not in this app yet: it needs the song's measured drop and beats, which this app does not measure yet. board {snap:\"rhythm\"} moves the cuts onto rhythm-N marker cues.".into());
+        return Err("board {snap:\"beats\"} is not in this app yet: it needs the song's sections placed through its pieces and the beat times after its drop that look board lists in the original, which this app does not work out yet. retime {scene, snap:\"song\", from, to} moves the built scene's cuts onto the song's saved onsets and beats (the board follows); board {snap:\"rhythm\"} moves the cuts onto rhythm-N marker cues.".into());
     }
     if snap != &json!("rhythm") {
         return Err("snap is \"beats\" or \"rhythm\": board {snap:\"rhythm\"} moves the cuts onto the rhythm-N marker cues.".into());

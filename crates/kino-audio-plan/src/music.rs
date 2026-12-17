@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::PI;
 
 use kino_anim::{
-    animates_speed, animates_volume, constant_speed, enabled_animations, is_remapped,
-    media_playback_range, volume_at,
+    animates_speed, animates_volume, constant_speed, enabled_animations, is_remapped, is_reversed,
+    media_playback_range, media_scene_time, media_sound_time, volume_at,
 };
 use kino_schema::{
     Animation, Cue, CueKind, Document, EasingSpec, Layer, LayerType, Rhythm, Scene,
@@ -4225,7 +4225,7 @@ pub fn snap_text(res: &SnapCutsResult) -> String {
     } else {
         res.moved
             .iter()
-            .map(|e| format!("{}->{} ({})", round2(e.from), round2(e.to), e.event))
+            .map(|e| format!("{}→{} ({})", round2(e.from), round2(e.to), e.event))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -4246,6 +4246,213 @@ pub fn snap_text(res: &SnapCutsResult) -> String {
         res.reach,
         res.reach_from
     )
+}
+
+// ---------------------------------------------------------------- songPlay.js
+
+/// One stretch of a song file the scene plays (`songPlay.js songPlays`): scene seconds
+/// `start..end` and file seconds `from..to`.
+#[derive(Debug, Clone)]
+pub struct SongPlay<'a> {
+    pub layer: &'a Layer,
+    pub start: f64,
+    pub end: f64,
+    pub from: f64,
+    pub to: f64,
+    offset: f64,
+    speed: bool,
+}
+
+impl SongPlay<'_> {
+    /// The scene second of file second `time` inside `from..to`.
+    pub fn at(&self, time: f64) -> Option<f64> {
+        if self.speed {
+            media_scene_time(self.layer, time)
+        } else {
+            Some(self.start + (time - self.offset))
+        }
+    }
+}
+
+/// The stretches of file `src` the scene plays, in scene order: one per enabled audible audio
+/// or video layer with that src (sound effects, a song move's own slices and a piece played
+/// backwards are left out).
+pub fn song_plays<'a>(scene: &'a Scene, src: &str) -> Vec<SongPlay<'a>> {
+    if src.is_empty() {
+        return Vec::new();
+    }
+    let mut plays = Vec::new();
+    for layer in &scene.layers {
+        if !matches!(layer.layer_type, LayerType::Audio | LayerType::Video)
+            || layer.src != src
+            || !layer_enabled(layer)
+            || layer.id.starts_with("sfx-")
+            || is_move_layer(layer)
+            || layer.volume.is_nan()
+            || layer.volume <= 0.0
+            || is_reversed(layer)
+        {
+            continue;
+        }
+        let Some(range) = media_playback_range(layer, scene.duration) else {
+            continue;
+        };
+        let speed = range.remapped || animates_speed(layer);
+        let (a, b) = if speed {
+            (
+                media_sound_time(layer, range.start),
+                media_sound_time(layer, range.end),
+            )
+        } else {
+            (range.offset, range.offset + range.duration)
+        };
+        let (from, to) = (a.min(b), a.max(b));
+        if from.is_nan() || to.is_nan() || to <= from {
+            continue;
+        }
+        plays.push(SongPlay {
+            layer,
+            start: range.start,
+            end: range.end,
+            from,
+            to,
+            offset: range.offset,
+            speed,
+        });
+    }
+    plays.sort_by(|x, y| x.start.total_cmp(&y.start).then(x.end.total_cmp(&y.end)));
+    plays
+}
+
+/// The scene seconds (earliest first) at which file second `time` is heard, once per piece that
+/// plays it, at the file's own second (`songPlay.js heardAt` with `fade: false`, for a beat or
+/// bar grid).
+pub fn heard_at_file(plays: &[SongPlay], time: f64) -> Vec<f64> {
+    let mut found: Vec<f64> = plays
+        .iter()
+        .filter(|play| time >= play.from - EPS && time < play.to - EPS)
+        .filter_map(|play| {
+            let at = play.at(time)?;
+            (at.is_finite() && at >= play.start - EPS && at <= play.end + EPS).then(|| round3(at))
+        })
+        .collect();
+    found.sort_by(f64::total_cmp);
+    found
+}
+
+/// The scene's song events in scene seconds (`service-soundtrack.mjs songGridFor`): onsets with
+/// their weights and beats from the song file's saved `.beats` (`beats`), bar and phrase lines
+/// (a phrase every 4 bars from the first drop) from its saved song shape (`shape`), each read
+/// through every piece of a song cut into pieces. `first` is the scene's song layer. `None` with
+/// neither reading (or a song played at another speed, which has no steady grid).
+pub fn song_event_grid(
+    scene: &Scene,
+    first: &Layer,
+    beats: Option<&Value>,
+    shape: Option<&Value>,
+) -> Option<SongEventGrid> {
+    let plays = song_plays(scene, &first.src);
+    let layer = plays
+        .iter()
+        .fold(None::<&SongPlay>, |last, play| match last {
+            Some(last) if play.end <= last.end => Some(last),
+            _ => Some(play),
+        })
+        .map_or(first, |play| play.layer);
+    let range = media_playback_range(layer, scene.duration)?;
+    if range.remapped {
+        return None;
+    }
+    let straight = |time: f64| round3(range.start + time - range.offset);
+    // The last piece's file plays on past the scene's end, so a time after the end counts.
+    let through = |time: f64| -> Vec<f64> {
+        if plays.is_empty() {
+            return vec![straight(time)];
+        }
+        let heard = heard_at_file(&plays, time);
+        if !heard.is_empty() || time < range.offset + range.duration {
+            heard
+        } else {
+            vec![straight(time)]
+        }
+    };
+    let numbers = |value: &Value| -> Vec<f64> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_f64)
+            .filter(|n| n.is_finite())
+            .collect()
+    };
+    let mut grid: Option<SongEventGrid> = None;
+    if let Some(beats) = beats.filter(|b| b.is_object()) {
+        let mut onsets: Vec<SongEventOnset> = beats["onsets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|onset| {
+                let time = onset["time"].as_f64().filter(|t| t.is_finite())?;
+                let weight = onset["weight"]
+                    .as_f64()
+                    .filter(|w| w.is_finite())
+                    .unwrap_or(0.0);
+                Some((time, weight))
+            })
+            .flat_map(|(time, weight)| {
+                through(time)
+                    .into_iter()
+                    .map(move |at| SongEventOnset { at, weight })
+            })
+            .filter(|onset| onset.at.is_finite())
+            .collect();
+        onsets.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let mut times: Vec<f64> = numbers(&beats["beats"])
+            .into_iter()
+            .flat_map(&through)
+            .collect();
+        times.sort_by(f64::total_cmp);
+        grid = Some(SongEventGrid {
+            onsets,
+            beats: times,
+            bars: Vec::new(),
+        });
+    }
+    let lines = shape
+        .map(|s| numbers(&s["bars"]["lines"]))
+        .unwrap_or_default();
+    if lines.len() >= 2 {
+        let drop_bar = shape
+            .and_then(|s| s["sections"].as_array())
+            .into_iter()
+            .flatten()
+            .find_map(|part| {
+                (part["kind"] == "drop")
+                    .then(|| part["bar"].as_i64())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        let mut bars: Vec<BarLineMark> = lines
+            .iter()
+            .enumerate()
+            .flat_map(|(index, &time)| {
+                let kind = if (index as i64 - drop_bar) % 4 == 0 {
+                    "phrase"
+                } else {
+                    "bar"
+                };
+                through(time).into_iter().map(move |at| BarLineMark {
+                    at,
+                    kind: kind.to_string(),
+                })
+            })
+            .collect();
+        bars.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let mut whole = grid.unwrap_or_default();
+        whole.bars = bars;
+        grid = Some(whole);
+    }
+    grid
 }
 
 // ---------------------------------------------------------------- songMoves.js

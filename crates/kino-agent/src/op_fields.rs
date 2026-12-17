@@ -217,6 +217,10 @@ const NOT_IN_APP: &[(&str, &str)] = &[
     ("stabilize", "steadying shaky footage"),
     ("track", "following a point through footage"),
     ("pin", "pinning a layer to a tracked point"),
+    (
+        "borrow_rhythm",
+        "a reference's measured cut list and section pace (inspire here keeps no measurements)",
+    ),
 ];
 
 /// The plain refusal for an op this app cannot do yet, or `None` when it is not one of them.

@@ -21,7 +21,7 @@ const SONG_SHARE: f64 = 0.5;
 /// A voice leads when its words last at least this share of the song's played seconds.
 const VOICE_SHARE: f64 = 0.5;
 /// A beat this confident makes a sound a song (`audio-analysis.mjs` SONG_CONFIDENCE).
-const SONG_CONFIDENCE: f64 = 0.65;
+pub(crate) const SONG_CONFIDENCE: f64 = 0.65;
 
 /// What the render asked for: `options.loudness` or a top-level `loudness`.
 #[derive(Debug, Clone, PartialEq)]

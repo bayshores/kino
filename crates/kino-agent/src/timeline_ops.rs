@@ -4,15 +4,21 @@
 
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::Path;
 
 use kino_anim::{has_media_play, retime_behavior};
-use kino_audio_plan::{AudioPlanError, footage_cue_time, move_beat_cues, shift_scene};
+use kino_audio_plan::music::{SongEventGrid, snap_text, song_event_grid};
+use kino_audio_plan::{
+    AudioPlanError, footage_cue_time, move_beat_cues, move_cuts_to_events, shift_scene,
+};
 use kino_blocks::scene::values::round;
 use kino_ops::{OperationContext, apply_operations};
 use kino_schema::{
     BehaviorSpec, Cue, Document, Layer, LayerRole, LayerType, MAX_TIME, Scene, SceneRest,
     SceneTemplate, TemplateField,
 };
+use kino_store::{is_valid_media_id, parse_media_source};
 use kino_text::FontRegistry;
 use serde_json::{Map, Value, json};
 
@@ -32,7 +38,10 @@ pub const TIMELINE_OP_TYPES: &[&str] = &[
     "shift",
 ];
 
-const SNAP_SONG: &str = "retime {snap:\"song\"} is not in this app yet: it needs the song's saved beat grid read through its pieces, which the native app cannot do. Nothing was changed and nothing was made up in its place.";
+use crate::loudness::SONG_CONFIDENCE;
+
+/// The newest song shape version (`song-shape.mjs` SONG_SHAPE_VERSION).
+const SONG_SHAPE_VERSION: f64 = 7.0;
 
 /// `library {topic:"op", name}` for these ops (`blocks-translate.mjs` OPERATIONS rules).
 pub fn help(op_type: &str) -> Option<&'static str> {
@@ -48,7 +57,7 @@ pub fn help(op_type: &str) -> Option<&'static str> {
             "use_template {template, id?, name?, values?: {field: value}, duration?}: a new scene copied from a template scene, with its fields set and, with duration, retimed."
         }
         "retime" => {
-            "retime {scene, duration}: changes a scene's length. A template keeps its intro and outro timing and stretches the middle; a composed scene is composed again; any other scene keeps its first and last 15%. retime {snap:\"song\"} (cuts onto the song's onsets) is not in this app yet."
+            "retime {scene, duration}: changes a scene's length. A template keeps its intro and outro timing and stretches the middle; a composed scene is composed again; any other scene keeps its first and last 15%. retime {scene, snap:\"song\", from, to, reach?}: each picture cut from from to to (seconds) moves to the nearest strong song onset within reach (default half the median shot there), else the nearest beat; every layer keeps its file time, and a cut that would cut a kept line or run a clip past its file stays and is named (topic mix)."
         }
         "shift" => {
             "shift {at, by, scene?}: a ripple insert. Everything at or after at (layer play times, animations, cues, captions, rests) moves by seconds and the scene grows by by; an animation running across at stretches. A negative by takes out the by seconds before at, refused when something starts or ends in them. at takes any at form (\"cue:win\")."
@@ -277,7 +286,22 @@ pub fn prepare(
                 if snap != "song" {
                     return Err("snap is \"song\": retime {snap:\"song\", from, to} moves the picture cuts there onto the song's strong onsets.".into());
                 }
-                return Err(SNAP_SONG.into());
+                for key in ["from", "to"] {
+                    if obj.get(key).and_then(Value::as_f64).is_none() {
+                        return Err(format!(
+                            "retime {{snap:\"song\"}} needs {key}: scene seconds of the span whose cuts move."
+                        ));
+                    }
+                }
+                if finite(obj.get("to")) <= finite(obj.get("from")) {
+                    return Err("to is after from.".into());
+                }
+                if let Some(reach) = obj.get("reach")
+                    && !reach.as_f64().is_some_and(|r| r > 0.0 && r <= 2.0)
+                {
+                    return Err("reach is seconds, over 0 and at most 2.".into());
+                }
+                return Ok(());
             }
             if !obj.contains_key("duration") {
                 return Err("retime needs duration, the new length in seconds.".into());
@@ -356,7 +380,11 @@ pub async fn apply(
         "retime" => {
             let index = scene_index(&doc, text(obj, "sceneId").unwrap_or_default())?;
             if obj.contains_key("snap") {
-                return Err(SNAP_SONG.into());
+                snap_to_song(svc, &mut doc, index, obj, &mut notes);
+                return Ok(Reached {
+                    document: doc,
+                    notes,
+                });
             }
             let duration = finite(obj.get("duration")).ok_or("retime needs duration.")?;
             let scene = &doc.scenes[index];
@@ -398,6 +426,105 @@ pub async fn apply(
         document: doc,
         notes,
     })
+}
+
+/// retime {snap:"song", from, to, reach?}: each picture cut in the span moves onto the nearest
+/// strong song onset (else beat) of the scene's song, read from its saved beat grid; the saved
+/// board's cuts follow (`blocks-ops.mjs applyRetime`).
+fn snap_to_song(
+    svc: &AgentService,
+    doc: &mut Document,
+    index: usize,
+    obj: &Map<String, Value>,
+    notes: &mut Vec<String>,
+) {
+    let Some(grid) = song_grid_for(svc, doc, &doc.scenes[index]) else {
+        notes.push(format!(
+            "snap to song: no change (no song with saved beats in {}; detect_beats or fit_music measures one)",
+            label(&doc.scenes[index])
+        ));
+        return;
+    };
+    let from = finite(obj.get("from")).unwrap_or(0.0);
+    let to = finite(obj.get("to")).unwrap_or(0.0);
+    let reach = finite(obj.get("reach"));
+    let result = move_cuts_to_events(&mut doc.scenes[index], from, to, reach, &grid);
+    notes.push(snap_text(&result));
+    let moved: Vec<(f64, f64)> = result.moved.iter().map(|cut| (cut.from, cut.to)).collect();
+    let id = doc.scenes[index].id.clone();
+    crate::board_op::follow_board_cuts(doc, &id, &moved);
+}
+
+/// A media sidecar (`<file><suffix>`) parsed as JSON, or `None` when missing or unreadable.
+fn sidecar(path: &Path, suffix: &str) -> Option<Value> {
+    let text = fs::read_to_string(format!("{}{suffix}", path.display())).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// The file's saved `.beats` when the file is a song (`service-edit-ops.mjs isMusicFile`): not a
+/// sound effect, and a steady beat (a tempo kino is sure of) or a found song (a music or YouTube
+/// song search result measured as a song). The media record (`<file>.json`) is read once.
+fn music_beats(path: &Path) -> Option<Value> {
+    let credit = sidecar(path, ".json")
+        .and_then(|record| record["credit"]["id"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    if credit.starts_with("sfx:") {
+        return None;
+    }
+    let beats = sidecar(path, ".beats")?;
+    let bpm = beats["bpm"].as_f64().is_some_and(|b| b > 0.0);
+    let steady = bpm && beats["confidence"].as_f64().unwrap_or(1.0) >= SONG_CONFIDENCE;
+    let found = bpm
+        && (credit.starts_with("music:") || credit.starts_with("yt:"))
+        && Path::new(&format!("{}.song", path.display())).is_file();
+    (steady || found).then_some(beats)
+}
+
+/// The song's beats saved by detect_beats and fit_music, as the scene plays them
+/// (`service-soundtrack.mjs songGridFor`): the scene's song is its first audio layer with a saved
+/// song shape (the board's music layer first), else its first audio layer that is a song. Each
+/// sidecar is read once.
+fn song_grid_for(svc: &AgentService, doc: &Document, scene: &Scene) -> Option<SongEventGrid> {
+    let library = svc.media();
+    let file_of = |layer: &Layer| {
+        parse_media_source(&layer.src)
+            .filter(|src| is_valid_media_id(&src.id))
+            .map(|src| library.media_path(&src.id))
+    };
+    let music = doc.board.as_ref().map(|board| board.music.as_str());
+    let audio: Vec<&Layer> = scene
+        .layers
+        .iter()
+        .filter(|layer| layer.layer_type == LayerType::Audio && !layer.src.is_empty())
+        .collect();
+    let ordered = audio
+        .iter()
+        .filter(|layer| Some(layer.id.as_str()) == music)
+        .chain(
+            audio
+                .iter()
+                .filter(|layer| Some(layer.id.as_str()) != music),
+        );
+    // A song shape counts from version 5 (the sections are the same since), as song-shape.mjs saved().
+    let saved_shape = |shape: &Value| {
+        shape["version"]
+            .as_f64()
+            .is_some_and(|v| (5.0..=SONG_SHAPE_VERSION).contains(&v))
+            && shape["sections"].is_array()
+    };
+    for layer in ordered {
+        let Some(path) = file_of(layer) else {
+            continue;
+        };
+        if let Some(shape) = sidecar(&path, ".song").filter(saved_shape) {
+            let beats = sidecar(&path, ".beats");
+            return song_event_grid(scene, layer, beats.as_ref(), Some(&shape));
+        }
+    }
+    let (layer, beats) = audio
+        .iter()
+        .find_map(|layer| Some((*layer, music_beats(&file_of(layer)?)?)))?;
+    song_event_grid(scene, layer, Some(&beats), None)
 }
 
 fn fresh_resolver(doc: &Document) -> RefResolver {
