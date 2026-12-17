@@ -986,6 +986,11 @@ impl KinoWorkspaceView {
             && index < doc.scenes.len()
         {
             self.state.layers = crate::live_bridge::timeline_layers_for_scene(&doc, index);
+            self.state.lanes = crate::lanes::build_lanes(
+                &doc.scenes[index],
+                &self.state.spoken,
+                &self.state.held_parts,
+            );
             let meta =
                 crate::live_bridge::project_meta_for_scene(&doc, self.state.project.rev, index);
             let project = &mut self.state.project;

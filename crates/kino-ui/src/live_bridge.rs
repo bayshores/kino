@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 
+use crate::lanes::{HeldPart, SpokenLine, TimelineLanes};
 use crate::state::{
     ActiveRender, ActivityTurn, AppScreen, AppState, CREW_RECENT_SHOWN, ChatMessage, CheckSeverity,
     CrewCallChip, CrewMember, DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab,
@@ -264,6 +265,12 @@ pub struct WorkspaceSyncPayload {
     pub folders: Vec<String>,
     pub active_project: Option<ProjectMeta>,
     pub layers: Vec<TimelineLayer>,
+    /// The open video's spoken sentences, read once per revision.
+    pub spoken: Vec<SpokenLine>,
+    /// The parts the agents hold now.
+    pub held_parts: Vec<HeldPart>,
+    /// The first scene's lanes (a window on another scene builds its own).
+    pub lanes: TimelineLanes,
     pub scenes: Vec<SceneSummary>,
     pub brief_summary: String,
     pub plan_steps: Vec<String>,
@@ -396,6 +403,9 @@ impl WorkspaceSyncPayload {
 
             state.project = proj.clone();
             state.layers = self.layers.clone();
+            state.spoken = self.spoken.clone();
+            state.held_parts = self.held_parts.clone();
+            state.lanes = self.lanes.clone();
             if !prev_selected_layers.is_empty()
                 && state
                     .layers
@@ -606,6 +616,8 @@ struct CachedProjectDimensions {
 
 struct BridgeRuntimeState {
     check_cache: VecDeque<((String, u64), Vec<QualityCheck>)>,
+    /// Spoken sentences by project and revision (at most `MAX_CHECK_CACHE_ENTRIES`, oldest out).
+    spoken_cache: VecDeque<((String, u64), Vec<SpokenLine>)>,
     project_meta_cache: HashMap<String, CachedProjectDimensions>,
     storage_cache: Option<CachedStorageSnapshot>,
     storage_dirty: bool,
@@ -680,6 +692,7 @@ impl BridgeRuntimeState {
             elsewhere_stops: HashMap::new(),
             settings_rev: 0,
             check_cache: VecDeque::new(),
+            spoken_cache: VecDeque::new(),
             project_meta_cache: HashMap::new(),
             storage_cache: None,
             storage_dirty: true,
@@ -762,6 +775,38 @@ impl BridgeRuntimeState {
         }
         self.check_cache.push_back(((project_id, rev), checks));
     }
+
+    fn get_cached_spoken(&self, project_id: &str, rev: u64) -> Option<Vec<SpokenLine>> {
+        self.spoken_cache
+            .iter()
+            .find(|((pid, r), _)| pid == project_id && *r == rev)
+            .map(|(_, lines)| lines.clone())
+    }
+
+    fn insert_cached_spoken(&mut self, project_id: String, rev: u64, lines: Vec<SpokenLine>) {
+        self.spoken_cache
+            .retain(|((pid, r), _)| !(pid == &project_id && *r == rev));
+        while self.spoken_cache.len() >= MAX_CHECK_CACHE_ENTRIES {
+            self.spoken_cache.pop_front();
+        }
+        self.spoken_cache.push_back(((project_id, rev), lines));
+    }
+}
+
+/// The open video's spoken sentences for the voice lane, from its voices' kept transcripts.
+fn spoken_lines(service: &AgentService, doc: &Document, brief: Option<&Value>) -> Vec<SpokenLine> {
+    kino_agent::voice_lane::spoken_sentences(service, doc, brief)
+        .into_iter()
+        .map(|s| SpokenLine {
+            scene_id: s.scene_id,
+            block: crate::lanes::LaneBlock {
+                start: s.start,
+                end: s.end,
+                text: s.text,
+                layer_id: s.layer_id,
+            },
+        })
+        .collect()
 }
 
 impl LiveDesktopBridge {
@@ -1008,6 +1053,9 @@ pub fn build_clean_empty_state(
         brief_summary: String::new(),
         plan_steps: Vec::new(),
         layers: Vec::new(),
+        spoken: Vec::new(),
+        held_parts: Vec::new(),
+        lanes: Default::default(),
         voice: VoiceState {
             working: false,
             headline: "Ready when you are.".to_string(),
@@ -3263,6 +3311,7 @@ async fn build_workspace_snapshot_inner(
     let mut active_doc: Option<Document> = None;
     let mut active_project: Option<ProjectMeta> = None;
     let mut layers = Vec::new();
+    let mut spoken: Vec<SpokenLine> = Vec::new();
     let mut scenes = Vec::new();
     let mut brief_summary = String::new();
     let mut plan_steps = Vec::new();
@@ -3305,6 +3354,15 @@ async fn build_workspace_snapshot_inner(
         storyboard = storyboard_from_document(&doc);
 
         let agent_state = service.agent_state().read(&pid).await.unwrap_or_default();
+        // The voice lane's sentences: kept transcripts, read once per revision.
+        spoken = match bridge_state.get_cached_spoken(&pid, rev) {
+            Some(cached) => cached,
+            None => {
+                let fresh = spoken_lines(service, &doc, agent_state.brief.as_ref());
+                bridge_state.insert_cached_spoken(pid.clone(), rev, fresh.clone());
+                fresh
+            }
+        };
         brief_summary = extract_brief_summary(&agent_state);
         plan_steps = extract_plan_steps(&agent_state);
         activity_turns = project_activity_turns(&agent_state, &doc);
@@ -3451,6 +3509,27 @@ async fn build_workspace_snapshot_inner(
         });
     }
 
+    // The parts of the open video each agent holds, and the first scene's lanes.
+    let held_parts: Vec<HeldPart> = crew_snap
+        .locks
+        .iter()
+        .filter(|lock| active_pid_ref == Some(lock.project_id.as_str()))
+        .map(|lock| HeldPart {
+            holder: crew_snap
+                .live
+                .iter()
+                .find(|p| p.agent_id == lock.holder)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| lock.holder.clone()),
+            key: lock.key.clone(),
+        })
+        .collect();
+    let lanes = active_doc
+        .as_ref()
+        .and_then(|doc| doc.scenes.first())
+        .map(|scene| crate::lanes::build_lanes(scene, &spoken, &held_parts))
+        .unwrap_or_default();
+
     let any_crew_working = crew.iter().any(|c| c.working);
     let working = chat_working || any_crew_working || active_render.is_some();
     let headline = if let Some(ref dec) = decision {
@@ -3535,6 +3614,9 @@ async fn build_workspace_snapshot_inner(
         folders: folders.into_iter().map(|f| f.name).collect(),
         active_project,
         layers,
+        spoken,
+        held_parts,
+        lanes,
         scenes,
         brief_summary,
         plan_steps,
@@ -6301,6 +6383,9 @@ mod tests {
             folders: Vec::new(),
             active_project: Some(state.project.clone()),
             layers: fresh_layers,
+            spoken: Vec::new(),
+            held_parts: Vec::new(),
+            lanes: Default::default(),
             scenes: state.scenes.clone(),
             brief_summary: state.brief_summary.clone(),
             plan_steps: state.plan_steps.clone(),

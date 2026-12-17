@@ -98,6 +98,7 @@ pub mod tries;
 mod try_clips;
 pub mod types;
 mod viewer;
+pub mod voice_lane;
 mod voice_op;
 
 use std::collections::{HashMap, VecDeque};

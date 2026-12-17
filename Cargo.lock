@@ -4004,6 +4004,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "kino-agent",
+ "kino-anim",
  "kino-audio",
  "kino-platform",
  "kino-render-gpu",

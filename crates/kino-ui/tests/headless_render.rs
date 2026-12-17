@@ -38,6 +38,59 @@ fn verify_png(path: &PathBuf, min_w: u32, min_h: u32) -> (u32, u32, u64) {
     (info.width, info.height, meta.len())
 }
 
+/// The open timeline of a video with a voice, captions, music, a sound effect and an agent
+/// holding the music.
+fn timeline_lanes_state() -> AppState {
+    use kino_ui::lanes::{AgentLane, LaneBlock, TimelineLanes};
+    use kino_ui::state::{LayerKind, TimelineLayer};
+    let mut s = AppState::demo_populated();
+    s.timeline_open = true;
+    let sound = |id: &str, name: &str, start: f64, end: f64| TimelineLayer {
+        id: id.into(),
+        name: name.into(),
+        kind: LayerKind::Audio,
+        start_secs: start,
+        end_secs: end,
+        selected: false,
+        muted: false,
+        active_agent_index: None,
+        changed: false,
+        frame_box: None,
+    };
+    // Fewer picture layers so every lane fits without scrolling.
+    s.layers
+        .retain(|l| l.kind == LayerKind::Audio || l.name == "Opening title");
+    s.layers.push(sound("l-vo", "Voiceover", 0.4, 15.0));
+    s.layers.push(sound("l-whoosh", "Whoosh", 3.9, 4.6));
+    let block = |start: f64, end: f64, text: &str, layer: &str| LaneBlock {
+        start,
+        end,
+        text: text.into(),
+        layer_id: layer.into(),
+    };
+    s.lanes = TimelineLanes {
+        voice: vec![
+            block(0.4, 3.1, "Meet the new Pulse.", "l-vo"),
+            block(3.6, 7.8, "Every beat lands where you want it.", "l-vo"),
+            block(8.4, 11.9, "Made in an afternoon.", "l-vo"),
+            block(12.5, 15.0, "Out today.", "l-vo"),
+        ],
+        captions: vec![
+            block(0.4, 3.1, "MEET THE NEW PULSE", "l-cap"),
+            block(3.6, 7.8, "EVERY BEAT LANDS", "l-cap"),
+            block(12.5, 15.0, "OUT TODAY", "l-cap"),
+        ],
+        voice_ids: vec!["l-vo".into()],
+        caption_ids: Vec::new(),
+        music_ids: vec!["l-audio".into()],
+        agents: vec![AgentLane {
+            name: "Claude".into(),
+            blocks: vec![block(0.0, 18.0, "Music", "l-audio")],
+        }],
+    };
+    s
+}
+
 fn main() {
     let keep_dir = std::env::var_os("KINO_KEEP_SNAPSHOT_DIR").map(PathBuf::from);
     if let Some(dir) = &keep_dir {
@@ -73,6 +126,7 @@ fn main() {
     // 2. Render key workspace states across Dark & Light themes and all 3 breakpoints.
     let scenarios: Vec<(&str, AppState, u32, u32)> = vec![
         ("wide-1440-populated", AppState::demo_populated(), 1440, 900),
+        ("timeline-lanes", timeline_lanes_state(), 1440, 900),
         ("wide-1160-empty", AppState::demo_empty_1s(), 1160, 760),
         ("medium-900", AppState::demo_populated(), 900, 700),
         ("narrow-640", AppState::demo_populated(), 640, 900),

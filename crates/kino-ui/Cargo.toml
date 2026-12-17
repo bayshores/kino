@@ -18,6 +18,7 @@ usvg = { workspace = true }
 tiny-skia = { workspace = true }
 thiserror = { workspace = true }
 kino-agent = { workspace = true }
+kino-anim = { workspace = true }
 kino-audio = { workspace = true }
 kino-render-gpu = { workspace = true }
 kino-schema = { workspace = true }

@@ -1258,6 +1258,15 @@ pub struct AppState {
     pub brief_summary: String,
     pub plan_steps: Vec<String>,
     pub layers: Vec<TimelineLayer>,
+    /// The open video's spoken sentences (every scene), from the voices' kept transcripts.
+    #[serde(default)]
+    pub spoken: Vec<crate::lanes::SpokenLine>,
+    /// The parts of the video the agents hold now (crew locks).
+    #[serde(default)]
+    pub held_parts: Vec<crate::lanes::HeldPart>,
+    /// The shown scene's voice, captions, music and agent lanes, built with `layers`.
+    #[serde(default)]
+    pub lanes: crate::lanes::TimelineLanes,
     pub voice: VoiceState,
     pub chat_messages: Vec<ChatMessage>,
     pub activity_turns: Vec<ActivityTurn>,
@@ -1456,6 +1465,9 @@ impl AppState {
             brief_summary: String::new(),
             plan_steps: Vec::new(),
             layers: Vec::new(),
+            spoken: Vec::new(),
+            held_parts: Vec::new(),
+            lanes: Default::default(),
             voice: VoiceState {
                 working: false,
                 headline: "Ready when you are.".to_string(),
