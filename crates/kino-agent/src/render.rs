@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::AgentService;
+use crate::check::final_render_blockers;
 use crate::publish::{Sources, credits_text, sources_of};
 use crate::stage_media::{StageMedia, scene_sound};
 use crate::types::{AgentError, CallerContext, ToolResponse};
@@ -325,6 +326,15 @@ async fn action_queue(
     } else {
         "draft"
     };
+
+    if quality_tier == RenderQualityTier::Final
+        && let Some(words) =
+            final_render_blockers(svc, &project_id, rev, &doc, &scene, format.is_still()).await?
+    {
+        return Ok(ToolResponse::error("check_failed", words).with_next(
+            "check {fix:\"auto\"} applies the safe fixes; fix the rest with edit. A draft render is allowed now.",
+        ));
+    }
 
     let job_id = format!("R-{}", &Uuid::new_v4().simple().to_string()[..10]);
     let pruner = CachePruner::new(&svc.config().data_dir);

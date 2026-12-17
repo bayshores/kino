@@ -998,7 +998,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn final_render_writes_captions_and_credits_beside_the_video() {
+    async fn final_render_waits_for_open_findings_then_writes_captions_and_credits() {
         let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("render-sidecars");
         let svc = ws.service();
@@ -1019,12 +1019,32 @@ mod tests {
         assert!(edit.ok, "{}", edit.text);
 
         let out = ws.dir.join("final.mp4");
-        let done = svc
+        let render = json!({ "project": pid, "quality": "final", "out": out, "wait": true });
+        // Open warnings in a real edit hold a final render, and name each.
+        let held = svc
+            .call(ToolVerb::Render, render.clone(), caller.clone())
+            .await
+            .expect("held render");
+        assert!(
+            !held.ok && held.text.contains("pure_frame"),
+            "{}",
+            held.text
+        );
+        assert!(!out.exists());
+        let waived = svc
             .call(
-                ToolVerb::Render,
-                json!({ "project": pid, "quality": "final", "out": out, "wait": true }),
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [
+                    { "op": "waive_check", "code": "pure_frame", "target": "*", "reason": "a white card is the look" },
+                    { "op": "waive_check", "code": "default_font", "target": "*", "reason": "the brand font is Inter" },
+                ] }),
                 caller.clone(),
             )
+            .await
+            .expect("waive");
+        assert!(waived.ok, "{}", waived.text);
+        let done = svc
+            .call(ToolVerb::Render, render, caller.clone())
             .await
             .expect("render");
         assert!(done.ok, "{}", done.text);

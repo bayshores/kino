@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use kino_ops::{OperationContext, apply_operations};
 use kino_quality::{
-    CheckContext, CheckOptions, CheckReport, CheckViewOptions, Finding, Severity, check_scene,
-    create_check_view, fix_ops_for,
+    CheckContext, CheckOptions, CheckReport, CheckViewOptions, Finding, Severity, blocks_final,
+    check_scene, create_check_view, fix_ops_for,
 };
 use kino_render_gpu::GpuFrameProvider;
 use kino_schema::{Document, Scene};
@@ -237,6 +237,60 @@ fn trial_fixes(
 }
 
 /// Execute the `check` verb.
+/// The final-render gate (service-render.mjs): no final render while a finding is open in the
+/// scene: an error not fixed or waived, and in a real edit a warning that is not taste. A still
+/// is held as a sketch is, by errors only. The words of the refusal, or `None` when nothing holds.
+pub(crate) async fn final_render_blockers(
+    svc: &AgentService,
+    project_id: &str,
+    rev: u64,
+    doc: &Document,
+    scene: &Scene,
+    still: bool,
+) -> Result<Option<String>, AgentError> {
+    let state = svc.agent_state().read(project_id).await?;
+    let codes = assign_codes(&state.codes, doc, &Default::default());
+    let media = StageMedia::new(svc.media());
+    let mut fonts = FontRegistry::with_bundled();
+    media.register_fonts(&mut fonts, doc);
+    let facts = check_facts::gather(svc, project_id, doc, &state, Some(&fonts));
+    let report = svc.cached_data_check(project_id, rev, doc, scene, None, &facts)?;
+    let real = !still && doc.scenes.iter().any(|s| !s.layers.is_empty());
+    let mut blocking: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| blocks_final(f, real))
+        .collect();
+    if blocking.is_empty() {
+        return Ok(None);
+    }
+    blocking.sort_by_key(|f| severity_rank(f.severity));
+    let scene_name = code_of(&scene.id, &codes).unwrap_or(&scene.id).to_string();
+    let count = blocking.len();
+    let mut lines = vec![format!(
+        "{count} open finding{} in {scene_name} block a final render (fix each):",
+        if count == 1 { "" } else { "s" }
+    )];
+    for f in blocking.iter().take(12) {
+        let target = f
+            .item_id
+            .as_deref()
+            .or(f.layer_id.as_deref())
+            .map(|id| format!(" [{}]", code_of(id, &codes).unwrap_or(id)))
+            .unwrap_or_default();
+        lines.push(format!(
+            "  {} {}{target}: {}",
+            f.severity.as_str(),
+            f.rule,
+            f.message
+        ));
+    }
+    if count > 12 {
+        lines.push(format!("  +{} more", count - 12));
+    }
+    Ok(Some(lines.join("\n")))
+}
+
 pub async fn handle_check(
     svc: &AgentService,
     input: &Value,
