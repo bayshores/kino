@@ -164,7 +164,7 @@ pub(crate) fn has_brief(brief: Option<&Value>) -> bool {
     })
 }
 
-fn truthy(value: &Value) -> bool {
+pub(crate) fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(b) => *b,
@@ -1422,7 +1422,7 @@ fn missing_step(missing: &[String]) -> String {
     }
 }
 
-fn brief_call(fields: Map<String, Value>) -> Value {
+pub(crate) fn brief_call(fields: Map<String, Value>) -> Value {
     json!({ "tool": "notes", "input": { "action": "brief", "fields": fields } })
 }
 
@@ -1454,8 +1454,8 @@ fn plan_call(stop: Option<&str>) -> Value {
 
 /// What the agent should do next (the original's nextMove): its words and its exact call
 /// ({tool, input}), or no call when the next step is building. `stop` is the first stop this video
-/// still has to ask. Not ported yet: the direction lock, the footage search, the material check,
-/// the song search and the blind soundtrack pick.
+/// still has to ask. Not ported yet: the footage search, the song search and the blind soundtrack
+/// pick (the native app has none of them).
 pub(crate) fn next_move(
     state: &AgentState,
     video: &Video,
@@ -1511,6 +1511,11 @@ pub(crate) fn next_move(
             Some(brief_call(guess_all(&missing, brief))),
         );
     }
+    // Past a rough first pass, the direction is locked before anything else.
+    if let Some((step, call)) = crate::direction_lock::lock_needed(state, video.doc, video.layers())
+    {
+        return (step, Some(call));
+    }
     if !settled && !out_of_replies && !past_playback {
         let last = saved["log"]
             .as_array()
@@ -1545,6 +1550,13 @@ pub(crate) fn next_move(
     {
         let call = json!({ "tool": order.tool, "input": order.input });
         return (order.step, Some(call));
+    }
+    // The material against the story, before planning.
+    if let Some((step, call)) = video
+        .doc
+        .and_then(|doc| crate::needs::material_step(state, doc))
+    {
+        return (step, Some(call));
     }
     if stop == Some("board") {
         let ask_board =
@@ -2034,6 +2046,33 @@ mod tests {
             "direction: C1 board approved \u{b7} replies 0/10"
         );
         assert_eq!(step, "notes set_plan, then build");
+        // Past a rough first pass the direction locks first; then footage is checked against the story.
+        let mut doc = kino_schema::create_document();
+        let clip = kino_schema::create_layer_with_id(kino_schema::LayerType::Video, "v1");
+        doc.scenes[0].layers.push(clip);
+        for n in 0..30 {
+            let text = format!("t{n}");
+            let layer = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, &text);
+            doc.scenes[0].layers.push(layer);
+        }
+        let built = Video { doc: Some(&doc) };
+        let (step, call) = next_move(&state, &built, None);
+        assert_eq!(step, "lock direction: idea + signature (31 layers built)");
+        assert_eq!(call.unwrap()["input"]["fields"]["style"]["by"], "guessed");
+        state.brief.as_mut().unwrap()["style"] = json!({ "spine": [{ "role": "hook" }], "fonts": { "display": { "family": "Syne" } }, "waived": "no one is watching" });
+        let (step, call) = next_move(&state, &built, None);
+        assert_eq!(step, "check material: notes needs");
+        assert_eq!(
+            call.unwrap()["input"]["items"][0]["what"],
+            "<missing piece>"
+        );
+        state
+            .extra
+            .insert("needs".into(), json!({ "checked": { "rev": 1 } }));
+        assert_eq!(
+            next_move(&state, &built, None).0,
+            "notes set_plan, then build"
+        );
     }
 
     #[test]

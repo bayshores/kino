@@ -449,3 +449,141 @@ pub fn answer_words(need: &Value) -> String {
         }
     }
 }
+
+/// A need's why must have this many characters; a shorter tension keeps the placeholder.
+const WHY_LEAST: usize = 8;
+const BLANK_WHY: &str = "<what the video loses>";
+
+fn trimmed<'a>(entry: Option<&'a Value>, key: &str) -> &'a str {
+    entry.and_then(|e| e[key].as_str()).map_or("", str::trim)
+}
+
+/// The needs call the check-material step drafts from the picked treatment (the original's
+/// needsCall without its footage-search option, which the native app does not offer): footage of
+/// the pick's who, for its tension; a subject edit asks which clip shows its turn; with no pick
+/// or no who, every field is a placeholder.
+pub(crate) fn needs_call(treatments: Option<&Value>, subject: bool) -> Value {
+    let entry = treatments.and_then(crate::treatments::picked_entry);
+    let who = trimmed(entry, "who");
+    let tension = trimmed(entry, "tension");
+    let why = if tension.chars().count() >= WHY_LEAST {
+        tension
+    } else {
+        BLANK_WHY
+    };
+    let item = if who.is_empty() {
+        json!({
+            "what": "<missing piece>", "why": BLANK_WHY, "ask": "Do you have <it>?",
+            "options": [{ "do": "<what you can do with what exists>", "cost": "<what is lost>", "recommended": true }],
+        })
+    } else if subject {
+        let on_camera = if crate::order::viewer_who(who) {
+            "the subject"
+        } else {
+            who
+        };
+        let turn = trimmed(entry, "turn");
+        let cost = if turn.is_empty() {
+            format!("{on_camera} is never on screen")
+        } else {
+            "the turn is told, not shown".to_string()
+        };
+        let (what, ask) = if turn.is_empty() {
+            (
+                format!("footage of {on_camera}"),
+                format!("Which clip shows {on_camera}?"),
+            )
+        } else {
+            (
+                format!("a shot of {on_camera}: {turn}"),
+                format!("Which clip shows it: \"{}\"?", turn.replace('"', "'")),
+            )
+        };
+        json!({
+            "what": what, "why": why, "ask": ask,
+            "options": [
+                { "do": "<make it now from the clips you have: the shot that shows it, a freeze or push in on it, or the line it says>", "cost": cost, "recommended": true },
+                { "do": "tell it with what exists, no new footage", "cost": format!("{cost}; the clips you have carry the story") },
+            ],
+        })
+    } else {
+        json!({
+            "what": format!("footage of {who}"), "why": why,
+            "ask": format!("Do you have footage of {who}, even from a phone?"),
+            "options": [
+                { "do": "<make it now from the files you found: a screen recording (project record), type, or cut-outs of them>", "cost": format!("{who} is never on camera"), "recommended": true },
+                { "do": "tell it with what exists, no new footage", "cost": format!("{who} is never on camera; type and the files carry the story") },
+            ],
+        })
+    };
+    json!({ "tool": "notes", "input": { "action": "needs", "items": [item] } })
+}
+
+/// The check-material step of a briefed video (the original's "check material: notes needs"): the
+/// video has footage in a shown scene, its material was never checked and no `needs` waiver skips
+/// it. Speech without footage is not counted (the app keeps no transcripts), and the step that
+/// asks for a software video's real screen is not ported.
+pub(crate) fn material_step(
+    state: &AgentState,
+    doc: &kino_schema::Document,
+) -> Option<(String, Value)> {
+    let waived = doc
+        .check_waivers
+        .iter()
+        .flatten()
+        .any(|waiver| waiver.code == NEEDS_WAIVER);
+    let checked = state
+        .extra
+        .get("needs")
+        .is_some_and(|needs| crate::brief_save::truthy(&needs["checked"]));
+    if waived || checked {
+        return None;
+    }
+    let footage = doc.scenes.iter().filter(|s| !s.is_component).any(|scene| {
+        scene
+            .layers
+            .iter()
+            .any(|layer| layer.layer_type == kino_schema::LayerType::Video)
+    });
+    if !footage {
+        return None;
+    }
+    let subject = crate::order::is_subject_edit(state, doc);
+    let treatments = state.brief.as_ref().and_then(|b| b.get("treatments"));
+    Some((
+        "check material: notes needs".into(),
+        needs_call(treatments, subject),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_material_call_asks_for_the_picks_who_or_which_clip_shows_its_turn() {
+        let treatments = json!({
+            "picked": { "index": 0 },
+            "list": [{ "who": "Mia", "tension": "she never finishes a race", "turn": "she crosses the line" }],
+        });
+        let call = needs_call(Some(&treatments), false);
+        let item = &call["input"]["items"][0];
+        assert_eq!(item["what"], "footage of Mia");
+        assert_eq!(item["why"], "she never finishes a race");
+        assert_eq!(
+            item["options"][1]["cost"],
+            "Mia is never on camera; type and the files carry the story"
+        );
+        let item = &needs_call(Some(&treatments), true)["input"]["items"][0];
+        assert_eq!(item["what"], "a shot of Mia: she crosses the line");
+        assert_eq!(
+            item["ask"],
+            "Which clip shows it: \"she crosses the line\"?"
+        );
+        assert_eq!(item["options"][0]["cost"], "the turn is told, not shown");
+        assert_eq!(
+            needs_call(None, false)["input"]["items"][0]["what"],
+            "<missing piece>"
+        );
+    }
+}

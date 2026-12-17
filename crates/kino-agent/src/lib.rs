@@ -27,6 +27,7 @@ mod cutout_op;
 mod cutout_outline;
 mod cutout_pick;
 mod deck_variant;
+mod direction_lock;
 mod doc_ops;
 pub mod edit;
 mod footage_compose;
