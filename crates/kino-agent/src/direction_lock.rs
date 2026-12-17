@@ -323,6 +323,37 @@ pub(crate) fn lock_call(state: &AgentState, subject: bool, approve: bool) -> Val
     style_call(style)
 }
 
+/// Everything the lock still needs, in one list (lockNeeded's `left`): with the direction missing,
+/// the idea, its signature, the spine and the fonts the bible lacks; then always the person's
+/// approval or a waiver with a reason.
+pub(crate) fn lock_left(state: &AgentState) -> Vec<&'static str> {
+    let empty = Value::Null;
+    let brief = state.brief.as_ref().unwrap_or(&empty);
+    let style = &brief["style"];
+    let mut left = Vec::new();
+    if direction_lock(style, brief) == "missing" {
+        let no_idea = !truthy(first_set(&[
+            &style["idea"],
+            &brief["fields"]["idea"]["text"],
+            &brief["treatments"]["picked"],
+        ]));
+        if !has_text(&style["idea"]) && !has_text(&brief["fields"]["idea"]["text"]) {
+            left.push("idea");
+        }
+        if no_idea || !non_empty_list(&style["signatures"]) {
+            left.push("signature");
+        }
+        if !non_empty_list(&style["spine"]) {
+            left.push("spine");
+        }
+        if !non_empty_map(&style["fonts"]) {
+            left.push("fonts");
+        }
+    }
+    left.push("approval or waiver");
+    left
+}
+
 /// The lock step and its call when the video is past a rough first pass and its direction is not
 /// locked, else None.
 pub(crate) fn lock_needed(

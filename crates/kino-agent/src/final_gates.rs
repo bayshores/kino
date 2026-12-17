@@ -21,12 +21,14 @@ use serde_json::{Value, json};
 use crate::AgentService;
 use crate::stage_media::StageMedia;
 
-/// One open gate: its code, the words of the step and the call that clears it.
+/// One open gate: its code, the words of the step, the call that clears it, and what the check's
+/// counts line calls it (`named`, the original's gate.named; else its words).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Gate {
     pub code: &'static str,
     pub words: String,
     pub call: Option<Value>,
+    pub named: Option<String>,
 }
 
 fn gate(code: &'static str, words: impl Into<String>, call: Option<Value>) -> Gate {
@@ -34,6 +36,14 @@ fn gate(code: &'static str, words: impl Into<String>, call: Option<Value>) -> Ga
         code,
         words: words.into(),
         call,
+        named: None,
+    }
+}
+
+impl Gate {
+    fn named(mut self, named: impl Into<String>) -> Self {
+        self.named = Some(named.into());
+        self
     }
 }
 
@@ -85,6 +95,28 @@ pub(crate) fn final_gates(
     settings: &DashboardSettings,
     gathered: Option<&crate::check_facts::CheckFacts>,
 ) -> Result<Vec<Gate>, crate::AgentError> {
+    gates_of(
+        svc,
+        project_id,
+        revision,
+        doc,
+        (state, settings),
+        gathered,
+        true,
+    )
+}
+
+/// final_gates, without the check gate when `with_check` is false (the check's own counts line
+/// names its findings, and reads no report again for it).
+fn gates_of(
+    svc: &AgentService,
+    project_id: &str,
+    revision: u64,
+    doc: &Document,
+    (state, settings): (&AgentState, &DashboardSettings),
+    gathered: Option<&crate::check_facts::CheckFacts>,
+    with_check: bool,
+) -> Result<Vec<Gate>, crate::AgentError> {
     let whole = whole_scenes(doc);
     let mut gates: Vec<Gate> = Vec::new();
     let waiting = state
@@ -101,15 +133,20 @@ pub(crate) fn final_gates(
                 "notes",
                 json!({ "action": "answer", "id": id, "rev": round["rev"], "words": "<their reply, word for word>", "read_as": "approve" }),
             ),
-        ));
+        )
+        .named(format!("the person's answer to {id} (end your turn)")));
     }
     let layers = doc.scenes.iter().map(|scene| scene.layers.len()).sum();
     if let Some((_, lock)) = crate::direction_lock::lock_needed(state, Some(doc), layers) {
-        gates.push(gate(
-            "direction_needed",
-            "notes brief (lock the direction)",
-            Some(lock),
-        ));
+        let left = crate::direction_lock::lock_left(state);
+        gates.push(
+            gate(
+                "direction_needed",
+                "notes brief (lock the direction)",
+                Some(lock),
+            )
+            .named(format!("style bible: {}", left.join(", "))),
+        );
     }
     let needs_waived = whole
         .iter()
@@ -123,11 +160,14 @@ pub(crate) fn final_gates(
                 .collect();
             // The need's next call is written as text with placeholders: kept as that text.
             let next = crate::needs::need_next_call(first);
-            gates.push(gate(
-                "needs_open",
-                format!("notes needs ({})", ids.join(" ")),
-                Some(json!({ "tool": "notes", "text": next })),
-            ));
+            gates.push(
+                gate(
+                    "needs_open",
+                    format!("notes needs ({})", ids.join(" ")),
+                    Some(json!({ "tool": "notes", "text": next })),
+                )
+                .named(format!("needs answered ({})", ids.join(" "))),
+            );
         } else if !crate::needs::needs_checked(state)
             && crate::viewer::has_brief(state)
             && whole.iter().any(|scene| {
@@ -137,25 +177,35 @@ pub(crate) fn final_gates(
         {
             let subject = crate::order::is_subject_edit(state, doc);
             let treatments = state.brief.as_ref().and_then(|b| b.get("treatments"));
-            gates.push(gate(
-                "needs_unchecked",
-                "notes needs (check the material)",
-                Some(crate::needs::needs_call(treatments, subject)),
-            ));
+            gates.push(
+                gate(
+                    "needs_unchecked",
+                    "notes needs (check the material)",
+                    Some(crate::needs::needs_call(treatments, subject)),
+                )
+                .named("the material checked"),
+            );
         }
     }
     let waiting_kind = waiting.and_then(|round| round["kind"].as_str());
-    let stops: Vec<&str> = crate::order::open_stops(state, settings, doc)
+    let open: Vec<(&str, Option<&Value>)> = crate::order::open_stops(state, settings, doc)
         .into_iter()
-        .map(|(kind, _)| kind)
-        .filter(|kind| Some(*kind) != waiting_kind)
+        .filter(|(kind, _)| Some(*kind) != waiting_kind)
         .collect();
+    let stops: Vec<&str> = open.iter().map(|(kind, _)| *kind).collect();
     if let Some(first) = stops.first() {
-        gates.push(gate(
-            "stops_open",
-            format!("notes checkpoint {}", stops.join(", ")),
-            call("notes", json!({ "action": "checkpoint", "id": first })),
-        ));
+        let words: Vec<String> = open
+            .iter()
+            .map(|(kind, round)| crate::order::open_words(kind, *round))
+            .collect();
+        gates.push(
+            gate(
+                "stops_open",
+                format!("notes checkpoint {}", stops.join(", ")),
+                call("notes", json!({ "action": "checkpoint", "id": first })),
+            )
+            .named(format!("stop {}", words.join(", "))),
+        );
     }
     let offered = whole
         .iter()
@@ -171,6 +221,51 @@ pub(crate) fn final_gates(
             call("look", input),
         ));
     }
+    if with_check {
+        check_gate(svc, project_id, revision, doc, state, gathered, &mut gates)?;
+    }
+    let references_waived = whole
+        .iter()
+        .all(|scene| waived(doc, crate::references::REFERENCE_WAIVER, scene));
+    if !whole.is_empty()
+        && !references_waived
+        && crate::references::saved_refs(state).saved.is_empty()
+        && whole
+            .iter()
+            .any(|scene| scene.duration >= crate::references::REFERENCE_SKIP_UNDER)
+    {
+        let search = crate::order::reference_searches(state, &crate::order::song_title(state))
+            .map_or_else(|| "<an edit like yours>".to_string(), |found| found.search);
+        gates.push(
+            gate(
+                "reference_needed",
+                format!(
+                    "library inspire (save {}; the final render runs look versus)",
+                    crate::references::REFERENCES_WANTED
+                ),
+                call("library", json!({ "topic": "inspire", "search": search })),
+            )
+            .named(format!(
+                "{} saved reference edits",
+                crate::references::REFERENCES_WANTED
+            )),
+        );
+    }
+    Ok(gates)
+}
+
+/// The check gate: the open findings that block a final render, from the full check this
+/// revision kept, else the data rules.
+fn check_gate(
+    svc: &AgentService,
+    project_id: &str,
+    revision: u64,
+    doc: &Document,
+    state: &AgentState,
+    gathered: Option<&crate::check_facts::CheckFacts>,
+    gates: &mut Vec<Gate>,
+) -> Result<(), crate::AgentError> {
+    let whole = whole_scenes(doc);
     let real = crate::critique::real_edit(state, doc);
     let own;
     let facts = match gathered {
@@ -208,28 +303,80 @@ pub(crate) fn final_gates(
             call("check", json!({ "fix": "auto" })),
         ));
     }
-    let references_waived = whole
+    Ok(())
+}
+
+/// A gate's call in a few words (shortCall): the tool, then its action, mode, topic or first
+/// op, then a checkpoint's id: "notes checkpoint rough", "library inspire".
+fn short_call(call: &Value) -> String {
+    let tool = call["tool"].as_str().unwrap_or("");
+    let input = &call["input"];
+    let mut parts = vec![tool.to_string()];
+    let what = ["action", "mode", "topic"]
         .iter()
-        .all(|scene| waived(doc, crate::references::REFERENCE_WAIVER, scene));
-    if !whole.is_empty()
-        && !references_waived
-        && crate::references::saved_refs(state).saved.is_empty()
-        && whole
-            .iter()
-            .any(|scene| scene.duration >= crate::references::REFERENCE_SKIP_UNDER)
+        .find_map(|key| input[*key].as_str().map(str::to_string))
+        .or_else(|| input["ops"][0]["op"].as_str().map(str::to_string))
+        // A call kept as its text (a need's): its action from the text.
+        .or_else(|| {
+            let text = call["text"].as_str()?;
+            let at = text.find("action:\"")? + "action:\"".len();
+            text[at..].split('"').next().map(str::to_string)
+        });
+    parts.extend(what.filter(|word| !word.is_empty()));
+    if input["action"] == "checkpoint"
+        && let Some(id) = input["id"].as_str()
     {
-        let search = crate::order::reference_searches(state, &crate::order::song_title(state))
-            .map_or_else(|| "<an edit like yours>".to_string(), |found| found.search);
-        gates.push(gate(
-            "reference_needed",
-            format!(
-                "library inspire (save {}; the final render runs look versus)",
-                crate::references::REFERENCES_WANTED
-            ),
-            call("library", json!({ "topic": "inspire", "search": search })),
-        ));
+        parts.push(id.to_string());
     }
-    Ok(gates)
+    parts.retain(|part| !part.is_empty());
+    parts.join(" ")
+}
+
+/// The check's counts line extra (finalNeedsNote): every open gate but the check (its findings
+/// are counted) and the critic round (offered once), each by name with the tool that clears it:
+/// "a final render also needs: stop board (notes checkpoint board), 3 saved reference edits
+/// (library inspire)", or "" when nothing is missing.
+pub(crate) fn final_needs_note(
+    svc: &AgentService,
+    project_id: &str,
+    revision: u64,
+    doc: &Document,
+    (state, settings): (&AgentState, &DashboardSettings),
+) -> String {
+    let Ok(gates) = gates_of(
+        svc,
+        project_id,
+        revision,
+        doc,
+        (state, settings),
+        None,
+        false,
+    ) else {
+        return String::new();
+    };
+    let items: Vec<String> = gates
+        .iter()
+        .filter(|gate| !matches!(gate.code, "check_failed" | "critique_needed"))
+        .map(|gate| {
+            let name = gate.named.as_deref().unwrap_or(&gate.words);
+            match &gate.call {
+                Some(call) => format!("{name} ({})", short_call(call)),
+                None => name.to_string(),
+            }
+        })
+        .collect();
+    if items.is_empty() {
+        return String::new();
+    }
+    let more = if items.len() > 4 {
+        format!(", +{}", items.len() - 4)
+    } else {
+        String::new()
+    };
+    format!(
+        "a final render also needs: {}{more}",
+        items[..items.len().min(4)].join(", ")
+    )
 }
 
 /// A gate's call as the agent types it: `notes {"action":"answer",...}`.
@@ -357,14 +504,7 @@ pub(crate) fn with_open_gates(
         } else {
             format!("clear {code}")
         };
-        gates.insert(
-            0,
-            Gate {
-                code: "refused",
-                words,
-                call: None,
-            },
-        );
+        gates.insert(0, gate("refused", words, None));
     }
     let message = format!(
         "{} {}.",

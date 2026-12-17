@@ -1756,6 +1756,7 @@ pub fn run_quality(
         taste_notes: taste,
         final_render_blocked: blocked,
         stale_waivers: stale,
+        techniques: crate::techniques::technique_counts(&crate::techniques::techniques_used(view)),
         ms: started.elapsed().as_millis() as u64,
     }
 }

@@ -745,6 +745,9 @@ pub struct CheckReport {
     pub taste_notes: String,
     pub final_render_blocked: bool,
     pub stale_waivers: Vec<CheckWaiver>,
+    /// Each technique tag the scene uses with its count, most used first (`techniqueCounts`).
+    #[serde(default)]
+    pub techniques: Vec<(String, usize)>,
     pub ms: u64,
 }
 

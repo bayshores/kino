@@ -434,8 +434,13 @@ How to read it:
   `listen:false` is what it always does (saved measures only); `listen:true` says it measured nothing.
   Evidence: `check_names_kino_own_fonts_once_a_measured_reference_is_saved`,
   `check_auto_fix_keeps_a_fix_that_removes_its_finding` and the agent-state test in
-  `crates/kino-agent/src/lib.rs`. Gap: no repeated-check, stale-waiver, deck, techniques, returns, mix
-  or cue lines; the final gate still words its blockers its own way; `listen:true` decodes nothing.
+  `crates/kino-agent/src/lib.rs`. Also the original's `a final render also needs: ...` on the
+  counts line, waiver notes (over 5 of a rule, crop-rule false positives), the stale waivers line on a
+  whole check, `techniques: ... · style:`, the `returns:` line (`returns.rs`), the early `next:` after
+  the first findings, and a repeated same check at the same revision within 15 minutes answering in
+  one line: `check_names_what_a_final_needs_its_waivers_techniques_returns_and_a_repeat`. Gap: no
+  deck unused, applied mix, gap and strip, made, variety, cue or mix and limiter lines; the returns
+  line has no picture likeness; the final needs note leaves out the bible font gap.
 - **Effects by name**: Verified. `library {topic:"effects"}` lists the whole catalog in one small answer by group; with `name` it gives the effect's fields, ranges and defaults (plain words such as "depth of field" reach focus-band, a misspelling gets close names); saved text effects are `library {topic:"text-effects"}`. Evidence: `backend/agent-answers.test.mjs`, `backend/agent-reach-workspace.test.mjs`.
 - **Look words reach a maker**: Verified. Search maps vignette, edges, rim, streak, depth of field, grain, neon, scrawl, brush, typed and highlight to the effect, move or font help that makes them; letterbox bars and lightning say they are built from shapes. Evidence: `backend/agent-answers.test.mjs`, `backend/agent-inspire.test.mjs`.
 - **Font class and script search**: Verified. `library {topic:"fonts", search:"brush"}` (also marker, handwritten, scrawl, stencil, slab, blackletter, a script such as japanese) answers from catalog categories, subsets and name parts, alone or combined. Evidence: `backend/agent-fonts.test.mjs`.

@@ -11,7 +11,7 @@ use kino_quality::{
     check_scene, create_check_view, fix_ops_for,
 };
 use kino_render_gpu::GpuFrameProvider;
-use kino_schema::{Document, Scene};
+use kino_schema::{CheckWaiver, Document, Scene};
 use kino_store::UpdateProjectOptions;
 use kino_text::FontRegistry;
 use serde_json::{Value, json};
@@ -1029,8 +1029,20 @@ pub async fn handle_check(
         .as_deref()
         .map(|sid| format!(" · {} only", ref_name(sid, &codes)))
         .unwrap_or_default();
+    // What a final render needs beyond the counted findings (finalNeedsNote), on a whole check.
+    let final_note = if target_scene_id.is_none() && crate::final_gates::has_layers(&doc) {
+        let settings = svc.dashboard_state().settings();
+        crate::final_gates::final_needs_note(svc, &project_id, rev, &doc, (&state, &settings))
+    } else {
+        String::new()
+    };
+    let final_note = if final_note.is_empty() {
+        final_note
+    } else {
+        format!(" · {final_note}")
+    };
     let mut lines = vec![format!(
-        "rev {rev} · {total_errors} err · {total_warns} warn{}{}{}{scene_only}{} · {} ms",
+        "rev {rev} · {total_errors} err · {total_warns} warn{}{}{}{final_note}{scene_only}{} · {} ms",
         if stops.is_empty() {
             String::new()
         } else {
@@ -1051,6 +1063,31 @@ pub async fn handle_check(
     )];
     if let Some(note) = &pixel_note {
         lines.push(format!("note: {note}"));
+    }
+    // A rule waived over and over is likely kino's mistake, not taste; a waiver nothing is left to
+    // waive is stale. Right after the counts, so an agent that reads the first lines sees them.
+    let stale = if listen && target_scene_id.is_none() && rule_filter.is_none() {
+        stale_everywhere(&reports)
+    } else {
+        Vec::new()
+    };
+    let live: Vec<&CheckWaiver> = doc
+        .check_waivers
+        .iter()
+        .flatten()
+        .filter(|waiver| !stale.iter().any(|old| same_waiver(old, waiver)))
+        .collect();
+    for note in waiver_notes(&live) {
+        lines.push(format!("note: {note}"));
+    }
+    if let Some(line) = stale_waiver_line(&stale, |id| {
+        if id == "*" {
+            "*".to_string()
+        } else {
+            ref_name(id, &codes)
+        }
+    }) {
+        lines.push(line);
     }
     if auto_fix {
         lines.push(if fixed.is_empty() {
@@ -1099,6 +1136,7 @@ pub async fn handle_check(
     let room = FIRST_LINES.saturating_sub(lines.len() + summary.len() + 1);
     let before_summary = error_count.min(room.max(1));
     lines.extend(finding_lines.iter().take(before_summary).cloned());
+    let early_at = lines.len() + summary.len();
     lines.extend(summary);
     lines.extend(finding_lines.iter().skip(before_summary).cloned());
     if more > 0 {
@@ -1130,6 +1168,25 @@ pub async fn handle_check(
     }
     for line in &fixed {
         lines.push(format!("  fixed {line}"));
+    }
+    // What the video uses, and whose style the style rules follow.
+    let techniques = merged_techniques(&reports);
+    let spec = state
+        .brief
+        .as_ref()
+        .is_some_and(|brief| crate::brief_save::truthy(&brief["style"]));
+    lines.push(format!(
+        "techniques: {} · style: {}",
+        kino_quality::techniques_line(&techniques, 8),
+        if spec { "spec" } else { "kino default" }
+    ));
+    // What comes back in the checked (or main) scene: a fact beside techniques, never a finding.
+    let returns_scene = match target_scene_id.as_deref() {
+        Some(sid) => doc.scenes.iter().find(|scene| scene.id == sid),
+        None => check_facts::video_scene(&doc),
+    };
+    if let Some(scene) = returns_scene {
+        lines.push(crate::returns::scene_returns_line(scene, &doc.scenes));
     }
     let mut notes: Vec<&String> = Vec::new();
     for note in reports.iter().flat_map(|r| r.notes.iter()) {
@@ -1164,7 +1221,7 @@ pub async fn handle_check(
         .map(|e| format_finding(e, &codes))
         .collect();
 
-    let mut data = json!({
+    let data = json!({
         "project": doc.id,
         "rev": rev,
         "scope": scope,
@@ -1181,7 +1238,34 @@ pub async fn handle_check(
         "findings": compact_findings,
         "totalFindings": all_findings.len(),
         "note": pixel_note,
+        "techniques": techniques
+            .iter()
+            .map(|(tag, count)| (tag.clone(), json!(count)))
+            .collect::<serde_json::Map<String, Value>>(),
     });
+
+    // The same check again from the same agent session, on the same revision, with the same
+    // findings, within 15 minutes: one line instead of the findings again.
+    let repeat = if applied_fixes > 0 || by_you || auto_fix || rules_asked {
+        None
+    } else {
+        repeated_check(&project_id, input, rev, &lines, caller)
+    };
+    let (text, mut data) = match repeat {
+        Some(line) => (
+            format!("{}\n{line}", lines[0]),
+            json!({ "rev": rev, "errors": total_errors, "warnings": total_warns, "unchanged": true }),
+        ),
+        None => {
+            // An answer of 8 lines or more carries the short next line right after what decides
+            // it (the original's early next), so an agent that reads the first lines still sees
+            // it. The CLI writes its own on line 2.
+            if lines.len() >= FIRST_LINES && caller.client.as_deref() != Some("cli") {
+                lines.insert(early_at.min(lines.len()), format!("next: {next}"));
+            }
+            (lines.join("\n"), data)
+        }
+    };
 
     // A full check by the agent (every scene and rule, pixels not turned off; the original's
     // `!scene && !rules && options.pixels`) is what a stop shows and what makes a video built: it
@@ -1191,7 +1275,159 @@ pub async fn handle_check(
     if full && (caller.channel != "desktop" || caller.approved.is_some()) {
         data[CHECKED_KEY] = checked_record(rev, total_errors, total_warns, &all_findings, caller);
     }
-    Ok(ToolResponse::ok(data, lines.join("\n")).with_next(next))
+    Ok(ToolResponse::ok(data, text).with_next(next))
+}
+
+/// The waivers no rule used in any checked scene (each scene's report judges its own).
+fn stale_everywhere(reports: &[CheckReport]) -> Vec<CheckWaiver> {
+    let Some((first, rest)) = reports.split_first() else {
+        return Vec::new();
+    };
+    first
+        .stale_waivers
+        .iter()
+        .filter(|waiver| {
+            rest.iter()
+                .all(|report| report.stale_waivers.iter().any(|w| same_waiver(w, waiver)))
+        })
+        .cloned()
+        .collect()
+}
+
+fn same_waiver(a: &CheckWaiver, b: &CheckWaiver) -> bool {
+    a.code == b.code && a.target == b.target && a.reason == b.reason
+}
+
+/// More waivers of one rule than this in a project make a note (WAIVER_LIMIT).
+const WAIVER_LIMIT: usize = 5;
+/// The crop rules: each waiver keeps a crop kino cannot see into (CROP_WAIVERS).
+const CROP_WAIVERS: [&str; 3] = ["narrow_window", "head_cut_off", "crop_no_subject"];
+
+/// A note for each rule waived more than WAIVER_LIMIT times here (waiverNotes), in the order the
+/// rules are first waived.
+fn waiver_notes(waivers: &[&CheckWaiver]) -> Vec<String> {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for waiver in waivers.iter().filter(|waiver| !waiver.code.is_empty()) {
+        match counts.iter_mut().find(|(code, _)| *code == waiver.code) {
+            Some(entry) => entry.1 += 1,
+            None => counts.push((&waiver.code, 1)),
+        }
+    }
+    counts
+        .into_iter()
+        .filter(|(_, count)| *count > WAIVER_LIMIT)
+        .map(|(code, count)| if CROP_WAIVERS.contains(&code) {
+            format!("{code} is waived {count} times here: each keeps a crop kino cannot see into; a mark after look {{mode:\"source\"}} clears it, and every stop shows the count.")
+        } else {
+            format!("{code} is waived {count} times here: likely a kino false positive, not taste. Tell the kino maintainers what it flagged and why it was right.")
+        })
+        .collect()
+}
+
+/// "stale waivers (nothing left to waive): ... Drop each: edit unwaive_check {...}." (staleWaiverLine)
+fn stale_waiver_line(stale: &[CheckWaiver], name_of: impl Fn(&str) -> String) -> Option<String> {
+    let first = stale.first()?;
+    let named: Vec<String> = stale
+        .iter()
+        .map(|waiver| format!("{} {}", waiver.code, name_of(&waiver.target)))
+        .collect();
+    let more = if named.len() > 4 {
+        format!(" +{}", named.len() - 4)
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "stale waivers (nothing left to waive): {}{more}. Drop each: edit unwaive_check {{code:\"{}\", target:\"{}\"}}.",
+        named[..named.len().min(4)].join(", "),
+        first.code,
+        name_of(&first.target)
+    ))
+}
+
+/// Each technique tag over every checked scene, most used first, then by tag.
+fn merged_techniques(reports: &[CheckReport]) -> Vec<(String, usize)> {
+    let mut merged: Vec<(String, usize)> = Vec::new();
+    for (tag, count) in reports.iter().flat_map(|report| report.techniques.iter()) {
+        match merged.iter_mut().find(|(seen, _)| seen == tag) {
+            Some(entry) => entry.1 += count,
+            None => merged.push((tag.clone(), *count)),
+        }
+    }
+    merged.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    merged
+}
+
+/// A repeated check within this long answers in one line.
+const REPEAT_CHECK: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// The last check per project, client and session: (ask, rev, body, since).
+type LastCheck = (String, u64, String, std::time::Instant);
+static LAST_CHECKS: std::sync::Mutex<Vec<(String, LastCheck)>> = std::sync::Mutex::new(Vec::new());
+const LAST_CHECKS_MAX: usize = 200;
+
+/// repeatedCheck: the same ask (without why and next) from the same client and session, on the
+/// same revision, with the same answer (its time left out), within 15 minutes of the first such
+/// check, answers "Unchanged since ...". CLI calls always answer in full.
+fn repeated_check(
+    project_id: &str,
+    input: &Value,
+    rev: u64,
+    lines: &[String],
+    caller: &CallerContext,
+) -> Option<String> {
+    if caller.client.as_deref() == Some("cli") {
+        return None;
+    }
+    let key = format!(
+        "{project_id}|{}|{}",
+        caller.client.as_deref().unwrap_or(""),
+        caller.session_id.as_deref().unwrap_or("")
+    );
+    let mut asked = input.clone();
+    if let Some(map) = asked.as_object_mut() {
+        map.remove("why");
+        map.remove("next");
+    }
+    let ask = asked.to_string();
+    let head = lines.first().map(String::as_str).unwrap_or("");
+    let head = match head.rfind(" · ") {
+        Some(at) if head[at + " · ".len()..].ends_with(" ms") => &head[..at],
+        _ => head,
+    };
+    let body = std::iter::once(head)
+        .chain(
+            lines
+                .iter()
+                .skip(1)
+                .map(String::as_str)
+                .filter(|line| !line.starts_with("Rules")),
+        )
+        .collect::<Vec<_>>()
+        .join("\n");
+    let now = std::time::Instant::now();
+    let mut kept = LAST_CHECKS.lock().ok()?;
+    let last = kept
+        .iter()
+        .position(|(seen, _)| *seen == key)
+        .map(|at| kept.remove(at).1);
+    let same = last
+        .as_ref()
+        .is_some_and(|(a, r, b, _)| *a == ask && *r == rev && *b == body);
+    let since = match &last {
+        Some((_, _, _, at)) if same => *at,
+        _ => now,
+    };
+    kept.push((key, (ask, rev, body, since)));
+    if kept.len() > LAST_CHECKS_MAX {
+        kept.remove(0);
+    }
+    let elapsed = now.duration_since(since);
+    if !same || elapsed > REPEAT_CHECK {
+        return None;
+    }
+    Some(format!(
+        "Unchanged since your same check {} s ago at this rev: the same findings. check {{rules:true}} lists them again.",
+        (elapsed.as_secs_f64().round() as u64).max(1)
+    ))
 }
 
 /// The data key that carries a full check's record to the call's bookkeeping write, which takes

@@ -82,6 +82,7 @@ pub mod references;
 pub mod refs;
 pub mod render;
 pub mod render_checks;
+mod returns;
 mod review;
 mod scene_ops;
 mod script_frames;
@@ -7013,6 +7014,88 @@ done
             .await
             .expect("brief");
         assert!(check_rules(&svc, &pid).await.contains(&"assertions".into()));
+    }
+
+    #[tokio::test]
+    async fn check_names_what_a_final_needs_its_waivers_techniques_returns_and_a_repeat() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("check-lines");
+        let svc = ws.service();
+        let mut doc = create_document();
+        doc.scenes[0].duration = 5.0;
+        for (name, start) in [("Clip 1", 0.0), ("Clip 2", 3.0)] {
+            let mut clip = kino_schema::create_layer(kino_schema::LayerType::Video);
+            clip.name = name.to_string();
+            clip.src = "/api/media/clip.mp4".to_string();
+            clip.media_start = start;
+            clip.media_duration = 2.0;
+            doc.scenes[0].layers.push(clip);
+        }
+        // Six waivers of one rule that waive nothing: stale on a whole check, a note on a scene's.
+        doc.check_waivers = Some(
+            ["*", "x1", "x2", "x3", "x4", "x5"]
+                .iter()
+                .map(|target| kino_schema::CheckWaiver {
+                    code: "linear_motion".to_string(),
+                    target: target.to_string(),
+                    reason: "test".to_string(),
+                    detail: None,
+                    extra: Default::default(),
+                })
+                .collect(),
+        );
+        let created = svc.store().create_project(doc, None).await.expect("create");
+        let (pid, scene) = (created.document.id, created.document.scenes[0].id.clone());
+        svc.agent_state()
+            .update(&pid, |state| {
+                state
+                    .stops
+                    .push(json!({ "id": "C1", "kind": "rough", "status": "waiting", "rev": 1 }));
+            })
+            .await
+            .expect("stop");
+        let check = |input: Value| {
+            let svc = &svc;
+            async move {
+                svc.call(ToolVerb::Check, input, CallerContext::for_channel("test"))
+                    .await
+                    .expect("check")
+                    .text
+            }
+        };
+        let whole = json!({ "project": pid, "pixels": false });
+        let text = check(whole.clone()).await;
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[0].contains(" · a final render also needs: the person's answer to C1 (end your turn) (notes answer), 2 saved reference edits (library inspire) · "),
+            "{text}"
+        );
+        assert!(text.contains("\nstale waivers (nothing left to waive): linear_motion *, linear_motion x1, linear_motion x2, linear_motion x3 +2. Drop each: edit unwaive_check {code:\"linear_motion\", target:\"*\"}.\n"), "{text}");
+        assert!(!text.contains("is waived 6 times"), "{text}");
+        assert!(text.contains("\ntechniques: "), "{text}");
+        assert!(
+            text.contains("\nreturns: shot Clip 1 (file 0s) at 0 3 ×2 · first 1 s and last frame share: shot Clip 1 (file 0s)\n"),
+            "{text}"
+        );
+        if lines.len() > 8 {
+            assert!(
+                lines[1..8].iter().any(|line| line.starts_with("next: ")),
+                "{text}"
+            );
+        }
+        // The same check again: one line instead of the findings.
+        let again = check(whole).await;
+        assert!(
+            again
+                .lines()
+                .nth(1)
+                .is_some_and(|line| line.starts_with("Unchanged since your same check ")),
+            "{again}"
+        );
+        // A scene's check judges no waiver stale: the six count, and the note says so.
+        let one = check(json!({ "project": pid, "scene": scene, "pixels": false })).await;
+        assert!(one.contains("\nnote: linear_motion is waived 6 times here: likely a kino false positive, not taste."), "{one}");
+        assert!(!one.contains("a final render also needs"), "{one}");
     }
 
     #[tokio::test]
