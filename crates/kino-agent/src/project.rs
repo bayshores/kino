@@ -628,6 +628,36 @@ async fn import_media(
         return Err(AgentError::NotFound(format!("Project \"{id}\" not found.")));
     }
     let name = input.get("name").and_then(Value::as_str);
+    // An import over the person's size limit needs their approval (D3).
+    let size = fs::metadata(file).map(|m| m.len()).unwrap_or(0);
+    let megabytes = svc.dashboard_state().settings().limits.import_megabytes;
+    if let Some(id) = &project_id
+        && size > megabytes * 1024 * 1024
+    {
+        let shown: String = name
+            .or_else(|| Path::new(file).file_name().and_then(|n| n.to_str()))
+            .unwrap_or("a file")
+            .chars()
+            .take(80)
+            .collect();
+        let summary = format!(
+            "importing {shown} ({} MB, over {megabytes} MB)",
+            (size as f64 / 1024.0 / 1024.0).round()
+        );
+        if let Some(waiting) = crate::approvals::approval_for(
+            svc,
+            caller,
+            vec![crate::approvals::ask("large-import", summary, None)],
+            Some(id),
+            crate::types::ToolVerb::Project,
+            input,
+            None,
+        )
+        .await?
+        {
+            return Ok(waiting);
+        }
+    }
     let made = import_for_project(svc, Path::new(file), name, project_id.clone()).await?;
     let event = json!({
         "type": "media_imported",

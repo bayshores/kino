@@ -644,6 +644,58 @@ pub async fn handle_edit(
         block_notes.insert(0, note);
     }
 
+    // Removing a scene (delete_scene, or bulk_create deleteMissing) needs the person's approval
+    // (D3). The approval keeps the scene ids, so an allowed edit that would then remove another
+    // scene asks again.
+    let removed: Vec<&kino_schema::Scene> = entry
+        .document
+        .scenes
+        .iter()
+        .filter(|scene| !working_doc.scenes.iter().any(|kept| kept.id == scene.id))
+        .collect();
+    if !dry_run && !removed.is_empty() {
+        let names: Vec<String> = removed
+            .iter()
+            .map(|scene| {
+                format!(
+                    "{} ('{}')",
+                    crate::refs::ref_name(&scene.id, &base_codes),
+                    scene.name
+                )
+            })
+            .collect();
+        let more = names.len().saturating_sub(8);
+        let summary = format!(
+            "deleting {} scene{} in {project_id}: {}{}",
+            removed.len(),
+            if removed.len() == 1 { "" } else { "s" },
+            names.iter().take(8).cloned().collect::<Vec<_>>().join(", "),
+            if more > 0 {
+                format!(", and {more} more")
+            } else {
+                String::new()
+            }
+        );
+        let targets = removed.iter().map(|scene| scene.id.clone()).collect();
+        if let Some(waiting) = crate::approvals::approval_for(
+            svc,
+            caller,
+            vec![crate::approvals::ask(
+                "delete-scene",
+                summary,
+                Some(targets),
+            )],
+            Some(&project_id),
+            crate::types::ToolVerb::Edit,
+            &effective_input,
+            None,
+        )
+        .await?
+        {
+            return Ok(waiting);
+        }
+    }
+
     // 3. Dry-run returns preview diff without writing store.json or agent_state.
     if dry_run {
         let preview_codes = assign_codes(&base_codes, &working_doc, &translated.reserved_codes);

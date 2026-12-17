@@ -1272,6 +1272,89 @@ done
                 .expect("approve")
             }
         };
+        // Removing a scene waits for the person; allowed, the edit runs as sent.
+        let added = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [{ "op": "add_scene", "name": "Outro" }] }),
+                caller.clone(),
+            )
+            .await
+            .expect("add scene");
+        assert!(added.ok, "{}", added.text);
+        let doomed = json!({ "project": pid, "ops": [{ "op": "delete_scene", "scene": "Outro" }] });
+        let asked = svc
+            .call(ToolVerb::Edit, doomed, agent.clone())
+            .await
+            .expect("delete scene");
+        assert_eq!(
+            asked.data["status"],
+            json!("awaiting_approval"),
+            "{}",
+            asked.text
+        );
+        assert!(
+            asked.data["summary"]
+                .as_str()
+                .expect("summary")
+                .contains("'Outro'")
+        );
+        approve(asked.data["id"].as_str().expect("id").to_string()).await;
+        let after = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .expect("read")
+            .expect("project");
+        assert!(
+            !after
+                .document
+                .scenes
+                .iter()
+                .any(|scene| scene.name == "Outro")
+        );
+        // A render over a file that is there, and an import over the size limit, wait too.
+        let taken = ws.dir.join("taken.png");
+        std::fs::write(&taken, b"old").expect("taken");
+        let asked = svc
+            .call(
+                ToolVerb::Render,
+                json!({ "project": pid, "format": "png", "out": taken }),
+                agent.clone(),
+            )
+            .await
+            .expect("overwrite");
+        assert_eq!(
+            asked.data["status"],
+            json!("awaiting_approval"),
+            "{}",
+            asked.text
+        );
+        let mut settings = svc.dashboard_state().settings();
+        settings.limits.import_megabytes = 1;
+        svc.dashboard_state()
+            .replace_settings(settings)
+            .await
+            .expect("limits");
+        let big = ws.dir.join("big.mp4");
+        std::fs::write(&big, vec![0u8; 2 * 1024 * 1024]).expect("big");
+        let asked = svc
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "import", "id": pid, "path": big }),
+                agent.clone(),
+            )
+            .await
+            .expect("import");
+        assert!(
+            asked.data["summary"]
+                .as_str()
+                .expect("summary")
+                .contains("2 MB, over 1 MB"),
+            "{}",
+            asked.text
+        );
+
         // A share link waits too; once allowed, the app holds its URL and the agent never sees it.
         std::fs::write(
             svc.config().data_dir.join("runtime.json"),

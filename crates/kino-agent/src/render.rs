@@ -414,6 +414,63 @@ async fn action_queue(
         };
     }
 
+    // The person's approval (D3): a final render over the frame limit, or one over a file.
+    let mut asks = Vec::new();
+    if quality_tier == RenderQualityTier::Final {
+        let fps = options.fps.unwrap_or(30.0).max(1.0);
+        let shown = match (options.from_secs, options.to_secs) {
+            (from, Some(to)) => to - from.unwrap_or(0.0),
+            (Some(from), None) => scene.duration - from,
+            (None, None) => scene.duration,
+        };
+        let mut seconds = options.duration.unwrap_or(shown).max(0.0);
+        if options.playback_direction == PlaybackDirection::PingPong {
+            seconds *= 2.0;
+        }
+        let frames = if format.is_still() {
+            1
+        } else {
+            (seconds * fps).ceil() as u64
+        };
+        let limit = svc.dashboard_state().settings().limits.final_render_frames;
+        if frames > limit {
+            let mut final_ask = crate::approvals::ask(
+                "final-render",
+                format!(
+                    "a final {format_label} of {} at rev {rev} ({frames} frames, over {limit})",
+                    scene.name
+                ),
+                None,
+            );
+            final_ask.spec = Some(json!({
+                "seconds": (frames as f64 / fps * 100.0).round() / 100.0, "frames": frames, "fps": fps,
+                "format": format_label, "width": scene.width, "height": scene.height, "scenes": 1,
+            }));
+            asks.push(final_ask);
+        }
+    }
+    if output_path.exists() {
+        asks.push(crate::approvals::ask(
+            "overwrite-export",
+            format!("overwriting {} with rev {rev}", output_path.display()),
+            None,
+        ));
+    }
+    if !asks.is_empty()
+        && let Some(waiting) = crate::approvals::approval_for(
+            svc,
+            caller,
+            asks,
+            Some(&project_id),
+            crate::types::ToolVerb::Render,
+            input,
+            Some(rev),
+        )
+        .await?
+    {
+        return Ok(waiting);
+    }
+
     // Compute ETA estimate from recent finished samples.
     let est_w = if preview_fast {
         640
