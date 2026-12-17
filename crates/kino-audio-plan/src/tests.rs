@@ -868,6 +868,36 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
         peaks::describe_mix_peaks(&mix, 1, "; all of them: look", "mix"),
         "mix: -12 LUFS, true peak +2.5 dBTP with render loudness \"off\"; the limiter (ceiling -1 dBFS) works at 2 places, worst 1: 1 s +2.5 dBTP, 3.5 dB over x0.66 (xN: multiply the volumes playing there by N to clear it); all of them: look"
     );
+    // "auto" following the saved references says why after its target (describeMixPeaks); its own
+    // lead's why is left out.
+    let auto = |target: &str| peaks::AutoGain {
+        target: target.into(),
+        target_lufs: -10.6,
+        gain_db: 1.4,
+        held: false,
+        places: 0,
+        worst: None,
+        fitted: None,
+        why: Some("median of 2 saved references (r2 -12.25, r1 -9)".into()),
+    };
+    let quiet = peaks::MixPeaks {
+        places: Vec::new(),
+        auto: Some(auto("references")),
+        ..mix.clone()
+    };
+    assert!(
+        peaks::describe_mix_peaks(&quiet, 3, "", "mix").ends_with(
+            "never works; loudness \"auto\" (the render default, target -10.6 references: median of 2 saved references (r2 -12.25, r1 -9)) adds +1.4 dB first, then the limiter never works"
+        )
+    );
+    let own = peaks::MixPeaks {
+        auto: Some(auto("music")),
+        ..quiet
+    };
+    assert!(
+        peaks::describe_mix_peaks(&own, 3, "", "mix")
+            .contains("(the render default, target -10.6 music) adds")
+    );
     // place_sounds' receipt clause for one effect (roomLine).
     let entry = RoomEntry {
         layer: "sfx-hit-1".into(),

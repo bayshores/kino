@@ -1381,6 +1381,14 @@ pub async fn handle_check(
         let later = crate::ref_heard::Later::of(svc, listen);
         crate::ref_heard::measure_later(&svc.config().data_dir, &state, &later);
     }
+    // The saved references' loudness, which the "mix:" line's "auto" follows as a render does:
+    // read from the state already read, once, and only when a mix is measured.
+    let mix_refs = std::sync::OnceLock::new();
+    let refs_of = || {
+        mix_refs
+            .get_or_init(|| crate::references::saved_loudness(&svc.config().data_dir, &state))
+            .as_slice()
+    };
     let mut facts = check_facts::gather(svc, &project_id, &doc, &state, Some(&fonts)); // A settled brief has a deck by the time the video is checked (deck_unused counts it), and a
     // picked deck variant's deck becomes the project's (service-check.mjs deckFor). A new deal is
     // saved in the call's one bookkeeping write (service.rs).
@@ -1548,7 +1556,7 @@ pub async fn handle_check(
             None
         };
         if let Some(scene) = &mix_scene {
-            mix_before = crate::mix_peaks::mix_peaks_of(svc, scene, true).await;
+            mix_before = crate::mix_peaks::mix_peaks_of(svc, scene, true, refs_of()).await;
         }
         if let (Some(scene), Some(before)) = (&mix_scene, mix_before.as_deref())
             && !before.places.is_empty()
@@ -1660,7 +1668,8 @@ pub async fn handle_check(
                 .and_then(|scene| doc.scenes.iter().find(|item| item.id == scene.id));
             if let (Some(trimmed), Some(before), Some(scene)) =
                 (&mix_trimmed, mix_before.as_deref(), after_scene)
-                && let Some(after) = crate::mix_peaks::mix_peaks_of(svc, scene, false).await
+                && let Some(after) =
+                    crate::mix_peaks::mix_peaks_of(svc, scene, false, refs_of()).await
             {
                 applied_mix = Some(mix_fix_line(
                     svc, &doc, &state, scene, before, &after, trimmed,
@@ -1920,7 +1929,7 @@ pub async fn handle_check(
     // Where the mix passes the limiter, measured without a render: a fact line when the scene has
     // sound.
     if let Some(scene) = returns_scene.filter(|_| listen)
-        && let Some(mix) = crate::mix_peaks::mix_peaks_of(svc, scene, false).await
+        && let Some(mix) = crate::mix_peaks::mix_peaks_of(svc, scene, false, refs_of()).await
     {
         // The drop and section cues, the ending and the song's time under half volume, measured
         // from the same windows (mixReadoutFor).

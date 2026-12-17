@@ -126,6 +126,7 @@ fn measure_mix(
     scene: &Scene,
     per_layer: bool,
     song: bool,
+    refs: &[crate::loudness::RefLoudness],
 ) -> Option<MixPeaks> {
     let cache = DecodedClipCache::default_budget();
     let duration = scene.duration.max(0.1);
@@ -216,7 +217,9 @@ fn measure_mix(
     }
     let mut auto = match (heard.integrated, heard.true_peak) {
         (Some(integrated), Some(peak)) => {
-            let lead = crate::loudness::auto_lead(library, &mixer, duration);
+            // The saved references lead, as a render's "auto" (`referenceLead`), else its own lead.
+            let lead = crate::loudness::reference_lead(refs)
+                .unwrap_or_else(|| crate::loudness::auto_lead(library, &mixer, duration));
             let (gain_db, held) = crate::loudness::gain_toward(lead.target_lufs, integrated, peak);
             let (count, worst) = shifted_limiter_summary(&heard.windows, gain_db);
             Some(AutoGain {
@@ -227,6 +230,7 @@ fn measure_mix(
                 places: count,
                 worst,
                 fitted: None,
+                why: lead.why,
             })
         }
         _ => None,
@@ -334,9 +338,16 @@ fn played_windows(
 }
 
 /// What a mix's measure is kept by, the same in every run (the store on disk reads it): the
-/// store's version, the parts measured, the scene's length, its sound layers as they are, and each
-/// file's size and modified time.
-fn key_of(library: &MediaLibrary, scene: &Scene, per_layer: bool, song: bool) -> String {
+/// store's version, the parts measured, the scene's length, the saved references' loudness ("auto"
+/// follows it, `mixSoundKey`'s options), its sound layers as they are, and each file's size and
+/// modified time.
+fn key_of(
+    library: &MediaLibrary,
+    scene: &Scene,
+    per_layer: bool,
+    song: bool,
+    refs: &[crate::loudness::RefLoudness],
+) -> String {
     let mut hash = Sha256::new();
     hash.update(
         format!(
@@ -346,6 +357,13 @@ fn key_of(library: &MediaLibrary, scene: &Scene, per_layer: bool, song: bool) ->
         )
         .as_bytes(),
     );
+    // With none measured "auto" reads no reference, so the key is the one a measure without
+    // references keeps (keep_line's peak and place_sounds read it again).
+    let measured = refs.iter().any(|r| r.lufs.is_some_and(f64::is_finite));
+    for reference in refs.iter().filter(|_| measured) {
+        let lufs = reference.lufs.map_or(0, f64::to_bits);
+        hash.update(format!("ref {} {lufs}\n", reference.id).as_bytes());
+    }
     for layer in scene.layers.iter().filter(|l| is_sound(l)) {
         hash.update(serde_json::to_string(layer).unwrap_or_default().as_bytes());
         if let Some(src) = parse_media_source(&layer.src) {
@@ -373,11 +391,14 @@ fn file_stamp(path: &Path) -> String {
 static MEASURED: Mutex<Vec<(String, Arc<MixPeaks>)>> = Mutex::new(Vec::new());
 
 /// The scene's mix peaks (`mixPeaksOf`), kept by what is heard (the newest 32 in memory, 128 on
-/// disk in `mix_store`); `None` when nothing is heard or a sound cannot be read.
+/// disk in `mix_store`); `None` when nothing is heard or a sound cannot be read. "auto" follows
+/// `refs`, the project's saved references' loudness (`references::saved_loudness`), as a render
+/// does; `&[]` for a measure that reads no project (place_sounds, keep_line's peak).
 pub(crate) async fn mix_peaks_of(
     svc: &AgentService,
     scene: &Scene,
     per_layer: bool,
+    refs: &[crate::loudness::RefLoudness],
 ) -> Option<Arc<MixPeaks>> {
     if !scene.layers.iter().any(is_sound) {
         return None;
@@ -394,7 +415,7 @@ pub(crate) async fn mix_peaks_of(
                     .any(|suffix| Path::new(&format!("{file}{suffix}")).is_file())
             })
     });
-    let key = key_of(&library, scene, per_layer, song);
+    let key = key_of(&library, scene, per_layer, song, refs);
     if let Some(kept) = MEASURED
         .lock()
         .ok()
@@ -405,11 +426,12 @@ pub(crate) async fn mix_peaks_of(
     let owned = scene.clone();
     let dir = crate::mix_store::store_dir(&svc.config().data_dir);
     let stored = key.clone();
+    let refs = refs.to_vec();
     let measured = tokio::task::spawn_blocking(move || {
         if let Some(kept) = crate::mix_store::get(&dir, &stored) {
             return Some(kept);
         }
-        let measured = measure_mix(&library, &owned, per_layer, song)?;
+        let measured = measure_mix(&library, &owned, per_layer, song, &refs)?;
         let _ = crate::mix_store::set(&dir, &stored, &measured);
         Some(measured)
     })
@@ -518,7 +540,7 @@ pub(crate) async fn room_for_placed(
     if added.is_empty() {
         return Vec::new();
     }
-    let Some(mix) = mix_peaks_of(svc, after, false).await else {
+    let Some(mix) = mix_peaks_of(svc, after, false, &[]).await else {
         return Vec::new();
     };
     if mix.auto_clears() {

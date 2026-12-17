@@ -236,6 +236,16 @@ pub(crate) fn spawn_render(
     tokio::spawn(async move {
         let folder = clips_dir(&svc.config().data_dir, &project_id);
         sweep(&svc, &project_id, &folder).await;
+        // Sketches with sound play at the saved references' loudness when one is measured, as a
+        // render's "auto" (the original's sketchLoudness): read once for the round.
+        let refs = if prepared.sound {
+            match svc.agent_state().read(&project_id).await {
+                Ok(state) => crate::references::saved_loudness(&svc.config().data_dir, &state),
+                Err(_) => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
         let mut made = 0;
         for (index, document) in prepared.documents.into_iter().enumerate() {
             let letter = crate::tries::TRY_LETTERS[index];
@@ -243,9 +253,16 @@ pub(crate) fn spawn_render(
             let job_svc = svc.clone();
             let scene_id = prepared.scene_id.clone();
             let stretch = (prepared.from, prepared.to);
-            let sound = prepared.sound;
+            let sound = prepared.sound.then(|| refs.clone());
             let result = tokio::task::spawn_blocking(move || {
-                render_stretch(&job_svc, document, &scene_id, stretch, &output, sound)
+                render_stretch(
+                    &job_svc,
+                    document,
+                    &scene_id,
+                    stretch,
+                    &output,
+                    sound.as_deref(),
+                )
             })
             .await
             .unwrap_or_else(|e| Err(format!("the render stopped: {e}")));

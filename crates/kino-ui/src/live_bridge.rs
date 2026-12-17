@@ -123,6 +123,12 @@ pub enum UiCommand {
     NoteAction {
         action: NoteActionKind,
     },
+    /// The person marks a found sound effect use or no (`library {topic:"inspire",
+    /// name:"use <id>"}` or `"no <id>"`): kept as their sound taste.
+    MarkSound {
+        id: String,
+        used: bool,
+    },
     StartRender {
         format: String,
         quality: String,
@@ -2187,6 +2193,41 @@ async fn handle_ui_command(
                     notify,
                     LiveEvent::ErrorFlash(format!("Could not save that: {err}")),
                 ),
+            }
+        }
+
+        UiCommand::MarkSound { id, used } => {
+            let Some(pid) = service.current_project().read() else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash("No open project.".to_string()),
+                );
+                return;
+            };
+            let word = if used { "use" } else { "no" };
+            let input =
+                json!({ "topic": "inspire", "name": format!("{word} {id}"), "project": pid });
+            match service
+                .call(ToolVerb::Library, input, desktop_caller(Some(pid.clone())))
+                .await
+            {
+                Ok(reply) if reply.ok => {
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(queue, notify, LiveEvent::StatusFlash(reply.text));
+                }
+                Ok(reply) => {
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(queue, notify, LiveEvent::ErrorFlash(reply.text));
+                }
+                Err(err) => {
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not save that: {err}")),
+                    );
+                }
             }
         }
 
@@ -4775,7 +4816,7 @@ const STUDYING_SAVED_SHOWN: usize = 4;
 
 /// What the agent studies: the newest turn's inspire finds, and the project's saved references.
 fn studying_view(data_dir: &Path, agent_state: &AgentState) -> StudyingView {
-    let found = agent_state
+    let mut found: Vec<FoundRef> = agent_state
         .turns
         .last()
         .and_then(|turn| turn.extra.get(kino_agent::inspire::TURN_FOUND_KEY))
@@ -4807,12 +4848,25 @@ fn studying_view(data_dir: &Path, agent_state: &AgentState) -> StudyingView {
                             .filter(|d| *d > 0.0)
                             .map(format_short_time)
                             .unwrap_or_default(),
+                        sound: r.get("sound").and_then(Value::as_bool).unwrap_or(false),
+                        taste: None,
                     })
                 })
                 .take(6)
                 .collect()
         })
         .unwrap_or_default();
+    // A found sound can be marked use or no once it is measured; its mark comes from the taste.
+    let sound_ids: Vec<String> = found
+        .iter()
+        .filter(|f| f.sound)
+        .map(|f| f.id.clone())
+        .collect();
+    let marks = kino_agent::inspire::sound_marks(data_dir, &sound_ids);
+    for (found, (measured, taste)) in found.iter_mut().filter(|f| f.sound).zip(marks) {
+        found.sound = measured;
+        found.taste = taste;
+    }
     let saved = kino_agent::references::studied_refs(data_dir, agent_state, STUDYING_SAVED_SHOWN)
         .into_iter()
         .map(|r| SavedRefView {
@@ -5851,6 +5905,10 @@ mod tests {
                     { "id": "yt:b", "title": "Watch reveal", "duration": 12.0 },
                     { "id": "yt:a", "title": "Phone launch" },
                 ]},
+                { "query": "whoosh", "refs": [
+                    { "id": "yt:sssssssssss", "title": "Whoosh", "duration": 2.0, "sound": true },
+                    { "id": "yt:qqqqqqqqqqq", "title": "Swish", "duration": 1.0, "sound": true },
+                ]},
             ],
         });
         let mut state = AgentState {
@@ -5862,10 +5920,33 @@ mod tests {
             json!({ "saved": ["file:x"], "keys": { "x-cut": "file:x" },
                     "takes": { "file:x": "pacing: one hard cut" }, "studied": [] }),
         );
-        let view = studying_view(Path::new("/nonexistent"), &state);
-        let found: Vec<&str> = view.found.iter().map(|f| f.title.as_str()).collect();
-        assert_eq!(found, ["Watch reveal", "Phone launch"]);
-        assert_eq!(view.found[0].length_label, format_short_time(12.0));
+        // A measured sound can be marked use or no and shows the person's mark; one still being
+        // measured cannot.
+        let temp = TempDir::new("studying");
+        let sounds = temp.path.join("inspire/sounds");
+        fs::create_dir_all(&sounds).expect("sounds dir");
+        let record = json!({ "id": "yt:sssssssssss", "title": "Whoosh", "channel": "SFX",
+            "duration": 2.0, "url": "", "state": "measured", "sound": { "peaks": [0.5],
+            "peakAt": 0.1, "start": 0.0, "end": 1.0, "length": 1.0, "onsets": 1 } });
+        fs::write(sounds.join("sssssssssss.json"), record.to_string()).expect("record");
+        let taste = json!({ "liked": [], "rejected": [{ "id": "yt:sssssssssss" }] });
+        fs::write(temp.path.join("sound-taste.json"), taste.to_string()).expect("taste");
+        let view = studying_view(&temp.path, &state);
+        let found: Vec<(&str, bool, Option<bool>)> = view
+            .found
+            .iter()
+            .map(|f| (f.title.as_str(), f.sound, f.taste))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Whoosh", true, Some(false)),
+                ("Swish", false, None),
+                ("Watch reveal", false, None),
+                ("Phone launch", false, None)
+            ]
+        );
+        assert_eq!(view.found[2].length_label, format_short_time(12.0));
         assert_eq!(view.saved.len(), 1);
         assert_eq!(
             (view.saved[0].title.as_str(), view.saved[0].take.as_str()),

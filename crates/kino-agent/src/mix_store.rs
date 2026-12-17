@@ -14,7 +14,7 @@ use kino_audio_plan::peaks::{AutoGain, HeardMix, LimiterPlace, MixPeaks, PeakWin
 use serde_json::{Map, Value, json};
 
 /// Raise it when the measure gives another answer for the same sound.
-pub(crate) const MIX_MEASURE_VERSION: u32 = 2;
+pub(crate) const MIX_MEASURE_VERSION: u32 = 3;
 /// Files kept (MIX_MEASURES_KEPT).
 pub(crate) const MIX_MEASURES_KEPT: usize = 128;
 /// Bytes kept in all (MIX_MEASURE_BYTES): a 24 s scene's measure is about 30 KB.
@@ -117,10 +117,14 @@ pub(crate) fn mix_json(mix: &MixPeaks) -> Value {
         })
         .collect();
     let auto = mix.auto.as_ref().map_or(Value::Null, |a| {
-        json!({ "target": a.target, "targetLufs": num(a.target_lufs), "gainDb": num(a.gain_db),
+        let mut auto = json!({ "target": a.target, "targetLufs": num(a.target_lufs), "gainDb": num(a.gain_db),
             "held": a.held, "places": a.places,
             "worst": a.worst.map_or(Value::Null, |(at, over)| json!([num(at), num(over)])),
-            "fitted": fitted_json(a.fitted) })
+            "fitted": fitted_json(a.fitted) });
+        if let Some(why) = &a.why {
+            auto["why"] = json!(why);
+        }
+        auto
     });
     let heard = mix.heard.as_ref().map_or(Value::Null, |h| {
         json!({ "gainDb": num(h.gain_db), "ceilingDb": num(h.ceiling_db),
@@ -188,6 +192,7 @@ pub(crate) fn mix_from_json(value: &Value) -> Option<MixPeaks> {
                 Some(w) => Some((read_num(w.get(0)?)?, read_num(w.get(1)?)?)),
             },
             fitted: read_fitted(a.get("fitted")),
+            why: a.get("why").and_then(Value::as_str).map(str::to_string),
         }),
     };
     let heard = match value.get("heard") {
@@ -349,6 +354,7 @@ mod tests {
                 places: 1,
                 worst: Some((1.2, 0.7)),
                 fitted: Some((3, 1.5)),
+                why: Some("median of 1 saved reference (r1 -9)".into()),
             }),
             windows: vec![PeakWindow {
                 t: 0.0,

@@ -64,6 +64,9 @@ pub struct AutoGain {
     pub worst: Option<(f64, f64)>,
     /// When fitted trials moved the gain: (trials, the first trial's gain in dB).
     pub fitted: Option<(usize, f64)>,
+    /// Why the target was picked (the lead's why); the "mix:" line says it after a
+    /// `references` target.
+    pub why: Option<String>,
 }
 
 /// The mix as a default render plays it (`measureMixPeaks`' `heard`): "auto"'s gain, then the
@@ -247,9 +250,13 @@ pub fn describe_mix_peaks(mix: &MixPeaks, limit: usize, tail: &str, label: &str)
     );
     let auto_text = mix.auto.as_ref().map_or(String::new(), |auto| {
         format!(
-            "; loudness \"auto\" (the render default, target {} {}) adds {} dB first{}{}, then the limiter {}",
+            "; loudness \"auto\" (the render default, target {} {}{}) adds {} dB first{}{}, then the limiter {}",
             auto.target_lufs,
             auto.target,
+            match &auto.why {
+                Some(why) if auto.target == "references" && !why.is_empty() => format!(": {why}"),
+                _ => String::new(),
+            },
             signed(auto.gain_db),
             fitted_text(auto.fitted, |db| format!("{} dB", signed(db))),
             if auto.held { " (held by the peaks)" } else { "" },

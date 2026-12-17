@@ -815,12 +815,30 @@ fn main() {
                             title: "Phone launch film".into(),
                             maker: "Studio".into(),
                             length_label: "0:31".into(),
+                            ..FoundRef::default()
                         },
                         FoundRef {
                             id: "yt:b".into(),
                             title: "Watch reveal".into(),
                             maker: String::new(),
                             length_label: "0:12".into(),
+                            ..FoundRef::default()
+                        },
+                        // Found sound effects: one marked use, one not marked yet.
+                        FoundRef {
+                            id: "yt:c".into(),
+                            title: "Whoosh".into(),
+                            length_label: "0:02".into(),
+                            sound: true,
+                            taste: Some(true),
+                            ..FoundRef::default()
+                        },
+                        FoundRef {
+                            id: "yt:d".into(),
+                            title: "Paper swish".into(),
+                            length_label: "0:01".into(),
+                            sound: true,
+                            ..FoundRef::default()
                         },
                     ],
                     saved: vec![SavedRefView {

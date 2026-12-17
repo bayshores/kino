@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native check's `mix:` line and a try round's clips follow the saved references' loudness as a render does, and the app's Activity shows this turn's found sound effects with Use and No buttons that keep the person's sound taste.
 - Native cut_out holds the nearest found shape over a lost subject gap of any length; a native footage scan reads figures (bodies) so figure filters work; a native render's "auto" loudness follows the saved references' measured loudness.
 - Native cut_out cleans a subject clip's edge against the background plate and fills it with the subject's color, and a cut-out still being made no longer refuses the whole edit: the other ops are saved and the receipt's `deferred` names what to send again; a native footage scan saves a sheet of its 12 best stills, which `look {mode:"source", ref:"F1"}` shows.
 - Native isolate_voice keeps its stems (at most 100 folders and 2 GB, least recently used deleted first) so a repeat answers at once; native cut_out picks the engine for `behind` from the clip's people scan, replaces another engine's cut-out in place, and answers after 50 s that a long cut-out is still being made.

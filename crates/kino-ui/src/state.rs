@@ -925,6 +925,12 @@ pub struct FoundRef {
     pub title: String,
     pub maker: String,
     pub length_label: String,
+    /// A measured sound effect: the person can mark it use or no.
+    #[serde(default)]
+    pub sound: bool,
+    /// The person's mark on a sound: `Some(true)` use, `Some(false)` no.
+    #[serde(default)]
+    pub taste: Option<bool>,
 }
 
 /// A reference saved to the project: its name, its take and a strip of its frames.

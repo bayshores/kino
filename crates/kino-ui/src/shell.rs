@@ -2445,6 +2445,13 @@ impl KinoWorkspaceView {
             DrawerEvent::NoteAnswer(action) => {
                 self.send_bridge_cmd(UiCommand::NoteAction { action });
             }
+            DrawerEvent::MarkSound { id, used } => {
+                // Shown at once; the next sync reads the saved taste back.
+                if let Some(found) = self.state.studying.found.iter_mut().find(|f| f.id == id) {
+                    found.taste = Some(used);
+                }
+                self.send_bridge_cmd(UiCommand::MarkSound { id, used });
+            }
             DrawerEvent::ReopenStop(stop_id) => {
                 if let Some(stop) = self.state.stops.iter_mut().find(|s| s.id == stop_id) {
                     stop.reached = false;

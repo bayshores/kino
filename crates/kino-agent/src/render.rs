@@ -1170,7 +1170,8 @@ pub(crate) fn draft_size(scene: &Scene) -> (u32, u32) {
 }
 
 /// Writes `from` to `to` seconds of a scene as an mp4 at the draft size and frame rate, drawn as
-/// playback draws it: silent unless `sound` (a try round's clips; a sketch keeps its sound).
+/// playback draws it: silent unless `sound` (a try round's clips; a sketch keeps its sound),
+/// leveled by "auto", which follows the saved references' loudness in `sound` as a render does.
 /// Blocking: the caller runs it on a worker thread, one clip at a time.
 pub(crate) fn render_stretch(
     svc: &AgentService,
@@ -1178,7 +1179,7 @@ pub(crate) fn render_stretch(
     scene_id: &str,
     (from, to): (f64, f64),
     output: &Path,
-    sound: bool,
+    sound: Option<&[crate::loudness::RefLoudness]>,
 ) -> Result<(), String> {
     let scene = doc
         .scenes
@@ -1198,8 +1199,8 @@ pub(crate) fn render_stretch(
     options.to_secs = Some(to);
     options.video_quality = VideoQuality::Small;
     let wav = output.with_extension("wav");
-    if sound
-        && mix_scene_audio(svc, &scene, &wav, &crate::loudness::Choice::Auto, &[])
+    if let Some(refs) = sound
+        && mix_scene_audio(svc, &scene, &wav, &crate::loudness::Choice::Auto, refs)
             .map_err(|e| e.to_string())?
             .is_some()
     {

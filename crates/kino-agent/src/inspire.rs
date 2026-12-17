@@ -288,21 +288,27 @@ pub fn found_entry(input: &Value, data: &Value) -> Option<Value> {
     if query.starts_with("save ") || query.starts_with("unsave ") {
         return None;
     }
-    let refs: Vec<Value> = match (data.get("refs"), data.get("ref")) {
-        (Some(Value::Array(list)), _) => list.clone(),
-        (_, Some(one)) if one.is_object() => vec![one.clone()],
+    // A sounds search lists its sound effects under `results`.
+    let refs: Vec<Value> = match (data.get("refs"), data.get("ref"), data.get("results")) {
+        (Some(Value::Array(list)), _, _) => list.clone(),
+        (_, Some(one), _) if one.is_object() => vec![one.clone()],
+        (_, _, Some(Value::Array(list))) => list.clone(),
         _ => Vec::new(),
     };
     let refs: Vec<Value> = refs
         .iter()
         .filter_map(|r| {
             let id = r.get("id").and_then(Value::as_str)?;
-            Some(json!({
+            let mut kept = json!({
                 "id": id,
                 "title": r.get("title").and_then(Value::as_str).unwrap_or(id),
                 "maker": r.get("maker").or_else(|| r.get("channel")).and_then(Value::as_str),
                 "duration": r.get("duration").and_then(Value::as_f64),
-            }))
+            });
+            if r.get("kind").and_then(Value::as_str) == Some("sound") {
+                kept["sound"] = json!(true);
+            }
+            Some(kept)
         })
         .take(FOUND_REFS_KEPT)
         .collect();
@@ -311,6 +317,31 @@ pub fn found_entry(input: &Value, data: &Value) -> Option<Value> {
     }
     let query: String = query.chars().take(80).collect();
     Some(json!({ "query": query, "refs": refs }))
+}
+
+/// For found sound effects (the app's Studying chips): per id, whether it is measured (so the
+/// person can mark it use or no) and their mark on it (`Some(true)` use, `Some(false)` no).
+/// Reads the taste file and one record per id. Blocking.
+pub fn sound_marks(data_dir: &std::path::Path, ids: &[String]) -> Vec<(bool, Option<bool>)> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let taste = crate::sound_rank::read_taste(data_dir);
+    let marked = |list: &[Value], id: &str| list.iter().any(|e| e["id"].as_str() == Some(id));
+    ids.iter()
+        .map(|id| {
+            let measured = crate::inspire_sounds::read_sound(data_dir, id)
+                .is_some_and(|record| record.sound.is_some());
+            let mark = if marked(&taste.liked, id) {
+                Some(true)
+            } else if marked(&taste.rejected, id) {
+                Some(false)
+            } else {
+                None
+            };
+            (measured, mark)
+        })
+        .collect()
 }
 
 /// Keeps `found` on the turn, newest last, at most `TURN_SEARCHES_KEPT` searches.
@@ -839,11 +870,20 @@ mod tests {
         assert_eq!(found["query"], "phone ad");
         assert_eq!(found["refs"].as_array().map(Vec::len), Some(1));
         assert_eq!(found["refs"][0]["maker"], "Studio");
+        assert!(found["refs"][0].get("sound").is_none());
         // Saving, plain cache lists and other topics are not searches.
         let save = json!({ "name": "save yt:aaaaaaaaaaa", "take": "cuts" });
         assert!(found_entry(&save, &data).is_none());
         assert!(found_entry(&json!({}), &data).is_none());
         assert!(found_entry(&json!({ "search": "x" }), &json!({ "topic": "footage" })).is_none());
+        // A sounds search keeps its sound effects, marked as sounds.
+        let sounds = json!({ "topic": "inspire", "search": 1, "kind": "sounds", "results": [
+            { "id": "yt:bbbbbbbbbbb", "title": "Whoosh", "channel": "SFX", "duration": 2.0, "kind": "sound" },
+        ]});
+        let found = found_entry(&json!({ "search": "whoosh", "kind": "sounds" }), &sounds);
+        let found = found.expect("found sounds");
+        assert_eq!(found["refs"][0]["sound"], true);
+        assert_eq!(found["refs"][0]["maker"], "SFX");
 
         let mut turn: kino_store::AgentTurn = serde_json::from_value(json!({
             "id": "T1", "startedAt": "2026-01-01T00:00:00Z", "lastCallAt": "2026-01-01T00:00:00Z",

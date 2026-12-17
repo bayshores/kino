@@ -6,7 +6,9 @@
 //! - Strictly omits every empty section inside `Project` (never draws a heading over empty text).
 //! - No duplicate Render button inside `Project`.
 
-use gpui::{AnyElement, App, Div, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Div, FontWeight, Hsla, SharedString, Stateful, Window, div, prelude::*, px,
+};
 
 use crate::components::{
     ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
@@ -16,10 +18,10 @@ use crate::components::{
 use crate::input::render_editable_multiline;
 use crate::live_bridge::NoteActionKind;
 use crate::state::{
-    ActivityTurn, AppState, ChatMessage, CheckSeverity, CrewMember, DrawerTab, InspectedFrame,
-    MaterialNeed, MediaItem, NeedsItem, NoteRow, NoteStatus, QualityCheck, RenderRecord,
-    StopCheckpoint, StoppedEdit, StudyingView, ToggleDrawer, ToolCallItem, UndoTurn, ViewerComment,
-    format_agent_label, format_short_time,
+    ActivityTurn, AppState, ChatMessage, CheckSeverity, CrewMember, DrawerTab, FoundRef,
+    InspectedFrame, MaterialNeed, MediaItem, NeedsItem, NoteRow, NoteStatus, QualityCheck,
+    RenderRecord, StopCheckpoint, StoppedEdit, StudyingView, ToggleDrawer, ToolCallItem, UndoTurn,
+    ViewerComment, format_agent_label, format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 use crate::tool_browser::{BrowserView, render_tool_browser, render_tool_chips};
@@ -86,6 +88,11 @@ pub enum DrawerEvent {
     RevealRender(String),
     /// The Activity log's filter line was clicked.
     FocusActivityFilter,
+    /// A found sound effect marked use (true) or no (false).
+    MarkSound {
+        id: String,
+        used: bool,
+    },
 }
 
 /// Whether a turn matches the Activity log's filter: every word, in its summary or a call.
@@ -1678,7 +1685,12 @@ where
         ));
     }
     if !state.studying.is_empty() {
-        container = container.child(render_studying(&state.studying, theme, fonts));
+        container = container.child(render_studying(
+            &state.studying,
+            theme,
+            fonts,
+            on_event.clone(),
+        ));
     }
 
     // The filter line (`/`) shows while it has the caret or words, and eases in and out.
@@ -2007,11 +2019,15 @@ fn strip_picture(path: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
 
 /// What the agent studies: the project's saved references (a strip of frames, the name and
 /// what the video takes from it), then what this turn's searches found.
-fn render_studying(
+fn render_studying<F>(
     studying: &StudyingView,
     theme: &KinoTheme,
     fonts: &BundledFonts,
-) -> impl IntoElement {
+    on_event: F,
+) -> impl IntoElement
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let matte = crate::theme::matte_look();
     let mut section = div()
         .id("studying")
@@ -2103,12 +2119,25 @@ fn render_studying(
                     format!("{} by {}, {}", found.title, found.maker, found.length_label)
                 }
             };
-            let chip = div()
+            // A sound marked no steps back.
+            let title_ink = theme.fg1;
+            let title = div()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(found.title.clone());
+            let mut chip = div()
                 .id(SharedString::from(format!("found-{}", found.id)))
-                .role(gpui::Role::Status)
+                .role(if found.sound {
+                    gpui::Role::Group
+                } else {
+                    gpui::Role::Status
+                })
                 .aria_label(spoken)
-                .max_w(px(220.0))
+                .max_w(px(if found.sound { 260.0 } else { 220.0 }))
                 .px(px(7.0))
+                .when(found.sound, |d| d.pr(px(2.0)))
                 .h(px(22.0))
                 .flex()
                 .items_center()
@@ -2116,15 +2145,11 @@ fn render_studying(
                 .rounded(px(6.0))
                 .bg(theme.bg2)
                 .text_size(px(12.0))
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .text_color(theme.fg1)
-                        .child(found.title.clone()),
-                )
+                .child(crate::motion::tween_on(
+                    SharedString::from(format!("found-ink-{}", found.id)),
+                    found.taste == Some(false),
+                    move |t| title.text_color(title_ink.opacity(1.0 - 0.5 * t)),
+                ))
                 .when(!found.length_label.is_empty(), |d| {
                     d.child(
                         div()
@@ -2133,6 +2158,11 @@ fn render_studying(
                             .child(found.length_label.clone()),
                     )
                 });
+            if found.sound {
+                chip = chip
+                    .child(sound_mark_button(found, true, theme, on_event.clone()))
+                    .child(sound_mark_button(found, false, theme, on_event.clone()));
+            }
             chips = chips.child(
                 crate::motion::entrance(SharedString::from(format!("found-in-{}", found.id)), chip)
                     .duration(crate::motion::MotionSpec::ITEM_ENTER)
@@ -2145,6 +2175,67 @@ fn render_studying(
     section
         .border_b_1()
         .border_color(theme.line_soft.opacity(0.6))
+}
+
+/// A found sound's Use or No: kept as the person's sound taste. The marked one takes a quiet
+/// fill that eases in (still under reduced motion); pressing it again marks it again.
+fn sound_mark_button<F>(
+    found: &FoundRef,
+    used: bool,
+    theme: &KinoTheme,
+    on_event: F,
+) -> Stateful<Div>
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let (word, label) = if used {
+        ("use", "Use".to_string())
+    } else {
+        ("no", format!("no to {}", found.title))
+    };
+    let on = found.taste == Some(used);
+    let id = found.id.clone();
+    let (fill, quiet, lit) = (theme.fg0, theme.fg2, theme.fg0);
+    let face = div()
+        .h(px(18.0))
+        .px(px(6.0))
+        .rounded(px(4.0))
+        .flex()
+        .items_center()
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .child(if used { "Use" } else { "No" });
+    div()
+        .id(SharedString::from(format!("found-{word}-{}", found.id)))
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .aria_toggled(if on {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .flex_shrink_0()
+        .cursor_pointer()
+        .rounded(px(4.0))
+        .hover(|d| d.bg(theme.fg0.opacity(0.06)))
+        .on_click(move |_, window, cx| {
+            on_event(
+                DrawerEvent::MarkSound {
+                    id: id.clone(),
+                    used,
+                },
+                window,
+                cx,
+            );
+        })
+        .child(crate::motion::tween_on(
+            SharedString::from(format!("found-{word}-tone-{}", found.id)),
+            on,
+            move |t| {
+                face.bg(fill.opacity(0.12 * t))
+                    .text_color(crate::motion::mix(quiet, lit, t))
+            },
+        ))
 }
 
 /// An agent's latest calls as small tool chips, newest first; a call that failed reads red.

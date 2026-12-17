@@ -27,7 +27,7 @@ async fn cap_line_peak(
     end: f64,
     gain_stage: bool,
 ) -> Option<LinePeak> {
-    let first = crate::mix_peaks::mix_peaks_of(svc, scene, false).await?;
+    let first = crate::mix_peaks::mix_peaks_of(svc, scene, false, &[]).await?;
     let peak = peak_over(&first.windows, start, end)?;
     let auto_db = first.auto.as_ref().map_or(0.0, |auto| auto.gain_db);
     let result = LinePeak {
@@ -73,7 +73,7 @@ async fn cap_line_peak(
         scene.layers[i].voice_level = Some(js_round((level + db).max(-60.0), 1));
     }
     let to = scene.layers[first_lifted].voice_level.unwrap_or(0.0);
-    let after = crate::mix_peaks::mix_peaks_of(svc, scene, false).await;
+    let after = crate::mix_peaks::mix_peaks_of(svc, scene, false, &[]).await;
     Some(LinePeak {
         peak_dbfs: after
             .as_ref()

@@ -3041,6 +3041,92 @@ mod tests {
             "{}",
             checked.text
         );
+        // A saved reference with measured loudness leads the "mix:" line's "auto", as a render's:
+        // its target and why (the measure is kept under the references too).
+        let records = ws.dir.join("inspire/records");
+        std::fs::create_dir_all(&records).expect("records dir");
+        let record = json!({ "id": "r1", "title": "r1", "channel": "local file",
+            "duration": 12.0, "heard": { "lufs": -20.0 } });
+        std::fs::write(records.join("r1.json"), record.to_string()).expect("record");
+        svc.agent_state()
+            .update(&pid, |state| {
+                let refs = json!({ "saved": ["r1"] });
+                state.extra.insert("references".into(), refs);
+            })
+            .await
+            .expect("saved references");
+        let led = Box::pin(svc.call(
+            ToolVerb::Check,
+            json!({ "project": pid, "pixels": false }),
+            caller.clone(),
+        ))
+        .await
+        .expect("check");
+        let mix_line = |text: &str| {
+            text.lines()
+                .find(|l| l.starts_with("mix: "))
+                .unwrap_or_default()
+                .to_string()
+        };
+        assert!(
+            !mix_line(&checked.text).contains(" references")
+                && mix_line(&led.text).contains(
+                    "loudness \"auto\" (the render default, target -20 references: median of 1 saved reference (r1 -20)) adds "
+                ),
+            "{}",
+            led.text
+        );
+        // A try round's sketch clip (render_stretch with its sound) is leveled to them too.
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        let refs = crate::references::saved_loudness(&svc.config().data_dir, &state);
+        let doc = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap()
+            .document;
+        let sketch_lufs = |refs: Vec<crate::loudness::RefLoudness>, name: &str| {
+            let (svc, doc, out) = (svc.clone(), doc.clone(), ws.dir.join(name));
+            async move {
+                let scene_id = doc.scenes[0].id.clone();
+                let made = tokio::task::spawn_blocking(move || {
+                    crate::render::render_stretch(
+                        &svc,
+                        doc,
+                        &scene_id,
+                        (0.0, 1.0),
+                        &out,
+                        Some(&refs),
+                    )
+                    .map(|()| out)
+                })
+                .await
+                .expect("render worker")
+                .expect("sketch clip");
+                let said = std::process::Command::new("ffmpeg")
+                    .args(["-hide_banner", "-nostats", "-i"])
+                    .arg(&made)
+                    .args(["-af", "ebur128", "-f", "null", "-"])
+                    .output()
+                    .expect("ffmpeg");
+                let said = String::from_utf8_lossy(&said.stderr).to_string();
+                let at = said.rfind("I:").expect("integrated");
+                said[at + 2..]
+                    .split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .expect("lufs")
+            }
+        };
+        let (led, own) = (
+            sketch_lufs(refs, "led.mp4").await,
+            sketch_lufs(Vec::new(), "own.mp4").await,
+        );
+        assert!(
+            (led + 20.0).abs() < 1.0 && (own - led).abs() > 3.0,
+            "{led} {own}"
+        );
         // place_sounds reads each sound's peaks for its loudest moment.
         forget();
         let scene = svc
