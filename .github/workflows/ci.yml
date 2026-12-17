@@ -45,8 +45,14 @@ jobs:
           key: apt-ffmpeg-xvfb-libgbm1-libasound2t64-${{ steps.image.outputs.version }}
 
       - name: Install media and headless rendering dependencies
+        # A package that asks a question waits forever (twice the whole 15 min job):
+        # answer none, wait at most 2 min for another apt, stop the step after 6.
+        timeout-minutes: 6
         run: |
           packages="ffmpeg xvfb libgbm1 libasound2t64"
+          # sudo drops DEBIAN_FRONTEND, so set debconf itself.
+          echo 'debconf debconf/frontend select Noninteractive' | sudo debconf-set-selections
+          echo 'DPkg::Lock::Timeout "120";' | sudo tee /etc/apt/apt.conf.d/90kino-lock > /dev/null
           # apt-get, not dpkg -i: it puts the saved packages in order when one replaces a
           # package the image already has, and it changes nothing when they do not fit
           # (dpkg -i stopped halfway there, and the usual way below then failed too).
