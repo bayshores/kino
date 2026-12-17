@@ -14,8 +14,8 @@ use crate::tries::{
 };
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
-/// All 23 canonical `notes` actions.
-pub const NOTES_ACTIONS: [&str; 23] = [
+/// All 27 canonical `notes` actions.
+pub const NOTES_ACTIONS: [&str; 27] = [
     "list",
     "add",
     "reply",
@@ -39,6 +39,10 @@ pub const NOTES_ACTIONS: [&str; 23] = [
     "inbox",
     "ack",
     "summary",
+    "intents",
+    "viewer",
+    "critique",
+    "verdict",
 ];
 
 fn resolve_project_id(
@@ -105,7 +109,7 @@ async fn emit_project_event(svc: &AgentService, project_id: &str, event: Value) 
     event
 }
 
-/// Dispatch all 23 `notes` actions persisted via `kino_store` agent/dashboard state.
+/// Dispatch all 27 `notes` actions persisted via `kino_store` agent/dashboard state.
 pub async fn handle_notes(
     svc: &AgentService,
     input: &Value,
@@ -154,6 +158,17 @@ pub async fn handle_notes(
         "ack" => action_ack(svc, &project_id, input).await,
         "summary" => action_summary(svc, &project_id).await,
         "reactions" => action_reactions(svc, &project_id, input).await,
+        "intents" => crate::viewer::notes_intents(svc, &project_id, input).await,
+        "viewer" => crate::viewer::notes_viewer(svc, &project_id, input).await,
+        "critique" => crate::critique::notes_critique(svc, &project_id, input).await,
+        "verdict" => {
+            let by = if caller.channel == "desktop" {
+                "you"
+            } else {
+                "agent"
+            };
+            crate::viewer::notes_verdict(svc, &project_id, input, by).await
+        }
         other => {
             let hint = closest_action(other)
                 .map(|a| format!(" Did you mean \"{a}\"?"))
