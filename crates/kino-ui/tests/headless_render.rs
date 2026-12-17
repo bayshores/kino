@@ -719,6 +719,52 @@ fn main() {
             800,
             ThemeMode::Dark,
         ),
+        (
+            // One agent: its app, what it does and its latest calls; then what it studies (a
+            // saved reference's frame strip and take, and this turn's finds).
+            "drawer-activity-solo-studying",
+            {
+                use kino_ui::state::{FoundRef, SavedRefView, StudyingView};
+                let strip = std::env::temp_dir().join("kino-p7-studying-strip.jpg");
+                let picture = image::RgbImage::from_fn(1440, 135, |x, y| {
+                    let frame = (x / 240) as u8;
+                    image::Rgb([40 + frame * 30, 60 + (y as u8 / 3), 160 - frame * 18])
+                });
+                picture.save(&strip).expect("write strip");
+                let mut s = AppState::demo_populated();
+                s.drawer_open = true;
+                s.drawer_tab = DrawerTab::Activity;
+                s.crew.truncate(1);
+                s.crew[0].recent[2].ok = false;
+                s.studying = StudyingView {
+                    found: vec![
+                        FoundRef {
+                            id: "yt:a".into(),
+                            title: "Phone launch film".into(),
+                            maker: "Studio".into(),
+                            length_label: "0:31".into(),
+                        },
+                        FoundRef {
+                            id: "yt:b".into(),
+                            title: "Watch reveal".into(),
+                            maker: String::new(),
+                            length_label: "0:12".into(),
+                        },
+                    ],
+                    saved: vec![SavedRefView {
+                        id: "file:x".into(),
+                        title: "Two shots".into(),
+                        take: "pacing: one hard cut at the middle".into(),
+                        strip_path: Some(strip.display().to_string()),
+                        studied: true,
+                    }],
+                };
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
     ];
 
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
@@ -777,4 +823,5 @@ fn main() {
             }
         }
     }
+    let _ = fs::remove_file(std::env::temp_dir().join("kino-p7-studying-strip.jpg"));
 }

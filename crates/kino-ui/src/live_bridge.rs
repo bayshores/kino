@@ -7,7 +7,7 @@
 //! CLI / MCP agent calls (`claude`, `codex`, `agy`) update the open desktop window
 //! immediately with zero busy polling.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -43,14 +43,15 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::state::{
-    ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckSeverity, CrewMember,
-    DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab, InspectedFrame,
-    InstalledStagePack, LayerKind, MaterialNeed, MediaItem, NeedOption, NeedsItem, NewVideoPopover,
-    NoteRow, NoteStatus, NotesView, OverlayState, PinnedStageNote, ProjectMeta, ProjectsFilter,
-    QualityCheck, REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark, RenderRecord, SceneSummary,
-    SettingsState, ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint,
-    StoppedEdit, StoryboardShot, StudioReferenceItem, TimelineLayer, ToolCallItem, ViewerComment,
-    VoiceState, WorkStep, format_short_time,
+    ActiveRender, ActivityTurn, AppScreen, AppState, CREW_RECENT_SHOWN, ChatMessage, CheckSeverity,
+    CrewCallChip, CrewMember, DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab,
+    FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed, MediaItem, NeedOption,
+    NeedsItem, NewVideoPopover, NoteRow, NoteStatus, NotesView, OverlayState, PinnedStageNote,
+    ProjectMeta, ProjectsFilter, QualityCheck, REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark,
+    RenderRecord, SavedRefView, SceneSummary, SettingsState, ShareLinkItem, StageBackgroundMode,
+    StageMode, StageMotionMode, StopCheckpoint, StoppedEdit, StoryboardShot, StudioReferenceItem,
+    StudyingView, TimelineLayer, ToolCallItem, ViewerComment, VoiceState, WorkStep,
+    format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
 
@@ -142,6 +143,11 @@ pub enum UiCommand {
         kind: ReactionKind,
         playing: bool,
         scene_id: Option<String>,
+    },
+    /// A batch of the viewing log (played, again, skip, pause, through) for one project.
+    LogViewing {
+        project_id: String,
+        entries: Vec<Value>,
     },
     /// A frame note pinned on a spot of the picture (`x`, `y` in scene pixels).
     SendSpotNote {
@@ -275,6 +281,7 @@ pub struct WorkspaceSyncPayload {
     pub viewer_comments: Vec<ViewerComment>,
     pub media: Vec<MediaItem>,
     pub studio_references: Vec<StudioReferenceItem>,
+    pub studying: StudyingView,
     pub renders: Vec<RenderRecord>,
     pub storyboard: Vec<StoryboardShot>,
     pub decision: Option<DecisionPayload>,
@@ -351,6 +358,7 @@ impl WorkspaceSyncPayload {
         state.settings.export_encoder = self.export_encoder.clone();
         state.settings.export_preset = self.export_preset.clone();
         state.studio_references = self.studio_references.clone();
+        state.studying = self.studying.clone();
         if let Some(url) = &self.last_created_share_url {
             state.share_last_created_url = Some(url.clone());
         }
@@ -779,14 +787,15 @@ impl LiveDesktopBridge {
                         let Some(cmd) = maybe_cmd else {
                             break;
                         };
-                        handle_ui_command(
+                        // Kept on the heap: the command's calls run deep (renders, checks).
+                        Box::pin(handle_ui_command(
                             &svc_bg,
                             &rt_bg,
                             cmd,
                             &mut bridge_state,
                             &queue_bg,
                             &notify_bg,
-                        )
+                        ))
                         .await;
                         // Drain self-emitted service events already accounted for by
                         // handle_ui_command's sync while forwarding any render updates.
@@ -1051,6 +1060,7 @@ pub fn build_clean_empty_state(
         studio_query: String::new(),
         activity_filter: String::new(),
         studio_references: Vec::new(),
+        studying: StudyingView::default(),
         chat_tools: Vec::new(),
         tools_open: false,
         tool_query: String::new(),
@@ -2300,6 +2310,29 @@ async fn handle_ui_command(
             }
         }
 
+        // The person never sees the viewing log, so a batch needs no sync afterwards.
+        UiCommand::LogViewing {
+            project_id,
+            entries,
+        } => {
+            let input = json!({
+                "action": "reactions",
+                "project": project_id,
+                "quiet": true,
+                "entries": entries,
+            });
+            if let Err(err) = service
+                .call(ToolVerb::Notes, input, desktop_caller(Some(project_id)))
+                .await
+            {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash(format!("Viewing log not saved: {err}")),
+                );
+            }
+        }
+
         UiCommand::StopRecording => {
             let stop = json!({ "step": "stop" });
             let flash = match service.recorder().step(service, &stop, None, true).await {
@@ -3237,6 +3270,7 @@ async fn build_workspace_snapshot_inner(
     let mut viewer_comments = Vec::new();
     let mut media = Vec::new();
     let mut studio_references = Vec::new();
+    let mut studying = StudyingView::default();
     let mut renders = Vec::new();
     let mut storyboard = Vec::new();
     let mut decision = None;
@@ -3273,6 +3307,7 @@ async fn build_workspace_snapshot_inner(
         stage_notes = project_stage_notes(&agent_state, meta.width, meta.height);
         reactions = project_reaction_marks(&agent_state);
         studio_references = project_studio_references(service, &pid);
+        studying = studying_view(data_dir, &agent_state);
 
         let thread = service
             .chat()
@@ -3399,7 +3434,13 @@ async fn build_workspace_snapshot_inner(
             working: busy,
             held: hold_state.on,
             watched: idx == 0,
-            task_summary: presence.focused_layer.clone().unwrap_or_default(),
+            task_summary: presence
+                .why
+                .clone()
+                .or_else(|| presence.focused_layer.clone())
+                .unwrap_or_default(),
+            app: agent_app_label(&presence.kind).to_string(),
+            recent: recent_call_chips(&crew_snap.calls, &presence.agent_id),
         });
     }
 
@@ -3502,6 +3543,7 @@ async fn build_workspace_snapshot_inner(
         viewer_comments,
         media,
         studio_references,
+        studying,
         renders,
         storyboard,
         decision,
@@ -4580,6 +4622,92 @@ fn project_viewer_comments(agent_state: &AgentState) -> Vec<ViewerComment> {
         .collect()
 }
 
+/// The app an agent runs in, from the MCP client name it connected with ("claude-code",
+/// "codex-mcp-client", "Antigravity"); empty for any other client.
+fn agent_app_label(kind: &str) -> &'static str {
+    let kind = kind.to_ascii_lowercase();
+    if kind.contains("claude") {
+        "Claude Code"
+    } else if kind.contains("codex") {
+        "Codex"
+    } else if kind == "agy" || kind.contains("antigravity") {
+        "Antigravity"
+    } else {
+        ""
+    }
+}
+
+/// An agent's newest finished calls, newest first, for its crew card.
+fn recent_call_chips(calls: &[kino_agent::crew::CrewCall], agent_id: &str) -> Vec<CrewCallChip> {
+    calls
+        .iter()
+        .rev()
+        .filter(|call| call.agent_id == agent_id)
+        .take(CREW_RECENT_SHOWN)
+        .map(|call| CrewCallChip {
+            verb: call.verb.clone(),
+            ok: call.ok,
+            why: call.why.clone().unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// Saved references shown while the agent studies (each reads one small record file).
+const STUDYING_SAVED_SHOWN: usize = 4;
+
+/// What the agent studies: the newest turn's inspire finds, and the project's saved references.
+fn studying_view(data_dir: &Path, agent_state: &AgentState) -> StudyingView {
+    let found = agent_state
+        .turns
+        .last()
+        .and_then(|turn| turn.extra.get(kino_agent::inspire::TURN_FOUND_KEY))
+        .and_then(Value::as_array)
+        .map(|searches| {
+            let mut seen = HashSet::new();
+            searches
+                .iter()
+                .rev()
+                .filter_map(|search| search.get("refs").and_then(Value::as_array))
+                .flatten()
+                .filter_map(|r| {
+                    let id = r.get("id").and_then(Value::as_str)?;
+                    seen.insert(id.to_string()).then(|| FoundRef {
+                        id: id.to_string(),
+                        title: r
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or(id)
+                            .to_string(),
+                        maker: r
+                            .get("maker")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        length_label: r
+                            .get("duration")
+                            .and_then(Value::as_f64)
+                            .filter(|d| *d > 0.0)
+                            .map(format_short_time)
+                            .unwrap_or_default(),
+                    })
+                })
+                .take(6)
+                .collect()
+        })
+        .unwrap_or_default();
+    let saved = kino_agent::references::studied_refs(data_dir, agent_state, STUDYING_SAVED_SHOWN)
+        .into_iter()
+        .map(|r| SavedRefView {
+            id: r.id,
+            title: r.title,
+            take: r.take.unwrap_or_default(),
+            strip_path: r.strip.map(|p| p.display().to_string()),
+            studied: r.studied,
+        })
+        .collect();
+    StudyingView { found, saved }
+}
+
 fn project_studio_references(service: &AgentService, project_id: &str) -> Vec<StudioReferenceItem> {
     let Ok(records) = service.media().read_all_records() else {
         return Vec::new();
@@ -5594,6 +5722,41 @@ mod tests {
     }
 
     #[test]
+    fn studying_shows_what_this_turns_searches_found_and_the_saved_references() {
+        let turn = json!({
+            "id": "T2", "startedAt": "2026-01-01T00:00:00Z", "lastCallAt": "2026-01-01T00:00:00Z",
+            "inspire": [
+                { "query": "phone ad", "refs": [
+                    { "id": "yt:a", "title": "Phone launch", "maker": "Studio", "duration": 31.0 },
+                ]},
+                { "query": "watch ad", "refs": [
+                    { "id": "yt:b", "title": "Watch reveal", "duration": 12.0 },
+                    { "id": "yt:a", "title": "Phone launch" },
+                ]},
+            ],
+        });
+        let mut state = AgentState {
+            turns: vec![serde_json::from_value(turn).expect("turn")],
+            ..AgentState::default()
+        };
+        state.extra.insert(
+            "references".into(),
+            json!({ "saved": ["file:x"], "keys": { "x-cut": "file:x" },
+                    "takes": { "file:x": "pacing: one hard cut" }, "studied": [] }),
+        );
+        let view = studying_view(Path::new("/nonexistent"), &state);
+        let found: Vec<&str> = view.found.iter().map(|f| f.title.as_str()).collect();
+        assert_eq!(found, ["Watch reveal", "Phone launch"]);
+        assert_eq!(view.found[0].length_label, format_short_time(12.0));
+        assert_eq!(view.saved.len(), 1);
+        assert_eq!(
+            (view.saved[0].title.as_str(), view.saved[0].take.as_str()),
+            ("x-cut", "pacing: one hard cut")
+        );
+        assert!(view.saved[0].strip_path.is_none());
+    }
+
+    #[test]
     fn notes_pinned_on_a_spot_are_placed_on_the_frame() {
         let state = AgentState {
             notes: vec![
@@ -5880,6 +6043,19 @@ mod tests {
             wait_for_sync_until(&bridge, &mut wake, |p, _| p.layers.len() == 1).await;
         assert_eq!(patch_after_edit.layers[0].name, "Headline");
         assert_eq!(doc_after_edit.expect("doc").scenes[0].layers.len(), 1);
+        // The agent shows on the crew card with its latest call, also when it works alone.
+        let agent = patch_after_edit
+            .crew
+            .first()
+            .expect("the agent on the crew card");
+        assert_eq!(agent.recent.first().map(|c| c.verb.as_str()), Some("edit"));
+        assert_eq!(
+            (
+                agent_app_label("claude-code"),
+                agent_app_label("codex-mcp-client")
+            ),
+            ("Claude Code", "Codex")
+        );
 
         // A file the person adds joins the video's media; a broken one is refused by name.
         let (logo, broken) = (temp.path.join("logo.svg"), temp.path.join("bad.png"));
@@ -5925,6 +6101,14 @@ mod tests {
             (0.5, 0.25, "Logo here")
         );
         let scene_id = doc.scenes[0].id.clone();
+        // The viewing log goes in one quiet batch; the person never sees it as ticks.
+        bridge.send(UiCommand::LogViewing {
+            project_id: pid.clone(),
+            entries: vec![
+                json!({ "kind": "played", "scene": scene_id, "a": 0.0, "b": 2.0 }),
+                json!({ "kind": "again", "scene": scene_id, "a": 0.5, "b": 2.0 }),
+            ],
+        });
         bridge.send(UiCommand::MarkReaction {
             time_secs: 1.0,
             kind: ReactionKind::Bad,
@@ -5934,6 +6118,13 @@ mod tests {
         let (patch_marked, _) =
             wait_for_sync_until(&bridge, &mut wake, |p, _| !p.reactions.is_empty()).await;
         assert_eq!(patch_marked.reactions[0].kind, ReactionKind::Bad);
+        assert_eq!(patch_marked.reactions.len(), 1);
+        let logged = service.agent_state().read(&pid).await.expect("agent state");
+        let kinds: Vec<&str> = logged.extra["reactions"]["entries"]
+            .as_array()
+            .map(|list| list.iter().filter_map(|e| e["kind"].as_str()).collect())
+            .unwrap_or_default();
+        assert_eq!(kinds, ["played", "again", "bad"]);
 
         // 4. Undo last edit restores empty layer list.
         bridge.send(UiCommand::UndoLastEdit);
@@ -6110,6 +6301,7 @@ mod tests {
             viewer_comments: state.viewer_comments.clone(),
             media: state.media.clone(),
             studio_references: state.studio_references.clone(),
+            studying: state.studying.clone(),
             renders: state.renders.clone(),
             storyboard: fresh_shots,
             decision: None,

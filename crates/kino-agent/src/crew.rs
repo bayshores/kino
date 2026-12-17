@@ -28,6 +28,12 @@ const MAX_PRESENCE_KEPT: usize = 64;
 /// Maximum number of building marks retained per project.
 const MAX_BUILDING_MARKS: usize = 200;
 
+/// Recent calls kept in memory for the app's crew view, across all agents (oldest dropped first).
+const MAX_RECENT_CALLS: usize = 48;
+
+/// Longest `why` kept for a call, in letters.
+const WHY_LIMIT: usize = 80;
+
 /// Kino's 10 non-purple palette colors (matching `backend/presence.mjs`).
 pub const CREW_PALETTE: [&str; 10] = [
     "#0E7490", "#1D4ED8", "#0F766E", "#15803D", "#B45309", "#C2410C", "#BE123C", "#4D7C0F",
@@ -698,6 +704,36 @@ pub struct LivePresence {
     pub time_seconds: Option<f64>,
     pub running: usize,
     pub at: String,
+    /// The agent's own few words on why it makes the current call (its `why` field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+/// One finished call, kept in memory so the app can show each agent's recent calls.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrewCall {
+    pub agent_id: String,
+    pub verb: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    pub ok: bool,
+    pub project_id: Option<String>,
+    pub at: String,
+}
+
+/// The `why` of a call on one line, at most `WHY_LIMIT` letters; `None` when empty.
+pub fn clean_why(raw: Option<&str>) -> Option<String> {
+    let flat = raw?.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
+        return None;
+    }
+    Some(if flat.chars().count() > WHY_LIMIT {
+        let head: String = flat.chars().take(WHY_LIMIT - 3).collect();
+        format!("{}...", head.trim_end())
+    } else {
+        flat
+    })
 }
 
 /// Layer modified in the current turn that has not yet been inspected with `look`.
@@ -773,6 +809,9 @@ pub struct CrewSnapshot {
     pub locks: Vec<HeldLock>,
     pub live: Vec<LivePresence>,
     pub activity: Vec<CrewActivity>,
+    /// Recent finished calls of every agent, oldest first (in memory only).
+    #[serde(default)]
+    pub calls: Vec<CrewCall>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -799,6 +838,7 @@ struct CrewInner {
     running_calls: HashMap<String, usize>,
     building: HashMap<String, Vec<BuildingMark>>,
     resume_runs: HashMap<String, ResumeRun>,
+    recent: std::collections::VecDeque<CrewCall>,
 }
 
 /// Thread-safe multi-agent crew registry, lock manager, live presence tracker, and resume store.
@@ -841,6 +881,7 @@ impl CrewRegistry {
                 running_calls: HashMap::new(),
                 building: HashMap::new(),
                 resume_runs: HashMap::new(),
+                recent: std::collections::VecDeque::new(),
             }),
         }
     }
@@ -940,6 +981,7 @@ impl CrewRegistry {
         focused_scene: Option<&str>,
         focused_layer: Option<&str>,
         time_seconds: Option<f64>,
+        why: Option<&str>,
     ) -> LivePresence {
         let presence = {
             let mut guard = self.inner.write().expect("crew lock poisoned");
@@ -963,6 +1005,7 @@ impl CrewRegistry {
                 time_seconds,
                 running,
                 at: Utc::now().to_rfc3339(),
+                why: clean_why(why),
             };
             guard.live.insert(member.id.clone(), p.clone());
             if guard.live.len() > MAX_PRESENCE_KEPT
@@ -999,6 +1042,7 @@ impl CrewRegistry {
                 *count = count.saturating_sub(1);
                 *count
             };
+            let why = guard.live.get(&member.id).and_then(|p| p.why.clone());
             let p = LivePresence {
                 agent_id: member.id.clone(),
                 name: member.name.clone(),
@@ -1013,6 +1057,7 @@ impl CrewRegistry {
                 time_seconds,
                 running,
                 at: Utc::now().to_rfc3339(),
+                why,
             };
             guard.live.insert(member.id.clone(), p.clone());
             p
@@ -1023,6 +1068,30 @@ impl CrewRegistry {
             "presence": presence,
         }));
         presence
+    }
+
+    /// Keep one finished call for the app's crew view: at most `MAX_RECENT_CALLS` across all
+    /// agents, in memory only, the oldest dropped first.
+    pub fn record_call(
+        &self,
+        member: &CrewMember,
+        project_id: Option<&str>,
+        verb: &str,
+        why: Option<&str>,
+        ok: bool,
+    ) {
+        let mut guard = self.inner.write().expect("crew lock poisoned");
+        guard.recent.push_back(CrewCall {
+            agent_id: member.id.clone(),
+            verb: verb.to_string(),
+            why: clean_why(why),
+            ok,
+            project_id: project_id.map(ToOwned::to_owned),
+            at: Utc::now().to_rfc3339(),
+        });
+        while guard.recent.len() > MAX_RECENT_CALLS {
+            guard.recent.pop_front();
+        }
     }
 
     /// Return the latest live presence snapshots for `project_id` (newest first).
@@ -1139,6 +1208,7 @@ impl CrewRegistry {
             locks,
             live,
             activity: guard.activity.clone(),
+            calls: guard.recent.iter().cloned().collect(),
         }
     }
 
@@ -1392,11 +1462,34 @@ mod tests {
             Some("s1"),
             Some("L1"),
             Some(1.5),
+            Some("  fade the   title in "),
         );
         assert_eq!(p.running, 1);
+        assert_eq!(p.why.as_deref(), Some("fade the title in"));
         let ev = rx.try_recv().expect("presence event emitted");
         assert_eq!(ev["type"], "presence");
         assert_eq!(ev["presence"]["activeTool"], "edit");
+
+        // Finished calls are kept for the crew view, newest last, at most MAX_RECENT_CALLS.
+        for n in 0..(MAX_RECENT_CALLS + 3) {
+            crew.record_call(
+                &m1,
+                Some("p1"),
+                "look",
+                Some(&format!("pass {n}")),
+                n % 2 == 0,
+            );
+        }
+        crew.record_call(&m2, Some("p1"), "edit", None, false);
+        let snap = crew.snapshot();
+        assert_eq!(snap.calls.len(), MAX_RECENT_CALLS);
+        let last = snap.calls.last().expect("a call");
+        assert_eq!(
+            (last.agent_id.as_str(), last.verb.as_str()),
+            (m2.id.as_str(), "edit")
+        );
+        assert!(!last.ok && last.why.is_none());
+        assert_eq!(snap.live[0].why.as_deref(), Some("fade the title in"));
 
         let work_dir = dir.join("work");
         std::fs::create_dir_all(&work_dir).unwrap();

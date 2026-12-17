@@ -178,6 +178,7 @@ mod tests {
             held: false,
             watched: false,
             task_summary: "made the title".into(),
+            ..CrewMember::default()
         }];
         state.held = false;
         let mut notices = Notices::default();

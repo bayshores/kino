@@ -18,7 +18,7 @@ use crate::live_bridge::NoteActionKind;
 use crate::state::{
     ActivityTurn, AppState, ChatMessage, CheckSeverity, CrewMember, DrawerTab, InspectedFrame,
     MaterialNeed, MediaItem, NeedsItem, NoteRow, NoteStatus, QualityCheck, RenderRecord,
-    StopCheckpoint, StoppedEdit, ToggleDrawer, ToolCallItem, UndoTurn, ViewerComment,
+    StopCheckpoint, StoppedEdit, StudyingView, ToggleDrawer, ToolCallItem, UndoTurn, ViewerComment,
     format_agent_label, format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
@@ -1669,13 +1669,16 @@ where
 
     let mut container = div().flex_1().min_h(px(0.0)).w_full().flex().flex_col();
 
-    if state.show_crew_bar() {
+    if !state.crew.is_empty() {
         container = container.child(render_crew_strip(
             &state.crew,
             theme,
             fonts,
             on_event.clone(),
         ));
+    }
+    if !state.studying.is_empty() {
+        container = container.child(render_studying(&state.studying, theme, fonts));
     }
 
     // The filter line (`/`) shows while it has the caret or words, and eases in and out.
@@ -1797,7 +1800,26 @@ where
         .gap(px(8.0));
 
     for member in crew {
-        let label = format_agent_label(member.index, total);
+        // One agent goes by its app's name; with more, by number, the app beside it.
+        let label = if total <= 1 && !member.app.is_empty() {
+            member.app.clone()
+        } else {
+            format_agent_label(member.index, total)
+        };
+        let app_word = (total > 1 && !member.app.is_empty()).then(|| member.app.clone());
+        // What it does now: its own reason for the running call, else the tool.
+        let doing = if member.working && !member.task_summary.is_empty() {
+            member.task_summary.clone()
+        } else {
+            member.status.clone()
+        };
+        let recent = render_recent_calls(member, theme);
+        if total <= 1 {
+            strip = strip.child(render_crew_row(
+                member, label, app_word, doing, recent, None, theme, fonts,
+            ));
+            continue;
+        }
         let hold_id = SharedString::from(format!("crew-hold-{}", member.id));
         let member_id_hold = member.id.clone();
         let on_hold = on_event.clone();
@@ -1854,63 +1876,313 @@ where
             );
         }
 
-        // Two lines, so the task is readable in a narrow panel: who and what, then the actions.
-        let (row_bg, row_rim) = if theme.mode.is_dark() {
-            (hexa(0xffffff06), hexa(0xffffff14))
-        } else {
-            (hexa(0x12161f08), hexa(0x12161f1a))
-        };
-        // Matte: a plain row on the panel's edge, closed by a hairline. No box.
-        let row = div()
-            .w_full()
-            .when(!matte, |d| {
-                d.rounded(px(16.0))
-                    .bg(row_bg)
-                    .border_1()
-                    .border_color(row_rim)
-                    .px(px(12.0))
-                    .py(px(10.0))
-            })
-            .when(matte, |d| {
-                d.pt(px(6.0))
-                    .pb(px(4.0))
-                    .border_b_1()
-                    .border_color(theme.line_soft.opacity(0.6))
-            })
-            .flex()
-            .flex_col()
-            .gap(px(if matte { 2.0 } else { 10.0 }))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(badge_chip(
-                        label,
-                        ChipTone::Agent(member.index),
-                        theme,
-                        fonts,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(px(13.0))
-                            .text_color(theme.fg0)
-                            .child(member.status.clone()),
-                    ),
-            )
-            .child(actions.when(matte, |d| d.ml(px(-12.0))));
-
-        strip = strip.child(row);
+        strip = strip.child(render_crew_row(
+            member,
+            label,
+            app_word,
+            doing,
+            recent,
+            Some(actions.when(matte, |d| d.ml(px(-12.0)))),
+            theme,
+            fonts,
+        ));
     }
 
     strip
+}
+
+/// One agent's row: who (and which app) and what it does now, then its recent calls and, with
+/// more than one agent, the watch, pause and stop actions.
+#[allow(clippy::too_many_arguments)]
+fn render_crew_row(
+    member: &CrewMember,
+    label: String,
+    app_word: Option<String>,
+    doing: String,
+    recent: Option<Div>,
+    actions: Option<Div>,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+) -> impl IntoElement {
+    let matte = crate::theme::matte_look();
+    let (row_bg, row_rim) = if theme.mode.is_dark() {
+        (hexa(0xffffff06), hexa(0xffffff14))
+    } else {
+        (hexa(0x12161f08), hexa(0x12161f1a))
+    };
+    let spoken = match &app_word {
+        Some(app) => format!("{label}, {app}: {doing}"),
+        None => format!("{label}: {doing}"),
+    };
+    // Two lines, so the task is readable in a narrow panel: who and what, then the calls.
+    // Matte: a plain row on the panel's edge, closed by a hairline. No box.
+    let row = div()
+        .id(SharedString::from(format!("crew-row-{}", member.id)))
+        .role(gpui::Role::Group)
+        .aria_label(spoken)
+        .w_full()
+        .when(!matte, |d| {
+            d.rounded(px(16.0))
+                .bg(row_bg)
+                .border_1()
+                .border_color(row_rim)
+                .px(px(12.0))
+                .py(px(10.0))
+        })
+        .when(matte, |d| {
+            d.pt(px(6.0))
+                .pb(px(4.0))
+                .border_b_1()
+                .border_color(theme.line_soft.opacity(0.6))
+        })
+        .flex()
+        .flex_col()
+        .gap(px(if matte { 4.0 } else { 10.0 }))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(badge_chip(
+                    label,
+                    ChipTone::Agent(member.index),
+                    theme,
+                    fonts,
+                ))
+                .when_some(app_word, |d, app| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(12.0))
+                            .text_color(theme.fg2)
+                            .child(app),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_size(px(13.0))
+                        .text_color(theme.fg0)
+                        .child(doing),
+                ),
+        )
+        .when_some(recent, |d, recent| d.child(recent))
+        .when_some(actions, |d, actions| d.child(actions));
+    // A new agent's row fades and rises in once (simply shown under Reduce Motion).
+    crate::motion::entrance(SharedString::from(format!("crew-in-{}", member.id)), row)
+        .duration(crate::motion::MotionSpec::ITEM_ENTER)
+        .rise(crate::motion::MotionSpec::ITEM_RISE_PX)
+}
+
+/// Decoded reference strips kept for the activity view (at most `STRIPS_KEPT`, by file path;
+/// a file that does not decode is remembered too, so it is read once).
+const STRIPS_KEPT: usize = 12;
+
+thread_local! {
+    static STRIPS: std::cell::RefCell<
+        std::collections::HashMap<String, Option<std::sync::Arc<gpui::RenderImage>>>,
+    > = std::cell::RefCell::default();
+}
+
+fn strip_picture(path: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    if let Some(found) = STRIPS.with(|strips| strips.borrow().get(path).cloned()) {
+        return found;
+    }
+    let picture = crate::new_video::decode_poster_image(std::path::Path::new(path));
+    STRIPS.with(|strips| {
+        let mut strips = strips.borrow_mut();
+        if strips.len() >= STRIPS_KEPT {
+            strips.clear();
+        }
+        strips.insert(path.to_string(), picture.clone());
+    });
+    picture
+}
+
+/// What the agent studies: the project's saved references (a strip of frames, the name and
+/// what the video takes from it), then what this turn's searches found.
+fn render_studying(
+    studying: &StudyingView,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+) -> impl IntoElement {
+    let matte = crate::theme::matte_look();
+    let mut section = div()
+        .id("studying")
+        .role(gpui::Role::Group)
+        .aria_label("Studying")
+        .w_full()
+        .flex_shrink_0()
+        .px(px(if matte { PANEL_INSET } else { 14.0 }))
+        .pt(px(6.0))
+        .pb(px(8.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .font_family(fonts.display.clone())
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.fg2)
+                .child("Studying"),
+        );
+    for saved in &studying.saved {
+        let picture = saved.strip_path.as_deref().and_then(strip_picture);
+        let spoken = if saved.take.is_empty() {
+            saved.title.clone()
+        } else {
+            format!("{}: {}", saved.title, saved.take)
+        };
+        let card = div()
+            .id(SharedString::from(format!("studying-{}", saved.id)))
+            .role(gpui::Role::Group)
+            .aria_label(spoken)
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .when_some(picture, |d, picture| {
+                d.child(
+                    div()
+                        .w_full()
+                        .h(px(34.0))
+                        .rounded(px(6.0))
+                        .overflow_hidden()
+                        .bg(theme.bg2)
+                        .child(
+                            gpui::img(picture)
+                                .size_full()
+                                .object_fit(gpui::ObjectFit::Cover),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .w_full()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_size(px(13.0))
+                    .text_color(theme.fg0)
+                    .child(saved.title.clone()),
+            )
+            .when(!saved.take.is_empty(), |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .line_clamp(2)
+                        .text_size(px(12.0))
+                        .text_color(theme.fg1)
+                        .child(saved.take.clone()),
+                )
+            });
+        section = section.child(
+            crate::motion::entrance(
+                SharedString::from(format!("studying-in-{}", saved.id)),
+                card,
+            )
+            .duration(crate::motion::MotionSpec::ITEM_ENTER)
+            .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
+        );
+    }
+    if !studying.found.is_empty() {
+        let mut chips = div().w_full().flex().flex_row().flex_wrap().gap(px(4.0));
+        for found in &studying.found {
+            let spoken = match (found.maker.is_empty(), found.length_label.is_empty()) {
+                (true, true) => found.title.clone(),
+                (false, true) => format!("{} by {}", found.title, found.maker),
+                (true, false) => format!("{}, {}", found.title, found.length_label),
+                (false, false) => {
+                    format!("{} by {}, {}", found.title, found.maker, found.length_label)
+                }
+            };
+            let chip = div()
+                .id(SharedString::from(format!("found-{}", found.id)))
+                .role(gpui::Role::Status)
+                .aria_label(spoken)
+                .max_w(px(220.0))
+                .px(px(7.0))
+                .h(px(22.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .rounded(px(6.0))
+                .bg(theme.bg2)
+                .text_size(px(12.0))
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_color(theme.fg1)
+                        .child(found.title.clone()),
+                )
+                .when(!found.length_label.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme.fg2)
+                            .child(found.length_label.clone()),
+                    )
+                });
+            chips = chips.child(
+                crate::motion::entrance(SharedString::from(format!("found-in-{}", found.id)), chip)
+                    .duration(crate::motion::MotionSpec::ITEM_ENTER)
+                    .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
+            );
+        }
+        section = section.child(chips);
+    }
+    // Closed by a hairline, like the crew rows above it.
+    section
+        .border_b_1()
+        .border_color(theme.line_soft.opacity(0.6))
+}
+
+/// An agent's latest calls as small tool chips, newest first; a call that failed reads red.
+fn render_recent_calls(member: &CrewMember, theme: &KinoTheme) -> Option<Div> {
+    if member.recent.is_empty() {
+        return None;
+    }
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(4.0));
+    for (n, call) in member.recent.iter().enumerate() {
+        let spoken = match (call.ok, call.why.is_empty()) {
+            (true, true) => call.verb.clone(),
+            (true, false) => format!("{}: {}", call.verb, call.why),
+            (false, _) => format!("{} failed", call.verb),
+        };
+        row = row.child(
+            div()
+                .id(SharedString::from(format!("crew-call-{}-{n}", member.id)))
+                .role(gpui::Role::Status)
+                .aria_label(spoken)
+                .px(px(7.0))
+                .h(px(20.0))
+                .flex()
+                .items_center()
+                .rounded(px(6.0))
+                .bg(theme.bg2)
+                .text_size(px(11.5))
+                .text_color(if call.ok { theme.fg1 } else { theme.err })
+                // The newest call stands out a little; older ones step back.
+                .opacity(if n == 0 { 1.0 } else { 0.72 })
+                .child(call.verb.clone()),
+        );
+    }
+    Some(row)
 }
 
 fn render_activity_turn<F>(

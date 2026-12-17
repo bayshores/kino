@@ -873,8 +873,9 @@ pub struct ActivityTurn {
     pub looked: Vec<InspectedFrame>,
 }
 
-/// Active agent session. Multi-agent Crew controls only appear when `crew.len() >= 2`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Active agent session. Its card shows for one agent too; the multi-agent controls (watch,
+/// pause, stop) only appear when `crew.len() >= 2`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CrewMember {
     pub id: String,
     pub index: usize,
@@ -883,6 +884,58 @@ pub struct CrewMember {
     pub held: bool,
     pub watched: bool,
     pub task_summary: String,
+    /// The app the agent runs in ("Claude Code", "Codex"); empty when it did not say.
+    #[serde(default)]
+    pub app: String,
+    /// Its recent finished calls, newest first (at most `CREW_RECENT_SHOWN`).
+    #[serde(default)]
+    pub recent: Vec<CrewCallChip>,
+}
+
+/// Recent calls shown on an agent's card.
+pub const CREW_RECENT_SHOWN: usize = 4;
+
+/// One recent call on an agent's card: the tool, whether it worked, and the agent's reason.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrewCallChip {
+    pub verb: String,
+    pub ok: bool,
+    #[serde(default)]
+    pub why: String,
+}
+
+/// What the agent studies now: references this turn's inspire calls found, and the project's
+/// saved references with their frame strips and what each lends the video.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StudyingView {
+    pub found: Vec<FoundRef>,
+    pub saved: Vec<SavedRefView>,
+}
+
+impl StudyingView {
+    pub fn is_empty(&self) -> bool {
+        self.found.is_empty() && self.saved.is_empty()
+    }
+}
+
+/// A reference an inspire search of the current turn found.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FoundRef {
+    pub id: String,
+    pub title: String,
+    pub maker: String,
+    pub length_label: String,
+}
+
+/// A reference saved to the project: its name, its take and a strip of its frames.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedRefView {
+    pub id: String,
+    pub title: String,
+    pub take: String,
+    /// A strip picture on this Mac (6 frames side by side), when the reference has one.
+    pub strip_path: Option<String>,
+    pub studied: bool,
 }
 
 /// Quality check surfaced in Drawer -> `Project` (and count badge on tab).
@@ -1209,6 +1262,8 @@ pub struct AppState {
     pub chat_messages: Vec<ChatMessage>,
     pub activity_turns: Vec<ActivityTurn>,
     pub crew: Vec<CrewMember>,
+    /// What the agent studies now (found and saved references), shown in the activity view.
+    pub studying: StudyingView,
     pub checks: Vec<QualityCheck>,
     pub stops: Vec<StopCheckpoint>,
     pub media: Vec<MediaItem>,
@@ -1407,6 +1462,7 @@ impl AppState {
             chat_messages: Vec::new(),
             activity_turns: Vec::new(),
             crew: Vec::new(),
+            studying: StudyingView::default(),
             checks: Vec::new(),
             stops: Vec::new(),
             media: Vec::new(),
@@ -1669,6 +1725,15 @@ impl AppState {
                 held: false,
                 watched: true,
                 task_summary: "Timing typography to beat".to_string(),
+                app: "Claude Code".to_string(),
+                recent: ["edit", "look", "check"]
+                    .iter()
+                    .map(|verb| CrewCallChip {
+                        verb: verb.to_string(),
+                        ok: true,
+                        why: String::new(),
+                    })
+                    .collect(),
             },
             CrewMember {
                 id: "agent-2".to_string(),
@@ -1678,6 +1743,12 @@ impl AppState {
                 held: false,
                 watched: false,
                 task_summary: "Adjusting rim light angle".to_string(),
+                app: "Codex".to_string(),
+                recent: vec![CrewCallChip {
+                    verb: "inspect".to_string(),
+                    ok: true,
+                    why: String::new(),
+                }],
             },
         ];
         state.checks = vec![

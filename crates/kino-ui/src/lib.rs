@@ -29,6 +29,7 @@ pub mod timeline;
 pub mod tool_browser;
 pub mod topbar;
 pub mod turn_review;
+pub mod viewing_log;
 
 use std::fs::{self, File};
 use std::io::BufWriter;

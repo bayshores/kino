@@ -48,7 +48,7 @@ pub mod reach_ops;
 pub mod reactions;
 pub mod ready;
 pub mod recorder;
-mod references;
+pub mod references;
 pub mod refs;
 pub mod render;
 pub mod render_checks;
@@ -4232,6 +4232,16 @@ done
         assert!(one.text.starts_with("try T1 B (blue; 2 s"), "{}", one.text);
         assert!(one.text.contains(" @0.5s "), "{}", one.text);
         assert!(one.data["images"][0]["data"].is_string());
+        // The app shows the saved reference with its take, a strip picture and that it was studied.
+        let state = svc.agent_state().read(&pid).await.expect("agent state");
+        let shown = references::studied_refs(&svc.config().data_dir, &state, 4);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(
+            shown[0].take.as_deref(),
+            Some("pacing: one hard cut at the middle")
+        );
+        assert!(shown[0].strip.as_ref().is_some_and(|p| p.is_file()));
+        assert!(shown[0].studied);
     }
 
     #[tokio::test]

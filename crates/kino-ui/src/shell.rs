@@ -177,6 +177,10 @@ pub struct KinoWorkspaceView {
     notices: crate::notices::Notices,
     /// A one-shot timer for the next quiet notice.
     quiet_task: Option<Task<()>>,
+    /// Played, skipped and replayed stretches for the agent (see `crate::viewing_log`).
+    viewing: crate::viewing_log::ViewingLog,
+    /// The delayed send of the viewing log, when one waits its turn.
+    viewing_task: Option<Task<()>>,
     window_active: bool,
     live_ambient_enabled: bool,
     ambient_player: Option<AmbientLoopPlayer>,
@@ -355,6 +359,8 @@ impl KinoWorkspaceView {
             live_bridge: None,
             notices: crate::notices::Notices::default(),
             quiet_task: None,
+            viewing: crate::viewing_log::ViewingLog::default(),
+            viewing_task: None,
             window_active: true,
             live_ambient_enabled: false,
             ambient_player: None,
@@ -1033,7 +1039,69 @@ impl KinoWorkspaceView {
         {
             sound.pause();
         }
+        if self.viewing.running() {
+            self.viewing.stop(self.state.playhead_secs, Instant::now());
+            self.send_viewing(false);
+        }
         self.tell_now_playing();
+    }
+
+    /// Sends what the viewing log holds, at most one call each `viewing_log::SEND_GAP`
+    /// (a later one is sent by `schedule_viewing_send`).
+    fn send_viewing(&mut self, final_send: bool) {
+        use crate::viewing_log::Due;
+        if let Due::Send {
+            project_id,
+            entries,
+        } = self.viewing.take_due(Instant::now(), final_send)
+        {
+            self.viewing_task = None;
+            self.send_bridge_cmd(UiCommand::LogViewing {
+                project_id,
+                entries,
+            });
+        }
+    }
+
+    /// Starts the one timer for a viewing-log send that waits its turn.
+    fn schedule_viewing_send(&mut self, cx: &mut Context<Self>) {
+        let Some(wait) = self.viewing.retry_after else {
+            return;
+        };
+        if self.viewing_task.is_some() {
+            return;
+        }
+        self.viewing_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |view, _| {
+                view.viewing_task = None;
+                view.send_viewing(false);
+            });
+        }));
+    }
+
+    /// Playing starts or goes on: the viewing log follows the open scene's time.
+    fn viewing_play(&mut self) {
+        let Some(scene) = self.shown_scene_id() else {
+            return;
+        };
+        let project = self.state.project.id.clone();
+        if let Some(crate::viewing_log::Due::Send {
+            project_id,
+            entries,
+        }) = self.viewing.play(
+            &project,
+            &scene,
+            self.state.playhead_secs,
+            self.state.project.duration_secs,
+            self.state.project.rev,
+            Instant::now(),
+        ) {
+            self.send_bridge_cmd(UiCommand::LogViewing {
+                project_id,
+                entries,
+            });
+        }
     }
 
     /// Shows the open video in the macOS Now Playing panel (name, length, place, playing or
@@ -1156,6 +1224,9 @@ impl KinoWorkspaceView {
             return;
         }
         self.tell_now_playing();
+        if self.state.playing && !self.viewing.running() {
+            self.viewing_play();
+        }
         if self.playback_task.is_some() {
             return;
         }
@@ -1190,11 +1261,17 @@ impl KinoWorkspaceView {
                             if next < dur - 1e-3 {
                                 this.state.playhead_secs = next;
                             } else if this.loop_playback {
-                                this.seek_to(0.0);
+                                // The loop wrapping is not a seek: the viewing log sees it as a wrap.
+                                this.move_playhead(0.0);
                             } else {
                                 this.state.playhead_secs = dur;
                                 this.state.playing = false;
                                 this.end_playback();
+                            }
+                            if this.state.playing
+                                && let Some(scene) = this.shown_scene_id()
+                            {
+                                this.viewing.tick(&scene, this.state.playhead_secs, dur);
                             }
                         }
                         cx.notify();
@@ -2030,6 +2107,18 @@ impl KinoWorkspaceView {
     }
 
     fn seek_to(&mut self, secs: f64) {
+        // A seek while playing is a stop where it was and a play where it lands (viewing log).
+        let viewed = self.state.playing && self.viewing.running();
+        if viewed {
+            self.viewing.stop(self.state.playhead_secs, Instant::now());
+        }
+        self.move_playhead(secs);
+        if viewed {
+            self.viewing_play();
+        }
+    }
+
+    fn move_playhead(&mut self, secs: f64) {
         let max_t = self.state.project.duration_secs.max(0.0);
         self.state.playhead_secs = secs.clamp(0.0, max_t);
         if self.state.playing
@@ -5420,7 +5509,13 @@ fn page_of(screen: AppScreen) -> AppScreen {
 
 impl Render for KinoWorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let was_active = self.window_active;
         self.window_active = window.is_window_active();
+        if was_active && !self.window_active {
+            // The window goes to the back: what the viewing log holds goes now, open jump too.
+            self.send_viewing(true);
+        }
+        self.schedule_viewing_send(cx);
         if self.pending_focus_window {
             self.pending_focus_window = false;
             window.focus(&self.focus_handle, cx);

@@ -81,6 +81,55 @@ pub(crate) fn saved_refs(state: &AgentState) -> SavedRefs {
         .unwrap_or_default()
 }
 
+/// One saved reference as the app shows it: its name, the take, and a frame strip if it has one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StudiedRef {
+    pub id: String,
+    pub title: String,
+    pub maker: String,
+    pub take: Option<String>,
+    /// One strip picture (6 frames side by side) on this Mac, when the reference has strips.
+    pub strip: Option<PathBuf>,
+    /// The agent looked at it (`look {mode:"reference"}`) in this project.
+    pub studied: bool,
+}
+
+/// A project's saved references, newest saved first, at most `limit`. Reads one small record
+/// file per reference shown.
+pub fn studied_refs(data_dir: &Path, state: &AgentState, limit: usize) -> Vec<StudiedRef> {
+    let saved = saved_refs(state);
+    saved
+        .saved
+        .iter()
+        .rev()
+        .take(limit)
+        .map(|id| {
+            let record = read_record(data_dir, id);
+            let strip = record.as_ref().and_then(|r| {
+                r.strips
+                    .iter()
+                    .map(|s| PathBuf::from(&s.file))
+                    .find(|path| path.is_file())
+            });
+            let key = saved.keys.iter().find(|(_, v)| *v == id).map(|(k, _)| k);
+            let title = record
+                .as_ref()
+                .map(|r| r.title.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .or_else(|| key.cloned())
+                .unwrap_or_else(|| id.clone());
+            StudiedRef {
+                id: id.clone(),
+                title,
+                maker: record.map(|r| r.channel).unwrap_or_default(),
+                take: saved.takes.get(id).cloned().filter(|t| !t.is_empty()),
+                strip,
+                studied: saved.studied.contains(id),
+            }
+        })
+        .collect()
+}
+
 fn put_saved(state: &mut AgentState, saved: &SavedRefs) {
     if let Ok(value) = serde_json::to_value(saved) {
         state.extra.insert(STATE_KEY.to_string(), value);

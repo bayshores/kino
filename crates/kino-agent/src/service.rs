@@ -169,6 +169,7 @@ pub async fn dispatch(
         .or_else(|| input.get("layerId"))
         .and_then(Value::as_str);
     let time_hint = input.get("at").and_then(Value::as_f64);
+    let why_hint = input.get("why").and_then(Value::as_str);
     svc.crew().presence_start(
         svc,
         &member,
@@ -177,6 +178,7 @@ pub async fn dispatch(
         scene_hint,
         layer_hint,
         time_hint,
+        why_hint,
     );
 
     // 2. Enforce hold and checkpoint stop gates on mutating calls.
@@ -224,6 +226,13 @@ pub async fn dispatch(
         layer_hint,
         time_hint,
     );
+    svc.crew().record_call(
+        &member,
+        project_id.as_deref(),
+        verb.as_str(),
+        why_hint,
+        result.as_ref().is_ok_and(|r| r.ok),
+    );
 
     let mut resp = result?;
 
@@ -249,12 +258,21 @@ pub async fn dispatch(
             .map(String::from);
         let ok_flag = resp.ok;
         let drains_inbox = caller.channel != "desktop";
+        // References an inspire search found, kept on the turn for the app's live view.
+        let inspire_found = if matches!(verb, ToolVerb::Library) {
+            crate::inspire::found_entry(&input, &resp.data)
+        } else {
+            None
+        };
 
         if let Ok(inbox) = svc
             .agent_state()
             .update(pid, |draft| {
                 let turn = current_turn(draft, now_ms);
                 turn.calls += 1;
+                if let Some(found) = &inspire_found {
+                    crate::inspire::remember_found(turn, found.clone());
+                }
 
                 // Update compact step log counter per verb.
                 let step_log = draft

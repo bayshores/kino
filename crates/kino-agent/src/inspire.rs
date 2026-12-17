@@ -226,6 +226,78 @@ pub fn parse_ytdlp_search_lines(stdout: &str) -> Vec<Value> {
     out
 }
 
+/// Where a turn keeps the references its inspire calls found (`AgentTurn.extra`).
+pub const TURN_FOUND_KEY: &str = "inspire";
+/// Searches kept on one turn, and references kept per search.
+const TURN_SEARCHES_KEPT: usize = 4;
+const FOUND_REFS_KEPT: usize = 6;
+
+/// What one inspire call found, to keep on the turn: `{query, refs:[{id,title,maker,duration}]}`.
+/// `None` for anything else (saving, a plain list of the cache, other topics, errors).
+pub fn found_entry(input: &Value, data: &Value) -> Option<Value> {
+    if data.get("topic").and_then(Value::as_str) != Some("inspire") {
+        return None;
+    }
+    let text = |key: &str| {
+        input
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let query = text("search")
+        .or_else(|| text("query"))
+        .or_else(|| text("name"))
+        .or_else(|| text("ref"))
+        .or_else(|| text("url"))?;
+    if query.starts_with("save ") || query.starts_with("unsave ") {
+        return None;
+    }
+    let refs: Vec<Value> = match (data.get("refs"), data.get("ref")) {
+        (Some(Value::Array(list)), _) => list.clone(),
+        (_, Some(one)) if one.is_object() => vec![one.clone()],
+        _ => Vec::new(),
+    };
+    let refs: Vec<Value> = refs
+        .iter()
+        .filter_map(|r| {
+            let id = r.get("id").and_then(Value::as_str)?;
+            Some(json!({
+                "id": id,
+                "title": r.get("title").and_then(Value::as_str).unwrap_or(id),
+                "maker": r.get("maker").or_else(|| r.get("channel")).and_then(Value::as_str),
+                "duration": r.get("duration").and_then(Value::as_f64),
+            }))
+        })
+        .take(FOUND_REFS_KEPT)
+        .collect();
+    if refs.is_empty() {
+        return None;
+    }
+    let query: String = query.chars().take(80).collect();
+    Some(json!({ "query": query, "refs": refs }))
+}
+
+/// Keeps `found` on the turn, newest last, at most `TURN_SEARCHES_KEPT` searches.
+pub fn remember_found(turn: &mut kino_store::AgentTurn, found: Value) {
+    let list = turn
+        .extra
+        .entry(TURN_FOUND_KEY.to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if !list.is_array() {
+        *list = Value::Array(Vec::new());
+    }
+    if let Some(items) = list.as_array_mut() {
+        let query = found.get("query").cloned();
+        items.retain(|item| item.get("query") != query.as_ref());
+        items.push(found);
+        if items.len() > TURN_SEARCHES_KEPT {
+            let drop = items.len() - TURN_SEARCHES_KEPT;
+            items.drain(..drop);
+        }
+    }
+}
+
 fn is_offline(svc: &AgentService) -> bool {
     svc.config().no_outside || std::env::var("KINO_NO_OUTSIDE").ok().as_deref() == Some("1")
 }
@@ -558,4 +630,40 @@ pub async fn handle_footage_search(
         }),
         text,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turns_keep_what_inspire_searches_found() {
+        let data = json!({ "topic": "inspire", "refs": [
+            { "id": "yt:aaaaaaaaaaa", "title": "Phone launch", "maker": "Studio", "duration": 31.0 },
+            { "title": "no id" },
+        ]});
+        let found = found_entry(&json!({ "search": "phone ad" }), &data).expect("found");
+        assert_eq!(found["query"], "phone ad");
+        assert_eq!(found["refs"].as_array().map(Vec::len), Some(1));
+        assert_eq!(found["refs"][0]["maker"], "Studio");
+        // Saving, plain cache lists and other topics are not searches.
+        let save = json!({ "name": "save yt:aaaaaaaaaaa", "take": "cuts" });
+        assert!(found_entry(&save, &data).is_none());
+        assert!(found_entry(&json!({}), &data).is_none());
+        assert!(found_entry(&json!({ "search": "x" }), &json!({ "topic": "footage" })).is_none());
+
+        let mut turn: kino_store::AgentTurn = serde_json::from_value(json!({
+            "id": "T1", "startedAt": "2026-01-01T00:00:00Z", "lastCallAt": "2026-01-01T00:00:00Z",
+        }))
+        .expect("turn");
+        for n in 0..6 {
+            let mut each = found.clone();
+            each["query"] = json!(format!("q{n}"));
+            remember_found(&mut turn, each);
+        }
+        remember_found(&mut turn, json!({ "query": "q3", "refs": [] }));
+        let kept = turn.extra[TURN_FOUND_KEY].as_array().expect("kept");
+        let queries: Vec<&str> = kept.iter().filter_map(|k| k["query"].as_str()).collect();
+        assert_eq!(queries, ["q2", "q4", "q5", "q3"]);
+    }
 }
