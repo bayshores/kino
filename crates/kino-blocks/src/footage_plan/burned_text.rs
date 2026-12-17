@@ -371,7 +371,7 @@ pub fn burned_text_facts(frames: &Value) -> Value {
         .iter()
         .filter(|place| place.frames as f64 >= need && mark_placed(place.bx))
         .collect();
-    kept.sort_by(|a, b| b.frames.cmp(&a.frames));
+    kept.sort_by_key(|place| std::cmp::Reverse(place.frames));
     let marks: Vec<Value> = kept
         .iter()
         .map(|place| {
