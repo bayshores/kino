@@ -35,10 +35,13 @@ pub(crate) fn needs_measuring(op: &Value) -> bool {
     match op.get("type").and_then(Value::as_str).unwrap_or("") {
         "cut_speech" | "duck_audio" | "place_broll" | "keep_line" | "sync_clips" => true,
         "add_captions" => op.get("speechId").is_some_and(|v| !v.is_null()),
-        "place_sounds" => op
-            .get("sounds")
-            .and_then(Value::as_array)
-            .is_some_and(|sounds| !sounds.is_empty()),
+        "place_sounds" => {
+            crate::place_sounds::needs_resolving(op)
+                || op
+                    .get("sounds")
+                    .and_then(Value::as_array)
+                    .is_some_and(|sounds| !sounds.is_empty())
+        }
         _ => false,
     }
 }
@@ -128,6 +131,10 @@ pub(crate) async fn prepare(
         return Ok(Value::Object(op));
     }
     if op_type == "place_sounds" {
+        // The agent's form (`at`) is resolved into sounds, beds and levels as the original does.
+        if crate::place_sounds::needs_resolving(&Value::Object(op.clone())) {
+            return Box::pin(crate::place_sounds::resolve(svc, doc, &op, brief)).await;
+        }
         Box::pin(sound_peaks_of(svc, &mut op)).await;
         return Ok(Value::Object(op));
     }
@@ -288,7 +295,7 @@ fn saved_speech_of(
 
 /// Each named sound layer's loudness curve, by layer id (`levelsOf`); a layer that cannot be
 /// measured is left out (the op then uses its default depth).
-async fn levels_of(svc: &AgentService, doc: &Document, ids: &[String]) -> Value {
+pub(crate) async fn levels_of(svc: &AgentService, doc: &Document, ids: &[String]) -> Value {
     let mut levels = Map::new();
     let mut seen = HashSet::new();
     for id in ids {
@@ -344,7 +351,7 @@ pub(crate) fn kept_loudness_curve(file: &Path) -> Option<Value> {
 
 /// The kept curve from the meter's points: ebur128 stamps each 0.1 s block with the 400 ms window
 /// that ends where the block ends, so the original's value at index i is the meter's at i + 1.
-fn loudness_json(points: &[Option<f64>]) -> Value {
+pub(crate) fn loudness_json(points: &[Option<f64>]) -> Value {
     let round1 = |v: f64| (v * 10.0).round() / 10.0;
     let momentary: Vec<Value> = points
         .iter()

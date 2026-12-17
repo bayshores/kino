@@ -68,6 +68,7 @@ pub mod notes;
 mod op_fields;
 mod order;
 pub mod pieces;
+mod place_sounds;
 pub mod project;
 pub mod providers;
 pub mod publish;
@@ -2122,6 +2123,69 @@ mod tests {
         ))
         .await;
         assert!(placed.ok && kept.is_file(), "{}", placed.text);
+        // The agent's form: at names the imported file by its name, and it is placed there.
+        let placed = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "place_sounds", "scene": scene,
+                "at": [{ "at": 0.3, "sound": "tone.wav" }] }] }),
+        ))
+        .await;
+        assert!(placed.ok, "{}", placed.text);
+        let doc = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap()
+            .document;
+        let effects: Vec<&kino_schema::Layer> = doc.scenes[0]
+            .layers
+            .iter()
+            .filter(|l| l.id.starts_with("sfx-"))
+            .collect();
+        assert!(
+            effects
+                .iter()
+                .any(|l| l.src == src && (l.media_start - 0.3).abs() < 0.5),
+            "{}",
+            placed.text
+        );
+        // Refusals in the original's words: an unknown action, a time without a sound, words no
+        // sound has.
+        for (at, says) in [
+            (json!(["a9"]), "place_sounds: no action \"a9\" in "),
+            (
+                json!([0.3]),
+                "place_sounds at 0.3: say what the sound is ({at:0.3, what:\"whoosh\"})",
+            ),
+            (
+                json!([{ "at": 0.2, "what": "zzqx" }]),
+                "place_sounds: no library sound for \"zzqx\". To find one: library {topic:\"inspire\"",
+            ),
+            (
+                json!([{ "at": 0.2, "sound": "nope.wav" }]),
+                "place_sounds: no sound \"nope.wav\" in the media library.",
+            ),
+        ] {
+            let refused = Box::pin(edit_call(
+                &svc,
+                json!({ "project": pid, "ops": [{ "op": "place_sounds", "scene": scene, "at": at }] }),
+            ))
+            .await;
+            assert!(
+                !refused.ok && refused.text.contains(says),
+                "{}",
+                refused.text
+            );
+        }
+        // at:"all" reads the scene's visible actions and answers with the pass, even when it
+        // places nothing.
+        let pass = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "place_sounds", "scene": scene, "at": "all" }] }),
+        ))
+        .await;
+        assert!(pass.ok, "{}", pass.text);
     }
 
     #[tokio::test]
