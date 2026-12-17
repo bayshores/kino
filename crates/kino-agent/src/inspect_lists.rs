@@ -20,6 +20,11 @@ use crate::types::AgentError;
 pub(crate) const MAX_INSPECT: usize = 10;
 /// Leftover matches named by name, at most (`MAX_NAMED`).
 const MAX_NAMED: usize = 200;
+/// Past MAX_INSPECT, layers the agent named are described while the answer is under this many
+/// characters (`INSPECT_CHARS`); the leftover names go into one call when there are at most
+/// MAX_REPEAT of them.
+pub(crate) const INSPECT_CHARS: usize = 12_000;
+const MAX_REPEAT: usize = 20;
 /// One transcript's share of an answer, all transcripts' share, and the least worth starting
 /// another one with (`service-help.mjs` SPEECH_BUDGET_ONE, SPEECH_BUDGET, SPEECH_BUDGET_MIN).
 const SPEECH_BUDGET_ONE: usize = 10_000;
@@ -302,12 +307,6 @@ fn cue_inside(target: &str) -> Option<&str> {
     }
     let inside = rest.strip_prefix('[')?.strip_suffix(']')?;
     (!inside.contains(']')).then_some(inside)
-}
-
-/// True for "cuts" and "cuts[from=60]" (`isCutTarget`).
-pub(crate) fn is_cut_target(target: &str) -> bool {
-    let text = target.trim();
-    text == "cuts" || (text.starts_with("cuts[") && text.ends_with(']'))
 }
 
 struct CueWanted {
@@ -860,11 +859,26 @@ pub(crate) fn unknown_name(resolver: &RefResolver, name: &str) -> AgentError {
     ))
 }
 
-/// The line for matches past MAX_INSPECT: their names, up to MAX_NAMED.
-pub(crate) fn more_matched_line(left: &[String]) -> String {
-    let names: Vec<&str> = left.iter().take(MAX_NAMED).map(String::as_str).collect();
+/// The line for matches not described: their names (up to MAX_NAMED), and the call that gets
+/// them when they are few and the agent named some of them. `left` holds each match's name and
+/// whether the agent named it; `fields` says the first call asked for fields.
+pub(crate) fn more_matched_line(left: &[(String, bool)], fields: bool) -> String {
+    let names: Vec<&str> = left
+        .iter()
+        .take(MAX_NAMED)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let call = if left.len() <= MAX_REPEAT && left.iter().any(|(_, named)| *named) {
+        format!(
+            " Get them with inspect {{targets:{}}}{}.",
+            Value::from(names.clone()),
+            if fields { " (same fields)" } else { "" }
+        )
+    } else {
+        " narrow the selector or name them.".to_string()
+    };
     format!(
-        "+{} more matched ({}{}); narrow the selector or name them.",
+        "+{} more matched ({}{});{call}",
         left.len(),
         names.join(", "),
         if left.len() > MAX_NAMED { ", …" } else { "" }
@@ -902,5 +916,165 @@ mod tests {
         assert_eq!(sel.conditions.len(), 2);
         assert!(parse_selector("title").is_none() && parse_selector("[x>=0]").is_some());
         assert!(glob("msg-*")("MSG-2") && !glob("msg-?")("msg-22"));
+        let from = crate::cut_list::cut_target_from;
+        assert_eq!(
+            (from("cuts"), from(" cuts[from=7.5]"), from("cuts[x]")),
+            (Some(0.0), Some(7.5), None)
+        );
+    }
+
+    #[test]
+    fn named_layers_past_the_limit_get_the_call_that_reads_them() {
+        let left = [("title".to_string(), true), ("L12".to_string(), false)];
+        assert_eq!(
+            more_matched_line(&left, true),
+            "+2 more matched (title, L12); Get them with inspect {targets:[\"title\",\"L12\"]} (same fields)."
+        );
+        assert!(
+            more_matched_line(&left[1..], false).ends_with("; narrow the selector or name them.")
+        );
+    }
+
+    /// The same scene, words and peaks as a hand-run of `backend/agent/cut-list.mjs` cutListText,
+    /// whose answers these are.
+    #[test]
+    fn cut_list_matches_the_original() {
+        use crate::cut_list::{Heard, SoundLevels, cut_list_text};
+        use kino_audio_plan::speech::TranscriptWord;
+        use kino_schema::{LayerType, create_layer, create_scene_with_id};
+        use serde_json::json;
+        let clip = |id: &str, kind, start, duration, offset, volume| {
+            let mut layer = create_layer(kind);
+            layer.id = id.into();
+            layer.name = id.into();
+            layer.src = format!("/api/media/{id}.mp4");
+            layer.media_start = start;
+            layer.media_duration = duration;
+            layer.media_offset = offset;
+            layer.media_source_duration = 60.0;
+            layer.volume = volume;
+            layer
+        };
+        let mut scene = create_scene_with_id("s1");
+        scene.duration = 12.0;
+        scene.layers = vec![
+            clip("interview-1", LayerType::Video, 0.0, 4.2, 10.0, 1.0),
+            clip("broll-2", LayerType::Video, 4.2, 5.6, 0.0, 0.0),
+            clip("interview-2", LayerType::Video, 9.8, 2.2, 30.0, 1.0),
+            clip("song", LayerType::Audio, 0.0, 12.0, 0.0, 0.5),
+            clip("bed", LayerType::Audio, 2.0, 6.0, 0.0, 1.0),
+        ];
+        let peaks = |k: usize| {
+            let peaks: Vec<f64> = (0..6000).map(|i| ((i * k) % 100) as f64 / 100.0).collect();
+            SoundLevels::of(
+                &json!({ "available": true, "duration": 60, "secondsPerPeak": 0.01, "peaks": peaks }),
+            )
+        };
+        let words = |list: &[(&str, f64, f64)]| {
+            Some(
+                list.iter()
+                    .map(|&(text, start, end)| TranscriptWord {
+                        text: text.into(),
+                        start,
+                        end,
+                        p: 1.0,
+                        cut: None,
+                        unclear: false,
+                    })
+                    .collect(),
+            )
+        };
+        let untranscribed = "not transcribed yet (check {pixels:true} transcribes it)";
+        let mut heard = std::collections::HashMap::from([
+            (
+                "interview-1".to_string(),
+                Heard {
+                    words: words(&[
+                        ("So", 12.5, 12.7),
+                        ("we", 13.0, 13.2),
+                        ("built", 13.3, 13.6),
+                        ("this", 13.7, 14.0),
+                        ("[Music]", 14.0, 14.05),
+                        ("for", 14.15, 14.4),
+                        ("you.", 14.5, 14.9),
+                    ]),
+                    missing: untranscribed.into(),
+                    sound: peaks(37),
+                },
+            ),
+            (
+                "interview-2".to_string(),
+                Heard {
+                    words: words(&[
+                        ("and", 29.6, 29.95),
+                        ("um", 30.0, 30.1),
+                        ("the", 30.2, 30.4),
+                        ("next", 30.5, 30.8),
+                        ("one.", 30.9, 31.2),
+                        ("Done!", 31.5, 31.8),
+                    ]),
+                    missing: untranscribed.into(),
+                    sound: peaks(53),
+                },
+            ),
+            (
+                "song".to_string(),
+                Heard {
+                    words: None,
+                    missing: "music".into(),
+                    sound: peaks(11),
+                },
+            ),
+            (
+                "bed".to_string(),
+                Heard {
+                    words: None,
+                    missing: untranscribed.into(),
+                    sound: None,
+                },
+            ),
+        ]);
+        let name = |id: &str| id.to_string();
+        let all = cut_list_text(&scene, &heard, &name, 0.0);
+        assert_eq!((all.count, all.shown), (4, 4));
+        assert_eq!(all.text, [
+            "cuts in s1 (12 s): 4 · words from whisper (saved transcripts; word times run early) · dB: loudness change across the cut",
+            "2s nothing > bed (interview-1+song play on) · before no words, music · after \"So we built…\" · dB unknown",
+            "4.2s interview-1 > broll-2 (song+bed play on) · before \"…we built this\" MID-SENTENCE · after muted, music, not transcribed yet (check {pixels:true} transcribes it) · dB unknown",
+            "8s bed > nothing (song plays on) · before not transcribed yet (check {pixels:true} transcribes it), music · after music · dB unknown",
+            "9.8s broll-2 > interview-2 (song plays on) · before muted, music · after \"the next one.…\" MID-SENTENCE · +5 dB",
+        ].join("\n"));
+        heard.remove("bed");
+        let later = cut_list_text(&scene, &heard, &name, 5.0);
+        assert_eq!((later.count, later.shown), (4, 2));
+        assert_eq!(later.text, [
+            "cuts in s1 (12 s): 4, 2 from 5s · words from whisper (saved transcripts; word times run early) · dB: loudness change across the cut",
+            "8s bed > nothing (song plays on) · before muted, music · after music · +0 dB",
+            "9.8s broll-2 > interview-2 (song plays on) · before muted, music · after \"the next one.…\" MID-SENTENCE · +5 dB",
+        ].join("\n"));
+        // Past CUT_LINES cuts, the last line is the call for the next page.
+        scene.layers = (0..42)
+            .map(|i| {
+                clip(
+                    &format!("c{i}"),
+                    LayerType::Audio,
+                    i as f64 * 0.25,
+                    0.25,
+                    0.0,
+                    1.0,
+                )
+            })
+            .collect();
+        let paged = cut_list_text(&scene, &Default::default(), &name, 0.0);
+        assert_eq!((paged.count, paged.shown), (42, 40));
+        let lines: Vec<&str> = paged.text.lines().collect();
+        assert_eq!(
+            (lines.len(), lines[1], lines[41]),
+            (
+                42,
+                "0.25s c0 > c1 · before muted · after muted · +0 dB",
+                "2 more from 10.25s: inspect \"cuts[from=10.25]\" for the next ones"
+            )
+        );
     }
 }

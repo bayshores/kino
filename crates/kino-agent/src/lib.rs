@@ -21,6 +21,7 @@ pub mod connections;
 mod controls;
 pub mod crew;
 mod critique;
+mod cut_list;
 mod cutout_clear;
 mod cutout_matte;
 mod cutout_op;
@@ -705,6 +706,13 @@ mod tests {
             let (ok, text, _) = inspect(input).await;
             assert!(!ok && text.contains(says), "{says}: {text}");
         }
+        let (ok, text, data) =
+            inspect(json!({ "project": pid, "targets": ["cuts[from=1]"] })).await;
+        assert!(
+            ok && text.ends_with(": 0, 0 from 1s\nno cuts: the scene has no video or audio clips")
+                && data["cuts"] == 0,
+            "{text}"
+        );
 
         // 4. check (155-rule data quality suite)
         let chk = svc
@@ -1778,6 +1786,33 @@ mod tests {
             );
             assert_eq!(read.data["words"], words, "{}", read.text);
         }
+        // inspect cuts lists each cut with the kept words around it and the loudness change from
+        // the waveform peaks kept beside the file (<file>.peaks).
+        let peaks = kino_audio::AudioPeaksEnvelope::from_sidecar(
+            kino_audio::extract_waveform_peaks_default(&audio),
+        );
+        std::fs::write(
+            format!("{}.peaks", wav.display()),
+            serde_json::to_vec(&peaks).unwrap(),
+        )
+        .expect("peaks");
+        let cuts = svc
+            .call(
+                ToolVerb::Inspect,
+                json!({ "project": pid, "targets": "cuts" }),
+                CallerContext::for_channel("test"),
+            )
+            .await
+            .expect("inspect cuts");
+        // The cut voice's two pieces meet where "um" was cut, while Take plays on under them.
+        assert!(
+            cuts.ok
+                && cuts.text.starts_with("rev 2\ncuts in s1 (1.8 s): 1 · words from whisper")
+                && cuts.text.contains("\n0.8s L1 > L3 (L2 plays on) · before \"…Hello\" + \"…Hello\" MID-SENTENCE · after \"world.…\" · +0 dB"),
+            "{}",
+            cuts.text
+        );
+        assert_eq!(cuts.data["cuts"], 1);
         // duck_audio dips Take under the voice's kept words, by each sound's measured loudness,
         // kept as <file>.lufs.
         let ducked = Box::pin(edit_call(

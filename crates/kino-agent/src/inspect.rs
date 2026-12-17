@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::inspect_lists::{self, MAX_INSPECT, Picked};
-use crate::refs::{RefKind, RefResolver, assign_codes, code_of};
+use crate::refs::{RefKind, RefResolver, assign_codes, code_of, ref_name};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 fn resolve_project_id(
@@ -225,10 +225,6 @@ fn extract_string_list(val: Option<&Value>) -> Option<Vec<String>> {
     }
 }
 
-/// The cut list (`cut-list.mjs`) is not ported: a `cuts` target says so instead of answering
-/// something else.
-const CUTS_NOT_NATIVE: &str = "cuts: the list of cuts with the words around them is not in this kino yet. inspect {targets:[\"speech:<voice layer>\"]} lists the words with the ones cut, and inspect {targets:[\"cues\"]} the cues.";
-
 /// What the named targets matched, described.
 struct Described {
     lines: Vec<String>,
@@ -326,11 +322,14 @@ fn describe_targets(
         matched: picked.len(),
     };
     let mut evaluated: std::collections::HashMap<String, Scene> = Default::default();
-    let mut left = Vec::new();
+    // The first MAX_INSPECT matches are always described. A target the agent named itself is
+    // described past that too, while the answer stays under INSPECT_CHARS; the rest are named.
+    let mut left: Vec<(String, bool)> = Vec::new();
+    let mut size = 0;
     for (index, (item, by_name)) in picked.iter().enumerate() {
         let code = code_of(item.id(), codes).unwrap_or(item.id()).to_string();
-        if index >= MAX_INSPECT && !by_name {
-            left.push(code);
+        if index >= MAX_INSPECT && (!by_name || size >= inspect_lists::INSPECT_CHARS) {
+            left.push((ref_name(item.id(), codes), *by_name));
             continue;
         }
         match item {
@@ -375,10 +374,12 @@ fn describe_targets(
                 out.animations.push(animation_summary(anim, codes));
             }
         }
+        size += out.lines.last().map_or(0, |line| line.chars().count());
         out.count += 1;
     }
     if !left.is_empty() {
-        out.lines.push(inspect_lists::more_matched_line(&left));
+        out.lines
+            .push(inspect_lists::more_matched_line(&left, fields.is_some()));
     }
     if picked.is_empty() {
         out.lines.push("Nothing matched.".into());
@@ -455,12 +456,27 @@ pub async fn handle_inspect(
             .filter(|t| inspect_lists::speech_target(t).is_some())
             .cloned()
             .collect();
-        if speech.is_empty() && targets.iter().any(|t| inspect_lists::is_cut_target(t)) {
-            return Err(AgentError::InvalidInput(if targets.len() > 1 {
-                "cuts is inspected on its own: inspect {targets:[\"cuts\"]}.".into()
-            } else {
-                CUTS_NOT_NATIVE.into()
-            }));
+        // "cuts" and "cuts[from=60]": each cut in the video with the words around it (cut_list.rs).
+        // Next to speech it is a name like any other (as in the original).
+        if speech.is_empty()
+            && let Some(from) = targets
+                .iter()
+                .find_map(|t| crate::cut_list::cut_target_from(t))
+        {
+            if targets.len() > 1 {
+                return Err(AgentError::InvalidInput(
+                    "cuts is inspected on its own: inspect {targets:[\"cuts\"]}.".into(),
+                ));
+            }
+            let list = crate::cut_list::cut_list_for(svc, doc, &codes, state.brief.as_ref(), from)?;
+            let mut data = json!({ "project": doc.id, "rev": entry.revision, "cuts": list.count });
+            if list.shown < list.count {
+                data["shown"] = json!(list.shown);
+            }
+            return Ok(ToolResponse::ok(
+                data,
+                format!("rev {}\n{}", entry.revision, list.text),
+            ));
         }
         // Next to speech, a cue target is a name like any other (as in the original).
         let cues: Vec<&String> = if speech.is_empty() {
