@@ -373,6 +373,8 @@ pub(crate) struct AppliedOps {
     pub notes: Vec<String>,
     pub meta: Vec<Value>,
     pub reports: Vec<Value>,
+    /// References borrow_rhythm lent from: edit saves them in the project with its state write.
+    pub borrowed_refs: Vec<String>,
 }
 
 /// Why one op of a list could not be applied: its number as the agent counted it, its type, the
@@ -401,6 +403,7 @@ pub(crate) async fn apply_agent_ops(
     let mut block_notes: Vec<String> = Vec::new();
     let mut block_meta: Vec<Value> = Vec::new();
     let mut all_reports: Vec<Value> = Vec::new();
+    let mut borrowed_refs: Vec<String> = Vec::new();
     let op_ctx = OperationContext::default();
     // The fonts, and the media library's list, are only read when an op asks for them.
     let mut font_registry: Option<kino_text::FontRegistry> = None;
@@ -454,6 +457,18 @@ pub(crate) async fn apply_agent_ops(
                         if let Ok(v) = serde_json::to_value(r) {
                             all_reports.push(v);
                         }
+                    }
+                }
+                Err(message) => return Err(refuse("op_failed", number, op_type, message)),
+            }
+        } else if op_type == "borrow_rhythm" {
+            match crate::borrow_rhythm::apply(svc, &working_doc, op, state) {
+                Ok(borrowed) => {
+                    block_notes.push(borrowed.note);
+                    working_doc = borrowed.document;
+                    engine_ops_applied.push(borrowed.op);
+                    if !borrowed_refs.contains(&borrowed.ref_id) {
+                        borrowed_refs.push(borrowed.ref_id);
                     }
                 }
                 Err(message) => return Err(refuse("op_failed", number, op_type, message)),
@@ -574,6 +589,7 @@ pub(crate) async fn apply_agent_ops(
         notes: block_notes,
         meta: block_meta,
         reports: all_reports,
+        borrowed_refs,
     })
 }
 
@@ -776,6 +792,7 @@ pub async fn handle_edit(
         notes: mut block_notes,
         meta: block_meta,
         reports: all_reports,
+        borrowed_refs,
     } = applied;
 
     block_notes.extend(translated.notes.iter().cloned());
@@ -926,6 +943,7 @@ pub async fn handle_edit(
                 "at": Utc::now().to_rfc3339(),
                 "layers": touched_layer_ids(&entry.document, final_doc),
             }));
+            crate::references::save_ids(draft, &borrowed_refs);
             settle_board(draft, final_doc)
         })
         .await?;

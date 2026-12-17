@@ -87,6 +87,20 @@ fn put_saved(state: &mut AgentState, saved: &SavedRefs) {
     }
 }
 
+/// Saves references in the project's list (borrow_rhythm saves the one it lends from).
+pub(crate) fn save_ids(state: &mut AgentState, ids: &[String]) {
+    let mut saved = saved_refs(state);
+    let before = saved.saved.len();
+    for id in ids {
+        if !saved.saved.contains(id) {
+            saved.saved.push(id.clone());
+        }
+    }
+    if saved.saved.len() != before {
+        put_saved(state, &saved);
+    }
+}
+
 /// One reference: where it came from, its measured cuts and its frame strips.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,6 +119,12 @@ pub(crate) struct RefRecord {
     /// Why it has no strips, when it has none.
     #[serde(default)]
     pub no_strips: Option<String>,
+    /// Its measured cut times in seconds (records saved before kept only the shot count).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cuts: Option<Vec<f64>>,
+    /// Its frame rate, when the file says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -334,6 +354,7 @@ struct Scan {
     shots: usize,
     cuts: Vec<f64>,
     changes: Vec<f64>,
+    fps: Option<f64>,
 }
 
 /// Cuts and picture changes of a local video, from 32x18 gray frames at 12 a second.
@@ -397,6 +418,7 @@ fn scan_reference(path: &Path) -> Result<Scan, String> {
             .iter()
             .flat_map(|shot| shot.picture_changes.iter().copied())
             .collect(),
+        fps: probe.fps.filter(|fps| *fps > 0.0),
     })
 }
 
@@ -436,6 +458,8 @@ fn measure_file(data_dir: &Path, id: &str, path: &Path) -> RefRecord {
         shots: 0,
         strips: Vec::new(),
         no_strips: None,
+        cuts: None,
+        fps: None,
     };
     let scan = match scan_reference(path) {
         Ok(scan) => scan,
@@ -446,6 +470,13 @@ fn measure_file(data_dir: &Path, id: &str, path: &Path) -> RefRecord {
     };
     record.duration = round2(scan.duration);
     record.shots = scan.shots;
+    record.cuts = Some(
+        scan.cuts
+            .iter()
+            .map(|cut| (cut * 1000.0).round() / 1000.0)
+            .collect(),
+    );
+    record.fps = scan.fps;
     let mut moments = strip_moments(&scan.cuts, &scan.changes);
     if moments.is_empty() {
         // One steady shot: its opening, middle and end, said as such.
@@ -570,7 +601,8 @@ pub(crate) async fn handle_save(
     }
 
     let record = match (read_record(&data_dir, &id), &local) {
-        (Some(record), Some(_)) if strips_ready(&record) => record,
+        // A record saved before cut times were kept is measured again.
+        (Some(record), Some(_)) if strips_ready(&record) && record.cuts.is_some() => record,
         (_, Some(path)) => {
             let (dir, rid, file) = (data_dir.clone(), id.clone(), path.clone());
             let record = tokio::task::spawn_blocking(move || measure_file(&dir, &rid, &file))
@@ -595,6 +627,8 @@ pub(crate) async fn handle_save(
                 shots: 0,
                 strips: Vec::new(),
                 no_strips: Some("this app does not download reference videos".to_string()),
+                cuts: None,
+                fps: None,
             };
             write_record(&data_dir, &record)?;
             record
@@ -707,7 +741,7 @@ fn ref_name(record: Option<&RefRecord>, saved: &SavedRefs, id: &str) -> String {
         .collect()
 }
 
-fn numbers_line(record: Option<&RefRecord>) -> String {
+pub(crate) fn numbers_line(record: Option<&RefRecord>) -> String {
     match record {
         Some(r) if r.duration > 0.0 => {
             let cuts = r.shots.saturating_sub(1) as f64;
@@ -765,7 +799,7 @@ fn reference_sheet(strips: &[&Strip]) -> Result<RgbaFrameBuffer, AgentError> {
     Ok(canvas.into_rgba())
 }
 
-fn resolve_saved_id(saved: &SavedRefs, raw: &str) -> String {
+pub(crate) fn resolve_saved_id(saved: &SavedRefs, raw: &str) -> String {
     if let Some(id) = saved.keys.get(raw) {
         return id.clone();
     }

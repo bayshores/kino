@@ -4,19 +4,21 @@
 //!
 //! The turn is the heaviest drop section start of the music layer's saved song shape (`.song`),
 //! read through every piece of the scene that plays the file (`engine/footage/pace.js
-//! songSections`), inside the board's span. The beat times run from the turn every 2 beats along
-//! the measured grid of the file's saved `.beats`, to the board's end: the original takes the
-//! number of beats from the project's measured references when it has some, and this app has no
-//! measured references, so it is always the section's own range (2 beats a shot, as the original
-//! does with no references).
+//! songSections`), inside the board's span. The beat times run from the turn along the measured
+//! grid of the file's saved `.beats`, to the board's end, every so many beats: the nearest of 1,
+//! 2, 4 or 8 to the project's measured references' median shot (`refPace.js defaultPace`), or 2
+//! beats a shot without measured references (the section's own range, as the original does).
 
 use kino_audio_plan::music::{SongPlay, fade_length, song_plays};
 use kino_schema::Scene;
 use serde_json::{Value, json};
 
-/// A shot lasts this many beats after the turn: the low end of a section's range at middle energy
-/// (`sectionBeats(0.5)[0]`; the original reads no loudness curve here either).
+/// A shot lasts this many beats after the turn without measured references: the low end of a
+/// section's range at middle energy (`sectionBeats(0.5)[0]`; the original reads no loudness curve
+/// here either).
 pub(crate) const BEATS_A_SHOT: usize = 2;
+/// A shot after the turn never lasts longer than this (`refPace.js SHOT_SECONDS.most`).
+const LONGEST_SHOT: f64 = 8.0;
 /// One frame at 30 fps, the tolerance `cutsOnBeats` uses.
 const FRAME: f64 = 1.0 / 30.0;
 
@@ -24,11 +26,66 @@ fn r3(value: f64) -> f64 {
     (value * 1000.0).round() / 1000.0
 }
 
-/// The song's turn and the beat times after it, in scene seconds.
-#[derive(Debug, Clone, PartialEq)]
+/// The song's turn and the beat times after it, in scene seconds, every `beats` beats.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct BeatFacts {
     pub turn: Option<(f64, String)>,
     pub times: Vec<f64>,
+    pub beats: usize,
+}
+
+/// The middle of a list, the mean of the two middle ones when the count is even
+/// (`refPace.js medianOf`); `None` when empty.
+fn middle(values: &[f64]) -> Option<f64> {
+    let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    sorted.sort_by(f64::total_cmp);
+    let half = sorted.len() / 2;
+    match sorted.len() {
+        0 => None,
+        n if n % 2 == 1 => Some(sorted[half]),
+        _ => Some((sorted[half - 1] + sorted[half]) / 2.0),
+    }
+}
+
+/// A measured reference's median shot in seconds, from its cut times and length
+/// (`refPace.js shotStats`), or `None` without a length.
+pub(crate) fn ref_median(cuts: &[f64], seconds: f64) -> Option<f64> {
+    if seconds.is_nan() || seconds <= 0.0 {
+        return None;
+    }
+    let mut edges: Vec<f64> = std::iter::once(0.0)
+        .chain(cuts.iter().copied().filter(|t| *t > 0.0 && *t < seconds))
+        .chain(std::iter::once(seconds))
+        .collect();
+    edges.sort_by(f64::total_cmp);
+    let lengths: Vec<f64> = edges.windows(2).map(|w| w[1] - w[0]).collect();
+    middle(&lengths).map(|m| (m * 100.0).round() / 100.0)
+}
+
+/// Beats a shot from the references' median shots at a song beat of `period` seconds
+/// (`defaultPace` with a song): the nearest of 1, 2, 4, 8 to the median of their medians over the
+/// beat, halved while a shot would last past 8 s; 2 without a measured reference.
+pub(crate) fn ref_beats(medians: &[f64], period: f64) -> usize {
+    let measured: Vec<f64> = medians.iter().copied().filter(|m| *m > 0.0).collect();
+    let Some(median) = middle(&measured).filter(|_| period > 0.0) else {
+        return BEATS_A_SHOT;
+    };
+    let exact = (median / period * 100.0).round() / 100.0;
+    let mut beats = if exact > 0.0 {
+        [2usize, 4, 8].into_iter().fold(1usize, |best, step| {
+            if (exact / step as f64).ln().abs() < (exact / best as f64).ln().abs() {
+                step
+            } else {
+                best
+            }
+        })
+    } else {
+        1
+    };
+    while beats > 1 && beats as f64 * period > LONGEST_SHOT {
+        beats /= 2;
+    }
+    beats
 }
 
 /// The file second at which a piece's fade in reaches full volume (`songPlay.js` `full`).
@@ -107,7 +164,8 @@ fn beat_grid(analysis: &Value) -> Option<(f64, f64)> {
 }
 
 /// The turn and the beat times after it (`boardPaceFacts`), for the board's music layer
-/// `music` of `scene`, its saved song shape and beats, inside the board's span `start..end`.
+/// `music` of `scene`, its saved song shape and beats, inside the board's span `start..end`;
+/// `ref_medians`: the median shot of each measured reference the project saved.
 pub(crate) fn beat_facts(
     scene: &Scene,
     music: &str,
@@ -115,11 +173,9 @@ pub(crate) fn beat_facts(
     analysis: Option<&Value>,
     start: f64,
     end: f64,
+    ref_medians: &[f64],
 ) -> BeatFacts {
-    let none = BeatFacts {
-        turn: None,
-        times: Vec::new(),
-    };
+    let none = BeatFacts::default();
     let Some(layer) = scene.layers.iter().find(|layer| layer.id == music) else {
         return none;
     };
@@ -141,9 +197,10 @@ pub(crate) fn beat_facts(
     let (Some(piece), Some((first, period))) = (piece, grid) else {
         return BeatFacts {
             turn: Some(turn),
-            times: Vec::new(),
+            ..BeatFacts::default()
         };
     };
+    let beats = ref_beats(ref_medians, period);
     let (offset, from, until) = (piece.from, piece.start, piece.end.min(end));
     let to_edit = |file: f64| file - offset + from;
     let index = ((at - from + offset - first) / period - 1e-6).ceil() as i64;
@@ -155,11 +212,12 @@ pub(crate) fn beat_facts(
             break;
         }
         times.push(time);
-        step += BEATS_A_SHOT as i64;
+        step += beats as i64;
     }
     BeatFacts {
         turn: Some(turn),
         times,
+        beats,
     }
 }
 
@@ -239,10 +297,29 @@ mod tests {
             { "at": 8.0, "kind": "drop", "weight": 0.9 },
         ] });
         let beats = json!({ "period": 0.5, "beats": (0..40).map(|i| 0.1 + i as f64 * 0.5).collect::<Vec<_>>() });
-        let facts = beat_facts(&scene, "song", Some(&shape), Some(&beats), 0.0, 12.0);
+        let facts = beat_facts(&scene, "song", Some(&shape), Some(&beats), 0.0, 12.0, &[]);
         // The heavier drop is the turn; from it every 2 beats (1 s), to the board's end.
         assert_eq!(facts.turn, Some((8.0, "drop".into())));
         assert_eq!(facts.times, vec![8.1, 9.1, 10.1, 11.1]);
+        // Measured references with a 0.4 s and a 1 s median shot: 1.4 beats, the nearest is 1
+        // (the original's defaultPace gives the same).
+        let cuts = [
+            0.5, 1.0, 1.4, 1.8, 2.2, 2.6, 4.0, 7.5, 8.0, 8.3, 8.6, 8.9, 9.2, 9.3, 10.0,
+        ];
+        let medians = [ref_median(&cuts, 12.0), ref_median(&[1.0], 2.0)].map(Option::unwrap);
+        assert_eq!(medians, [0.4, 1.0]);
+        let paced = beat_facts(
+            &scene,
+            "song",
+            Some(&shape),
+            Some(&beats),
+            0.0,
+            12.0,
+            &medians,
+        );
+        assert_eq!((paced.beats, paced.times.len()), (1, 8));
+        // A 10 s median at 1.5 s a beat is nearest 8 beats, halved to 4 so a shot stays under 8 s.
+        assert_eq!(ref_beats(&[10.0], 1.5), 4);
         let shots = vec![
             json!({ "id": "a", "cue": 0.0, "dur": 8.0 }),
             json!({ "id": "b", "cue": 8.0, "dur": 1.3 }),
@@ -260,7 +337,7 @@ mod tests {
         assert_eq!(held.moved, vec![(8.0, 8.1)]);
         // No song shape: no turn, nothing to snap.
         assert_eq!(
-            beat_facts(&scene, "song", None, Some(&beats), 0.0, 12.0).turn,
+            beat_facts(&scene, "song", None, Some(&beats), 0.0, 12.0, &[]).turn,
             None
         );
     }

@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native agents borrow a saved reference's rhythm (`borrow_rhythm`) as cue marks, and `board {snap:"beats"}` takes its beats per shot from the project's references, as the original does.
 - Native agents render each try round option into a short clip and look at it with `look try`, as the original does.
 - Native agents save reference edits to a project with their frame strips, look at them with `look reference` and `look versus`, and a final render needs a saved reference, as the original does.
 - Native moves that take a subject make their own cut-out (or go on without one where none can be made), as the original does.

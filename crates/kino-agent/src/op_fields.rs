@@ -205,21 +205,6 @@ const TIMING_WORDS: &[&str] = &[
 /// Shorthands the JavaScript engine drew that this app does not: named, so the refusal says so.
 const NOT_HERE_YET: &[(&str, &str)] = &[];
 
-/// Ops that need analysis or a model the native app does not have. They are refused in plain
-/// words instead of being called unknown (or, worse, faked).
-const NOT_IN_APP: &[(&str, &str)] = &[(
-    "borrow_rhythm",
-    "a reference's measured cut list and section pace (a saved reference here keeps only its shot count, not its cut times)",
-)];
-
-/// The plain refusal for an op this app cannot do yet, or `None` when it is not one of them.
-pub fn not_in_app_message(op_type: &str) -> Option<String> {
-    let (_, what) = NOT_IN_APP.iter().find(|(name, _)| *name == op_type)?;
-    Some(format!(
-        "{op_type} is not in this app yet: it needs {what}, which the native app cannot do. Nothing was changed and nothing was made up in its place."
-    ))
-}
-
 /// The outline-glow text look (`engine/outlineGlow.js`): hollow letters with a lit outline and a
 /// glow that spreads from it. `{outlineGlow: true | {stroke?, fill?, glow?, width?}}` becomes plain
 /// fill, strokes and shadows, scaled for `font_size` (the props' own fontSize wins); fields given

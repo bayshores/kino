@@ -18,8 +18,7 @@ use uuid::Uuid;
 use crate::blocks_bridge::{BLOCK_OP_TYPES, is_block_op};
 use crate::doc_ops::DOC_OP_TYPES;
 use crate::op_fields::{
-    LAYER_PROPERTY_NAMES, expand_outline_glow, layer_property_problem, not_in_app_message,
-    op_field_problem,
+    LAYER_PROPERTY_NAMES, expand_outline_glow, layer_property_problem, op_field_problem,
 };
 use crate::refs::{RefKind, RefResolver, closest};
 use crate::scene_ops::{self, SCENE_OP_TYPES, is_scene_op};
@@ -1339,20 +1338,6 @@ pub fn translate_operations(
                     });
                 }
             };
-
-            if let Some(message) = not_in_app_message(&op_type) {
-                return Err(TranslationError {
-                    index: raw_idx,
-                    op_type: Some(op_type),
-                    message,
-                    fix_hint: Some(
-                        "Nothing was saved. The rest of the edit can be sent without it."
-                            .to_string(),
-                    ),
-                    suggestions: Vec::new(),
-                    example: None,
-                });
-            }
 
             if !known.iter().any(|k| k == &op_type) {
                 let near = closest(&op_type, &known, 3);

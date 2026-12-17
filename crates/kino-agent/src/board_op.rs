@@ -555,7 +555,21 @@ pub async fn apply(
     }
     if let Some(snap) = op.get("snap") {
         let media_root = svc.media().media_path("");
-        snap_board(&mut next, op, snap, &ctx, &media_root, &mut notes)?;
+        // The median shot of each saved reference measured with its cut times sets the beats a shot.
+        let data_dir = &svc.config().data_dir;
+        let ref_medians: Vec<f64> = crate::references::saved_refs(&state)
+            .saved
+            .iter()
+            .filter_map(|id| crate::references::read_record(data_dir, id))
+            .filter_map(|record| {
+                crate::board_beats::ref_median(record.cuts.as_deref()?, record.duration)
+            })
+            .collect();
+        let read = Snapping {
+            media_root: &media_root,
+            ref_medians: &ref_medians,
+        };
+        snap_board(&mut next, op, snap, &ctx, &read, &mut notes)?;
     } else if op.get("end").is_some() {
         end_board(&mut next, op, &ctx, &mut notes)?;
     } else {
@@ -655,6 +669,13 @@ fn fits_file(doc: &Document, ctx: &Ctx<'_>, shot: &Value, dur: f64) -> bool {
     }
 }
 
+/// What board {snap:"beats"} reads besides the document: the media folder (the song's saved
+/// shape and beats) and the median shot of each measured reference the project saved.
+struct Snapping<'a> {
+    media_root: &'a std::path::Path,
+    ref_medians: &'a [f64],
+}
+
 /// board {snap}: "beats" moves the cuts after the song's drop onto its measured beats
 /// (`snapBoard`), "rhythm" moves them onto the rhythm-N marker cues (`cutsOnMarks`).
 fn snap_board(
@@ -662,7 +683,7 @@ fn snap_board(
     op: &Value,
     snap: &Value,
     ctx: &Ctx<'_>,
-    media_root: &std::path::Path,
+    read: &Snapping<'_>,
     notes: &mut Vec<String>,
 ) -> Result<(), String> {
     // true and "beat" are the words an agent guesses first: they mean the same as "beats".
@@ -676,7 +697,7 @@ fn snap_board(
     let old = saved_board(doc).ok_or("There is no storyboard to snap: save one first, edit {ops:[{op:\"board\", music, shots}]}.")?;
     let rev = old["rev"].as_u64().unwrap_or(1);
     if beats {
-        return snap_beats(doc, old, ctx, media_root, notes);
+        return snap_beats(doc, old, ctx, read, notes);
     }
     let cues = serde_json::to_value(&doc.cues).unwrap_or(Value::Null);
     let mut marks: Vec<f64> = cues
@@ -693,7 +714,7 @@ fn snap_board(
         .filter_map(|cue| cue["time"].as_f64())
         .collect();
     if marks.is_empty() {
-        notes.push(format!("board r{rev}: no change (no rhythm-N marker cues: set_cues can mark them; borrow_rhythm is not in this app yet)"));
+        notes.push(format!("board r{rev}: no change (no rhythm-N marks: edit {{ops:[{{op:\"borrow_rhythm\", ref:\"yt:<id>\"}}]}} lends them)"));
         return Ok(());
     }
     marks.sort_by(f64::total_cmp);
@@ -786,7 +807,7 @@ fn snap_beats(
     doc: &mut Document,
     old: Value,
     ctx: &Ctx<'_>,
-    media_root: &std::path::Path,
+    read: &Snapping<'_>,
     notes: &mut Vec<String>,
 ) -> Result<(), String> {
     let rev = old["rev"].as_u64().unwrap_or(1);
@@ -798,29 +819,24 @@ fn snap_beats(
         .and_then(|s| s.layers.iter().find(|l| l.id == music))
         .and_then(|l| kino_store::parse_media_source(&l.src))
         .filter(|src| kino_store::is_valid_media_id(&src.id))
-        .map(|src| media_root.join(&src.id));
+        .map(|src| read.media_root.join(&src.id));
     let shape = file
         .as_deref()
         .and_then(crate::timeline_ops::saved_song_shape);
     let analysis = file
         .as_deref()
         .and_then(|path| crate::timeline_ops::sidecar(path, ".beats"));
-    let facts = scene.map_or(
-        crate::board_beats::BeatFacts {
-            turn: None,
-            times: Vec::new(),
-        },
-        |s| {
-            crate::board_beats::beat_facts(
-                s,
-                &music,
-                shape.as_ref(),
-                analysis.as_ref(),
-                span.start,
-                span.end,
-            )
-        },
-    );
+    let facts = scene.map_or(crate::board_beats::BeatFacts::default(), |s| {
+        crate::board_beats::beat_facts(
+            s,
+            &music,
+            shape.as_ref(),
+            analysis.as_ref(),
+            span.start,
+            span.end,
+            read.ref_medians,
+        )
+    });
     let Some((turn, kind)) = facts.turn.clone().filter(|_| !facts.times.is_empty()) else {
         let why = if facts.turn.is_none() {
             "the music has no measured drop inside the board; fit_music measures its sections"
@@ -883,7 +899,7 @@ fn snap_beats(
             listed.join(", ")
         )
     };
-    let every = crate::board_beats::BEATS_A_SHOT;
+    let every = facts.beats;
     notes.push(format!(
         "snap: {} cut{} after the {kind} at {} s moved onto the beat (every {}; most {} s): {}{stayed}",
         snapped.moved.len(),

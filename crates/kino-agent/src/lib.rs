@@ -8,6 +8,7 @@ pub mod blocks_bridge;
 pub mod board;
 mod board_beats;
 pub mod board_op;
+mod borrow_rhythm;
 pub mod brief;
 pub mod chat;
 pub mod check;
@@ -54,6 +55,7 @@ mod scene_ops;
 pub mod service;
 pub mod setup;
 mod shot_fix_ops;
+mod skeleton;
 mod speech_measure;
 mod stabilize_op;
 pub mod stage_media;
@@ -1023,25 +1025,6 @@ mod tests {
         assert!(good.ok, "{}", good.text);
         assert_eq!(good.data["beforeRev"], 2);
         assert!(good.text.contains("font-size -> fontSize"), "{}", good.text);
-    }
-
-    #[tokio::test]
-    async fn edit_says_plainly_when_an_op_needs_what_this_app_lacks() {
-        let _guard = perf_gate().read().await;
-        let ws = TempWorkspace::new("not-in-app");
-        let svc = ws.service();
-        let pid = create_sample_project(&svc, "Missing").await;
-        let refused = edit_call(
-            &svc,
-            json!({ "project": pid, "ops": [{ "op": "borrow_rhythm", "from": "ref" }] }),
-        )
-        .await;
-        assert!(!refused.ok);
-        assert!(
-            refused.text.contains("not in this app yet"),
-            "{}",
-            refused.text
-        );
     }
 
     #[tokio::test]
@@ -2967,7 +2950,8 @@ done
 
     /// retime snap:"song" moves a picture cut onto the song's strong onset, read from the song
     /// file's saved .beats through the piece that plays it; with no saved grid it says so.
-    /// borrow_rhythm is refused in plain words. (Its own future: the caller's is near the stack's size.)
+    /// borrow_rhythm from a reference kino never saw is refused in plain words. (Its own future:
+    /// the caller's is near the stack's size.)
     async fn retime_snaps_cuts_to_the_song(svc: &AgentService, caller: &CallerContext) {
         let edit = |project: &str, ops: Value| {
             let input = json!({ "project": project, "ops": ops });
@@ -3044,7 +3028,7 @@ done
             !refused.ok
                 && refused
                     .text
-                    .contains("borrow_rhythm is not in this app yet"),
+                    .contains("yt:dQw4w9WgXcQ is not in kino's references: search for it first"),
             "{}",
             refused.text
         );
@@ -4181,6 +4165,26 @@ done
         assert_eq!(versus.data["rows"][0]["ref"], saved.data["id"]);
         // Seen beside the references at this revision: the gate lets the render through.
         assert_eq!(gate("test").await.expect("seen beside them"), "");
+        // Its measured cut lends the scene a rhythm mark, scaled from its 2 s to the scene.
+        let lent = edit(json!({ "op": "borrow_rhythm", "ref": "two-shots" })).await;
+        let lent = lent.expect("borrow_rhythm");
+        assert!(
+            lent.ok && lent.text.contains("borrow_rhythm from file:"),
+            "{}",
+            lent.text
+        );
+        assert!(
+            lent.text.contains("marks rhythm-1 to rhythm-1"),
+            "{}",
+            lent.text
+        );
+        let entry = svc.store().get_project_readonly(&pid).await;
+        let cues = entry.expect("read").expect("project").document.cues.clone();
+        let mark = cues
+            .unwrap_or_default()
+            .into_iter()
+            .find(|c| c.name == "rhythm-1");
+        assert!(mark.is_some_and(|mark| mark.time > 0.0));
 
         // A try round: a refused option refuses it all; else each option renders as a clip.
         let notes = async |input| call(ToolVerb::Notes, input).await;

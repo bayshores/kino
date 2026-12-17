@@ -35,6 +35,7 @@ pub const REACH_OP_TYPES: &[&str] = &[
     "use_template",
     "retime",
     "shift",
+    "borrow_rhythm",
 ];
 
 pub fn is_reach_op(op_type: &str) -> bool {
@@ -79,6 +80,7 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         "trace_image" => {
             "trace_image {layer|media, time?, region?, colors?:4, smooth?:1, minArea?:16, background?, as?, name?}: region [x,y,w,h]; colors 2-12; smooth 0-2; background \"auto\"|\"none\"|\"#rrggbb\"; as \"fill\"|\"outline\". A region of a frame becomes a group of flat-color vector paths (\"<name> 1\" largest first) at the region's place; then stroke, roughen, trim-path or animate them. From a layer the region is in scene pixels and time is scene time; from media (an imported src) it is in the file's pixels and seconds into the file."
         }
+        "borrow_rhythm" => crate::borrow_rhythm::HELP,
         other => {
             return crate::kit_ops::help(other)
                 .or_else(|| crate::timeline_ops::help(other))
