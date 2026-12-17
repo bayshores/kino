@@ -5254,14 +5254,24 @@ done
             rerolled.text
         );
         let hand = rerolled.data["deck"].clone();
-        let names = crate::deck_variant::card_names(&hand);
         let out = hand["cards"][0]["tag"]
             .as_str()
             .expect("a card")
             .to_string();
+        // The hand is dealt at random: swap in the first technique the swap rules accept
+        // (a move may only replace the hand's set piece).
         let incoming = ["dissolve", "fade-black", "zoom-through", "whip-pan"]
             .into_iter()
-            .find(|tag| !names.iter().any(|name| name == tag))
+            .chain(kino_quality::techniques::TECHNIQUES.iter().map(|t| t.tag))
+            .find(|tag| {
+                crate::deck_notes::dealt_move(tag).is_none()
+                    && crate::deck_notes::swap_problem(
+                        &hand,
+                        &json!({ "out": out, "in": tag, "why": "too busy here" }),
+                        &[],
+                    )
+                    .is_none()
+            })
             .expect("a technique not in the hand");
         let swapped = notes(json!({ "project": pid, "action": "deck",
             "swap": { "out": out, "in": incoming, "why": "too busy here" } }))

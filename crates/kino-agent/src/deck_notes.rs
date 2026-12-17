@@ -111,7 +111,7 @@ pub(crate) fn made_line(name: &str) -> Option<&'static str> {
 }
 
 /// The moves a deck may hold (deck.mjs loadMoves: deal !== false).
-fn dealt_move(name: &str) -> Option<&'static Sheet> {
+pub(crate) fn dealt_move(name: &str) -> Option<&'static Sheet> {
     SHEETS.iter().find(|sheet| sheet.deal && sheet.name == name)
 }
 
