@@ -96,6 +96,20 @@ pub fn extension_for_mime(mime: &str) -> Option<&'static str> {
         .map(|(extension, _)| *extension)
 }
 
+/// The type an upload sent without one (or as application/octet-stream) is kept as, from the
+/// ending of its file name (`UPLOAD_EXTENSION_MIMES`), such as a .glb, .riv or .cube the browser
+/// has no type for.
+pub fn mime_for_file_name(name: &str) -> Option<&'static str> {
+    let ending = Path::new(name)
+        .extension()?
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    MEDIA_TYPES
+        .iter()
+        .find(|(e, _)| *e == ending)
+        .map(|(_, mime)| *mime)
+}
+
 /// Copies `source` into the library. The original is never changed.
 pub async fn import_media_file(
     library: &MediaLibrary,
@@ -751,6 +765,34 @@ mod tests {
             );
         }
         assert_eq!(fs::read_dir(library.media_root()).unwrap().count(), before);
+
+        // A piece's model or Rive file is checked the same way when the piece is imported; its
+        // ending must match its type.
+        use crate::pieces::piece_media_check;
+        let glb = cube_glb(None, None);
+        assert_eq!(
+            piece_media_check("a.glb", MODEL_MIME, &glb).unwrap()["model"]["meshes"],
+            json!(1)
+        );
+        let rive = fs::read(&truck).unwrap();
+        assert!(
+            piece_media_check("a.riv", RIVE_MIME, &rive)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            piece_media_check("a.png", "image/png", b"png")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            piece_media_check("a.riv", RIVE_MIME, b"not a rive file").unwrap_err(),
+            "This file is not a Rive file (.riv): it does not start with RIVE. Export it from the Rive editor as a .riv file."
+        );
+        assert_eq!(
+            piece_media_check("a.png", MODEL_MIME, &glb).unwrap_err(),
+            "The piece file's media/a.png is not a kind kino accepts (model/gltf-binary). Pieces hold images, video, audio, fonts, .cube LUTs, .glb models and .riv files."
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

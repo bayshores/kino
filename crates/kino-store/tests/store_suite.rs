@@ -28,7 +28,7 @@ use kino_store::{
     family_of, hide_share_secrets, read_runtime_file, render_stem, same_secret, write_atomic,
     write_atomic_fast, write_runtime_file,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -788,10 +788,33 @@ async fn media_retention_sidecars_and_piece_zip_security() {
     let temp2 = TempDir::new("kino-store-pieces-import");
     let media2 = MediaLibrary::open(temp2.0.join("media")).unwrap();
     let pieces2 = PieceStore::new(temp2.0.join("pieces"), temp2.0.join("media"));
+    // Each media file is checked before anything is written: a refusal stops the import with
+    // the check's sentence, and a passing check's facts go on the file's record.
+    let refuse = |id: &str, _: &str, _: &[u8]| -> Result<BTreeMap<String, Value>, String> {
+        Err(format!("media/{id} is refused."))
+    };
+    let refused = pieces2
+        .import_checked(&export_path, false, Some(&media2), Some(&refuse))
+        .await
+        .expect_err("refused");
+    assert_eq!(
+        refused.to_string(),
+        format!("media/{media_shared_with_piece} is refused.")
+    );
+    assert!(!media2.media_path(&media_shared_with_piece).exists());
+    assert!(pieces2.list().unwrap().is_empty());
+    let facts = |_: &str, mime: &str, _: &[u8]| -> Result<BTreeMap<String, Value>, String> {
+        Ok(BTreeMap::from([("checked".to_string(), json!(mime))]))
+    };
     let imported = pieces2
-        .import_from(&export_path, false, Some(&media2))
+        .import_checked(&export_path, false, Some(&media2), Some(&facts))
         .await
         .expect("import piece");
+    let record = media2
+        .read_record(&media_shared_with_piece)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.extra["checked"], json!(record.mime.unwrap()));
     assert_eq!(imported.piece, "Brand Lower Third");
     assert_eq!(imported.media, 1);
     assert_eq!(

@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use kino_agent::media_import::{extension_for_mime, import_media_file};
+use kino_agent::media_import::{extension_for_mime, import_media_file, mime_for_file_name};
 use kino_agent::stage_media::StageMedia;
 use kino_agent::{CallerContext, ToolVerb};
 use kino_ops::{OperationContext, apply_operations};
@@ -27,7 +27,8 @@ use kino_schema::{
 use kino_store::{
     Access, AccessRole, ApplyOperationsInput, ApprovalAnswer, CommentActor, CommentPatch,
     MediaRecord, NewCommentInput, SavePieceInput, UpdateProjectOptions, comment_inbox_line,
-    comment_key_hash, is_valid_media_id, percent_encode_component, public_comments,
+    comment_key_hash, is_valid_media_id, percent_decode_component, percent_encode_component,
+    public_comments,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -1142,16 +1143,25 @@ async fn upload_media_handler(
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    let ext = extension_for_mime(&raw_ct).ok_or_else(|| {
-        ApiError::bad_request(
-            "This media type is not supported. Use an image, video, audio, or font file.",
-        )
-    })?;
-
+    // The name as sent, percent-decoded (kept literal when it does not decode).
     let file_name = headers
         .get("x-file-name")
         .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
+        .filter(|name| !name.is_empty())
+        .map(|name| percent_decode_component(name).unwrap_or_else(|| name.to_string()));
+    // A browser sends a .glb, .riv or .cube with no type: its name's ending tells.
+    let mime = match raw_ct.as_str() {
+        "" | "application/octet-stream" => file_name
+            .as_deref()
+            .and_then(mime_for_file_name)
+            .unwrap_or(&raw_ct),
+        _ => &raw_ct,
+    };
+    let ext = extension_for_mime(mime).ok_or_else(|| {
+        ApiError::bad_request(
+            "This media type is not supported. Use an image, video, audio file, font, .cube LUT, .glb model or .riv file.",
+        )
+    })?;
 
     // The bytes wait in the private media folder until the import has read and copied them.
     let library = state.service.media();
@@ -1161,8 +1171,13 @@ async fn upload_media_handler(
         .tempfile_in(library.media_root())
         .map_err(|e| ApiError::internal(e.to_string()))?;
     fs::write(arrived.path(), &body).map_err(|e| ApiError::internal(e.to_string()))?;
+    // A refused file (a .glb with Draco, a .riv of another format) answers the check's own words.
     let record = import_media_file(library, arrived.path(), file_name.as_deref(), project_id)
-        .await?
+        .await
+        .map_err(|error| match error {
+            kino_agent::AgentError::InvalidInput(said) => ApiError::bad_request(said),
+            other => ApiError::from(other),
+        })?
         .record;
     Ok((StatusCode::CREATED, Json(record)).into_response())
 }

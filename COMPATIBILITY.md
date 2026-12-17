@@ -596,6 +596,13 @@ How to read it:
   (`kino-agent/src/media_import.rs`) and `an_imported_model_and_rive_file_draw_in_a_look_frame_and_a_render`
   (`kino-agent/src/lib.rs`: a built .glb with the skill's 3D example and the truck .riv draw in a look frame
   and a PNG render).
+- **Native .glb and .riv uploads and pieces**: Verified. The native server's `POST /api/media` takes a
+  .glb or .riv sent with no type (or as application/octet-stream) by its percent-decoded name's ending,
+  checks it as an import does and answers a refusal with the check's own sentence; an unknown type gets
+  the original's wording. Importing a piece checks its .glb and .riv files the same way before anything
+  is written (a model's counts on its record, its ending matching its type). `media_upload_and_range_serving`
+  (`kino-server/src/tests.rs`), `media_retention_sidecars_and_piece_zip_security` (`kino-store/tests/store_suite.rs`)
+  and the piece lines of `a_model_and_a_rive_file_are_checked_kept_and_answered_with_their_layer`.
 - **Script layer motion in checks**: Verified. Where nothing else moves for 1.5 s, check (and edit receipts)
   draws each shown script layer every 0.45 s at 320 px and counts a changed picture (0.5% of its pixels) as
   motion for `held_static`; a one-shot Rive animation is still after it ends. Evidence:

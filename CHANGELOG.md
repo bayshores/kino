@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - Native check answers name the deck's unused cards with a ready call for the first, offer faces that fit the brief for a default sans, and say why each auto fix was not applied, as the original; a deck with a set piece no longer stops deck_unused from running.
+- The native server takes .glb models and .riv files uploaded with no type, by their name's ending, and checks them as an import does; importing a piece checks its .glb and .riv files the same way.
 - Native check answers carry more of the original's lines: what a final render also needs on the counts line, waiver notes and stale waivers, the techniques used, which devices return and when, an early `next:`, and one line for the same check repeated at the same revision.
 - Native references close their gaps with the original: `reference_drift` runs against the saved references, a full check reads the text of references saved before text was kept and downloads a YouTube reference again when its kept copy is gone, and reading a YouTube reference prints its public Most Replayed humps beside what kino measured.
 - Native references keep the text Apple Vision reads, as the original: measuring a reference reads its text 4 times a second (first 90 s) and keeps the shares, reveal counts and limits on its record, so `reference_range`'s text row runs for native-measured references.

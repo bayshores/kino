@@ -22,6 +22,11 @@ use crate::atomic::{FILE_MODE, ensure_private_dir, write_atomic};
 use crate::error::{StoreError, StoreResult};
 use crate::media::{MediaLibrary, MediaProjectRef, MediaRecord, is_valid_media_id};
 
+/// Checks one media file of an imported piece (its id, type and bytes) before anything is
+/// written: the facts for its record, or the sentence that refuses the piece.
+pub type PieceMediaCheck<'a> =
+    &'a (dyn Fn(&str, &str, &[u8]) -> Result<BTreeMap<String, Value>, String> + Send + Sync);
+
 /// Strict archive limits for `.kinopiece` imports (`backend/piece-file.mjs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PieceFileLimits {
@@ -573,6 +578,19 @@ impl PieceStore {
         replace: bool,
         media: Option<&MediaLibrary>,
     ) -> StoreResult<ImportPieceResult> {
+        self.import_checked(zip_path, replace, media, None).await
+    }
+
+    /// [`Self::import_from`] with `check` run on each media file the piece holds before anything
+    /// is written (`importPieceMedia`'s validateUploadBytes): a .glb model or .riv file is checked
+    /// as a direct import is, its facts go on its record, and a refusal stops the whole import.
+    pub async fn import_checked(
+        &self,
+        zip_path: &Path,
+        replace: bool,
+        media: Option<&MediaLibrary>,
+        check: Option<PieceMediaCheck<'_>>,
+    ) -> StoreResult<ImportPieceResult> {
         let meta = fs::metadata(zip_path).map_err(|_| {
             StoreError::piece("This is not a usable piece file: the file was not found.")
         })?;
@@ -734,6 +752,7 @@ impl PieceStore {
             mime: String,
             bytes: Vec<u8>,
             already_exists: bool,
+            extra: BTreeMap<String, Value>,
         }
 
         let mut incoming: Vec<IncomingMedia> = Vec::with_capacity(media_indices.len());
@@ -764,6 +783,10 @@ impl PieceStore {
                 )));
             }
 
+            let extra = match check {
+                Some(check) => check(&id, &info.mime, &bytes).map_err(StoreError::piece)?,
+                None => BTreeMap::new(),
+            };
             let target = self.media_root.join(&id);
             let already_exists = match fs::read(&target) {
                 Ok(existing) => {
@@ -784,6 +807,7 @@ impl PieceStore {
                 mime: info.mime.clone(),
                 bytes,
                 already_exists,
+                extra,
             });
         }
 
@@ -813,7 +837,7 @@ impl PieceStore {
                     size: Some(item.bytes.len() as u64),
                     project_id: None,
                     used_in_projects: None,
-                    extra: BTreeMap::new(),
+                    extra: item.extra.clone(),
                 };
                 if let Some(lib) = media {
                     lib.write_record(&item.id, &record).await?;

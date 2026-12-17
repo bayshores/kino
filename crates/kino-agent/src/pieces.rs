@@ -1,6 +1,7 @@
 //! `manage pieces`: layers or a whole scene saved in the workspace to use again in any project
 //! (`edit use_piece`), and passed on as one `.kinopiece` file (`reach-workspace.mjs` pieces).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kino_ops::{ClipboardEnvelope, copy_layers, copy_scene, media_references, selection_start};
@@ -14,6 +15,35 @@ use crate::types::{AgentError, ToolResponse};
 
 fn bad(message: impl Into<String>) -> AgentError {
     AgentError::InvalidInput(message.into())
+}
+
+/// A piece's .glb model or .riv file is checked as a direct import is (`importPieceMedia`'s
+/// validateUploadBytes): its ending must be its type's, a model's facts go on its record, and a
+/// refusal names the cause and the fix. Other kinds pass as they are.
+pub(crate) fn piece_media_check(
+    id: &str,
+    mime: &str,
+    bytes: &[u8],
+) -> Result<BTreeMap<String, Value>, String> {
+    use crate::model_files::{MODEL_MIME, RIVE_MIME, check_glb_model, check_rive_file};
+    let ending = id.rsplit_once('.').map_or("", |(_, e)| e);
+    let kept_as = match mime {
+        MODEL_MIME => "glb",
+        RIVE_MIME => "riv",
+        _ if matches!(ending, "glb" | "riv") => "",
+        _ => return Ok(BTreeMap::new()),
+    };
+    if ending != kept_as {
+        let kind: String = mime.chars().take(40).collect();
+        return Err(format!(
+            "The piece file's media/{id} is not a kind kino accepts ({kind}). Pieces hold images, video, audio, fonts, .cube LUTs, .glb models and .riv files."
+        ));
+    }
+    if kept_as == "riv" {
+        return check_rive_file(bytes).map(|_| BTreeMap::new());
+    }
+    let facts = check_glb_model(bytes)?;
+    Ok(BTreeMap::from([("model".to_string(), facts)]))
 }
 
 fn brief(stored: &StoredPiece) -> Value {
@@ -290,7 +320,12 @@ pub async fn manage(
                 .filter(|f| Path::new(f).is_absolute())
                 .ok_or_else(|| bad("file must be the absolute path of a .kinopiece file."))?;
             let made = pieces
-                .import_from(Path::new(&file), replace, Some(svc.media()))
+                .import_checked(
+                    Path::new(&file),
+                    replace,
+                    Some(svc.media()),
+                    Some(&piece_media_check),
+                )
                 .await?;
             let words = format!(
                 "Imported piece {}. Use it: edit {{op:\"use_piece\", piece:\"{}\"}}.",
