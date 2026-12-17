@@ -10,6 +10,9 @@ use std::sync::Arc;
 
 use image::ImageDecoder;
 use kino_anim::{RenderNode, RenderNodeKind};
+use kino_geom::modifiers::{
+    OffsetJoin, RoughenStyle, ShapeModifierConfig, ZigZagPoints, modifier_reach, modify_contours,
+};
 use kino_geom::paint::parse_css_color;
 use kino_geom::path::{Contour, parse_path};
 use kino_geom::shapes::{
@@ -18,6 +21,7 @@ use kino_geom::shapes::{
 use kino_schema::{FillRule, Gradient, GradientType, Paint, StrokeAlign, StrokeCap, StrokeJoin};
 use kino_text::{ColorGlyphData, FontRegistry, FontSpec, TextLayoutInput, layout_text};
 use lru::LruCache;
+use serde_json::Value;
 use tiny_skia::{
     Color, FillRule as SkFillRule, GradientStop as SkStop, LineCap, LineJoin, LinearGradient, Mask,
     MaskType, Paint as SkPaint, PathBuilder, Pixmap, Point as SkPoint, RadialGradient, SpreadMode,
@@ -477,9 +481,76 @@ fn upload_raster_to_gpu(
 }
 
 /// Computes local padding (in layer coordinate units) required for outside strokes and drop shadows.
+/// The layer's shape modifiers (round corners, bloat, twist, zig zag, roughen, offset) from its
+/// properties, as shapeModifiers.js modifiersOf reads them. `None` when the layer type takes
+/// none or every amount is zero.
+fn modifier_config(node: &RenderNode) -> Option<(ShapeModifierConfig, f64)> {
+    if !matches!(
+        node.kind,
+        RenderNodeKind::Rectangle { .. }
+            | RenderNodeKind::Ellipse { .. }
+            | RenderNodeKind::Star { .. }
+            | RenderNodeKind::Path { .. }
+    ) {
+        return None;
+    }
+    let num = |key: &str, fallback: f64| {
+        node.extra
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .unwrap_or(fallback)
+    };
+    let text = |key: &str| node.extra.get(key).and_then(Value::as_str).unwrap_or("");
+    let config = ShapeModifierConfig {
+        width: node.transform.width,
+        height: node.transform.height,
+        round_corners: num("roundCorners", 0.0),
+        bloat_amount: num("bloatAmount", 0.0),
+        twist_angle: num("twistAngle", 0.0),
+        twist_x: num("twistX", 0.0),
+        twist_y: num("twistY", 0.0),
+        zigzag_size: num("zigzagSize", 0.0),
+        zigzag_count: num("zigzagCount", 5.0),
+        zigzag_points: if text("zigzagPoints") == "smooth" {
+            ZigZagPoints::Smooth
+        } else {
+            ZigZagPoints::Corner
+        },
+        offset_amount: num("offsetAmount", 0.0),
+        offset_join: match text("offsetJoin") {
+            "round" => OffsetJoin::Round,
+            "bevel" => OffsetJoin::Bevel,
+            _ => OffsetJoin::Miter,
+        },
+        roughen_size: num("roughenSize", 0.0),
+        roughen_detail: num("roughenDetail", 0.5),
+        roughen_seed: num("roughenSeed", 0.0),
+        roughen_boil: num("roughenBoil", 0.0),
+        roughen_style: match text("roughenStyle") {
+            "torn" => RoughenStyle::Torn,
+            "brush" => RoughenStyle::Brush,
+            _ => RoughenStyle::Teeth,
+        },
+        roughen_angle: num("roughenAngle", 0.0),
+    };
+    if !config.has_any() {
+        return None;
+    }
+    // The middle of the boil step the render tree stamped, so modify_contours picks that step.
+    let boil = config.roughen_boil.clamp(0.0, 30.0);
+    let time = if boil > 0.0 {
+        (num("roughenBoilStep", 0.0) + 0.5) / boil
+    } else {
+        0.0
+    };
+    Some((config, time))
+}
+
 fn compute_layer_padding(node: &RenderNode) -> (f32, f32) {
     let mut pad_x = 2.0_f32;
     let mut pad_y = 2.0_f32;
+
     let max_sw = node
         .strokes
         .iter()
@@ -501,7 +572,14 @@ fn compute_layer_padding(node: &RenderNode) -> (f32, f32) {
         pad_x = pad_x.max(reach_x);
         pad_y = pad_y.max(reach_y);
     }
-    (pad_x.min(160.0), pad_y.min(160.0))
+    let (mut pad_x, mut pad_y) = (pad_x.min(160.0), pad_y.min(160.0));
+    // A modified outline can reach past the layer's box (shapeModifiers.js modifierReach).
+    if let Some((config, _)) = modifier_config(node) {
+        let reach = (modifier_reach(&config) as f32 + 2.0).min(2000.0);
+        pad_x = pad_x.max(reach);
+        pad_y = pad_y.max(reach);
+    }
+    (pad_x, pad_y)
 }
 
 fn rasterize_node(
@@ -921,6 +999,9 @@ fn draw_contours_layer(
     w: f32,
     h: f32,
 ) {
+    let modified =
+        modifier_config(node).map(|(config, time)| modify_contours(contours, &config, time));
+    let contours = modified.as_deref().unwrap_or(contours);
     let Some(path) = contours_to_skia_path(contours) else {
         return;
     };
