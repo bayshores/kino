@@ -1,7 +1,7 @@
-//! `notes` verb handler covering all 23 actions:
-//! `list`, `add`, `reply`, `resolve`, `reopen`, `dismiss`, `delete`, `pin`, `unpin`,
-//! `hold`, `unhold`, `approve`, `reject`, `stop`, `clear_stop`, `board`, `brief`,
-//! `tries`, `pick`, `judge`, `inbox`, `ack`, and `summary` (plus `reactions` batch intake).
+//! `notes` verb handler covering the actions in `NOTES_ACTIONS` (plus `reactions` batch intake).
+//! `answer` records the person's chat reply (stop_answer.rs). `publish`, `deck`, `helper` and
+//! `judge {videos}` are refused with the reason: this app has no platform facts, deck, helper
+//! launcher or blind picks screen yet.
 
 use chrono::Utc;
 use kino_store::{ApprovalAnswer, CommentActor, MAX_BOARDS, MAX_NOTES, MAX_STOPS, NewCommentInput};
@@ -14,8 +14,8 @@ use crate::tries::{
 };
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
-/// All 27 canonical `notes` actions.
-pub const NOTES_ACTIONS: [&str; 27] = [
+/// All 34 canonical `notes` actions.
+pub const NOTES_ACTIONS: [&str; 34] = [
     "list",
     "add",
     "reply",
@@ -43,6 +43,13 @@ pub const NOTES_ACTIONS: [&str; 27] = [
     "viewer",
     "critique",
     "verdict",
+    "answer",
+    "withdraw",
+    "plan_done",
+    "helper",
+    "release",
+    "publish",
+    "deck",
 ];
 
 fn resolve_project_id(
@@ -129,12 +136,40 @@ pub async fn handle_notes(
     if raw_action == "unhold" {
         return action_hold(svc, input, false).await;
     }
+    // The original's blind picks (picks.mjs): pairs of videos the person picks between in its app.
+    if raw_action == "judge" && (input.get("videos").is_some() || input.get("pair_id").is_some()) {
+        return Ok(ToolResponse::error(
+            "unavailable",
+            "This kino has no blind picks screen: judge {videos} cannot queue pairs here. Show the versions with notes {action:\"try\"} instead.",
+        ));
+    }
 
     let project_id = resolve_project_id(svc, input, caller)?;
 
     match raw_action.as_str() {
         "list" | "get" => action_list(svc, &project_id, input).await,
-        "set_plan" | "set-plan" | "plan" => action_set_plan(svc, &project_id, input).await,
+        "set_plan" | "set-plan" | "plan" | "plan_done" => {
+            action_set_plan(svc, &project_id, input).await
+        }
+        "answer" => {
+            Box::pin(crate::stop_answer::notes_answer(
+                svc,
+                &project_id,
+                input,
+                caller,
+            ))
+            .await
+        }
+        "withdraw" => action_withdraw(svc, &project_id, input).await,
+        "helper" | "release" => action_crew(svc, &project_id, input, caller, &raw_action),
+        "publish" => Ok(ToolResponse::error(
+            "unavailable",
+            "This kino has no platform facts yet: notes publish cannot list the platforms' rules or swaps here. The credits file beside a final render names whose media the video uses.",
+        )),
+        "deck" => Ok(ToolResponse::error(
+            "unavailable",
+            "This kino deals no deck of moves yet: notes deck cannot deal or swap here. Pick moves with library {topic:\"presets\"}.",
+        )),
         "add" => action_add(svc, &project_id, input, caller).await,
         "reply" => action_reply(svc, &project_id, input, caller).await,
         "resolve" => action_resolve(svc, &project_id, input, caller).await,
@@ -1710,7 +1745,7 @@ async fn action_brief(
 }
 
 /// A refused brief save, with the original's code and details (closest, lines, example).
-fn refusal_response(refused: crate::brief_save::Refusal) -> ToolResponse {
+pub(crate) fn refusal_response(refused: crate::brief_save::Refusal) -> ToolResponse {
     let mut response = ToolResponse::error(&refused.code, &refused.message);
     for (key, value) in refused.details {
         response.data[key] = value;
@@ -1979,6 +2014,129 @@ async fn action_reactions(
     .with_events(vec![event]))
 }
 
+/// The first `limit` characters of `text`.
+fn chars_upto(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+/// The plan's steps from `steps` (strings or {text, done}; one string is split on newlines,
+/// commas and semicolons) or, with only `done`, the saved steps (the original's notesSetPlan).
+fn plan_steps(saved: &[Value], input: &Value) -> Result<Vec<Value>, AgentError> {
+    let bad = |message: &str| Err(AgentError::InvalidInput(message.to_string()));
+    let steps_given = input.get("steps").is_some_and(|steps| !steps.is_null());
+    // step:"brief" (plan_done {step}) is the one saved step whose text holds that word; step:2 is done:[2].
+    let done = match input.get("done").filter(|done| !done.is_null()) {
+        Some(done) => Some(done.clone()),
+        None if steps_given => None,
+        None => match input.get("step") {
+            Some(Value::String(word)) => {
+                let word = word.trim().to_lowercase();
+                let found: Vec<usize> = saved
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, step)| {
+                        step["text"]
+                            .as_str()
+                            .is_some_and(|text| text.to_lowercase().contains(&word))
+                    })
+                    .map(|(index, _)| index + 1)
+                    .collect();
+                if found.len() != 1 {
+                    let why = if found.is_empty() {
+                        "is not a step of the plan"
+                    } else {
+                        "matches several steps"
+                    };
+                    return Err(AgentError::InvalidInput(format!(
+                        "step \"{}\" {why}: tick one by number, notes {{action:\"set_plan\", done:[1]}}.",
+                        input["step"].as_str().unwrap_or("")
+                    )));
+                }
+                Some(json!(found))
+            }
+            Some(step) if step.is_number() => Some(json!([step])),
+            _ => None,
+        },
+    };
+    let marked: Option<Vec<Value>> = done.map(|done| match done {
+        Value::Array(list) => list,
+        one => vec![one],
+    });
+    let numbers = |count: usize| -> Result<Vec<usize>, AgentError> {
+        let list = marked.as_deref().unwrap_or_default();
+        list.iter()
+            .map(|number| {
+                number
+                    .as_u64()
+                    .map(|n| n as usize)
+                    .filter(|n| (1..=count).contains(n))
+                    .ok_or_else(|| {
+                        AgentError::InvalidInput(format!(
+                            "done lists step numbers from 1 to {count}, such as notes {{action:\"set_plan\", done:[1]}}."
+                        ))
+                    })
+            })
+            .collect()
+    };
+    if marked.is_some() && !steps_given {
+        if saved.is_empty() {
+            return bad(
+                "There is no plan yet: send notes {action:\"set_plan\", steps:[\"Build the scene\", \"Check\", \"Render\"]} first.",
+            );
+        }
+        let ticked = numbers(saved.len())?;
+        return Ok(saved
+            .iter()
+            .enumerate()
+            .map(|(index, step)| {
+                json!({
+                    "text": step["text"],
+                    "done": step["done"] == true || ticked.contains(&(index + 1)),
+                })
+            })
+            .collect());
+    }
+    // "build, check, render" is a list of three steps.
+    let given: Vec<Value> = match input.get("steps") {
+        Some(Value::Array(list)) => list.clone(),
+        Some(Value::String(text)) => text
+            .split(['\n', ',', ';'])
+            .map(str::trim)
+            .filter(|step| !step.is_empty())
+            .map(|step| json!(step))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if given.is_empty() || given.len() > 12 {
+        return bad(
+            "steps lists 1 to 12 steps: strings, or {text, done}, such as notes {action:\"set_plan\", steps:[\"Build the scene\", \"Check\", \"Render\"]}.",
+        );
+    }
+    let mut plan: Vec<Value> = given
+        .iter()
+        .map(|step| match step {
+            Value::String(text) => json!({ "text": chars_upto(text, 120), "done": false }),
+            other => {
+                let text = match &other["text"] {
+                    Value::Null => String::new(),
+                    Value::String(text) => text.clone(),
+                    value => value.to_string(),
+                };
+                json!({ "text": chars_upto(&text, 120), "done": other["done"] == true })
+            }
+        })
+        .collect();
+    if plan.iter().any(|step| step["text"] == "") {
+        return bad("Every step needs text.");
+    }
+    if marked.is_some() {
+        for number in numbers(plan.len())? {
+            plan[number - 1]["done"] = json!(true);
+        }
+    }
+    Ok(plan)
+}
+
 async fn action_set_plan(
     svc: &AgentService,
     project_id: &str,
@@ -1987,59 +2145,19 @@ async fn action_set_plan(
     let plan = svc
         .agent_state()
         .update(project_id, |state| {
-            let mut steps: Vec<Value> = if let Some(arr) =
-                input.get("steps").and_then(Value::as_array)
-            {
-                arr.iter()
-                    .take(12)
-                    .filter_map(|item| match item {
-                        Value::String(s) if !s.trim().is_empty() => {
-                            Some(json!({ "text": s.trim(), "done": false }))
-                        }
-                        Value::Object(map) => {
-                            let text = map.get("text").and_then(Value::as_str)?.trim();
-                            if text.is_empty() {
-                                return None;
-                            }
-                            let done = map.get("done").and_then(Value::as_bool).unwrap_or(false);
-                            Some(json!({ "text": text, "done": done }))
-                        }
-                        _ => None,
-                    })
-                    .collect()
-            } else {
-                state.plan.steps.clone()
-            };
-
-            if let Some(done_val) = input.get("done") {
-                let indices: Vec<usize> = match done_val {
-                    Value::Number(n) => n.as_u64().map(|v| vec![v as usize]).unwrap_or_default(),
-                    Value::Array(arr) => arr
-                        .iter()
-                        .filter_map(Value::as_u64)
-                        .map(|v| v as usize)
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                for one_based in indices {
-                    if let Some(idx) = one_based.checked_sub(1)
-                        && let Some(step) = steps.get_mut(idx).and_then(Value::as_object_mut)
-                    {
-                        step.insert("done".to_string(), json!(true));
-                    }
-                }
-            }
-
-            state.plan.steps = steps.clone();
+            let plan = plan_steps(&state.plan.steps, input)?;
+            state.plan.steps = plan.clone();
             state.plan.updated_at = Some(Utc::now().to_rfc3339());
-            steps
+            Ok::<_, AgentError>(plan)
         })
-        .await?;
+        .await??;
 
-    let done_count = plan
+    let finished = plan.iter().filter(|step| step["done"] == true).count();
+    let now = plan
         .iter()
-        .filter(|s| s.get("done").and_then(Value::as_bool).unwrap_or(false))
-        .count();
+        .find(|step| step["done"] != true)
+        .map(|step| format!(" \u{b7} now: {}", step["text"].as_str().unwrap_or("")))
+        .unwrap_or_default();
     let event = emit_project_event(
         svc,
         project_id,
@@ -2048,7 +2166,92 @@ async fn action_set_plan(
     .await;
     Ok(ToolResponse::ok(
         json!({ "projectId": project_id, "plan": plan }),
-        format!("Plan updated: {done_count}/{} step(s) done.", plan.len()),
+        format!("plan saved: {finished}/{} done{now}", plan.len()),
     )
     .with_events(vec![event]))
+}
+
+/// `withdraw {id}`: the agent takes back a question it asked (notes ask) while it waits.
+async fn action_withdraw(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let id = input["id"]
+        .as_str()
+        .map(|id| id.trim().to_uppercase())
+        .unwrap_or_default();
+    if id.is_empty() {
+        return Err(AgentError::InvalidInput(
+            "withdraw needs id, the question to take back: notes {action:\"withdraw\", id:\"T3\"}."
+                .to_string(),
+        ));
+    }
+    let made = svc
+        .agent_state()
+        .update(project_id, |state| {
+            crate::tries::withdraw_question(state, &id)
+        })
+        .await?;
+    let next = match made {
+        Ok(next) => next,
+        Err((code, words)) => return Ok(ToolResponse::error(code, words)),
+    };
+    let then = next.as_ref().map_or_else(
+        || " No question waits in the app now.".to_string(),
+        |next| format!(" {next} is now first in the app."),
+    );
+    let mut data = json!({ "id": id, "status": "withdrawn" });
+    if let Some(next) = &next {
+        data["next"] = json!(next);
+    }
+    let event = json!({ "type": "question_withdrawn", "projectId": project_id, "id": id });
+    svc.emit_event(event.clone());
+    Ok(ToolResponse::ok(
+        data,
+        format!("{id} withdrawn: the app no longer shows it, and a wait on it returns.{then}"),
+    )
+    .with_events(vec![event]))
+}
+
+/// `helper` and `release` (the original's notesCrew). This app starts no helper agents, so a
+/// helper is refused as the original refuses without a crew; release frees the parts of this
+/// project the caller holds.
+fn action_crew(
+    svc: &AgentService,
+    project_id: &str,
+    _input: &Value,
+    caller: &CallerContext,
+    action: &str,
+) -> Result<ToolResponse, AgentError> {
+    let helper = action == "helper";
+    if by_person(caller) {
+        return Err(AgentError::InvalidInput(
+            if helper {
+                "You start agents on the dashboard's crew screen."
+            } else {
+                "You free a held part on the dashboard's crew screen."
+            }
+            .to_string(),
+        ));
+    }
+    if helper {
+        return Ok(ToolResponse::error(
+            "unavailable",
+            "This kino has no crew: agents cannot be started from here.",
+        ));
+    }
+    // The holder an edit claims parts as (edit.rs).
+    let holder = caller
+        .agent_name
+        .as_deref()
+        .or(caller.agent_id.as_deref())
+        .unwrap_or("Agent");
+    let freed = svc.crew().release_locks(holder, Some(project_id));
+    let text = if freed.is_empty() {
+        "You hold no part of this project.".to_string()
+    } else {
+        format!("released {}", freed.join(", "))
+    };
+    Ok(ToolResponse::ok(json!({ "released": freed }), text))
 }

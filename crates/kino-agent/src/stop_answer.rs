@@ -1,0 +1,695 @@
+//! `notes {action:"answer", id, rev, words, read_as}`: the person's chat reply, as the agent records
+//! it (the original's notesStop answer path). An approval id (Q1) is answered as on the dashboard
+//! (answerApproval); "your call" leaves the treatment pick or the board's open items to the agent
+//! (stops-board.mjs yourCallAnswer); any other id answers a stop round (stops-steps.mjs answerStep).
+//!
+//! A round this app asked (`stops::StopRecord`) keeps its own shape, so the write gate, the
+//! dashboard and the board gate read the answer: approve is `approved`, approve with notes
+//! `approved_with_notes`, redo `rejected` and stop asking `approved`, with `answer` holding the
+//! words and `readAs` the reading. Any other round (a critique stop) takes the original's shape:
+//! `status:"answered"` and `answer:{via, words, read_as, at, client, afterSeconds}`.
+//!
+//! Not ported: the storyboard copy an answer freezes (recordBoardAnswer) and the shots a board
+//! redo names, the shape question's plays_on line (saveShape and the scene it reshapes), closing
+//! rounds that lapsed (settleWaiting) and the final gates line after the last stop.
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use kino_store::{AgentState, ApprovalAnswer, ApprovalRecord, StoreError};
+use serde_json::{Value, json};
+
+use crate::AgentService;
+use crate::brief_save::{Changes, Refusal, apply_changes, call_text, reply_count};
+use crate::types::{AgentError, CallerContext, ToolResponse};
+
+/// The longest reply kept, in characters (WORDS_LIMIT).
+const WORDS_LIMIT: usize = 2000;
+/// An answer sooner than this after the ask was not read by anyone (ANSWER_GAP_MS).
+const ANSWER_GAP_MS: i64 = 5000;
+/// How the agent may read a reply (READ_AS).
+const READ_AS: [&str; 4] = ["approve", "approve with notes", "redo", "stop asking"];
+const SILENT: &str = "silent by the person's call";
+const DECIDE_BOARD: &str = "decide each, write your decisions in calls and empty open (edit board), then ask again: notes checkpoint {id:\"board\", fresh}.";
+
+/// read_as as the agent may write it: trimmed, any case, "_" and "-" for spaces.
+fn read_as_words(value: &Value) -> String {
+    let Some(raw) = value.as_str() else {
+        return String::new();
+    };
+    raw.trim()
+        .to_lowercase()
+        .replace(['_', '-'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn now_iso() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// The original's clock(at): the hours and minutes of an ISO time.
+fn clock(at: &Value) -> String {
+    at.as_str().unwrap_or("").chars().skip(11).take(5).collect()
+}
+
+pub(crate) async fn notes_answer(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    if caller.channel == "desktop" {
+        return Err(AgentError::InvalidInput(
+            "The person answers a stop on the dashboard (B2b) or in the chat, where you record it."
+                .to_string(),
+        ));
+    }
+    let id = input["id"].as_str().map(str::trim).unwrap_or("");
+    if id.is_empty() {
+        return Err(AgentError::InvalidInput(
+            "answer needs id: the stop the person answered (C1, from its waiting_for_you answer)."
+                .to_string(),
+        ));
+    }
+    let approval_id =
+        id.len() > 1 && id.starts_with(['Q', 'q']) && id[1..].chars().all(|c| c.is_ascii_digit());
+    if approval_id && let Some(approval) = svc.dashboard_state().get_approval(id) {
+        return answer_approval(svc, project_id, approval, input).await;
+    }
+
+    // The project as it is now: one read-only parse for its revision, workPrint and board.
+    let entry = svc.store().get_project_readonly(project_id).await?;
+    let doc = entry.as_ref().map(|entry| entry.document.as_ref());
+    let rev = entry.as_ref().map_or(0, |entry| entry.revision);
+    let work = doc.map(crate::stops::work_print);
+    let open: Vec<String> = doc
+        .and_then(|doc| doc.board.as_ref())
+        .map(|board| board.open.clone())
+        .unwrap_or_default();
+    let client = caller.client.clone();
+    let your_call = read_as_words(&input["read_as"]) == "your call";
+    let answered = svc
+        .agent_state()
+        .update(project_id, |state| {
+            if your_call {
+                your_call_answer(state, input, &open, client.as_deref())
+            } else {
+                answer_step(state, input, rev, work.as_deref(), client.as_deref())
+            }
+        })
+        .await?;
+    let answered = match answered {
+        Ok(answered) => answered,
+        Err(refused) => return Ok(crate::notes::refusal_response(refused)),
+    };
+    let mut events = Vec::new();
+    if let Some(stop) = &answered.stop {
+        let event = json!({
+            "type": "stop_answered",
+            "projectId": project_id,
+            "id": stop,
+            "approved": answered.data["passed"] == true,
+        });
+        svc.emit_event(event.clone());
+        events.push(event);
+    }
+    let mut data = answered.data;
+    let next = match &answered.next_call {
+        Some(call) => {
+            data["nextCall"] = call.clone();
+            call_text(call)
+        }
+        None => data["next"].as_str().unwrap_or("").to_string(),
+    };
+    Ok(ToolResponse::ok(data, answered.text)
+        .with_next(next)
+        .with_events(events))
+}
+
+/// What one recorded reply answers.
+struct Answered {
+    text: String,
+    data: Value,
+    next_call: Option<Value>,
+    /// The stop round answered (none for "your call").
+    stop: Option<String>,
+}
+
+/// An approval (Q1) the person answered in the chat counts as their answer on the dashboard: an
+/// allowed call runs now. Their words are kept with it.
+async fn answer_approval(
+    svc: &AgentService,
+    project_id: &str,
+    approval: ApprovalRecord,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let id = approval.id.clone();
+    let words = input["words"].as_str().map(str::trim).unwrap_or("");
+    if words.is_empty() {
+        return Err(AgentError::InvalidInput(format!(
+            "answer needs words: what the person said about {id}, word for word."
+        )));
+    }
+    let read = input["read_as"]
+        .as_str()
+        .map(|r| r.trim().to_lowercase())
+        .unwrap_or_default();
+    let decision = match read.as_str() {
+        "approve" | "approve with notes" | "allow" | "yes" => "allow",
+        "deny" | "redo" | "no" => "deny",
+        _ => {
+            return Err(AgentError::InvalidInput(format!(
+                "read_as for {id} is approve or deny: what the person's words mean."
+            )));
+        }
+    };
+    if let Some(owner) = approval.project_id.as_deref()
+        && owner != project_id
+    {
+        return Err(AgentError::InvalidInput(format!(
+            "{id} is for project {owner}, not {project_id}."
+        )));
+    }
+    let answer = ApprovalAnswer {
+        decision: decision.to_string(),
+        always: false,
+        note: if read == "approve with notes" {
+            words.to_string()
+        } else {
+            String::new()
+        },
+        via: "chat".to_string(),
+        words: words.to_string(),
+    };
+    let answered = match svc
+        .dashboard_state()
+        .answer_approval(&id, answer, |entry| {
+            crate::approvals::run_approved(svc, entry)
+        })
+        .await
+    {
+        Ok(answered) => answered,
+        Err(StoreError::Coded {
+            status, message, ..
+        }) => {
+            let code = if status == 409 {
+                "answered"
+            } else {
+                "bad_input"
+            };
+            return Ok(ToolResponse::error(code, message));
+        }
+        Err(other) => return Err(other.into()),
+    };
+    let allowed = answered.status == "allowed";
+    let job = answered.result.as_ref().and_then(|r| r.job.clone());
+    let what = if allowed {
+        let result = answered
+            .result
+            .as_ref()
+            .map_or(answered.summary.as_str(), |r| r.text.as_str());
+        format!("{} allowed in the chat: {result}", answered.id)
+    } else {
+        format!("{} denied in the chat: {}", answered.id, answered.summary)
+    };
+    let next = if !allowed {
+        "Do not send it again; ask the person what they want instead.".to_string()
+    } else if let Some(job) = &job {
+        format!("render {{action:\"wait\", job:\"{job}\"}} returns the file.")
+    } else {
+        "Go on.".to_string()
+    };
+    let mut data = json!({ "approval": answered.id, "status": answered.status, "next": next });
+    if let Some(job) = &job {
+        data["job"] = json!(job);
+    }
+    let event = json!({
+        "type": if allowed { "approval_allowed" } else { "approval_denied" },
+        "projectId": project_id,
+        "approval": answered,
+    });
+    svc.emit_event(event.clone());
+    Ok(ToolResponse::ok(data, format!("{what}\nnext: {next}"))
+        .with_next(next)
+        .with_events(vec![event]))
+}
+
+/// "your call": the person leaves the treatment pick (id treatments) or the board's open items
+/// (id board) to the agent; the brief's log keeps their words.
+fn your_call_answer(
+    state: &mut AgentState,
+    input: &Value,
+    open: &[String],
+    client: Option<&str>,
+) -> Result<Answered, Refusal> {
+    let asked = input["id"].as_str().unwrap_or("").trim().to_lowercase();
+    let theirs = input["words"].as_str().map(str::trim).unwrap_or("");
+    if theirs.is_empty() || theirs.chars().count() > WORDS_LIMIT {
+        return Err(Refusal::new(
+            "bad_input",
+            format!("words is the person's reply, word for word (1-{WORDS_LIMIT} characters)."),
+        ));
+    }
+    if !crate::treatments::leaves_it_to_you(theirs) {
+        return Err(Refusal::new(
+            "bad_input",
+            "Their words do not say \"your call\": read them as approve, approve with notes or redo, or record what they said.",
+        ));
+    }
+    let log_answer = |state: &mut AgentState, q: String| {
+        let mut changes = Changes {
+            log: vec![json!({ "q": q, "a": theirs, "kind": "question" })],
+            ..Changes::default()
+        };
+        apply_changes(state, &mut changes, &json!({}), client)
+            .map_err(|error| Refusal::new("bad_input", error.to_string()))
+    };
+    if matches!(asked.as_str(), "treatments" | "treatment" | "pick") {
+        let has_list = state
+            .brief
+            .as_ref()
+            .is_some_and(|brief| !brief["treatments"]["list"].is_null());
+        if !has_list {
+            return Err(Refusal::new(
+                "bad_input",
+                "Save the 5 treatments first (notes brief fields.treatments), then the pick.",
+            ));
+        }
+        log_answer(state, crate::treatments::PICK_QUESTION.to_string())?;
+        let next = "pick one yourself and say why a viewer would retell it (1 to 80 characters): notes brief fields.treatments {pick:\"A\", why}.";
+        return Ok(Answered {
+            text: format!(
+                "recorded: they left the treatment pick to you (\"your call\").\nstep: {next}"
+            ),
+            data: json!({ "status": "your_call", "open": ["treatment pick"], "next": next }),
+            next_call: Some(
+                json!({ "tool": "notes", "input": crate::treatments::own_pick_input() }),
+            ),
+            stop: None,
+        });
+    }
+    if asked == "board" && !open.is_empty() {
+        let q: String = format!("Open: {}", open.join(" \u{b7} "))
+            .chars()
+            .take(300)
+            .collect();
+        log_answer(state, q)?;
+        state.left_to_agent = Some(json!({ "open": open, "words": theirs, "at": now_iso() }));
+        let items = open
+            .iter()
+            .enumerate()
+            .map(|(index, item)| format!("{}. {item}", index + 1))
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ");
+        let count = if open.len() == 1 {
+            "1 open item".to_string()
+        } else {
+            format!("{} open items", open.len())
+        };
+        return Ok(Answered {
+            text: format!(
+                "recorded: they left {count} to you (\"your call\"): {items}\nstep: {DECIDE_BOARD}"
+            ),
+            data: json!({ "status": "your_call", "open": open, "next": DECIDE_BOARD }),
+            next_call: Some(
+                json!({ "tool": "library", "input": { "topic": "op", "name": "board" } }),
+            ),
+            stop: None,
+        });
+    }
+    let which = if asked == "board" {
+        "this board has none"
+    } else {
+        "id \"board\""
+    };
+    Err(Refusal::new(
+        "bad_input",
+        format!(
+            "\"your call\" leaves the board's open items ({which}) or the treatment pick (id \"treatments\") to you. A stop that waits for an approval passes on approve, approve with notes or redo: record their words with one of those."
+        ),
+    ))
+}
+
+/// How an answered round passed (howPassed), for the refusal of a second answer.
+fn how_passed(round: &Value) -> String {
+    let status = round["status"].as_str().unwrap_or("");
+    if status == "allowed" {
+        let at = if round["allowedAt"].is_null() {
+            &round["askedAt"]
+        } else {
+            &round["allowedAt"]
+        };
+        if round["allowedBy"] == "same-work" {
+            return format!(
+                "passed with {}, {}",
+                round["covers"].as_str().unwrap_or(""),
+                clock(at)
+            );
+        }
+        let by = match round["allowedBy"].as_str() {
+            Some("chat") => "allowed in chat",
+            Some("controls") => "allowed by the person's controls",
+            _ => "allowed",
+        };
+        return format!("{by}, {}", clock(at));
+    }
+    // The original's answer object, or this app's flat answer (readAs, via, answeredAt).
+    let answer = &round["answer"];
+    let read = answer["read_as"]
+        .as_str()
+        .or_else(|| round["readAs"].as_str())
+        .unwrap_or(status);
+    let via = answer["via"].as_str().or_else(|| round["via"].as_str());
+    let in_kino = if matches!(via, Some("dashboard" | "desktop")) {
+        " in kino"
+    } else {
+        ""
+    };
+    let silent = if answer["silent"] == true || round["silent"] == true {
+        format!(", {SILENT}")
+    } else {
+        String::new()
+    };
+    let at = if answer["at"].is_null() {
+        &round["answeredAt"]
+    } else {
+        &answer["at"]
+    };
+    format!("{read}{in_kino}{silent}, {}", clock(at))
+}
+
+fn closest_read(read: &str) -> Option<&'static str> {
+    READ_AS
+        .iter()
+        .map(|candidate| (*candidate, strsim::levenshtein(read, candidate)))
+        .filter(|(_, distance)| *distance <= 3)
+        .min_by_key(|(_, distance)| *distance)
+        .map(|(candidate, _)| candidate)
+}
+
+/// The person's chat reply to a stop round (answerStep). `rev` and `work` are the project's
+/// revision and workPrint now.
+fn answer_step(
+    state: &mut AgentState,
+    input: &Value,
+    rev: u64,
+    work: Option<&str>,
+    client: Option<&str>,
+) -> Result<Answered, Refusal> {
+    let asked = input["id"].as_str().unwrap_or("").trim().to_string();
+    let lower = asked.to_lowercase();
+    let id_of = |round: &Value| round["id"].as_str().unwrap_or("").to_string();
+    // The id (C1), or the stop's name as the docs write it (board): the one waiting, else the latest asked.
+    let of_kind: Vec<usize> = (0..state.stops.len())
+        .filter(|&i| state.stops[i]["kind"].as_str() == Some(lower.as_str()))
+        .collect();
+    let index = state
+        .stops
+        .iter()
+        .position(|round| id_of(round).to_lowercase() == lower)
+        .or_else(|| {
+            of_kind
+                .iter()
+                .rev()
+                .find(|&&i| state.stops[i]["status"] == "waiting")
+                .copied()
+        })
+        .or_else(|| of_kind.last().copied());
+    let Some(index) = index else {
+        let so_far = if state.stops.is_empty() {
+            String::new()
+        } else {
+            let listed: Vec<String> = state
+                .stops
+                .iter()
+                .map(|round| {
+                    format!(
+                        "{} ({})",
+                        id_of(round),
+                        round["kind"].as_str().unwrap_or("")
+                    )
+                })
+                .collect();
+            format!(" Asked so far: {}.", listed.join(", "))
+        };
+        return Err(Refusal::new(
+            "not_found",
+            format!("kino never asked {asked} in this project.{so_far}"),
+        ));
+    };
+    let round = state.stops[index].clone();
+    let id = id_of(&round);
+    let kind = round["kind"].as_str().unwrap_or("").to_string();
+    let round_rev = round["rev"].as_u64();
+    let ask_again = format!("Ask again: notes {{action:\"checkpoint\", id:\"{kind}\"}}.");
+    let stale = |message: String| {
+        Refusal::new("stale_rev", message)
+            .with("asked", json!(round_rev))
+            .with("now", json!(rev))
+    };
+    let status = round["status"].as_str().unwrap_or("");
+    // This app's answered rounds: approved, approved with notes and rejected (a redo).
+    if matches!(
+        status,
+        "answered" | "allowed" | "approved" | "approved_with_notes" | "rejected"
+    ) {
+        let passed = how_passed(&round).replace("allowed by the person's settings", "allowed");
+        return Err(Refusal::new(
+            "answered",
+            format!(
+                "{id} is already answered ({passed}). If they changed their mind, make the change and ask again."
+            ),
+        ));
+    }
+    // The person pressed reopen in kino (this app stores it as cleared).
+    if matches!(status, "reopened" | "cleared") {
+        return Err(Refusal::new(
+            "reopened",
+            format!("{id} was reopened by the person in kino. {ask_again}"),
+        ));
+    }
+    if status == "lapsed" {
+        if let Some(by) = round["lapsedBy"].as_str() {
+            let again = state
+                .stops
+                .iter()
+                .find(|entry| entry["id"] == by)
+                .and_then(|entry| entry["kind"].as_str())
+                .unwrap_or(&kind);
+            return Err(Refusal::new(
+                "reopened",
+                format!(
+                    "{id} no longer waits: the person reopened {by} in kino. Ask again: notes {{action:\"checkpoint\", id:\"{again}\"}}."
+                ),
+            ));
+        }
+        if let Some(why) = round["lapsedFor"].as_str() {
+            return Err(stale(format!(
+                "{id} no longer waits: this video has no {kind} stop now ({why}). Nothing to record; go on."
+            )));
+        }
+        return Err(stale(format!(
+            "{id} showed rev {}, and the project is rev {rev} now. {ask_again}",
+            round_rev.map_or_else(String::new, |r| r.to_string())
+        )));
+    }
+    let words = input["words"].as_str().unwrap_or("");
+    if words.trim().is_empty() {
+        return Err(Refusal::new(
+            "bad_input",
+            format!(
+                "words is the person's reply to {id}, word for word (1\u{2013}{WORDS_LIMIT} characters)."
+            ),
+        ));
+    }
+    let length = words.chars().count();
+    if length > WORDS_LIMIT {
+        return Err(Refusal::new(
+            "bad_input",
+            format!(
+                "words is at most {WORDS_LIMIT} characters (it has {length}): record the part of their reply that answers {id}, word for word."
+            ),
+        ));
+    }
+    let read_as = read_as_words(&input["read_as"]);
+    if !READ_AS.contains(&read_as.as_str()) {
+        let mut refused = Refusal::new(
+            "bad_input",
+            "read_as is approve, approve with notes, redo or stop asking: how you read their reply.",
+        );
+        if let Some(near) = closest_read(&read_as) {
+            refused = refused.with("didYouMean", json!(near));
+        }
+        return Err(refused);
+    }
+    // A round this app asked with the notes stop action has no revision: nothing to compare.
+    if let Some(round_rev) = round_rev {
+        let given = input["rev"]
+            .as_f64()
+            .filter(|r| r.fract() == 0.0 && *r >= 0.0);
+        let Some(given) = given else {
+            return Err(Refusal::new(
+                "bad_input",
+                format!(
+                    "rev is the revision {id} showed (rev {round_rev}, in its waiting_for_you answer)."
+                ),
+            ));
+        };
+        // An answer covers only the version the person was shown.
+        let round_work = round["work"]
+            .as_str()
+            .or_else(|| round["workPrint"].as_str());
+        let moved = round_rev != rev && !(work.is_some() && round_work == work);
+        if given as u64 != round_rev || moved {
+            return Err(stale(if moved {
+                format!(
+                    "{id} showed rev {round_rev}, and the project is rev {rev} now. {ask_again}"
+                )
+            } else {
+                format!(
+                    "{id} showed rev {round_rev}, not rev {given}: record their reply with rev:{round_rev}."
+                )
+            }));
+        }
+    }
+    let now = Utc::now();
+    let asked_at = round["askedAt"]
+        .as_str()
+        .or_else(|| round["createdAt"].as_str())
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok());
+    let waited = asked_at.map(|at| (now - at.with_timezone(&Utc)).num_milliseconds());
+    if let Some(waited) = waited
+        && waited < ANSWER_GAP_MS
+    {
+        let seconds = waited.max(0) / 1000;
+        return Err(Refusal::new(
+            "too_fast",
+            format!(
+                "{id} was asked {seconds} s ago: nobody reads a stop that fast. Send the ask and record the reply they send."
+            ),
+        )
+        .with("seconds", json!(seconds)));
+    }
+    let offered = round["offer"]
+        .as_array()
+        .is_some_and(|offer| !offer.is_empty());
+    if read_as == "stop asking" && !offered {
+        return Err(Refusal::new(
+            "not_offered",
+            format!(
+                "{id} did not offer \"stop asking\" (only the first of rough, color and sound does). Read their reply as approve, approve with notes or redo, or ask once what they meant."
+            ),
+        ));
+    }
+
+    let at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let after_seconds = waited.unwrap_or(0).max(0) / 1000;
+    // A plain approval of a sound stop with no music keeps the video silent: whose call that was.
+    let no_music = &round["noMusic"];
+    let silent = !(no_music.is_null() || no_music == false || no_music == "")
+        && matches!(read_as.as_str(), "approve" | "stop asking");
+    let client_value = client.map_or(Value::Null, |c| json!(c));
+    let ours = serde_json::from_value::<crate::stops::StopRecord>(round.clone()).is_ok();
+    let stored = &mut state.stops[index];
+    if ours {
+        // This app's shape: the gate, the dashboard and the board gate read status and answer.
+        stored["status"] = json!(match read_as.as_str() {
+            "approve with notes" => "approved_with_notes",
+            "redo" => "rejected",
+            _ => "approved",
+        });
+        stored["answer"] = json!(words);
+        stored["readAs"] = json!(read_as);
+        stored["via"] = json!("chat");
+        stored["answeredAt"] = json!(at);
+        stored["client"] = client_value.clone();
+        stored["afterSeconds"] = json!(after_seconds);
+        if silent {
+            stored["silent"] = json!(true);
+        }
+    } else {
+        stored["status"] = json!("answered");
+        let mut answer = json!({
+            "via": "chat",
+            "words": words,
+            "read_as": read_as,
+            "at": at,
+            "client": client_value,
+            "afterSeconds": after_seconds,
+        });
+        if silent {
+            answer["silent"] = json!(true);
+        }
+        stored["answer"] = answer;
+    }
+    if read_as == "stop asking" {
+        state.stop_asking = Some(json!({
+            "stop": id,
+            "words": words,
+            "at": at,
+            "client": client_value,
+            "undoneAt": null,
+        }));
+    }
+    let (count, _, _, _) = reply_count(state);
+    let limit = crate::brief::REPLY_LIMIT;
+    let check_first = if kind == "board" { "" } else { "check, " };
+    let next = match read_as.as_str() {
+        "approve" => "say \"Read as: approve\" in one line, then go on.".to_string(),
+        "approve with notes" => "say \"Read as: approve with notes (<what>)\" in one line, make those changes, then go on.".to_string(),
+        "redo" => format!(
+            "say \"Read as: redo (<what>)\" in one line; fix only what they named, {check_first}then ask again: notes {{action:\"checkpoint\", id:\"{kind}\"}}."
+        ),
+        _ => "say in one line that you go on without stopping for rough, color and sound; go on.".to_string(),
+    };
+    // The critique stop: a fix is made once (no critic round after), a keep stands as their waiver.
+    let said = if kind == "critique" {
+        if read_as == "redo" {
+            "make each change they asked for (only those), then check and go on: their answer clears the lines.".to_string()
+        } else {
+            "the lines stay as they are, in their words; go on to the final render.".to_string()
+        }
+    } else {
+        next
+    };
+    let mut lines = vec![format!(
+        "{id} {kind}: {read_as}, recorded {after_seconds} s after asking \u{b7} replies {count} of {limit}"
+    )];
+    if read_as == "stop asking" {
+        lines.push("rough, color and sound are set to allow for this video (set in chat, recorded by the agent; the person can undo it in kino).".to_string());
+    }
+    if silent {
+        let why = if no_music == "search" {
+            "they picked none of the measured songs"
+        } else {
+            "they sent no track and sound search is off"
+        };
+        lines.push(format!(
+            "No music: {SILENT} ({why}). Your final message says so; never that they asked for silence."
+        ));
+    }
+    lines.push(format!("step: {said}"));
+    let (count, questions, playbacks, stops) = reply_count(state);
+    let mut data = json!({
+        "id": id,
+        "kind": kind,
+        "rev": round["rev"],
+        "read_as": read_as,
+        "passed": matches!(read_as.as_str(), "approve" | "approve with notes" | "stop asking"),
+        "afterSeconds": after_seconds,
+        "replies": { "count": count, "limit": limit, "questions": questions, "playbacks": playbacks, "stops": stops },
+        "next": said,
+    });
+    if silent {
+        data["silent"] = json!(SILENT);
+    }
+    let next_call = matches!(read_as.as_str(), "redo" | "approve with notes").then(|| {
+        json!({ "tool": "edit", "input": { "ops": [{ "op": "update_layer", "layer": "<the layer they named>", "properties": { "<field>": "<new value>" } }] } })
+    });
+    Ok(Answered {
+        text: lines.join("\n"),
+        data,
+        next_call,
+        stop: Some(id),
+    })
+}

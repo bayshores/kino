@@ -116,7 +116,10 @@ pub(crate) fn status_move(
         }
     };
     let status = round["status"].as_str().unwrap_or("");
-    let read = round["answer"]["read_as"].as_str();
+    // The original's answer object, or this app's flat readAs (stop_answer.rs).
+    let read = round["answer"]["read_as"]
+        .as_str()
+        .or_else(|| round["readAs"].as_str());
     let (words, (step, call)) = match status {
         "waiting" => {
             let at: String = round["askedAt"]
