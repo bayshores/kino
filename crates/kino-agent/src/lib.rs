@@ -17,9 +17,11 @@ mod color_match;
 pub mod connections;
 pub mod crew;
 mod critique;
+mod cutout_clear;
 mod cutout_matte;
 mod cutout_op;
 mod cutout_outline;
+mod cutout_pick;
 mod deck_variant;
 mod doc_ops;
 pub mod edit;
@@ -1938,6 +1940,53 @@ done
             let found = svc.store().get_project(clips).await.expect("read");
             found.expect("project").document
         };
+        // engine "color" (no helper, no FFmpeg): a gray card on a white screenshot keeps its fill
+        // with keepInside, and the layer itself plays "<name> (clear).png".
+        let tile = ws.dir.join("tile.png");
+        let card = image::RgbaImage::from_fn(40, 30, |x, y| {
+            let on_card = (10..30).contains(&x) && (8..22).contains(&y);
+            image::Rgba(if on_card {
+                [200, 200, 200, 255]
+            } else {
+                [255; 4]
+            })
+        });
+        card.save(&tile).expect("tile.png");
+        let import = json!({ "action": "import", "file": tile, "project": clips });
+        let caller = CallerContext::for_channel("test");
+        let imported = svc.call(ToolVerb::Project, import, caller).await;
+        let tile_src = imported.expect("import").data["media"]["src"]
+            .as_str()
+            .expect("src")
+            .to_string();
+        let tile_layer = json!({ "op": "add_layer", "layerType": "image", "name": "Tile",
+            "properties": { "src": tile_src, "x": 0, "y": 0, "width": 400, "height": 300 } });
+        let grow = json!({ "op": "cut_out", "layer": "Tile", "engine": "color", "grow": 2 });
+        let refused = edit(json!([tile_layer, grow])).await;
+        assert!(
+            !refused.ok && refused.text.contains("grow is for the subject engines"),
+            "{}",
+            refused.text
+        );
+        let cleared = edit(json!([tile_layer,
+            { "op": "cut_out", "layer": "Tile", "engine": "color", "keepInside": true }
+        ]))
+        .await;
+        assert!(
+            cleared.ok
+                && cleared
+                    .text
+                    .contains("cleared #ffffff (border) and the layer now plays tile (clear).png")
+                && cleared.text.contains("76.7% clear, 0% partly"),
+            "{}",
+            cleared.text
+        );
+        let plays = doc().await.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Tile")
+            .map(|l| l.src.clone());
+        assert!(plays.is_some_and(|src| src != tile_src));
         // A shaky clip: a still pattern seen through a window that jumps a few pixels a frame.
         let walk = ws.dir.join("walk.mp4");
         let made_walk = std::process::Command::new("ffmpeg")
@@ -2165,6 +2214,55 @@ done
         );
         let again = edit(json!([{ "op": "cut_out", "layer": "Box", "name": "Box again" }])).await;
         assert!(again.ok && again.text.contains("cached"), "{}", again.text);
+        // points keep the object under them (followed through the clip); a point on the navy
+        // background finds none, and points must be in % of the picture.
+        let picked = edit(json!([
+            { "op": "cut_out", "layer": "Box", "points": [[40, 50]], "time": 0.5, "name": "Box picked" }
+        ]))
+        .await;
+        assert!(
+            picked.ok
+                && picked.text.contains("10 frames")
+                && picked
+                    .text
+                    .contains("points kept 1 object picked at frame 5"),
+            "{}",
+            picked.text
+        );
+        let nothing = edit(json!([
+            { "op": "cut_out", "layer": "Box", "points": [[90, 90]] }
+        ]))
+        .await;
+        assert!(
+            !nothing.ok
+                && nothing
+                    .text
+                    .contains("Apple Vision found no object under points [90,90] at 0 s"),
+            "{}",
+            nothing.text
+        );
+        for (ops, said) in [
+            (
+                json!({ "points": [[120, 0]] }),
+                "points must be 1 to 8 points",
+            ),
+            (json!({ "exclude": [[5, 5]] }), "exclude goes with points"),
+            (
+                json!({ "points": [[40, 50]], "engine": "person" }),
+                "points pick among",
+            ),
+        ] {
+            let mut op = json!({ "op": "cut_out", "layer": "Box" });
+            op.as_object_mut()
+                .expect("op")
+                .extend(ops.as_object().expect("fields").clone());
+            let refused = edit(json!([op])).await;
+            assert!(
+                !refused.ok && refused.text.contains(said),
+                "{}",
+                refused.text
+            );
+        }
         // Line art traces the cut-out's subject (its alpha is the matte), on twos.
         let lines = edit(json!([{ "op": "trace_image", "layer": "Box", "lines": true }])).await;
         assert!(

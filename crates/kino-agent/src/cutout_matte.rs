@@ -227,6 +227,43 @@ pub fn clean_matte(
     }
 }
 
+/// edge "auto": a clip is drawn when its drawings are held over frames (animation on 2s or 3s
+/// repeats each picture), so frames that repeat the one before sit between frames that move. Over
+/// the first 48 frames at 96x54 gray, drawn clips held 0.22 to 0.50 of their steps and camera
+/// footage, a frozen shot and a screen recording 0 to 0.02 (the original's study, `DRAWN_HELD`).
+pub const DRAWN_HELD: f64 = 0.3;
+/// A step "repeats" under HELD_STEP mean luma change and "moves" over MOVE_STEP.
+const HELD_STEP: f64 = 0.35;
+const MOVE_STEP: f64 = 1.0;
+
+/// The share of frame steps that hold a drawing between moves (`heldShare`): `frames` is
+/// consecutive gray frames of `size` pixels each, back to back. A still clip scores 0.
+pub fn held_share(frames: &[u8], size: usize) -> f64 {
+    let count = frames.len() / size.max(1);
+    let steps: Vec<f64> = (1..count)
+        .map(|f| {
+            let (a, b) = (
+                &frames[f * size..][..size],
+                &frames[(f - 1) * size..][..size],
+            );
+            let sum: u64 = a
+                .iter()
+                .zip(b)
+                .map(|(x, y)| u64::from(x.abs_diff(*y)))
+                .sum();
+            sum as f64 / size as f64
+        })
+        .collect();
+    if steps.is_empty() {
+        return 0.0;
+    }
+    let moves = |i: Option<usize>| i.and_then(|i| steps.get(i)).is_some_and(|d| *d > MOVE_STEP);
+    let held = (0..steps.len())
+        .filter(|&i| steps[i] < HELD_STEP && (moves(i.checked_sub(1)) || moves(Some(i + 1))))
+        .count();
+    held as f64 / steps.len() as f64
+}
+
 /// Steepens the edge ramp around half (edge "crisp").
 pub fn crispen(matte: &mut [u8]) {
     for v in matte.iter_mut() {
@@ -665,6 +702,107 @@ impl<T: Clone> Steadier<T> {
     }
 }
 
+/// A matte under this share of the last good one's area is a frame where Vision lost the subject
+/// (`LOST_SHARE` in output.mjs); before any good one, under LOST_FIRST of the picture.
+pub const LOST_SHARE: f64 = 0.35;
+const LOST_FIRST: f64 = 0.002;
+/// How many lost frames wait for the next good one (`HOLD`). A longer gap is the subject gone,
+/// not lost: its frames stay as Vision found them.
+pub const HOLD: usize = 12;
+
+/// The matte's area in whole pixels (a soft pixel counts its share).
+fn area(matte: &[u8]) -> f64 {
+    matte.iter().map(|v| f64::from(*v)).sum::<f64>() / 255.0
+}
+
+/// Holds the last good shape over frames where Vision lost the subject (output.mjs, a stand-in
+/// gate without a plate): a lost frame waits for the next good one, then takes the matte of the
+/// nearer good neighbor (the earlier on a tie). Frames come out in order; `held` counts the ones
+/// given a neighbor's matte.
+pub struct Holder<T> {
+    pixels: usize,
+    last: Option<(Vec<u8>, f64, usize)>,
+    waiting: std::collections::VecDeque<(Vec<u8>, T, usize)>,
+    /// The gap ran past HOLD: its frames go out as found until a good one.
+    gone: bool,
+    next: usize,
+    pub held: usize,
+}
+
+impl<T> Holder<T> {
+    pub fn new(width: usize, height: usize) -> Self {
+        Self {
+            pixels: width * height,
+            last: None,
+            waiting: std::collections::VecDeque::new(),
+            gone: false,
+            next: 0,
+            held: 0,
+        }
+    }
+
+    /// A holder of a 0 x 0 picture passes every frame straight through.
+    pub fn push(&mut self, matte: Vec<u8>, extra: T) -> Vec<(Vec<u8>, T)> {
+        if self.pixels == 0 {
+            return vec![(matte, extra)];
+        }
+        let index = self.next;
+        self.next += 1;
+        let size = area(&matte);
+        let lost = match &self.last {
+            Some((_, last, _)) => size < last * LOST_SHARE,
+            None => size < self.pixels as f64 * LOST_FIRST,
+        };
+        if lost {
+            if self.gone {
+                return vec![(matte, extra)];
+            }
+            self.waiting.push_back((matte, extra, index));
+            if self.waiting.len() > HOLD {
+                self.gone = true;
+                return self.waiting.drain(..).map(|(m, e, _)| (m, e)).collect();
+            }
+            return Vec::new();
+        }
+        self.gone = false;
+        let mut out = self.release(Some((&matte, index)));
+        self.last = Some((matte.clone(), size, index));
+        out.push((matte, extra));
+        out
+    }
+
+    /// The frames still waiting, each with the nearer good neighbor's matte.
+    fn release(&mut self, next: Option<(&Vec<u8>, usize)>) -> Vec<(Vec<u8>, T)> {
+        let mut out = Vec::with_capacity(self.waiting.len());
+        while let Some((matte, extra, index)) = self.waiting.pop_front() {
+            let gate = match (&self.last, next) {
+                (None, Some((m, _))) => Some(m),
+                (Some((m, _, _)), None) => Some(m),
+                (Some((before, _, at)), Some((after, then))) => {
+                    Some(if index - at <= then - index {
+                        before
+                    } else {
+                        after
+                    })
+                }
+                (None, None) => None,
+            };
+            match gate {
+                Some(gate) => {
+                    self.held += 1;
+                    out.push((gate.clone(), extra));
+                }
+                None => out.push((matte, extra)),
+            }
+        }
+        out
+    }
+
+    pub fn finish(&mut self) -> Vec<(Vec<u8>, T)> {
+        self.release(None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -712,5 +850,54 @@ mod tests {
         assert_eq!(out[2].1, 2);
         assert_eq!((out[2].0[2 * w + 2], out[2].0[20 * w + 20]), (0, 255));
         assert!(!is_empty(&out[0].0) && is_empty(&vec![0u8; w * h]));
+    }
+
+    #[test]
+    fn a_clip_on_twos_looks_drawn_and_a_moving_or_still_one_does_not() {
+        let size = 16;
+        let clip = |picture: &dyn Fn(usize) -> u8| -> Vec<u8> {
+            (0..12).flat_map(|f| vec![picture(f); size]).collect()
+        };
+        // On twos: a new picture every second frame; every step either holds or moves.
+        let on_twos = held_share(&clip(&|f| (f / 2 * 10) as u8), size);
+        let moving = held_share(&clip(&|f| (f * 10) as u8), size);
+        let still = held_share(&clip(&|_| 90), size);
+        assert!(on_twos >= DRAWN_HELD, "{on_twos}");
+        assert_eq!((moving, still), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_lost_subject_holds_the_nearest_found_shape_over_a_short_gap_only() {
+        let (w, h) = (40, 30);
+        let mut found = vec![0u8; w * h];
+        found[..300].fill(255);
+        let mut other = vec![0u8; w * h];
+        other[600..900].fill(255);
+        let none = vec![0u8; w * h];
+        // found, 3 lost, other: the first two lost take found (nearer or a tie), the third other.
+        let mut holder = Holder::new(w, h);
+        let mut out = Vec::new();
+        for (k, m) in [&found, &none, &none, &none, &other]
+            .into_iter()
+            .enumerate()
+        {
+            out.extend(holder.push(m.clone(), k));
+        }
+        out.extend(holder.finish());
+        let order: Vec<usize> = out.iter().map(|(_, k)| *k).collect();
+        assert_eq!(order, [0, 1, 2, 3, 4]);
+        assert!(out[1].0 == found && out[2].0 == found && out[3].0 == other);
+        assert_eq!(holder.held, 3);
+        // A gap longer than HOLD frames is the subject gone: those frames stay empty.
+        let mut holder = Holder::new(w, h);
+        let mut out = holder.push(found.clone(), 0);
+        for k in 1..=HOLD + 3 {
+            out.extend(holder.push(none.clone(), k));
+        }
+        out.extend(holder.push(found.clone(), 99));
+        out.extend(holder.finish());
+        assert_eq!(out.len(), HOLD + 5);
+        assert!(out[1..=HOLD + 3].iter().all(|(m, _)| is_empty(m)));
+        assert_eq!(holder.held, 0);
     }
 }
