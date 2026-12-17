@@ -93,6 +93,7 @@ pub mod service;
 pub mod setup;
 mod shot_fix_ops;
 mod skeleton;
+mod sound_library;
 mod sound_map;
 mod speech_measure;
 mod stabilize_op;
@@ -2160,7 +2161,7 @@ mod tests {
             ),
             (
                 json!([{ "at": 0.2, "what": "zzqx" }]),
-                "place_sounds: no library sound for \"zzqx\". To find one: library {topic:\"inspire\"",
+                "place_sounds: no library sound for \"zzqx\". Nearest library kinds: swish, click, impact",
             ),
             (
                 json!([{ "at": 0.2, "sound": "nope.wav" }]),
@@ -2180,12 +2181,121 @@ mod tests {
         }
         // at:"all" reads the scene's visible actions and answers with the pass, even when it
         // places nothing.
+        let started = std::time::Instant::now();
         let pass = Box::pin(edit_call(
             &svc,
             json!({ "project": pid, "ops": [{ "op": "place_sounds", "scene": scene, "at": "all" }] }),
         ))
         .await;
         assert!(pass.ok, "{}", pass.text);
+        println!("at:\"all\" with nothing to place: {:?}", started.elapsed());
+
+        // A library sound comes into the media library once, with its credit, and is reused: a
+        // sound kino makes itself (footsteps) everywhere; a pack's sound when its download is kept
+        // (copied from KINO_SOUND_PACKS or this Mac's kino data; never downloaded here, unless a
+        // hand run sets KINO_SOUND_DOWNLOAD=1).
+        let packs = std::env::var_os("KINO_SOUND_PACKS")
+            .map(PathBuf::from)
+            .or_else(|| {
+                let home = std::env::var_os("HOME")?;
+                Some(crate::setup::home_data_dir(std::path::Path::new(&home)).join("sound-library"))
+            });
+        let kept_packs = ws.dir.join("sound-library");
+        std::fs::create_dir_all(&kept_packs).expect("packs");
+        for pack in packs
+            .and_then(|dir| std::fs::read_dir(dir).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if pack.path().extension().is_some_and(|e| e != "part") {
+                let _ = std::fs::copy(pack.path(), kept_packs.join(pack.file_name()));
+            }
+        }
+        let svc = if std::env::var("KINO_SOUND_DOWNLOAD").as_deref() == Ok("1") {
+            AgentService::open(ServiceConfig::new(&ws.dir)).expect("open")
+        } else {
+            svc
+        };
+        let place = |at: Value| {
+            Box::pin(edit_call(
+                &svc,
+                json!({ "project": pid, "ops": [{ "op": "place_sounds", "scene": scene, "at": at }] }),
+            ))
+        };
+        let credited = |prefix: &str| {
+            svc.media()
+                .read_all_records()
+                .expect("records")
+                .into_iter()
+                .filter(|r| {
+                    r.extra
+                        .get("credit")
+                        .and_then(|c| c["id"].as_str())
+                        .is_some_and(|id| id.starts_with(prefix))
+                })
+                .collect::<Vec<_>>()
+        };
+        for round in 0..2 {
+            let started = std::time::Instant::now();
+            let placed = place(json!([{ "at": 0.2 + round as f64, "what": "footstep" }])).await;
+            assert!(placed.ok, "{}", placed.text);
+            println!(
+                "place_sounds what:\"footstep\" (round {round}): {:?}",
+                started.elapsed()
+            );
+            let made = credited("sfx:footstep");
+            assert_eq!(made.len(), 1, "{}", placed.text);
+            assert_eq!(
+                made[0].extra["credit"]["line"].as_str().unwrap_or_default(),
+                format!(
+                    "\"{}\" made by kino (synthesized, no source file)",
+                    &made[0].extra["credit"]["id"].as_str().unwrap_or_default()[4..]
+                )
+            );
+        }
+        let have = |file: &str| kept_packs.join(file).is_file() || !svc.config().no_outside;
+        if have("artisticdude-swishes.zip") {
+            let placed = place(json!([{ "at": 0.4, "sound": "sfx:swish-1" }])).await;
+            assert!(placed.ok, "{}", placed.text);
+            let made = credited("sfx:swish-1");
+            assert!(
+                made.len() == 1
+                    && made[0].name.as_deref() == Some("swish-1.wav")
+                    && made[0].extra["credit"]["line"]
+                        .as_str()
+                        .is_some_and(|l| l.starts_with("\"swish-1\" from ")),
+                "{made:?}"
+            );
+        } else {
+            println!("skipped the pack sound: artisticdude-swishes.zip is not kept here");
+        }
+        // The pass gives a giant word (a visible action) a library click when the keyboard pack is
+        // kept; offline without it, the pack cannot come in and the edit says why.
+        let big = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "add_layer", "layerType": "text", "name": "Big",
+                "properties": { "text": "GO", "fontSize": 300, "x": 640, "y": 360 } }] }),
+        ))
+        .await;
+        assert!(big.ok, "{}", big.text);
+        let pass = place(json!("all")).await;
+        if have("unicaegames-keyboard.zip") {
+            assert!(
+                pass.ok
+                    && !credited("sfx:").iter().all(|r| r.extra["credit"]["id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("sfx:footstep") || id == "sfx:swish-1")),
+                "{}",
+                pass.text
+            );
+        } else {
+            assert!(
+                !pass.ok && pass.text.contains("The sound library could not download "),
+                "{}",
+                pass.text
+            );
+        }
     }
 
     #[tokio::test]

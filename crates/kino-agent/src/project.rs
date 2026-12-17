@@ -650,6 +650,28 @@ async fn import_media(
     file: &str,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
+    // A built-in library sound or track (sfx:<id>, music:<id>): downloaded once, kept with its credit.
+    if crate::sound_library::is_library_id(file) {
+        let Some(catalog) = crate::sound_library::load_catalog(svc) else {
+            return Err(AgentError::Internal(
+                crate::sound_library::NO_LIBRARY.to_string(),
+            ));
+        };
+        let record = crate::sound_library::import_item(svc, &catalog, file).await?;
+        let line = record
+            .extra
+            .get("credit")
+            .and_then(|c| c.get("line"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let made = crate::media_import::ImportedMedia { record, note: None };
+        let text = format!(
+            "{}\ncredit kept with the file: {line}.",
+            imported_text(&made, None)
+        );
+        return Ok(ToolResponse::ok(json!({ "media": &made.record }), text));
+    }
     if !Path::new(file).is_absolute() {
         return Err(AgentError::InvalidInput(format!(
             "\"{file}\" is not a file on this Mac. Give the file's full path, starting with /."

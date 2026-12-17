@@ -6,8 +6,8 @@
 //! it, on the song's hit, each sound as bright as the song there, never twice in a row.
 //!
 //! The built-in library's offers (`sound-library.mjs` offerSounds, searchSounds, nearestKinds) are
-//! read from `assets/sound-library.json`, once per call. A library sound is used when this
-//! project's media already holds it; downloading one is not native yet.
+//! read from the catalog (`sound_library::load_catalog`), once per call. A chosen library sound is
+//! imported into the media library with its credit the first time (`sound_library`), then reused.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -28,6 +28,7 @@ use sha2::{Digest, Sha256};
 
 use crate::AgentService;
 use crate::audio_measure::library_file;
+use crate::sound_library::is_library_id;
 
 /// The most visible actions listed (`MAX_ACTIONS`).
 const MAX_ACTIONS: usize = 12;
@@ -51,8 +52,6 @@ const LOW_WORDS: [&str; 3] = ["sub", "low", "rumble"];
 const HELD_SKIP: [&str; 11] = [
     "the", "and", "for", "with", "from", "sound", "sounds", "effect", "effects", "sfx", "audio",
 ];
-/// The refusal when a library sound is not in this project's media (`librarySoundMedia`).
-const NO_LIBRARY: &str = "The sound library is not available here.";
 
 /// place_sounds sent with `at` (the agent's form) is resolved here.
 pub(crate) fn needs_resolving(op: &Value) -> bool {
@@ -114,7 +113,7 @@ fn fx_kind(sound: &SoundEffectEntry) -> Option<&str> {
 
 /// The built-in library's sound effects, read once per call.
 struct Library {
-    sounds: Vec<SoundEffectEntry>,
+    catalog: SoundLibraryCatalog,
 }
 
 /// How an offer is asked for (`offerSounds` options).
@@ -130,21 +129,11 @@ struct Offer<'a> {
 
 impl Library {
     fn load(svc: &AgentService) -> Option<Library> {
-        let file = svc
-            .config()
-            .repo_root
-            .as_deref()?
-            .join("assets")
-            .join("sound-library.json");
-        let bytes = std::fs::read(file).ok()?;
-        let catalog: SoundLibraryCatalog = serde_json::from_slice(&bytes).ok()?;
-        Some(Library {
-            sounds: catalog.sounds,
-        })
+        crate::sound_library::load_catalog(svc).map(|catalog| Library { catalog })
     }
 
     fn find(&self, id: &str) -> Option<&SoundEffectEntry> {
-        self.sounds.iter().find(|s| s.id == id)
+        self.catalog.sounds.iter().find(|s| s.id == id)
     }
 
     /// Effects whose words match, best first (`searchSounds`); `None` without words.
@@ -154,6 +143,7 @@ impl Library {
             return None;
         }
         let mut scored: Vec<(&SoundEffectEntry, usize)> = self
+            .catalog
             .sounds
             .iter()
             .filter(|s| s.seconds <= max_seconds)
@@ -188,6 +178,7 @@ impl Library {
                 words(&s.words).iter().any(|w| terms.contains(w))
             };
             let mut found: Vec<&SoundEffectEntry> = self
+                .catalog
                 .sounds
                 .iter()
                 .filter(|s| {
@@ -243,7 +234,7 @@ impl Library {
             .map(|w| stem(&w))
             .collect();
         let mut kinds: Vec<String> = Vec::new();
-        for sound in &self.sounds {
+        for sound in &self.catalog.sounds {
             let kind = match sound.id.rsplit_once('-') {
                 Some((head, tail))
                     if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) =>
@@ -319,18 +310,6 @@ fn record_duration(record: &MediaRecord) -> Option<f64> {
 
 fn media_id(src: &str) -> Option<String> {
     parse_media_source(src).map(|s| s.id)
-}
-
-fn is_library_id(value: &str) -> bool {
-    let value = value.trim();
-    let Some((kind, id)) = value.split_once(':') else {
-        return false;
-    };
-    (kind == "sfx" || kind == "music")
-        && (1..=60).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// A short sound the project holds whose name or credit has the words (`heldSoundFor`).
@@ -420,14 +399,6 @@ fn missing_sound_text(words: &str, nearest: &[String]) -> String {
     format!(
         "place_sounds: no library sound for {asked}.{near} To find one: library {{topic:\"inspire\", search:{asked}, kind:\"sounds\"}}, then project {{action:\"import\", file:\"<its id>\"}} and place_sounds {{at, sound:\"<its name>\"}}."
     )
-}
-
-/// A library sound's media record: the one this project already imported (`librarySoundMedia`).
-fn library_sound_media<'a>(id: &str, media: &'a [MediaRecord]) -> Result<&'a MediaRecord, String> {
-    media
-        .iter()
-        .find(|item| credit_id(item) == id)
-        .ok_or_else(|| NO_LIBRARY.to_string())
 }
 
 // ------------------------------------------------------------------------- the scene
@@ -660,6 +631,18 @@ impl<'a> Run<'a> {
             self.library = Some(Library::load(self.svc));
         }
         self.library.as_ref().and_then(Option::as_ref)
+    }
+
+    /// A library sound's media record (`librarySoundMedia`): the one already imported (same
+    /// credit id), else imported now and kept in the call's media.
+    async fn library_media(&mut self, id: &str) -> Result<MediaRecord, String> {
+        self.library();
+        let catalog = self
+            .library
+            .as_ref()
+            .and_then(Option::as_ref)
+            .map(|library| &library.catalog);
+        crate::sound_library::library_sound_media(self.svc, catalog, id, &mut self.media).await
     }
 
     /// Words in the brief or the song's name that call for a game, sci-fi or cartoon sound; the
@@ -1089,7 +1072,7 @@ pub(crate) async fn resolve(
         if let Some(wanted) = &entry.sound {
             let wanted = wanted.trim();
             file = if is_library_id(wanted) {
-                library_sound_media(wanted, &run.media)?.clone()
+                run.library_media(wanted).await?
             } else {
                 run.media
                     .iter()
@@ -1164,7 +1147,7 @@ pub(crate) async fn resolve(
                 .or(pool.first());
             file = if let Some(pick) = pick {
                 taken.insert(pick.id.clone());
-                library_sound_media(&format!("sfx:{}", pick.id), &run.media)?.clone()
+                run.library_media(&format!("sfx:{}", pick.id)).await?
             } else if let Some(held) = held {
                 held
             } else {
@@ -1333,7 +1316,7 @@ async fn sound_pass(
         let pick = pick.id.clone();
         *uses.entry(pick.clone()).or_insert(0) += 1;
         previous = Some(pick.clone());
-        let file = library_sound_media(&format!("sfx:{pick}"), &run.media)?.clone();
+        let file = run.library_media(&format!("sfx:{pick}")).await?;
         let ask = Ask {
             at: entry.at,
             kind: Some(&action.kind),
@@ -1411,39 +1394,39 @@ mod tests {
 
     #[test]
     fn library_offers_follow_kind_words_themes_and_packs() {
-        let library = Library {
-            sounds: vec![
-                sound(
-                    "whoosh-1",
-                    "whoosh air",
-                    "kit",
-                    json!({ "kind": "whoosh" }),
-                    Value::Null,
-                ),
-                sound(
-                    "whoosh-2",
-                    "whoosh fast",
-                    "kenney-scifi",
-                    json!({ "kind": "whoosh" }),
-                    Value::Null,
-                ),
-                sound(
-                    "typing-1",
-                    "typing keys",
-                    "kit",
-                    json!({ "kind": "whoosh" }),
-                    Value::Null,
-                ),
-                sound(
-                    "laser-1",
-                    "laser zap",
-                    "kit",
-                    Value::Null,
-                    json!({ "words": "laser", "family": "sci-fi" }),
-                ),
-                sound("boom-low-1", "boom low", "kit", Value::Null, Value::Null),
-            ],
-        };
+        let mut catalog: SoundLibraryCatalog = serde_json::from_value(json!({})).expect("catalog");
+        catalog.sounds = vec![
+            sound(
+                "whoosh-1",
+                "whoosh air",
+                "kit",
+                json!({ "kind": "whoosh" }),
+                Value::Null,
+            ),
+            sound(
+                "whoosh-2",
+                "whoosh fast",
+                "kenney-scifi",
+                json!({ "kind": "whoosh" }),
+                Value::Null,
+            ),
+            sound(
+                "typing-1",
+                "typing keys",
+                "kit",
+                json!({ "kind": "whoosh" }),
+                Value::Null,
+            ),
+            sound(
+                "laser-1",
+                "laser zap",
+                "kit",
+                Value::Null,
+                json!({ "words": "laser", "family": "sci-fi" }),
+            ),
+            sound("boom-low-1", "boom low", "kit", Value::Null, Value::Null),
+        ];
+        let library = Library { catalog };
         let skip = HashSet::new();
         let ask = |edit, themes, low| Offer {
             seed: "p",

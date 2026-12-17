@@ -34,3 +34,4 @@ reqwest = { workspace = true }
 strsim = { workspace = true }
 url = { workspace = true }
 libc = { workspace = true }
+zip = { workspace = true }

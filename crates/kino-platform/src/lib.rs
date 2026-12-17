@@ -56,7 +56,7 @@ pub use fonts::{DashboardFonts, LoadedFontsReport, register_bundled_fonts, regis
 pub use helpers::{
     CancellationToken, CutoutHelper, FramesHelper, FramesProcessRequest, HelperDiscovery,
     HelperKind, HelperStaleness, MeasureHelper, MeasureJobs, RecorderHelper, VoiceHelper,
-    compute_file_sha256,
+    compute_file_sha256, discover_asset,
 };
 pub use media_keys::{
     MediaKeyAction, NowPlaying, disable_media_keys, set_now_playing, start_media_keys,

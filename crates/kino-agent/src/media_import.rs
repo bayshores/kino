@@ -117,12 +117,25 @@ pub async fn import_media_file(
     name: Option<&str>,
     project_id: Option<String>,
 ) -> Result<ImportedMedia, AgentError> {
+    import_media_file_with(library, source, name, project_id, Map::new()).await
+}
+
+/// [`import_media_file`] with more fields for the record (a library sound's `credit`), written
+/// with it in the one record write.
+pub async fn import_media_file_with(
+    library: &MediaLibrary,
+    source: &Path,
+    name: Option<&str>,
+    project_id: Option<String>,
+    fields: Map<String, Value>,
+) -> Result<ImportedMedia, AgentError> {
     let (root, source) = (library.media_root().to_path_buf(), source.to_path_buf());
     let name = name.map(str::to_string);
     let mut made = tokio::task::spawn_blocking(move || bring_in(&root, &source, name))
         .await
         .map_err(|e| AgentError::Internal(format!("import worker failed: {e}")))??;
     made.record.project_id = project_id;
+    made.record.extra.extend(fields);
     let id = made.record.id.clone();
     if let Err(error) = library.write_record(&id, &made.record).await {
         let file = library.media_path(&id);

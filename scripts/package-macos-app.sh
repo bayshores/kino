@@ -189,6 +189,9 @@ if [[ -d "${THEMES_SRC}" ]]; then
   cp -R "${THEMES_SRC}/." "${RESOURCES_DIR}/stage-themes/"
 fi
 
+# The sound library's catalog (kino_platform::discover_asset); each sound downloads on first use.
+cp "${REPO_ROOT}/assets/sound-library.json" "${RESOURCES_DIR}/sound-library.json"
+
 # The instructions kino copies into each agent's skill folder (Settings > Agents, kino setup)
 mkdir -p "${RESOURCES_DIR}/skills/kino"
 cp -R "${SKILL_SRC}/." "${RESOURCES_DIR}/skills/kino/"
