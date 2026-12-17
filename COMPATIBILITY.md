@@ -588,11 +588,13 @@ How to read it:
   answers the original's Rive sentence and `next:` edit, sized to the first scene. `a_model_and_a_rive_file_are_checked_kept_and_answered_with_their_layer`
   (`kino-agent/src/media_import.rs`) and `an_imported_model_and_rive_file_draw_in_a_look_frame_and_a_render`
   (`kino-agent/src/lib.rs`: a built .glb with the skill's 3D example and the truck .riv draw in a look frame
-  and a PNG render). Gap: the native check has no script layer motion for `held_static`.
+  and a PNG render).
 - **Script layer motion in checks**: Verified. Where nothing else moves for 1.5 s, check (and edit receipts)
   draws each shown script layer every 0.45 s at 320 px and counts a changed picture (0.5% of its pixels) as
   motion for `held_static`; a one-shot Rive animation is still after it ends. Evidence:
-  `engine/qualityPolish.test.js`, `backend/script-layer-export.test.mjs`.
+  `engine/qualityPolish.test.js`, `backend/script-layer-export.test.mjs`. Native: the same through the shared
+  script host and frame cache (5 s limit, an unfinished answer is not kept), with the original's hold wording;
+  `a_still_script_layer_is_a_held_frame_and_a_moving_one_is_not` (kino-agent).
 - **Script canvas size**: Verified. A script that sizes `layer.canvas` itself a pixel off the frame (three.js
   floors width times pixel ratio, kino rounds) gets its picture scaled to the frame; further off fails naming
   both sizes, and a bad PNG names what came back. Evidence: `backend/script-frames.test.mjs`.
@@ -1739,6 +1741,10 @@ How to read it:
   timeline (one file at a time in the background, shown clips nearest the playhead first).
   Evidence: `an_imported_sound_keeps_peaks_so_cuts_read_its_level` (kino-agent),
   `sound_waves.rs` tests and the `timeline-lanes` headless render (kino-ui).
+- **Native heard speech in checks**: Verified. Native check hands the sound rules each heard layer's kept
+  transcript and its loudness from the kept `.peaks` (50 ms short-term level), never transcribing.
+  Evidence: `a_song_cut_while_loud_stops_hard_and_one_cut_in_its_quiet_part_does_not` (kino-agent).
+  Gap: no LUFS levels or song change yet (voice_under_bed, the song-change rules stay quiet).
 
 ### Cleaning a voiceover
 

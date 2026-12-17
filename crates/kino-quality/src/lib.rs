@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod check_view;
 pub mod pixels;
 pub mod rules;
+pub mod script_motion;
 pub mod signatures;
 pub mod techniques;
 pub mod types;

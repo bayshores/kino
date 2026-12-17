@@ -1239,6 +1239,9 @@ pub struct CheckContext<'a> {
     pub waivers: Vec<CheckWaiver>,
     pub frame_provider: Option<&'a dyn crate::pixels::FrameProvider>,
     pub fonts: Option<&'a kino_text::FontRegistry>,
+    /// Draws script layers where nothing else moves, so `held_static` sees their pictures change
+    /// (`script_motion.rs`). Without it a script layer counts as still.
+    pub script_pictures: Option<&'a dyn crate::script_motion::ScriptPictures>,
 }
 
 impl<'a> CheckContext<'a> {

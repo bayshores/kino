@@ -8,22 +8,28 @@
 //! mounts the script again only when its text, size or files changed, draws the frame and hands
 //! the RGBA pixels back.
 //!
+//! Check draws them too where nothing else moves ([`CheckScriptPictures`]): a still picture is a
+//! held frame, a changing one counts as motion for `held_static`.
+//!
 //! One host thread and one host process serve the whole app (the stage, look, check, render).
 //! The thread is never the window's; the process quits after a quiet minute, so an idle app runs
 //! nothing. The same time always gives the same picture: the host fixes the clock and the random
 //! numbers per frame.
 
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use kino_platform::{
     DrawFrameRequest, DrawFrameResult, MountScriptRequest, PlatformError, ScriptHost,
     ScriptHostConfig, WkWebViewScriptHost,
 };
+use kino_quality::script_motion::{SCRIPT_MOTION_STEP, ScriptChanges, ScriptPictures};
 use kino_render_gpu::{ExternalRgbaFrame, ScriptFrameAsk};
 use kino_schema::{Layer, Scene};
 use kino_store::{MediaLibrary, parse_media_source};
@@ -168,6 +174,137 @@ pub(crate) fn draw(
     };
     cache().put(frame_key, &picture);
     Ok(picture)
+}
+
+// ------------------------------------------------------------- whether a script layer's picture changes
+
+/// A small picture is enough to see a change: the scene drawn 320 px wide.
+const CHANGE_WIDTH: f64 = 320.0;
+/// A picture changed when at least this share of its pixels (and 4 or more) moved by more than
+/// CHANGE_LEVEL in a channel: a turn, a step or a fade shows, a rounding difference does not.
+const CHANGE_SHARE: f64 = 0.005;
+const CHANGE_LEVEL: u8 = 24;
+/// How long a check draws before it judges the layers as still.
+const PICTURE_CHANGE: Duration = Duration::from_secs(5);
+
+/// Draws script layers for check's `held_static` (the original's `scriptPictureChanges`), with the
+/// shared host and frame cache, so a check of the same revision draws nothing again.
+pub(crate) struct CheckScriptPictures {
+    media: Arc<MediaLibrary>,
+    /// Set when a drawing did not finish in time: that answer is not kept.
+    unfinished: AtomicBool,
+}
+
+impl CheckScriptPictures {
+    pub(crate) fn new(media: Arc<MediaLibrary>) -> Self {
+        Self {
+            media,
+            unfinished: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether some drawing for this call did not finish (the check's answer is then not kept).
+    pub(crate) fn unfinished(&self) -> bool {
+        self.unfinished.load(Ordering::Relaxed)
+    }
+}
+
+impl ScriptPictures for CheckScriptPictures {
+    fn changes(&self, scene: &Scene, layer_ids: &[String], times: &[f64]) -> Option<ScriptChanges> {
+        let started = Instant::now();
+        let width = if scene.width > 0.0 {
+            CHANGE_WIDTH.min(scene.width)
+        } else {
+            CHANGE_WIDTH
+        };
+        let scale = if scene.width > 0.0 {
+            width / scene.width
+        } else {
+            1.0
+        };
+        let layers: Vec<(&str, ScriptLayer)> = layer_ids
+            .iter()
+            .filter_map(|id| {
+                let layer = scene.layers.iter().find(|layer| layer.id == *id)?;
+                Some((id.as_str(), ScriptLayer::of(layer, scene, &self.media)))
+            })
+            .collect();
+        let mut changes = ScriptChanges::new();
+        let mut before: HashMap<&str, (f64, ExternalRgbaFrame)> = HashMap::new();
+        for &time in times {
+            if started.elapsed() > PICTURE_CHANGE {
+                self.unfinished.store(true, Ordering::Relaxed);
+                return None;
+            }
+            let Ok(shown) = kino_anim::evaluate::evaluate_scene(scene, time) else {
+                before.clear();
+                continue;
+            };
+            for (id, layer) in &layers {
+                let picture = shown
+                    .layers
+                    .iter()
+                    .find(|state| state.id == *id && state.visible)
+                    .and_then(|state| {
+                        let script = state.script.as_deref().unwrap_or_default();
+                        if script.trim().is_empty() {
+                            return None;
+                        }
+                        let values = serde_json::to_value(state.values.clone().unwrap_or_default())
+                            .unwrap_or(Value::Null);
+                        let size = state.width.max(1.0);
+                        let ask = ScriptFrameAsk {
+                            layer_id: id,
+                            script,
+                            time,
+                            width: size,
+                            height: state.height.max(1.0),
+                            pixel_ratio: (size * scale).round().max(1.0) / size,
+                            values: &values,
+                        };
+                        draw(layer, &ask).ok()
+                    });
+                let Some(picture) = picture else {
+                    before.remove(id);
+                    continue;
+                };
+                if let Some((then, last)) = before.get(id)
+                    && time - then <= SCRIPT_MOTION_STEP + 0.011
+                {
+                    changes.entry(id.to_string()).or_default().push((
+                        *then,
+                        time,
+                        picture_changed(last, &picture),
+                    ));
+                }
+                before.insert(id, (time, picture));
+            }
+        }
+        Some(changes)
+    }
+}
+
+/// Whether two drawn pictures differ (the original's `pictureChanged`).
+fn picture_changed(before: &ExternalRgbaFrame, after: &ExternalRgbaFrame) -> bool {
+    if before.width != after.width || before.height != after.height {
+        return true;
+    }
+    if before.content_hash == after.content_hash || Arc::ptr_eq(&before.rgba, &after.rgba) {
+        return false;
+    }
+    let pixels = f64::from(before.width) * f64::from(before.height);
+    let needed = ((CHANGE_SHARE * pixels).ceil() as usize).max(4);
+    let mut count = 0;
+    let (before, after) = (before.rgba.as_chunks::<4>().0, after.rgba.as_chunks::<4>().0);
+    for (a, b) in before.iter().zip(after) {
+        if a.iter().zip(b).any(|(x, y)| x.abs_diff(*y) > CHANGE_LEVEL) {
+            count += 1;
+            if count >= needed {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// What the script's `draw(frame)` receives (the original's `frameFor`): seconds since the layer
@@ -492,5 +629,53 @@ mod tests {
             frame["values"]["tint"]["css"],
             json!("rgb(255 0 0 / 0.502)")
         );
+    }
+
+    #[test]
+    fn a_still_script_layer_is_a_held_frame_and_a_moving_one_is_not() {
+        let Some(moving) = crate::stage_media::tests::script_scene("Progress") else {
+            return;
+        };
+        let root =
+            std::env::temp_dir().join(format!("kino-script-motion-{}", uuid::Uuid::new_v4()));
+        let pictures =
+            CheckScriptPictures::new(Arc::new(MediaLibrary::open(root.join("media")).unwrap()));
+        let held = |document: &kino_schema::Document| {
+            let ctx = kino_quality::CheckContext {
+                script_pictures: Some(&pictures),
+                ..kino_quality::CheckContext::default()
+            };
+            let options = kino_quality::CheckOptions {
+                codes: None,
+                pixels: false,
+                sample_fps: None,
+                reuse_still: true,
+            };
+            let report =
+                kino_quality::check_scene(document, &document.scenes[0], &options, &ctx).unwrap();
+            report
+                .findings
+                .into_iter()
+                .find(|f| f.rule == "held_static")
+        };
+        assert!(held(&moving).is_none());
+        // Still for its first 60%, then its color moves again.
+        let mut still = moving.clone();
+        still.scenes[0].layers[0].script = Some(
+            "export default function setup(layer) {\n  const g = layer.canvas.getContext('2d');\n  return (frame) => { g.fillStyle = frame.progress < 0.6 ? 'rgb(0 220 0)' : `rgb(0 220 ${Math.round(frame.progress * 255)})`; g.fillRect(0, 0, layer.width, layer.height); };\n}\n"
+                .to_string(),
+        );
+        let finding = held(&still).expect("a still script layer is a held frame");
+        assert_eq!(
+            finding.item_id.as_deref(),
+            Some(still.scenes[0].layers[0].id.as_str())
+        );
+        assert!(
+            finding.message.contains("\"Progress\" just sits there"),
+            "{}",
+            finding.message
+        );
+        assert!(!pictures.unfinished());
+        std::fs::remove_dir_all(root).ok();
     }
 }

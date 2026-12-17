@@ -59,6 +59,13 @@ pub struct CheckFacts {
     /// Other projects' house memory. Not serialized: only its stamps count in the fingerprint.
     #[serde(skip)]
     pub house: Vec<HouseMemoryRecord>,
+    /// What each scene's heard layers say and how loud they are (heard_speech.rs): filled by the
+    /// check call only. Not serialized: its stamp counts in the fingerprint.
+    #[serde(skip)]
+    pub speech: BTreeMap<String, Vec<kino_quality::SpeechEntry>>,
+    /// Draws script layers where nothing else moves (script_frames.rs), for `held_static`.
+    #[serde(skip)]
+    pub(crate) script_pictures: Option<std::sync::Arc<crate::script_frames::CheckScriptPictures>>,
 }
 
 impl CheckFacts {
@@ -77,7 +84,15 @@ impl CheckFacts {
             )
                 .hash(&mut hasher);
         }
+        crate::heard_speech::stamp(&self.speech, &mut hasher);
         hasher.finish()
+    }
+
+    /// Whether a script layer's drawing did not finish in this call: the answer is not kept.
+    pub fn drawing_unfinished(&self) -> bool {
+        self.script_pictures
+            .as_ref()
+            .is_some_and(|pictures| pictures.unfinished())
     }
 
     /// Measure the video again after the document changed (an auto-fix can retime a scene).
@@ -122,6 +137,14 @@ impl CheckFacts {
         ctx.saved_ref_ids = self.saved_ref_ids.clone();
         ctx.saved_ref_count = self.saved_ref_ids.len();
         ctx.seen_refs = self.seen_refs.clone();
+        ctx.speech = self.speech.get(scene_id).cloned().unwrap_or_default();
+    }
+
+    /// The script layer drawer for a context that lives as long as these facts.
+    pub fn script_pictures(&self) -> Option<&dyn kino_quality::script_motion::ScriptPictures> {
+        self.script_pictures
+            .as_deref()
+            .map(|pictures| pictures as &dyn kino_quality::script_motion::ScriptPictures)
     }
 }
 
@@ -178,6 +201,16 @@ pub fn gather(
         })
         .collect();
     facts.house = svc.house().others(project_id, Some(&doc.name));
+    let scripts = doc
+        .scenes
+        .iter()
+        .flat_map(|scene| &scene.layers)
+        .any(|layer| layer.layer_type == LayerType::Script);
+    if scripts {
+        facts.script_pictures = Some(std::sync::Arc::new(
+            crate::script_frames::CheckScriptPictures::new(std::sync::Arc::clone(svc.media())),
+        ));
+    }
     facts
 }
 

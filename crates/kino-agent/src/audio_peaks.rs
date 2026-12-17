@@ -172,6 +172,11 @@ pub(crate) async fn fill_scene_peaks(svc: &AgentService, scenes: &[&kino_schema:
     .await;
 }
 
+/// The peaks kept beside `file` when they hold measured peaks, never decoding (check's speech).
+pub(crate) fn kept_peaks(file: &Path) -> Option<AudioPeaksSidecar> {
+    current(file).filter(|peaks| peaks.available)
+}
+
 /// The kept peaks when they are valid, at least as new as the file and not due for a retry.
 fn current(file: &Path) -> Option<AudioPeaksSidecar> {
     let saved: AudioPeaksEnvelope = serde_json::from_value(kept(file, SUFFIX)?).ok()?;
@@ -508,5 +513,52 @@ mod tests {
         let mut wrong = WavPeaks::default();
         wrong.write(b"RIFF\0\0\0\0AVI LIST");
         assert_eq!(wrong.finish().reason.as_deref(), Some("decode-failed"));
+    }
+
+    #[test]
+    fn a_song_cut_while_loud_stops_hard_and_one_cut_in_its_quiet_part_does_not() {
+        // 4 s of song at 1 kHz, quiet from 2 s to 3 s; its peaks kept beside the file.
+        let root = std::env::temp_dir().join(format!("kino-peaks-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("song.wav");
+        std::fs::write(&file, b"song").unwrap();
+        let sound: Vec<f32> = (0..4000)
+            .map(|i| if (2000..3000).contains(&i) { 0.01 } else { 0.8 })
+            .collect();
+        keep_decoded(&file, &sound, &sound, 1000);
+        let loudness = kept_peaks(&file).and_then(|peaks| crate::heard_speech::loudness_of(&peaks));
+        let stops_hard = |end: f64| {
+            let mut document = kino_schema::create_document();
+            let scene = &mut document.scenes[0];
+            scene.duration = 4.0;
+            let mut song = kino_schema::create_layer(kino_schema::LayerType::Audio);
+            (song.name, song.src, song.media_duration) = ("Music".into(), "media:song".into(), end);
+            let speech = vec![kino_quality::SpeechEntry {
+                layer_id: song.id.clone(),
+                src: song.src.clone(),
+                music: true,
+                transcript: None,
+                missing: None,
+                loudness: loudness.clone(),
+                levels: None,
+                change: None,
+            }];
+            scene.layers = vec![song];
+            let ctx = kino_quality::CheckContext {
+                speech,
+                ..kino_quality::CheckContext::default()
+            };
+            let options = kino_quality::CheckOptions {
+                codes: Some(vec!["music_hard_stop".into()]),
+                ..kino_quality::CheckOptions::default()
+            };
+            let report =
+                kino_quality::check_scene(&document, &document.scenes[0], &options, &ctx).unwrap();
+            report.findings.iter().any(|f| f.rule == "music_hard_stop")
+        };
+        assert!(loudness.is_some());
+        assert!(stops_hard(1.5));
+        assert!(!stops_hard(2.9));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

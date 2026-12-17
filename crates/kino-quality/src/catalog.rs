@@ -1783,7 +1783,10 @@ pub fn check_scene(
         reuse: options.reuse_still,
         fonts: ctx.fonts,
     };
-    let view = create_check_view(document, &scene.id, &view_opts)?;
+    let mut view = create_check_view(document, &scene.id, &view_opts)?;
+    if let Some(pictures) = ctx.script_pictures {
+        crate::script_motion::apply_script_motion(&mut view, pictures);
+    }
     let doc_waivers = document.check_waivers.as_deref().unwrap_or(&[]);
     Ok(run_quality(&view, options, ctx, doc_waivers))
 }

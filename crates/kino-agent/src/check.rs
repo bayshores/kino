@@ -463,6 +463,7 @@ pub(crate) fn run_reports(
     if let Some(provider) = gpu_provider {
         ctx.frame_provider = Some(provider);
     }
+    ctx.script_pictures = facts.script_pictures();
 
     let scenes: Vec<&Scene> = match scene_id {
         Some(sid) => vec![
@@ -854,6 +855,9 @@ pub async fn handle_check(
     if want_pixels && listen {
         crate::audio_peaks::fill_scene_peaks(svc, &checked_scenes).await;
     }
+    // What each scene's heard layers say and how loud they are, from kept transcripts and peaks.
+    facts.speech =
+        crate::heard_speech::scene_speech(svc, &doc, state.brief.as_ref(), &checked_scenes);
 
     // Every rule: each scene's report is kept by revision (data rules, or the full check with
     // pixels that the final-render gate reads), so the same check again costs nothing.

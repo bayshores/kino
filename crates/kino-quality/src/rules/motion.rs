@@ -1235,53 +1235,56 @@ pub fn judder(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
+/// Whether something visibly moves at sample `idx` (`held_static`'s measure): a clip playing, a
+/// layer marked moving (particles, typed text, a script layer whose drawn picture changed), a fade,
+/// or an edge moving 1% of the frame diagonal a second (0.4% for a picture filling 30% of it).
+pub fn still_motion_at(view: &CheckView, idx: usize) -> bool {
+    if idx == 0 {
+        return true;
+    }
+    let diag = view.width.hypot(view.height);
+    for item in &view.items {
+        if item.is_mask || item.kind == "group" || item.scene_background {
+            continue;
+        }
+        if item.samples.opacity[idx] < 0.05 && item.samples.opacity[idx - 1] < 0.05 {
+            continue;
+        }
+        if item.kind == "video" && item.samples.opacity[idx] >= 0.05 {
+            return true;
+        }
+        if item.samples.moving.as_ref().is_some_and(|m| m[idx] > 0) {
+            return true;
+        }
+        if (item.samples.opacity[idx] - item.samples.opacity[idx - 1]).abs() > 0.01 {
+            return true;
+        }
+        let a = box_at(item, idx - 1);
+        let b = box_at(item, idx);
+        let moved = (b.x0 - a.x0)
+            .abs()
+            .max((b.y0 - a.y0).abs())
+            .max((b.x1 - a.x1).abs())
+            .max((b.y1 - a.y1).abs());
+        let bar = if view.frame_share(b) >= 0.3 {
+            0.004
+        } else {
+            0.01
+        };
+        if moved * view.fps >= bar * diag {
+            return true;
+        }
+    }
+    false
+}
+
 /// `held_static`: something visibly moves at least every 1.5s; still end card >3s warns, >4.5s / >5s silent errors.
-pub fn held_static(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
+pub fn held_static(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if view.duration < 3.0 || view.times.len() < 2 {
         return Vec::new();
     }
-    let diag = view.width.hypot(view.height);
-    let motion_at = |idx: usize| -> bool {
-        if idx == 0 {
-            return true;
-        }
-        for item in &view.items {
-            if item.is_mask || item.kind == "group" || item.scene_background {
-                continue;
-            }
-            if item.samples.opacity[idx] < 0.05 && item.samples.opacity[idx - 1] < 0.05 {
-                continue;
-            }
-            if item.kind == "video" && item.samples.opacity[idx] >= 0.05 {
-                return true;
-            }
-            if item.samples.moving.as_ref().is_some_and(|m| m[idx] > 0) {
-                return true;
-            }
-            if (item.samples.opacity[idx] - item.samples.opacity[idx - 1]).abs() > 0.01 {
-                return true;
-            }
-            let a = box_at(item, idx - 1);
-            let b = box_at(item, idx);
-            let moved = (b.x0 - a.x0)
-                .abs()
-                .max((b.y0 - a.y0).abs())
-                .max((b.x1 - a.x1).abs())
-                .max((b.y1 - a.y1).abs());
-            let bar = if view.frame_share(b) >= 0.3 {
-                0.004
-            } else {
-                0.01
-            };
-            if moved * view.fps >= bar * diag {
-                return true;
-            }
-        }
-        false
-    };
-
     let still: Vec<SampleRun> = runs(view.times.len(), |idx| {
-        !motion_at(idx) && !view.in_rest(view.times[idx])
+        !still_motion_at(view, idx) && !view.in_rest(view.times[idx])
     })
     .into_iter()
     .filter(|r| (r.length as f64 / view.fps) > 1.5)
@@ -1339,31 +1342,85 @@ pub fn held_static(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
         still
     };
     if let Some(longest) = longest_run(&rest) {
-        findings.push(
-            Finding::new(
-                "held_static",
-                Severity::Warn,
-                format!(
-                    "Nothing moves on screen at {}s for {}s. A held frame reads as a slide.",
-                    sec(view.times[longest.from]),
-                    sec(longest.length as f64 / view.fps)
-                ),
-            )
-            .with_span(sec(view.times[longest.from]), sec(view.times[longest.to]))
-            .with_measured(
-                format!(
-                    "{} still hold(s), longest {}s",
-                    rest.len(),
-                    sec(longest.length as f64 / view.fps)
-                ),
-                "motion at least every 1.5s",
-            )
-            .with_fix(FixSpec::hint(
-                "Add a subtle slow push, drift, or cut the hold shorter.",
-            )),
-        );
+        findings.push(held_finding(view, ctx, &rest, longest));
     }
     findings
+}
+
+/// The `held_static` finding for the holds before the end (`heldFinding`): each hold named (four
+/// at most), and the largest thing shown at the longest one that just sits there.
+fn held_finding(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    still: &[SampleRun],
+    longest: SampleRun,
+) -> Finding {
+    let middle = (longest.from + longest.to).div_ceil(2);
+    let main = view
+        .items
+        .iter()
+        .filter(|item| {
+            !view.is_helper_layer(item)
+                && item.kind != "group"
+                && !item.scene_background
+                && item.samples.opacity[middle] >= 0.3
+                && !crate::techniques::covered_at(view, item, middle)
+        })
+        .fold(None::<&ViewItem>, |best, item| match best {
+            Some(best) if box_at(item, middle).area() <= box_at(best, middle).area() => Some(best),
+            _ => Some(item),
+        });
+    let seconds = |run: &SampleRun| run.length as f64 / view.fps;
+    let last = view.times.len() - 1;
+    let holds: Vec<String> = still
+        .iter()
+        .take(4)
+        .map(|run| {
+            format!(
+                "{}s for {}s{}",
+                sec(view.times[run.from]),
+                sec(seconds(run)),
+                if run.to == last { " (to the end)" } else { "" }
+            )
+        })
+        .collect();
+    let more = if still.len() > 4 {
+        format!(" and {} more", still.len() - 4)
+    } else {
+        String::new()
+    };
+    let name = main.map(|item| ctx.format_item_name(Some(&item.name)));
+    let sits = name
+        .as_ref()
+        .map(|name| format!("; at the longest, {name} just sits there"))
+        .unwrap_or_default();
+    let pixels = (0.01 * view.width.hypot(view.height)).round();
+    let mut finding = Finding::new(
+        "held_static",
+        Severity::Warn,
+        format!(
+            "Nothing moves on screen at {}{more}{sits}. A held frame reads as a slide.",
+            holds.join(", ")
+        ),
+    )
+    .with_span(sec(view.times[longest.from]), sec(view.times[longest.to]))
+    .with_measured(
+        format!(
+            "{} {} with nothing moving (longest {}s)",
+            still.len(),
+            if still.len() == 1 { "hold" } else { "holds" },
+            sec(seconds(&longest))
+        ),
+        "motion at least every 1.5s",
+    )
+    .with_fix(FixSpec::hint(format!(
+        "Keep it alive through the hold: a drift of {} of at least {pixels} px a second, a slow push on a full-frame picture (scale 1 to 1.06), type that keeps building, particles or a light sweep; or cut the hold shorter.",
+        name.as_deref().unwrap_or("the main layer")
+    )));
+    if let Some(item) = main {
+        finding = finding.with_item(&item.id);
+    }
+    finding
 }
 
 /// `static_scene`: something changes within the recommended hold + 2 s (`rules/pacing.js`).

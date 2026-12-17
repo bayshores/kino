@@ -38,6 +38,7 @@ mod footage_events;
 mod footage_measure;
 pub mod frame_op;
 mod frame_shot_op;
+mod heard_speech;
 mod heroes;
 pub mod history;
 pub mod inspect;
@@ -370,6 +371,7 @@ impl AgentService {
             ..CheckContext::default()
         };
         facts.apply(&mut ctx, &scene.id);
+        ctx.script_pictures = facts.script_pictures();
         let opts = CheckOptions {
             codes: None,
             pixels: false,
@@ -378,7 +380,10 @@ impl AgentService {
         };
         let report = check_scene(doc, scene, &opts, &ctx)
             .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))?;
-        if let Ok(mut guard) = self.check_cache.lock() {
+        // A script layer whose drawing did not finish was judged still: the next check draws again.
+        if !facts.drawing_unfinished()
+            && let Ok(mut guard) = self.check_cache.lock()
+        {
             guard.insert(key, report.clone());
         }
         Ok(report)
@@ -423,7 +428,9 @@ impl AgentService {
             facts: facts.fingerprint(),
             pixels: true,
         };
-        if let Ok(mut guard) = self.check_cache.lock() {
+        if !facts.drawing_unfinished()
+            && let Ok(mut guard) = self.check_cache.lock()
+        {
             guard.insert(key, report.clone());
         }
     }
