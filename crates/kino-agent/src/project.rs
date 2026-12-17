@@ -1,6 +1,7 @@
-//! `project` verb handler covering all 9 project actions:
+//! `project` verb handler covering all 10 project actions:
 //! `list`, `new` (alias `create`), `open`, `rename`, `duplicate`, `delete` (alias `archive`),
-//! `export`, `import`, and `settings` (including `appearance` and `stageThemeId`).
+//! `export`, `import`, `settings` (including `appearance` and `stageThemeId`) and `manage`
+//! (workspace actions, in manage.rs).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use crate::AgentService;
 use crate::media_import::{import_for_project, imported_text};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
-const PROJECT_ACTIONS: [&str; 9] = [
+const PROJECT_ACTIONS: [&str; 10] = [
     "list",
     "new",
     "open",
@@ -26,6 +27,7 @@ const PROJECT_ACTIONS: [&str; 9] = [
     "export",
     "import",
     "settings",
+    "manage",
 ];
 
 fn resolve_project_id(
@@ -51,7 +53,7 @@ fn resolve_project_id(
     })
 }
 
-/// Dispatch all 9 `project` verb actions against `kino_store`.
+/// Dispatch all 10 `project` verb actions against `kino_store`.
 pub async fn handle_project(
     svc: &AgentService,
     input: &Value,
@@ -74,6 +76,11 @@ pub async fn handle_project(
         "export" => action_export(svc, input, caller).await,
         "import" => action_import(svc, input, caller).await,
         "settings" => action_settings(svc, input).await,
+        "manage" => {
+            let project = resolve_project_id(svc, input, caller).ok();
+            let options = input.get("options").cloned().unwrap_or_else(|| json!({}));
+            crate::manage::manage(svc, &options, project).await
+        }
         other => {
             let suggestion = closest_action(other)
                 .map(|a| format!(" Did you mean \"{a}\"?"))

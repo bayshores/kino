@@ -19,6 +19,7 @@ pub mod library;
 pub mod look;
 mod look_frames;
 mod look_plan;
+pub mod manage;
 pub mod media_import;
 pub mod notes;
 mod op_fields;
@@ -995,6 +996,123 @@ mod tests {
         )
         .await;
         assert!(looked.text.contains("#141414"), "{}", looked.text);
+    }
+
+    #[tokio::test]
+    async fn manage_keeps_folders_comments_trash_and_credits() {
+        let ws = TempWorkspace::new("manage");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Managed").await;
+        let manage = |options: Value| {
+            let svc = &svc;
+            let caller = caller.clone();
+            let pid = pid.clone();
+            async move {
+                svc.call(
+                    ToolVerb::Project,
+                    json!({ "action": "manage", "id": pid, "options": options }),
+                    caller,
+                )
+                .await
+                .expect("manage")
+            }
+        };
+        let folder =
+            manage(json!({ "resource": "folders", "action": "create", "name": "Ads" })).await;
+        let folder_id = folder.data["id"].as_str().expect("folder id").to_string();
+        let moved =
+            manage(json!({ "resource": "folders", "action": "move", "folderId": folder_id })).await;
+        assert_eq!(moved.data["folderId"], json!(folder_id));
+        let listed =
+            manage(json!({ "resource": "projects", "action": "list", "folderId": folder_id }))
+                .await;
+        assert_eq!(listed.data["total"], json!(1), "{}", listed.text);
+
+        // A comment pinned to a layer by name brings that layer's scene.
+        let edit = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [{ "op": "add_layer", "layerType": "text", "name": "Title",
+                    "properties": { "text": "Hi" } }] }),
+                caller.clone(),
+            )
+            .await
+            .expect("edit");
+        assert!(edit.ok, "{}", edit.text);
+        let added = manage(json!({ "resource": "comments", "action": "add", "text": "Bigger", "layer": "Title", "time": 0.5 })).await;
+        assert!(added.ok, "{}", added.text);
+        assert!(
+            added.data["layerId"].is_string() && added.data["sceneId"].is_string(),
+            "{}",
+            added.data
+        );
+        let comments = manage(json!({ "resource": "comments", "action": "list" })).await;
+        assert!(comments.text.contains("Bigger"), "{}", comments.text);
+
+        // A file's credit set by hand is listed by the project that plays it.
+        let record: kino_store::MediaRecord =
+            serde_json::from_value(json!({ "id": "abc-1.png", "src": "/api/media/abc-1.png",
+            "name": "pier.png", "mime": "image/png", "projectId": pid }))
+            .expect("record");
+        svc.media()
+            .write_record("abc-1.png", &record)
+            .await
+            .expect("write record");
+        let placed = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [{ "op": "add_layer", "layerType": "image", "name": "Pier",
+                    "properties": { "src": "/api/media/abc-1.png", "width": 100, "height": 100 } }] }),
+                caller.clone(),
+            )
+            .await
+            .expect("place");
+        assert!(placed.ok, "{}", placed.text);
+        let credited = manage(json!({ "resource": "media", "action": "credit", "id": "pier.png",
+            "credit": { "title": "Pier", "author": "A. Person", "license": "CC BY 4.0", "url": "https://example.org/pier" } })).await;
+        assert!(
+            credited.text.contains(
+                "credit kept: \"Pier\" by A. Person, CC BY 4.0 (https://example.org/pier)"
+            ),
+            "{}",
+            credited.text
+        );
+        let credits = manage(json!({ "resource": "media", "action": "credits" })).await;
+        assert!(
+            credits.text.contains("clip \"Pier\" by A. Person"),
+            "{}",
+            credits.text
+        );
+
+        // Deleting forever needs the project in Trash and confirm:true.
+        let trashed = svc
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "archive", "id": pid }),
+                caller.clone(),
+            )
+            .await
+            .expect("archive");
+        assert!(trashed.ok, "{}", trashed.text);
+        let unconfirmed = svc
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "manage", "options": { "resource": "trash", "action": "delete", "id": pid } }),
+                caller.clone(),
+            )
+            .await;
+        assert!(unconfirmed.is_err_and(|e| e.to_string().contains("confirm:true")));
+        let restored = manage(json!({ "resource": "trash", "action": "restore", "id": pid })).await;
+        assert!(
+            restored.ok
+                && svc
+                    .store()
+                    .get_project(&pid)
+                    .await
+                    .expect("get")
+                    .is_some_and(|p| p.trashed_at.is_none())
+        );
     }
 
     #[tokio::test]
