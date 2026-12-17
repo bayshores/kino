@@ -8,6 +8,7 @@ pub mod footage;
 pub mod formats;
 pub mod looks;
 pub mod scene;
+pub mod trace;
 
 #[cfg(test)]
 mod tests;
@@ -99,4 +100,8 @@ pub use looks::{
     animation_window, backdrop_layers, duration_from_token, duration_of, easing_of, feel_of,
     headline_floor, hold_motion, last_entrance_end, look_of, parse_at, read_seconds, resolve_at,
     screen_push, seeded_look, seeded_rng, style_for, type_floor, with_alpha,
+};
+pub use trace::{
+    FLAT_ERROR, TraceBackground, TraceOptions, TraceResult, TraceSuggest, TracedPath,
+    trace_regions, traced_svg,
 };
