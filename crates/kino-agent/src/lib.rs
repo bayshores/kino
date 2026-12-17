@@ -6,6 +6,7 @@ pub mod approvals;
 mod audio_measure;
 pub mod blocks_bridge;
 pub mod board;
+mod board_beats;
 pub mod board_op;
 pub mod brief;
 pub mod chat;
@@ -1625,6 +1626,34 @@ mod tests {
             ),
             "{}",
             built.text
+        );
+        // board {snap:"beats"}: with the song's saved shape (a drop at 2 s) and beats (every
+        // 0.5 s from 0.25 s), the cut after the drop moves onto every other beat from it.
+        let file = svc.media().media_path(src.rsplit('/').next().expect("id"));
+        let song =
+            json!({ "version": 7, "sections": [{ "at": 2.0, "kind": "drop", "weight": 1.0 }] });
+        let grid: Vec<f64> = (0..10).map(|i| 0.25 + f64::from(i) * 0.5).collect();
+        std::fs::write(format!("{}.song", file.display()), song.to_string()).expect("song");
+        let beats = json!({ "bpm": 120, "period": 0.5, "beats": grid });
+        std::fs::write(format!("{}.beats", file.display()), beats.to_string()).expect("beats");
+        let first = json!({ "cue": 0, "dur": 2.2, "pacing": "free", "media": name, "in": 0,
+            "crop": "whole", "subject": "none", "follow": "steady", "sound": "none", "text": "none", "why": "open" });
+        let second = json!({ "cue": 2.2, "dur": 2.8, "pacing": "beat_cut", "media": name, "in": 2.2,
+            "crop": "whole", "subject": "none", "follow": "steady", "sound": "none", "text": "none", "why": "drop" });
+        let snapped = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "board", "snap": "beats", "music": "Song", "shots": [first, second] },
+            ] }),
+        ))
+        .await;
+        assert!(
+            snapped.ok
+                && snapped.text.contains(
+                    "snap: 1 cut after the drop at 2 s moved onto the beat (every 2 beats; most 0.05 s): 2.2->2.25"
+                ),
+            "{}",
+            snapped.text
         );
     }
 

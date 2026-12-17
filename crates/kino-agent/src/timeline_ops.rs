@@ -456,9 +456,20 @@ fn snap_to_song(
 }
 
 /// A media sidecar (`<file><suffix>`) parsed as JSON, or `None` when missing or unreadable.
-fn sidecar(path: &Path, suffix: &str) -> Option<Value> {
+pub(crate) fn sidecar(path: &Path, suffix: &str) -> Option<Value> {
     let text = fs::read_to_string(format!("{}{suffix}", path.display())).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+/// The file's saved song shape (`.song`): it counts from version 5 (the sections are the same
+/// since), as song-shape.mjs saved().
+pub(crate) fn saved_song_shape(path: &Path) -> Option<Value> {
+    sidecar(path, ".song").filter(|shape| {
+        shape["version"]
+            .as_f64()
+            .is_some_and(|v| (5.0..=SONG_SHAPE_VERSION).contains(&v))
+            && shape["sections"].is_array()
+    })
 }
 
 /// The file's saved `.beats` when the file is a song (`service-edit-ops.mjs isMusicFile`): not a
@@ -505,18 +516,11 @@ fn song_grid_for(svc: &AgentService, doc: &Document, scene: &Scene) -> Option<So
                 .iter()
                 .filter(|layer| Some(layer.id.as_str()) != music),
         );
-    // A song shape counts from version 5 (the sections are the same since), as song-shape.mjs saved().
-    let saved_shape = |shape: &Value| {
-        shape["version"]
-            .as_f64()
-            .is_some_and(|v| (5.0..=SONG_SHAPE_VERSION).contains(&v))
-            && shape["sections"].is_array()
-    };
     for layer in ordered {
         let Some(path) = file_of(layer) else {
             continue;
         };
-        if let Some(shape) = sidecar(&path, ".song").filter(saved_shape) {
+        if let Some(shape) = saved_song_shape(&path) {
             let beats = sidecar(&path, ".beats");
             return song_event_grid(scene, layer, beats.as_ref(), Some(&shape));
         }

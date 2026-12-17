@@ -3,8 +3,7 @@
 //! and the installed fonts and saves it on the document (its rev goes up only on a real change);
 //! compose from the board builds it in the main scene, one layer per shot.
 //!
-//! Not in this app yet, said in plain words: `snap:"beats"` (the song's measured drop and beats),
-//! a shot's `lift` at compose (lift_dark), the type-role treatment of words left without a face,
+//! Not in this app yet, said in plain words: a shot's `lift` at compose (lift_dark), the type-role treatment of words left without a face,
 //! and sliding a shot off its file's own cuts (no shot detection here).
 
 use std::cell::{Cell, OnceCell};
@@ -64,7 +63,7 @@ const ENTRANCE_NEAR: f64 = 0.1;
 const NO_BOARD: &str = "There is no storyboard to build: save one first, edit {ops:[{op:\"board\", music, shots}]} (library guide storyboard).";
 
 pub fn help() -> &'static str {
-    "board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move, why, speed?, lift?, drop?, alts?, id?}], calls?, open?}: the storyboard (undo and rev as any edit); each call replaces it. Shots in time order, no gaps: over the music layer, or the whole video when music is \"none\"; music may be an imported sound's src or id (kino adds its audio layer). Every layer given, \"none\" when empty: media (an imported video or picture, or a video layer), in (file seconds), speed (default 1: a shot uses dur x speed seconds of the file), lift (true or a mean luma 1 to 255), drop:true (the song's drop lands on this shot's cut), crop [x, y, w, h] (% of the source, the video's shape) or \"whole\", subject {what, box, eyes?} (% of the source), follow steady|track|sweep, text {text, family?, weight?, size?, y?, fill?, until?, more?} (y: center, % from the top; left out: Inter 700, 5% of the frame's height, y 20, #ffffff; more:[{text, size, y, family?, weight?, fill?}]: up to 2 more texts), sound {media, what} and/or {keep:\"all\" | [from, to]}. move: {kind type|transition|camera|ui, name (a move, transition, recipe or preset; planned:true for a craft-plan move not built yet), ref \"<reference key>@<seconds>\"} (slow-push, push-in and zoom-in are read as push), or {none:\"<reason>\"}. pacing beat_cut|phrase_flow|free; why: one line; calls (up to 6), open: questions for the person (up to 3). A shot sent without id keeps the id of the shot it continues. look {mode:\"board\"} shows it. board {end: seconds} moves only the last shot's end; board {snap:\"rhythm\"} moves the cuts onto the rhythm-N marker cues. compose {from:\"board\"} builds it: one layer per shot named board-<id>, a camera push as a frame move, other moves as move ops."
+    "board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move, why, speed?, lift?, drop?, alts?, id?}], calls?, open?}: the storyboard (undo and rev as any edit); each call replaces it. Shots in time order, no gaps: over the music layer, or the whole video when music is \"none\"; music may be an imported sound's src or id (kino adds its audio layer). Every layer given, \"none\" when empty: media (an imported video or picture, or a video layer), in (file seconds), speed (default 1: a shot uses dur x speed seconds of the file), lift (true or a mean luma 1 to 255), drop:true (the song's drop lands on this shot's cut), crop [x, y, w, h] (% of the source, the video's shape) or \"whole\", subject {what, box, eyes?} (% of the source), follow steady|track|sweep, text {text, family?, weight?, size?, y?, fill?, until?, more?} (y: center, % from the top; left out: Inter 700, 5% of the frame's height, y 20, #ffffff; more:[{text, size, y, family?, weight?, fill?}]: up to 2 more texts), sound {media, what} and/or {keep:\"all\" | [from, to]}. move: {kind type|transition|camera|ui, name (a move, transition, recipe or preset; planned:true for a craft-plan move not built yet), ref \"<reference key>@<seconds>\"} (slow-push, push-in and zoom-in are read as push), or {none:\"<reason>\"}. pacing beat_cut|phrase_flow|free; why: one line; calls (up to 6), open: questions for the person (up to 3). A shot sent without id keeps the id of the shot it continues. look {mode:\"board\"} shows it. board {end: seconds} moves only the last shot's end; board {snap:\"beats\"} moves the cuts after the song's drop onto its measured beats (fit_music and detect_beats measure them); board {snap:\"rhythm\"} moves the cuts onto the rhythm-N marker cues. compose {from:\"board\"} builds it: one layer per shot named board-<id>, a camera push as a frame move, other moves as move ops."
 }
 
 fn round(value: f64, places: i32) -> f64 {
@@ -555,7 +554,8 @@ pub async fn apply(
         ));
     }
     if let Some(snap) = op.get("snap") {
-        snap_board(&mut next, op, snap, &ctx, &mut notes)?;
+        let media_root = svc.media().media_path("");
+        snap_board(&mut next, op, snap, &ctx, &media_root, &mut notes)?;
     } else if op.get("end").is_some() {
         end_board(&mut next, op, &ctx, &mut notes)?;
     } else {
@@ -636,26 +636,48 @@ fn commit_cuts(doc: &mut Document, mut old: Value, shots: Vec<Value>) -> Result<
     Ok(())
 }
 
-/// board {snap}: "rhythm" moves the cuts onto the rhythm-N marker cues (`cutsOnMarks`).
+/// Whether a shot can last `dur` without running past the end of its clip file (a shorter shot
+/// always fits).
+fn fits_file(doc: &Document, ctx: &Ctx<'_>, shot: &Value, dur: f64) -> bool {
+    let Some(media) = shot["media"].as_str().filter(|m| *m != NONE) else {
+        return true;
+    };
+    let (Some(start), Some(was)) = (shot["in"].as_f64(), shot["dur"].as_f64()) else {
+        return true;
+    };
+    if dur <= was {
+        return true;
+    }
+    let speed = shot["speed"].as_f64().unwrap_or(1.0);
+    match ctx.media(doc, media, &["video"]) {
+        Ok(file) => !(file.duration > 0.0 && start + dur * speed > file.duration + ONE_FRAME),
+        Err(_) => true,
+    }
+}
+
+/// board {snap}: "beats" moves the cuts after the song's drop onto its measured beats
+/// (`snapBoard`), "rhythm" moves them onto the rhythm-N marker cues (`cutsOnMarks`).
 fn snap_board(
     doc: &mut Document,
     op: &Value,
     snap: &Value,
     ctx: &Ctx<'_>,
+    media_root: &std::path::Path,
     notes: &mut Vec<String>,
 ) -> Result<(), String> {
+    // true and "beat" are the words an agent guesses first: they mean the same as "beats".
     let beats = snap == &json!(true) || snap == &json!("beat") || snap == &json!("beats");
-    if beats {
-        return Err("board {snap:\"beats\"} is not in this app yet: it needs the song's sections placed through its pieces and the beat times after its drop that look board lists in the original, which this app does not work out yet. retime {scene, snap:\"song\", from, to} moves the built scene's cuts onto the song's saved onsets and beats (the board follows); board {snap:\"rhythm\"} moves the cuts onto rhythm-N marker cues.".into());
-    }
-    if snap != &json!("rhythm") {
-        return Err("snap is \"beats\" or \"rhythm\": board {snap:\"rhythm\"} moves the cuts onto the rhythm-N marker cues.".into());
+    if !beats && snap != &json!("rhythm") {
+        return Err("snap is \"beats\" or \"rhythm\": board {snap:\"beats\"} moves the cuts after the song's turn onto its measured beats; board {snap:\"rhythm\"} moves them onto the rhythm-N marker cues.".into());
     }
     if op.get("shots").is_some() {
         save_board(doc, &without(op, "snap"), ctx, notes)?;
     }
     let old = saved_board(doc).ok_or("There is no storyboard to snap: save one first, edit {ops:[{op:\"board\", music, shots}]}.")?;
     let rev = old["rev"].as_u64().unwrap_or(1);
+    if beats {
+        return snap_beats(doc, old, ctx, media_root, notes);
+    }
     let cues = serde_json::to_value(&doc.cues).unwrap_or(Value::Null);
     let mut marks: Vec<f64> = cues
         .as_array()
@@ -676,22 +698,7 @@ fn snap_board(
     }
     marks.sort_by(f64::total_cmp);
     let mut shots = shots_of(&old);
-    let fits = |shot: &Value, dur: f64| -> bool {
-        let Some(media) = shot["media"].as_str().filter(|m| *m != NONE) else {
-            return true;
-        };
-        let (Some(start), Some(was)) = (shot["in"].as_f64(), shot["dur"].as_f64()) else {
-            return true;
-        };
-        if dur <= was {
-            return true;
-        }
-        let speed = shot["speed"].as_f64().unwrap_or(1.0);
-        match ctx.media(doc, media, &["video"]) {
-            Ok(file) => !(file.duration > 0.0 && start + dur * speed > file.duration + ONE_FRAME),
-            Err(_) => true,
-        }
-    };
+    let fits = |shot: &Value, dur: f64| fits_file(doc, ctx, shot, dur);
     let gap = ONE_FRAME * 3.0;
     let (mut moved, mut kept) = (Vec::<(f64, f64)>::new(), 0usize);
     let mut last_mark: isize = -1;
@@ -769,6 +776,126 @@ fn snap_board(
         } else {
             String::new()
         }
+    ));
+    Ok(())
+}
+
+/// board {snap:"beats"} (`snapBoard`): the saved board's cuts after the song's drop move onto the
+/// measured beat times (`crate::board_beats`), then the board is saved with the new cut times.
+fn snap_beats(
+    doc: &mut Document,
+    old: Value,
+    ctx: &Ctx<'_>,
+    media_root: &std::path::Path,
+    notes: &mut Vec<String>,
+) -> Result<(), String> {
+    let rev = old["rev"].as_u64().unwrap_or(1);
+    let music = old["music"].as_str().unwrap_or(NONE).to_string();
+    let span = board_span(doc, &music);
+    let scene = main_scene(doc).map(|i| &doc.scenes[i]);
+    // The music layer's file, read once for its saved song shape and once for its beats.
+    let file = scene
+        .and_then(|s| s.layers.iter().find(|l| l.id == music))
+        .and_then(|l| kino_store::parse_media_source(&l.src))
+        .filter(|src| kino_store::is_valid_media_id(&src.id))
+        .map(|src| media_root.join(&src.id));
+    let shape = file
+        .as_deref()
+        .and_then(crate::timeline_ops::saved_song_shape);
+    let analysis = file
+        .as_deref()
+        .and_then(|path| crate::timeline_ops::sidecar(path, ".beats"));
+    let facts = scene.map_or(
+        crate::board_beats::BeatFacts {
+            turn: None,
+            times: Vec::new(),
+        },
+        |s| {
+            crate::board_beats::beat_facts(
+                s,
+                &music,
+                shape.as_ref(),
+                analysis.as_ref(),
+                span.start,
+                span.end,
+            )
+        },
+    );
+    let Some((turn, kind)) = facts.turn.clone().filter(|_| !facts.times.is_empty()) else {
+        let why = if facts.turn.is_none() {
+            "the music has no measured drop inside the board; fit_music measures its sections"
+        } else {
+            "the music has no measured beats; detect_beats measures them"
+        };
+        notes.push(format!("board r{rev}: no change ({why})"));
+        return Ok(());
+    };
+    let shots = shots_of(&old);
+    let snapped = crate::board_beats::cuts_on_beats(&shots, turn, &facts.times, |shot, dur| {
+        fits_file(doc, ctx, shot, dur)
+    });
+    if snapped.moved.is_empty() {
+        let why = if snapped.kept.is_empty() {
+            format!(
+                "its cuts after {} s are on the beat times already",
+                sec(turn)
+            )
+        } else {
+            let listed: Vec<String> = snapped
+                .kept
+                .iter()
+                .map(|(at, to)| format!("{} s, beat {} s", sec(*at), sec(*to)))
+                .collect();
+            format!(
+                "a shot would run past the end of its clip file: {}",
+                listed.join(", ")
+            )
+        };
+        notes.push(format!("board r{rev}: no change ({why})"));
+        return Ok(());
+    }
+    let count = snapped.shots.len();
+    commit_cuts(doc, old, snapped.shots)?;
+    let rev = doc.board.as_ref().map_or(rev, |b| b.rev);
+    notes.push(format!("board r{rev}: {count} shots, cut times only"));
+    let most = snapped
+        .moved
+        .iter()
+        .map(|(from, to)| (to - from).abs())
+        .fold(0.0, f64::max);
+    let listed: Vec<String> = snapped
+        .moved
+        .iter()
+        .map(|(from, to)| format!("{}->{}", sec(*from), sec(*to)))
+        .collect();
+    let stayed = if snapped.kept.is_empty() {
+        String::new()
+    } else {
+        let listed: Vec<String> = snapped
+            .kept
+            .iter()
+            .map(|(at, to)| format!("{} s (the beat at {} s)", sec(*at), sec(*to)))
+            .collect();
+        format!(
+            " · {} cut{} stayed because a shot would run past the end of its clip file: {}",
+            snapped.kept.len(),
+            if snapped.kept.len() == 1 { "" } else { "s" },
+            listed.join(", ")
+        )
+    };
+    let every = crate::board_beats::BEATS_A_SHOT;
+    notes.push(format!(
+        "snap: {} cut{} after the {kind} at {} s moved onto the beat (every {}; most {} s): {}{stayed}",
+        snapped.moved.len(),
+        if snapped.moved.len() == 1 { "" } else { "s" },
+        sec(turn),
+        if every == 1 {
+            "beat".to_string()
+        } else {
+            format!("{every} beats")
+        },
+        sec(most),
+        listed.join(", ")
     ));
     Ok(())
 }
