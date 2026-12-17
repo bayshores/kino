@@ -1365,6 +1365,11 @@ impl AudioMixer {
         self.config.master_gain_db = gain_db;
     }
 
+    /// Turns the master limiter on or off (off to measure a mix's own peaks before leveling it).
+    pub fn set_limiter_enabled(&mut self, enabled: bool) {
+        self.config.limiter_enabled = enabled;
+    }
+
     /// Exact look-ahead latency of the master limiter in frames (`0` when limiter is disabled).
     #[inline]
     pub fn latency_frames(&self) -> usize {

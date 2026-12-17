@@ -34,7 +34,11 @@ fn expected_codec(format: ExportOutputFormat) -> Option<&'static str> {
 
 /// Checks `artifact`'s file. `has_audio`: the render mixed a sound track into it. `None` for
 /// formats this does not probe.
-pub fn check_render_file(artifact: &ExportArtifact, has_audio: bool) -> Option<Value> {
+pub fn check_render_file(
+    artifact: &ExportArtifact,
+    has_audio: bool,
+    target_lufs: Option<f64>,
+) -> Option<Value> {
     let codec = expected_codec(artifact.format)?;
     let path = &artifact.output_path;
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -154,13 +158,21 @@ pub fn check_render_file(artifact: &ExportArtifact, has_audio: bool) -> Option<V
             ),
         );
         if probe.has_audio {
-            sound_levels(path, &mut checks, &mut facts);
+            sound_levels(path, &mut checks, &mut facts, target_lufs);
         }
     }
     Some(finish(checks, facts))
 }
 
-fn sound_levels(path: &Path, checks: &mut Map<String, Value>, facts: &mut Value) {
+/// A master this far from its loudness target (LU) gets a warning.
+const LOUDNESS_MISS_LU: f64 = 0.5;
+
+fn sound_levels(
+    path: &Path,
+    checks: &mut Map<String, Value>,
+    facts: &mut Value,
+    target_lufs: Option<f64>,
+) {
     let report = kino_audio::decode_file(path, Some(48_000))
         .map_err(|e| e.to_string())
         .and_then(|audio| kino_audio::analyze_loudness(&audio).map_err(|e| e.to_string()));
@@ -204,6 +216,25 @@ fn sound_levels(path: &Path, checks: &mut Map<String, Value>, facts: &mut Value)
             detail,
         ),
     );
+    if let (Some(target), Some(lufs)) = (target_lufs, round(report.integrated_lufs)) {
+        let off = ((lufs - target) * 10.0).round() / 10.0;
+        let missed = off.abs() > LOUDNESS_MISS_LU;
+        checks.insert(
+            "audioLoudness".into(),
+            check(
+                if missed { "warn" } else { "pass" },
+                json!(format!("{target} LUFS within {LOUDNESS_MISS_LU} LU")),
+                json!(lufs),
+                missed.then(|| {
+                    format!(
+                        "The sound is {lufs} LUFS, {} LU {} than the {target} LUFS target.",
+                        off.abs(),
+                        if off > 0.0 { "louder" } else { "quieter" }
+                    )
+                }),
+            ),
+        );
+    }
 }
 
 fn finish(checks: Map<String, Value>, facts: Value) -> Value {
@@ -244,6 +275,15 @@ pub fn checks_words(validation: &Value) -> String {
             .as_f64()
             .map_or(String::new(), |v| format!(", true peak {v} dBTP"));
         words.push_str(&format!("; sound {lufs}{peak}"));
+        let loudness = &validation["facts"]["loudness"];
+        if let Some(target) = loudness["targetLufs"].as_f64() {
+            let name = loudness["target"].as_str().unwrap_or("");
+            let why = loudness["why"]
+                .as_str()
+                .or(loudness["heldBy"].as_str())
+                .map_or(String::new(), |w| format!(": {w}"));
+            words.push_str(&format!(" (target {target} {name}{why})"));
+        }
     }
     words
 }

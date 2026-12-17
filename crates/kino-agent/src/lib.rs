@@ -20,6 +20,7 @@ pub mod library;
 pub mod look;
 mod look_frames;
 mod look_plan;
+pub mod loudness;
 pub mod manage;
 pub mod media_import;
 pub mod notes;
@@ -1664,6 +1665,63 @@ done
         let carried = std::fs::read_to_string(ws.dir.join("again.credits.json")).expect("carried");
         assert!(carried.contains("\"Pier\""), "{carried}");
         assert!(!ws.dir.join("again.srt").exists() && !ws.dir.join("again.credits.txt").exists());
+
+        // A quiet tone comes out at the loudness asked, measured in the finished file.
+        let rate = 48_000u32;
+        let tone: Vec<f32> = (0..rate)
+            .map(|i| 0.03 * (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin())
+            .collect();
+        let wav = ws.dir.join("tone.wav");
+        let audio = kino_audio::StereoAudio::new(tone.clone(), tone, rate, rate, 2);
+        kino_audio::write_wav_file(&wav, &audio, kino_audio::WavSampleFormat::Pcm16).expect("wav");
+        let tone = svc
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "import", "file": wav, "project": pid }),
+                caller.clone(),
+            )
+            .await
+            .expect("import tone");
+        let src = tone.data["media"]["src"].as_str().expect("src").to_string();
+        let added = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "delete_layer", "layer": "Again" },
+                { "op": "add_layer", "layerType": "audio", "name": "Tone", "properties": { "src": src } },
+            ] }),
+        )
+        .await;
+        assert!(added.ok, "{}", added.text);
+        let leveled = svc
+            .call(
+                ToolVerb::Render,
+                json!({ "project": pid, "out": ws.dir.join("tone.mp4"), "wait": true,
+                    "captions": false, "options": { "loudness": "web" } }),
+                caller.clone(),
+            )
+            .await
+            .expect("leveled");
+        assert!(leveled.ok, "{}", leveled.text);
+        let validation = &leveled.data["job"]["validation"];
+        assert_eq!(
+            validation["checks"]["audioLoudness"]["status"],
+            json!("pass"),
+            "{validation}"
+        );
+        assert!(validation["facts"]["loudness"]["gainDb"].as_f64().unwrap() > 10.0);
+        assert!(
+            leveled.text.contains("(target -14 web)"),
+            "{}",
+            leveled.text
+        );
+        let wrong = svc
+            .call(
+                ToolVerb::Render,
+                json!({ "project": pid, "wait": true, "loudness": "loud" }),
+                caller.clone(),
+            )
+            .await;
+        assert!(wrong.is_err() || !wrong.unwrap().ok);
     }
 
     #[tokio::test]

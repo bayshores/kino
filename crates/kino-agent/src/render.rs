@@ -352,6 +352,7 @@ async fn action_queue(
             ))
         });
 
+    let loudness_choice = crate::loudness::choice_of(input).map_err(AgentError::InvalidInput)?;
     let seg_cache_dir = svc.config().data_dir.join("cache").join("segments");
     let _ = SegmentCache::new(&seg_cache_dir, 512 * 1024 * 1024);
 
@@ -574,10 +575,13 @@ async fn action_queue(
         let svc_job = svc_bg.clone();
         let result = tokio::task::spawn_blocking(move || {
             let media = StageMedia::new(svc_job.media());
+            let mut loudness = None;
             if job.options.format.is_video()
-                && mix_scene_audio(&svc_job, &scene_clone, &wav_for_job)
-                    .map_err(|e| RenderError::Render(e.to_string()))?
+                && let Some(leveled) =
+                    mix_scene_audio(&svc_job, &scene_clone, &wav_for_job, &loudness_choice)
+                        .map_err(|e| RenderError::Render(e.to_string()))?
             {
+                loudness = leveled;
                 job.options.audio = Some(AudioMuxInput {
                     path: wav_for_job,
                     bitrate_kbps: 192,
@@ -585,7 +589,12 @@ async fn action_queue(
             }
             let has_audio = job.options.audio.is_some();
             let artifact = execute_export_job(&job, &media)?;
-            let validation = crate::render_checks::check_render_file(&artifact, has_audio);
+            let target = loudness.as_ref().and_then(|l| l["targetLufs"].as_f64());
+            let mut validation =
+                crate::render_checks::check_render_file(&artifact, has_audio, target);
+            if let (Some(v), Some(l)) = (validation.as_mut(), loudness) {
+                v["facts"]["loudness"] = l;
+            }
             Ok((artifact, validation))
         })
         .await
@@ -835,15 +844,24 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// Mix the scene's sound into `wav_out`. `false`: the scene has no sound.
-fn mix_scene_audio(svc: &AgentService, scene: &Scene, wav_out: &Path) -> Result<bool, AgentError> {
+/// Mixes the scene's sound into `wav_out`, leveled for `choice`. `None` when the scene is silent;
+/// otherwise the loudness facts (`None` inside for loudness off or a silent mix).
+fn mix_scene_audio(
+    svc: &AgentService,
+    scene: &Scene,
+    wav_out: &Path,
+    choice: &crate::loudness::Choice,
+) -> Result<Option<Option<Value>>, AgentError> {
     let mix = scene_sound(svc.media(), scene, &DecodedClipCache::default_budget());
     if !mix.problems.is_empty() {
         return Err(AgentError::Internal(mix.problems.join("; ")));
     }
     let mut mixer = mix.mixer;
     if mixer.tracks().is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
+    let duration = scene.duration.max(0.1);
+    let loudness = crate::loudness::level_mix(svc.media(), &mut mixer, duration, choice);
 
     if let Some(parent) = wav_out.parent()
         && !parent.as_os_str().is_empty()
@@ -852,12 +870,7 @@ fn mix_scene_audio(svc: &AgentService, scene: &Scene, wav_out: &Path) -> Result<
     }
     let file = File::create(wav_out)?;
     let mut writer = BufWriter::new(file);
-    stream_mixer_to_wav(
-        &mut mixer,
-        scene.duration.max(0.1),
-        WavSampleFormat::Pcm16,
-        &mut writer,
-    )
-    .map_err(|e| AgentError::Internal(format!("audio mix export failed: {e}")))?;
-    Ok(true)
+    stream_mixer_to_wav(&mut mixer, duration, WavSampleFormat::Pcm16, &mut writer)
+        .map_err(|e| AgentError::Internal(format!("audio mix export failed: {e}")))?;
+    Ok(Some(loudness))
 }
