@@ -1,5 +1,6 @@
 //! Brings a picture, clip, sound, font or LUT into the media library: checks that kino can read
-//! it, keeps a private copy, measures it and writes its record. `project import`, the server's
+//! it, keeps a private copy, measures it (a clip or sound also keeps its waveform peaks beside it,
+//! `audio_peaks.rs`) and writes its record. `project import`, the server's
 //! upload route and the app's Add footage all come through here.
 
 use std::collections::BTreeMap;
@@ -106,7 +107,9 @@ pub async fn import_media_file(
     made.record.project_id = project_id;
     let id = made.record.id.clone();
     if let Err(error) = library.write_record(&id, &made.record).await {
-        let _ = fs::remove_file(library.media_path(&id));
+        let file = library.media_path(&id);
+        let _ = fs::remove_file(format!("{}.peaks", file.display()));
+        let _ = fs::remove_file(file);
         return Err(error.into());
     }
     Ok(made)
@@ -225,6 +228,11 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
     extra.insert("measurementSucceeded".to_string(), json!(true));
     if let Some(carried) = carried_credits(&source, facts.len()) {
         extra.insert("renderCredits".to_string(), carried);
+    }
+    if timed {
+        // The waveform the timeline draws and the cut list hears, from the sound only.
+        let has_audio = extra.get("hasAudio").and_then(Value::as_bool) == Some(true);
+        crate::audio_peaks::keep_peaks(&ffmpeg.ffmpeg_path, &file.path, has_audio);
     }
     file.keep = true;
     Ok(ImportedMedia {
@@ -626,6 +634,69 @@ mod tests {
                 .contains("could not be read")
         );
         assert_eq!(fs::read_dir(library.media_root()).unwrap().count(), before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_clip_with_sound_keeps_its_waveform_peaks_beside_it() {
+        let root = std::env::temp_dir().join(format!("kino-import-{}", Uuid::new_v4()));
+        let library = MediaLibrary::open(root.join("media")).unwrap();
+        // 1.5 s of picture and a tone (made by ffmpeg, nothing plays); skipped without ffmpeg.
+        let clip = root.join("tone.mp4");
+        let made = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x406080:s=160x90:d=1.5",
+            ])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1.5:sample_rate=44100",
+            ])
+            .args(["-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
+            .arg(&clip)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            println!("skipped: ffmpeg is not on this computer");
+            fs::remove_dir_all(root).unwrap();
+            return;
+        }
+        let started = std::time::Instant::now();
+        let made = import_media_file(&library, &clip, None, None)
+            .await
+            .unwrap();
+        println!(
+            "import of a 1.5 s clip: {} ms",
+            started.elapsed().as_millis()
+        );
+        let file = library.media_path(&made.record.id);
+        let sidecar = PathBuf::from(format!("{}.peaks", file.display()));
+        let saved: Value = serde_json::from_slice(&fs::read(&sidecar).unwrap()).unwrap();
+        let data = &saved["data"];
+        assert_eq!(saved["retryAt"], json!(0), "{saved}");
+        assert_eq!(
+            (
+                &data["version"],
+                &data["available"],
+                &data["secondsPerPeak"]
+            ),
+            (&json!(2), &json!(true), &json!(0.01))
+        );
+        let peaks = data["peaks"].as_array().unwrap();
+        assert!((145..=160).contains(&peaks.len()), "{}", peaks.len());
+        assert!(peaks.iter().any(|p| p == &json!(1.0)));
+        // A current file is kept as it is.
+        let written = fs::metadata(&sidecar).unwrap().modified().unwrap();
+        let again =
+            crate::audio_peaks::keep_peaks(&FfmpegPipeConfig::default().ffmpeg_path, &file, true);
+        assert!(again.available);
+        assert_eq!(fs::metadata(&sidecar).unwrap().modified().unwrap(), written);
         fs::remove_dir_all(root).unwrap();
     }
 }

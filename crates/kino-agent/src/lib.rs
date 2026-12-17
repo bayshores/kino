@@ -4,6 +4,7 @@
 
 pub mod approvals;
 mod audio_measure;
+mod audio_peaks;
 pub mod blocks_bridge;
 pub mod board;
 mod board_beats;
@@ -1846,6 +1847,61 @@ mod tests {
             synced.text
         );
         assert!(std::path::Path::new(&format!("{}.sync", wav.display())).is_file());
+    }
+
+    #[tokio::test]
+    async fn an_imported_sound_keeps_peaks_so_cuts_read_its_level() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("import-peaks");
+        let svc = ws.service();
+        // FFmpeg decodes the peaks (nothing plays); skipped without it.
+        let ffmpeg = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !ffmpeg {
+            println!("skipped: ffmpeg is not on this computer");
+            return;
+        }
+        // A steady 2 s tone; the layer plays its first second, so the scene cuts to silence at 1 s.
+        let rate = 16_000u32;
+        let tone: Vec<f32> = (0..rate * 2)
+            .map(|i| 0.5 * (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin())
+            .collect();
+        let audio = kino_audio::StereoAudio::new(tone.clone(), tone, rate, rate, 2);
+        let wav = ws.dir.join("tone.wav");
+        kino_audio::write_wav_file(&wav, &audio, kino_audio::WavSampleFormat::Pcm16).expect("wav");
+        let pid = create_sample_project(&svc, "Peaks").await;
+        let caller = CallerContext::for_channel("test");
+        let imported = Box::pin(svc.call(
+            ToolVerb::Project,
+            json!({ "action": "import", "file": wav, "project": pid }),
+            caller.clone(),
+        ))
+        .await
+        .expect("import");
+        let src = imported.data["media"]["src"].as_str().expect("src");
+        let edited = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "add_layer", "layerType": "audio",
+                "name": "Tone", "properties": { "src": src, "mediaDuration": 1 } }] }),
+        ))
+        .await;
+        assert!(edited.ok, "{}", edited.text);
+        let cuts = svc
+            .call(
+                ToolVerb::Inspect,
+                json!({ "project": pid, "targets": "cuts" }),
+                caller,
+            )
+            .await
+            .expect("inspect cuts");
+        // The tone's level comes from the peaks the import kept, so the cut has a dB change.
+        assert!(
+            cuts.ok && cuts.text.contains("\n1s L1 > nothing") && cuts.text.ends_with("· -60 dB"),
+            "{}",
+            cuts.text
+        );
     }
 
     #[tokio::test]
