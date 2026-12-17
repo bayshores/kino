@@ -579,6 +579,8 @@ pub(crate) async fn apply_agent_ops(
                 Err(msg) => return Err(refuse("block_failed", number, op_type, msg)),
             }
         } else {
+            // place_sounds in the agent's form makes room in the mix for its new effects after.
+            let room = op_type == "place_sounds" && crate::place_sounds::needs_resolving(op);
             // detect_beats and fit_music measure the layer's sound first, as the document stands.
             let measured;
             let op = if crate::audio_measure::needs_measuring(op_type) {
@@ -624,15 +626,32 @@ pub(crate) async fn apply_agent_ops(
             } else {
                 op
             };
+            let before = room
+                .then(|| {
+                    let id = op.get("sceneId").and_then(Value::as_str)?;
+                    working_doc.scenes.iter().find(|s| s.id == id).cloned()
+                })
+                .flatten();
             match apply_operations(&working_doc, std::slice::from_ref(op), &op_ctx) {
                 Ok(applied) => {
                     working_doc = applied.document;
                     engine_ops_applied.push(op.clone());
-                    for r in applied.reports {
-                        if let Ok(v) = serde_json::to_value(r) {
-                            all_reports.push(v);
-                        }
+                    let mut reports: Vec<Value> = applied
+                        .reports
+                        .into_iter()
+                        .filter_map(|r| serde_json::to_value(r).ok())
+                        .collect();
+                    if let Some(before) = before {
+                        Box::pin(crate::mix_peaks::make_room(
+                            svc,
+                            &mut working_doc,
+                            state.brief.as_ref(),
+                            &before,
+                            reports.last_mut(),
+                        ))
+                        .await;
                     }
+                    all_reports.extend(reports);
                 }
                 Err(e) => return Err(refuse("op_failed", number, op_type, e.to_string())),
             }

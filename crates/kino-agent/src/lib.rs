@@ -59,6 +59,7 @@ pub mod loudness;
 pub mod manage;
 pub mod manage_files;
 pub mod media_import;
+mod mix_peaks;
 pub mod model_files;
 mod motion_trace;
 mod move_cutout;
@@ -2237,6 +2238,146 @@ mod tests {
         .await;
         assert!(pass.ok, "{}", pass.text);
         println!("at:\"all\" with nothing to place: {:?}", started.elapsed());
+
+        // A loud click over a quiet bed passes the limiter, even after "auto" (held by the
+        // click's peak): the bed dips 8 dB under it (the most a dip goes), the click comes down
+        // for the rest, and the receipt says both.
+        let wave = |name: &str, seconds: f32, amplitude: f32| {
+            let samples: Vec<f32> = (0..(rate as f32 * seconds) as u32)
+                .map(|i| amplitude * (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin())
+                .collect();
+            let audio = kino_audio::StereoAudio::new(samples.clone(), samples, rate, rate, 2);
+            let path = ws.dir.join(name);
+            kino_audio::write_wav_file(&path, &audio, kino_audio::WavSampleFormat::Pcm16)
+                .expect("wav");
+            path
+        };
+        let room = create_sample_project(&svc, "Room").await;
+        for file in [wave("bed.wav", 1.5, 0.05), wave("hit.wav", 0.01, 0.9)] {
+            let imported = Box::pin(svc.call(
+                ToolVerb::Project,
+                json!({ "action": "import", "file": file, "project": room }),
+                caller.clone(),
+            ))
+            .await
+            .expect("import");
+            assert!(imported.ok, "{}", imported.text);
+            if file.ends_with("bed.wav") {
+                let bed = imported.data["media"]["src"].as_str().expect("src");
+                let added = Box::pin(edit_call(
+                    &svc,
+                    json!({ "project": room, "ops": [{ "op": "add_layer", "layerType": "audio",
+                        "name": "Bed", "properties": { "src": bed } }] }),
+                ))
+                .await;
+                assert!(added.ok, "{}", added.text);
+            }
+        }
+        let room_scene = svc
+            .store()
+            .get_project_readonly(&room)
+            .await
+            .unwrap()
+            .unwrap()
+            .document
+            .scenes[0]
+            .id
+            .clone();
+        let started = std::time::Instant::now();
+        let hit = Box::pin(edit_call(
+            &svc,
+            json!({ "project": room, "ops": [{ "op": "place_sounds", "scene": room_scene,
+                "under": -24, "at": [{ "at": 0.5, "sound": "hit.wav" }] }] }),
+        ))
+        .await;
+        println!("place_sounds over a bed: {:?}", started.elapsed());
+        let receipt = &hit.data["reports"][0]["report"];
+        let summary = receipt["summary"].as_str().unwrap_or_default();
+        assert!(
+            hit.ok
+                && summary.contains(" · peak: sfx-")
+                && summary.contains(" dB over the rest of the mix (-26 dBFS) at 0.")
+                && summary.contains(": Bed dips 8 dB for 0.")
+                && summary.contains(
+                    " (alone it passes the ceiling); so the mix stays under the limiter (-1.5 dBFS)"
+                )
+                && receipt["peaks"][0]["dip"]["layers"] == json!(["Bed"]),
+            "{receipt}"
+        );
+        let doc = svc
+            .store()
+            .get_project_readonly(&room)
+            .await
+            .unwrap()
+            .unwrap()
+            .document;
+        let bed = doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Bed")
+            .expect("bed");
+        let effect = doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.id.starts_with("sfx-"))
+            .expect("hit");
+        assert!(
+            bed.animations.iter().any(|a| a.name() == "Peak down") && effect.volume < 1.0,
+            "{:?} {}",
+            bed.animations,
+            effect.volume
+        );
+        // The same click put down by hand at twice its level passes the limiter: check names the
+        // place on its "mix:" line, and check {fix:"auto"} turns it down and measures the mix
+        // before and after.
+        let added = Box::pin(edit_call(
+            &svc,
+            json!({ "project": room, "ops": [{ "op": "add_layer", "layerType": "audio",
+                "name": "Click", "properties": { "src": effect.src, "mediaStart": 1.0,
+                "mediaDuration": effect.media_duration,
+                "mediaSourceDuration": effect.media_source_duration, "volume": 2.0 } }] }),
+        ))
+        .await;
+        assert!(added.ok, "{}", added.text);
+        let started = std::time::Instant::now();
+        let checked = Box::pin(svc.call(
+            ToolVerb::Check,
+            json!({ "project": room, "pixels": false }),
+            caller.clone(),
+        ))
+        .await
+        .expect("check");
+        println!("check with a mix line: {:?}", started.elapsed());
+        let mix = checked
+            .text
+            .lines()
+            .find(|l| l.starts_with("mix: "))
+            .unwrap_or_default();
+        assert!(
+            mix.contains(" with render loudness \"off\"")
+                && mix.contains("1 s +")
+                && mix.contains("; check {fix:\"auto\"} turns down 1 of 1 place"),
+            "{}",
+            checked.text
+        );
+        let fixed = Box::pin(svc.call(
+            ToolVerb::Check,
+            json!({ "project": room, "pixels": false, "fix": "auto", "rules": ["mix"] }),
+            caller.clone(),
+        ))
+        .await
+        .expect("check fix");
+        assert!(
+            fixed.text.contains(" in one edit (now rev ")
+                && fixed.text.contains(", mix at 1 s; each under fixed below")
+                && fixed.text.contains("  fixed mix 1 s (")
+                && fixed
+                    .text
+                    .lines()
+                    .any(|l| l.starts_with("mix fix: the limiter works at 1 -> ")),
+            "{}",
+            fixed.text
+        );
 
         // A library sound comes into the media library once, with its credit, and is reused: a
         // sound kino makes itself (footsteps) everywhere; a pack's sound when its download is kept

@@ -234,7 +234,7 @@ fn span_lufs(audio: &StereoAudio, from: f64, to: f64) -> Option<f64> {
 }
 
 /// The target "auto" means for this mix: the songs that play in it and the words spoken.
-fn auto_lead(library: &MediaLibrary, mixer: &AudioMixer, duration: f64) -> Lead {
+pub(crate) fn auto_lead(library: &MediaLibrary, mixer: &AudioMixer, duration: f64) -> Lead {
     let mut songs: Vec<(String, Song)> = Vec::new();
     let mut voice_seconds = 0.0;
     for track in mixer.tracks() {
@@ -278,6 +278,16 @@ fn auto_lead(library: &MediaLibrary, mixer: &AudioMixer, duration: f64) -> Lead 
     mix_lead(duration, &songs, voice_seconds)
 }
 
+/// The one master gain (dB) toward `target_lufs` for a mix at `integrated` LUFS with a true peak of
+/// `peak` dBTP: at most +20 dB and at most 6 dB of limiting past -1 dBTP; `held` when the peak
+/// stopped it short.
+pub(crate) fn gain_toward(target_lufs: f64, integrated: f64, peak: f64) -> (f64, bool) {
+    let wanted = target_lufs - integrated;
+    let headroom = TRUE_PEAK_TARGET_DBTP + MAX_LIMITING_DB - peak;
+    let gain_db = round1(wanted.min(MAX_GAIN_DB).min(headroom));
+    (gain_db, headroom < wanted.min(MAX_GAIN_DB))
+}
+
 /// Levels `mixer` for `choice`: measures the mix without the limiter, sets one master gain toward
 /// the target (at most +20 dB, and at most 6 dB of limiting past -1 dBTP), and turns the limiter
 /// back on. Returns the receipt's `loudness` facts, or `None` for off or a silent mix.
@@ -303,9 +313,8 @@ pub fn level_mix(
     let (integrated, peak) = (report.integrated_lufs?, report.true_peak_dbtp?);
     let wanted = lead.target_lufs - integrated;
     let headroom = TRUE_PEAK_TARGET_DBTP + MAX_LIMITING_DB - peak;
-    let gain_db = round1(wanted.min(MAX_GAIN_DB).min(headroom));
+    let (gain_db, held) = gain_toward(lead.target_lufs, integrated, peak);
     mixer.set_master_gain_db(gain_db);
-    let held = headroom < wanted.min(MAX_GAIN_DB);
     let mut facts = json!({
         "target": lead.target,
         "targetLufs": lead.target_lufs,

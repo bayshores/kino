@@ -789,6 +789,70 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
     let follow_anims = follow_dip(&layer_for_dip, &[(1.0, 1.5, 0.5)], 5.0).unwrap();
     assert!(!follow_anims.is_empty());
     let _ = (fade_length, apply_song_move_operation);
+
+    // The mix's limiter places (limiterPlaces): windows over the ceiling under 0.3 s apart are one
+    // place, at its loudest window, with the factor that clears it; "auto"'s gain shifts them.
+    use crate::peaks::{self, PeakWindow, RoomDip, RoomEntry};
+    let windows: Vec<PeakWindow> = [
+        (0.0, -6.0),
+        (0.1, 0.8),
+        (0.2, -0.4),
+        (0.3, -9.0),
+        (1.0, 2.0),
+    ]
+    .iter()
+    .map(|&(t, peak)| PeakWindow { t, peak, m: -20.0 })
+    .collect();
+    let places = peaks::limiter_places(&windows, peaks::LIMITER_CEILING_DB);
+    assert_eq!(places.len(), 2);
+    assert_eq!(
+        (places[0].at, places[0].from, places[0].to),
+        (0.1, 0.1, 0.3)
+    );
+    assert_eq!((places[0].over_db, places[0].factor), (2.3, 0.76));
+    assert_eq!(peaks::peak_over(&windows, 0.1, 0.3), Some(0.8));
+    assert_eq!(
+        peaks::shifted_limiter_summary(&windows, -3.0),
+        (1, Some((1.0, 0.5)))
+    );
+    assert_eq!(
+        (peaks::signed(0.0), peaks::signed(1.5)),
+        ("0".to_string(), "+1.5".to_string())
+    );
+    let mix = peaks::MixPeaks {
+        integrated_lufs: Some(-12.0),
+        true_peak_dbtp: Some(2.0),
+        limited_lufs: None,
+        places,
+        auto: None,
+        windows,
+    };
+    assert_eq!(
+        peaks::describe_mix_peaks(&mix, 1, "; all of them: look", "mix"),
+        "mix: -12 LUFS, true peak +2 dBTP with render loudness \"off\"; the limiter (ceiling -1.5 dBFS) works at 2 places, worst 1: 1 s +2 dBTP, 3.5 dB over x0.66 (xN: multiply the volumes playing there by N to clear it); all of them: look"
+    );
+    // place_sounds' receipt clause for one effect (roomLine).
+    let entry = RoomEntry {
+        layer: "sfx-hit-1".into(),
+        at: 0.5,
+        own_dbfs: Some(-1.0),
+        rest_dbfs: Some(-26.0),
+        over_db: Some(25.0),
+        factor: 0.91,
+        volume: 0.91,
+        dip: Some(RoomDip {
+            db: 8.0,
+            seconds: 0.2,
+            from: 0.4,
+            to: 0.6,
+            layers: vec!["Bed".into()],
+        }),
+        why: Some("alone it passes the ceiling".into()),
+    };
+    assert_eq!(
+        peaks::room_line(&entry),
+        "sfx-hit-1 -1 dBFS, +25 dB over the rest of the mix (-26 dBFS) at 0.5 s: Bed dips 8 dB for 0.2 s (0.4-0.6 s), x0.91 -> volume 0.91 (alone it passes the ceiling)"
+    );
 }
 
 // ============================================================================

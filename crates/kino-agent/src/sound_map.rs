@@ -707,7 +707,7 @@ fn measure(
 
 /// A copy of the scene where only the layers `keep` picks are heard: the others at volume 0 with
 /// their volume moves taken off.
-fn only(scene: &Scene, keep: impl Fn(&Layer) -> bool) -> Scene {
+pub(crate) fn only(scene: &Scene, keep: impl Fn(&Layer) -> bool) -> Scene {
     let mut copy = scene.clone();
     for layer in &mut copy.layers {
         if is_sound_layer(layer) && !keep(layer) {

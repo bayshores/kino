@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use kino_audio_plan::peaks;
 use kino_ops::{OperationContext, apply_operations};
 use kino_quality::{
     CheckContext, CheckOptions, CheckReport, CheckViewOptions, Finding, Severity, blocks_final,
@@ -607,6 +608,185 @@ pub(crate) fn dropped_lines(
         .collect()
 }
 
+/// The applied line (appliedLine): each fix's rule and layer, and the mix's places by second
+/// (each one's layers and factors are on its "fixed mix" line). A mix line that is not one place
+/// is not counted as a fix of its own.
+fn applied_line(fixed: &[String], rev: u64) -> String {
+    let is_place = |line: &str| {
+        line.strip_prefix("mix ")
+            .and_then(|rest| rest.split_once(" s ("))
+            .is_some_and(|(at, _)| {
+                !at.is_empty() && at.chars().all(|c| c.is_ascii_digit() || c == '.')
+            })
+    };
+    let places: Vec<&str> = fixed
+        .iter()
+        .filter(|line| is_place(line))
+        .filter_map(|line| line.split(' ').nth(1))
+        .collect();
+    let others: Vec<&str> = fixed
+        .iter()
+        .filter(|line| !line.starts_with("mix "))
+        .map(|line| line.split(':').next().unwrap_or_default())
+        .collect();
+    let count = places.len() + others.len();
+    let mut named: Vec<String> = others.iter().take(6).map(|s| s.to_string()).collect();
+    if others.len() > 6 {
+        named.push(format!("+{} more", others.len() - 6));
+    }
+    if !places.is_empty() {
+        let at: Vec<String> = places.iter().map(|at| format!("{at} s")).collect();
+        named.push(format!("mix at {}", at.join(", ")));
+    }
+    format!(
+        "applied {count} auto {} in one edit (now rev {rev}): {}; each under fixed below; history can undo it.",
+        if count == 1 { "fix" } else { "fixes" },
+        named.join(", ")
+    )
+}
+
+/// The checked scene, or the video's main scene on a whole check.
+fn checked_scene<'a>(doc: &'a Document, scene_id: Option<&str>) -> Option<&'a Scene> {
+    match scene_id {
+        Some(sid) => doc.scenes.iter().find(|scene| scene.id == sid),
+        None => check_facts::video_scene(doc),
+    }
+}
+
+/// The ids of `scene`'s layers that `after` holds changed (another fix of this check touched them).
+fn changed_layers(scene: &Scene, after: &Document) -> Vec<String> {
+    let Some(now) = after.scenes.iter().find(|item| item.id == scene.id) else {
+        return Vec::new();
+    };
+    scene
+        .layers
+        .iter()
+        .filter(|layer| {
+            now.layers
+                .iter()
+                .find(|item| item.id == layer.id)
+                .is_none_or(|item| item != *layer)
+        })
+        .map(|layer| layer.id.clone())
+        .collect()
+}
+
+/// The `applied.mix` line (describeMixFix): the mix before and after the fix's trims, with the
+/// one call that clears the places left. A place nothing changed at keeps the layers' own peaks
+/// measured before.
+fn mix_fix_line(
+    svc: &AgentService,
+    doc: &Document,
+    state: &kino_store::AgentState,
+    scene: &Scene,
+    before: &peaks::MixPeaks,
+    after: &peaks::MixPeaks,
+    trimmed: &[kino_audio_plan::music::PeakTrimPlaceSummary],
+) -> String {
+    let playing_key = |place: &peaks::LimiterPlace| -> Vec<(String, u64)> {
+        place
+            .playing
+            .iter()
+            .map(|clip| (clip.layer_id.clone(), clip.volume.to_bits()))
+            .collect()
+    };
+    let left: Vec<peaks::LimiterPlace> = after
+        .places
+        .iter()
+        .map(|place| {
+            let measured = before
+                .places
+                .iter()
+                .find(|item| item.at == place.at && playing_key(item) == playing_key(place));
+            match measured {
+                Some(old) => peaks::LimiterPlace {
+                    playing: old.playing.clone(),
+                    rest_dbfs: old.rest_dbfs.clone(),
+                    ..place.clone()
+                },
+                None => place.clone(),
+            }
+        })
+        .collect();
+    let rest_call = if left.is_empty() {
+        String::new()
+    } else {
+        let places: Vec<_> = left.iter().map(peaks::trim_place).collect();
+        let plan = kino_audio_plan::music::peak_trims(scene, &places);
+        let beds = crate::mix_peaks::bed_ids(svc, doc, state.brief.as_ref(), scene);
+        peaks::rest_call_for(
+            &left,
+            Some(&plan),
+            &scene.layers,
+            |layer| beds.contains(&layer.id),
+            scene.duration,
+        )
+    };
+    peaks::describe_mix_fix(before, after, trimmed, &rest_call)
+}
+
+/// The check's "mix:" line: where the mix passes the limiter, what check {fix:"auto"} would turn
+/// down (peak_trims planned on the places as measured; its own run measures each layer alone
+/// first, so it may pick fewer layers and other factors) and the one call for the rest.
+fn mix_line(
+    svc: &AgentService,
+    doc: &Document,
+    state: &kino_store::AgentState,
+    scene: &Scene,
+    mix: &peaks::MixPeaks,
+) -> String {
+    let mut tail = String::new();
+    if !mix.places.is_empty() && !mix.auto_clears() {
+        let places: Vec<_> = mix.places.iter().map(peaks::trim_place).collect();
+        let plan = kino_audio_plan::music::peak_trims(scene, &places);
+        let mut wholes: Vec<String> = Vec::new();
+        for layer in plan.trimmed.iter().flat_map(|place| &place.layers) {
+            let name: String = layer.name.chars().take(24).collect();
+            if layer.whole && !wholes.contains(&name) {
+                wholes.push(name);
+            }
+        }
+        let count = mix.places.len();
+        tail = format!(
+            "; check {{fix:\"auto\"}} turns down {} of {count} {}",
+            plan.trimmed.len(),
+            if count == 1 { "place" } else { "places" }
+        );
+        if !wholes.is_empty() {
+            let named: Vec<String> = wholes.iter().map(|name| format!("{name} whole")).collect();
+            tail.push_str(&format!(
+                " ({}: its dips would churn or meet a fade; the fix sizes it from each layer measured alone)",
+                named.join(", ")
+            ));
+        }
+        // The places the fix leaves (a line keep_line leveled, a fade): the one call that clears
+        // the worst of them.
+        let rest: Vec<peaks::LimiterPlace> = mix
+            .places
+            .iter()
+            .filter(|place| !plan.trimmed.iter().any(|done| done.at == place.at))
+            .cloned()
+            .collect();
+        let beds = crate::mix_peaks::bed_ids(svc, doc, state.brief.as_ref(), scene);
+        let rest = peaks::rest_call_for(
+            &rest,
+            None,
+            &scene.layers,
+            |layer| beds.contains(&layer.id),
+            scene.duration,
+        );
+        if !rest.is_empty() {
+            tail.push_str(&format!("; the rest: {rest}"));
+        }
+    }
+    peaks::describe_mix_peaks(
+        mix,
+        3,
+        "; all of them: look {mode:\"motion\", ref:\"sound\"}",
+        "mix",
+    ) + &tail
+}
+
 /// One group of fix lines: its (rule, reason) key (None for a line kept as it is), its refs, and
 /// the first line.
 type FixGroup = (Option<(String, String)>, Vec<String>, String);
@@ -1098,6 +1278,11 @@ pub async fn handle_check(
     let mut applied_fixes = 0usize;
     let mut fixed: Vec<String> = Vec::new();
     let mut not_applied: Vec<String> = Vec::new();
+    // The mix before check {fix:"auto"} turned its limiter places down, what it turned down, and
+    // the line on the places before and after.
+    let mut mix_before: Option<Arc<peaks::MixPeaks>> = None;
+    let mut mix_trimmed: Option<Vec<kino_audio_plan::music::PeakTrimPlaceSummary>> = None;
+    let mut applied_mix: Option<String> = None;
     if auto_fix {
         let scene_ids: Vec<String> = reports.iter().map(|r| r.scene_id.clone()).collect();
         let trial = trial_fixes(&doc, &scene_ids, options.sample_fps, &fonts, &facts, &[]);
@@ -1109,19 +1294,80 @@ pub async fn handle_check(
             Some(id) => ref_name(id, &codes),
             None => ref_name(&scene_of, &codes),
         };
-        not_applied = group_fix_lines(&dropped_lines(&trial.dropped, name_of), 4);
-        if trial.kept_ops > 0 {
-            applied_fixes = trial.kept_ops;
-            fixed = trial
-                .kept
-                .iter()
-                .map(|(rule, id)| format!("{rule} {}", name_of(id.as_deref())))
-                .collect();
+        let mut dropped = dropped_lines(&trial.dropped, name_of);
+        fixed = trial
+            .kept
+            .iter()
+            .map(|(rule, id)| format!("{rule} {}", name_of(id.as_deref())))
+            .collect();
+        let mut fixed_doc = trial.document;
+        let mut fix_ops = trial.kept_ops;
+        // The mix's limiter places (the "mix:" line): each place's xN on the layers playing there,
+        // over its span (peak_trims). Layers another fix of this check changes wait for the next
+        // one; rules limits it too (only without rules or with "mix" among them).
+        let mix_rule = rule_filter
+            .as_ref()
+            .is_none_or(|rules| rules.iter().any(|rule| rule == "mix"));
+        let mix_scene = if listen && mix_rule {
+            checked_scene(&doc, target_scene_id.as_deref()).cloned()
+        } else {
+            None
+        };
+        if let Some(scene) = &mix_scene {
+            mix_before = crate::mix_peaks::mix_peaks_of(svc, scene, true).await;
+        }
+        if let (Some(scene), Some(before)) = (&mix_scene, mix_before.as_deref())
+            && !before.places.is_empty()
+        {
+            if before.auto_clears() {
+                dropped.push(format!(
+                    "mix: loudness \"auto\" (the render default) adds {} dB first, so the limiter never works; the xN on the \"mix:\" line are for loudness \"off\"",
+                    before.auto.as_ref().map_or(0.0, |auto| auto.gain_db)
+                ));
+            } else {
+                let places: Vec<_> = before.places.iter().map(peaks::trim_place).collect();
+                let trim = kino_audio_plan::music::peak_trims(scene, &places);
+                let touched = changed_layers(scene, &fixed_doc);
+                let on_touched = trim.ops.iter().any(|op| {
+                    op.get("layerId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| touched.iter().any(|t| t == id))
+                });
+                if on_touched {
+                    dropped.push("mix: another fix changes those layers; check {fix:\"auto\"} again turns the peaks down".to_string());
+                } else if !trim.ops.is_empty() {
+                    let ops: Vec<Value> = trim
+                        .ops
+                        .iter()
+                        .map(|op| canonical_fix_op(op, &scene.id))
+                        .collect();
+                    match apply_operations(&fixed_doc, &ops, &OperationContext::default()) {
+                        Ok(applied) => {
+                            fixed_doc = applied.document;
+                            fix_ops += trim.ops.len();
+                            fixed.extend(trim.fixed.iter().cloned());
+                            mix_trimmed = Some(trim.trimmed.clone());
+                        }
+                        Err(err) => dropped.push(format!(
+                            "mix: refused ({})",
+                            err.to_string().chars().take(120).collect::<String>()
+                        )),
+                    }
+                }
+                dropped.extend(trim.dropped.iter().cloned());
+            }
+        }
+        not_applied = group_fix_lines(&dropped, 4);
+        if fix_ops == 0 {
+            fixed.clear();
+        }
+        if fix_ops > 0 {
+            applied_fixes = fix_ops;
             let updated = svc
                 .store()
                 .update_project(
                     &project_id,
-                    trial.document,
+                    fixed_doc,
                     rev,
                     UpdateProjectOptions::with_ops_merge(),
                 )
@@ -1164,6 +1410,19 @@ pub async fn handle_check(
                 for report in &reports {
                     svc.keep_full_check(&project_id, rev, options.sample_fps, &facts, report);
                 }
+            }
+            // The mix measured again: the places before and after, and the one call that clears
+            // the places left (another check {fix:"auto"}, or one edit).
+            let after_scene = mix_scene
+                .as_ref()
+                .and_then(|scene| doc.scenes.iter().find(|item| item.id == scene.id));
+            if let (Some(trimmed), Some(before), Some(scene)) =
+                (&mix_trimmed, mix_before.as_deref(), after_scene)
+                && let Some(after) = crate::mix_peaks::mix_peaks_of(svc, scene, false).await
+            {
+                applied_mix = Some(mix_fix_line(
+                    svc, &doc, &state, scene, before, &after, trimmed,
+                ));
             }
         }
     }
@@ -1251,17 +1510,11 @@ pub async fn handle_check(
         lines.push(if fixed.is_empty() {
             "No auto fixes to apply.".to_string()
         } else {
-            let count = fixed.len();
-            let mut named: Vec<String> = fixed.iter().take(6).cloned().collect();
-            if count > 6 {
-                named.push(format!("+{} more", count - 6));
-            }
-            format!(
-                "applied {count} auto {} in one edit (now rev {rev}): {}; each under fixed below; history can undo it.",
-                if count == 1 { "fix" } else { "fixes" },
-                named.join(", ")
-            )
+            applied_line(&fixed, rev)
         });
+        if let Some(line) = &applied_mix {
+            lines.push(line.clone());
+        }
         // Why an auto fix was not applied explains the finding still open, so it stays under
         // the applied line; the fixed lines go to the tail.
         for line in &not_applied {
@@ -1367,6 +1620,13 @@ pub async fn handle_check(
     };
     if let Some(scene) = returns_scene {
         lines.push(crate::returns::scene_returns_line(scene, &doc.scenes));
+    }
+    // Where the mix passes the limiter, measured without a render: a fact line when the scene has
+    // sound.
+    if let Some(scene) = returns_scene.filter(|_| listen)
+        && let Some(mix) = crate::mix_peaks::mix_peaks_of(svc, scene, false).await
+    {
+        lines.push(mix_line(svc, &doc, &state, scene, &mix));
     }
     let mut notes: Vec<&String> = Vec::new();
     for note in reports.iter().flat_map(|r| r.notes.iter()) {
