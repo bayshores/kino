@@ -46,9 +46,9 @@ pub use techniques::{
 };
 pub use types::{
     AskItem, AudioLevelsData, AudioLoudnessData, AutoFixSuggestion, BurnedTextData, CheckContext,
-    CheckOptions, CheckReport, ClipLineSpec, DeckCard, DeckSpec, DoodleFrom, DrawnInfo, FadeChange,
-    Finding, FixSpec, FontFacts, HeardChange, HouseMemoryEntry, HouseMoment, ItemSamples,
-    ItemShadow, ItemSource, ItemStroke, LengthSpec, MediaHolds, MediaSize, PeopleData,
+    CheckOptions, CheckReport, ClipLineSpec, DeckCard, DeckSetPiece, DeckSpec, DoodleFrom,
+    DrawnInfo, FadeChange, Finding, FixSpec, FontFacts, HeardChange, HouseMemoryEntry, HouseMoment,
+    ItemSamples, ItemShadow, ItemSource, ItemStroke, LengthSpec, MediaHolds, MediaSize, PeopleData,
     PeopleSample, PersistentRefText, QualityError, Rect, ReferenceFingerprint, ReferenceHeard,
     ReferenceSpec, SampleRun, SceneMeta, ScriptIssue, SeenRefMoment, Severity, SeverityCounts,
     SignatureRange, SongBandHits, SongChange, SourceShotSpan, SpeechEntry, StyleAccentSpec,

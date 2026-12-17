@@ -105,6 +105,11 @@ fn made_of(name: &str) -> Option<&'static MadeText> {
     MADE_TEXT.iter().find(|card| card.name == name)
 }
 
+/// A made card's line (engine/deck.js madeCardOf(name).line), or None for another card.
+pub(crate) fn made_line(name: &str) -> Option<&'static str> {
+    made_of(name).map(|card| card.line)
+}
+
 /// The moves a deck may hold (deck.mjs loadMoves: deal !== false).
 fn dealt_move(name: &str) -> Option<&'static Sheet> {
     SHEETS.iter().find(|sheet| sheet.deal && sheet.name == name)

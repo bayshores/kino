@@ -636,6 +636,15 @@ pub struct Finding {
     pub internal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<String>,
+    /// deck_unused: the deck's cards the scene leaves unused, named in check's advice line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unused: Vec<String>,
+    /// unchosen_font: the kinds of face the brief's words point to, best first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<String>,
+    /// unchosen_font: one named face per kind, as (family, kind).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offers: Vec<(String, String)>,
 }
 
 impl Finding {
@@ -661,6 +670,9 @@ impl Finding {
             native: false,
             internal: false,
             part: None,
+            unused: Vec::new(),
+            kinds: Vec::new(),
+            offers: Vec::new(),
         }
     }
 
@@ -906,6 +918,24 @@ pub struct DeckCard {
     pub name: Option<String>,
     #[serde(default)]
     pub swapped: bool,
+    /// The card's group: transition, camera, type, texture, or made.
+    #[serde(default)]
+    pub group: Option<String>,
+    /// Why it was dealt: deal, spec, signature, seen, fact, swap.
+    #[serde(default)]
+    pub why: Option<String>,
+    /// A made card's line (what it is), filled by the caller: deck_unused's fix names it.
+    #[serde(default)]
+    pub line: Option<String>,
+}
+
+/// The deck's set piece: a move or technique by name, with the tags that show it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeckSetPiece {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// Project creative deck (`ctx.deck`).
@@ -913,9 +943,14 @@ pub struct DeckCard {
 #[serde(rename_all = "camelCase")]
 pub struct DeckSpec {
     #[serde(default)]
+    pub seed: Option<Value>,
+    #[serde(default)]
     pub cards: Vec<DeckCard>,
     #[serde(default)]
-    pub set_piece: Option<DeckCard>,
+    pub set_piece: Option<DeckSetPiece>,
+    /// The made cards and moves the scene holds (engine/deck.js madeNamesIn), filled per scene.
+    #[serde(default)]
+    pub moves_used: Vec<String>,
 }
 
 /// Natural pixel dimensions of an imported media file.

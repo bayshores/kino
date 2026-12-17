@@ -23,9 +23,10 @@ use crate::signatures::{
 };
 use crate::techniques::{TECHNIQUES, technique_counts, techniques_line, techniques_used};
 use crate::types::{
-    AskItem, AudioLevelsData, CheckContext, CheckOptions, ClipLineSpec, Finding, FixSpec,
-    HouseMemoryEntry, HouseMoment, MediaSize, QualityError, ReferenceFingerprint, ReferenceSpec,
-    ScriptIssue, SeenRefMoment, Severity, SpeechEntry, StyleContext, StyleLine, StyleSpineBeat,
+    AskItem, AudioLevelsData, CheckContext, CheckOptions, ClipLineSpec, DeckCard, DeckSpec,
+    Finding, FixSpec, HouseMemoryEntry, HouseMoment, MediaSize, QualityError, ReferenceFingerprint,
+    ReferenceSpec, ScriptIssue, SeenRefMoment, Severity, SpeechEntry, StyleContext, StyleLine,
+    StyleSpineBeat,
 };
 use crate::waivers::{stale_waivers, waiver_for};
 
@@ -1097,6 +1098,73 @@ fn default_font_fix_points_at_the_first_moment_labeled_type() {
             .unwrap()
             .findings
             .is_empty()
+    );
+}
+
+#[test]
+fn unchosen_font_offers_faces_for_the_briefs_words_and_deck_unused_names_its_cards() {
+    use crate::rules::typography::{tone_classes, type_offers};
+    // typeClasses.js: "bold hype trailer" points to condensed, heavy, extended; no word, neutral.
+    assert_eq!(
+        tone_classes(&["a bold hype trailer"]),
+        ["condensed", "heavy", "extended"]
+    );
+    assert_eq!(tone_classes(&[]), ["grotesk", "editorial-serif", "mono"]);
+    let kinds = tone_classes(&["calm and minimal"]);
+    assert_eq!(
+        type_offers(&kinds, &["Apfel Grotezk".to_string()]),
+        [
+            ("Ronzino".to_string(), "grotesk".to_string()),
+            ("Ribes".to_string(), "geometric".to_string()),
+            ("Mazius Display".to_string(), "editorial-serif".to_string())
+        ]
+    );
+    let (mut doc, mut scene) = make_doc_and_scene(10.0);
+    let mut title = make_text_layer("title", "Night drive", 200.0, 300.0, 96.0, 0.0, 10.0, 10.0);
+    title.font_family = "Inter".to_string();
+    scene.layers = vec![title];
+    doc.scenes = vec![scene.clone()];
+    let mut ctx = CheckContext::new();
+    ctx.deck = Some(DeckSpec {
+        seed: Some(json!(42)),
+        cards: ["match_cut", "whip_pan"]
+            .iter()
+            .map(|tag| DeckCard {
+                tag: tag.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    });
+    let opts = CheckOptions {
+        codes: Some(vec!["unchosen_font".to_string(), "deck_unused".to_string()]),
+        ..CheckOptions::data_only()
+    };
+    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    let font = rep
+        .findings
+        .iter()
+        .find(|f| f.rule == "unchosen_font")
+        .unwrap();
+    assert!(
+        font.message.ends_with(
+            "faces to try: Apfel Grotezk (grotesk), Mazius Display (editorial-serif), Departure Mono (mono)."
+        ),
+        "{}",
+        font.message
+    );
+    assert_eq!(font.kinds, ["grotesk", "editorial-serif", "mono"]);
+    let deck = rep
+        .findings
+        .iter()
+        .find(|f| f.rule == "deck_unused")
+        .unwrap();
+    assert_eq!(deck.unused, ["match_cut", "whip_pan"]);
+    assert!(
+        deck.message
+            .ends_with("leaves match_cut, whip_pan of the deck (seed 42) unused, so it drifts back to the default edit."),
+        "{}",
+        deck.message
     );
 }
 

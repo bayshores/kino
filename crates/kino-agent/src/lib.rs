@@ -7186,6 +7186,50 @@ done
         let one = check(json!({ "project": pid, "scene": scene, "pixels": false })).await;
         assert!(one.contains("\nnote: linear_motion is waived 6 times here: likely a kino false positive, not taste."), "{one}");
         assert!(!one.contains("a final render also needs"), "{one}");
+        // A dealt deck the video leaves unused and a title in a default sans: the advice names
+        // the cards and the faces to try, and one line gives the first card's call.
+        let mut doc = create_document();
+        doc.scenes[0].duration = 10.0;
+        let mut title = kino_schema::create_layer(kino_schema::LayerType::Text);
+        title.name = "Title".to_string();
+        title.text = "Night drive".to_string();
+        title.font_family = "Inter".to_string();
+        title.font_size = 140.0;
+        doc.scenes[0].layers.push(title);
+        let created = svc.store().create_project(doc, None).await.expect("create");
+        let pid = created.document.id;
+        svc.agent_state()
+            .update(&pid, |state| {
+                state.deck = Some(
+                    json!({ "seed": 7, "cards": [{ "tag": "match_cut" }, { "tag": "whip_pan" }] }),
+                );
+            })
+            .await
+            .expect("deck");
+        let text = check(json!({ "project": pid, "pixels": false })).await;
+        assert!(
+            text.contains("deck_unused (unused cards: match_cut, whip_pan)"),
+            "{text}"
+        );
+        assert!(text.contains("unchosen_font (Inter on display text; try Apfel Grotezk (grotesk), Mazius Display (editorial-serif), Departure Mono (mono); library {topic:\"fonts\", search:\"grotesk\"} lists more)"), "{text}");
+        assert!(
+            text.contains("\ndeck unused: match_cut, whip_pan; first: "),
+            "{text}"
+        );
+        // Tried fixes left out group by rule and reason (groupFixLines).
+        let dropped = [
+            "pure_frame s1: it did not clear the finding",
+            "pure_frame s2: it did not clear the finding",
+            "text_contrast L1: refused (no layer)",
+        ]
+        .map(String::from);
+        assert_eq!(
+            crate::check::group_fix_lines(&dropped, 4),
+            [
+                "pure_frame s1, s2: it did not clear the finding",
+                "text_contrast L1: refused (no layer)"
+            ]
+        );
     }
 
     #[tokio::test]

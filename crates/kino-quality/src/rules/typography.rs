@@ -1138,7 +1138,29 @@ pub fn unchosen_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
             && !chosen.contains(family)
             && view.drawn_size(item) >= 0.06 * shorter
     });
-    groups.into_iter().map(|(_, items)| {
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    // The brief's words (not its "never" line) and the style spec's type, quote and idea.
+    let mut words: Vec<&str> = ctx
+        .asks
+        .iter()
+        .filter(|ask| ask.field != "never")
+        .map(|ask| ask.text.as_str())
+        .collect();
+    if let Some(style) = ctx.style.as_ref() {
+        words.extend(
+            [&style.r#type, &style.quote, &style.idea]
+                .into_iter()
+                .flatten()
+                .map(String::as_str),
+        );
+    }
+    let kinds = tone_classes(&words);
+    groups.into_iter().map(|(family, items)| {
+            let mut avoid = vec![family];
+            avoid.extend(DEFAULT_FONTS.iter().map(|f| f.to_string()));
+            let offers = type_offers(&kinds, &avoid);
             let name = items[0].font_family.as_deref().unwrap_or("Inter");
             let list = items
                 .iter()
@@ -1147,19 +1169,193 @@ pub fn unchosen_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 .collect::<Vec<_>>()
                 .join(", ");
             let verb = if items.len() == 1 { "is" } else { "are" };
-            Finding::new(
+            let faces = offers
+                .iter()
+                .map(|(family, kind)| format!("{family} ({kind})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let first = offers.first().map(|(family, _)| family.as_str()).unwrap_or("");
+            let mut finding = Finding::new(
                 "unchosen_font",
                 Severity::Info,
-                format!("{list} {verb} set in {name}, a default sans nothing in the brief chose."),
+                format!("{list} {verb} set in {name}, a default sans nothing in the brief chose. For this brief's words, faces to try: {faces}."),
             )
             .with_item(&items[0].id)
             .with_items(items.iter().map(|i| i.id.clone()).collect())
             .with_measured(name, "a chosen face")
-            .with_fix(FixSpec::hint(
-                "Try an intentional display typeface (e.g. Syne, Instrument Serif, or Space Grotesk), or keep it if intentional.",
-            ))
+            .with_fix(FixSpec::hint(format!(
+                "set_font {{layerIds, family:\"{first}\"}}; library {{topic:\"fonts\", search:\"{}\"}} lists more of that kind. Keep {name} if it is the right call: this is advice, not a gate.",
+                kinds.first().map(String::as_str).unwrap_or("")
+            )));
+            finding.kinds = kinds.clone();
+            finding.offers = offers;
+            finding
         })
         .collect()
+}
+
+// Which kinds of face fit the words a brief uses, and a few named faces of each kind to try
+// (engine/quality/typeClasses.js). Brief word -> the kinds of face that usually carry it, best first.
+const TONES: [(&str, [&str; 3]); 10] = [
+    (
+        r"(?i)\b(luxur\w*|elegan\w*|fashion\w*|editorial|magazine|refined|premium|upscale|couture|boutique|poetic|literary|wedding|gallery|museum|art(?:ist|isan)?)\b",
+        ["editorial-serif", "grotesk", "caps"],
+    ),
+    (
+        r"(?i)\b(tech\w*|cyber\w*|futur\w*|sci-?fi|game|gaming|arcade|terminal|code|coding|developer|dev|hacker|software|api|data|ai)\b",
+        ["mono", "techno", "pixel"],
+    ),
+    (
+        r"(?i)\b(retro|8-?bit|pixel\w*|vhs|synth\w*|vaporwave)\b",
+        ["pixel", "mono", "techno"],
+    ),
+    (
+        r"(?i)\b(play\w*|fun|kids?|child\w*|friendly|bubbly|cute|cheerful|candy)\b",
+        ["rounded", "quirky", "geometric"],
+    ),
+    (
+        r"(?i)\b(bold|loud|hype|sports?|athlet\w*|energ\w*|aggressive|streetwear|fast|racing|trailer|impact|punchy|intense)\b",
+        ["condensed", "heavy", "extended"],
+    ),
+    (
+        r"(?i)\b(vintage|classic|heritage|book\w*|novel|history|historic\w*|traditional|newspaper|journal\w*)\b",
+        ["editorial-serif", "serif", "slab"],
+    ),
+    (
+        r"(?i)\b(dark|metal|goth\w*|medieval|horror|gritty|dread|occult|ritual)\b",
+        ["blackletter", "display", "heavy"],
+    ),
+    (
+        r"(?i)\b(punk|raw|brutal\w*|underground|zine|diy|rebel\w*|chaotic|weird|strange|experimental|avant-?garde)\b",
+        ["quirky", "grotesk", "heavy"],
+    ),
+    (
+        r"(?i)\b(minimal\w*|clean|calm|quiet|modern|simple|swiss|corporate|trust\w*|serious)\b",
+        ["grotesk", "geometric", "editorial-serif"],
+    ),
+    (
+        r"(?i)\b(warm|organic|natural|handmade|craft\w*|cozy|personal|human|food|coffee)\b",
+        ["quirky", "editorial-serif", "rounded"],
+    ),
+];
+
+/// With no tone word at all: three different voices, so the offer is a real choice.
+const NEUTRAL: [&str; 3] = ["grotesk", "editorial-serif", "mono"];
+
+/// Faces of each kind, the foundry ones first (CLASS_OFFERS).
+const CLASS_OFFERS: [(&str, &[&str]); 16] = [
+    (
+        "editorial-serif",
+        &[
+            "Mazius Display",
+            "Ortica",
+            "Instrument Serif",
+            "Fraunces",
+            "Newsreader",
+        ],
+    ),
+    (
+        "serif",
+        &["Sneaky Times", "Newsreader", "Libre Caslon Text"],
+    ),
+    (
+        "grotesk",
+        &[
+            "Apfel Grotezk",
+            "Ronzino",
+            "Schibsted Grotesk",
+            "Space Grotesk",
+        ],
+    ),
+    ("geometric", &["Ribes", "Jost", "Urbanist"]),
+    (
+        "condensed",
+        &[
+            "Commune Nuit Debout",
+            "Aujournuit Condensed",
+            "Bebas Neue",
+            "Big Shoulders Display",
+        ],
+    ),
+    ("heavy", &["Typefesse", "Trickster", "Archivo Black"]),
+    (
+        "extended",
+        &["Mattone", "Sporting Grotesque", "Syncopate", "Unbounded"],
+    ),
+    (
+        "mono",
+        &[
+            "Departure Mono",
+            "Commit Mono",
+            "Necto Mono",
+            "JetBrains Mono",
+        ],
+    ),
+    ("pixel", &["Borges Pixel", "Departure Mono", "Silkscreen"]),
+    ("techno", &["Lment", "Oxanium", "Chakra Petch"]),
+    ("blackletter", &["Pirata One", "UnifrakturCook"]),
+    ("rounded", &["Nunito", "Fredoka", "Quicksand"]),
+    ("quirky", &["Format 1452", "Runic Sans", "Apfel Grotezk"]),
+    ("display", &["Daubenton", "Halibut", "Coconat"]),
+    ("slab", &["Boeticher", "Zilla Slab", "Roboto Slab"]),
+    ("caps", &["Daubenton", "Boeticher"]),
+];
+
+/// The kinds of face a brief's words point to, best first, always 3 (toneClasses).
+pub fn tone_classes(texts: &[&str]) -> Vec<String> {
+    static PATTERNS: OnceLock<Vec<regex::Regex>> = OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        TONES
+            .iter()
+            .filter_map(|(pattern, _)| regex::Regex::new(pattern).ok())
+            .collect()
+    });
+    let text = texts.join("\n");
+    let mut scores: Vec<(&str, usize)> = Vec::new();
+    for (pattern, (_, classes)) in patterns.iter().zip(TONES.iter()) {
+        let hits = pattern.find_iter(&text).count();
+        if hits == 0 {
+            continue;
+        }
+        for (position, kind) in classes.iter().enumerate() {
+            match scores.iter_mut().find(|(seen, _)| seen == kind) {
+                Some(entry) => entry.1 += hits * (3 - position),
+                None => scores.push((kind, hits * (3 - position))),
+            }
+        }
+    }
+    scores.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+    let mut kinds: Vec<String> = Vec::new();
+    for kind in scores.iter().map(|(kind, _)| *kind).chain(NEUTRAL) {
+        if !kinds.iter().any(|seen| seen == kind) {
+            kinds.push(kind.to_string());
+        }
+    }
+    kinds.truncate(3);
+    kinds
+}
+
+/// One named face per kind, never one the text already uses: (family, kind), in the kinds' order
+/// (typeOffers).
+pub fn type_offers(kinds: &[String], avoid: &[String]) -> Vec<(String, String)> {
+    let mut skip: Vec<String> = avoid.iter().map(|name| name.to_lowercase()).collect();
+    let mut offers = Vec::new();
+    for kind in kinds {
+        let faces = CLASS_OFFERS
+            .iter()
+            .find(|(name, _)| name == kind)
+            .map(|(_, faces)| *faces)
+            .unwrap_or(&[]);
+        let Some(family) = faces
+            .iter()
+            .find(|name| !skip.contains(&name.to_lowercase()))
+        else {
+            continue;
+        };
+        skip.push(family.to_lowercase());
+        offers.push((family.to_string(), kind.clone()));
+    }
+    offers
 }
 
 fn hsl_of(color: &str) -> Option<(f64, f64, f64)> {

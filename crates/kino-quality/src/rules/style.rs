@@ -636,7 +636,40 @@ pub fn check_style_wanted(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
     out
 }
 
-/// `deck_unused`: in >=8s video, at least half of the project's creative deck is used.
+/// The deck's cards and set piece as used and unused by the scene (engine/deck.js deckUse over
+/// deckInPlay): when the references or the picked idea's signature already name the type, a type
+/// card that was only drawn is left out. A made card counts when the scene holds it; the set piece
+/// when one of its tags shows or the scene holds it. check's made line counts the same cards.
+pub fn deck_use(
+    deck: &crate::types::DeckSpec,
+    style: Option<&crate::types::StyleContext>,
+    shown: impl Fn(&str) -> bool,
+) -> (Vec<String>, Vec<String>) {
+    let type_set = style.is_some_and(|style| {
+        style.backed.iter().any(|tag| {
+            crate::techniques::technique_of(tag).is_some_and(|entry| entry.group == "type")
+        })
+    });
+    let (mut on, mut off) = (Vec::new(), Vec::new());
+    for card in &deck.cards {
+        let group = card.group.as_deref().unwrap_or("");
+        let why = card.why.as_deref().unwrap_or("");
+        if type_set && group == "type" && why != "spec" && why != "signature" {
+            continue;
+        }
+        let hit = shown(&card.tag) || (group == "made" && deck.moves_used.contains(&card.tag));
+        if hit { &mut on } else { &mut off }.push(card.tag.clone());
+    }
+    if let Some(piece) = &deck.set_piece {
+        let hit = piece.tags.iter().any(|tag| shown(tag)) || deck.moves_used.contains(&piece.name);
+        if hit { &mut on } else { &mut off }.push(piece.name.clone());
+    }
+    (on, off)
+}
+
+/// `deck_unused`: the project's deck (notes deck) mostly unused: a video of 8 s or more shows
+/// fewer than half of its cards (`deckUnused`). The unused cards ride on the finding, so check's
+/// advice line names them and a call for the first.
 pub fn check_deck_unused(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if view.duration < 8.0 {
         return Vec::new();
@@ -644,35 +677,59 @@ pub fn check_deck_unused(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
     let Some(deck) = ctx.deck.as_ref() else {
         return Vec::new();
     };
-    let active: Vec<&str> = deck
-        .cards
-        .iter()
-        .filter(|c| !c.swapped)
-        .map(|c| c.tag.as_str())
-        .collect();
-    if active.is_empty() {
+    let counts = techniques_used(view);
+    let (used, unused) = deck_use(deck, ctx.style.as_ref(), |tag| {
+        counts.get(tag).is_some_and(|list| !list.is_empty())
+    });
+    let total = used.len() + unused.len();
+    if total == 0 || used.len() * 2 >= total {
         return Vec::new();
     }
-    let used = techniques_used(view);
-    let hit = active.iter().filter(|&&tag| used.contains_key(tag)).count();
-    if hit * 2 < active.len() {
-        return vec![
-            Finding::new(
-                "deck_unused",
-                Severity::Info,
-                format!(
-                    "Only {} of {} active deck techniques appear in the edit.",
-                    hit,
-                    active.len()
-                ),
-            )
-            .with_measured(format!("{}/{}", hit, active.len()), ">= 50%")
-            .with_fix(FixSpec::hint(
-                "Use more of the selected creative deck cards or swap out unused ones.",
-            )),
-        ];
-    }
-    Vec::new()
+    let seed = match &deck.seed {
+        Some(serde_json::Value::String(text)) => text.clone(),
+        Some(value) if !value.is_null() => value.to_string(),
+        _ => "undefined".to_string(),
+    };
+    let named = if used.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", used.join(", "))
+    };
+    let build: Vec<String> = unused
+        .iter()
+        .take(2)
+        .map(|tag| match crate::techniques::technique_of(tag) {
+            Some(entry) => format!("{tag} ({})", entry.fits),
+            None => match deck
+                .cards
+                .iter()
+                .find(|card| card.tag == *tag)
+                .and_then(|card| card.line.as_deref())
+            {
+                Some(line) => format!("{tag} ({line})"),
+                None => tag.clone(),
+            },
+        })
+        .collect();
+    let mut finding = Finding::new(
+        "deck_unused",
+        Severity::Info,
+        format!(
+            "{} leaves {} of the deck (seed {seed}) unused, so it drifts back to the default edit.",
+            view.scene_name,
+            unused.join(", ")
+        ),
+    )
+    .with_measured(
+        format!("{} of {total} cards used{named}", used.len()),
+        format!("at least {} of the deck's {total}", total.div_ceil(2)),
+    )
+    .with_fix(FixSpec::hint(format!(
+        "Build {}, or swap a card that does not fit: notes {{action:\"deck\", swap:{{out, in, why}}}}.",
+        build.join(" and ")
+    )));
+    finding.unused = unused;
+    vec![finding]
 }
 
 /// `busy_edit`: <=3 designed devices, designed moves on <=40% of 5+ shots, <=2 text looks.

@@ -317,8 +317,11 @@ fn triage<'a, 'b>(shown: &[&'b Entry<'a>], limit: usize) -> (Vec<&'b Entry<'a>>,
     )
 }
 
+/// At most this many unused deck cards are named in the advice line (SHOWN_CARDS).
+const SHOWN_CARDS: usize = 6;
+
 /// Advice (info findings) in one line, "busy_edit x2, pacing_jump" (checks.mjs adviceLine); a
-/// missing reference kind names its place.
+/// missing reference kind names its place, a default sans the faces to try, deck_unused its cards.
 fn advice_line(entries: &[Entry<'_>]) -> String {
     let mut rows: Vec<(&str, Vec<&Finding>)> = Vec::new();
     for entry in entries
@@ -360,6 +363,40 @@ fn advice_line(entries: &[Entry<'_>]) -> String {
                     .collect();
                 if !places.is_empty() {
                     detail = format!(" ({})", places.join("; "));
+                }
+            }
+            // A default sans nothing chose: the face, and 3 faces by kind that fit the brief's
+            // words, in the line itself.
+            if *rule == "unchosen_font" {
+                let first = found[0];
+                if !first.offers.is_empty() {
+                    let offers: Vec<String> = first
+                        .offers
+                        .iter()
+                        .map(|(family, kind)| format!("{family} ({kind})"))
+                        .collect();
+                    detail = format!(
+                        " ({} on display text; try {}; library {{topic:\"fonts\", search:\"{}\"}} lists more)",
+                        first.measured.as_deref().unwrap_or("undefined"),
+                        offers.join(", "),
+                        first.kinds.first().map(String::as_str).unwrap_or("grotesk")
+                    );
+                }
+            }
+            // The deck cards the video leaves unused.
+            if *rule == "deck_unused" {
+                let mut cards: Vec<&str> = Vec::new();
+                for card in found.iter().flat_map(|f| f.unused.iter()) {
+                    if !cards.contains(&card.as_str()) {
+                        cards.push(card);
+                    }
+                }
+                if !cards.is_empty() {
+                    detail = format!(
+                        " (unused cards: {}{})",
+                        cards[..cards.len().min(SHOWN_CARDS)].join(", "),
+                        if cards.len() > SHOWN_CARDS { ", …" } else { "" }
+                    );
                 }
             }
             format!("{rule}{count}{detail}")
@@ -479,6 +516,10 @@ pub(crate) fn run_reports(
         .into_iter()
         .map(|scene| {
             facts.apply(&mut ctx, &scene.id);
+            // The made cards and moves the scene holds: deck_unused counts them as used.
+            if let Some(deck) = ctx.deck.as_mut() {
+                deck.moves_used = crate::board_pace::edit_uses(Some(scene), None);
+            }
             check_scene(doc, scene, options, &ctx)
                 .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))
         })
@@ -525,8 +566,107 @@ pub(crate) struct FixTrial {
     pub document: Document,
     pub kept_ops: usize,
     pub kept: Vec<(String, Option<String>)>,
+    /// Each fix tried and left out: its rule and thing, and why (check's "not applied" lines).
+    pub dropped: Vec<(String, Option<String>, DropWhy)>,
     /// The last scene's data check of `document` as it ends.
     pub report: Option<CheckReport>,
+}
+
+/// Why a tried fix was left out (service-check.mjs autoFix's dropped lines).
+pub(crate) enum DropWhy {
+    /// The edit refused its ops, with the refusal.
+    Refused(String),
+    /// Its own finding was still there after it.
+    NotCleared,
+    /// It brought a new finding as bad or worse: that finding's rule and thing.
+    WouldAdd(String, Option<String>),
+}
+
+/// The "not applied" lines of `dropped`, named as the agent names things (each `rule ref: why`).
+pub(crate) fn dropped_lines(
+    dropped: &[(String, Option<String>, DropWhy)],
+    name_of: impl Fn(Option<&str>) -> String,
+) -> Vec<String> {
+    dropped
+        .iter()
+        .map(|(rule, id, why)| {
+            let reason = match why {
+                DropWhy::Refused(message) => {
+                    format!(
+                        "refused ({})",
+                        message.chars().take(120).collect::<String>()
+                    )
+                }
+                DropWhy::NotCleared => "it did not clear the finding".to_string(),
+                DropWhy::WouldAdd(cause, on) => {
+                    format!("it would add {cause} on {}", name_of(on.as_deref()))
+                }
+            };
+            format!("{rule} {}: {reason}", name_of(id.as_deref()))
+        })
+        .collect()
+}
+
+/// One group of fix lines: its (rule, reason) key (None for a line kept as it is), its refs, and
+/// the first line.
+type FixGroup = (Option<(String, String)>, Vec<String>, String);
+
+/// Fix lines with the same rule and reason in one line, "rule a, b, c +2: why" (groupFixLines).
+pub(crate) fn group_fix_lines(lines: &[String], shown: usize) -> Vec<String> {
+    // (rule, reason) -> refs; a line that is not "rule ref[: reason]" stays as it is.
+    let mut groups: Vec<FixGroup> = Vec::new();
+    for line in lines {
+        let parsed = line.split_once(' ').and_then(|(rule, rest)| {
+            if rule.is_empty() {
+                return None;
+            }
+            let (target, reason) = match rest.split_once(": ") {
+                Some((target, reason)) => (target, reason),
+                None => (rest, ""),
+            };
+            (!target.is_empty() && !target.contains(' '))
+                .then(|| (rule.to_string(), target.to_string(), reason.to_string()))
+        });
+        let key = parsed
+            .as_ref()
+            .map(|(rule, _, reason)| (rule.clone(), reason.clone()));
+        let at = groups
+            .iter()
+            .position(|(seen, _, whole)| match (&key, seen) {
+                (Some(key), Some(seen)) => key == seen,
+                (None, None) => whole == line,
+                _ => false,
+            });
+        let at = at.unwrap_or_else(|| {
+            groups.push((key, Vec::new(), line.clone()));
+            groups.len() - 1
+        });
+        if let Some((_, target, _)) = &parsed
+            && !groups[at].1.contains(target)
+        {
+            groups[at].1.push(target.clone());
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(key, refs, line)| match key {
+            None => line,
+            Some((rule, reason)) => format!(
+                "{rule} {}{}{}",
+                refs[..refs.len().min(shown)].join(", "),
+                if refs.len() > shown {
+                    format!(" +{}", refs.len() - shown)
+                } else {
+                    String::new()
+                },
+                if reason.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {reason}")
+                }
+            ),
+        })
+        .collect()
 }
 
 /// Try each safe auto-fix on a copy of `doc`. A fix is kept only when its finding is gone and
@@ -556,6 +696,7 @@ pub(crate) fn trial_fixes(
     let mut current = doc.clone();
     let mut kept_ops = 0usize;
     let mut kept = Vec::new();
+    let mut dropped = Vec::new();
     let mut report = None;
     let mut tried = 0usize;
     for scene_id in scene_ids {
@@ -599,8 +740,13 @@ pub(crate) fn trial_fixes(
                 .iter()
                 .map(|op| canonical_fix_op(op, scene_id))
                 .collect();
-            let Ok(applied) = apply_operations(&current, &ops, &op_ctx) else {
-                continue;
+            let applied = match apply_operations(&current, &ops, &op_ctx) {
+                Ok(applied) => applied,
+                Err(err) => {
+                    let (rule, id) = finding_key(&finding);
+                    dropped.push((rule, id, DropWhy::Refused(err.to_string())));
+                    continue;
+                }
             };
             let Ok(mut next) = run_reports(
                 &applied.document,
@@ -626,16 +772,26 @@ pub(crate) fn trial_fixes(
                 .filter(|f| finding_key(f) == finding_key(&finding))
                 .count();
             let known: Vec<_> = base.findings.iter().map(finding_key).collect();
-            let worse = next.findings.iter().any(|f| {
+            let worse = next.findings.iter().find(|f| {
                 !known.contains(&finding_key(f))
                     && severity_rank(f.severity) <= severity_rank(finding.severity)
             });
-            if after < before && !worse {
+            if after < before && worse.is_none() {
                 current = applied.document;
                 view = None;
                 kept_ops += suggestion.ops.len();
                 kept.push(finding_key(&finding));
                 base = next;
+            } else {
+                let (rule, id) = finding_key(&finding);
+                let why = match worse {
+                    Some(cause) => {
+                        let (cause_rule, on) = finding_key(cause);
+                        DropWhy::WouldAdd(cause_rule, on)
+                    }
+                    None => DropWhy::NotCleared,
+                };
+                dropped.push((rule, id, why));
             }
         }
         report = Some(base);
@@ -644,6 +800,7 @@ pub(crate) fn trial_fixes(
         document: current,
         kept_ops,
         kept,
+        dropped,
         report,
     }
 }
@@ -940,25 +1097,25 @@ pub async fn handle_check(
     // a finding without adding a worse one, then save the kept fixes in one revision.
     let mut applied_fixes = 0usize;
     let mut fixed: Vec<String> = Vec::new();
+    let mut not_applied: Vec<String> = Vec::new();
     if auto_fix {
         let scene_ids: Vec<String> = reports.iter().map(|r| r.scene_id.clone()).collect();
         let trial = trial_fixes(&doc, &scene_ids, options.sample_fps, &fonts, &facts, &[]);
+        let scene_of = scene_ids.first().cloned().unwrap_or_default();
+        let name_of = |id: Option<&str>| match id {
+            Some(kino_anim::BACKGROUND_OWNER_ID) => {
+                format!("{}.background", ref_name(&scene_of, &codes))
+            }
+            Some(id) => ref_name(id, &codes),
+            None => ref_name(&scene_of, &codes),
+        };
+        not_applied = group_fix_lines(&dropped_lines(&trial.dropped, name_of), 4);
         if trial.kept_ops > 0 {
             applied_fixes = trial.kept_ops;
-            let scene_of = scene_ids.first().cloned().unwrap_or_default();
             fixed = trial
                 .kept
                 .iter()
-                .map(|(rule, id)| {
-                    let name = match id.as_deref() {
-                        Some(kino_anim::BACKGROUND_OWNER_ID) => {
-                            format!("{}.background", ref_name(&scene_of, &codes))
-                        }
-                        Some(id) => ref_name(id, &codes),
-                        None => ref_name(&scene_of, &codes),
-                    };
-                    format!("{rule} {name}")
-                })
+                .map(|(rule, id)| format!("{rule} {}", name_of(id.as_deref())))
                 .collect();
             let updated = svc
                 .store()
@@ -1105,6 +1262,11 @@ pub async fn handle_check(
                 named.join(", ")
             )
         });
+        // Why an auto fix was not applied explains the finding still open, so it stays under
+        // the applied line; the fixed lines go to the tail.
+        for line in &not_applied {
+            lines.push(format!("  not applied {line}"));
+        }
     }
     // The findings an agent should read: not info (advice), unless the check named its rules.
     let shown: Vec<&Entry<'_>> = all
@@ -1120,6 +1282,23 @@ pub async fn handle_check(
         summary.push(format!(
             "advice (does not block): {advice}. check {{rules:[code]}} lists one."
         ));
+        // The deck's unused cards by name, with one ready call for the first.
+        if let Some(unused) = all
+            .iter()
+            .map(|e| &e.finding.unused)
+            .find(|unused| !unused.is_empty())
+        {
+            let slots = state
+                .deck
+                .as_ref()
+                .and_then(|deck| deck.get("facts"))
+                .and_then(|facts| facts.get("slots"));
+            summary.push(format!(
+                "deck unused: {}; first: {}",
+                unused.join(", "),
+                crate::deck_notes::card_call(&unused[0], slots)
+            ));
+        }
     }
     if total_errors == 0 && total_warns == 0 {
         summary.push("Nothing to fix.".to_string());

@@ -188,10 +188,17 @@ pub fn gather(
             .as_ref()
             .map(|board| board.shots.clone())
             .unwrap_or_default(),
+        // A made card carries its line, so deck_unused's fix says what it is.
         deck: state
             .deck
             .as_ref()
-            .and_then(|deck| serde_json::from_value(deck.clone()).ok()),
+            .and_then(|deck| serde_json::from_value::<DeckSpec>(deck.clone()).ok())
+            .map(|mut deck| {
+                for card in &mut deck.cards {
+                    card.line = crate::deck_notes::made_line(&card.tag).map(str::to_string);
+                }
+                deck
+            }),
         ..CheckFacts::default()
     };
     let (asks, notes) = asked_items(&brief, state);
