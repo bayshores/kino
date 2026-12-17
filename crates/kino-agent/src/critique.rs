@@ -537,7 +537,7 @@ const ROUGH_LAYERS: usize = 30;
 const REAL_EDIT_SECONDS: f64 = 15.0;
 const REAL_EDIT_LAYERS: usize = 10;
 
-fn real_edit(state: &AgentState, doc: &Document) -> bool {
+pub(crate) fn real_edit(state: &AgentState, doc: &Document) -> bool {
     let seconds = doc.scenes.iter().map(|s| s.duration).fold(0.0, f64::max);
     let layers: usize = doc.scenes.iter().map(|s| s.layers.len()).sum();
     crate::viewer::has_brief(state)

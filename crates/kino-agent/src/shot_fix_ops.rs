@@ -74,7 +74,7 @@ pub async fn apply(
 /// Runs `work` on its own thread with a 16 MiB stack and waits for it. Building the renderer's
 /// pipelines validates its shaders recursively, which can pass a 2 MiB worker stack when the op
 /// is reached deep in a call (compose {from:"board"} lifting its shots).
-fn on_big_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+pub(crate) fn on_big_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| {
         let handle = std::thread::Builder::new()
             .name("kino-shot-fix".into())

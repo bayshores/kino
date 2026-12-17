@@ -138,6 +138,8 @@ struct CheckCacheKey {
     /// [`check_facts::CheckFacts::fingerprint`]: the brief, notes and media records can change
     /// without a new revision.
     facts: u64,
+    /// A full check's report (every rule, rendered frames), kept by `check` for the final gate.
+    pixels: bool,
 }
 
 #[derive(Default)]
@@ -344,6 +346,7 @@ impl AgentService {
             scene_id: scene.id.clone(),
             sample_fps_bits: sample_fps.unwrap_or(-1.0).to_bits(),
             facts: facts.fingerprint(),
+            pixels: false,
         };
         if let Ok(guard) = self.check_cache.lock()
             && let Some(hit) = guard.get(&key)
@@ -371,6 +374,50 @@ impl AgentService {
             guard.insert(key, report.clone());
         }
         Ok(report)
+    }
+
+    /// A full check's report of one scene (every rule, with the pixel rules on rendered frames)
+    /// that `check` kept for this revision, or `None`. The final-render gate reads it, as the
+    /// original's gate reads the full check kept by quality.check. Same cache and limit as above.
+    pub(crate) fn cached_full_check(
+        &self,
+        project_id: &str,
+        revision: u64,
+        scene_id: &str,
+        sample_fps: Option<f64>,
+        facts: &check_facts::CheckFacts,
+    ) -> Option<CheckReport> {
+        let key = CheckCacheKey {
+            project_id: project_id.to_string(),
+            revision,
+            scene_id: scene_id.to_string(),
+            sample_fps_bits: sample_fps.unwrap_or(-1.0).to_bits(),
+            facts: facts.fingerprint(),
+            pixels: true,
+        };
+        self.check_cache.lock().ok()?.get(&key)
+    }
+
+    /// Keeps a full check's report for [`Self::cached_full_check`].
+    pub(crate) fn keep_full_check(
+        &self,
+        project_id: &str,
+        revision: u64,
+        sample_fps: Option<f64>,
+        facts: &check_facts::CheckFacts,
+        report: &CheckReport,
+    ) {
+        let key = CheckCacheKey {
+            project_id: project_id.to_string(),
+            revision,
+            scene_id: report.scene_id.clone(),
+            sample_fps_bits: sample_fps.unwrap_or(-1.0).to_bits(),
+            facts: facts.fingerprint(),
+            pixels: true,
+        };
+        if let Ok(mut guard) = self.check_cache.lock() {
+            guard.insert(key, report.clone());
+        }
     }
 
     /// Access the cross-project house memory store.
@@ -4453,12 +4500,39 @@ done
 
         // The agent's full check is saved for its revision (what makes the video built), in the
         // call's one bookkeeping write and never in the answer.
-        let checked = Box::pin(svc.call(ToolVerb::Check, json!({ "project": pid }), caller))
-            .await
-            .expect("check");
+        let checked =
+            Box::pin(svc.call(ToolVerb::Check, json!({ "project": pid }), caller.clone()))
+                .await
+                .expect("check");
         assert!(checked.data.get(crate::check::CHECKED_KEY).is_none());
         let state = svc.agent_state().read(&pid).await.expect("state");
         assert_eq!(state.checked.as_ref().unwrap()["rev"], checked.data["rev"]);
+        // Pixel checks run by default, as the original's; the header says so only when they did not.
+        assert_eq!(checked.data["pixels"], true, "{}", checked.text);
+        assert!(checked.text.starts_with("rev "), "{}", checked.text);
+        assert!(!checked.text.contains("pixels off"), "{}", checked.text);
+        // rules:true repeats the Rules line; listen is true or false.
+        let rules = Box::pin(svc.call(
+            ToolVerb::Check,
+            json!({ "project": pid, "rules": true, "pixels": false }),
+            caller.clone(),
+        ))
+        .await
+        .expect("check rules");
+        assert!(
+            rules.text.contains("\nRules: render checks ("),
+            "{}",
+            rules.text
+        );
+        assert!(rules.text.lines().next().unwrap().ends_with(" ms"));
+        assert!(rules.text.contains(" · pixels off · "), "{}", rules.text);
+        let listen = Box::pin(svc.call(
+            ToolVerb::Check,
+            json!({ "project": pid, "listen": "yes" }),
+            caller,
+        ))
+        .await;
+        assert!(listen.is_err() || !listen.unwrap().ok);
     }
 
     #[tokio::test]
@@ -5830,6 +5904,26 @@ done
             json!([{ "at": 3.0, "kinds": ["type", "made"], "words": words }])
         );
         assert_eq!(state.extra["references"]["labelsRev"], 1);
+        // The check's line carries the fix with its ready calls, as the original's finding line.
+        let text = svc
+            .call(
+                ToolVerb::Check,
+                json!({ "project": pid }),
+                CallerContext::for_channel("test"),
+            )
+            .await
+            .expect("check")
+            .text;
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("W default_font "));
+        let fix = "library {topic:\"fonts\", search:\"Heavy condensed sans in white\"}, then set_font {layerIds, family, weight}; to keep Syne: notes {action:\"brief\", fields:{style:{lines:[{text:\"Syne titles\", ref:\"<saved reference id>\", at:<seconds>}]}}} (a line at a moment of a saved reference that shows it). library {topic:\"fonts\", like:\"file:0123456789abcdef\", t:3, region:[x,y,w,h]} ranks faces by the lettering there.";
+        let own = "1 text layer (\"Title\") uses Syne from kino's own fonts; no reference or your words chose it.";
+        let expected = format!("W default_font L1: {own} fix: {fix}");
+        assert_eq!(line, Some(expected.as_str()), "{text}");
+        // An auto fix prints as the ops it sends, ids by their codes.
+        let auto = "E font_fallback L1: \"Title\" asks for Syne 400, which is not loaded, so it draws in Inter 400. fix(auto): {\"op\":\"update_layer\",\"layerId\":\"L1\",\"properties\":{\"fontFamily\":\"Inter\",\"fontWeight\":400,\"fontStyle\":\"normal\"}}";
+        assert!(text.lines().any(|line| line == auto), "{text}");
         // Check reads the label as the type rules' seenRefs (the fonts search words, the like moment).
         let entry = svc.store().get_project_readonly(&pid).await;
         let entry = entry.expect("read").expect("project");
@@ -5962,6 +6056,19 @@ done
         assert!(fixed.ok);
         assert!(
             fixed.data["appliedFixes"].as_u64().unwrap() > 0,
+            "{}",
+            fixed.text
+        );
+        // The original's words: what was applied, then each fix on its own line.
+        assert!(
+            fixed
+                .text
+                .contains("\napplied 1 auto fix in one edit (now rev "),
+            "{}",
+            fixed.text
+        );
+        assert!(
+            fixed.text.contains("\n  fixed pure_frame s1"),
             "{}",
             fixed.text
         );

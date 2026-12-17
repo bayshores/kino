@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::check_facts::{self, CheckFacts};
-use crate::refs::{RefKind, RefResolver, assign_codes, code_of};
+use crate::refs::{RefKind, RefResolver, assign_codes, code_of, ref_name};
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
@@ -42,22 +42,407 @@ fn resolve_project_id(
         })
 }
 
-fn format_finding(f: &Finding, codes: &kino_store::AgentCodes) -> Value {
+fn format_finding(entry: &Entry<'_>, codes: &kino_store::AgentCodes) -> Value {
+    let f = entry.finding;
     let target = f
         .item_id
         .as_deref()
         .or(f.layer_id.as_deref())
         .map(|id| code_of(id, codes).unwrap_or(id).to_string());
-    json!({
+    let mut value = json!({
         "rule": f.rule,
         "severity": f.severity.as_str(),
         "target": target,
+        "ref": entry.reference,
         "at": f.at,
         "message": f.message,
         "measured": f.measured,
         "required": f.required,
         "hasFix": f.fix.is_some(),
         "finalGate": f.final_gate,
+    });
+    if let Some(fix) = &entry.fix_value {
+        value["fix"] = fix.clone();
+    }
+    if entry.auto {
+        value["auto"] = json!(true);
+    }
+    value
+}
+
+// ---------------------------------------------------------------- the answer (checks.mjs)
+
+/// At most this many findings are listed (checks.mjs MAX_FINDINGS).
+const MAX_FINDINGS: usize = 10;
+/// At most this many findings of one rule are listed, so the list shows many rules.
+const PER_RULE: usize = 2;
+/// Agents read the first lines of an answer (service-help.mjs FIRST_LINES).
+const FIRST_LINES: usize = 8;
+/// Warnings about what the person asked for, listed right after the gates (BRIEF_RULES).
+const BRIEF_RULES: [&str; 9] = [
+    "style_avoided",
+    "style_wanted",
+    "off_brand_font",
+    "own_words",
+    "deck_unused",
+    "brand_consistency",
+    "vocabulary_budget",
+    "role_font_drift",
+    "busy_edit",
+];
+/// The rules line (checks.mjs CHECK_RULES), word for word.
+pub(crate) const CHECK_RULES: &str = "Rules: render checks (missing_media, empty_text, off_canvas, past_scene_end, missing_font, missing_glyphs), gates that block a final render (linear_motion, reading_time, type_min, overlap, safe_zone, contrast, flashing, luma_jump, frozen_picture, assertions, spring_on_fade, same_motion, promo_basics; av_offset after it), and warnings (in a real edit, a brief and 30+ layers, each also blocks a final render until fixed or waived, but a taste one: restraint, off_beat, jump_cut, end_on_fade and the like ride on its receipt as open notes); advice (info) never blocks. library {topic:\"rules\", name:\"quality\"} explains each.";
+/// Projects whose check has shown its rules line since kino started (most 256, oldest dropped).
+static RULES_SHOWN: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+const RULES_SHOWN_MAX: usize = 256;
+
+/// One open finding as the answer names it: its ref, and its fix as text (an instruction, or the
+/// ops as compact JSON) with whether check {fix:"auto"} applies it.
+pub(crate) struct Entry<'a> {
+    finding: &'a Finding,
+    reference: String,
+    fix: Option<String>,
+    fix_value: Option<Value>,
+    auto: bool,
+}
+
+/// Seconds to the hundredth, printed as the original's numbers are ("1.5", "2").
+fn sec(value: f64) -> String {
+    format!("{}", (value * 100.0).round() / 100.0)
+}
+
+/// How a finding's item is named (quality-fixes.mjs refOfItem): its layer's name or code, the
+/// scene's background as "<scene>.background", the scene itself when it names no layer.
+fn finding_ref(f: &Finding, scene_id: &str, codes: &kino_store::AgentCodes) -> String {
+    match f.item_id.as_deref().or(f.layer_id.as_deref()) {
+        Some(kino_anim::BACKGROUND_OWNER_ID) => {
+            format!("{}.background", ref_name(scene_id, codes))
+        }
+        Some(id) => ref_name(id, codes),
+        None => ref_name(scene_id, codes),
+    }
+}
+
+/// A fix op with its ids as the agent names them (refName), as fixOps writes them.
+fn named_op(op: &Value, codes: &kino_store::AgentCodes) -> Value {
+    let mut op = op.clone();
+    if let Some(map) = op.as_object_mut() {
+        for key in ["layerId", "animationId", "sceneId", "referenceId"] {
+            if let Some(Value::String(id)) = map.get_mut(key) {
+                *id = ref_name(id, codes);
+            }
+        }
+        if let Some(Value::Array(ids)) = map.get_mut("layerIds") {
+            for id in ids.iter_mut() {
+                if let Value::String(text) = id {
+                    *text = ref_name(text, codes);
+                }
+            }
+        }
+    }
+    op
+}
+
+fn empty_container(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        _ => false,
+    }
+}
+
+/// JSON in one line as service-help.mjs compact writes it: empty objects and lists left out,
+/// whole numbers without ".0", and an op's name first.
+fn compact(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map
+                .keys()
+                .filter(|key| !empty_container(&map[*key]))
+                .collect();
+            keys.sort_by_key(|key| key.as_str() != "op");
+            let parts: Vec<String> = keys
+                .iter()
+                .map(|key| format!("{}:{}", Value::String((*key).clone()), compact(&map[*key])))
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        Value::Array(items) => {
+            let parts: Vec<String> = items
+                .iter()
+                .map(|item| {
+                    if empty_container(item) {
+                        "null".to_string()
+                    } else {
+                        compact(item)
+                    }
+                })
+                .collect();
+            format!("[{}]", parts.join(","))
+        }
+        Value::Number(number)
+            if number.is_f64()
+                && number
+                    .as_f64()
+                    .is_some_and(|f| f.fract() == 0.0 && f.abs() < 1e15) =>
+        {
+            format!("{}", number.as_f64().unwrap_or_default() as i64)
+        }
+        other => other.to_string(),
+    }
+}
+
+/// The open findings of `report` with their refs and fixes. The report's fix suggestions come
+/// in the same order as its findings with a fix (catalog.rs), each for its rule and item.
+pub(crate) fn entries<'a>(
+    report: &'a CheckReport,
+    codes: &kino_store::AgentCodes,
+) -> Vec<Entry<'a>> {
+    let mut suggestions = report.auto_fixes.iter().peekable();
+    report
+        .findings
+        .iter()
+        .map(|f| {
+            let suggestion = if f.fix.is_some() {
+                suggestions.next_if(|s| s.rule == f.rule && s.item_id == f.item_id)
+            } else {
+                None
+            };
+            let (fix, fix_value, auto) = match suggestion {
+                Some(s) if !s.ops.is_empty() => {
+                    let ops: Vec<Value> = s.ops.iter().map(|op| named_op(op, codes)).collect();
+                    let value = if ops.len() == 1 {
+                        ops[0].clone()
+                    } else {
+                        Value::Array(ops)
+                    };
+                    (Some(compact(&value)), Some(value), s.auto)
+                }
+                Some(s) => match &s.hint {
+                    Some(text) => (Some(text.clone()), Some(json!(text)), false),
+                    None => (None, None, false),
+                },
+                None => (None, None, false),
+            };
+            Entry {
+                finding: f,
+                reference: finding_ref(f, &report.scene_id, codes),
+                fix,
+                fix_value,
+                auto,
+            }
+        })
+        .collect()
+}
+
+/// One finding's line (service-check.mjs findingLines): "E rule ref @at: message fix(auto): ...".
+fn finding_line(entry: &Entry<'_>) -> String {
+    let f = entry.finding;
+    let severity = match f.severity {
+        Severity::Error => "E",
+        Severity::Info => "I",
+        Severity::Warn => "W",
+    };
+    let at = f.at.map(|t| format!(" @{}", sec(t))).unwrap_or_default();
+    let fix = entry
+        .fix
+        .as_ref()
+        .map(|text| format!(" fix{}: {text}", if entry.auto { "(auto)" } else { "" }))
+        .unwrap_or_default();
+    format!(
+        "{severity} {} {}{at}: {}{fix}",
+        f.rule, entry.reference, f.message
+    )
+}
+
+/// The findings to list (checks.mjs triageFindings): gates first, then warnings tied to the
+/// brief, then the rest, at most PER_RULE of a rule, up to `limit`. Returns the listed ones in
+/// order, how many are left, and the rest by rule ("held_static 30, hold 20").
+fn triage<'a, 'b>(shown: &[&'b Entry<'a>], limit: usize) -> (Vec<&'b Entry<'a>>, usize, String) {
+    let tier = |entry: &Entry<'_>| match entry.finding.severity {
+        Severity::Error => 0,
+        _ if BRIEF_RULES.contains(&entry.finding.rule.as_str()) => 1,
+        _ => 2,
+    };
+    let mut ordered: Vec<&'b Entry<'a>> = shown.to_vec();
+    ordered.sort_by_key(|entry| tier(entry));
+    let mut listed: Vec<usize> = Vec::new();
+    for level in 0..3 {
+        let in_tier: Vec<usize> = (0..ordered.len())
+            .filter(|&at| tier(ordered[at]) == level)
+            .collect();
+        let mut per_rule: std::collections::HashMap<&str, usize> = Default::default();
+        for &at in &in_tier {
+            let rule = ordered[at].finding.rule.as_str();
+            if listed.len() >= limit || per_rule.get(rule).copied().unwrap_or(0) >= PER_RULE {
+                continue;
+            }
+            *per_rule.entry(rule).or_default() += 1;
+            listed.push(at);
+        }
+        for &at in &in_tier {
+            if listed.len() < limit && !listed.contains(&at) {
+                listed.push(at);
+            }
+        }
+    }
+    listed.sort_unstable();
+    let mut left: Vec<(&str, usize)> = Vec::new();
+    for (at, entry) in ordered.iter().enumerate() {
+        if listed.contains(&at) {
+            continue;
+        }
+        let rule = entry.finding.rule.as_str();
+        match left.iter_mut().find(|(name, _)| *name == rule) {
+            Some(row) => row.1 += 1,
+            None => left.push((rule, 1)),
+        }
+    }
+    left.sort_by_key(|(rule, count)| (!BRIEF_RULES.contains(rule), std::cmp::Reverse(*count)));
+    let mut text = left
+        .iter()
+        .take(8)
+        .map(|(rule, count)| format!("{rule} {count}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if left.len() > 8 {
+        text.push_str(&format!(", +{} rules", left.len() - 8));
+    }
+    let more = shown.len() - listed.len();
+    (
+        listed.into_iter().map(|at| ordered[at]).collect(),
+        more,
+        text,
+    )
+}
+
+/// Advice (info findings) in one line, "busy_edit x2, pacing_jump" (checks.mjs adviceLine); a
+/// missing reference kind names its place.
+fn advice_line(entries: &[Entry<'_>]) -> String {
+    let mut rows: Vec<(&str, Vec<&Finding>)> = Vec::new();
+    for entry in entries
+        .iter()
+        .filter(|e| matches!(e.finding.severity, Severity::Info))
+    {
+        let rule = entry.finding.rule.as_str();
+        match rows.iter_mut().find(|(name, _)| *name == rule) {
+            Some(row) => row.1.push(entry.finding),
+            None => rows.push((rule, vec![entry.finding])),
+        }
+    }
+    rows.sort_by_key(|(_, found)| std::cmp::Reverse(found.len()));
+    rows.iter()
+        .map(|(rule, found)| {
+            let count = if found.len() > 1 {
+                format!(" x{}", found.len())
+            } else {
+                String::new()
+            };
+            let mut detail = String::new();
+            if *rule == "reference_kinds" {
+                let places: Vec<String> = found
+                    .iter()
+                    .filter(|f| {
+                        f.measured
+                            .as_deref()
+                            .is_some_and(|m| m.contains(" at 0 of "))
+                    })
+                    .take(2)
+                    .map(|f| {
+                        let measured = f.measured.as_deref().unwrap_or_default();
+                        let measured = measured.strip_suffix(" moments").unwrap_or(measured);
+                        let at =
+                            f.at.map(|t| format!(", free moment {} s", sec(t)))
+                                .unwrap_or_default();
+                        format!("{measured}{at}")
+                    })
+                    .collect();
+                if !places.is_empty() {
+                    detail = format!(" ({})", places.join("; "));
+                }
+            }
+            format!("{rule}{count}{detail}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The warnings that would stop a final render right now (checks.mjs stopsNote), or "".
+fn stops_note(entries: &[Entry<'_>], real: bool) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for entry in entries {
+        let f = entry.finding;
+        if !matches!(f.severity, Severity::Warn) || !blocks_final(f, real) {
+            continue;
+        }
+        match counts.iter_mut().find(|(rule, _)| *rule == f.rule) {
+            Some(row) => row.1 += 1,
+            None => counts.push((f.rule.as_str(), 1)),
+        }
+    }
+    let total: usize = counts.iter().map(|(_, count)| count).sum();
+    if total == 0 {
+        return String::new();
+    }
+    let names: Vec<String> = counts
+        .iter()
+        .map(|(rule, count)| {
+            if *count > 1 {
+                format!("{rule} x{count}")
+            } else {
+                rule.to_string()
+            }
+        })
+        .collect();
+    let more = if names.len() > 4 {
+        format!(", +{}", names.len() - 4)
+    } else {
+        String::new()
+    };
+    format!(
+        "{total} warn stop{} a final render ({}{more})",
+        if total == 1 { "s" } else { "" },
+        names.iter().take(4).cloned().collect::<Vec<_>>().join(", ")
+    )
+}
+
+/// True the first time `project_id` is checked since kino started (the rules line comes with it).
+fn first_check(project_id: &str, record: bool) -> bool {
+    let Ok(mut shown) = RULES_SHOWN.lock() else {
+        return false;
+    };
+    if shown.iter().any(|id| id == project_id) {
+        return false;
+    }
+    if record {
+        shown.push_back(project_id.to_string());
+        while shown.len() > RULES_SHOWN_MAX {
+            shown.pop_front();
+        }
+    }
+    true
+}
+
+/// The scenes' reports with the pixel rules on rendered frames, worked out on a big stack (the
+/// renderer's pipelines validate their shaders recursively). `Ok(Err(why))` when no graphics
+/// adapter can draw them.
+fn pixel_reports(
+    doc: &Document,
+    scene_id: Option<&str>,
+    options: &CheckOptions,
+    fonts: &FontRegistry,
+    media: &Arc<StageMedia>,
+    facts: &CheckFacts,
+) -> Result<Result<Vec<CheckReport>, String>, AgentError> {
+    crate::shot_fix_ops::on_big_stack(|| {
+        let compositor = match media.compositor(doc) {
+            Ok(compositor) => compositor,
+            Err(err) => return Ok(Err(err.to_string())),
+        };
+        let provider = GpuFrameProvider::with_compositor(doc.clone(), compositor)
+            .with_external(Arc::clone(media) as _);
+        run_reports(doc, scene_id, options, fonts, Some(&provider), facts).map(Ok)
     })
 }
 
@@ -280,7 +665,28 @@ pub(crate) async fn final_render_blockers(
     let mut fonts = FontRegistry::with_bundled();
     media.register_fonts(&mut fonts, doc);
     let facts = check_facts::gather(svc, project_id, doc, &state, Some(&fonts));
-    let report = svc.cached_data_check(project_id, rev, doc, scene, None, &facts)?;
+    // The original's gate reads the full check (pixels on) of this revision: the one `check`
+    // kept, or a full check of the scene now. Without a graphics adapter, the data rules alone.
+    let report = match svc.cached_full_check(project_id, rev, &scene.id, None, &facts) {
+        Some(report) => report,
+        None => {
+            let options = CheckOptions {
+                codes: None,
+                pixels: true,
+                sample_fps: None,
+                reuse_still: true,
+            };
+            let media = Arc::new(media);
+            match pixel_reports(doc, Some(&scene.id), &options, &fonts, &media, &facts)? {
+                Ok(mut reports) if !reports.is_empty() => {
+                    let report = reports.remove(0);
+                    svc.keep_full_check(project_id, rev, None, &facts, &report);
+                    report
+                }
+                _ => svc.cached_data_check(project_id, rev, doc, scene, None, &facts)?,
+            }
+        }
+    };
     let real = !still && doc.scenes.iter().any(|s| !s.layers.is_empty());
     let mut blocking: Vec<&Finding> = report
         .findings
@@ -335,16 +741,23 @@ pub async fn handle_check(
     let codes = assign_codes(&state.codes, &doc, &Default::default());
     let resolver = RefResolver::new(&doc, &codes);
 
-    let scope = input
-        .get("scope")
-        .and_then(Value::as_str)
-        .unwrap_or("scene")
-        .trim()
-        .to_ascii_lowercase();
+    let started = std::time::Instant::now();
     let requested_scene = input
         .get("scene")
         .or_else(|| input.get("sceneId"))
         .and_then(Value::as_str);
+    // Like the original, a check without a scene checks every scene; scope:"scene" (this app's
+    // own word) checks the open one.
+    let scope = input
+        .get("scope")
+        .and_then(Value::as_str)
+        .unwrap_or(if requested_scene.is_some() {
+            "scene"
+        } else {
+            "all"
+        })
+        .trim()
+        .to_ascii_lowercase();
 
     let target_scene_id = if scope == "all" || scope == "document" || scope == "project" {
         None
@@ -385,10 +798,25 @@ pub async fn handle_check(
             _ => None,
         });
 
-    let want_pixels = input
-        .get("pixels")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    // Pixels on unless turned off, as the original (contrast, flashing, luma_jump, frozen_picture
+    // need rendered frames).
+    let want_pixels = input.get("pixels").and_then(Value::as_bool) != Some(false);
+    // listen: the original's full check transcribes and measures sound and people a file has none
+    // of yet; listen:false reads only the saved ones. This check never decodes (it reads the saved
+    // measures only), so listen:false is what it always does and listen:true is said to measure nothing.
+    let listen_note = match input.get("listen") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(
+            "listen:true measured nothing new: this check reads only saved transcripts, peaks, loudness and people (no whisper, sound or people decodes)."
+                .to_string(),
+        ),
+        Some(_) => {
+            return Err(AgentError::InvalidInput(
+                "listen is true or false (false: only saved transcripts, peaks, loudness and people), or left out.".to_string(),
+            ));
+        }
+    };
+    let rules_asked = input.get("rules") == Some(&Value::Bool(true));
     let auto_fix = input
         .get("autoFix")
         .or_else(|| input.get("auto_fix"))
@@ -409,55 +837,109 @@ pub async fn handle_check(
     media.register_fonts(&mut fonts, &doc);
     let mut facts = check_facts::gather(svc, &project_id, &doc, &state, Some(&fonts));
     let mut pixel_note: Option<String> = None;
-    let gpu_provider = if want_pixels {
-        match media.compositor(&doc) {
-            Ok(compositor) => Some(
-                GpuFrameProvider::with_compositor(doc.clone(), compositor)
-                    .with_external(Arc::clone(&media) as _),
-            ),
-            Err(err) => {
-                pixel_note = Some(format!(
-                    "pixel checks skipped (GPU adapter unavailable: {err})"
-                ));
-                None
-            }
-        }
-    } else {
-        None
-    };
-
-    let options = CheckOptions {
+    let mut options = CheckOptions {
         codes: rule_filter.clone(),
-        pixels: gpu_provider.is_some(),
+        pixels: want_pixels,
         sample_fps: input.get("fps").and_then(Value::as_f64),
         reuse_still: true,
     };
-
-    let mut reports = if !options.pixels
-        && options.codes.is_none()
-        && let Some(sid) = target_scene_id.as_deref()
-        && let Some(scene) = doc.scenes.iter().find(|s| s.id == sid)
-    {
-        vec![svc.cached_data_check(&project_id, rev, &doc, scene, options.sample_fps, &facts)?]
-    } else {
-        run_reports(
-            &doc,
-            target_scene_id.as_deref(),
-            &options,
-            &fonts,
-            gpu_provider.as_ref(),
-            &facts,
-        )?
+    let checked_scenes: Vec<&Scene> = match target_scene_id.as_deref() {
+        Some(sid) => doc.scenes.iter().filter(|s| s.id == sid).collect(),
+        None => doc.scenes.iter().collect(),
     };
+
+    // Every rule: each scene's report is kept by revision (data rules, or the full check with
+    // pixels that the final-render gate reads), so the same check again costs nothing.
+    let mut reports = Vec::new();
+    if options.codes.is_none() && !options.pixels {
+        for scene in &checked_scenes {
+            reports.push(svc.cached_data_check(
+                &project_id,
+                rev,
+                &doc,
+                scene,
+                options.sample_fps,
+                &facts,
+            )?);
+        }
+    } else if options.codes.is_none() {
+        let kept: Vec<Option<CheckReport>> = checked_scenes
+            .iter()
+            .map(|scene| {
+                svc.cached_full_check(&project_id, rev, &scene.id, options.sample_fps, &facts)
+            })
+            .collect();
+        if kept.iter().all(Option::is_some) {
+            reports = kept.into_iter().flatten().collect();
+        }
+    }
+    if reports.is_empty() {
+        reports = if options.pixels {
+            match pixel_reports(
+                &doc,
+                target_scene_id.as_deref(),
+                &options,
+                &fonts,
+                &media,
+                &facts,
+            )? {
+                Ok(reports) => reports,
+                Err(err) => {
+                    pixel_note = Some(format!(
+                        "pixel checks skipped (GPU adapter unavailable: {err})"
+                    ));
+                    options.pixels = false;
+                    run_reports(
+                        &doc,
+                        target_scene_id.as_deref(),
+                        &options,
+                        &fonts,
+                        None,
+                        &facts,
+                    )?
+                }
+            }
+        } else {
+            run_reports(
+                &doc,
+                target_scene_id.as_deref(),
+                &options,
+                &fonts,
+                None,
+                &facts,
+            )?
+        };
+        if options.pixels && options.codes.is_none() {
+            for report in &reports {
+                svc.keep_full_check(&project_id, rev, options.sample_fps, &facts, report);
+            }
+        }
+    }
 
     // Optional `autoFix`: try each safe fix on a copy first and keep only the ones that remove
     // a finding without adding a worse one, then save the kept fixes in one revision.
     let mut applied_fixes = 0usize;
+    let mut fixed: Vec<String> = Vec::new();
     if auto_fix {
         let scene_ids: Vec<String> = reports.iter().map(|r| r.scene_id.clone()).collect();
         let trial = trial_fixes(&doc, &scene_ids, options.sample_fps, &fonts, &facts, &[]);
         if trial.kept_ops > 0 {
             applied_fixes = trial.kept_ops;
+            let scene_of = scene_ids.first().cloned().unwrap_or_default();
+            fixed = trial
+                .kept
+                .iter()
+                .map(|(rule, id)| {
+                    let name = match id.as_deref() {
+                        Some(kino_anim::BACKGROUND_OWNER_ID) => {
+                            format!("{}.background", ref_name(&scene_of, &codes))
+                        }
+                        Some(id) => ref_name(id, &codes),
+                        None => ref_name(&scene_of, &codes),
+                    };
+                    format!("{rule} {name}")
+                })
+                .collect();
             let updated = svc
                 .store()
                 .update_project(
@@ -469,23 +951,43 @@ pub async fn handle_check(
                 .await?;
             doc = updated.entry.document;
             rev = updated.entry.revision;
-            // Re-run data checks after auto-fix to show remaining issues.
-            let rerun_opts = CheckOptions {
-                codes: rule_filter,
-                pixels: false,
-                sample_fps: options.sample_fps,
-                reuse_still: true,
-            };
+            // The check again on the fixed revision, with the same options (pixels too).
             // The media and the brief do not change with a fix; the video's length can.
             facts.remeasure_video(&doc);
-            reports = run_reports(
-                &doc,
-                target_scene_id.as_deref(),
-                &rerun_opts,
-                &fonts,
-                None,
-                &facts,
-            )?;
+            let pixels_again = if options.pixels {
+                pixel_reports(
+                    &doc,
+                    target_scene_id.as_deref(),
+                    &options,
+                    &fonts,
+                    &media,
+                    &facts,
+                )?
+                .ok()
+            } else {
+                None
+            };
+            reports = match pixels_again {
+                Some(again) => again,
+                None => run_reports(
+                    &doc,
+                    target_scene_id.as_deref(),
+                    &CheckOptions {
+                        codes: options.codes.clone(),
+                        pixels: false,
+                        sample_fps: options.sample_fps,
+                        reuse_still: true,
+                    },
+                    &fonts,
+                    None,
+                    &facts,
+                )?,
+            };
+            if options.pixels && options.codes.is_none() {
+                for report in &reports {
+                    svc.keep_full_check(&project_id, rev, options.sample_fps, &facts, report);
+                }
+            }
         }
     }
 
@@ -495,43 +997,138 @@ pub async fn handle_check(
     let total_waived: usize = reports.iter().map(|r| r.counts.waived).sum();
     let final_blocked = reports.iter().any(|r| r.final_render_blocked);
 
-    let mut all_findings: Vec<&Finding> = reports.iter().flat_map(|r| r.findings.iter()).collect();
-    all_findings.sort_by_key(|f| match f.severity {
-        Severity::Error => 0,
-        Severity::Warn => 1,
-        Severity::Info => 2,
-    });
+    // Every open finding with its ref and fix, errors first, then warnings, then info (mergeFindings).
+    let mut all: Vec<Entry<'_>> = reports.iter().flat_map(|r| entries(r, &codes)).collect();
+    all.sort_by_key(|e| severity_rank(e.finding.severity));
+    let all_findings: Vec<&Finding> = all.iter().map(|e| e.finding).collect();
 
-    let mut lines = Vec::new();
-    let fix_note = if applied_fixes > 0 {
-        format!(" | auto-fixed {applied_fixes} op(s), now rev {rev}")
-    } else {
-        String::new()
-    };
-    lines.push(format!(
-        "check {} (rev {}): {} error(s), {} warning(s), {} info, {} waived{fix_note}",
-        doc.id, rev, total_errors, total_warns, total_infos, total_waived
-    ));
+    // The answer, as service-check.mjs check writes it: the counts, the first errors, what decides
+    // the next call, the other findings, then the long tail.
+    let real = crate::critique::real_edit(&state, &doc);
+    let stops = stops_note(&all, real);
+    let scene_only = target_scene_id
+        .as_deref()
+        .map(|sid| format!(" · {} only", ref_name(sid, &codes)))
+        .unwrap_or_default();
+    let mut lines = vec![format!(
+        "rev {rev} · {total_errors} err · {total_warns} warn{}{}{}{scene_only}{} · {} ms",
+        if stops.is_empty() {
+            String::new()
+        } else {
+            format!(" · {stops}")
+        },
+        if total_infos > 0 {
+            format!(" · {total_infos} info")
+        } else {
+            String::new()
+        },
+        if total_waived > 0 {
+            format!(" · {total_waived} waived")
+        } else {
+            String::new()
+        },
+        if options.pixels { "" } else { " · pixels off" },
+        started.elapsed().as_millis()
+    )];
     if let Some(note) = &pixel_note {
-        lines.push(format!("  note: {note}"));
+        lines.push(format!("note: {note}"));
     }
-    for f in all_findings.iter().take(limit) {
-        let target = f
-            .item_id
-            .as_deref()
-            .or(f.layer_id.as_deref())
-            .map(|id| format!(" [{}]", code_of(id, &codes).unwrap_or(id)))
-            .unwrap_or_default();
-        let at_str = f.at.map(|t| format!(" @{t:.2}s")).unwrap_or_default();
-        lines.push(format!(
-            "  {} {}{target}{at_str}: {}",
-            f.severity.as_str(),
-            f.rule,
-            f.message
+    if auto_fix {
+        lines.push(if fixed.is_empty() {
+            "No auto fixes to apply.".to_string()
+        } else {
+            let count = fixed.len();
+            let mut named: Vec<String> = fixed.iter().take(6).cloned().collect();
+            if count > 6 {
+                named.push(format!("+{} more", count - 6));
+            }
+            format!(
+                "applied {count} auto {} in one edit (now rev {rev}): {}; each under fixed below; history can undo it.",
+                if count == 1 { "fix" } else { "fixes" },
+                named.join(", ")
+            )
+        });
+    }
+    // The findings an agent should read: not info (advice), unless the check named its rules.
+    let shown: Vec<&Entry<'_>> = all
+        .iter()
+        .filter(|e| rule_filter.is_some() || !matches!(e.finding.severity, Severity::Info))
+        .collect();
+    let (listed, more, left) = triage(&shown, MAX_FINDINGS);
+    let auto_fixes = shown.iter().filter(|e| e.auto).count();
+    let advice = advice_line(&all);
+    let finding_lines: Vec<String> = listed.iter().map(|e| finding_line(e)).collect();
+    let mut summary = Vec::new();
+    if !advice.is_empty() {
+        summary.push(format!(
+            "advice (does not block): {advice}. check {{rules:[code]}} lists one."
         ));
     }
-    if all_findings.len() > limit {
-        lines.push(format!("  +{} more finding(s)", all_findings.len() - limit));
+    if total_errors == 0 && total_warns == 0 {
+        summary.push("Nothing to fix.".to_string());
+    } else if !auto_fix && auto_fixes > 0 {
+        summary.push(format!(
+            "check {{fix:\"auto\"}} applies the {auto_fixes} {} marked auto.",
+            if auto_fixes == 1 { "fix" } else { "fixes" }
+        ));
+    }
+    let error_count = listed
+        .iter()
+        .filter(|e| matches!(e.finding.severity, Severity::Error))
+        .count();
+    // One slot of the first 8 lines is kept for the short next line.
+    let room = FIRST_LINES.saturating_sub(lines.len() + summary.len() + 1);
+    let before_summary = error_count.min(room.max(1));
+    lines.extend(finding_lines.iter().take(before_summary).cloned());
+    lines.extend(summary);
+    lines.extend(finding_lines.iter().skip(before_summary).cloned());
+    if more > 0 {
+        lines.push(format!(
+            "+{more} more: {left}. Fix these first, or check {{scene}} or {{rules}}."
+        ));
+    }
+    let mut waived: Vec<String> = reports
+        .iter()
+        .flat_map(|r| {
+            r.waived
+                .iter()
+                .map(|f| format!("{} {}", f.rule, finding_ref(f, &r.scene_id, &codes)))
+        })
+        .collect();
+    waived.sort();
+    waived.dedup();
+    if !waived.is_empty() {
+        lines.push(format!(
+            "waived: {}{}",
+            waived
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "),
+            if waived.len() > 5 { ", …" } else { "" }
+        ));
+    }
+    for line in &fixed {
+        lines.push(format!("  fixed {line}"));
+    }
+    let mut notes: Vec<&String> = Vec::new();
+    for note in reports.iter().flat_map(|r| r.notes.iter()) {
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    for note in notes {
+        lines.push(format!("note: {note}"));
+    }
+    if let Some(note) = &listen_note {
+        lines.push(format!("note: {note}"));
+    }
+    // The rules line comes with the agent's first check of a project since kino started, and
+    // with {rules:true}. The person's own checks (the dashboard) do not count.
+    let by_you = caller.channel == "desktop" && caller.approved.is_none();
+    if first_check(&project_id, !by_you) || rules_asked {
+        lines.push(CHECK_RULES.to_string());
     }
 
     let next = if total_errors > 0 {
@@ -542,17 +1139,18 @@ pub async fn handle_check(
         "Checks clean. Preview with `look {mode:\"sheet\"}` or export with `render`.".to_string()
     };
 
-    let compact_findings: Vec<Value> = all_findings
+    let compact_findings: Vec<Value> = all
         .iter()
         .take(limit)
-        .map(|f| format_finding(f, &codes))
+        .map(|e| format_finding(e, &codes))
         .collect();
 
     let mut data = json!({
         "project": doc.id,
         "rev": rev,
         "scope": scope,
-        "pixels": gpu_provider.is_some(),
+        "pixels": options.pixels,
+        "autoFixes": auto_fixes,
         "appliedFixes": applied_fixes,
         "finalRenderBlocked": final_blocked,
         "counts": {
@@ -566,12 +1164,11 @@ pub async fn handle_check(
         "note": pixel_note,
     });
 
-    // A full check by the agent (no scene, every rule, pixels not turned off) is what a stop
-    // shows and what makes a video built: it is saved for this revision, after any auto fixes,
-    // in the call's one bookkeeping write (service.rs). The person's own checks are not.
-    let full = requested_scene.is_none()
-        && input.get("rules").or_else(|| input.get("codes")).is_none()
-        && input.get("pixels").and_then(Value::as_bool) != Some(false);
+    // A full check by the agent (every scene and rule, pixels not turned off; the original's
+    // `!scene && !rules && options.pixels`) is what a stop shows and what makes a video built: it
+    // is saved for this revision, after any auto fixes, in the call's one bookkeeping write
+    // (service.rs). The person's own checks are not. Its reports are what the final gate reads.
+    let full = target_scene_id.is_none() && rule_filter.is_none() && !rules_asked && want_pixels;
     if full && (caller.channel != "desktop" || caller.approved.is_some()) {
         data[CHECKED_KEY] = checked_record(rev, total_errors, total_warns, &all_findings, caller);
     }

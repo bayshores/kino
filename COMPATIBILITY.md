@@ -423,8 +423,19 @@ How to read it:
   fix (`kino-parity` `default_font_own_fonts_parity`, `footage_ops_match_the_original` for
   `KINO_OWN_FAMILIES` and the kind faces), counting saved references this app measured
   (`check_names_kino_own_fonts_once_a_measured_reference_is_saved`), and the type labels `seen` saves
-  reach the rules as `seenRefs` (same test). Gap: the native check answer does not print a finding's fix
-  text, the native app has no look-word fonts search and no faces offered by `unchosen_font`.
+  reach the rules as `seenRefs` (same test); the answer prints the fix and its fonts calls on the
+  finding's line (same test). Gap: the native app has no look-word fonts search and no faces offered
+  by `unchosen_font`.
+- **Native check answer**: Test-verified. The original's lines: the `rev · err · warn` header with
+  stops, info, waived, scene and `pixels off`, `E|W rule ref @t: message fix(auto): ...` lines (ten,
+  two a rule, then `+N more`), the advice and auto-fix summary, the applied and `fixed` lines, and the
+  Rules line on the agent's first check of a project or `{rules:true}`. Pixel checks run unless
+  `pixels:false`; that full check is what the final render gate reuses for the same revision.
+  `listen:false` is what it always does (saved measures only); `listen:true` says it measured nothing.
+  Evidence: `check_names_kino_own_fonts_once_a_measured_reference_is_saved`,
+  `check_auto_fix_keeps_a_fix_that_removes_its_finding` and the agent-state test in
+  `crates/kino-agent/src/lib.rs`. Gap: no repeated-check, stale-waiver, deck, techniques, returns, mix
+  or cue lines; the final gate still words its blockers its own way; `listen:true` decodes nothing.
 - **Effects by name**: Verified. `library {topic:"effects"}` lists the whole catalog in one small answer by group; with `name` it gives the effect's fields, ranges and defaults (plain words such as "depth of field" reach focus-band, a misspelling gets close names); saved text effects are `library {topic:"text-effects"}`. Evidence: `backend/agent-answers.test.mjs`, `backend/agent-reach-workspace.test.mjs`.
 - **Look words reach a maker**: Verified. Search maps vignette, edges, rim, streak, depth of field, grain, neon, scrawl, brush, typed and highlight to the effect, move or font help that makes them; letterbox bars and lightning say they are built from shapes. Evidence: `backend/agent-answers.test.mjs`, `backend/agent-inspire.test.mjs`.
 - **Font class and script search**: Verified. `library {topic:"fonts", search:"brush"}` (also marker, handwritten, scrawl, stencil, slab, blackletter, a script such as japanese) answers from catalog categories, subsets and name parts, alone or combined. Evidence: `backend/agent-fonts.test.mjs`.
