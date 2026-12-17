@@ -1947,6 +1947,30 @@ mod tests {
             .await
             .expect("check");
         assert!(kept.is_file(), "{}", checked.text);
+        // It measures the clip's loudness in LUFS (`.lufs`), and every data check (status, look,
+        // review) reads it and the song's saved shape: the loudest section the scene plays.
+        let file = svc.media().media_path(&id);
+        assert!(
+            std::path::PathBuf::from(format!("{}.lufs", file.display())).is_file(),
+            "{}",
+            checked.text
+        );
+        std::fs::write(
+            format!("{}.song", file.display()),
+            r#"{"version":7,"sections":[{"kind":"intro","at":0,"weight":3},{"kind":"verse","at":0.3,"weight":0.5},{"kind":"drop","at":0.5,"weight":1},{"kind":"drop","at":1.5,"weight":2}]}"#,
+        )
+        .expect("song shape");
+        let entry = svc.store().get_project_readonly(&pid).await;
+        let mut document = (*entry.expect("read").expect("project").document).clone();
+        document.scenes[0].layers[0].name = "Song".to_string();
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        let facts = crate::check_facts::gather(&svc, &pid, &document, &state, None);
+        let heard = &facts.speech[&document.scenes[0].id][0];
+        let levels = heard.levels.as_ref().expect("levels");
+        assert!(levels.step == 0.1 && levels.lufs.iter().any(|v| v.is_finite()));
+        // Not the intro, nor the drop at 1.5 s the layer never plays.
+        let change = heard.change.as_ref().expect("change");
+        assert_eq!((change.time, change.kind.as_str()), (0.5, "drop"));
         // place_sounds reads each sound's peaks for its loudest moment.
         forget();
         let scene = svc

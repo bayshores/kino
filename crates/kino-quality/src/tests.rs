@@ -1426,3 +1426,117 @@ fn ask_only_source_jump_skipped_by_default_and_runs_when_requested() {
     .unwrap();
     let _ = rep_ask;
 }
+
+/// `held_static` offers the original's motions (`rules/polishStatic.js`): a slow push on the
+/// picture held mid-video, a push on the whole end card, both auto; a silent dead end is cut.
+#[test]
+fn held_static_offers_hold_motions_and_the_end_card_push() {
+    let held = |duration: f64, creep: bool| {
+        let (mut doc, mut scene) = make_doc_and_scene(duration);
+        let mut photo = create_layer(LayerType::Image);
+        photo.id = "photo".to_string();
+        photo.name = "Photo".to_string();
+        photo.src = "/api/media/photo.png".to_string();
+        photo.width = 1920.0;
+        photo.height = 1080.0;
+        if creep {
+            photo.animations.push(make_timed_anim(
+                "push", "scaleX", 1.0, 1.06, 4.0, duration, "linear",
+            ));
+            photo.animations.push(make_timed_anim(
+                "push_y", "scaleY", 1.0, 1.06, 4.0, duration, "linear",
+            ));
+        }
+        let mut title = make_text_layer(
+            "title",
+            "Ship faster",
+            660.0,
+            480.0,
+            96.0,
+            0.0,
+            duration,
+            duration,
+        );
+        title.animations.push(make_timed_anim(
+            "a1", "x", 560.0, 660.0, 0.0, 0.8, "easeOut",
+        ));
+        title.animations.push(make_timed_anim(
+            "a2", "y", 520.0, 480.0, 3.5, 4.0, "easeOut",
+        ));
+        scene.layers = vec![photo, title];
+        doc.scenes = vec![scene.clone()];
+        let rep = check_scene(
+            &doc,
+            &scene,
+            &CheckOptions::data_only(),
+            &CheckContext::new(),
+        )
+        .unwrap();
+        let ops: Vec<String> = rep
+            .auto_fixes
+            .iter()
+            .filter(|fix| fix.rule == "held_static")
+            .flat_map(|fix| fix.ops.iter().map(|op| op["animation"]["name"].to_string()))
+            .collect();
+        let found: Vec<(Severity, String, Option<FixSpec>)> = rep
+            .findings
+            .into_iter()
+            .filter(|f| f.rule == "held_static")
+            .map(|f| (f.severity, f.message, f.fix))
+            .collect();
+        (found, ops)
+    };
+    let hold = "Nothing moves on screen at 0.9s for 2.6s; at the longest, \"Photo\" just sits there. A held frame reads as a slide.";
+    let push_why = |found: &(Severity, String, Option<FixSpec>)| match &found.2 {
+        Some(FixSpec::Group {
+            auto: true,
+            why: Some(why),
+            changes,
+            ..
+        }) => (why.clone(), changes.len()),
+        other => panic!("not an auto group: {other:?}"),
+    };
+
+    // A 3.83 s silent end card: a warning with a slow push on everything shown, both auto.
+    let (found, ops) = held(8.0, false);
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].0, Severity::Warn);
+    assert_eq!(
+        found[1].1,
+        "Nothing moves from 4.17s to the end (3.83s) and nothing is heard: the video stalls on a frozen card. End the scene at 6.67s, or add a slow push (scale 1 to 1.04) on the whole end card at 4.17s; a song ending under it also carries it."
+    );
+    assert_eq!(
+        push_why(&found[1]),
+        (
+            "a slow push (scale 1 to 1.04) on the whole end card at 4.17s".to_string(),
+            2
+        )
+    );
+    assert_eq!(found[0].1, hold);
+    assert_eq!(
+        push_why(&found[0]),
+        ("a slow push on \"Photo\" at 0.9s".to_string(), 1)
+    );
+    assert_eq!(ops.len(), 3, "{ops:?}");
+
+    // Over 5 s silent: an error whose fix ends the scene, never applied by itself.
+    let (found, _) = held(10.0, false);
+    assert_eq!(found[0].0, Severity::Error);
+    assert!(
+        found[0]
+            .1
+            .contains("the video dies on a frozen card. End the scene at 6.67s")
+    );
+    assert!(
+        matches!(&found[0].2, Some(FixSpec::Scene { auto: false, properties }) if properties["duration"] == json!(6.67))
+    );
+
+    // Only a slow push under 0.01 of the diagonal a second to the end: a creeping end.
+    let (found, _) = held(10.0, true);
+    assert_eq!(found[0].0, Severity::Error);
+    assert_eq!(
+        found[0].1,
+        "From 4.17s to the end (5.83s) only a slow push or drift moves and nothing is heard: it reads as a frozen card."
+    );
+    assert_eq!(found[1].1, hold);
+}

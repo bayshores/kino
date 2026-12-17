@@ -953,12 +953,13 @@ pub struct AudioLevelsData {
     pub integrated: Option<f64>,
 }
 
-/// Song section change point (`entry.change`).
+/// The song's loudest change as the scene plays it (`entry.change`, `songPlay.js loudestPlayed`):
+/// the scene second and the section's kind.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SongChange {
     pub time: f64,
     #[serde(default)]
-    pub weight: f64,
+    pub kind: String,
 }
 
 /// Speech/audio analysis entry for one audio or video layer (`ctx.speech`).

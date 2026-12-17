@@ -188,6 +188,11 @@ pub fn gather(
             video: scene.duration,
         });
     add_media_facts(svc, doc, &mut facts);
+    // What each scene's heard layers say and how loud they are, from kept transcripts, peaks,
+    // loudness curves and song shapes only (never measuring), so status, look and review judge
+    // the sound rules as check does.
+    let scenes: Vec<&Scene> = doc.scenes.iter().collect();
+    facts.speech = crate::heard_speech::scene_speech(svc, doc, state.brief.as_ref(), &scenes);
     // One small record file per saved reference; an unmeasured one (a link this app did not
     // download, a file that did not scan) is not counted.
     let data_dir = &svc.config().data_dir;

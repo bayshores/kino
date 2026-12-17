@@ -315,11 +315,7 @@ async fn levels_of(svc: &AgentService, doc: &Document, ids: &[String]) -> Value 
 /// The file's momentary loudness every 0.1 s (`loudness-curve.mjs`): from `<file>.lufs` when kept,
 /// else measured from one decode and kept, the same JSON `{version, step, duration, momentary}`.
 pub(crate) fn loudness_curve(file: &Path) -> Result<Value, String> {
-    if let Some(saved) = kept(file, ".lufs").filter(|c| {
-        c["version"].as_u64() == Some(LOUDNESS_CURVE_VERSION)
-            && c["momentary"].is_array()
-            && c["step"].as_f64().is_some_and(|s| s > 0.0)
-    }) {
+    if let Some(saved) = kept_loudness_curve(file) {
         return Ok(saved);
     }
     let sound = kino_audio::decode_media_sound(file, LOUDNESS_RATE)
@@ -335,6 +331,15 @@ pub(crate) fn loudness_curve(file: &Path) -> Result<Value, String> {
     );
     keep(file, ".lufs", &curve);
     Ok(curve)
+}
+
+/// The kept `<file>.lufs` curve when valid, never measuring (`loudnessCurves.saved`).
+pub(crate) fn kept_loudness_curve(file: &Path) -> Option<Value> {
+    kept(file, ".lufs").filter(|c| {
+        c["version"].as_u64() == Some(LOUDNESS_CURVE_VERSION)
+            && c["momentary"].is_array()
+            && c["step"].as_f64().is_some_and(|s| s > 0.0)
+    })
 }
 
 /// The kept curve from the meter's points: ebur128 stamps each 0.1 s block with the 400 ms window

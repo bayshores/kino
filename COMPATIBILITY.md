@@ -1744,7 +1744,15 @@ How to read it:
 - **Native heard speech in checks**: Verified. Native check hands the sound rules each heard layer's kept
   transcript and its loudness from the kept `.peaks` (50 ms short-term level), never transcribing.
   Evidence: `a_song_cut_while_loud_stops_hard_and_one_cut_in_its_quiet_part_does_not` (kino-agent).
-  Gap: no LUFS levels or song change yet (voice_under_bed, the song-change rules stay quiet).
+  Each entry also carries the kept LUFS curve (`.lufs`, which a full check measures when missing) and
+  a song's loudest played change from its saved `.song` shape; status, look and review read the same
+  kept facts. Evidence: `an_imported_sound_keeps_peaks_so_cuts_read_its_level` (kino-agent). Gap:
+  native voice_under_bed keeps its own simpler math and wording, and reference_range has no voice row.
+- **Native held_static fixes**: Test-verified. The original's end card (`stillEnd`: a cut for a dead
+  silent end, a slow push on the whole card, auto), creeping end, and hold motions (slow push, letter
+  spread, drift, cut_out copies with their clip), same wording and times. Evidence:
+  `held_static_offers_hold_motions_and_the_end_card_push` (kino-quality). Gap: the fix does not yet
+  retarget an existing scale animation or shift later animations' starting values.
 
 ### Cleaning a voiceover
 

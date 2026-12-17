@@ -4259,6 +4259,8 @@ pub struct SongPlay<'a> {
     pub end: f64,
     pub from: f64,
     pub to: f64,
+    /// The file second its fade in reaches full volume (`from` for a piece at the scene's start).
+    pub full: f64,
     offset: f64,
     speed: bool,
 }
@@ -4310,12 +4312,23 @@ pub fn song_plays<'a>(scene: &'a Scene, src: &str) -> Vec<SongPlay<'a>> {
         if from.is_nan() || to.is_nan() || to <= from {
             continue;
         }
+        let fade_in = if range.start > 1e-3 {
+            fade_length(layer, range, 1)
+        } else {
+            0.0
+        };
+        let full = if fade_in > 0.0 {
+            to.min(from + fade_in * ((to - from) / (range.end - range.start)))
+        } else {
+            from
+        };
         plays.push(SongPlay {
             layer,
             start: range.start,
             end: range.end,
             from,
             to,
+            full,
             offset: range.offset,
             speed,
         });
@@ -4338,6 +4351,56 @@ pub fn heard_at_file(plays: &[SongPlay], time: f64) -> Vec<f64> {
         .collect();
     found.sort_by(f64::total_cmp);
     found
+}
+
+/// The scene seconds (earliest first) at which file second `time` is heard at full volume: a
+/// change in a piece's fade in is heard where the fade ends (`songPlay.js heardAt`).
+pub fn heard_at(plays: &[SongPlay], time: f64) -> Vec<f64> {
+    let mut found: Vec<f64> = plays
+        .iter()
+        .filter(|play| time >= play.from - EPS && time < play.to - EPS)
+        .filter_map(|play| {
+            let at = play.at(time.max(play.full))?;
+            (at.is_finite() && at >= play.start - EPS && at <= play.end + EPS).then(|| round3(at))
+        })
+        .collect();
+    found.sort_by(f64::total_cmp);
+    found
+}
+
+/// The loudest change of a song as the scene plays it, `(scene time, kind)`, or `None`
+/// (`songPlay.js loudestPlayed`): the section start with the most weight that is heard (not the
+/// intro or outro, nor one the song starts in), through every piece of the file.
+pub fn loudest_played(scene: &Scene, src: &str, sections: &[SongSection]) -> Option<(f64, String)> {
+    let plays = song_plays(scene, src);
+    let first = plays.first()?;
+    let least = plays
+        .iter()
+        .map(|play| play.from)
+        .fold(f64::INFINITY, f64::min);
+    let mut heard: Vec<(f64, f64, &str)> = Vec::new();
+    for part in sections {
+        let Some(weight) = part.weight.filter(|w| w.is_finite()) else {
+            continue;
+        };
+        if part.kind == "intro" || part.kind == "outro" || !part.at.is_finite() {
+            continue;
+        }
+        for at in heard_at(&plays, part.at) {
+            if at > first.start + 1e-3 && part.at > least + EPS {
+                heard.push((at, weight, part.kind.as_str()));
+            }
+        }
+    }
+    // Earliest first, then the most weight; a tie keeps the earliest.
+    heard.sort_by(|x, y| x.0.total_cmp(&y.0));
+    heard
+        .into_iter()
+        .fold(None::<(f64, f64, &str)>, |best, part| match best {
+            Some(best) if part.1 <= best.1 => Some(best),
+            _ => Some(part),
+        })
+        .map(|(at, _, kind)| (round3(at), kind.to_string()))
 }
 
 /// The scene's song events in scene seconds (`service-soundtrack.mjs songGridFor`): onsets with

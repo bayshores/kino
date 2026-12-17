@@ -852,12 +852,15 @@ pub async fn handle_check(
     };
     // A full check hears each cut: the checked scenes' sound files get their waveform peaks
     // (`<file>.peaks`) when none are kept yet, for inspect cuts and the app's timeline.
+    // A full check hears each file too: its loudness in LUFS (`<file>.lufs`) when none is kept.
+    // What each scene's heard layers say and how loud they are (gather read the kept ones) is
+    // read again after, the same for every scene as status, look and review read it.
     if want_pixels && listen {
         crate::audio_peaks::fill_scene_peaks(svc, &checked_scenes).await;
+        crate::heard_speech::measure_scene_levels(svc, &checked_scenes).await;
+        let scenes: Vec<&Scene> = doc.scenes.iter().collect();
+        facts.speech = crate::heard_speech::scene_speech(svc, &doc, state.brief.as_ref(), &scenes);
     }
-    // What each scene's heard layers say and how loud they are, from kept transcripts and peaks.
-    facts.speech =
-        crate::heard_speech::scene_speech(svc, &doc, state.brief.as_ref(), &checked_scenes);
 
     // Every rule: each scene's report is kept by revision (data rules, or the full check with
     // pixels that the final-render gate reads), so the same check again costs nothing.
