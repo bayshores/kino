@@ -1182,6 +1182,10 @@ pub async fn handle_check(
         crate::ref_heard::measure_later(&svc.config().data_dir, &state, &later);
     }
     let mut facts = check_facts::gather(svc, &project_id, &doc, &state, Some(&fonts));
+    // check {scene} on a scene that is not the video measures that scene's made share too.
+    facts.made_scene = target_scene_id
+        .clone()
+        .filter(|sid| facts.video_scene.as_ref() != Some(sid));
     let mut pixel_note: Option<String> = None;
     let mut options = CheckOptions {
         codes: rule_filter.clone(),
@@ -1623,6 +1627,17 @@ pub async fn handle_check(
         // Where the background shows between shots, and the full-frame pictures that leave a
         // strip uncovered (bareGapLines, bareStripLines).
         lines.extend(svc.bare_lines(&project_id, rev, scene, &codes));
+        // And how much of it is designed, with the deck's unused cards and the references' own
+        // share (madeLine): a fact, never a finding.
+        let made = reports
+            .iter()
+            .find(|report| report.scene_id == scene.id)
+            .and_then(|report| report.made.as_ref())
+            .map(kino_quality::made_line)
+            .unwrap_or_default();
+        if !made.is_empty() {
+            lines.push(made);
+        }
     }
     // Where the mix passes the limiter, measured without a render: a fact line when the scene has
     // sound.

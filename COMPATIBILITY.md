@@ -447,7 +447,11 @@ How to read it:
   line (bareGaps.js, `bare_gaps.rs`, kept per revision and scene, 32 entries):
   `check_names_a_bare_background_between_shots_and_a_bare_strip`. A video or image shot is named
   without its brightness (the original reads it from a decoded frame).
-  Gap: no applied mix, made, variety or scene cue lines; the returns line has no picture likeness
+  The `made:` line (madeShare.js, `kino-quality/src/made_share.rs`) follows them for the video scene
+  or the scene asked: designed time and frame area on a 48x27 grid, by kind, captions apart, the
+  deck's unused cards and the references' made labels: the same test and
+  `made_line_counts_designed_time_and_area_but_not_footage_or_captions`.
+  Gap: no applied mix, variety or scene cue lines; the returns line has no picture likeness
   (endsLikeness); the final needs note leaves out the bible font gap.
 - **Effects by name**: Verified. `library {topic:"effects"}` lists the whole catalog in one small answer by group; with `name` it gives the effect's fields, ranges and defaults (plain words such as "depth of field" reach focus-band, a misspelling gets close names); saved text effects are `library {topic:"text-effects"}`. Evidence: `backend/agent-answers.test.mjs`, `backend/agent-reach-workspace.test.mjs`.
 - **Look words reach a maker**: Verified. Search maps vignette, edges, rim, streak, depth of field, grain, neon, scrawl, brush, typed and highlight to the effect, move or font help that makes them; letterbox bars and lightning say they are built from shapes. Evidence: `backend/agent-answers.test.mjs`, `backend/agent-inspire.test.mjs`.

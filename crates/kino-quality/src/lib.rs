@@ -6,6 +6,7 @@
 pub mod auto_fix;
 pub mod catalog;
 pub mod check_view;
+pub mod made_share;
 pub mod pixels;
 pub mod rules;
 pub mod script_motion;
@@ -26,6 +27,9 @@ pub use catalog::{
 pub use check_view::{
     CheckView, CheckViewOptions, DEFAULT_FPS, MAX_EVALUATIONS, create_check_view, has_text_changes,
     shown_text_at,
+};
+pub use made_share::{
+    DeckUse, MADE_KINDS, MadeShare, ReferenceMade, made_line, made_share, made_time, reference_made,
 };
 pub use pixels::{
     CachedFrameProvider, FrameProvider, RenderFrameRequest, RgbaFrame, brightness, content_share,

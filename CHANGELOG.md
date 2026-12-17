@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native check prints the original's `made:` line after the returns and bare lines: how much of the video scene (or the scene asked) kino made by time and frame area, by kind, with captions apart, the deck's unused cards and the saved references' own made share.
 - Native check names where the scene background shows between full-frame shots (`bare background @t:`, with the call that closes the gap) and full-frame pictures that leave an edge uncovered (`bare strip:`), as the original; its `mix:` line and place_sounds now name the limiter ceiling the native render really uses, -1 dBFS.
 - The native app finds sound effects on YouTube (`library {topic:"inspire", search, kind:"sounds"}`), measures each in the background and imports one with its credit (`project import source:"yt:<id>"`), and checks a piece's media files (type, size, first bytes, fonts and LUTs) before importing it, as the original.
 - Native check reads the song beside its `mix:` line as the original: the mix over the second before and after each drop and section cue (read as a default render plays it), how the song ends with the hits near the end and the one edit that ends on a hit, how long the song is out or under half its volume, and the `mix:` line's under-half-volume clause with its keep_line call.

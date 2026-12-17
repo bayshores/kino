@@ -433,6 +433,10 @@ impl AgentService {
             ..CheckContext::default()
         };
         facts.apply(&mut ctx, &scene.id);
+        // The made cards and moves the scene holds: deck_unused and the made line count them as used.
+        if let Some(deck) = ctx.deck.as_mut() {
+            deck.moves_used = crate::board_pace::edit_uses(Some(scene), None);
+        }
         ctx.script_pictures = facts.script_pictures();
         let opts = CheckOptions {
             codes: None,
@@ -8292,7 +8296,7 @@ done
         assert!(!text.contains("is waived 6 times"), "{text}");
         assert!(text.contains("\ntechniques: "), "{text}");
         assert!(
-            text.contains("\nreturns: shot Clip 1 (file 0s) at 0 3 ×2 · first 1 s and last frame share: shot Clip 1 (file 0s)\n"),
+            text.contains("\nreturns: shot Clip 1 (file 0s) at 0 3 ×2 · first 1 s and last frame share: shot Clip 1 (file 0s)\nmade: 0% of the time, 0% of the frame area (151 frames at 30 fps; footage and found clips never count; no lettering, drawn graphic, cut-out on a new plate, particle or matte)\n"),
             "{text}"
         );
         if lines.len() > 8 {
@@ -8342,6 +8346,14 @@ done
         assert!(text.contains("unchosen_font (Inter on display text; try Apfel Grotezk (grotesk), Mazius Display (editorial-serif), Departure Mono (mono); library {topic:\"fonts\", search:\"grotesk\"} lists more)"), "{text}");
         assert!(
             text.contains("\ndeck unused: match_cut, whip_pan; first: "),
+            "{text}"
+        );
+        // The made line counts the title as made type and names the same unused cards.
+        assert!(
+            text.contains("\nmade: 100% of the time, ")
+                && text.contains(
+                    "by time: type 100%) · deck: 2 of 2 cards unused (match_cut, whip_pan)\n"
+                ),
             "{text}"
         );
         // Tried fixes left out group by rule and reason (groupFixLines).
@@ -8846,6 +8858,30 @@ done
             );
             edit_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
         }
+        // The first check on a new revision: nothing kept for it yet.
+        let mut fresh_check_ms = Vec::with_capacity(iters);
+        for i in 0..iters {
+            let moved = json!({ "project": project, "ops": [{ "op": "update_layer", "layer": "layer 1", "properties": { "x": 400 + i } }] });
+            assert!(
+                svc.call(ToolVerb::Edit, moved, caller.clone())
+                    .await
+                    .unwrap()
+                    .ok
+            );
+            let t0 = std::time::Instant::now();
+            let checked = json!({ "project": project, "pixels": false });
+            assert!(
+                svc.call(ToolVerb::Check, checked, caller.clone())
+                    .await
+                    .unwrap()
+                    .ok
+            );
+            fresh_check_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        println!(
+            "first check on a new revision, median of {iters}: {:.2}ms",
+            median_ms(fresh_check_ms)
+        );
 
         println!(
             "30-project 60-layer --release medians (10 runs): status={:.2}ms (Node 9.0ms) inspect={:.2}ms (Node 4.5ms) check={:.2}ms (Node 30.2ms) edit={:.2}ms (Node 67.1ms)",

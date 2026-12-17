@@ -761,6 +761,10 @@ pub struct CheckReport {
     #[serde(default)]
     pub techniques: Vec<(String, usize)>,
     pub ms: u64,
+    /// How much of the scene kino made (made_share.rs), measured when the context asks for it
+    /// (`measure_made`): check prints it as its made line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<crate::made_share::MadeShare>,
 }
 
 // ---------------------------------------------------------------- Context & external facts
@@ -1280,6 +1284,9 @@ pub struct CheckContext<'a> {
     pub output_fps: f64,
     pub real_edit: bool,
     pub video_scene: Option<bool>,
+    /// Measure how much of the scene kino made (the report's `made`): the video scene, or the one
+    /// scene check was asked about.
+    pub measure_made: bool,
     pub brand_fonts: Vec<String>,
     pub style: Option<StyleContext>,
     pub asks: Vec<AskItem>,

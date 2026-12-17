@@ -637,16 +637,18 @@ pub fn check_style_wanted(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
 }
 
 /// The deck's cards and set piece as used and unused by the scene (engine/deck.js deckUse over
-/// deckInPlay): when the references or the picked idea's signature already name the type, a type
-/// card that was only drawn is left out. A made card counts when the scene holds it; the set piece
-/// when one of its tags shows or the scene holds it. check's made line counts the same cards.
+/// deckInPlay): when the references, the spec's moments or the picked idea's signature already
+/// name the type, a type card that was only drawn is left out. A made card counts when the scene
+/// holds it; the set piece when one of its tags shows or the scene holds it. check's made line
+/// counts the same cards.
 pub fn deck_use(
     deck: &crate::types::DeckSpec,
     style: Option<&crate::types::StyleContext>,
     shown: impl Fn(&str) -> bool,
 ) -> (Vec<String>, Vec<String>) {
     let type_set = style.is_some_and(|style| {
-        style.backed.iter().any(|tag| {
+        let moments = style.moments.iter().map(|moment| &moment.tag);
+        style.backed.iter().chain(moments).any(|tag| {
             crate::techniques::technique_of(tag).is_some_and(|entry| entry.group == "type")
         })
     });

@@ -1744,6 +1744,12 @@ pub fn run_quality(
         })
         .collect();
 
+    let used = crate::techniques::techniques_used(view);
+    let made = ctx.measure_made.then(|| {
+        crate::made_share::made_share(view, ctx, |tag| {
+            used.get(tag).is_some_and(|list| !list.is_empty())
+        })
+    });
     CheckReport {
         scene_id: view.scene_id.clone(),
         scene_name: view.scene_name.clone(),
@@ -1756,8 +1762,9 @@ pub fn run_quality(
         taste_notes: taste,
         final_render_blocked: blocked,
         stale_waivers: stale,
-        techniques: crate::techniques::technique_counts(&crate::techniques::techniques_used(view)),
+        techniques: crate::techniques::technique_counts(&used),
         ms: started.elapsed().as_millis() as u64,
+        made,
     }
 }
 

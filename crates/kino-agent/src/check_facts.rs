@@ -44,6 +44,10 @@ const RANGE_REFS: usize = 2;
 pub struct CheckFacts {
     /// The scene that is the video: the longest shown scene (not a component, not a variant copy).
     pub video_scene: Option<String>,
+    /// Another scene whose made share is measured (check {scene} on a scene that is not the
+    /// video); the video scene's always is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made_scene: Option<String>,
     pub brand_fonts: Vec<String>,
     pub style: Option<StyleContext>,
     pub asks: Vec<AskItem>,
@@ -118,6 +122,7 @@ impl CheckFacts {
     /// story spine belong to the video scene only (a component or variant scene has other layers).
     pub fn apply(&self, ctx: &mut CheckContext<'_>, scene_id: &str) {
         let is_video = self.video_scene.as_deref() == Some(scene_id);
+        ctx.measure_made = is_video || self.made_scene.as_deref() == Some(scene_id);
         ctx.brand_fonts = self.brand_fonts.clone();
         ctx.style = self.style.clone().map(|mut style| {
             if !is_video {

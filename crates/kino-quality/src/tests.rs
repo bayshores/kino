@@ -1168,6 +1168,112 @@ fn unchosen_font_offers_faces_for_the_briefs_words_and_deck_unused_names_its_car
     );
 }
 
+/// The `madeShare` and `madeTime` tests in engine/qualityRules.test.js: made time and area,
+/// footage and a caption never made, a cut-out over its own clip not made, and the line's parts.
+#[test]
+fn made_line_counts_designed_time_and_area_but_not_footage_or_captions() {
+    use crate::made_share::{DeckUse, made_line, made_time, reference_made};
+    let footage = |id: &str| {
+        let mut clip = create_layer(LayerType::Video);
+        (clip.id, clip.name) = (id.to_string(), id.to_string());
+        clip.src = format!("/api/media/{id}.mp4");
+        (clip.x, clip.y, clip.width, clip.height) = (0.0, 0.0, 1920.0, 1080.0);
+        (clip.media_source_duration, clip.media_duration) = (20.0, 4.0);
+        clip
+    };
+    let made_of = |layers: Vec<Layer>| {
+        let (mut doc, mut scene) = make_doc_and_scene(4.0);
+        scene.layers = layers;
+        doc.scenes = vec![scene.clone()];
+        made_time(&create_check_view(&doc, &scene.id, &CheckViewOptions::default()).unwrap())
+    };
+    // A 600x400 box for the first 2 s, then a 200x168 title: all the time, about 7% of the area.
+    let mut box_layer = create_layer(LayerType::Rectangle);
+    (box_layer.id, box_layer.name) = ("box".to_string(), "box".to_string());
+    (box_layer.x, box_layer.y, box_layer.width, box_layer.height) = (100.0, 100.0, 600.0, 400.0);
+    box_layer.fill = Paint::solid("#3a5a40");
+    box_layer.animations = make_show_hide("box", 0.0, 2.0, 4.0);
+    let title = make_text_layer("title", "Go", 200.0, 200.0, 120.0, 2.0, 4.0, 4.0);
+    let mut designed = made_of(vec![footage("a"), box_layer, title]);
+    let refs = vec![
+        ReferenceSpec {
+            id: "r1".to_string(),
+            seen: ["made", "type"]
+                .iter()
+                .enumerate()
+                .map(|(at, kind)| SeenRefMoment {
+                    at: at as f64 + 1.0,
+                    kinds: vec![kind.to_string()],
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        },
+        ReferenceSpec {
+            id: "r2".to_string(),
+            ..Default::default()
+        },
+    ];
+    designed.refs = reference_made(&refs, false);
+    assert_eq!(
+        designed.refs.len(),
+        1,
+        "only a reference with labels counts"
+    );
+    let deck = DeckSpec {
+        cards: ["punch-in", "speed-lines", "grain"]
+            .iter()
+            .map(|tag| DeckCard {
+                tag: tag.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let (used, unused) = crate::rules::style::deck_use(&deck, None, |tag| tag == "punch-in");
+    designed.deck = Some(DeckUse { used, unused });
+    assert_eq!(
+        made_line(&designed),
+        "made: 100% of the time, 7% of the frame area (121 frames at 30 fps; footage and found clips never count; by time: type 50%, graphic 50%) · deck: 2 of 3 cards unused (speed-lines, grain) · your 1 reference's made labels by eye: 1 of 2 moments (50%) (a time share, no area)"
+    );
+    // A 120 px caption over the footage: no made time, its own share beside (5% here, where the
+    // original reads 3%: this view has no font registry, so the text box is the fallback estimate).
+    let mut caption = make_text_layer("sub", "she walks in", 200.0, 200.0, 120.0, 0.0, 4.0, 4.0);
+    caption.font_family = "Noto Serif".to_string();
+    caption.text_resize = kino_schema::TextResize::WidthHeight;
+    caption.role = Some(LayerRole::Caption);
+    assert_eq!(
+        made_line(&made_of(vec![footage("a"), caption])),
+        "made: 0% of the time, 0% of the frame area (121 frames at 30 fps; footage and found clips never count; no lettering, drawn graphic, cut-out on a new plate, particle or matte) · captions (not made): 100% of the time, 5% of the area"
+    );
+    // A cut-out over its own clip restores the same pixels: not made.
+    let mut cut = footage("cut");
+    cut.extra.insert("cutoutOf".to_string(), json!("a"));
+    assert_eq!(made_of(vec![footage("a"), cut]).time, 0.0);
+    // check measures it only for the scene asked (CheckContext.measure_made).
+    let (mut doc, mut scene) = make_doc_and_scene(4.0);
+    scene.layers = vec![make_text_layer(
+        "t", "Go", 200.0, 200.0, 120.0, 0.0, 4.0, 4.0,
+    )];
+    doc.scenes = vec![scene.clone()];
+    let mut ctx = CheckContext::new();
+    let opts = CheckOptions::data_only();
+    assert!(
+        check_scene(&doc, &scene, &opts, &ctx)
+            .unwrap()
+            .made
+            .is_none()
+    );
+    ctx.measure_made = true;
+    ctx.deck = Some(deck);
+    let made = check_scene(&doc, &scene, &opts, &ctx)
+        .unwrap()
+        .made
+        .unwrap();
+    assert_eq!((made.frames, made.kinds[0]), (121, 1.0));
+    assert_eq!(made.deck.unwrap().unused.len(), 3);
+}
+
 /// The same clip and numbers as the `damaged_clip` test in engine/qualityRules.test.js.
 #[test]
 fn damaged_clip_names_the_damaged_part_on_screen() {
