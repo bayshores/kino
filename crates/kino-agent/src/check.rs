@@ -548,7 +548,7 @@ pub async fn handle_check(
         .map(|f| format_finding(f, &codes))
         .collect();
 
-    let data = json!({
+    let mut data = json!({
         "project": doc.id,
         "rev": rev,
         "scope": scope,
@@ -566,5 +566,49 @@ pub async fn handle_check(
         "note": pixel_note,
     });
 
+    // A full check by the agent (no scene, every rule, pixels not turned off) is what a stop
+    // shows and what makes a video built: it is saved for this revision, after any auto fixes,
+    // in the call's one bookkeeping write (service.rs). The person's own checks are not.
+    let full = requested_scene.is_none()
+        && input.get("rules").or_else(|| input.get("codes")).is_none()
+        && input.get("pixels").and_then(Value::as_bool) != Some(false);
+    if full && (caller.channel != "desktop" || caller.approved.is_some()) {
+        data[CHECKED_KEY] = checked_record(rev, total_errors, total_warns, &all_findings, caller);
+    }
     Ok(ToolResponse::ok(data, lines.join("\n")).with_next(next))
+}
+
+/// The data key that carries a full check's record to the call's bookkeeping write, which takes
+/// it out of the answer and saves it as the agent state's `checked`.
+pub(crate) const CHECKED_KEY: &str = "checkedState";
+
+/// What a full check saves (the original's saveChecked): its revision, open errors and warnings,
+/// when, which client, and the 3 rules with the most open findings (`top`, left out when none).
+fn checked_record(
+    rev: u64,
+    errors: usize,
+    warnings: usize,
+    findings: &[&Finding],
+    caller: &CallerContext,
+) -> Value {
+    let mut by_rule: std::collections::BTreeMap<&str, usize> = Default::default();
+    for finding in findings.iter().filter(|f| !f.waived) {
+        if matches!(finding.severity, Severity::Error | Severity::Warn) {
+            *by_rule.entry(finding.rule.as_str()).or_default() += 1;
+        }
+    }
+    let mut top: Vec<(&str, usize)> = by_rule.into_iter().collect();
+    top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    top.truncate(3);
+    let mut record = json!({
+        "rev": rev,
+        "errors": errors,
+        "warnings": warnings,
+        "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "client": caller.client,
+    });
+    if !top.is_empty() {
+        record["top"] = json!(top);
+    }
+    record
 }

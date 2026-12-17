@@ -4148,10 +4148,19 @@ done
             })
             .await
             .expect("approved board");
-        let built = Box::pin(svc.call(ToolVerb::Edit, build, caller))
+        let built = Box::pin(svc.call(ToolVerb::Edit, build, caller.clone()))
             .await
             .expect("built");
         assert!(built.ok, "{}", built.text);
+
+        // The agent's full check is saved for its revision (what makes the video built), in the
+        // call's one bookkeeping write and never in the answer.
+        let checked = Box::pin(svc.call(ToolVerb::Check, json!({ "project": pid }), caller))
+            .await
+            .expect("check");
+        assert!(checked.data.get(crate::check::CHECKED_KEY).is_none());
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(state.checked.as_ref().unwrap()["rev"], checked.data["rev"]);
     }
 
     #[tokio::test]

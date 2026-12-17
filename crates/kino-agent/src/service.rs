@@ -264,6 +264,11 @@ pub async fn dispatch(
         } else {
             None
         };
+        // A full check's record (check.rs), saved here so the call writes its state once.
+        let checked = resp
+            .data
+            .as_object_mut()
+            .and_then(|data| data.remove(crate::check::CHECKED_KEY));
 
         if let Ok(inbox) = svc
             .agent_state()
@@ -288,6 +293,9 @@ pub async fn dispatch(
 
                 if let Some(fid) = &focus_update {
                     draft.extra.insert("focus".to_string(), json!(fid));
+                }
+                if let Some(record) = &checked {
+                    draft.checked = Some(record.clone());
                 }
 
                 // The inbox is for agents: the person's own calls from the app leave it for them.
