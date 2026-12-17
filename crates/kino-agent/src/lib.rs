@@ -4378,6 +4378,18 @@ done
         let strip = look(json!({ "mode": "strip", "anim": "box.in" })).await;
         let strip = strip.expect("strip");
         assert_eq!(strip.data["times"], json!([1.0, 1.1, 1.2, 1.3, 1.4, 1.5]));
+        // Motion reads the model (no render): the trace and its graph.
+        let motion = look(json!({ "mode": "motion", "from": 1 }))
+            .await
+            .expect("motion");
+        assert!(
+            motion
+                .text
+                .starts_with("motion s1 1\u{2013}5s from the model (no render). Each 0.5 s:"),
+            "{}",
+            motion.text
+        );
+        assert!(motion.data["images"][0]["data"].is_string());
 
         // A second box comes in at 3 s: only the time after that changed.
         let seen = strip.data["rev"].clone();

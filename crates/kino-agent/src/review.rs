@@ -642,7 +642,7 @@ fn image_tokens(width: u32, height: u32) -> usize {
 }
 
 /// The seconds `from` and `to` ask for (`stretchBounds`), or None when neither is given.
-fn stretch(input: &Value, scene: &Scene) -> Result<Option<(f64, f64)>, AgentError> {
+pub(crate) fn stretch(input: &Value, scene: &Scene) -> Result<Option<(f64, f64)>, AgentError> {
     if input["from"].is_null() && input["to"].is_null() {
         return Ok(None);
     }

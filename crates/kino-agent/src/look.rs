@@ -20,8 +20,8 @@ use kino_render_gpu::ffmpeg_pipe::{RgbaFrameBuffer, write_still_image};
 use kino_render_gpu::look::{
     BoardRowInput, CheckProxyManager, CropRect, LookCanvas, LookTile, POSTER_CACHE_BYTES,
     POSTER_SAMPLES, POSTER_WIDTH, PosterGenerator, TILE_LONG_EDGE, ZOOM_EDGE, ZoomGridSpec,
-    changed_pixels, compose_board_image, compose_sheet, compose_strip, compose_zoom, even_times,
-    middle_times, render_single_frame, sheet_times, tile_size,
+    compose_board_image, compose_sheet, compose_strip, compose_zoom, even_times, middle_times,
+    render_single_frame, sheet_times, tile_size,
 };
 use kino_render_gpu::shot_detect::{ShotDetectionOptions, StreamingShotDetector};
 use kino_render_gpu::{CompositorFrameRenderer, FfmpegPipeConfig, RenderError, RenderFrameOptions};
@@ -426,6 +426,11 @@ pub async fn handle_look(
         attach_pictures(&mut answer, input)?;
         return Ok(answer);
     }
+    if mode == "motion" {
+        let mut answer = mode_motion(svc, &project_id, rev, &doc, &scene, &codes, &state, input)?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
     if mode == "audio" {
         let mut answer = mode_audio(svc, &project_id, rev, &scene, &data_dir).await?;
         attach_pictures(&mut answer, input)?;
@@ -523,6 +528,53 @@ pub async fn handle_look(
             .await?;
     }
     Ok(answer)
+}
+
+/// `look {mode:"motion", scene?, from?, to?}` (`motionLook`): how the scene moves, from the
+/// quality model at its sample rate (no rendering): a graph and a text trace, one line a 0.5 s
+/// step, with cuts, beats, cues and check findings marked.
+#[allow(clippy::too_many_arguments)]
+fn mode_motion(
+    svc: &AgentService,
+    project_id: &str,
+    rev: u64,
+    doc: &Document,
+    scene: &Scene,
+    codes: &AgentCodes,
+    state: &AgentState,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let (from, to) = crate::review::stretch(input, scene)?.unwrap_or((0.0, scene.duration));
+    let media = StageMedia::new(svc.media());
+    let mut fonts = kino_text::FontRegistry::with_bundled();
+    media.register_fonts(&mut fonts, doc);
+    let facts = crate::check_facts::gather(svc, project_id, doc, state, Some(&fonts));
+    let report = svc.cached_data_check(project_id, rev, doc, scene, None, &facts)?;
+    let options = kino_quality::check_view::CheckViewOptions {
+        fonts: Some(&fonts),
+        fps: None,
+        reuse: true,
+    };
+    let view =
+        kino_quality::check_view::create_check_view(doc, &scene.id, &options).map_err(|e| {
+            AgentError::Internal(format!("the motion trace could not read the scene: {e}"))
+        })?;
+    let scene_ref = crate::refs::ref_name(&scene.id, codes);
+    let (text, trace, marks, camera) = crate::motion_trace::motion_look(
+        &view,
+        doc,
+        &scene_ref,
+        (from, to),
+        &report.findings,
+        codes,
+    );
+    let img = crate::motion_trace::motion_graph_image(&trace, &marks, &camera)?;
+    let path = cache_picture(&svc.config().data_dir, project_id, "motion", rev, &img)?;
+    let text = format!("{text}\nimage {}", path.display());
+    Ok(ToolResponse::ok(
+        json!({ "rev": rev, "mode": "motion", "path": path }),
+        text,
+    ))
 }
 
 /// Put the saved pictures in the answer, so an agent sees them without reading a file.
@@ -675,49 +727,6 @@ fn run_visual_look(
                 format!(
                     "Storyboard ({} rows) saved to {}",
                     rows.len(),
-                    path.display()
-                ),
-            ))
-        }
-        "motion" => {
-            let count = input
-                .get("count")
-                .and_then(Value::as_u64)
-                .map(|c| c as usize)
-                .unwrap_or(8)
-                .clamp(2, 16);
-            let times = even_times(0.0, dur, count);
-            let (frames, w, h) = render_times(media, doc, scene, &times, TILE_LONG_EDGE, false)?;
-            let total_px = (w as usize * h as usize).max(1) as f64;
-            let mut deltas = Vec::new();
-            let mut tiles = Vec::new();
-            for i in 0..frames.len() {
-                let pct = if i == 0 {
-                    0.0
-                } else {
-                    (changed_pixels(&frames[i - 1], &frames[i]) as f64 / total_px) * 100.0
-                };
-                deltas.push(json!({
-                    "time": times[i],
-                    "deltaPercent": (pct * 100.0).round() / 100.0,
-                }));
-                tiles.push(LookTile {
-                    frame: frames[i].clone(),
-                    label: format!("{:.2}s {:+.0}%", times[i], pct),
-                    crop: None,
-                });
-            }
-            let img = compose_strip(&tiles, w, h)?;
-            let path = cache_picture(data_dir, project_id, "motion", rev, &img)?;
-            Ok(ToolResponse::ok(
-                json!({
-                    "mode": "motion",
-                    "deltas": deltas,
-                    "path": path,
-                }),
-                format!(
-                    "Motion strip ({} samples) saved to {}",
-                    times.len(),
                     path.display()
                 ),
             ))

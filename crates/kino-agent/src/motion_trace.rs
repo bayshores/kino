@@ -10,6 +10,7 @@
 
 use kino_quality::check_view::{CheckView, ViewItem, area, box_at, intersection};
 use kino_quality::{Finding, Rect, Severity};
+use kino_render_gpu::look::LookCanvas;
 use kino_schema::{CueKind, Document};
 use kino_store::AgentCodes;
 
@@ -483,6 +484,19 @@ pub fn motion_look_text(
     findings: &[Finding],
     codes: &AgentCodes,
 ) -> String {
+    motion_look(view, doc, scene_ref, (from, to), findings, codes).0
+}
+
+/// What `look {mode:"motion"}` gives (`motionLook`): its text and the graph (`motionGraphImage`)
+/// with the check findings, cues and beats marked.
+pub fn motion_look(
+    view: &CheckView,
+    doc: &Document,
+    scene_ref: &str,
+    (from, to): (f64, f64),
+    findings: &[Finding],
+    codes: &AgentCodes,
+) -> (String, Trace, Vec<GraphMark>, Vec<CameraFinding>) {
     let trace = motion_trace(view, from, to, codes);
     let shown: Vec<&Finding> = findings
         .iter()
@@ -539,7 +553,230 @@ pub fn motion_look_text(
     let rest = more
         .map(|m| format!("\nmore: look {{mode:\"motion\", from:{m}, to:{}}}", sec(to)))
         .unwrap_or_default();
-    format!("{head}\n{lines}{rest}")
+    // The graph marks every finding and cue; beats are ticks (the rhythm's when no beat cues).
+    let mut graph: Vec<GraphMark> = shown
+        .iter()
+        .map(|f| GraphMark {
+            time: f.at.unwrap_or(0.0),
+            kind: MarkKind::Finding,
+        })
+        .collect();
+    let cues: Vec<_> = doc
+        .cues
+        .iter()
+        .flatten()
+        .filter(|c| c.time.is_finite())
+        .collect();
+    for cue in &cues {
+        let beat = matches!(cue.kind, CueKind::Beat | CueKind::Onset | CueKind::Accent);
+        graph.push(GraphMark {
+            time: cue.time,
+            kind: if beat { MarkKind::Beat } else { MarkKind::Cue },
+        });
+    }
+    if let Some(rhythm) = &doc.rhythm
+        && rhythm.bpm > 0.0
+        && !cues.iter().any(|c| matches!(c.kind, CueKind::Beat))
+    {
+        let mut time = if rhythm.offset.is_finite() {
+            rhythm.offset
+        } else {
+            0.0
+        };
+        while time <= to {
+            if time >= from {
+                graph.push(GraphMark {
+                    time,
+                    kind: MarkKind::Beat,
+                });
+            }
+            time += 60.0 / rhythm.bpm;
+        }
+    }
+    (format!("{head}\n{lines}{rest}"), trace, graph, camera)
+}
+
+/// What a mark on the motion graph is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MarkKind {
+    Beat,
+    Cue,
+    Finding,
+}
+
+/// A time marked on the motion graph.
+pub struct GraphMark {
+    pub time: f64,
+    pub kind: MarkKind,
+}
+
+const GRAPH_BACK: [u8; 4] = [0x10, 0x11, 0x14, 255];
+const GRAPH_LANE: [u8; 4] = [0x16, 0x18, 0x1d, 255];
+const INK_COVER: [u8; 4] = [255, 255, 255, 255];
+const INK_PLATE: [u8; 4] = [0x2e, 0xc4, 0xb6, 255];
+const INK_MOVER: [u8; 4] = [0xff, 0x7a, 0x59, 255];
+const INK_EDGE: [u8; 4] = [0xff, 0xd2, 0x3f, 255];
+const INK_BEAT: [u8; 4] = [0x5b, 0x60, 0x70, 255];
+const INK_CUE: [u8; 4] = [0x7f, 0xb7, 0xff, 255];
+const INK_TEXT: [u8; 4] = [0xb8, 0xbc, 0xc4, 255];
+const INK_FINDING_SPAN: [u8; 4] = [255, 70, 70, 71];
+/// The graph's width in pixels.
+pub const GRAPH_WIDTH: u32 = 1200;
+
+/// The lane a camera finding's span is shaded on: transition_dip on cover, lone_zoom on scale,
+/// cut_mid_move on speed, edge_linger on edge.
+fn finding_lane(rule: &str) -> Option<usize> {
+    match rule {
+        "transition_dip" => Some(0),
+        "lone_zoom" => Some(1),
+        "cut_mid_move" => Some(2),
+        "edge_linger" => Some(3),
+        _ => None,
+    }
+}
+
+/// The graph (`motionGraphImage`): four lanes over time (cover; scale rate of plate and mover;
+/// their speed; edge sliver share) with cuts, beats, cues and findings marked; camera findings
+/// shade their span red on their lane.
+pub fn motion_graph_image(
+    trace: &Trace,
+    marks: &[GraphMark],
+    findings: &[CameraFinding],
+) -> Result<kino_render_gpu::ffmpeg_pipe::RgbaFrameBuffer, kino_render_gpu::RenderError> {
+    type Series<'a> = ([u8; 4], Box<dyn Fn(usize) -> f64 + 'a>);
+    let plate_scale = |i: usize| trace.plate[i].as_ref().map_or(0.0, |m| m.scale.abs());
+    let mover_scale = |i: usize| trace.mover[i].as_ref().map_or(0.0, |m| m.scale.abs());
+    let plate_speed = |i: usize| trace.plate[i].as_ref().map_or(0.0, |m| m.speed);
+    let mover_speed = |i: usize| trace.mover[i].as_ref().map_or(0.0, |m| m.speed);
+    let lanes: Vec<(&str, f64, bool, Vec<Series>)> = vec![
+        (
+            "cover (0-1)",
+            1.0,
+            false,
+            vec![(INK_COVER, Box::new(|i: usize| trace.cover[i]))],
+        ),
+        (
+            "scale rate |%/s| plate / mover (0-150)",
+            1.5,
+            false,
+            vec![
+                (INK_PLATE, Box::new(plate_scale)),
+                (INK_MOVER, Box::new(mover_scale)),
+            ],
+        ),
+        (
+            "speed (frame widths/s) plate / mover (0-2)",
+            2.0,
+            false,
+            vec![
+                (INK_PLATE, Box::new(plate_speed)),
+                (INK_MOVER, Box::new(mover_speed)),
+            ],
+        ),
+        (
+            "edge: sliver % of frame (0-15)",
+            0.15,
+            true,
+            vec![(
+                INK_EDGE,
+                Box::new(|i: usize| trace.edge[i].as_ref().map_or(0.0, |e| e.1)),
+            )],
+        ),
+    ];
+    let width = GRAPH_WIDTH;
+    let (left, right, top, lane_height, lane_gap, axis) = (12.0, 12.0, 52.0, 110.0, 26.0, 30.0);
+    let height = top + lanes.len() as f32 * (lane_height + lane_gap) + axis;
+    let mut canvas = LookCanvas::new(width, height as u32, GRAPH_BACK)?;
+    let w = width as f32;
+    let start = trace.times.first().copied().unwrap_or(0.0);
+    let end = (start + 1.0 / trace.fps.max(1.0)).max(trace.times.last().copied().unwrap_or(0.0));
+    let x = |time: f64| left + ((time - start) / (end - start)) as f32 * (w - left - right);
+    for (index, (title, most, fill, series)) in lanes.iter().enumerate() {
+        let y0 = top + index as f32 * (lane_height + lane_gap);
+        let y1 = y0 + lane_height;
+        canvas.fill_rect(left, y0, w - left - right, lane_height, GRAPH_LANE);
+        canvas.draw_text(title, left as i32 + 4, y0 as i32 - 20, 2, INK_TEXT);
+        for (color, value) in series {
+            let points: Vec<[f32; 2]> = trace
+                .times
+                .iter()
+                .enumerate()
+                .map(|(i, time)| {
+                    let share = (value(i) / most).min(1.0) as f32;
+                    [x(*time), y1 - share * lane_height]
+                })
+                .collect();
+            if *fill {
+                let mut shape = points.clone();
+                if let (Some(first), Some(last)) = (points.first(), points.last()) {
+                    shape.push([last[0], y1]);
+                    shape.push([first[0], y1]);
+                }
+                let mut faded = *color;
+                faded[3] = 153;
+                canvas.fill_polygon(&shape, faded);
+            } else {
+                for pair in points.windows(2) {
+                    let (a, b) = (pair[0], pair[1]);
+                    canvas.stroke_line(a[0], a[1], b[0], b[1], 2.0, *color, None);
+                }
+            }
+        }
+    }
+    let bottom = top + lanes.len() as f32 * (lane_height + lane_gap) - lane_gap;
+    for f in findings {
+        let Some(lane) = finding_lane(&f.rule) else {
+            continue;
+        };
+        let (a, b) = (f.at.max(start), end.min(f.until.unwrap_or(f.at + 0.1)));
+        if b < a {
+            continue;
+        }
+        let y = top + lane as f32 * (lane_height + lane_gap);
+        let span = (x(b) - x(a) + 2.0).max(3.0);
+        canvas.fill_rect(x(a) - 1.0, y, span, lane_height, INK_FINDING_SPAN);
+    }
+    for mark in marks {
+        if mark.time < start || mark.time > end {
+            continue;
+        }
+        let at = x(mark.time);
+        if mark.kind == MarkKind::Beat {
+            canvas.fill_rect(at, bottom + 2.0, 1.0, 6.0, INK_BEAT);
+            continue;
+        }
+        let ink = if mark.kind == MarkKind::Finding {
+            INK_EDGE
+        } else {
+            INK_CUE
+        };
+        canvas.stroke_line(at, top, at, bottom, 1.0, ink, Some(&[3.0, 3.0]));
+    }
+    for (time, _, _) in &trace.cuts {
+        let at = x(*time);
+        canvas.stroke_line(at, top - 4.0, at, bottom, 2.0, INK_COVER, None);
+    }
+    // The time axis: a label about every 100 px.
+    let span = end - start;
+    let tick = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0]
+        .into_iter()
+        .find(|value| span / value * 100.0 <= f64::from(width))
+        .unwrap_or(30.0);
+    let mut time = (start / tick).ceil() * tick;
+    while time <= end + 1e-6 {
+        canvas.fill_rect(x(time), bottom + 10.0, 1.0, 5.0, INK_TEXT);
+        let label = format!("{}s", (time * 100.0).round() / 100.0);
+        canvas.draw_text(&label, x(time) as i32 + 3, bottom as i32 + 14, 2, INK_TEXT);
+        time += tick;
+    }
+    canvas.draw_text(
+        "white: cover, cuts \u{b7} teal: plate \u{b7} orange: mover \u{b7} red: camera findings \u{b7} yellow: edge, findings \u{b7} blue: cues \u{b7} grey ticks: beats",
+        left as i32 + 4,
+        8,
+        1,
+        INK_TEXT,
+    );
+    Ok(canvas.into_rgba())
 }
 
 #[cfg(test)]
