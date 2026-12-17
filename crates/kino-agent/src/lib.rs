@@ -105,6 +105,7 @@ mod skeleton;
 mod sound_heard;
 mod sound_library;
 mod sound_map;
+mod sound_rank;
 mod sound_search;
 mod speech_measure;
 mod stabilize_op;
@@ -7064,6 +7065,80 @@ done
             ranked
                 .text
                 .starts_with("sounds 1 \"door knock\": nothing ranked yet (0 still measuring;"),
+            "{}",
+            ranked.text
+        );
+        // CLAP's vectors (stubbed where the installed model keeps them: on the sound's record and
+        // in the words cache) rank the search by match to the words.
+        use kino_ml::embeddings::{CLAP_MODEL, encode_vector};
+        let vector = encode_vector(&[1.0, 0.0, 0.0]);
+        let file = ws.dir.join("inspire/sounds/knock000001.json");
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).expect("record")).expect("json");
+        record["sound"]["embedding"] = json!({ "model": CLAP_MODEL, "vector": vector });
+        std::fs::write(&file, record.to_string()).expect("embedded");
+        let words =
+            json!({ "model": CLAP_MODEL, "prompts": [["the sound of a door knock", vector]] });
+        std::fs::create_dir_all(ws.dir.join("models")).expect("models");
+        std::fs::write(ws.dir.join("models/clap-words.json"), words.to_string()).expect("words");
+        let sounds_1 = json!({ "topic": "inspire", "name": "sounds 1" });
+        let ranked = call(ToolVerb::Library, sounds_1.clone())
+            .await
+            .expect("ranked");
+        let lines: Vec<&str> = ranked.text.lines().collect();
+        assert_eq!(
+            lines[0], "sounds 1 \"door knock\" ranked by match to the words:",
+            "{}",
+            ranked.text
+        );
+        assert!(
+            lines[1].starts_with("1) yt:knock000001 \"Door knock\" ")
+                && lines[1].ends_with(" · match 75"),
+            "{}",
+            ranked.text
+        );
+        assert_eq!(ranked.data["ranks"]["yt:knock000001"]["order"], 1);
+        let read = call(
+            ToolVerb::Library,
+            json!({ "topic": "inspire", "name": "yt:knock000001" }),
+        );
+        let sound = read.await.expect("read").data["ref"]["sound"].clone();
+        assert!(sound["embedded"] == true && sound.get("embedding").is_none());
+        // use and no are the person's: the agent is refused; the person's use is kept as taste,
+        // ranks the search again and reaches the agent's inbox.
+        let mark = json!({ "topic": "inspire", "name": "use yt:knock000001", "project": pid });
+        let refused = call(ToolVerb::Library, mark.clone())
+            .await
+            .expect("refused");
+        assert_eq!(
+            (refused.ok, refused.text.as_str()),
+            (
+                false,
+                "Only the person marks a sound to use, on the inspire screen."
+            )
+        );
+        let person = CallerContext::for_channel("desktop");
+        let marked = svc
+            .call(ToolVerb::Library, mark, person)
+            .await
+            .expect("use");
+        assert_eq!(
+            marked.text,
+            "Use: Door knock. Kept as your sound taste; the agent hears it on its next call."
+        );
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        let heard = state.inbox.last().map(|n| n["text"].clone());
+        assert_eq!(
+            heard,
+            Some(json!("use sound yt:knock000001 \"Door knock\""))
+        );
+        let ranked = call(ToolVerb::Library, sounds_1).await.expect("tasted");
+        assert!(
+            ranked.text.starts_with(
+                "[inbox] use sound yt:knock000001 \"Door knock\"\nsounds 1 \"door knock\" ranked by match to the words and your taste:"
+            ) && ranked
+                    .text
+                    .contains(" · match 75 · taste 100 (you used it)\n"),
             "{}",
             ranked.text
         );

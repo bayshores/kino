@@ -5,11 +5,12 @@
 //! A search asks yt-dlp for 20 results of "<words> sound effect" (nothing downloaded), keeps the
 //! 12 best of 60 s or less that are not junk, and measures each in the background, one at a time
 //! at low priority: the first 60 s of its sound (yt-dlp, 120 s limit), the sounding stretch with
-//! silence trimmed, its 64-bar shape, loudest moment and hits, and a mono AAC preview of that
-//! stretch with its loudness. Records and previews are kept in `<data_dir>/inspire/sounds`
-//! (64 MiB in all, the oldest deleted first). `name:"yt:<id>"` reads one (measuring it now when it
-//! is not yet), `sounds <n>` lists a search, and `project import yt:<id>` brings the preview into
-//! the media library with its credit. Offline (`no_outside`) kino searches and downloads nothing.
+//! silence trimmed, its 64-bar shape, loudest moment and hits, CLAP's vector of that stretch (when
+//! the model is installed), and a mono AAC preview of that stretch with its loudness. Records and
+//! previews are kept in `<data_dir>/inspire/sounds` (64 MiB in all, the oldest deleted first).
+//! `name:"yt:<id>"` reads one (measuring it now when it is not yet), `sounds <n>` ranks a search
+//! (sound_rank.rs), and `project import yt:<id>` brings the preview into the media library with
+//! its credit. Offline (`no_outside`) kino searches and downloads nothing.
 
 use std::ffi::OsString;
 use std::fs;
@@ -88,6 +89,9 @@ pub(crate) struct Shape {
     pub onsets: u32,
     #[serde(default)]
     pub loudness: Option<f64>,
+    /// CLAP's `{model, vector}` of the sounding stretch, when the model is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<kino_ml::embeddings::StoredEmbedding>,
 }
 
 /// JavaScript's `Math.round(value * 10 ** places) / 10 ** places`.
@@ -143,7 +147,7 @@ static COMPILATION: LazyLock<Regex> = LazyLock::new(|| {
 static MEME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bmeme\b|earrape|ear ?rape|\bbruh\b|vine boom|\bmlg\b|\bairhorn\b|\bdank\b|fart|\bsus\b|among us|\bmoan|loud (?:af|as hell)|\bbass ?boosted\b|\bspongebob\b|\bdisappointed\b").expect("meme pattern")
 });
-static LONG: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static LONG: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:\d+\s*(?:hours?|hrs?|minutes?|mins?)|1 ?hour|loop(?:ed)?|ambien(?:ce|t)|atmosphere|background|white noise|for sleep|relax)").expect("long pattern")
 });
 static SCIFI: LazyLock<Regex> = LazyLock::new(|| {
@@ -238,6 +242,7 @@ pub(crate) fn sound_shape(samples: &[f32], rate: u32) -> Result<Shape, String> {
         length: round((end - start) as f64 / rate_f, 2),
         onsets: count_onsets(&levels[first..=last], loudest),
         loudness: None,
+        embedding: None,
     })
 }
 
@@ -323,10 +328,14 @@ fn video_of(id: &str) -> Option<&str> {
     id.strip_prefix("yt:").filter(|v| is_video_id(v))
 }
 
+/// Where a sound's record is kept.
+pub(crate) fn record_file(data_dir: &Path, id: &str) -> Option<PathBuf> {
+    Some(sounds_dir(data_dir).join(format!("{}.json", video_of(id)?)))
+}
+
 /// A kept sound record, when one is on disk.
 pub(crate) fn read_sound(data_dir: &Path, id: &str) -> Option<SoundRef> {
-    let video = video_of(id)?;
-    let text = fs::read_to_string(sounds_dir(data_dir).join(format!("{video}.json"))).ok()?;
+    let text = fs::read_to_string(record_file(data_dir, id)?).ok()?;
     serde_json::from_str::<SoundRef>(&text)
         .ok()
         .filter(|s| s.id == id)
@@ -452,8 +461,14 @@ fn summary(data_dir: &Path, record: &SoundRef, queue: &[String]) -> Value {
     if record.verified {
         out["verified"] = json!(true);
     }
+    // The shape without its embedding vector, marked embedded (`soundView`).
     if let Some(sound) = record.sound.as_ref().filter(|_| state == "measured") {
         out["sound"] = json!(sound);
+        if let Some(shown) = out["sound"].as_object_mut()
+            && shown.remove("embedding").is_some()
+        {
+            shown.insert("embedded".into(), json!(true));
+        }
     }
     if let Some(error) = &record.error {
         out["error"] = json!(error);
@@ -639,6 +654,12 @@ fn measure_later(data_dir: PathBuf, ids: Vec<String>, command: PathBuf) {
     let _ = std::thread::Builder::new()
         .name("kino-sound-measure".to_string())
         .spawn(move || {
+            #[cfg(target_os = "macos")]
+            // SAFETY: changes the scheduling class of this new thread only (its CLAP vector runs
+            // here too).
+            unsafe {
+                libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+            }
             for id in ids {
                 let _ = measure_once(&data_dir, &id, &command, false);
             }
@@ -756,6 +777,15 @@ fn measure_sound(
         set_current(Some((record.id.clone(), "reading the sound")));
         let samples = crate::audio_measure::decode_mono_at(&file, DECODE_RATE)?;
         let mut shape = sound_shape(&samples, DECODE_RATE)?;
+        // CLAP's vector of the sounding stretch, when the model is installed (`embedSound`).
+        let rate = f64::from(DECODE_RATE);
+        let from = ((shape.start * rate).round() as usize).min(samples.len());
+        let to = ((shape.end * rate).round() as usize).clamp(from, samples.len());
+        shape.embedding = crate::sound_heard::clap_audio(data_dir, &samples[from..to], DECODE_RATE)
+            .map(|vector| kino_ml::embeddings::StoredEmbedding {
+                model: kino_ml::embeddings::CLAP_MODEL.to_string(),
+                vector: kino_ml::embeddings::encode_vector(&vector),
+            });
         set_current(Some((record.id.clone(), "keeping a preview")));
         let preview = work.join("preview.m4a");
         let mut cmd = Command::new(&ffmpeg);
@@ -916,24 +946,85 @@ pub(crate) async fn ranked(
         .and_then(|list| list.iter().find(|one| one["n"].as_u64() == Some(n)))
         .cloned()
         .ok_or_else(refused)?;
-    let data_dir = &svc.config().data_dir;
-    let waiting = search["ids"]
+    let data_dir = svc.config().data_dir.clone();
+    let query = search["query"].as_str().unwrap_or("").to_string();
+    let ids: Vec<String> = search["ids"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|id| read_sound(data_dir, id.as_str()?))
-        .filter(|r| unmeasured(data_dir, r))
-        .count();
-    // No sound is ranked here: ranking needs each sound's CLAP embedding, which this app does
-    // not make for found sound effects.
-    let text = format!(
-        "sounds {n} \"{}\": nothing ranked yet ({waiting} still measuring; embeddings need the CLAP model). Ask again in a minute.",
-        search["query"].as_str().unwrap_or("")
-    );
+        .filter_map(|id| Some(id.as_str()?.to_string()))
+        .collect();
+    let records: Vec<SoundRef> = ids
+        .iter()
+        .filter_map(|id| read_sound(&data_dir, id))
+        .collect();
+    let ranks = {
+        let (data_dir, query, ids) = (data_dir.clone(), query.clone(), ids.clone());
+        tokio::task::spawn_blocking(move || crate::sound_rank::sound_ranks(&data_dir, &query, &ids))
+            .await
+            .unwrap_or_else(|_| json!({}))
+    };
+    let text = ranked_text(&data_dir, n, &query, &records, &ranks);
     Ok(ToolResponse::ok(
-        json!({ "topic": "inspire", "search": n, "ranks": {} }),
+        json!({ "topic": "inspire", "search": n, "ranks": ranks }),
         text,
     ))
+}
+
+/// A sounds search ranked (`rankedSoundsText`): the best 8 with their match, taste, folded
+/// twins and why, then the import call for the best.
+fn ranked_text(
+    data_dir: &Path,
+    n: u64,
+    query: &str,
+    records: &[SoundRef],
+    ranks: &Value,
+) -> String {
+    let waiting = records.iter().filter(|r| unmeasured(data_dir, r)).count();
+    let mut ranked: Vec<(&String, &Value)> = ranks
+        .as_object()
+        .map(|m| m.iter().collect())
+        .unwrap_or_default();
+    ranked.sort_by_key(|(_, row)| row["order"].as_u64().unwrap_or(u64::MAX));
+    let Some((best, _)) = ranked.first() else {
+        return format!(
+            "sounds {n} \"{query}\": nothing ranked yet ({waiting} still measuring; embeddings need the CLAP model). Ask again in a minute."
+        );
+    };
+    let tasted = ranked.iter().any(|(_, row)| !row["taste"].is_null());
+    let mut lines = vec![format!(
+        "sounds {n} \"{query}\" ranked by match to the words{}{}:",
+        if tasted { " and your taste" } else { "" },
+        if waiting > 0 {
+            format!(" ({waiting} still measuring)")
+        } else {
+            String::new()
+        }
+    )];
+    for (index, (id, row)) in ranked.iter().take(8).enumerate() {
+        let line = records
+            .iter()
+            .find(|r| r.id == **id)
+            .map_or_else(|| id.to_string(), |r| result_line(data_dir, r, &[]));
+        let matched = row["match"]
+            .as_i64()
+            .map_or("?".to_string(), |m| m.to_string());
+        let mut extra = String::new();
+        if let Some(taste) = row["taste"].as_i64() {
+            extra.push_str(&format!(" · taste {taste}"));
+        }
+        if let Some(alike) = row["alike"].as_array() {
+            extra.push_str(&format!(" · {} alike folded in", alike.len()));
+        }
+        if let Some(why) = row["why"].as_str() {
+            extra.push_str(&format!(" ({why})"));
+        }
+        lines.push(format!("{}) {line} · match {matched}{extra}", index + 1));
+    }
+    lines.push(format!(
+        "Use one: project {{action:\"import\", source:\"{best}\"}}. Sound effects only on visible actions, one at a time."
+    ));
+    lines.join("\n")
 }
 
 /// `project import yt:<id>` of a found sound effect: its preview comes into the media library

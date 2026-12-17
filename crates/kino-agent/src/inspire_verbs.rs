@@ -7,8 +7,8 @@
 //! original's inspire project state `seen`), `{at, kinds, words}` per reference, and feed check's
 //! type rules (check_facts.rs) and the order's label step (order.rs). What this app cannot do is
 //! refused with the reason: it measures a reference inside the call that saves or measures it (so
-//! nothing runs in the background to cancel), keeps no numbered list of searches on a project and
-//! measures no sound effects for a sound taste.
+//! nothing runs in the background to cancel) and keeps no numbered list of video searches on a
+//! project. `use` and `no` keep a found sound effect as the person's sound taste (sound_rank.rs).
 
 use std::sync::LazyLock;
 
@@ -74,7 +74,7 @@ pub(crate) async fn handle_verb(
         "cancel" => cancel(rest),
         "forget" => forget(rest),
         "copy" => copy(svc, caller, input, rest).await,
-        _ => sound_taste(verb),
+        _ => sound_taste(svc, caller, input, verb, rest).await,
     }
 }
 
@@ -603,13 +603,59 @@ fn forget(rest: &str) -> Result<ToolResponse, AgentError> {
     ))
 }
 
-/// `use <sound>` and `no <sound>`: the person's sound taste needs a measured sound effect, and
-/// this app measures none.
-fn sound_taste(verb: &str) -> Result<ToolResponse, AgentError> {
-    Err(AgentError::InvalidInput(format!(
-        "{verb} names a measured sound effect: library {{topic:\"inspire\", name:\"{verb} yt:<id>\"}}. This kino measures no sound effects from searches, so there is none to mark {}.",
-        if verb == "use" { "to use" } else { "as no" }
-    )))
+/// `use <sound>` and `no <sound>`, the person only: a measured sound effect from a sounds search
+/// is kept as their sound taste (sound_rank.rs, `<data>/sound-taste.json`), which ranks later
+/// `sounds <n>` answers, and the agent hears it in its inbox (the original's use and no verbs).
+async fn sound_taste(
+    svc: &AgentService,
+    caller: &CallerContext,
+    input: &Value,
+    verb: &str,
+    rest: &str,
+) -> Result<ToolResponse, AgentError> {
+    let project_id = crate::look::resolve_project_id(svc, input, caller)?;
+    let data_dir = &svc.config().data_dir;
+    let id = extract_ref_id(rest);
+    let record = id
+        .as_deref()
+        .and_then(|id| crate::inspire_sounds::read_sound(data_dir, id))
+        .filter(|record| record.sound.is_some());
+    let (Some(id), Some(record)) = (id, record) else {
+        return Err(AgentError::InvalidInput(format!(
+            "{verb} names a measured sound effect: library {{topic:\"inspire\", name:\"{verb} yt:<id>\"}}."
+        )));
+    };
+    let used = verb == "use";
+    if caller.channel != "desktop" {
+        return Ok(ToolResponse::error(
+            "chat_only",
+            format!(
+                "Only the person marks a sound {}, on the inspire screen.",
+                if used { "to use" } else { "as no" }
+            ),
+        ));
+    }
+    crate::sound_rank::mark_taste(data_dir, used, &record)?;
+    let said = format!(
+        "{} sound {id} \"{}\"",
+        if used { "use" } else { "no" },
+        record.title
+    );
+    svc.agent_state()
+        .update(&project_id, |state| {
+            state
+                .inbox
+                .push(crate::notes::inbox_entry("note", said.clone()));
+        })
+        .await?;
+    Ok(ToolResponse::ok(
+        json!({ "id": id, "taste": verb }),
+        format!(
+            "{}: {}. Kept as your sound taste; the agent hears it on its next call.",
+            if used { "Use" } else { "No" },
+            record.title
+        ),
+    ))
 }
 
 #[cfg(test)]

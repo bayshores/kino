@@ -4,6 +4,9 @@
 //! labels when the local CLAP model is installed (only its audio half loads: the labels' text
 //! vectors ship in `sound-label-vectors.json`), and the family those make. Nothing leaves the Mac.
 //!
+//! The same loaded model embeds a found sound effect's sounding stretch and a sounds search's words
+//! (`clap_audio`, `clap_text`, for inspire's `sounds <n>` ranking in sound_rank.rs).
+//!
 //! One hearing at a time (the shared whisper and hearing lock), on a low-priority thread, given up
 //! after `HEAR_TIMEOUT`. Each answer is kept by the file's path, size and modified time,
 //! `SOUND_HEARD_LIMIT` files at most (the oldest goes first).
@@ -92,21 +95,55 @@ fn measured_heard(samples: &[f32], rate: u32, vector: Option<&[f32]>) -> Option<
     })
 }
 
-/// CLAP's vector for the samples when the model is installed under `<data>/models`, else none.
-fn clap_vector(data_dir: &Path, samples: &[f32]) -> Option<Vec<f32>> {
+/// The CLAP model's files when it is installed under `<data>/models` (never fetched).
+fn clap_paths(data_dir: &Path) -> Option<ClapModelPaths> {
+    let models = data_dir.join("models");
+    [
+        ClapModelPaths::from_dir(&models.join("hf/Xenova/clap-htsat-unfused")),
+        ClapModelPaths::from_dir(&models),
+    ]
+    .into_iter()
+    .find(|p| p.audio_model.is_file())
+}
+
+/// Whether CLAP's text half (model and tokenizer) is installed, so words can be embedded.
+pub(crate) fn clap_text_installed(data_dir: &Path) -> bool {
+    clap_paths(data_dir).is_some_and(|p| p.text_model.is_file() && p.tokenizer.is_file())
+}
+
+/// Runs `work` with the loaded CLAP model when it is installed, else none. Blocking.
+fn with_clap<T>(data_dir: &Path, work: impl FnOnce(&mut ClapEmbedder) -> Option<T>) -> Option<T> {
     let mut slot = CLAP.lock().ok()?;
     if slot.is_none() {
-        let models = data_dir.join("models");
-        let paths = [
-            ClapModelPaths::from_dir(&models.join("hf/Xenova/clap-htsat-unfused")),
-            ClapModelPaths::from_dir(&models),
-        ]
-        .into_iter()
-        .find(|p| p.audio_model.is_file())?;
+        let paths = clap_paths(data_dir)?;
         let onnx = OnnxRuntimeManager::new().with_search_root(data_dir.to_path_buf());
         *slot = Some(ClapEmbedder::new(onnx, paths));
     }
-    slot.as_mut()?.embed_audio(samples, RATE).ok()
+    work(slot.as_mut()?)
+}
+
+/// CLAP's vector for the samples when the model is installed under `<data>/models`, else none.
+fn clap_vector(data_dir: &Path, samples: &[f32]) -> Option<Vec<f32>> {
+    clap_audio(data_dir, samples, RATE)
+}
+
+/// CLAP's vector for mono samples at `rate` (a found sound effect's sounding stretch, as the
+/// original's `embedSound`), when the model is installed. Blocking.
+pub(crate) fn clap_audio(data_dir: &Path, samples: &[f32], rate: u32) -> Option<Vec<f32>> {
+    if samples.is_empty() {
+        return None;
+    }
+    with_clap(data_dir, |clap| clap.embed_audio(samples, rate).ok())
+}
+
+/// CLAP's text vector for a prompt, when the model's text half is installed. Blocking.
+pub(crate) fn clap_text(data_dir: &Path, prompt: &str) -> Option<Vec<f32>> {
+    if !clap_text_installed(data_dir) {
+        return None;
+    }
+    with_clap(data_dir, |clap| {
+        clap.embed_texts(&[prompt]).ok()?.into_iter().next()
+    })
 }
 
 fn hear_now(data_dir: &Path, file: &Path) -> Option<Value> {

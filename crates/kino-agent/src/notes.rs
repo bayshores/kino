@@ -723,7 +723,7 @@ fn person_only(caller: &CallerContext, what: &str) -> Result<(), AgentError> {
     }
 }
 
-fn inbox_entry(kind: &str, text: String) -> Value {
+pub(crate) fn inbox_entry(kind: &str, text: String) -> Value {
     json!({
         "id": format!("inbox-{}", Utc::now().timestamp_millis()),
         "kind": kind,
