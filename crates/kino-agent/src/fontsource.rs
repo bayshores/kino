@@ -535,7 +535,7 @@ pub(crate) fn parse_unicode_range(value: &str) -> Option<Vec<(u32, u32)>> {
 }
 
 /// `fontIgnorableCharacter`: a Default_Ignorable_Code_Point or a control character.
-fn ignorable(c: char) -> bool {
+pub(crate) fn ignorable(c: char) -> bool {
     let p = c as u32;
     c.is_control()
         || matches!(p,
@@ -617,6 +617,39 @@ pub(crate) fn subsets_for_text(
         ));
     }
     Ok(chosen)
+}
+
+/// The characters of `text` (NFC, each code point once) that none of `subsets` lists in its
+/// Unicode range (`fontSubsetsForText`'s FONT_MISSING_CHARACTERS list), ignorable ones skipped.
+/// Empty when a range does not parse: `subsets_for_text` refuses that itself.
+pub(crate) fn missing_characters(
+    subsets: &[String],
+    ranges: &BTreeMap<String, String>,
+    text: &str,
+) -> Vec<String> {
+    let Some(parsed) = subsets
+        .iter()
+        .map(|name| parse_unicode_range(ranges.get(name).map_or("", String::as_str)))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Vec::new();
+    };
+    let mut missing: Vec<String> = Vec::new();
+    for c in kino_text::nfc_normalize(text).chars() {
+        let p = c as u32;
+        if ignorable(c)
+            || parsed
+                .iter()
+                .any(|r| r.iter().any(|(a, b)| p >= *a && p <= *b))
+        {
+            continue;
+        }
+        let c = c.to_string();
+        if !missing.contains(&c) {
+            missing.push(c);
+        }
+    }
+    missing
 }
 
 /// The parsed catalog list, keyed by the file's size and modified time.
@@ -733,8 +766,20 @@ async fn listed(
     downloads: bool,
     matches: impl Fn(&Value) -> bool,
 ) -> Option<Value> {
+    let (families, _) = catalog_list(data_dir, downloads).await;
+    families.iter().find(|f| matches(f)).cloned()
+}
+
+/// `list` (every family): the Google list, refreshing the day-old list first when downloads are
+/// on, and the refresh's error while the list is stale; with no list (downloads off, offline with
+/// nothing kept) the kept faces' families.
+pub(crate) async fn catalog_list(
+    data_dir: &Path,
+    downloads: bool,
+) -> (Arc<Vec<Value>>, Option<String>) {
     let file = catalog_file(data_dir);
     let mut families: Arc<Vec<Value>> = Arc::default();
+    let mut error = None;
     if downloads {
         static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let mut cached = read_catalog_cache(&file);
@@ -763,16 +808,16 @@ async fn listed(
             }
         }
         if let Some(cached) = cached {
-            let _ = &cached.last_error;
+            if stale(&Some(Arc::clone(&cached))) {
+                error.clone_from(&cached.last_error);
+            }
             families = Arc::clone(&cached.families);
         }
     }
     if families.is_empty() {
-        return crate::font_catalog::kept_families(data_dir)
-            .into_iter()
-            .find(|f| matches(f));
+        families = Arc::new(crate::font_catalog::kept_families(data_dir));
     }
-    families.iter().find(|f| matches(f)).cloned()
+    (families, error)
 }
 
 fn details_file(data_dir: &Path, id: &str, version: &str) -> PathBuf {

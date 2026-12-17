@@ -432,7 +432,7 @@ pub(crate) async fn find_family(
 }
 
 /// `catalogFontSource`.
-fn catalog_source(id: &str, version: &str, weight: u16, style: &str) -> String {
+pub(crate) fn catalog_source(id: &str, version: &str, weight: u16, style: &str) -> String {
     format!("/api/fonts/fs-{id}--{version}--{weight}-{style}.ttf")
 }
 
@@ -854,11 +854,18 @@ fn supports(entry: &kino_text::FontEntry, weight: f64) -> bool {
 /// layer's face (`catalogFaces`: layer id to fontSource, fontWeight, fontStyle) and the receipt's
 /// weight notes (`catalogNotes`); None when the faces here draw it (doc_ops takes the nearest
 /// local weight). A family neither here nor in the catalog is refused, as is a class word.
+///
+/// With `asked` (the op's number and the edit's references), a face that lacks some of a layer's
+/// characters is set anyway with only those characters drawn in the first font that has them (a
+/// textStyleRanges range, `catalogRanges`), and the receipt says so (`missingCharactersHelp`);
+/// refused with the fonts it found when some layer has no such range. Without it (a face loaded
+/// for a text edit) the lack is refused with the catalog's sentence.
 pub(crate) async fn prepare_set_font(
     svc: &crate::AgentService,
     doc: &kino_schema::Document,
     op: &Value,
     fonts: &mut FontRegistry,
+    asked: Option<(usize, &crate::refs::RefResolver)>,
 ) -> Result<Option<Value>, String> {
     let Some(name) = ["family", "fontFamily", "font"]
         .iter()
@@ -926,10 +933,32 @@ pub(crate) async fn prepare_set_font(
             entry_style == style && supports(entry, weight)
         })
     };
-    if wanted.is_empty() || wanted.iter().all(|(_, _, w, s)| exact(*w, s)) {
+    // A kept catalog face here is still checked against an edit's layer text (`ensureLayerFace`).
+    let kept_here = |layer: Option<&kino_schema::Layer>, weight: f64, style: &str| {
+        asked.is_some()
+            && layer.is_some()
+            && local.iter().any(|entry| {
+                (entry.style == FontStyle::Italic) == (style == "italic")
+                    && supports(entry, weight)
+                    && entry
+                        .source
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with("/api/fonts/fs-"))
+            })
+    };
+    let all_exact = wanted.iter().all(|(_, _, w, s)| exact(*w, s));
+    if wanted.is_empty()
+        || wanted
+            .iter()
+            .all(|(_, l, w, s)| exact(*w, s) && !kept_here(*l, *w, s))
+    {
         return Ok(None);
     }
-    let Some(family) = find_family(svc, name).await? else {
+    let found = find_family(svc, name).await;
+    if all_exact && !matches!(found, Ok(Some(_))) {
+        return Ok(None);
+    }
+    let Some(family) = found? else {
         if !local.is_empty() {
             // The family's nearest local face is taken (doc_ops says which).
             return Ok(None);
@@ -946,16 +975,68 @@ pub(crate) async fn prepare_set_font(
     let asked_weight = op.get("weight").and_then(Value::as_f64);
     let mut faces = serde_json::Map::new();
     let mut notes: Vec<String> = Vec::new();
+    // The layers whose face lacks some of their characters.
+    let mut lacking: Vec<crate::font_help::Lacking> = Vec::new();
     for (id, layer, weight, style) in wanted {
-        if exact(weight, &style) {
+        let here = exact(weight, &style);
+        if here && !kept_here(layer, weight, &style) {
             continue;
         }
         let Some((weight, style)) = nearest(&family, weight, &style) else {
+            if here {
+                continue;
+            }
             return Err(format!(
                 "Font \u{201c}{name}\u{201d} has no usable static faces."
             ));
         };
         let text = layer.map(layer_text).unwrap_or_default();
+        if let (Some((_, refs)), Some(layer)) = (asked, layer) {
+            let subsets = family
+                .variants
+                .iter()
+                .find(|(w, s, subsets)| *w == weight && *s == style && !subsets.is_empty())
+                .map(|(_, _, subsets)| subsets.as_slice())
+                .unwrap_or_default();
+            let missing =
+                crate::fontsource::missing_characters(subsets, &family.unicode_range, &text);
+            if !missing.is_empty() {
+                // The face is kept for the characters it has, so it draws as soon as it is set.
+                let rest: String = kino_text::nfc_normalize(&text)
+                    .chars()
+                    .filter(|c| !missing.contains(&c.to_string()))
+                    .collect();
+                if let Ok(kept) = ensure_faces(
+                    &svc.config().data_dir,
+                    &family,
+                    weight,
+                    &style,
+                    &rest,
+                    downloads_on(svc),
+                )
+                .await
+                {
+                    for face in &kept {
+                        register_face(fonts, face);
+                    }
+                }
+                lacking.push(crate::font_help::Lacking {
+                    layer,
+                    layer_ref: refs.display_id(id),
+                    characters: missing,
+                    choice: crate::font_help::Found {
+                        family: family.family.clone(),
+                        weight: f64::from(weight),
+                        font_source: catalog_source(&family.id, &family.version, weight, &style),
+                        style,
+                    },
+                });
+                continue;
+            }
+        }
+        if here {
+            continue;
+        }
         let kept = ensure_faces(
             &svc.config().data_dir,
             &family,
@@ -987,9 +1068,46 @@ pub(crate) async fn prepare_set_font(
             }
         }
     }
+    if all_exact && lacking.is_empty() {
+        // Every face is here and draws its layer's text (doc_ops takes the local weights).
+        return Ok(None);
+    }
+    let mut ranges = serde_json::Map::new();
+    if let (Some((number, _)), false) = (asked, lacking.is_empty()) {
+        // The face is set anyway: only the characters it lacks are drawn in the first font that
+        // has them. Refused only when no font kino can find has them.
+        let help = crate::font_help::missing_characters_help(svc, &lacking, fonts, number).await;
+        let Some(instead) = help.instead else {
+            return Err(help.message);
+        };
+        let said = help
+            .message
+            .find(" \"instead\" keeps")
+            .map_or(help.message.as_str(), |at| &help.message[..at]);
+        let mut refs: Vec<&str> = Vec::new();
+        for (entry, op) in lacking.iter().zip(&instead) {
+            let properties = &op["properties"];
+            faces.insert(
+                entry.layer.id.clone(),
+                json!({ "fontSource": properties["fontSource"], "fontWeight": properties["fontWeight"],
+                    "fontStyle": properties["fontStyle"] }),
+            );
+            ranges.insert(
+                entry.layer.id.clone(),
+                properties["textStyleRanges"].clone(),
+            );
+            refs.push(&entry.layer_ref);
+        }
+        notes.insert(0, format!(
+            "op {number} set_font set {}. {said} Only those characters are drawn in the first font named (a textStyleRanges range on {}); update_layer textStyleRanges changes it.",
+            family.family,
+            refs.join(", ")
+        ));
+    }
     let mut op = op.clone();
     op["family"] = json!(family.family);
     op["catalogFaces"] = Value::Object(faces);
+    op["catalogRanges"] = Value::Object(ranges);
     op["catalogNotes"] = json!(notes);
     Ok(Some(op))
 }

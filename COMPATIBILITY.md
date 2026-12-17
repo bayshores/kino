@@ -705,7 +705,12 @@ How to read it:
   subsets; `set_font` is refused when a font lacks a character, and a missing font gives
   `missing_font`. Evidence: `backend/font-catalog.test.mjs`, `engine/fontSubsets.test.js`,
   `engine/fontMetadata.test.js`, `engine/fontRecovery.test.js`, `backend/agent-fonts.test.mjs`. Gap: no real
-  download in the font tests.
+  download in the font tests. Native: a set_font face that lacks a character of the text is set anyway,
+  with only that character drawn in the first font whose glyphs have it (installed faces, then up to 6
+  catalog downloads, same kind first), as the original's note; refused with its sentence when none has it
+  (`font_help.rs`; tests `the_range_draws_only_the_lacking_characters_as_the_original`,
+  `edit_set_font_sets_text_layers_and_notes_the_rest` with stub hosts). Native gaps: no `missing_glyphs`
+  check help, no one-character fonts search.
 - **Text range selector**: Verified. `range` on one animation times every unit (typewriter,
   center-out, random, traveling wave, own shapes, a wiggly shape and modes; ArtCraft EffectCraft
   port), also on Change text and Counter in/out effects. Evidence: `engine/textTiming.test.js`,

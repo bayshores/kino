@@ -39,6 +39,7 @@ pub mod edit;
 mod face_at_call;
 mod final_gates;
 mod font_catalog;
+mod font_help;
 mod font_like;
 mod fontsource;
 mod footage_compose;
@@ -1886,6 +1887,140 @@ mod tests {
                 .any(|e| e.id == "noto-sans-thai/2.0.0/400/normal/thai"),
             "{:?}",
             fonts.entries().iter().map(|e| &e.id).collect::<Vec<_>>()
+        );
+
+        // A catalog face that lacks a character of the text ("∞") is set anyway, with only that
+        // character drawn in the first font whose glyphs have it (`missingCharactersHelp`): Noto
+        // Sans Symbols 2 lists "∞" in its range and its (stub) file has none, so it is fetched and
+        // left out. A character no font has refuses the op with the original's sentence.
+        let ws = TempWorkspace::new("missing-characters");
+        let hebrew = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fonts/noto-sans-hebrew-400-normal.ttf"
+        ))
+        .expect("test font");
+        // A repository font whose glyphs have "∞" (the bundled faces have none).
+        let infinity = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../kino-ui/fonts/PlusJakartaSans-Bold.ttf"
+        ))
+        .expect("test font");
+        let family = |id: &str, name: &str, category: &str, ranges: Value| {
+            let subsets: Vec<String> = ranges.as_object().unwrap().keys().cloned().collect();
+            let first = subsets[0].clone();
+            let row = json!({ "id": id, "family": name, "type": "google", "subsets": subsets,
+                "weights": [400], "styles": ["normal"], "defSubset": first, "category": category,
+                "license": "OFL-1.1" });
+            let mut detail = row.clone();
+            detail["npmVersion"] = json!("1.0.0");
+            detail["license"] = json!({ "type": "OFL-1.1", "url": "https://x" });
+            detail["variants"] = json!({ "400": { "normal": subsets.iter().map(|s| (s.clone(), json!({}))).collect::<serde_json::Map<_, _>>() } });
+            detail["unicodeRange"] = ranges;
+            (row, detail)
+        };
+        let fams = [
+            family(
+                "stub-display",
+                "Stub Display",
+                "display",
+                json!({ "latin": "U+0000-00FF" }),
+            ),
+            family(
+                "noto-sans-symbols-2",
+                "Noto Sans Symbols 2",
+                "sans-serif",
+                json!({ "symbols": "U+2200-22FF" }),
+            ),
+            family(
+                "roboto",
+                "Roboto",
+                "sans-serif",
+                json!({ "latin": "U+0000-00FF", "math": "U+2200-22FF" }),
+            ),
+        ];
+        let cdn = |id: &str, subset: &str| {
+            format!("https://cdn.jsdelivr.net/fontsource/fonts/{id}@1.0.0/{subset}-400-normal.ttf")
+        };
+        let mut host: std::collections::HashMap<String, Vec<u8>> = [
+            (
+                crate::fontsource::CATALOG_URL.to_string(),
+                serde_json::to_vec(&fams.iter().map(|f| f.0.clone()).collect::<Vec<_>>()).unwrap(),
+            ),
+            (cdn("stub-display", "latin"), other.clone()),
+            (cdn("noto-sans-symbols-2", "symbols"), hebrew),
+            (cdn("roboto", "latin"), font.clone()),
+            (cdn("roboto", "math"), infinity),
+        ]
+        .into_iter()
+        .collect();
+        for (row, detail) in &fams {
+            host.insert(
+                format!(
+                    "https://api.fontsource.org/v1/fonts/{}",
+                    row["id"].as_str().unwrap()
+                ),
+                serde_json::to_vec(detail).unwrap(),
+            );
+        }
+        *crate::font_catalog::tests::FONT_HOST.lock().unwrap() = Some(host);
+        let svc = AgentService::open(ServiceConfig::new(&ws.dir)).expect("open AgentService");
+        let pid = create_sample_project(&svc, "Glyphs").await;
+        let glow = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "add_text", "name": "Title", "text": "GLOW +\u{221e}" },
+                { "op": "set_font", "layers": ["Title"], "family": "Stub Display" }
+            ] }),
+        )
+        .await;
+        assert!(
+            glow.ok && glow.text.contains(
+                "op 1 set_font set Stub Display. Stub Display does not include \"\u{221e}\". Fonts with it (glyphs checked): Roboto 400 (fontSource /api/fonts/fs-roboto--1.0.0--400-normal.ttf)"
+            ) && glow.text.contains("Only those characters are drawn in the first font named (a textStyleRanges range on ")
+                && !glow.text.contains("Noto Sans Symbols 2 400"),
+            "{}",
+            glow.text
+        );
+        let doc = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .unwrap()
+            .unwrap()
+            .document;
+        let title = doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Title")
+            .unwrap();
+        assert_eq!(
+            (title.font_family.as_str(), title.font_source.as_str()),
+            (
+                "Stub Display",
+                "/api/fonts/fs-stub-display--1.0.0--400-normal.ttf"
+            )
+        );
+        assert_eq!(
+            serde_json::to_value(&title.text_style_ranges).unwrap(),
+            json!([{ "start": 6, "end": 7, "style": { "fontFamily": "Roboto",
+                "fontSource": "/api/fonts/fs-roboto--1.0.0--400-normal.ttf", "fontWeight": 400.0 } }])
+        );
+        let refused = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "add_text", "name": "Mark", "text": "A\u{e000}" },
+                { "op": "set_font", "layers": ["Mark"], "family": "Stub Display" }
+            ] }),
+        )
+        .await;
+        *crate::font_catalog::tests::FONT_HOST.lock().unwrap() = None;
+        assert!(
+            !refused.ok
+                && refused.text.contains(
+                    "Stub Display does not include \"\u{e000}\". No installed font and no catalog font kino looked at has \"\u{e000}\". Change the text, or project import a font file that has it."
+                ),
+            "{}",
+            refused.text
         );
     }
 

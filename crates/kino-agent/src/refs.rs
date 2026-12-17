@@ -808,7 +808,7 @@ impl RefResolver {
         code
     }
 
-    fn display_id(&self, id: &str) -> String {
+    pub(crate) fn display_id(&self, id: &str) -> String {
         if is_uuid_like(id)
             && let Some(code) = self.codes_by_id.get(id)
         {

@@ -349,7 +349,7 @@ async fn notes_with(
             "style": off.style,
             "layerId": layer.id,
         });
-        let loaded = crate::font_catalog::prepare_set_font(svc, after, &ask, fonts)
+        let loaded = crate::font_catalog::prepare_set_font(svc, after, &ask, fonts, None)
             .await
             .ok()
             .flatten();

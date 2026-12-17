@@ -192,6 +192,14 @@ fn set_font(
             None => (set_weight, style, None),
         }
     };
+    // A face that lacks some of a layer's characters draws only those in another font: the
+    // layer's textStyleRanges (`crate::font_help`).
+    let with_ranges = |mut operation: Value, id: &str| {
+        if let Some(ranges) = op.get("catalogRanges").and_then(|r| r.get(id)) {
+            operation["properties"]["textStyleRanges"] = ranges.clone();
+        }
+        operation
+    };
     for id in &ids {
         let (weight, style, source) = face_of(id);
         let Some(layer) = find_layer(doc, id) else {
@@ -203,7 +211,10 @@ fn set_font(
             skipped.push(label_of(&layer.name, id));
             continue;
         }
-        operations.push(font_op(doc, id, family, weight, style, source));
+        operations.push(with_ranges(
+            font_op(doc, id, family, weight, style, source),
+            id,
+        ));
     }
     if operations.is_empty() {
         let (noun, verb) = if skipped.len() == 1 {

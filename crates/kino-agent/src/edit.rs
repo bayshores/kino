@@ -440,7 +440,15 @@ pub(crate) async fn apply_agent_ops(
             let op = if op_type == "set_font"
                 && let Some(fonts) = font_registry.as_mut()
             {
-                match crate::font_catalog::prepare_set_font(svc, &working_doc, op, fonts).await {
+                match crate::font_catalog::prepare_set_font(
+                    svc,
+                    &working_doc,
+                    op,
+                    fonts,
+                    Some((number, resolver)),
+                )
+                .await
+                {
                     Ok(Some(prepared)) => {
                         fetched = prepared;
                         &fetched
