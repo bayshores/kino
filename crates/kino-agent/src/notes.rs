@@ -162,7 +162,7 @@ pub async fn handle_notes(
         "stop" | "checkpoint" => action_stop(svc, &project_id, input, caller).await,
         "clear_stop" | "clear-stop" => action_clear_stop(svc, &project_id, input).await,
         "board" => action_board(svc, &project_id, input).await,
-        "brief" => action_brief(svc, &project_id, input).await,
+        "brief" => action_brief(svc, &project_id, input, caller).await,
         "tries" | "try" | "ask" => action_tries(svc, &project_id, input).await,
         "pick" => action_pick(svc, &project_id, input).await,
         "judge" => action_judge(svc, &project_id, input).await,
@@ -1654,58 +1654,68 @@ async fn action_brief(
     svc: &AgentService,
     project_id: &str,
     input: &Value,
+    caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let incoming = input.get("brief").or_else(|| input.get("fields"));
-    if let Some(patch) = incoming {
-        let brief = svc
-            .agent_state()
-            .update(project_id, |state| {
-                let mut current = state.brief.clone().unwrap_or_else(|| json!({}));
-                // Treatments are checked and saved as the original stores them (brief.rs).
-                if current.is_object() {
-                    crate::brief::save_treatments(&mut current, patch)?;
-                }
-                if let (Some(dst), Some(src)) = (current.as_object_mut(), patch.as_object()) {
-                    for (k, v) in src {
-                        if k == "treatments" && !v.is_null() {
-                            continue;
-                        }
-                        if v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()) {
-                            dst.remove(k);
-                        } else {
-                            dst.insert(k.clone(), v.clone());
-                        }
-                    }
-                    dst.insert("updatedAt".to_string(), json!(Utc::now().to_rfc3339()));
-                } else {
-                    current = patch.clone();
-                }
-                state.brief = Some(current.clone());
-                Ok::<_, AgentError>(current)
-            })
-            .await??;
-        let event = emit_project_event(
-            svc,
-            project_id,
-            json!({ "type": "brief_updated", "projectId": project_id, "brief": brief }),
-        )
-        .await;
-        return Ok(ToolResponse::ok(
-            json!({ "projectId": project_id, "brief": brief }),
-            "Updated project brief.".to_string(),
-        )
-        .with_events(vec![event]));
+    use crate::brief_save::{Video, brief_data, brief_text, call_text, next_move, saved_text};
+    if let Some(refused) = crate::brief_save::unknown_keys(input) {
+        return Ok(refusal_response(refused));
     }
+    let saving = ["fields", "log", "no_playback"]
+        .iter()
+        .any(|key| input.get(*key).is_some_and(|value| !value.is_null()));
+    // The video facts the next step reads: one read-only parse of the project.
+    let entry = svc.store().get_project_readonly(project_id).await?;
+    let doc = entry.as_ref().map(|entry| entry.document.as_ref());
+    let settings = svc.dashboard_state().settings();
+    let video = Video { doc };
+    let answer = |state: &kino_store::AgentState| {
+        let stop = doc.and_then(|doc| {
+            crate::order::board_gate(state, &settings, caller, doc, doc.board.is_some())
+                .map(|_| "board")
+        });
+        let (step, call) = next_move(state, &video, stop);
+        let next = call.as_ref().map_or_else(|| step.clone(), call_text);
+        let mut data = brief_data(state, &step);
+        data["projectId"] = json!(project_id);
+        (step, next, data)
+    };
+    if !saving {
+        let state = svc.agent_state().read(project_id).await?;
+        let (step, next, data) = answer(&state);
+        return Ok(ToolResponse::ok(data, brief_text(&state, &step)).with_next(next));
+    }
+    let client = caller.client.clone();
+    let saved = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let changes = crate::brief::apply_brief_patch(state, input, client.as_deref())?;
+            let (step, next, data) = answer(state);
+            let text = saved_text(state, &changes, &step, &video);
+            Ok::<_, crate::brief_save::Refusal>((text, next, data, state.brief.clone()))
+        })
+        .await?;
+    let (text, next, data, brief) = match saved {
+        Ok(saved) => saved,
+        Err(refused) => return Ok(refusal_response(refused)),
+    };
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "brief_updated", "projectId": project_id, "brief": brief }),
+    )
+    .await;
+    Ok(ToolResponse::ok(data, text)
+        .with_next(next)
+        .with_events(vec![event]))
+}
 
-    let state = svc.agent_state().read(project_id).await?;
-    Ok(ToolResponse::ok(
-        json!({ "projectId": project_id, "brief": state.brief }),
-        if state.brief.is_some() {
-            "Loaded project brief.".to_string()
-        } else {
-            "No brief recorded yet.".to_string()
-        },
-    ))
+/// A refused brief save, with the original's code and details (closest, lines, example).
+fn refusal_response(refused: crate::brief_save::Refusal) -> ToolResponse {
+    let mut response = ToolResponse::error(&refused.code, &refused.message);
+    for (key, value) in refused.details {
+        response.data[key] = value;
+    }
+    response
 }
 
 async fn action_tries(

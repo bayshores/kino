@@ -1714,7 +1714,7 @@ async fn handle_ui_command(
                                 json!({
                                     "action": "brief",
                                     "project": pid,
-                                    "brief": { "ask": full_prompt },
+                                    "fields": { "ask": full_prompt },
                                 }),
                                 desktop_caller(Some(pid.clone())),
                             )
@@ -4475,20 +4475,14 @@ pub(crate) fn storyboard_from_document(doc: &Document) -> Vec<StoryboardShot> {
 }
 
 fn extract_brief_summary(state: &AgentState) -> String {
-    let Some(brief) = state.brief.as_ref().and_then(Value::as_object) else {
-        return String::new();
-    };
+    // The person's newest message (brief.fields.ask), else the message line.
+    let brief = kino_agent::brief::load_brief(state);
     brief
-        .get("ask")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            brief
-                .get("message")
-                .and_then(|m| m.get("text"))
-                .and_then(Value::as_str)
-        })
-        .unwrap_or("")
-        .to_string()
+        .asks
+        .last()
+        .map(|ask| ask.text.clone())
+        .or_else(|| brief.fields.get("message").map(|line| line.text.clone()))
+        .unwrap_or_default()
 }
 
 fn extract_plan_steps(state: &AgentState) -> Vec<String> {

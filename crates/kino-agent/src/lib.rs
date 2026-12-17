@@ -12,6 +12,7 @@ pub mod board_op;
 mod board_pace;
 mod borrow_rhythm;
 pub mod brief;
+pub mod brief_save;
 pub mod chat;
 pub mod check;
 pub mod check_facts;
@@ -4181,14 +4182,50 @@ done
             one("e", "rain", 0.3)
         ]);
         let save = |fields: Value| json!({ "project": pid, "action": "brief", "fields": fields });
+        let ask = "Cut the Kai one for the night bus";
         let saved = Box::pin(svc.call(
             ToolVerb::Notes,
-            save(json!({ "treatments": five })),
+            save(json!({ "ask": ask, "treatments": five })),
             caller.clone(),
         ))
         .await
         .expect("save treatments");
         assert_eq!(saved.data["brief"]["treatments"]["shown"], json!([3, 0, 4]));
+        // A line lands in brief.fields and raises the revision once, so the order sees it.
+        let line = json!({ "message": { "text": "The \"Night Bus\" story", "by": "you", "quote": "night bus" } });
+        let lined = Box::pin(svc.call(ToolVerb::Notes, save(line.clone()), caller.clone()))
+            .await
+            .expect("save a line");
+        assert!(lined.ok, "{}", lined.text);
+        assert!(
+            lined.text.starts_with("brief r3 saved: message (you said)"),
+            "{}",
+            lined.text
+        );
+        assert_eq!(
+            lined.data["brief"]["fields"]["message"]["quote"],
+            "night bus"
+        );
+        assert!(lined.data["brief"].get("message").is_none());
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert!(crate::order::brief_saved(&state));
+        assert_eq!(
+            crate::order::named_things(&state),
+            vec!["Night Bus".to_string()]
+        );
+        let again = Box::pin(svc.call(ToolVerb::Notes, save(line), caller.clone()))
+            .await
+            .expect("same line");
+        assert!(
+            again.text.starts_with("brief r3: no line changed"),
+            "{}",
+            again.text
+        );
+        let unsaid = json!({ "never": { "text": "no rain", "by": "you", "quote": "no rain" } });
+        let refused = Box::pin(svc.call(ToolVerb::Notes, save(unsaid), caller.clone()))
+            .await
+            .expect("unsaid");
+        assert_eq!(refused.error_code.as_deref(), Some("quote_not_said"));
         let bad = Box::pin(svc.call(
             ToolVerb::Notes,
             save(json!({ "treatments": [] })),
@@ -4365,11 +4402,12 @@ done
         let mut state = svc.agent_state().read(&pid).await.expect("read state");
         brief::apply_brief_patch(
             &mut state,
-            &json!({
+            &json!({ "fields": {
                 "ask": "Make a 15 second product launch clip",
-                "message": { "text": "Fast local motion engine", "by": "you" },
+                "message": { "text": "Fast local motion engine", "by": "you", "quote": "product launch clip" },
                 "length": "15s"
-            }),
+            } }),
+            None,
         )
         .expect("apply brief");
         let rendered = brief::read_brief(&state);

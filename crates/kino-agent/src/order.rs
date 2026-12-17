@@ -103,7 +103,7 @@ fn layers_of(doc: &Document) -> usize {
 }
 
 /// Built, checked and looked at: the original's isBuilt.
-fn is_built(state: &AgentState, doc: &Document) -> bool {
+pub(crate) fn is_built(state: &AgentState, doc: &Document) -> bool {
     layers_of(doc) > 0
         && state.checked.as_ref().is_some_and(|c| truthy(&c["rev"]))
         && state.extra.get("lastLook").is_some_and(truthy)
