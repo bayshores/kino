@@ -2314,5 +2314,21 @@ pub fn check_reference_range(
         }
     }
 
+    // 4. A voice before the loudest change of the music.
+    findings.extend(crate::rules::reference_voice::voice_row(view, ctx));
     findings
+}
+
+/// The notes reference_range leaves where it runs (the original's `ctx.note`): references whose
+/// voice is still being measured.
+pub fn reference_range_notes(view: &CheckView, ctx: &CheckContext<'_>) -> Option<String> {
+    let brights = ctx
+        .range_refs
+        .iter()
+        .filter(|r| r.fingerprint.as_ref().and_then(|f| f.brightness).is_some())
+        .count();
+    if brights < RANGE_REFS || view.duration <= 0.0 {
+        return None;
+    }
+    crate::rules::reference_voice::voice_pending_note(view, ctx)
 }

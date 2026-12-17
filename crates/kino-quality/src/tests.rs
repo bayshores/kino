@@ -23,9 +23,9 @@ use crate::signatures::{
 };
 use crate::techniques::{TECHNIQUES, technique_counts, techniques_line, techniques_used};
 use crate::types::{
-    AskItem, CheckContext, CheckOptions, Finding, FixSpec, HouseMemoryEntry, HouseMoment,
-    MediaSize, QualityError, ReferenceFingerprint, ReferenceSpec, ScriptIssue, SeenRefMoment,
-    Severity, StyleContext, StyleLine, StyleSpineBeat,
+    AskItem, AudioLevelsData, CheckContext, CheckOptions, ClipLineSpec, Finding, FixSpec,
+    HouseMemoryEntry, HouseMoment, MediaSize, QualityError, ReferenceFingerprint, ReferenceSpec,
+    ScriptIssue, SeenRefMoment, Severity, SpeechEntry, StyleContext, StyleLine, StyleSpineBeat,
 };
 use crate::waivers::{stale_waivers, waiver_for};
 
@@ -594,6 +594,204 @@ fn pixel_script_layer_and_reference_range() {
     .unwrap();
     assert!(rep.findings.iter().any(|f| f.rule == "script_layer_error"));
     assert!(rep.findings.iter().any(|f| f.rule == "reference_range"));
+
+    // The voice row, as the original: both references have a voice before their loudest change,
+    // and the clip's own words start after the song's (song-intro is not the change).
+    let mut talk = create_layer(LayerType::Audio);
+    talk.id = "talk".to_string();
+    talk.name = "talk".to_string();
+    talk.src = "/api/media/talk.wav".to_string();
+    scene.layers.push(talk);
+    doc.scenes = vec![scene.clone()];
+    let marker = |name: &str, time: f64, weight: f64| -> Cue {
+        serde_json::from_value(
+            json!({"name": name, "time": time, "kind": "marker", "weight": weight}),
+        )
+        .unwrap()
+    };
+    doc.cues = Some(vec![
+        marker("song-intro-0", 0.1, 2.0),
+        marker("song-drop-1", 1.2, 0.9),
+    ]);
+    let heard = |voice: serde_json::Value, at: f64| {
+        serde_json::from_value(json!({"voice": voice, "change": {"at": at}})).ok()
+    };
+    ctx.range_refs[0].heard = heard(json!([[3.2, 5.0], [0.44, 1.0]]), 4.0);
+    ctx.range_refs[1].heard = heard(json!([[2.0, 3.0]]), 2.5);
+    ctx.speech = vec![SpeechEntry {
+        layer_id: "talk".to_string(),
+        src: "/api/media/talk.wav".to_string(),
+        music: false,
+        transcript: serde_json::from_value(
+            json!({"words": [{"text": "Second", "start": 1.95, "end": 2.0}]}),
+        )
+        .ok(),
+        missing: None,
+        loudness: None,
+        levels: None,
+        change: None,
+    }];
+    let line = |text: &str, from: f64, to: f64, slowed: bool| ClipLineSpec {
+        layer: "talk".to_string(),
+        text: text.to_string(),
+        from,
+        to,
+        slowed,
+    };
+    ctx.clip_lines = vec![
+        line("We \"go\" now", 1.5, 1.9, true),
+        line("Second line", 1.95, 2.0, false),
+    ];
+    let opts = CheckOptions {
+        codes: Some(vec!["reference_range".to_string()]),
+        pixels: true,
+        sample_fps: Some(15.0),
+        reuse_still: true,
+    };
+    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    let voice = rep
+        .findings
+        .iter()
+        .find(|f| f.severity == Severity::Info)
+        .expect("the voice row");
+    assert_eq!(
+        voice.message,
+        "Main: no clip's own speech plays before the loudest change at 1.2 s; 2 of 2 saved references have a voice there (whisper hears singing and speech alike)."
+    );
+    assert_eq!(
+        (voice.at, voice.required.as_deref()),
+        (
+            Some(1.2),
+            Some("2 of 2 references have a voice there (sung or spoken; ref1 at 0.4 s)")
+        )
+    );
+    assert_eq!(
+        voice.fix,
+        Some(FixSpec::hint(
+            "Your clips say talk \"We 'go' now\" 1.5-1.9 s (slowed) \u{b7} talk \"Second line\" 1.95-2 s: keep one before 1.2 s, edit {ops:[{op:\"keep_line\", layer:\"talk\", line:\"Second line\"}]}, or keep the song alone: waive_check {code:\"reference_range\", target:\"Main\", reason}."
+        ))
+    );
+
+    // A reference still measuring its voice: a note instead of the row.
+    ctx.range_refs[1].heard_pending = true;
+    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    assert!(!rep.findings.iter().any(|f| f.severity == Severity::Info));
+    assert!(rep.notes.contains(&"reference_range: 1 saved reference is not measured yet for a voice before the loudest change (measuring in the background); the next check includes it.".to_string()));
+}
+
+/// `voice_under_bed` as the original (`soundMix.js voiceUnderBed`): a whole line under the song,
+/// and two words of a clear line buried. The expected text is the original's on the same scene.
+#[test]
+fn voice_under_bed_hears_lines_and_buried_words_as_the_original() {
+    let (mut doc, mut scene) = make_doc_and_scene(8.0);
+    let audio = |id: &str, name: &str| {
+        let mut layer = create_layer(LayerType::Audio);
+        layer.id = id.to_string();
+        layer.name = name.to_string();
+        layer.src = format!("/api/media/{id}.wav");
+        layer.volume = 1.0;
+        layer
+    };
+    scene.layers = vec![audio("voice", "Voice"), audio("song", "Song")];
+    doc.scenes = vec![scene.clone()];
+    let curve = |at: fn(f64) -> f64| AudioLevelsData {
+        duration: 8.0,
+        step: 0.1,
+        lufs: (0..80).map(|i| at(i as f64 * 0.1)).collect(),
+        integrated: None,
+    };
+    let words = [
+        ("The", 0.5, 0.8),
+        ("night", 0.8, 1.2),
+        ("is", 1.2, 1.4),
+        ("loud.", 1.4, 1.9),
+        ("We", 3.0, 3.3),
+        ("keep", 3.3, 3.7),
+        ("going", 3.7, 4.2),
+        ("anyway.", 4.2, 4.8),
+    ];
+    let transcript: kino_audio_plan::speech::Transcript = serde_json::from_value(json!({
+        "words": words.iter().map(|(text, start, end)| json!({"text": text, "start": start, "end": end})).collect::<Vec<_>>()
+    }))
+    .unwrap();
+    let entry = |id: &str, music: bool, levels: AudioLevelsData| SpeechEntry {
+        layer_id: id.to_string(),
+        src: format!("/api/media/{id}.wav"),
+        music,
+        transcript: None,
+        missing: None,
+        loudness: None,
+        levels: Some(levels),
+        change: None,
+    };
+    let mut ctx = CheckContext::new();
+    ctx.speech = vec![
+        SpeechEntry {
+            transcript: Some(transcript),
+            ..entry(
+                "voice",
+                false,
+                curve(|t| {
+                    if (3.7..4.8).contains(&t) {
+                        -32.0
+                    } else {
+                        -20.0
+                    }
+                }),
+            )
+        },
+        entry("song", true, curve(|t| if t < 2.5 { -14.0 } else { -25.0 })),
+    ];
+    let opts = CheckOptions {
+        codes: Some(vec!["voice_under_bed".to_string()]),
+        ..CheckOptions::data_only()
+    };
+    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    let found: Vec<&Finding> = rep
+        .findings
+        .iter()
+        .filter(|f| f.rule == "voice_under_bed")
+        .collect();
+    assert_eq!(found.len(), 2, "{found:#?}");
+    let (line, pair) = (found[0], found[1]);
+    assert_eq!(
+        line.message,
+        "\"The night is loud.\" (Voice) is only -0.5 LU over Song under it: the words are hard to follow."
+    );
+    assert_eq!(
+        line.measured.as_deref(),
+        Some("voice -14.5 LUFS, beds -14 LUFS as heard (Voice leveled, volumes and ducks applied)")
+    );
+    assert_eq!(
+        line.required.as_deref(),
+        Some(
+            "the voice 6 LU or more over the beds: duck_audio them under the voice without to (it dips 9 LU under the measured voice)"
+        )
+    );
+    assert_eq!(
+        (line.layer_id.as_deref(), line.at, line.until),
+        (Some("voice"), Some(0.5), Some(1.9))
+    );
+    assert!(line.fix.is_none());
+    assert_eq!(
+        pair.message,
+        "\"going anyway.\" in \"We keep going anyway.\" (Voice) is buried: only -1.5 LU over Song under it."
+    );
+    assert_eq!(
+        pair.measured.as_deref(),
+        Some("those words -26.5 LUFS, beds -25 LUFS as heard; the whole line 7.8 LU over them")
+    );
+    assert_eq!(
+        pair.required.as_deref(),
+        Some("every 2 words in a row 3 LU or more over the beds")
+    );
+    assert_eq!((pair.at, pair.until), (Some(3.7), Some(4.8)));
+    assert_eq!(
+        pair.fix,
+        Some(FixSpec::hint(
+            "Lift \"going anyway.\": a volume ramp on Voice up 4.5 dB from 3.6 to 4.8 s, or dip Song under those words."
+        ))
+    );
 }
 
 // ---------------------------------------------------------------- 4. Core data rules & auto-fix

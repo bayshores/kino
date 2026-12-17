@@ -1115,8 +1115,41 @@ pub struct ReferenceSpec {
     pub seen: Vec<SeenRefMoment>,
     #[serde(default)]
     pub fingerprint: Option<ReferenceFingerprint>,
+    /// What the reference's sound measure heard (`heard`, inspire measure): reference_range's voice row.
     #[serde(default)]
-    pub heard: Option<bool>,
+    pub heard: Option<ReferenceHeard>,
+    /// The reference's voice is still being measured in the background (`heardPending`).
+    #[serde(default)]
+    pub heard_pending: bool,
+}
+
+/// A saved reference's heard sound (`heard`): the voice spans `[from, to]` in its own seconds and
+/// the loudest change of its music.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReferenceHeard {
+    #[serde(default)]
+    pub voice: Option<Vec<Vec<f64>>>,
+    #[serde(default)]
+    pub change: Option<HeardChange>,
+}
+
+/// The loudest change of a reference's music (`heard.change`), seconds into the reference.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HeardChange {
+    #[serde(default)]
+    pub at: Option<f64>,
+}
+
+/// One line a clip of the scene says (`ctx.clipLines`, the agent's `sceneLines`): the layer's
+/// name, the words, the scene seconds and whether the layer plays slowed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClipLineSpec {
+    pub layer: String,
+    pub text: String,
+    pub from: f64,
+    pub to: f64,
+    #[serde(default)]
+    pub slowed: bool,
 }
 
 /// Measured fingerprint of a saved reference (`backend/measure/fingerprint.mjs`).
@@ -1219,6 +1252,8 @@ pub struct CheckContext<'a> {
     pub media_names: HashMap<String, String>,
     pub media_holds: HashMap<String, MediaHolds>,
     pub speech: Vec<SpeechEntry>,
+    /// The lines the scene's clips say (reference_range's voice row names them in its fix).
+    pub clip_lines: Vec<ClipLineSpec>,
     pub people: HashMap<String, PeopleData>,
     pub source_shots: HashMap<String, Vec<SourceShotSpan>>,
     pub media_damage: HashMap<String, ClipDamage>,

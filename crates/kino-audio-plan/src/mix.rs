@@ -1136,6 +1136,18 @@ pub fn voice_lines(
     range: MediaPlaybackRange,
     words: &[(String, f64, f64)],
 ) -> Vec<VoiceLine> {
+    voice_lines_split(curve, layer, range, words, &|_| false)
+}
+
+/// [`voice_lines`] that also ends a line after word `index` where `breaks(index)` says
+/// (`voiceLines`' `breaks(word, next)`, asked of each word with a next one).
+pub fn voice_lines_split(
+    curve: &LoudnessCurve,
+    layer: &Layer,
+    range: MediaPlaybackRange,
+    words: &[(String, f64, f64)],
+    breaks: &dyn Fn(usize) -> bool,
+) -> Vec<VoiceLine> {
     let spans: Vec<TimeSpan> = words
         .iter()
         .map(|&(_, s, e)| TimeSpan { start: s, end: e })
@@ -1183,9 +1195,9 @@ pub fn voice_lines(
         }
     };
 
-    for word in words {
+    for (index, word) in words.iter().enumerate() {
         if let Some(last) = run.last()
-            && word.1 - last.2 > LINE_PAUSE
+            && (word.1 - last.2 > LINE_PAUSE || breaks(index - 1))
         {
             close(&mut run, &mut lines);
         }

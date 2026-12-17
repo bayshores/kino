@@ -1746,8 +1746,16 @@ How to read it:
   Evidence: `a_song_cut_while_loud_stops_hard_and_one_cut_in_its_quiet_part_does_not` (kino-agent).
   Each entry also carries the kept LUFS curve (`.lufs`, which a full check measures when missing) and
   a song's loudest played change from its saved `.song` shape; status, look and review read the same
-  kept facts. Evidence: `an_imported_sound_keeps_peaks_so_cuts_read_its_level` (kino-agent). Gap:
-  native voice_under_bed keeps its own simpler math and wording, and reference_range has no voice row.
+  kept facts. Evidence: `an_imported_sound_keeps_peaks_so_cuts_read_its_level` (kino-agent).
+- **Native voice_under_bed**: Test-verified. The original's spoken lines (heard words, pauses and
+  sentence ends), mix levels (leveled voice, beds as heard) and buried word pairs, same wording and
+  numbers as the original on the same scene. Evidence:
+  `voice_under_bed_hears_lines_and_buried_words_as_the_original` (kino-quality).
+- **Native reference_range voice row**: Test-verified. A voice before the music's loudest change
+  (song- cue weight, else the song shape), the references' heard voices, the clip-line fix and the
+  pending note, as the original. Evidence: `pixel_script_layer_and_reference_range` (kino-quality).
+  Gap: the check call does not fill the saved references (`range_refs`) or clip lines yet, so the
+  app never reaches the row.
 - **Native held_static fixes**: Test-verified. The original's end card (`stillEnd`: a cut for a dead
   silent end, a slow push on the whole card, auto), creeping end, and hold motions (slow push, letter
   spread, drift, cut_out copies with their clip), same wording and times. Evidence:

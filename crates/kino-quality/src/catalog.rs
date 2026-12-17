@@ -22,7 +22,9 @@ use crate::pixels::{
     check_render_artifact, check_script_layer_empty, check_script_layer_error,
     check_small_on_empty, check_source_jump, check_text_on_busy,
 };
-use crate::rules::{audio, direction, footage, layout, motion, style, tells, typography};
+use crate::rules::{
+    audio, direction, footage, layout, motion, style, tells, typography, voice_bed,
+};
 use crate::types::{
     AutoFixSuggestion, CheckContext, CheckOptions, CheckReport, Finding, QualityError, Severity,
     SeverityCounts,
@@ -714,8 +716,8 @@ pub static RULES: &[RuleSpec] = &[
     data_rule(
         "voice_under_bed",
         Severity::Warn,
-        audio::check_voice_under_bed,
-        "each spoken line sits >= 6 LU above beds under it",
+        voice_bed::check_voice_under_bed,
+        "each spoken line 6 LU or more over the beds under it, every 2 words in a row 3 LU",
         false,
         false,
     ),
@@ -1546,6 +1548,9 @@ fn run_spec(
         RuleEvaluator::Data(f) => f(view, ctx),
         RuleEvaluator::Pixel(f) => {
             if let Some(provider) = cached_frames {
+                if spec.code == "reference_range" {
+                    local_notes.extend(crate::pixels::reference_range_notes(view, ctx));
+                }
                 f(view, ctx, provider)
             } else {
                 Vec::new()
