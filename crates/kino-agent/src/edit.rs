@@ -650,6 +650,8 @@ pub(crate) async fn apply_agent_ops(
                     working_doc.scenes.iter().find(|s| s.id == id).cloned()
                 })
                 .flatten();
+            // keep_line measures the line it leveled in the mix after (`capKeptLinePeak`).
+            let kept_before = (op_type == "keep_line").then(|| working_doc.clone());
             match apply_operations(&working_doc, std::slice::from_ref(op), &op_ctx) {
                 Ok(applied) => {
                     working_doc = applied.document;
@@ -665,6 +667,16 @@ pub(crate) async fn apply_agent_ops(
                             &mut working_doc,
                             state.brief.as_ref(),
                             &before,
+                            reports.last_mut(),
+                        ))
+                        .await;
+                    }
+                    if let Some(before) = kept_before {
+                        Box::pin(crate::line_peak::cap_kept_line(
+                            svc,
+                            &before,
+                            &mut working_doc,
+                            op,
                             reports.last_mut(),
                         ))
                         .await;
@@ -970,6 +982,18 @@ pub async fn handle_edit(
     if let Some(refused) = unbuilt(&working_doc) {
         return Ok(refused);
     }
+    // How much a scene repeats itself, when this edit added, removed or moved a shot (a fact,
+    // never a finding), said only when the edit is narrow so a small edit's answer stays small.
+    for scene in &working_doc.scenes {
+        let was = entry.document.scenes.iter().find(|s| s.id == scene.id);
+        if kino_quality::shots_changed(was, scene) {
+            let variety =
+                crate::footage_scans::variety_line_for(svc, &working_doc, &state, scene, true);
+            if !variety.is_empty() {
+                block_notes.push(variety);
+            }
+        }
+    }
 
     // Removing a scene (delete_scene, or bulk_create deleteMissing) needs the person's approval
     // (D3). The approval keeps the scene ids, so an allowed edit that would then remove another
@@ -1106,9 +1130,11 @@ pub async fn handle_edit(
 
     // 6. Persist updated codes, turn edit entry, and settle approved storyboard in ONE state write.
     let now_ms = Utc::now().timestamp_millis();
+    let building = crate::order::builds_something(&entry.document, final_doc).is_some();
     let board_diff = svc
         .agent_state()
         .update(&project_id, |draft| {
+            crate::references::note_first_build(draft, building, new_rev);
             draft.codes = new_codes.clone();
             let turn = current_turn(draft, now_ms);
             turn.edits.push(json!({

@@ -594,6 +594,104 @@ impl RoomEntry {
     }
 }
 
+/// How far keep_line's peak cap brought a lifted line down (`capLinePeak`'s `lowered`): the dB,
+/// its voiceLevel before and after, and the peak the lift sent the mix to (dBFS).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineLowered {
+    pub db: f64,
+    pub from: f64,
+    pub to: f64,
+    pub before_dbfs: f64,
+}
+
+/// The peak of a scene's mix at a line keep_line lifted (`capLinePeak`): the peak after any cap,
+/// the "auto" gain the render adds first (or 0), the limiter's ceiling, and what the cap did.
+/// `rest`: the rest of the mix alone is over the ceiling there (dBFS); `limiter_db`: a gain stage
+/// stays and the limiter takes about this much there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinePeak {
+    pub peak_dbfs: f64,
+    pub auto_db: f64,
+    pub ceiling_dbfs: f64,
+    pub lowered: Option<LineLowered>,
+    pub rest: Option<f64>,
+    pub limiter_db: Option<f64>,
+}
+
+impl LinePeak {
+    /// The receipt's stored shape: `{peakDbfs, autoDb, ceilingDbfs, lowered?, rest?, limiterDb?}`.
+    pub fn to_json(&self) -> Value {
+        let mut out = json!({
+            "peakDbfs": self.peak_dbfs,
+            "autoDb": self.auto_db,
+            "ceilingDbfs": self.ceiling_dbfs,
+        });
+        if let Some(lowered) = &self.lowered {
+            out["lowered"] = json!({
+                "db": lowered.db, "from": lowered.from, "to": lowered.to,
+                "beforeDbfs": lowered.before_dbfs,
+            });
+        }
+        if let Some(rest) = self.rest {
+            out["rest"] = json!(rest);
+        }
+        if let Some(limiter) = self.limiter_db {
+            out["limiterDb"] = json!(limiter);
+        }
+        out
+    }
+}
+
+/// The voiceLevel change that brings a lifted line's `peak` (dBFS) at the line under `ceiling`
+/// with the `rest` of the mix there as it is (dBFS, `None` when silent): `(ceiling - rest) /
+/// (mix - rest)` on the measured peaks, in 0.1 dB steps down (`capLinePeak`), or `None` when the
+/// rest alone fills the room.
+pub fn line_peak_cut(peak: f64, rest: Option<f64>, ceiling: f64) -> Option<f64> {
+    let linear = |db: f64| 10f64.powf(db / 20.0);
+    let rest = rest.map_or(0.0, linear);
+    let room = linear(ceiling) - rest;
+    if room <= 0.0 {
+        return None;
+    }
+    Some((200.0 * (room / (linear(peak) - rest)).log10()).floor() / 10.0)
+}
+
+/// The peak in a few words, for keep_line's ways line (`linePeakText`).
+pub fn line_peak_text(peak: &LinePeak) -> String {
+    let auto = if peak.auto_db != 0.0 {
+        format!(" after the render's \"auto\" {} dB", signed(peak.auto_db))
+    } else {
+        String::new()
+    };
+    let lowered = peak.lowered.as_ref().map_or(String::new(), |l| {
+        format!(
+            "; the lift sent it to {} dBFS, so the line came down {} dB (voiceLevel {} -> {})",
+            l.before_dbfs, l.db, l.from, l.to
+        )
+    });
+    let rest = peak.rest.map_or(String::new(), |rest| {
+        format!("; the rest of the mix alone peaks {rest} dBFS there")
+    });
+    let limited = peak
+        .limiter_db
+        .filter(|db| *db != 0.0)
+        .map_or(String::new(), |db| {
+            format!("; the gain stage stays, so the limiter takes about {db} dB there")
+        });
+    let played = if auto.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " ({}{auto})",
+            signed(js_round(peak.peak_dbfs + peak.auto_db, 1))
+        )
+    };
+    format!(
+        "peak at the line {} dBFS{played}, measured; limiter ceiling {} dBFS{lowered}{rest}{limited}",
+        peak.peak_dbfs, peak.ceiling_dbfs
+    )
+}
+
 fn opt_text(value: Option<f64>) -> String {
     value.map_or("null".to_string(), |v| v.to_string())
 }

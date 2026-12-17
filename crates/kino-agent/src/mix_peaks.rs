@@ -376,6 +376,26 @@ pub(crate) async fn mix_peaks_of(
     Some(measured)
 }
 
+/// The 0.1 s windows of `scene`'s mix without the layers on `ids`, over its first `seconds`
+/// (`measurePeakWindows` on the rest of the clips); `None` when a sound cannot be read.
+pub(crate) async fn rest_windows(
+    svc: &AgentService,
+    scene: &Scene,
+    ids: &[String],
+    seconds: f64,
+) -> Option<Vec<PeakWindow>> {
+    let library = svc.media().as_ref().clone();
+    let scene = scene.clone();
+    let ids = ids.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let cache = DecodedClipCache::default_budget();
+        windows_of(&library, &scene, &cache, seconds, |l| !ids.contains(&l.id))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// Whether a layer is a voice: a saved transcript on a file that is not music.
 fn is_voice(svc: &AgentService, doc: &Document, brief: Option<&Value>, layer: &Layer) -> bool {
     let Some(file) = crate::audio_measure::library_file(svc, layer) else {

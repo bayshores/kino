@@ -6,9 +6,9 @@
 //! (finalGatesLine), in status once the video is built and checked ("to final: 1) ... N) render
 //! final"), and after a final render's refusal ("A final render still needs: 1) words: call ...").
 //!
-//! Not ported: the references gate's two later cases (references saved after the first build,
-//! and the person's judge picking the references): this app keeps no firstBuild or judge rounds.
-//! The check gate's call is always check {fix:"auto"} (the original sends a fixable error's own
+//! References saved after the first build (`firstBuild`, kept by the edit that built first) ask
+//! for the waiver. Not ported: the person's judge picking the references, as this app keeps no
+//! judge rounds. The check gate's call is always check {fix:"auto"} (the original sends a fixable error's own
 //! op as an edit). The refusal leaves out the style bible's font gap and the waived count.
 //! Speech without footage does not count for needs_unchecked, as at the needs gate.
 
@@ -227,7 +227,19 @@ fn gates_of(
     let references_waived = whole
         .iter()
         .all(|scene| waived(doc, crate::references::REFERENCE_WAIVER, scene));
-    if !whole.is_empty()
+    let late = (!whole.is_empty() && !references_waived)
+        .then(|| crate::references::built_before_references(state))
+        .flatten();
+    if let Some(waive) = late {
+        gates.push(
+            gate(
+                "reference_needed",
+                "waive_check reference (references saved after the build)",
+                Some(waive),
+            )
+            .named("references saved before the build (or a waiver)"),
+        );
+    } else if !whole.is_empty()
         && !references_waived
         && crate::references::saved_refs(state).saved.is_empty()
         && whole

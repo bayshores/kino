@@ -430,6 +430,28 @@ pub fn footage_shots(scene: &Scene) -> Vec<FootageShot<'_>> {
     shots
 }
 
+/// Whether an edit added, removed or moved a shot of `scene` (as it `was`, or new): its footage
+/// shots' files, times and file starts differ (`shotsChanged`).
+#[must_use]
+pub fn shots_changed(was: Option<&Scene>, scene: &Scene) -> bool {
+    let r3 = |value: f64| (value * 1000.0 + 0.5).floor() / 1000.0;
+    let key = |scene: &Scene| -> Vec<(String, u64, u64, Option<u64>)> {
+        footage_shots(scene)
+            .iter()
+            .map(|shot| {
+                let lo = (!shot.still).then(|| r3(shot.lo.unwrap_or(0.0)).to_bits());
+                (
+                    shot.src.clone(),
+                    r3(shot.at).to_bits(),
+                    r3(shot.end).to_bits(),
+                    lo,
+                )
+            })
+            .collect()
+    };
+    was.map_or_else(Vec::new, key) != key(scene)
+}
+
 /// A source's footage time and shots.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceTime {

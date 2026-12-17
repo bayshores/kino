@@ -890,6 +890,40 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
         peaks::room_line(&entry),
         "sfx-hit-1 -1 dBFS, +25 dB over the rest of the mix (-26 dBFS) at 0.5 s: Bed dips 8 dB for 0.2 s (0.4-0.6 s), x0.91 -> volume 0.91 (alone it passes the ceiling)"
     );
+    // keep_line's peak cap (capLinePeak): the line's share of the peak over the ceiling, none
+    // when the rest of the mix alone is over it; and its ways clause (linePeakText).
+    assert_eq!(peaks::line_peak_cut(-0.2, Some(-10.0), -1.0), Some(-1.3));
+    assert_eq!(peaks::line_peak_cut(0.4, None, -1.0), Some(-1.5));
+    assert_eq!(peaks::line_peak_cut(0.4, Some(-0.5), -1.0), None);
+    let capped = peaks::LinePeak {
+        peak_dbfs: -1.1,
+        auto_db: 0.0,
+        ceiling_dbfs: peaks::LIMITER_CEILING_DB,
+        lowered: Some(peaks::LineLowered {
+            db: -1.3,
+            from: 6.0,
+            to: 4.7,
+            before_dbfs: -0.2,
+        }),
+        rest: None,
+        limiter_db: None,
+    };
+    assert_eq!(
+        peaks::line_peak_text(&capped),
+        "peak at the line -1.1 dBFS, measured; limiter ceiling -1 dBFS; the lift sent it to -0.2 dBFS, so the line came down -1.3 dB (voiceLevel 6 -> 4.7)"
+    );
+    let kept = peaks::LinePeak {
+        peak_dbfs: -3.0,
+        auto_db: 2.5,
+        lowered: None,
+        rest: Some(-0.5),
+        limiter_db: Some(1.4),
+        ..capped
+    };
+    assert_eq!(
+        peaks::line_peak_text(&kept),
+        "peak at the line -3 dBFS (-0.5 after the render's \"auto\" +2.5 dB), measured; limiter ceiling -1 dBFS; the rest of the mix alone peaks -0.5 dBFS there; the gain stage stays, so the limiter takes about 1.4 dB there"
+    );
 }
 
 // ============================================================================

@@ -60,6 +60,7 @@ pub mod kit_ops;
 pub mod layout_ops;
 pub mod library;
 pub mod line_art;
+mod line_peak;
 mod lines_heard;
 pub mod look;
 mod look_frames;
@@ -1992,6 +1993,55 @@ mod tests {
             .collect();
         assert_eq!(decks.len(), 2, "{}", decked.text);
         assert_ne!(decks[0]["seed"], decks[1]["seed"]);
+
+        // Picking a deck variant makes its deal the project's at the next check, locked by the
+        // pick (service-check.mjs deckFor).
+        let deck_pick = doc
+            .document
+            .scenes
+            .iter()
+            .filter(|s| {
+                s.variant
+                    .as_ref()
+                    .is_some_and(|v| v.vary == "deck" && v.of != s.id)
+            })
+            .nth(1)
+            .map(|s| s.id.clone())
+            .expect("a deck variant");
+        let dealt = svc
+            .call(
+                ToolVerb::Notes,
+                json!({ "project": pid, "action": "deck" }),
+                CallerContext::for_channel("test"),
+            )
+            .await
+            .expect("deal");
+        assert!(dealt.ok, "{}", dealt.text);
+        let picked = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "pick_variant", "scene": deck_pick }] }),
+        )
+        .await;
+        assert!(picked.ok, "{}", picked.text);
+        let checked = svc
+            .call(
+                ToolVerb::Check,
+                json!({ "project": pid, "pixels": false }),
+                CallerContext::for_channel("test"),
+            )
+            .await
+            .expect("check");
+        assert!(checked.ok, "{}", checked.text);
+        let deck = svc
+            .agent_state()
+            .read(&pid)
+            .await
+            .unwrap()
+            .deck
+            .expect("deck");
+        assert_eq!(deck["lockedBy"], "pick");
+        assert_eq!(deck["seed"], decks[1]["seed"]);
+        assert_eq!(deck["reroll"], decks[1]["reroll"]);
     }
 
     #[tokio::test]
@@ -2280,6 +2330,21 @@ mod tests {
             .find(|r| r["operationType"] == json!("keep_line"))
             .expect("keep_line receipt");
         assert_eq!(kept_line["report"]["line"], json!("Hello"), "{kept_line}");
+        // The leveled line is measured in the scene's mix (capKeptLinePeak): its peak against the
+        // limiter's -1 dBFS ceiling, in the ways line or a note.
+        assert_eq!(
+            kept_line["report"]["peak"]["ceilingDbfs"],
+            json!(-1.0),
+            "{kept_line}"
+        );
+        let said = format!(
+            "{} {}",
+            kept_line["report"]["ways"], kept_line["report"]["notes"]
+        );
+        assert!(
+            said.contains(", measured; limiter ceiling -1 dBFS"),
+            "{said}"
+        );
         let doc = svc
             .store()
             .get_project(&pid)
@@ -7678,6 +7743,27 @@ done
         assert_eq!(versus.data["rows"][0]["ref"], saved.data["id"]);
         // Seen beside the references at this revision: the gate lets the render through.
         assert_eq!(gate("test").await.expect("seen beside them"), "");
+        // A briefed video built before any reference was saved: the ones saved afterwards do not
+        // count, and the gate asks for the waiver; one studied before the build counts.
+        let first_build = async |studied: Value| {
+            let first = json!({ "rev": 2, "saved": [], "studied": studied });
+            let set = |state: &mut kino_store::AgentState| {
+                state.extra.insert("firstBuild".to_string(), first);
+            };
+            svc.agent_state().update(&pid, set).await.expect("state");
+        };
+        first_build(json!([])).await;
+        let late = gate("test").await.expect_err("saved after the build");
+        assert_eq!(
+            late.text,
+            "References saved after building do not count: none of the 1 saved was saved or studied before the first build (rev 2), so none shaped this edit."
+        );
+        assert_eq!(
+            late.data["nextCall"]["input"]["ops"][0]["op"],
+            "waive_check"
+        );
+        first_build(json!([id])).await;
+        assert_eq!(gate("test").await.expect("studied before the build"), "");
         // Its measured cut lends the scene a rhythm mark, scaled from its 2 s to the scene.
         let lent = edit(json!({ "op": "borrow_rhythm", "ref": "two-shots" })).await;
         let lent = lent.expect("borrow_rhythm");
@@ -8753,6 +8839,24 @@ done
         let variety = text.find("\nvariety: 6 shots from 1 source (6 files all cut from one video; 1 effective; longest run 6 from Found Video; ").unwrap_or_else(|| panic!("{text}"));
         assert!(made < variety, "{text}");
         assert!(text.contains("offer (advice, never a gate): every shot comes from one video (Found Video): notes {action:\"needs\"} asks for other footage, and library {topic:\"footage\", search} finds other sources; unused scanned shots: gs shot 7, gs shot 9"), "{text}");
+        // An edit that moves a shot says the line when the scene is narrow (service-edit
+        // onlyNarrow); one that moves no shot does not.
+        let edit = |ops: Value| {
+            let svc = &svc;
+            let pid = pid.clone();
+            async move {
+                Box::pin(edit_call(svc, json!({ "project": pid, "ops": ops })))
+                    .await
+                    .text
+            }
+        };
+        let moved = edit(json!([{ "op": "update_layer", "layer": "Clip 0", "properties": { "mediaStart": 0.5 } }])).await;
+        assert!(
+            moved.contains("variety: 6 shots from 1 source (6 files all cut from one video"),
+            "{moved}"
+        );
+        let renamed = edit(json!([{ "op": "update_layer", "layer": "Clip 0", "properties": { "name": "Opening" } }])).await;
+        assert!(!renamed.contains("variety: "), "{renamed}");
     }
 
     #[tokio::test]
@@ -8849,9 +8953,11 @@ done
         let pid = created.document.id;
         svc.agent_state()
             .update(&pid, |state| {
-                state.deck = Some(
-                    json!({ "seed": 7, "cards": [{ "tag": "match_cut" }, { "tag": "whip_pan" }] }),
-                );
+                // Locked, so the check keeps it instead of dealing again on the material.
+                state.deck = Some(json!({
+                    "seed": 7, "lockedBy": "compose",
+                    "cards": [{ "tag": "match_cut" }, { "tag": "whip_pan" }],
+                }));
             })
             .await
             .expect("deck");

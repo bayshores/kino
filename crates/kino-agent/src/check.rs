@@ -1182,6 +1182,17 @@ pub async fn handle_check(
         crate::ref_heard::measure_later(&svc.config().data_dir, &state, &later);
     }
     let mut facts = check_facts::gather(svc, &project_id, &doc, &state, Some(&fonts));
+    // A settled brief has a deck by the time the video is checked (deck_unused counts it), and a
+    // picked deck variant's deck becomes the project's (service-check.mjs deckFor). A new deal is
+    // saved in the call's one bookkeeping write (service.rs).
+    let dealt = crate::deck_notes::deck_for(svc, &project_id, &doc, &state)
+        .await
+        .filter(|deck| deck.fresh)
+        .map(|deck| deck.deck);
+    if let Some(deck) = &dealt {
+        facts.deck = check_facts::deck_spec(deck);
+    }
+    let deck_now = dealt.as_ref().or(state.deck.as_ref());
     // check {scene} on a scene that is not the video measures that scene's made share too.
     facts.made_scene = target_scene_id
         .clone()
@@ -1545,9 +1556,7 @@ pub async fn handle_check(
             .map(|e| &e.finding.unused)
             .find(|unused| !unused.is_empty())
         {
-            let slots = state
-                .deck
-                .as_ref()
+            let slots = deck_now
                 .and_then(|deck| deck.get("facts"))
                 .and_then(|facts| facts.get("slots"));
             summary.push(format!(
@@ -1640,7 +1649,7 @@ pub async fn handle_check(
         }
         // And how much it repeats itself (files, reshown stretches, move stacks, card styles):
         // facts and an offer, never a finding (varietyLineFor).
-        let variety = crate::footage_scans::variety_line_for(svc, &doc, &state, scene);
+        let variety = crate::footage_scans::variety_line_for(svc, &doc, &state, scene, false);
         if !variety.is_empty() {
             lines.push(variety);
         }
@@ -1742,6 +1751,9 @@ pub async fn handle_check(
     let full = target_scene_id.is_none() && rule_filter.is_none() && !rules_asked && want_pixels;
     if full && (caller.channel != "desktop" || caller.approved.is_some()) {
         data[CHECKED_KEY] = checked_record(rev, total_errors, total_warns, &all_findings, caller);
+    }
+    if let Some(deck) = dealt {
+        data[crate::deck_notes::DEALT_KEY] = deck;
     }
     Ok(ToolResponse::ok(data, text).with_next(next))
 }

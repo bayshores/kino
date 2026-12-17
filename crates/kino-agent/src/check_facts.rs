@@ -172,6 +172,16 @@ impl CheckFacts {
     }
 }
 
+/// The saved deck as deck_unused reads it; a made card carries its line, so the fix says what it
+/// is.
+pub(crate) fn deck_spec(deck: &Value) -> Option<DeckSpec> {
+    let mut deck = serde_json::from_value::<DeckSpec>(deck.clone()).ok()?;
+    for card in &mut deck.cards {
+        card.line = crate::deck_notes::made_line(&card.tag).map(str::to_string);
+    }
+    Some(deck)
+}
+
 /// Read the facts for `doc` once: each media record the document names, the brief and notes in
 /// `state`, the board, and the other projects' house memory.
 pub fn gather(
@@ -194,16 +204,7 @@ pub fn gather(
             .map(|board| board.shots.clone())
             .unwrap_or_default(),
         // A made card carries its line, so deck_unused's fix says what it is.
-        deck: state
-            .deck
-            .as_ref()
-            .and_then(|deck| serde_json::from_value::<DeckSpec>(deck.clone()).ok())
-            .map(|mut deck| {
-                for card in &mut deck.cards {
-                    card.line = crate::deck_notes::made_line(&card.tag).map(str::to_string);
-                }
-                deck
-            }),
+        deck: state.deck.as_ref().and_then(deck_spec),
         ..CheckFacts::default()
     };
     let (asks, notes) = asked_items(&brief, state);

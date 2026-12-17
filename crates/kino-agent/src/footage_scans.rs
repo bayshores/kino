@@ -304,12 +304,15 @@ fn truthy(value: &Value) -> bool {
 
 /// The scene's variety line, or "" with nothing to say (`varietyLineFor`). The style bible's moves
 /// and moments are the declared motifs. Files are named from their saved records (only the files
-/// the scene plays); the scanned shots no layer plays are read only when the edit is narrow.
+/// the scene plays); the scanned shots no layer plays are read only when the edit is narrow. A
+/// receipt (`only_narrow`) prints it only when the edit is narrow, so a small edit's answer stays
+/// small.
 pub(crate) fn variety_line_for(
     svc: &AgentService,
     doc: &Document,
     state: &AgentState,
     scene: &kino_schema::Scene,
+    only_narrow: bool,
 ) -> String {
     let first = kino_quality::variety_facts(scene, &[], &|_| None);
     if first.shots == 0 && first.cards.is_empty() {
@@ -357,6 +360,12 @@ pub(crate) fn variety_line_for(
         );
     }
     let origin_of = |src: &str| origins.get(src).cloned();
+    if only_narrow
+        && kino_quality::variety_narrow(&kino_quality::variety_facts(scene, &[], &origin_of))
+            .is_empty()
+    {
+        return String::new();
+    }
     let style = state.brief.as_ref().map(|brief| &brief["style"]);
     let declared: Vec<String> = ["moves", "moments"]
         .iter()

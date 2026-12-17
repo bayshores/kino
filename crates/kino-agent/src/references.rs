@@ -1633,6 +1633,41 @@ fn versus_image(
     Ok(canvas.into_rgba())
 }
 
+/// The references saved, and the ones studied, at a briefed video's first build (`firstBuild`,
+/// kept once at revision `rev`): the final render's reference gate counts only these.
+pub(crate) fn note_first_build(state: &mut AgentState, building: bool, rev: u64) {
+    if !building || state.extra.contains_key("firstBuild") || !crate::viewer::has_brief(state) {
+        return;
+    }
+    let refs = saved_refs(state);
+    state.extra.insert(
+        "firstBuild".to_string(),
+        json!({ "rev": rev, "saved": refs.saved, "studied": refs.studied }),
+    );
+}
+
+/// Some reference is saved now that was saved or studied before the first build, or the video
+/// has no first build kept: else references saved afterwards only to pass the gate.
+fn saved_before_build(state: &AgentState, saved: &[String]) -> bool {
+    let Some(first) = state.extra.get("firstBuild") else {
+        return true;
+    };
+    let early = |key: &str| {
+        first[key]
+            .as_array()
+            .is_some_and(|ids| saved.iter().any(|id| ids.iter().any(|one| one == id)))
+    };
+    early("saved") || early("studied")
+}
+
+/// The final gate's step when no saved reference counts (service-next.mjs): the waiver call.
+pub(crate) fn built_before_references(state: &AgentState) -> Option<Value> {
+    let saved = saved_refs(state).saved;
+    (!saved.is_empty() && !saved_before_build(state, &saved)).then(|| {
+        json!({ "tool": "edit", "input": { "ops": [{ "op": "waive_check", "code": REFERENCE_WAIVER, "target": "*", "reason": "<built before the references; the person knows>" }] } })
+    })
+}
+
 fn versus_seen(state: &AgentState, rev: u64) -> bool {
     state
         .extra
@@ -1683,6 +1718,24 @@ pub(crate) async fn reference_gate(
         .with_next(format!(
             "library {{topic:\"inspire\", search:\"{DEFAULT_SEARCH}\"}}, then library {{topic:\"inspire\", name:\"save yt:<id>\", take:\"<what this edit takes from it>\"}}; save {REFERENCES_WANTED}, study their strips, then render final again. {skip}"
         ))));
+    }
+    // A briefed video: only references saved before its first build, or studied before it, held
+    // the edit to something finished. Ones saved afterwards to pass this gate do not count.
+    if let Some(call) = built_before_references(&state) {
+        let first = &state.extra["firstBuild"];
+        let mut refused = ToolResponse::error(
+            "reference_needed",
+            format!(
+                "References saved after building do not count: none of the {} saved was saved or studied before the first build (rev {}), so none shaped this edit.",
+                saved_refs(&state).saved.len(),
+                first["rev"]
+            ),
+        )
+        .with_next(format!(
+            "Tell the person the edit was built without references. {skip}"
+        ));
+        refused.data["nextCall"] = call;
+        return Ok(Err(refused));
     }
     if versus_seen(&state, rev) {
         return Ok(Ok(String::new()));
@@ -1754,5 +1807,36 @@ mod tests {
         );
         assert!(!is_key("-bad"));
         assert!(is_key("phone-film"));
+    }
+
+    #[test]
+    fn the_first_build_of_a_briefed_video_keeps_the_references_saved_then() {
+        let mut state = AgentState::default();
+        state.extra.insert(
+            STATE_KEY.to_string(),
+            json!({ "saved": ["r1"], "studied": ["r0"] }),
+        );
+        // No brief, or no build: nothing kept.
+        note_first_build(&mut state, true, 2);
+        assert!(!state.extra.contains_key("firstBuild"));
+        state.brief = Some(json!({ "goal": "a teaser" }));
+        note_first_build(&mut state, false, 2);
+        assert!(!state.extra.contains_key("firstBuild"));
+        note_first_build(&mut state, true, 3);
+        assert_eq!(
+            state.extra["firstBuild"],
+            json!({ "rev": 3, "saved": ["r1"], "studied": ["r0"] })
+        );
+        // Kept once: a later build does not move it.
+        note_first_build(&mut state, true, 7);
+        assert_eq!(state.extra["firstBuild"]["rev"], 3);
+        assert!(built_before_references(&state).is_none());
+        // Only references saved after it: the gate asks for the waiver.
+        state.extra.insert(
+            STATE_KEY.to_string(),
+            json!({ "saved": ["r2"], "studied": ["r2"] }),
+        );
+        let call = built_before_references(&state).expect("saved after the build");
+        assert_eq!(call["input"]["ops"][0]["code"], REFERENCE_WAIVER);
     }
 }
