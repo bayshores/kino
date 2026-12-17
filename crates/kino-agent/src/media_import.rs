@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kino_render_gpu::FfmpegPipeConfig;
-use kino_render_gpu::ffmpeg_pipe::{MediaProbe, probe_media};
+use kino_render_gpu::ffmpeg_pipe::{
+    MediaProbe, clean_render_credits, probe_media, read_credits_sidecar, sidecar_path,
+};
 use kino_render_gpu::fit::svg_size;
 use kino_render_gpu::gif_codec::GifDecoder;
 use kino_render_gpu::lut::{CubeLutKind, parse_cube_lut};
@@ -221,6 +223,9 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
         .map_err(|e| refused(format!("{name} could not be read: {e}")))?;
     extra.insert("measurementVersion".to_string(), json!(1));
     extra.insert("measurementSucceeded".to_string(), json!(true));
+    if let Some(carried) = carried_credits(&source, facts.len()) {
+        extra.insert("renderCredits".to_string(), carried);
+    }
     file.keep = true;
     Ok(ImportedMedia {
         record: MediaRecord {
@@ -235,6 +240,28 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
         },
         note,
     })
+}
+
+/// The credits a kino render lists beside it (`<name>.credits.json`), when they are for this
+/// very file (the same size): `{from: {project, rev, render}, sources}` (client.mjs
+/// readRenderCredits). A later render of a project that plays the file lists them.
+fn carried_credits(source: &Path, size: u64) -> Option<Value> {
+    let sidecar = sidecar_path(source, ".credits.json");
+    if fs::metadata(&sidecar).ok()?.len() > 256 * 1024 {
+        return None;
+    }
+    let listed = read_credits_sidecar(&sidecar).ok()?;
+    if listed.kino != "render-credits" || listed.size != Some(size) {
+        return None;
+    }
+    let sources = clean_render_credits(&listed.credits);
+    if sources.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "from": { "project": listed.project, "rev": listed.rev, "render": listed.render },
+        "sources": sources,
+    }))
 }
 
 fn private(path: &Path) -> std::io::Result<()> {
@@ -520,6 +547,18 @@ pub fn imported_text(made: &ImportedMedia) -> String {
     }
     if kind == "video" {
         text.push_str(&format!("\n{}", shots_line(record)));
+    }
+    if let Some(carried) = record.extra.get("renderCredits") {
+        let count = carried["sources"].as_array().map_or(0, Vec::len);
+        let from: Vec<&str> = ["project", "render"]
+            .iter()
+            .filter_map(|key| carried["from"][key].as_str())
+            .collect();
+        text.push_str(&format!(
+            "\ncredits kept with the file: {count} from {} (render's .credits.json); a final \
+             render of a project that plays it lists them.",
+            from.join(" ")
+        ));
     }
     text
 }

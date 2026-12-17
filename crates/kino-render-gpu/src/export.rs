@@ -935,6 +935,7 @@ where
             job.options.project_name.clone(),
             job.options.revision,
             Some(job.id.clone()),
+            Some(size_bytes),
             &job.options.credits,
         )?
     {

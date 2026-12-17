@@ -1062,6 +1062,56 @@ mod tests {
             "{}",
             done.text
         );
+
+        // A render's .credits.json comes along when its file is imported, and a later render of
+        // a video that plays the file lists those credits again.
+        let size = std::fs::metadata(&out).expect("mp4").len();
+        let listed = json!({ "kino": "render-credits", "version": 1, "project": "elsewhere", "rev": 4,
+            "render": "R-1", "size": size, "credits": [{ "kind": "ccby", "title": "Pier",
+            "creator": "A. Person", "license": "CC BY 4.0", "seconds": 1.0 }] });
+        std::fs::write(ws.dir.join("final.credits.json"), listed.to_string()).expect("write");
+        let imported = svc
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "import", "file": out, "project": pid }),
+                caller.clone(),
+            )
+            .await
+            .expect("import");
+        assert!(
+            imported
+                .text
+                .contains("credits kept with the file: 1 from elsewhere R-1"),
+            "{}",
+            imported.text
+        );
+        let src = imported.data["media"]["src"]
+            .as_str()
+            .expect("src")
+            .to_string();
+        let added = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [{ "op": "add_layer", "layerType": "video", "name": "Again",
+                    "properties": { "src": src, "width": 320, "height": 180 } }] }),
+                caller.clone(),
+            )
+            .await
+            .expect("add");
+        assert!(added.ok, "{}", added.text);
+        let again = ws.dir.join("again.mp4");
+        let draft = svc
+            .call(
+                ToolVerb::Render,
+                json!({ "project": pid, "out": again, "wait": true, "captions": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("draft");
+        assert!(draft.ok, "{}", draft.text);
+        let carried = std::fs::read_to_string(ws.dir.join("again.credits.json")).expect("carried");
+        assert!(carried.contains("\"Pier\""), "{carried}");
+        assert!(!ws.dir.join("again.srt").exists() && !ws.dir.join("again.credits.txt").exists());
     }
 
     #[tokio::test]

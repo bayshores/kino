@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `move` in the native app runs all 63 moves the JavaScript engine has, from your layers, pictures, brand and fonts (before, a move made simplified layers). The same id makes a move again with your changes; `remove:true` takes it away; a move at a cue lands on it; its cues are written and taken away with it.
 - `library {topic:"moves"}` in the native app lists every move's fields, and with a name gives one move's fields and an example.
 - `render` in the native app writes caption files (`.srt`, `.vtt`) beside a video by default (`captions:false` leaves them out), a `.credits.json` of the found files it plays beside each picture or video file, and a `.credits.txt` to paste beside a final video.
+- Importing a kino render into the native app keeps the credits of what it plays (its `.credits.json`), and a render of a video that plays it lists them again.
 - A final render in the native app waits while a check error, or in a real edit a warning that is not taste, is open, and names each (a draft is allowed).
 
 ### Fixed

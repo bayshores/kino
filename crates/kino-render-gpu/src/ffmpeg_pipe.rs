@@ -2828,6 +2828,9 @@ pub struct RenderCreditsDocument {
     pub rev: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render: Option<String>,
+    /// The rendered file's size in bytes: an import reads the credits only for that very file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     pub credits: Vec<RenderCredit>,
 }
 
@@ -2896,6 +2899,7 @@ pub fn write_credits_sidecar(
     project: Option<String>,
     rev: Option<u64>,
     render_id: Option<String>,
+    size: Option<u64>,
     credits: &[RenderCredit],
 ) -> Result<Option<PathBuf>, RenderError> {
     let path = sidecar_path(&video_path, ".credits.json");
@@ -2910,6 +2914,7 @@ pub fn write_credits_sidecar(
         project,
         rev,
         render: render_id,
+        size,
         credits: cleaned,
     };
     let json = serde_json::to_string_pretty(&doc)
@@ -3423,6 +3428,7 @@ mod tests {
             Some("demo".into()),
             Some(3),
             Some("R1".into()),
+            Some(2048),
             &credits,
         )
         .unwrap()
@@ -3430,6 +3436,7 @@ mod tests {
         let loaded = read_credits_sidecar(&cpath).unwrap();
         assert_eq!(loaded.kino, "render-credits");
         assert_eq!(loaded.version, 1);
+        assert_eq!(loaded.size, Some(2048));
         assert_eq!(loaded.credits.len(), 1);
         assert_eq!(loaded.credits[0].seconds, 12.3);
     }
