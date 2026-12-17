@@ -915,12 +915,19 @@ fn staying_of(message: &str) -> Option<f64> {
     number.trim().parse().ok()
 }
 
+/// What a compose {footage} leaves for its edit (`work.footage`, `work.plan`): the scene it built,
+/// whether the finishing pass matches it to the references first, and the plan in words.
+pub(crate) struct FootageWork {
+    pub scene_id: String,
+    pub matched: bool,
+    pub plan: Vec<String>,
+}
+
 pub(crate) async fn apply(
     svc: &crate::AgentService,
     doc: &Document,
     op: &Value,
-    fonts: Option<&FontRegistry>,
-) -> Result<Reached, String> {
+) -> Result<(Reached, FootageWork), String> {
     let empty = Map::new();
     let op = op.as_object().unwrap_or(&empty);
     let existing_id = op.get("sceneId").and_then(Value::as_str);
@@ -1389,34 +1396,209 @@ pub(crate) async fn apply(
             .filter_map(Value::as_str)
             .map(str::to_string),
     );
-    // match:false keeps the footage's own exposure (compose matches it to the references by default).
-    if op.get("match") != Some(&Value::Bool(false)) {
-        let matched = Box::pin(crate::shot_fix_ops::apply(
+    let plan_words = plan["words"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    // match:false keeps the footage's own exposure (compose matches it to the references by
+    // default, in the finishing pass).
+    let work = FootageWork {
+        scene_id,
+        matched: op.get("match") != Some(&Value::Bool(false)),
+        plan: plan_words,
+    };
+    Ok((
+        Reached {
+            document: next,
+            notes,
+        },
+        work,
+    ))
+}
+
+// ---------------------------------------------------------------- the finishing pass
+
+/// Most rounds of safe fixes the finishing pass runs (each round can make the next possible).
+const FINISH_ROUNDS: usize = 3;
+
+/// compose {footage}, before its edit is saved (`finishFootage`): match_references first (unless
+/// match:false), then check fixes what it can in the new scene (up to three rounds, each fix
+/// proven safe on a copy), the fixes' layers count as the edit's own (composing again replaces
+/// them), and the receipt says what is left and the call to make next. The checks here are the
+/// data checks; pixel checks stay with check {pixels:true}.
+pub(crate) async fn finish(
+    svc: &crate::AgentService,
+    doc: Document,
+    work: &FootageWork,
+    codes: &kino_store::AgentCodes,
+    shown: usize,
+) -> Result<(Document, Value), String> {
+    let scene_id = work.scene_id.as_str();
+    let mut document = doc;
+    let mut matched: Option<String> = None;
+    if work.matched {
+        let mut fonts = FontRegistry::with_bundled();
+        crate::stage_media::StageMedia::new(svc.media()).register_fonts(&mut fonts, &document);
+        let run = Box::pin(crate::shot_fix_ops::apply(
             svc,
-            &next,
+            &document,
             &json!({ "type": "match_references", "sceneId": scene_id }),
-            fonts,
+            Some(&fonts),
         ))
         .await;
-        match matched {
+        match run {
             Ok(reached) => {
                 let skipped = reached
                     .notes
                     .first()
                     .is_some_and(|n| n.contains(": needs 2 saved references"));
                 if !skipped {
-                    next = reached.document;
-                    notes.extend(reached.notes.into_iter().take(1));
+                    document = reached.document;
+                    matched = reached.notes.into_iter().next();
                 }
             }
-            Err(error) => notes.push(format!(
-                "match_references: not run ({})",
-                error.chars().take(120).collect::<String>()
-            )),
+            Err(error) => {
+                matched = Some(format!(
+                    "match_references: not run ({})",
+                    error.chars().take(120).collect::<String>()
+                ));
+            }
         }
     }
-    Ok(Reached {
-        document: next,
-        notes,
-    })
+    let state = svc
+        .agent_state()
+        .read(&document.id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut fonts = FontRegistry::with_bundled();
+    crate::stage_media::StageMedia::new(svc.media()).register_fonts(&mut fonts, &document);
+    let mut facts =
+        crate::check_facts::gather(svc, &document.id.clone(), &document, &state, Some(&fonts));
+    let before: HashSet<String> = document
+        .scenes
+        .iter()
+        .find(|s| s.id == scene_id)
+        .map(|s| s.layers.iter().map(|l| l.id.clone()).collect())
+        .unwrap_or_default();
+    let skip: &[&str] = if work.matched {
+        &[]
+    } else {
+        &["match_references"]
+    };
+    let scenes = [scene_id.to_string()];
+    let mut fixed: Vec<(String, Option<String>)> = Vec::new();
+    let mut report = None;
+    for _ in 0..FINISH_ROUNDS {
+        let trial = crate::check::trial_fixes(&document, &scenes, None, &fonts, &facts, skip);
+        report = trial.report;
+        if trial.kept.is_empty() {
+            break;
+        }
+        document = trial.document;
+        fixed.extend(trial.kept);
+        facts.remeasure_video(&document);
+    }
+    if !fixed.is_empty()
+        && let Some(scene) = document.scenes.iter_mut().find(|s| s.id == scene_id)
+    {
+        let added: Vec<String> = scene
+            .layers
+            .iter()
+            .filter(|l| !before.contains(&l.id) && l.parent_id.is_none())
+            .map(|l| l.id.clone())
+            .collect();
+        if let Some(record) = scene.footage.as_mut() {
+            let mut made: Vec<Value> = record["made"].as_array().cloned().unwrap_or_default();
+            for id in added {
+                if !made.iter().any(|m| m.as_str() == Some(&id)) {
+                    made.push(json!(id));
+                }
+            }
+            record["made"] = Value::Array(made);
+        }
+    }
+    let report = report.ok_or("compose {footage}: check could not read its scene")?;
+    Ok((
+        document,
+        finished_report(&report.findings, matched, &fixed, codes, scene_id, shown),
+    ))
+}
+
+/// The finishing pass's report (`finishFootage`'s `finished`): the counts, the fixes kept, the
+/// findings left (errors first) and the call to make next.
+fn finished_report(
+    findings: &[kino_quality::Finding],
+    matched: Option<String>,
+    fixed: &[(String, Option<String>)],
+    codes: &kino_store::AgentCodes,
+    scene_id: &str,
+    shown: usize,
+) -> Value {
+    use kino_quality::Severity;
+    let named =
+        |id: Option<&String>| crate::refs::ref_name(id.map_or(scene_id, String::as_str), codes);
+    let open: Vec<&kino_quality::Finding> = findings.iter().filter(|f| !f.waived).collect();
+    let errors = open
+        .iter()
+        .filter(|f| f.severity == Severity::Error)
+        .count();
+    let warnings = open.iter().filter(|f| f.severity == Severity::Warn).count();
+    let mut listed: Vec<&&kino_quality::Finding> = open
+        .iter()
+        .filter(|f| f.severity != Severity::Info)
+        .collect();
+    listed.sort_by_key(|f| u8::from(f.severity != Severity::Error));
+    let left: Vec<String> = listed
+        .iter()
+        .take(shown)
+        .map(|f| {
+            let at =
+                f.at.map_or(String::new(), |t| format!(" @{}", num(round2(t))));
+            format!(
+                "{} {} {}{at}: {}",
+                if f.severity == Severity::Error {
+                    "E"
+                } else {
+                    "W"
+                },
+                f.rule,
+                named(f.item_id.as_ref().or(f.layer_id.as_ref())),
+                f.message.chars().take(140).collect::<String>()
+            )
+        })
+        .collect();
+    let mut out = Map::new();
+    if let Some(matched) = matched {
+        out.insert("matched".into(), json!(matched));
+    }
+    out.insert("errors".into(), json!(errors));
+    out.insert("warnings".into(), json!(warnings));
+    out.insert("fixed".into(), json!(fixed.len()));
+    if !fixed.is_empty() {
+        let lines: Vec<String> = fixed
+            .iter()
+            .take(6)
+            .map(|(rule, id)| format!("{rule} {}", named(id.as_ref())))
+            .collect();
+        out.insert("fixedLines".into(), json!(lines));
+    }
+    if !left.is_empty() {
+        out.insert("left".into(), json!(left));
+    }
+    out.insert(
+        "next".into(),
+        json!(if errors > 0 {
+            "check (fix the errors it lists), then look {mode:\"review\"}"
+        } else {
+            "look {mode:\"review\"}"
+        }),
+    );
+    Value::Object(out)
+}
+
+fn round2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
 }

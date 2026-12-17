@@ -375,6 +375,8 @@ pub(crate) struct AppliedOps {
     pub reports: Vec<Value>,
     /// References borrow_rhythm lent from: edit saves them in the project with its state write.
     pub borrowed_refs: Vec<String>,
+    /// The last compose {footage} of the list: the scene the edit finishes, and its plan in words.
+    pub footage: Option<crate::footage_compose::FootageWork>,
 }
 
 /// Why one op of a list could not be applied: its number as the agent counted it, its type, the
@@ -404,6 +406,7 @@ pub(crate) async fn apply_agent_ops(
     let mut block_meta: Vec<Value> = Vec::new();
     let mut all_reports: Vec<Value> = Vec::new();
     let mut borrowed_refs: Vec<String> = Vec::new();
+    let mut footage = None;
     let op_ctx = OperationContext::default();
     // The fonts, and the media library's list, are only read when an op asks for them.
     let mut font_registry: Option<kino_text::FontRegistry> = None;
@@ -495,6 +498,16 @@ pub(crate) async fn apply_agent_ops(
                     if !borrowed_refs.contains(&borrowed.ref_id) {
                         borrowed_refs.push(borrowed.ref_id);
                     }
+                }
+                Err(message) => return Err(refuse("op_failed", number, op_type, message)),
+            }
+        } else if op_type == crate::footage_compose::OP {
+            match Box::pin(crate::footage_compose::apply(svc, &working_doc, op)).await {
+                Ok((reached, work)) => {
+                    block_notes.extend(reached.notes);
+                    working_doc = reached.document;
+                    engine_ops_applied.push(op.clone());
+                    footage = Some(work);
                 }
                 Err(message) => return Err(refuse("op_failed", number, op_type, message)),
             }
@@ -615,6 +628,7 @@ pub(crate) async fn apply_agent_ops(
         meta: block_meta,
         reports: all_reports,
         borrowed_refs,
+        footage,
     })
 }
 
@@ -812,18 +826,53 @@ pub async fn handle_edit(
         }
     };
     let AppliedOps {
-        document: working_doc,
+        document: mut working_doc,
         engine_ops: engine_ops_applied,
         notes: mut block_notes,
         meta: block_meta,
         reports: all_reports,
         borrowed_refs,
+        footage,
     } = applied;
 
     block_notes.extend(translated.notes.iter().cloned());
     if let Some(note) = retry_note {
         block_notes.insert(0, note);
     }
+
+    // compose {footage}: check fixes the new edit before it is saved, in this same revision
+    // (`finishFootage`); a dry run shows the whole plan in words and builds nothing more.
+    let mut finished = Value::Null;
+    if let Some(work) = footage.as_ref().filter(|_| !dry_run) {
+        match Box::pin(crate::footage_compose::finish(
+            svc,
+            working_doc.clone(),
+            work,
+            &base_codes,
+            8,
+        ))
+        .await
+        {
+            Ok((document, report)) => {
+                working_doc = document;
+                finished = report;
+            }
+            Err(message) => {
+                let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
+                return Ok(refusal(
+                    &retry_code,
+                    "op_failed",
+                    0,
+                    crate::footage_compose::OP,
+                    &message,
+                ));
+            }
+        }
+    }
+    let plan = footage.map(|work| {
+        let shown = if dry_run { work.plan.len() } else { 2 };
+        work.plan.into_iter().take(shown).collect::<Vec<_>>()
+    });
 
     // Removing a scene (delete_scene, or bulk_create deleteMissing) needs the person's approval
     // (D3). The approval keeps the scene ids, so an allowed edit that would then remove another
@@ -897,24 +946,28 @@ pub async fn handle_edit(
     if dry_run {
         let preview_codes = assign_codes(&base_codes, &working_doc, &translated.reserved_codes);
         let diff = summarize_diff(&entry.document, &working_doc, &preview_codes);
-        let text = format!(
+        let mut text = format!(
             "dry-run ok: {} op(s) validated on {} (rev {}). No changes saved.",
             translated.operations.len(),
             project_id,
             entry.revision
         );
-        return Ok(ToolResponse::ok(
-            json!({
-                "project": project_id,
-                "rev": entry.revision,
-                "dryRun": true,
-                "opsCount": engine_ops_applied.len(),
-                "fixed": translated.fixes,
-                "notes": block_notes,
-                "diff": diff,
-            }),
-            text,
-        ));
+        if let Some(plan) = &plan {
+            text.push_str(&format!("\nplan:\n  {}", plan.join("\n  ")));
+        }
+        let mut data = json!({
+            "project": project_id,
+            "rev": entry.revision,
+            "dryRun": true,
+            "opsCount": engine_ops_applied.len(),
+            "fixed": translated.fixes,
+            "notes": block_notes,
+            "diff": diff,
+        });
+        if let Some(plan) = plan {
+            data["plan"] = json!(plan);
+        }
+        return Ok(ToolResponse::ok(data, text));
     }
 
     // 4. Enforce crew locks on changed parts (exclusive lock conflict check).
@@ -995,7 +1048,31 @@ pub async fn handle_edit(
         summary_parts.push(format!("board approval lapsed: {}", bd.lapse.join("; ")));
     }
 
-    let data = json!({
+    if let Some(plan) = &plan {
+        summary_parts.push(format!("plan: {}", plan.join("; ")));
+    }
+    if !finished.is_null() {
+        let count = |key: &str| finished[key].as_u64().unwrap_or(0);
+        let mut said = format!(
+            "finished: {} error(s), {} warning(s), {} fixed",
+            count("errors"),
+            count("warnings"),
+            count("fixed")
+        );
+        if let Some(matched) = finished["matched"].as_str() {
+            said = format!("{said}; {matched}");
+        }
+        if let Some(left) = finished["left"].as_array() {
+            let lines: Vec<&str> = left.iter().filter_map(Value::as_str).collect();
+            said = format!("{said}; left: {}", lines.join("; "));
+        }
+        summary_parts.push(said);
+    }
+    let next_call = finished["next"]
+        .as_str()
+        .unwrap_or("check {} or look {mode:\"sheet\"}")
+        .to_string();
+    let mut data = json!({
         "project": project_id,
         "beforeRev": entry.revision,
         "rev": new_rev,
@@ -1010,7 +1087,12 @@ pub async fn handle_edit(
         "diff": diff,
         "board": board_diff,
     });
+    if let Some(plan) = plan {
+        data["plan"] = json!(plan);
+    }
+    if !finished.is_null() {
+        data["finished"] = finished;
+    }
 
-    Ok(ToolResponse::ok(data, summary_parts.join(" | "))
-        .with_next("check {} or look {mode:\"sheet\"}"))
+    Ok(ToolResponse::ok(data, summary_parts.join(" | ")).with_next(next_call))
 }

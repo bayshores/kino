@@ -61,7 +61,7 @@ fn format_finding(f: &Finding, codes: &kino_store::AgentCodes) -> Value {
     })
 }
 
-fn run_reports(
+pub(crate) fn run_reports(
     doc: &Document,
     scene_id: Option<&str>,
     options: &CheckOptions,
@@ -133,20 +133,27 @@ fn canonical_fix_op(op: &Value, scene_id: &str) -> Value {
     op
 }
 
-/// The document after the fixes that held up, and how many ops those fixes hold.
-struct FixTrial {
-    document: Document,
-    kept_ops: usize,
+/// The document after the fixes that held up, how many ops those fixes hold, and each kept
+/// fix's rule and the thing it was about.
+pub(crate) struct FixTrial {
+    pub document: Document,
+    pub kept_ops: usize,
+    pub kept: Vec<(String, Option<String>)>,
+    /// The last scene's data check of `document` as it ends.
+    pub report: Option<CheckReport>,
 }
 
 /// Try each safe auto-fix on a copy of `doc`. A fix is kept only when its finding is gone and
-/// no new finding as bad or worse appeared (`backend/agent/quality-fixes.mjs`).
-fn trial_fixes(
+/// no new finding as bad or worse appeared (`backend/agent/quality-fixes.mjs`). A fix whose ops
+/// include one named in `skip_ops` is not tried (compose {footage, match:false} keeps the
+/// footage's own exposure, so match_references is left alone).
+pub(crate) fn trial_fixes(
     doc: &Document,
     scene_ids: &[String],
     sample_fps: Option<f64>,
     fonts: &FontRegistry,
     facts: &CheckFacts,
+    skip_ops: &[&str],
 ) -> FixTrial {
     let options = CheckOptions {
         codes: None,
@@ -162,12 +169,15 @@ fn trial_fixes(
     let op_ctx = OperationContext::default();
     let mut current = doc.clone();
     let mut kept_ops = 0usize;
+    let mut kept = Vec::new();
+    let mut report = None;
     let mut tried = 0usize;
     for scene_id in scene_ids {
         let Ok(mut base) = run_reports(&current, Some(scene_id), &options, fonts, None, facts)
         else {
             continue;
         };
+        let mut view = None;
         let Some(mut base) = base.pop() else {
             continue;
         };
@@ -178,11 +188,22 @@ fn trial_fixes(
             let Some(spec) = &finding.fix else {
                 continue;
             };
-            let Ok(view) = create_check_view(&current, scene_id, &view_opts) else {
+            // One view of the scene per version of it: a view takes about as long as a check.
+            if view.is_none() {
+                view = create_check_view(&current, scene_id, &view_opts).ok();
+            }
+            let Some(seen) = view.as_ref() else {
                 continue;
             };
-            let suggestion = fix_ops_for(spec, &finding, &view, &current);
-            if !suggestion.auto || suggestion.ops.is_empty() {
+            let suggestion = fix_ops_for(spec, &finding, seen, &current);
+            let skipped = suggestion.ops.iter().any(|op| {
+                ["op", "type"].iter().any(|key| {
+                    op.get(*key)
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| skip_ops.contains(&name))
+                })
+            });
+            if !suggestion.auto || suggestion.ops.is_empty() || skipped {
                 continue;
             }
             tried += 1;
@@ -225,14 +246,19 @@ fn trial_fixes(
             });
             if after < before && !worse {
                 current = applied.document;
+                view = None;
                 kept_ops += suggestion.ops.len();
+                kept.push(finding_key(&finding));
                 base = next;
             }
         }
+        report = Some(base);
     }
     FixTrial {
         document: current,
         kept_ops,
+        kept,
+        report,
     }
 }
 
@@ -429,7 +455,7 @@ pub async fn handle_check(
     let mut applied_fixes = 0usize;
     if auto_fix {
         let scene_ids: Vec<String> = reports.iter().map(|r| r.scene_id.clone()).collect();
-        let trial = trial_fixes(&doc, &scene_ids, options.sample_fps, &fonts, &facts);
+        let trial = trial_fixes(&doc, &scene_ids, options.sample_fps, &fonts, &facts, &[]);
         if trial.kept_ops > 0 {
             applied_fixes = trial.kept_ops;
             let updated = svc

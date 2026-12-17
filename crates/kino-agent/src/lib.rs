@@ -1794,7 +1794,35 @@ mod tests {
             .expect("import");
         let compose =
             json!({ "project": pid, "ops": [{ "op": "compose", "footage": ["moving"] }] });
+        // A dry run shows the whole plan in words and saves nothing.
+        let mut dry = compose.clone();
+        dry["dry_run"] = json!(true);
+        let planned = Box::pin(edit_call(&svc, dry)).await;
+        let plan = planned.data["plan"].as_array().cloned().unwrap_or_default();
+        assert!(
+            planned.ok
+                && plan.len() > 2
+                && plan
+                    .iter()
+                    .any(|l| l.as_str().is_some_and(|l| l.starts_with("shot 1: ")))
+                && planned.data.get("finished").is_none(),
+            "{}",
+            planned.text
+        );
         let built = Box::pin(edit_call(&svc, compose.clone())).await;
+        // The edit is finished before it is saved: check's safe fixes, what is left, and the
+        // next call; the receipt keeps 2 lines of the plan.
+        let finished = &built.data["finished"];
+        assert!(
+            finished["errors"].is_u64()
+                && finished["fixed"].is_u64()
+                && finished["next"]
+                    .as_str()
+                    .is_some_and(|n| n.contains("look {mode:\"review\"}"))
+                && built.data["plan"].as_array().is_some_and(|p| p.len() == 2),
+            "{}",
+            built.data
+        );
         assert!(
             built.ok
                 && built
