@@ -18,6 +18,7 @@ pub mod check;
 pub mod check_facts;
 mod color_match;
 pub mod connections;
+mod controls;
 pub mod crew;
 mod critique;
 mod cutout_clear;
@@ -78,6 +79,7 @@ mod stabilize_op;
 pub mod stage_media;
 pub mod status;
 pub mod stops;
+mod style_spec;
 pub mod subject_op;
 mod timeline_ops;
 mod times;
@@ -4456,6 +4458,7 @@ done
                 "message": { "text": "Fast local motion engine", "by": "you", "quote": "product launch clip" },
                 "length": "15s"
             } }),
+            None,
             None,
         )
         .expect("apply brief");

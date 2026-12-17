@@ -8,9 +8,9 @@
 //! A by:"you" quote must be in what the person said: their stored messages, their stop answers
 //! and the notes they typed (a log reply is the agent's note, so it never counts).
 //!
-//! Not ported yet: the style spec's own checks (style.mjs styleProblem and cleanStyle, so a style
-//! is merged into the saved one key by key and kept as sent), the controls' checks (controls.mjs
-//! cleanControls), the direction-lock lapse line and the person's origin search.
+//! The style spec is checked, merged and stored by style_spec.rs, the controls by controls.rs.
+//! Not ported yet: the direction-lock lapse line, the style line of the receipt and the person's
+//! origin search.
 //! Plain functions over the agent state; no file is read or written here.
 
 use chrono::Utc;
@@ -57,7 +57,7 @@ pub struct Refusal {
 }
 
 impl Refusal {
-    fn new(code: &str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: &str, message: impl Into<String>) -> Self {
         Self {
             code: code.to_string(),
             message: message.into(),
@@ -65,7 +65,7 @@ impl Refusal {
         }
     }
 
-    fn with(mut self, key: &str, value: Value) -> Self {
+    pub(crate) fn with(mut self, key: &str, value: Value) -> Self {
         self.details.insert(key.to_string(), value);
         self
     }
@@ -665,74 +665,6 @@ fn new_asks(value: &Value, current: &Value) -> Result<Vec<String>, Refusal> {
     Ok(fresh)
 }
 
-// ---- the style merge ---------------------------------------------------------------------------
-
-/// A style sent over a saved one is a partial update (the original's mergeStyle, without its
-/// sources and waiver bookkeeping): its keys replace the saved spec's, fonts merge per role,
-/// null removes a key, a tag moved to the other list leaves the one it was in. Without by, a
-/// spec of the person's (by:"you") cannot change.
-fn merge_style(spec: &Value, current: Option<&Value>) -> Result<Value, Refusal> {
-    let Some(current) = current.filter(|c| c.is_object()) else {
-        return Ok(spec.clone());
-    };
-    if !spec.is_object() || (spec["by"] == "guessed" && current["by"] == "you") {
-        return Ok(spec.clone());
-    }
-    if spec.get("by").is_none() && current["by"] == "you" {
-        let quote = current["quote"].as_str().unwrap_or("");
-        return Err(Refusal::new(
-            "yours",
-            format!(
-                "style is the person's (\"{quote}\"). Ask them in the chat, then send the change with by:\"you\" and their new words."
-            ),
-        ));
-    }
-    let mut merged = without_stamps(current);
-    if spec["by"] == "you" {
-        merged.as_object_mut().map(|m| m.remove("quote"));
-        if spec.get("waived").is_none() {
-            merged.as_object_mut().map(|m| m.remove("waived"));
-        }
-    }
-    for (key, value) in spec.as_object().into_iter().flatten() {
-        if value.is_null() {
-            merged.as_object_mut().map(|m| m.remove(key));
-        } else if key == "fonts" && value.is_object() && merged["fonts"].is_object() {
-            for (role, face) in value.as_object().into_iter().flatten() {
-                if face.is_object() && merged["fonts"][role].is_object() {
-                    for (k, v) in face.as_object().into_iter().flatten() {
-                        merged["fonts"][role][k] = v.clone();
-                    }
-                } else {
-                    merged["fonts"][role] = face.clone();
-                }
-            }
-        } else {
-            merged[key] = value.clone();
-        }
-    }
-    for (list, other) in [("wants", "avoids"), ("avoids", "wants")] {
-        if let Some(sent) = spec[list].as_array()
-            && spec.get(other).is_none()
-            && let Some(kept) = merged[other].as_array()
-        {
-            let kept: Vec<Value> = kept.iter().filter(|t| !sent.contains(t)).cloned().collect();
-            merged[other] = json!(kept);
-        }
-    }
-    Ok(merged)
-}
-
-fn without_stamps(value: &Value) -> Value {
-    let mut out = value.clone();
-    if let Some(map) = out.as_object_mut() {
-        for key in ["rev", "client", "at"] {
-            map.remove(key);
-        }
-    }
-    out
-}
-
 // ---- the save ----------------------------------------------------------------------------------
 
 /// The unknown keys of a notes brief call, as the original refuses them, or None.
@@ -763,10 +695,12 @@ pub(crate) fn unknown_keys(input: &Value) -> Option<Refusal> {
 
 /// Checks a save ({fields?, log?, no_playback?}) against the brief as it is now (the original's
 /// briefChanges): every problem of the call is collected, so one resend fixes them all.
+/// `subject`: an edit of a subject in footage, so the style's idea and signature help name it.
 pub fn brief_changes(
     current: &Value,
     input: &Value,
     recorded: &[String],
+    subject: bool,
 ) -> Result<Changes, Refusal> {
     let fields = &input["fields"];
     let log = &input["log"];
@@ -841,10 +775,9 @@ pub fn brief_changes(
         }
     }
     if sent("controls") {
-        let next = Some(fields["controls"].clone()).filter(|c| !c.is_null());
-        let before = Some(without_controls_stamps(&current["controls"])).filter(|c| !c.is_null());
-        if next != before {
-            changes.controls = Some(next);
+        match crate::controls::controls_change(&fields["controls"], &current["controls"]) {
+            Ok(change) => changes.controls = change,
+            Err(problem) => problems.push(("controls".into(), problem)),
         }
     }
     let ask_none = sent("ask")
@@ -872,10 +805,14 @@ pub fn brief_changes(
     }
     let mut merged_style: Option<Value> = None;
     if sent("style") {
-        match merge_style(
-            &fields["style"],
-            current["style"].as_object().map(|_| &current["style"]),
-        ) {
+        let saved = current["style"].as_object().map(|_| &current["style"]);
+        let checked = crate::style_spec::merge_style(&fields["style"], saved).and_then(|merged| {
+            match crate::style_spec::style_problem(&merged, saved, subject) {
+                Some(problem) => Err(problem),
+                None => Ok(merged),
+            }
+        });
+        match checked {
             Ok(merged) => {
                 let quote = (merged["by"] == "you")
                     .then(|| merged["quote"].as_str().map(str::trim))
@@ -1119,8 +1056,10 @@ pub fn brief_changes(
         changes.lines.push((name.to_string(), stored));
     }
     if let Some(merged) = merged_style {
-        let next = Some(without_stamps(&merged)).filter(|s| !s.is_null());
-        let before = Some(without_stamps(&current["style"])).filter(|s| !s.is_null());
+        let next = Some(crate::style_spec::clean_style(&merged)).filter(|s| !s.is_null());
+        let before = current["style"]
+            .is_object()
+            .then(|| crate::style_spec::clean_style(&current["style"]));
         if next != before {
             changes.style = Some(next);
         }
@@ -1128,15 +1067,6 @@ pub fn brief_changes(
     changes.ask_none = ask_none && !ask_given(Some(current));
     changes.no_playback = no_playback.as_str().map(|r| r.trim().to_string());
     Ok(changes)
-}
-
-fn without_controls_stamps(value: &Value) -> Value {
-    let mut out = value.clone();
-    if let Some(map) = out.as_object_mut() {
-        map.remove("client");
-        map.remove("at");
-    }
-    out
 }
 
 /// The shape the person's words name for where it plays (the original's namedShape for a line):
@@ -1909,6 +1839,19 @@ pub(crate) fn saved_text(
     {
         lines.push(format!("{line}; check holds the video to it"));
     }
+    // The receipt of a controls save: what they are now, and each step they pass without the person.
+    if changes.controls.is_some() {
+        lines.push(
+            crate::controls::controls_line(&brief["controls"]).unwrap_or_else(|| {
+                "controls removed: the person's settings ask every stop again".to_string()
+            }),
+        );
+    }
+    if changes.controls.as_ref().is_some_and(Option::is_some)
+        && let Some(line) = crate::controls::skipped_line(&brief["controls"], video.seconds())
+    {
+        lines.push(line);
+    }
     if let Some(stale) = changes
         .log
         .iter()
@@ -1972,7 +1915,7 @@ mod tests {
     fn a_save_stores_lines_in_fields_and_raises_the_revision_once() {
         let mut state = AgentState::default();
         let input = json!({ "fields": { "ask": "Make a \"Night Bus\" edit for my phone", "message": { "text": "A night bus story", "by": "you", "quote": "Night Bus" }, "plays_on": { "text": "phone", "by": "you", "quote": "for my phone" }, "never": "none said" } });
-        let mut changes = brief_changes(&normalized(None), &input, &[]).unwrap();
+        let mut changes = brief_changes(&normalized(None), &input, &[], false).unwrap();
         apply_changes(&mut state, &mut changes, &input["fields"], Some("cli")).unwrap();
         let brief = state.brief.as_ref().unwrap();
         assert_eq!(brief["rev"], 1);
@@ -1986,13 +1929,29 @@ mod tests {
         assert!(brief.get("message").is_none());
         // Sent again as saved: nothing changes, the revision stays.
         let current = state.brief.clone().unwrap();
-        let again = brief_changes(&current, &input, &[]).unwrap();
+        let again = brief_changes(&current, &input, &[], false).unwrap();
         assert!(!again.raises_revision() && again.ask.is_empty());
         let mut text = saved_text(&state, &changes, "x", &Video { doc: None });
         text.truncate(text.find('\n').unwrap());
         assert_eq!(
             text,
             "brief r1 saved: message (you said), plays_on (you said), never (guessed) \u{b7} ask saved (1 message as typed) \u{b7} replies 0 of 10"
+        );
+        // Style and controls are checked as the original checks them, and stored cleaned.
+        let bad = json!({ "fields": { "style": { "wants": ["zoomy"], "by": "guessed" }, "controls": { "board": "go" } } });
+        let refused = brief_changes(&current, &bad, &[], false).unwrap_err();
+        assert_eq!(refused.code, "quote_needed");
+        assert_eq!(refused.details["lines"]["style"], "bad_input");
+        let good = json!({ "fields": { "style": { "wants": ["cut", "cut"], "by": "guessed" }, "controls": { "board": "go", "quote": "Night Bus" } } });
+        let mut changes = brief_changes(&current, &good, &[], false).unwrap();
+        apply_changes(&mut state, &mut changes, &good["fields"], Some("cli")).unwrap();
+        let brief = state.brief.as_ref().unwrap();
+        assert_eq!(brief["style"]["wants"], json!(["cut"]));
+        assert_eq!(brief["controls"]["stops"]["board"], "go");
+        let text = saved_text(&state, &changes, "x", &Video { doc: None });
+        assert!(
+            text.contains("\ncontrols (you): board go\nskipped for this video: board (go on)\n"),
+            "{text}"
         );
     }
 
@@ -2002,7 +1961,7 @@ mod tests {
             &json!({ "rev": 1, "fields": { "ask": [{ "text": "Cut a skate edit. Keep it raw.", "at": "" }] } }),
         ));
         let input = json!({ "fields": { "message": { "text": "skate", "by": "you", "quote": "keep it clean" }, "vibe": "x" } });
-        let refused = brief_changes(&current, &input, &[]).unwrap_err();
+        let refused = brief_changes(&current, &input, &[], false).unwrap_err();
         assert_eq!(refused.code, "quote_not_said");
         assert!(
             refused.message.starts_with(
@@ -2019,12 +1978,13 @@ mod tests {
         assert_eq!(refused.details["lines"]["vibe"], "bad_input");
         // A stop answer counts as their words; no message stored refuses every quote.
         let said = vec!["keep it clean please".to_string()];
-        assert!(brief_changes(&current, &json!({ "fields": { "message": { "text": "skate", "by": "you", "quote": "keep it clean" } } }), &said).is_ok());
+        assert!(brief_changes(&current, &json!({ "fields": { "message": { "text": "skate", "by": "you", "quote": "keep it clean" } } }), &said, false).is_ok());
         let bare = normalized(None);
         let none = brief_changes(
             &bare,
             &json!({ "fields": { "never": { "text": "no", "by": "you", "quote": "no" } } }),
             &[],
+            false,
         )
         .unwrap_err();
         assert!(none.message.contains("no message of theirs is stored"));

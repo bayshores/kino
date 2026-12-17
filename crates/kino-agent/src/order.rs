@@ -306,7 +306,6 @@ pub(crate) fn reference_searches(state: &AgentState, song_title: &str) -> Option
     })
 }
 
-
 /// One kept search: its kind, words and result ids (the original's state.refSearches entries).
 fn search_key(one: &Value) -> String {
     let kind = one["kind"].as_str().unwrap_or("videos");
@@ -698,7 +697,7 @@ pub(crate) fn viewer_who(who: &str) -> bool {
 /// An edit of a subject in footage with no product (the original's isSubjectEdit): the brief's
 /// words ask for an edit of existing material and name no product, or the video has footage and
 /// the words name no product's things.
-fn is_subject_edit(state: &AgentState, doc: &Document) -> bool {
+pub(crate) fn is_subject_edit(state: &AgentState, doc: &Document) -> bool {
     use regex_lite::Regex;
     use std::sync::LazyLock;
     const FORM: &str = "edits?|montages?|compilations?|highlights?|tributes?|recaps?|supercuts?|mashups?|fan ?cams?";

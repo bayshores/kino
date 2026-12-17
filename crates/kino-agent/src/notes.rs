@@ -1688,7 +1688,7 @@ async fn action_brief(
     let saved = svc
         .agent_state()
         .update(project_id, |state| {
-            let changes = crate::brief::apply_brief_patch(state, input, client.as_deref())?;
+            let changes = crate::brief::apply_brief_patch(state, input, client.as_deref(), doc)?;
             let (step, next, data) = answer(state);
             let text = saved_text(state, &changes, &step, &video);
             Ok::<_, crate::brief_save::Refusal>((text, next, data, state.brief.clone()))

@@ -175,10 +175,12 @@ pub fn apply_brief_patch(
     state: &mut AgentState,
     input: &Value,
     client: Option<&str>,
+    doc: Option<&kino_schema::Document>,
 ) -> Result<Changes, Refusal> {
     let current = crate::brief_save::normalized(state.brief.as_ref());
     let said = crate::brief_save::said_elsewhere(state);
-    let mut changes = crate::brief_save::brief_changes(&current, input, &said)?;
+    let subject = doc.is_some_and(|doc| crate::order::is_subject_edit(state, doc));
+    let mut changes = crate::brief_save::brief_changes(&current, input, &said, subject)?;
     crate::brief_save::apply_changes(state, &mut changes, &input["fields"], client).map_err(
         |error| Refusal {
             code: "bad_input".into(),
