@@ -30,6 +30,7 @@ pub mod motives;
 pub mod music_time;
 pub mod plane;
 pub mod product;
+pub mod recording;
 pub mod roll;
 pub mod runner;
 pub mod setpieces;
@@ -103,6 +104,7 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "caption-words" => type_moves::CAPTION_WORDS,
         "status-line" => type_moves::STATUS_LINE,
         "push-through-type" => type_moves::PUSH_THROUGH_TYPE,
+        "screen-recording" => recording::SCREEN_RECORDING,
         "accent-hit" => accent::ACCENT_HIT,
         "light-sweep" => accent::LIGHT_SWEEP,
         "light-shape" => light::LIGHT_SHAPE,

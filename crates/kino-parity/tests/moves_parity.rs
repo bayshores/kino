@@ -326,8 +326,15 @@ fn run_ours(
     )
 }
 
-/// Moves whose library example asks for the clip before it shows in the base scene.
-const EXAMPLE_REFUSES: [&str; 4] = ["freeze-shutter", "speed-ramp", "velocity", "beat-repeat"];
+/// Moves whose library example asks for the clip before it shows in the base scene, or for a
+/// recording the base scene's clip does not have.
+const EXAMPLE_REFUSES: [&str; 5] = [
+    "freeze-shutter",
+    "speed-ramp",
+    "velocity",
+    "beat-repeat",
+    "screen-recording",
+];
 
 /// Moves whose library example covers the base scene's prompt text in a tall frame.
 const EXAMPLE_REFUSES_TALL: [&str; 1] = ["status-line"];
