@@ -39,8 +39,15 @@ The code: `frontend/dashboard/promptBox.jsx`, `backend/agent/chat.mjs` (the chat
 
 ## Setup
 
-For an agent you start yourself, in its own app. kino must be running (the Mac app, or
-`npm run dev`). Then, in this folder:
+For an agent you start yourself, in its own app.
+
+**With the Mac app:** open Settings, Agents and click **Connect** beside the agent. That adds
+kino's MCP server to the agent and copies the kino skill. After an app update kino replaces the
+skill copy by itself, unless you changed it: then the row says so, and **Update** keeps your copy
+in `skill-backups` in kino's data folder. **Install** beside Terminal command links `kino` to the
+app, so `kino setup`, `kino doctor` and the rest are always the app's version.
+
+**From this folder**, with kino running (the Mac app, or `npm run dev`):
 
 ```sh
 node bin/kino.mjs setup        # or: npm link, then kino setup

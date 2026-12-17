@@ -64,7 +64,8 @@ checked against the original JavaScript engine by the `kino-parity` differential
 ### Layer 4: Agent Service, Server, MCP and CLI (4 crates)
 
 - **`kino-agent`**: Implements the ten agent tools (`status`, `edit`, `check`, `look`, `inspect`,
-  `render`, `library`, `history`, `notes`, `project`), plus stops, briefs, storyboards, and crew.
+  `render`, `library`, `history`, `notes`, `project`), plus stops, briefs, storyboards, and crew. It also
+  connects agents to kino and keeps their skill copies current (`setup.rs`, `connections.rs`).
 - **`kino-server`**: Exposes the agent service and dashboard endpoints over Axum HTTP, Server-Sent
   Events (SSE), and WebSockets, including anonymous capability share links.
 - **`kino-mcp`**: Speaks stdio JSON-RPC 2.0 to coding agents, serving the exact 10-tool catalog

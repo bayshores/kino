@@ -3,14 +3,14 @@
 //! with plain-English fix commands.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use kino_platform::{HelperDiscovery, HelperKind};
 use kino_store::read_runtime_file;
 use serde::{Deserialize, Serialize};
 
-use crate::setup::{SingleClient, is_kino_skill_dir};
+use kino_agent::setup::{SingleClient, is_kino_skill_dir, mcp_command};
 
 const MIN_NODE_MAJOR: u64 = 22;
 
@@ -541,30 +541,10 @@ fn check_runtime_file(cfg: &DoctorConfig) -> CheckItem {
     }
 }
 
-fn client_has_kino_mcp(client: SingleClient, home: &Path) -> bool {
-    let path = client.mcp_config_path(home);
-    let Ok(text) = fs::read_to_string(&path) else {
-        return false;
-    };
-    match client {
-        SingleClient::Claude | SingleClient::Agy => {
-            serde_json::from_str::<serde_json::Value>(&text)
-                .ok()
-                .and_then(|v| {
-                    v.get("mcpServers")
-                        .and_then(|s| s.as_object())
-                        .map(|m| m.contains_key("kino"))
-                })
-                .unwrap_or(false)
-        }
-        SingleClient::Codex => text.lines().any(|line| line.trim() == "[mcp_servers.kino]"),
-    }
-}
-
 fn check_configured_clients(cfg: &DoctorConfig) -> CheckItem {
     let mut configured = Vec::new();
     for client in [SingleClient::Claude, SingleClient::Codex, SingleClient::Agy] {
-        let has_mcp = client_has_kino_mcp(client, &cfg.home);
+        let has_mcp = mcp_command(client, &cfg.home).is_some();
         let has_skill = is_kino_skill_dir(&client.skill_dir_path(&cfg.home));
         match (has_mcp, has_skill) {
             (true, true) => configured.push(format!("{} (MCP + skill)", client.label())),

@@ -7,6 +7,8 @@
 //!   existing files.
 //! - Unrelated JSON keys, other MCP servers, and unrelated TOML sections are always preserved.
 //! - Non-kino skill directories and invalid JSON configs are reported as blocked, never overwritten.
+//! - Every skill copy carries a small record of what was copied (`COPY_RECORD`), so a copy the
+//!   person edited is told apart from an old one, and is backed up before it is replaced.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -14,8 +16,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
-use crate::CliError;
+use crate::types::AgentError;
 
 /// Which agent client(s) `kino setup` should target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +69,24 @@ impl SingleClient {
             Self::Codex => "Codex",
             Self::Agy => "Antigravity",
         }
+    }
+
+    fn app(self) -> kino_platform::AgentAppKind {
+        match self {
+            Self::Claude => kino_platform::AgentAppKind::ClaudeCode,
+            Self::Codex => kino_platform::AgentAppKind::Codex,
+            Self::Agy => kino_platform::AgentAppKind::Agy,
+        }
+    }
+
+    /// The agent's command-line program (`claude`, `codex`, `agy`).
+    pub fn program(self) -> &'static str {
+        self.app().program()
+    }
+
+    /// The page that installs the agent.
+    pub fn install_url(self) -> &'static str {
+        self.app().install_url()
     }
 
     pub fn mcp_config_path(self, home: &Path) -> PathBuf {
@@ -132,6 +153,9 @@ pub struct SetupOptions {
     pub uninstall: bool,
     pub include_mcp: bool,
     pub include_skill: bool,
+    /// Where a skill copy the person edited is kept before it is replaced: the newest one per
+    /// agent.
+    pub backup_dir: PathBuf,
 }
 
 impl SetupOptions {
@@ -142,18 +166,24 @@ impl SetupOptions {
         uninstall: bool,
         only_skill: bool,
         only_mcp: bool,
-    ) -> Result<Self, CliError> {
+    ) -> Result<Self, AgentError> {
         let home = std::env::var("KINO_SETUP_HOME")
             .ok()
             .filter(|s| !s.is_empty())
             .or_else(|| std::env::var("HOME").ok().filter(|s| !s.is_empty()))
             .map(PathBuf::from)
             .ok_or_else(|| {
-                CliError::Usage("Could not determine home directory (HOME is not set).".to_string())
+                AgentError::Internal(
+                    "Could not determine home directory (HOME is not set).".to_string(),
+                )
             })?;
 
-        let kino_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("kino"));
+        // Through the `kino` command's link this is still the app itself.
+        let kino_bin = std::env::current_exe()
+            .and_then(fs::canonicalize)
+            .unwrap_or_else(|_| PathBuf::from("kino"));
         let skill_source = discover_skill_source(&kino_bin);
+        let backup_dir = skill_backup_dir(&home_data_dir(&home));
 
         let (include_mcp, include_skill) = match (only_mcp, only_skill) {
             (false, false) => (true, true),
@@ -169,8 +199,24 @@ impl SetupOptions {
             uninstall,
             include_mcp,
             include_skill,
+            backup_dir,
         })
     }
+}
+
+/// kino's own data folder in the home folder `home`.
+pub fn home_data_dir(home: &Path) -> PathBuf {
+    let base = if cfg!(target_os = "macos") {
+        home.join("Library").join("Application Support")
+    } else {
+        home.join(".local").join("share")
+    };
+    base.join("kino").join("data")
+}
+
+/// Where replaced skill copies are kept inside a kino data folder.
+pub fn skill_backup_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("skill-backups")
 }
 
 /// Full report returned by `plan_setup` or `execute_setup`.
@@ -235,29 +281,30 @@ impl SetupReport {
     }
 }
 
-/// Discovers `skills/kino` from `KINO_SKILL_SOURCE`, cwd, or ancestor directories of the executable.
+/// Finds the `skills/kino` folder that belongs to the program at `kino_bin`:
+/// `KINO_SKILL_SOURCE`, then the app's own copy (`kino.app/Contents/Resources`), then the
+/// source checkout the program was built in, then the current folder.
 pub fn discover_skill_source(kino_bin: &Path) -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("KINO_SKILL_SOURCE")
-        && !explicit.is_empty()
-    {
-        let p = PathBuf::from(explicit);
-        if p.join("SKILL.md").is_file() {
-            return Some(p);
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        let candidate = cwd.join("skills").join("kino");
-        if candidate.join("SKILL.md").is_file() {
-            return Some(candidate);
-        }
-    }
-    for ancestor in kino_bin.ancestors().take(5) {
-        let candidate = ancestor.join("skills").join("kino");
-        if candidate.join("SKILL.md").is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    let explicit = std::env::var("KINO_SKILL_SOURCE")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let in_app = kino_bin
+        .ancestors()
+        .nth(2)
+        .map(|contents| contents.join("Resources"));
+    let checkout = kino_bin.ancestors().take(5).map(Path::to_path_buf);
+    let here = std::env::current_dir().ok();
+    explicit
+        .into_iter()
+        .chain(
+            in_app
+                .into_iter()
+                .chain(checkout)
+                .chain(here)
+                .map(|folder| folder.join("skills").join("kino")),
+        )
+        .find(|folder| folder.join("SKILL.md").is_file())
 }
 
 /// Plans setup without writing any files.
@@ -278,7 +325,7 @@ pub fn plan_setup(opts: &SetupOptions) -> SetupReport {
 }
 
 /// Executes (or dry-runs) `kino setup` according to `opts`.
-pub fn execute_setup(opts: &SetupOptions) -> Result<SetupReport, CliError> {
+pub fn execute_setup(opts: &SetupOptions) -> Result<SetupReport, AgentError> {
     let mut steps = Vec::new();
     for client in opts.client.expand() {
         if opts.include_mcp {
@@ -297,7 +344,7 @@ pub fn execute_setup(opts: &SetupOptions) -> Result<SetupReport, CliError> {
     })
 }
 
-fn handle_mcp_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupStep, CliError> {
+fn handle_mcp_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupStep, AgentError> {
     let target = client.mcp_config_path(&opts.home);
     match client {
         SingleClient::Claude => handle_json_mcp(client, &target, opts, true),
@@ -311,7 +358,7 @@ fn handle_json_mcp(
     target: &Path,
     opts: &SetupOptions,
     include_stdio_type: bool,
-) -> Result<SetupStep, CliError> {
+) -> Result<SetupStep, AgentError> {
     let bin_str = opts.kino_bin.to_string_lossy().to_string();
     let desired_entry = if include_stdio_type {
         json!({
@@ -456,6 +503,37 @@ fn handle_json_mcp(
     })
 }
 
+/// The command of the kino entry in `client`'s MCP config: `None` without an entry, an empty
+/// string for an entry with no command.
+pub fn mcp_command(client: SingleClient, home: &Path) -> Option<String> {
+    let text = fs::read_to_string(client.mcp_config_path(home)).ok()?;
+    if client == SingleClient::Codex {
+        let lines: Vec<&str> = text.lines().collect();
+        let (start, end) = find_toml_section(&lines, "[mcp_servers.kino]")?;
+        let command = lines[start + 1..end].iter().find_map(|line| {
+            let value = line
+                .trim()
+                .strip_prefix("command")?
+                .trim_start()
+                .strip_prefix('=')?
+                .trim();
+            serde_json::from_str::<String>(value)
+                .ok()
+                .or_else(|| Some(value.trim_matches('\'').to_string()))
+        });
+        return Some(command.unwrap_or_default());
+    }
+    let config: Value = serde_json::from_str(&text).ok()?;
+    let entry = config.get("mcpServers")?.get("kino")?;
+    Some(
+        entry
+            .get("command")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
 fn toml_quote(value: &str) -> String {
     let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
     format!("\"{escaped}\"")
@@ -478,7 +556,7 @@ fn find_toml_section(lines: &[&str], header: &str) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
-fn handle_codex_toml_mcp(target: &Path, opts: &SetupOptions) -> Result<SetupStep, CliError> {
+fn handle_codex_toml_mcp(target: &Path, opts: &SetupOptions) -> Result<SetupStep, AgentError> {
     let header = "[mcp_servers.kino]";
     let cmd_line = format!("command = {}", toml_quote(&opts.kino_bin.to_string_lossy()));
     let args_line = "args = [\"mcp\"]".to_string();
@@ -628,7 +706,7 @@ fn handle_codex_toml_mcp(target: &Path, opts: &SetupOptions) -> Result<SetupStep
     })
 }
 
-fn write_config_with_backup(target: &Path, bytes: &[u8], existed: bool) -> Result<(), CliError> {
+fn write_config_with_backup(target: &Path, bytes: &[u8], existed: bool) -> Result<(), AgentError> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -640,7 +718,7 @@ fn write_config_with_backup(target: &Path, bytes: &[u8], existed: bool) -> Resul
     }
     kino_store::write_atomic(target, bytes)
         .map(|_| ())
-        .map_err(|e| CliError::Usage(format!("Failed writing {}: {e}", target.display())))
+        .map_err(|e| AgentError::Internal(format!("Failed writing {}: {e}", target.display())))
 }
 
 /// Checks whether a directory holds a kino skill (`SKILL.md` contains `name: kino`).
@@ -654,6 +732,93 @@ pub fn is_kino_skill_dir(dir: &Path) -> bool {
             .strip_prefix("name:")
             .is_some_and(|rest| rest.trim() == "kino")
     })
+}
+
+/// The record kept inside each skill copy: which kino wrote it and what it wrote.
+const COPY_RECORD: &str = ".kino-copy.json";
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CopyRecord {
+    version: String,
+    files: String,
+}
+
+fn files_digest(files: &BTreeMap<PathBuf, Vec<u8>>) -> String {
+    let mut hash = Sha256::new();
+    for (path, data) in files {
+        hash.update(path.to_string_lossy().as_bytes());
+        hash.update([0]);
+        hash.update((data.len() as u64).to_le_bytes());
+        hash.update(data);
+    }
+    hash.finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn write_copy_record(target: &Path, files: &BTreeMap<PathBuf, Vec<u8>>) -> Result<(), AgentError> {
+    let record = CopyRecord {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        files: files_digest(files),
+    };
+    let text = serde_json::to_string(&record).unwrap_or_default();
+    fs::write(target.join(COPY_RECORD), text)?;
+    Ok(())
+}
+
+/// How an agent's copy of the kino skill compares with the one this kino ships.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillCopy {
+    Missing,
+    Current,
+    /// An untouched copy from an older kino: safe to replace.
+    Old,
+    /// An untouched copy from a newer kino than this one.
+    Newer,
+    /// Different, with no record of who wrote it (copied before kino kept records).
+    Unknown,
+    /// The person changed it after kino copied it, or it is a link they made.
+    Edited,
+    /// Not a kino skill.
+    Foreign,
+}
+
+/// Compares `client`'s skill copy with `source`.
+pub fn skill_copy(client: SingleClient, home: &Path, source: &Path) -> SkillCopy {
+    compare_copy(&client.skill_dir_path(home), &read_folder_files(source))
+}
+
+fn compare_copy(target: &Path, source_files: &BTreeMap<PathBuf, Vec<u8>>) -> SkillCopy {
+    let files = read_folder_files(target);
+    if files.is_empty() {
+        return SkillCopy::Missing;
+    }
+    if files == *source_files {
+        return SkillCopy::Current;
+    }
+    if !is_kino_skill_dir(target) {
+        return SkillCopy::Foreign;
+    }
+    if target.is_symlink() {
+        return SkillCopy::Edited;
+    }
+    let record = fs::read_to_string(target.join(COPY_RECORD))
+        .ok()
+        .and_then(|text| serde_json::from_str::<CopyRecord>(&text).ok());
+    match record {
+        None => SkillCopy::Unknown,
+        Some(record) if record.files != files_digest(&files) => SkillCopy::Edited,
+        Some(record)
+            if kino_platform::update_package::is_newer(
+                &record.version,
+                env!("CARGO_PKG_VERSION"),
+            ) =>
+        {
+            SkillCopy::Newer
+        }
+        Some(_) => SkillCopy::Old,
+    }
 }
 
 fn read_folder_files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -670,6 +835,8 @@ fn read_folder_files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
             if ft.is_dir() {
                 walk(root, &path, out);
             } else if ft.is_file()
+                && entry.file_name() != COPY_RECORD
+                && entry.file_name() != ".DS_Store"
                 && let Ok(rel) = path.strip_prefix(root)
                 && let Ok(data) = fs::read(&path)
             {
@@ -683,7 +850,7 @@ fn read_folder_files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), CliError> {
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), AgentError> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
@@ -699,7 +866,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-fn handle_skill_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupStep, CliError> {
+fn handle_skill_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupStep, AgentError> {
     let target = client.skill_dir_path(&opts.home);
 
     if opts.uninstall {
@@ -771,9 +938,13 @@ fn handle_skill_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupS
         });
     }
 
-    let existing_files = read_folder_files(&target);
-    if !existing_files.is_empty() {
-        if existing_files == source_files {
+    let copy = compare_copy(&target, &source_files);
+    match copy {
+        SkillCopy::Current => {
+            // A copy from before kino kept records gets one, so the next update is automatic.
+            if !opts.dry_run && !target.is_symlink() && !target.join(COPY_RECORD).exists() {
+                write_copy_record(&target, &source_files)?;
+            }
             return Ok(SetupStep {
                 client,
                 kind: StepKind::Skill,
@@ -782,7 +953,7 @@ fn handle_skill_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupS
                 message: format!("skill already up to date in {}", target.display()),
             });
         }
-        if !is_kino_skill_dir(&target) {
+        SkillCopy::Foreign => {
             return Ok(SetupStep {
                 client,
                 kind: StepKind::Skill,
@@ -794,9 +965,10 @@ fn handle_skill_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupS
                 ),
             });
         }
+        _ => {}
     }
 
-    let verb = if existing_files.is_empty() {
+    let verb = if copy == SkillCopy::Missing {
         "copy"
     } else {
         "update"
@@ -815,17 +987,30 @@ fn handle_skill_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupS
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    if fs::symlink_metadata(&target).is_ok() {
-        if fs::symlink_metadata(&target)
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(false)
-        {
-            fs::remove_file(&target)?;
-        } else {
-            fs::remove_dir_all(&target)?;
-        }
+    // The new copy is complete before the old one goes, so a failure never leaves half a skill.
+    let staged = target.with_file_name(format!(".kino-new-{}", std::process::id()));
+    if staged.exists() {
+        fs::remove_dir_all(&staged)?;
     }
-    copy_dir_recursive(source, &target)?;
+    let copied = copy_dir_recursive(source, &staged)
+        .and_then(|()| write_copy_record(&staged, &source_files));
+    if let Err(err) = copied {
+        let _ = fs::remove_dir_all(&staged);
+        return Err(err);
+    }
+    if target.is_symlink() {
+        fs::remove_file(&target)?;
+    } else if target.exists() {
+        if matches!(copy, SkillCopy::Edited | SkillCopy::Unknown) {
+            let backup = opts.backup_dir.join(client.program());
+            if backup.exists() {
+                fs::remove_dir_all(&backup)?;
+            }
+            copy_dir_recursive(&target, &backup)?;
+        }
+        fs::remove_dir_all(&target)?;
+    }
+    fs::rename(&staged, &target)?;
 
     Ok(SetupStep {
         client,

@@ -15,16 +15,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kino_agent::chat::ChatRole;
 use kino_agent::check::handle_check;
+use kino_agent::connections::{ConnectionManager, Connections};
 use kino_agent::media_import::import_for_project;
 use kino_agent::providers::{
     McpServerSpec, ProviderConfig, ProviderKind, ProviderToolsMode, run_provider_turn,
 };
+use kino_agent::ready::resolve_login_path;
+use kino_agent::setup::{SetupClient, SetupOptions, SingleClient, home_data_dir};
 use kino_agent::stops::{StopDecision, answer_stop, parse_stops, waiting_stop};
 use kino_agent::tries::list_tries;
-use kino_agent::{AgentService, CallerContext, ToolVerb};
+use kino_agent::{AgentError, AgentService, CallerContext, ToolVerb};
 use kino_platform::{
     AppUpdater, AppUpdaterState, DEFAULT_STARTUP_DELAY_MS, DisplayAccessibilityState,
-    PlatformError, UpdateStatus,
+    PlatformError, UpdateStatus, running_app_bundle,
 };
 use kino_schema::{
     AgentTools, ApprovalPolicy, DockLayoutId, Document, ExportFormat, FrameRate, FramesAtOnce,
@@ -159,6 +162,12 @@ pub enum UiCommand {
     DownloadUpdate,
     /// The person asked to quit, install the downloaded update and open kino again.
     RestartToUpdate,
+    /// Look again at the agents and the `kino` command on this Mac.
+    ReadConnections,
+    /// The person asked to connect this agent, or to bring it up to date.
+    ConnectAgent(SingleClient),
+    /// The person asked for the `kino` command in Terminal.
+    InstallCommand,
     RefreshAll,
 }
 
@@ -402,6 +411,8 @@ pub enum LiveEvent {
     ErrorFlash(String),
     /// The updater moved on (a check ended, a download percent, an error).
     UpdateChanged(AppUpdaterState),
+    /// The agents and the `kino` command were looked at, at launch or after a change.
+    ConnectionsChanged(Connections),
     /// The downloaded update installs as soon as this app has quit: quit now.
     QuitForUpdate,
     /// The picture for a video in the videos list is ready (`path` is `None` when it has no
@@ -474,6 +485,8 @@ struct BridgeRuntimeState {
     settings_rev: u64,
     /// The app's updater; `None` for a one-off snapshot that never checks.
     updater: Option<Arc<AppUpdater>>,
+    /// The agents and the `kino` command; `None` for a one-off snapshot.
+    links: Option<ConnectionWork>,
 }
 
 impl BridgeRuntimeState {
@@ -488,6 +501,7 @@ impl BridgeRuntimeState {
             last_created_share_url: None,
             active_stage_theme_id: None,
             updater: None,
+            links: None,
         }
     }
 
@@ -583,6 +597,9 @@ impl LiveDesktopBridge {
             let mut bridge_state = BridgeRuntimeState::new();
             let updater = start_updater(&svc_bg, &rt_bg, &queue_bg, &notify_bg);
             bridge_state.updater = Some(updater);
+            let links = ConnectionWork::new(&svc_bg, &queue_bg, &notify_bg);
+            rt_bg.spawn(links.clone().run(ConnectionJob::Launch));
+            bridge_state.links = Some(links);
 
             loop {
                 tokio::select! {
@@ -755,6 +772,7 @@ pub fn build_clean_empty_state(
 
     AppState {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
+        connections: None,
         screen: AppScreen::YourVideo,
         stage_mode: StageMode::NewVideo,
         drawer_tab: DrawerTab::Chat,
@@ -1097,6 +1115,124 @@ fn start_updater(
         }
     });
     updater
+}
+
+#[derive(Clone, Copy)]
+enum ConnectionJob {
+    /// Replace skill copies from an older kino, and say once what still needs a click.
+    Launch,
+    Read,
+    Connect(SingleClient),
+    InstallCommand,
+}
+
+/// Runs the jobs on the person's agents and the `kino` command beside the command queue, one
+/// at a time.
+#[derive(Clone)]
+struct ConnectionWork {
+    data_dir: PathBuf,
+    no_outside: bool,
+    queue: Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: broadcast::Sender<()>,
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl ConnectionWork {
+    fn new(
+        service: &AgentService,
+        queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+        notify: &broadcast::Sender<()>,
+    ) -> Self {
+        Self {
+            data_dir: service.config().data_dir.clone(),
+            no_outside: service.config().no_outside || kino_platform::is_outside_blocked(),
+            queue: Arc::clone(queue),
+            notify: notify.clone(),
+            turn: Arc::default(),
+        }
+    }
+
+    async fn run(self, job: ConnectionJob) {
+        let _turn = self.turn.lock().await;
+        let env: HashMap<String, String> = std::env::vars().collect();
+        // An app opened from the Finder does not have Terminal's PATH: ask the login shell.
+        let login_path = resolve_login_path(&env)
+            .await
+            .or_else(|| env.get("PATH").cloned())
+            .unwrap_or_default();
+        let Ok(opts) = SetupOptions::from_env(SetupClient::All, false, false, false, false) else {
+            return;
+        };
+        // A kino on another data folder (a test, a preview) reads the agents but never
+        // changes them.
+        let own_data = home_data_dir(&opts.home);
+        let is_main =
+            !self.no_outside && self.data_dir.canonicalize().ok() == own_data.canonicalize().ok();
+        let manager = ConnectionManager::new(opts, &env, &login_path);
+        let events = tokio::task::spawn_blocking(move || connection_events(&manager, job, is_main))
+            .await
+            .unwrap_or_default();
+        for event in events {
+            push_event(&self.queue, &self.notify, event);
+        }
+    }
+}
+
+fn connection_events(
+    manager: &ConnectionManager,
+    job: ConnectionJob,
+    is_main: bool,
+) -> Vec<LiveEvent> {
+    let changed = match job {
+        ConnectionJob::Read => Ok(None),
+        // Only the installed app updates copies by itself, never a build from source.
+        ConnectionJob::Launch if is_main && running_app_bundle().is_some() => {
+            manager.refresh_copies().map(|updated| {
+                let names: Vec<&str> = updated.iter().map(|client| client.label()).collect();
+                (!names.is_empty())
+                    .then(|| format!("Updated kino's instructions for {}.", join_names(&names)))
+            })
+        }
+        ConnectionJob::Launch => Ok(None),
+        _ if !is_main => Err(AgentError::InvalidInput(
+            "This kino runs on a test folder, so it leaves your agents alone.".into(),
+        )),
+        ConnectionJob::Connect(client) => manager.connect(client).map(|()| {
+            Some(format!(
+                "{} is up to date. Restart it if it is open.",
+                client.label()
+            ))
+        }),
+        ConnectionJob::InstallCommand => manager
+            .install_command()
+            .map(|_| Some("Open a new Terminal window and type kino.".to_string())),
+    };
+    let links = manager.read();
+    let flash = match changed {
+        Err(AgentError::InvalidInput(text)) => Some(LiveEvent::ErrorFlash(text)),
+        Err(err) => Some(LiveEvent::ErrorFlash(err.to_string())),
+        Ok(Some(text)) => Some(LiveEvent::StatusFlash(text)),
+        Ok(None) => {
+            let waiting = links.reminders();
+            (matches!(job, ConnectionJob::Launch) && is_main && !waiting.is_empty()).then(|| {
+                LiveEvent::StatusFlash(format!(
+                    "Update kino for {}: Settings, Agents.",
+                    join_names(&waiting)
+                ))
+            })
+        }
+    };
+    std::iter::once(LiveEvent::ConnectionsChanged(links))
+        .chain(flash)
+        .collect()
+}
+
+fn join_names(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }
 
 fn push_event(
@@ -2226,6 +2362,24 @@ async fn handle_ui_command(
                 Err(err) => LiveEvent::ErrorFlash(update_error_text(err)),
             };
             push_event(queue, notify, event);
+        }
+
+        UiCommand::ReadConnections => {
+            if let Some(links) = bridge_state.links.clone() {
+                rt.spawn(links.run(ConnectionJob::Read));
+            }
+        }
+
+        UiCommand::ConnectAgent(client) => {
+            if let Some(links) = bridge_state.links.clone() {
+                rt.spawn(links.run(ConnectionJob::Connect(client)));
+            }
+        }
+
+        UiCommand::InstallCommand => {
+            if let Some(links) = bridge_state.links.clone() {
+                rt.spawn(links.run(ConnectionJob::InstallCommand));
+            }
         }
 
         UiCommand::RefreshAll => {

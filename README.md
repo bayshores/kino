@@ -111,8 +111,8 @@ in the way you already are there (your own subscription), with kino's tools for 
 kino has no login of its own and reads no token. Details and limits:
 [docs/connect-an-agent.md](docs/connect-an-agent.md#in-the-kino-app).
 
-**From the agent's own app** (a plugin or an MCP server entry). Start kino first. Then, in this
-folder:
+**From the agent's own app** (a plugin or an MCP server entry). In the Mac app, open Settings,
+Agents and click **Connect**. Or start kino and, in this folder:
 
 ```sh
 node bin/kino.mjs setup      # add --dry-run to see the plan without changing anything

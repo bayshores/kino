@@ -972,6 +972,8 @@ impl Default for SettingsState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AppState {
     pub app_version: String,
+    /// The agents and the `kino` command on this Mac; `None` until the first look.
+    pub connections: Option<kino_agent::connections::Connections>,
     pub screen: AppScreen,
     pub stage_mode: StageMode,
     pub drawer_tab: DrawerTab,
@@ -1129,6 +1131,7 @@ impl AppState {
 
         Self {
             app_version: "0.9".to_string(),
+            connections: None,
             screen: AppScreen::YourVideo,
             stage_mode: StageMode::Live,
             drawer_tab: DrawerTab::Chat,

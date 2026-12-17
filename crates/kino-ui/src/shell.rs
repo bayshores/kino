@@ -702,6 +702,9 @@ impl KinoWorkspaceView {
                 LiveEvent::UpdateChanged(update) => {
                     crate::live_bridge::apply_update_state(&mut self.state.settings, &update);
                 }
+                LiveEvent::ConnectionsChanged(connections) => {
+                    self.state.connections = Some(connections);
+                }
                 LiveEvent::QuitForUpdate => cx.quit(),
             }
         }
@@ -2845,6 +2848,9 @@ impl KinoWorkspaceView {
         match event {
             SettingsEvent::SelectSection(sec) => {
                 self.state.screen = AppScreen::Settings(sec);
+                if sec == SettingsSection::Agents {
+                    self.send_bridge_cmd(UiCommand::ReadConnections);
+                }
             }
             SettingsEvent::SetThemePreference(pref) => {
                 self.state.settings.theme_preference = pref;
@@ -2948,8 +2954,14 @@ impl KinoWorkspaceView {
                 self.send_settings_sync();
             }
             SettingsEvent::CopyMcpConfig => {
-                let snippet = "{\n  \"mcpServers\": {\n    \"kino\": {\n      \"command\": \"kino\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}";
-                cx.write_to_clipboard(ClipboardItem::new_string(snippet.to_string()));
+                // The app's own path: the `kino` command may not be installed.
+                let program = std::env::current_exe()
+                    .map(|exe| exe.display().to_string())
+                    .unwrap_or_else(|_| "kino".to_string());
+                let config = serde_json::json!({
+                    "mcpServers": { "kino": { "command": program, "args": ["mcp"] } }
+                });
+                cx.write_to_clipboard(ClipboardItem::new_string(format!("{config:#}")));
                 self.state.status_flash = Some("Copied local MCP server config.".to_string());
             }
             SettingsEvent::OpenTerminalSignIn(agent) => {
@@ -2981,6 +2993,13 @@ impl KinoWorkspaceView {
             SettingsEvent::RecheckReadiness => {
                 self.state.status_flash = Some("Rechecking connected agents...".to_string());
                 self.send_bridge_cmd(UiCommand::RefreshAll);
+                self.send_bridge_cmd(UiCommand::ReadConnections);
+            }
+            SettingsEvent::ConnectAgent(client) => {
+                self.send_bridge_cmd(UiCommand::ConnectAgent(client));
+            }
+            SettingsEvent::InstallCommand => {
+                self.send_bridge_cmd(UiCommand::InstallCommand);
             }
             SettingsEvent::SetMaxHelperAgents(max_helpers) => {
                 self.state.settings.max_helper_agents = max_helpers.clamp(1, 6);

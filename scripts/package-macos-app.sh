@@ -120,9 +120,10 @@ ICON_SRC="${REPO_ROOT}/assets/kino-icon.icns"
 FONTS_SRC="${REPO_ROOT}/assets/fonts"
 UI_FONTS_SRC="${REPO_ROOT}/crates/kino-ui/fonts"
 THEMES_SRC="${REPO_ROOT}/assets/stage-themes"
+SKILL_SRC="${REPO_ROOT}/skills/kino"
 SCRIPT_HOST_SRC="${REPO_ROOT}/crates/kino-platform/swift/kino-script-host.swift"
 
-for required in "${PLIST_SRC}" "${NOTICES_SRC}" "${ICON_SRC}"; do
+for required in "${PLIST_SRC}" "${NOTICES_SRC}" "${ICON_SRC}" "${SKILL_SRC}/SKILL.md"; do
   if [[ ! -f "${required}" ]]; then
     echo "error: required file not found: ${required}" >&2
     exit 1
@@ -187,6 +188,10 @@ if [[ -d "${THEMES_SRC}" ]]; then
   mkdir -p "${RESOURCES_DIR}/stage-themes"
   cp -R "${THEMES_SRC}/." "${RESOURCES_DIR}/stage-themes/"
 fi
+
+# The instructions kino copies into each agent's skill folder (Settings > Agents, kino setup)
+mkdir -p "${RESOURCES_DIR}/skills/kino"
+cp -R "${SKILL_SRC}/." "${RESOURCES_DIR}/skills/kino/"
 
 cp "${NOTICES_SRC}" "${RESOURCES_DIR}/THIRD_PARTY_NOTICES.md"
 

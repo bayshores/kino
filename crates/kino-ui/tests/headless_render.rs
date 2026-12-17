@@ -306,6 +306,33 @@ fn main() {
             ThemeMode::Light,
         ),
         (
+            "settings-agents",
+            {
+                use kino_agent::connections::{AgentLink, CommandLink, Connections};
+                use kino_agent::setup::SingleClient;
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Agents);
+                s.connections = Some(Connections {
+                    agents: vec![
+                        (SingleClient::Claude, AgentLink::UpToDate),
+                        (
+                            SingleClient::Codex,
+                            AgentLink::NeedsUpdate {
+                                why: "Uses another copy of kino.".to_string(),
+                                remind: false,
+                            },
+                        ),
+                        (SingleClient::Agy, AgentLink::NotInstalled),
+                    ],
+                    command: CommandLink::NotInstalled,
+                });
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
             "settings-screens",
             {
                 let mut s = AppState::demo_populated();

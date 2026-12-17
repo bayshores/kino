@@ -42,8 +42,35 @@ impl gpui::Global for DesktopSessionGuard {}
 use crate::dispatch::{DesktopOptions, LaunchMode, SnapshotOptions, parse_launch_mode};
 use crate::runtime::DesktopRuntime;
 
+/// The `kino` command is a link to this program. Run through it, the program would look for its
+/// helpers and fonts beside the link, so it starts again from its real place; with no words
+/// after `kino` it opens the app the way the Dock does, so a second window never starts.
+fn leave_command_link(args: &[String]) {
+    use std::os::unix::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if !exe.is_symlink() {
+        return;
+    }
+    let Ok(real) = exe.canonicalize() else {
+        return;
+    };
+    let app = real
+        .ancestors()
+        .nth(3)
+        .filter(|folder| folder.extension().is_some_and(|ext| ext == "app") && args.is_empty());
+    let err = match app {
+        Some(app) => std::process::Command::new("open").arg(app).exec(),
+        None => std::process::Command::new(&real).args(args).exec(),
+    };
+    eprintln!("kino could not start from {}: {err}", real.display());
+    std::process::exit(1);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    leave_command_link(&args);
     let mode = match parse_launch_mode(&args) {
         Ok(mode) => mode,
         Err(err) => {

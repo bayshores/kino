@@ -5,7 +5,6 @@
 pub mod client;
 pub mod doctor;
 pub mod format;
-pub mod setup;
 pub mod verb_parser;
 pub mod watch;
 
@@ -23,9 +22,9 @@ use thiserror::Error;
 use crate::client::{default_data_dir, default_runtime_file, dispatch_verb};
 use crate::doctor::{DoctorConfig, format_doctor_report, run_doctor};
 use crate::format::{FormatOptions, format_tool_response, outputs_differ, stdout_is_tty};
-use crate::setup::{SetupClient, SetupOptions, execute_setup};
 use crate::verb_parser::{UsageError, closest_choices, parse_command, split_options};
 use crate::watch::{WatchOptions, run_watch};
+use kino_agent::setup::{SetupClient, SetupOptions, execute_setup};
 
 /// All recognized command names (the 10 verbs plus top-level subcommands) for typo suggestions.
 pub const ALL_COMMANDS: &[&str] = &[

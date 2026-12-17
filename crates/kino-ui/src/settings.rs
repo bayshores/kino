@@ -9,6 +9,8 @@ use gpui::{
     App, Div, ElementId, FontWeight, ObjectFit, SharedString, Stateful, Window, canvas, div, img,
     linear_color_stop, linear_gradient, prelude::*, px,
 };
+use kino_agent::connections::{AgentLink, CommandLink};
+use kino_agent::setup::SingleClient;
 use kino_schema::CURATED_STAGE_PACKS;
 
 use crate::components::{
@@ -55,15 +57,24 @@ pub enum SettingsEvent {
     OpenTerminalSignIn(String),
     OpenExternalInstall(String),
     RecheckReadiness,
+    /// Connect an agent to this kino, or bring it up to date.
+    ConnectAgent(SingleClient),
+    InstallCommand,
     SetMaxHelperAgents(u8),
     // Stops
     ToggleStopStoryboard,
     ToggleStopRoughCut,
     ToggleStopColor,
     ToggleStopSound,
-    StepSkipUnder { stop: String, delta: i32 },
+    StepSkipUnder {
+        stop: String,
+        delta: i32,
+    },
     // Approvals
-    SetApprovalPolicy { key: String, policy: String },
+    SetApprovalPolicy {
+        key: String,
+        policy: String,
+    },
     StepFinalRenderFrames(i32),
     StepImportMegabytes(i32),
     // Export
@@ -89,7 +100,10 @@ pub enum SettingsEvent {
     CopyStoragePath,
     ClearCache(String),
     TogglePreviewCache,
-    StepCacheLimitMb { kind: String, delta: i32 },
+    StepCacheLimitMb {
+        kind: String,
+        delta: i32,
+    },
     // Screens
     OpenReferences,
     OpenProjects,
@@ -1536,6 +1550,7 @@ where
         .collect();
     let helper_row = segmented_control(helper_items, theme);
 
+    let on_connect = on_event.clone();
     let on_read = on_event.clone();
     let on_channels = on_event.clone();
     let on_web = on_event.clone();
@@ -1549,6 +1564,7 @@ where
         .flex_col()
         .gap(px(16.0))
         .child(section_heading("Agents", theme, fonts))
+        .child(render_connections(state, theme, fonts, on_connect))
         .child(
             card_panel(theme, false)
                 .child(setting_row(
@@ -1656,6 +1672,99 @@ where
                     theme,
                 )),
         )
+}
+
+/// Each agent and the `kino` command: up to date, or the one button that makes it so.
+fn render_connections<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let chip = |label: &'static str, tone: ChipTone| {
+        badge_chip(label, tone, theme, fonts).into_any_element()
+    };
+    let button = |id: String, label: &'static str, primary: bool, event: SettingsEvent| {
+        let on_click = on_event.clone();
+        action_pill_button(id, label, primary, theme)
+            .on_click(move |_, window, cx| on_click(event.clone(), window, cx))
+            .into_any_element()
+    };
+
+    let mut card = card_panel(theme, false);
+    let Some(links) = &state.connections else {
+        return card.child(setting_row(
+            "Agents on this Mac",
+            None,
+            chip("Checking", ChipTone::Neutral),
+            theme,
+        ));
+    };
+    for (client, link) in &links.agents {
+        let client = *client;
+        let id = format!("connect-{}", client.program());
+        let (note, control) = match link {
+            AgentLink::UpToDate => (None, chip("Up to date", ChipTone::Ok)),
+            AgentLink::NotInstalled => (
+                Some("Not on this Mac.".to_string()),
+                button(
+                    id,
+                    "Get",
+                    false,
+                    SettingsEvent::OpenExternalInstall(client.install_url().to_string()),
+                ),
+            ),
+            AgentLink::NotConnected => (
+                None,
+                button(id, "Connect", true, SettingsEvent::ConnectAgent(client)),
+            ),
+            AgentLink::NeedsUpdate { why, .. } => (
+                Some(why.clone()),
+                button(id, "Update", true, SettingsEvent::ConnectAgent(client)),
+            ),
+            AgentLink::Blocked(why) => (Some(why.clone()), chip("Needs a fix", ChipTone::Error)),
+        };
+        card = card.child(setting_row(
+            client.label(),
+            note.map(Into::into),
+            control,
+            theme,
+        ));
+    }
+
+    let install = |label| {
+        button(
+            "connect-command".to_string(),
+            label,
+            true,
+            SettingsEvent::InstallCommand,
+        )
+    };
+    let (note, control) = match &links.command {
+        CommandLink::UpToDate(path) => {
+            (path.display().to_string(), chip("Up to date", ChipTone::Ok))
+        }
+        CommandLink::NotInstalled => (
+            "Use kino by typing \"kino\" in Terminal.".to_string(),
+            install("Install"),
+        ),
+        CommandLink::NeedsUpdate(_) => {
+            ("Runs another copy of kino.".to_string(), install("Update"))
+        }
+        CommandLink::Taken(path) => (
+            format!("Another program is at {}.", path.display()),
+            chip("Name taken", ChipTone::Neutral),
+        ),
+    };
+    card.child(setting_row(
+        "Terminal command",
+        Some(note.into()),
+        control,
+        theme,
+    ))
 }
 
 // ============================================================================

@@ -17,6 +17,9 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use kino_agent::setup::{
+    SetupClient, SetupOptions, SingleClient, StepKind, StepStatus, execute_setup, plan_setup,
+};
 use kino_agent::{AgentService, ServiceConfig, ToolResponse, ToolVerb};
 use kino_cli::client::{
     LiveConnection, build_caller_context, call_live_server, dispatch_in_process, dispatch_verb,
@@ -28,9 +31,6 @@ use kino_cli::format::{
     outputs_differ_with,
 };
 use kino_cli::run_argv;
-use kino_cli::setup::{
-    SetupClient, SetupOptions, SingleClient, StepKind, StepStatus, execute_setup, plan_setup,
-};
 use kino_cli::verb_parser::{
     UsageError, guess_note, is_kino_import_id, parse_command, parse_command_with_stdin,
 };
@@ -693,6 +693,7 @@ fn setup_dry_run_real_write_preserve_keys_idempotent_and_uninstall() {
         uninstall: false,
         include_mcp: true,
         include_skill: true,
+        backup_dir: tmp.path().join("backups"),
     };
 
     // 1. Dry-run plans all 6 steps (3 clients * 2 kinds) and changes NOTHING on disk.
@@ -825,6 +826,7 @@ fn setup_blocks_invalid_json_and_foreign_skill_directories() {
         uninstall: false,
         include_mcp: true,
         include_skill: true,
+        backup_dir: tmp.path().join("backups"),
     };
 
     let report = execute_setup(&opts).unwrap();
