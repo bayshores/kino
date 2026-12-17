@@ -2941,11 +2941,50 @@ async fn build(
         }
     }
     notes.extend(entrance_joins(&mut next, scene_index, &shots));
-    if shots
-        .iter()
-        .any(|s| s.get("lift").is_some() && s["media"].as_str() != Some(NONE))
-    {
-        notes.push("shot lift not run: lift_dark is not in this app yet, so the shots keep their own brightness".into());
+    // A shot's lift: lift_dark on its layer, the shots with lift:true in one call (one median),
+    // each target its own.
+    let mut lifts: Vec<(Value, Vec<String>)> = Vec::new();
+    for shot in &shots {
+        let Some(lift) = shot.get("lift").filter(|l| !l.is_null()) else {
+            continue;
+        };
+        if shot["media"].as_str() == Some(NONE) {
+            continue;
+        }
+        let name = format!("{BUILT_PREFIX}{}", shot["id"].as_str().unwrap_or(""));
+        let Some(layer) = next.scenes[scene_index]
+            .layers
+            .iter()
+            .find(|l| l.name == name)
+        else {
+            continue;
+        };
+        let key = if lift == &Value::Bool(true) {
+            Value::Null
+        } else {
+            lift.clone()
+        };
+        match lifts.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, ids)) => ids.push(layer.id.clone()),
+            None => lifts.push((key, vec![layer.id.clone()])),
+        }
+    }
+    for (target, layer_ids) in lifts {
+        let mut op =
+            serde_json::json!({ "type": "lift_dark", "sceneId": &scene_id, "layerIds": layer_ids });
+        if !target.is_null() {
+            op["target"] = target;
+        }
+        match Box::pin(crate::shot_fix_ops::apply(svc, &next, &op, Some(fonts))).await {
+            Ok(lifted) => {
+                next = lifted.document;
+                notes.extend(lifted.notes);
+            }
+            Err(error) => {
+                let short: String = error.chars().take(120).collect();
+                notes.push(format!("shot lift not run: {short}"));
+            }
+        }
     }
     let kept: Vec<String> = shots
         .iter()

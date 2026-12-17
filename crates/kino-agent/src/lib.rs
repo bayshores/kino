@@ -1324,6 +1324,11 @@ done
 
     #[tokio::test]
     async fn reach_ops_copy_apply_and_use_saved_pieces() {
+        // The body's future is large: kept on the heap, not the test thread's stack.
+        Box::pin(reach_ops_copy_body()).await;
+    }
+
+    async fn reach_ops_copy_body() {
         let ws = TempWorkspace::new("reach");
         let svc = ws.service();
         let caller = CallerContext::for_channel("test");
@@ -1915,7 +1920,7 @@ done
                 "-f",
                 "lavfi",
                 "-i",
-                "color=c=0x202020:s=160x90:d=1",
+                "color=c=0x202020:s=160x90:d=10",
             ])
             .args(["-pix_fmt", "yuv420p"])
             .arg(&dark)
@@ -1969,6 +1974,24 @@ done
                     upscaled.ok && upscaled.text.contains("Clip drawn 12x"),
                     "{}",
                     upscaled.text
+                );
+                // A board shot with lift: compose {from:"board"} runs lift_dark on its layer.
+                let length = clip_doc.scenes[0].duration;
+                let name = imported.data["media"]["name"].as_str().expect("name");
+                let shot = json!({ "cue": 0, "dur": length, "pacing": "free", "media": name,
+                    "in": 0, "crop": "whole", "subject": "none", "follow": "steady",
+                    "sound": "none", "text": "none", "why": "the dark clip", "lift": 80 });
+                let boarded = edit(
+                    &clips,
+                    json!([{ "op": "board", "music": "none", "shots": [shot] }]),
+                )
+                .await;
+                assert!(boarded.ok, "{}", boarded.text);
+                let built = edit(&clips, json!([{ "op": "compose", "from": "board" }])).await;
+                assert!(
+                    built.ok && built.text.contains(" to 80 measured on the edit's render"),
+                    "{}",
+                    built.text
                 );
             }
         }

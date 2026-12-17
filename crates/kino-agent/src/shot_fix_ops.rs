@@ -52,14 +52,31 @@ pub async fn apply(
         }
     };
     match op.get("type").and_then(Value::as_str).unwrap_or("") {
-        "lift_dark" => lift_dark(svc, doc, op, fonts),
-        "deblock_upscaled" => deblock_upscaled(svc, doc, op, fonts),
+        "lift_dark" => on_big_stack(|| lift_dark(svc, doc, op, fonts)),
+        "deblock_upscaled" => on_big_stack(|| deblock_upscaled(svc, doc, op, fonts)),
         "match_references" => match_references(doc, op),
         other => Err(format!("Unknown operation {other}.")),
     }
 }
 
 // ---------------------------------------------------------------- shared
+
+/// Runs `work` on its own thread with a 16 MiB stack and waits for it. Building the renderer's
+/// pipelines validates its shaders recursively, which can pass a 2 MiB worker stack when the op
+/// is reached deep in a call (compose {from:"board"} lifting its shots).
+fn on_big_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        let handle = std::thread::Builder::new()
+            .name("kino-shot-fix".into())
+            .stack_size(16 << 20)
+            .spawn_scoped(scope, work)
+            .expect("start the shot-fix thread");
+        match handle.join() {
+            Ok(value) => value,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
 
 #[derive(Clone)]
 struct Frame {

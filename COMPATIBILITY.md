@@ -1304,6 +1304,7 @@ How to read it:
 
 ### Found footage
 
+- **Native board shot lift**: Verified. compose {from:"board"} runs lift_dark on each shot with lift (shots with lift:true in one call), off the agent's 2 MiB stack. Evidence: kino-agent `reach_ops_copy_apply_and_use_saved_pieces`.
 - **Footage finder**: Stub-verified. `library {topic:"footage"}` searches YouTube (or Commons),
   scans a 360p copy for its best shots, and `project import F1` cuts the picked shots to credited
   H.264 clips that render; every final render's answer names its sources in one line. Evidence:
