@@ -14,7 +14,7 @@ use std::sync::mpsc::channel;
 use std::time::Instant;
 
 use kino_ops::{OperationContext, UploadedMediaRecord, apply_operations, duplicate_layers};
-use kino_schema::{Document, Layer};
+use kino_schema::{Animation, Document, Layer, VisibilityAnimation};
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
 
@@ -23,6 +23,7 @@ use crate::cutout_matte::{
     DEFAULT_OPEN_EDGES, HOLE_SHARE, REFINE_RADIUS, Steadier, clean_matte, crispen, finish_matte,
     is_empty, luma_from_bgra, matte_box, soft_counts,
 };
+use crate::cutout_outline::{OUTLINE_POINTS, OUTLINE_STEP, outline_path_data, points_box};
 use crate::reach_ops::Reached;
 use crate::refs::{RefKind, RefResolver};
 use crate::track_op::{cache_key, cutout_helper, file_stamp, library_file, probe_video, prune};
@@ -84,7 +85,186 @@ const FIELDS: &[&str] = &[
 ];
 
 pub fn help() -> &'static str {
-    "cut_out {layer, output?:\"subject\"|\"silhouette\"|\"matte\", engine?:\"auto\"|\"subject\"|\"person\", grow?, feather?, color?, invert?, openEdges?:\"extend\"|\"fade\"|\"keep\"|px, edge?:\"auto\"|\"crisp\"|\"soft\", refine?, fillHoles?, above?, behind?, name?}: Apple Vision finds the subject of a video or image layer on this computer (no download) and a copy of the layer named \"<layer>-<output>\" (or name) plays it right above the layer: subject keeps its own pixels around a clear background, silhouette fills it with color (default #ffffff), matte is white on black (invert: black on white) for create_mask. grow and feather are layer pixels. above puts the copy above that layer; behind names a text layer that goes behind the subject (the text moves right above the clip, the copy above the text). Videos up to 1080p; the finished file is kept, so the same cut-out answers at once."
+    "cut_out {layer, output?:\"subject\"|\"silhouette\"|\"matte\"|\"outline\", engine?:\"auto\"|\"subject\"|\"person\", grow?, feather?, color?, invert?, openEdges?:\"extend\"|\"fade\"|\"keep\"|px, edge?:\"auto\"|\"crisp\"|\"soft\", refine?, fillHoles?, above?, behind?, name?, at?, dur?, until?, width?, step?, detail?}: Apple Vision finds the subject of a video or image layer on this computer (no download) and a copy of the layer named \"<layer>-<output>\" (or name) plays it right above the layer: subject keeps its own pixels around a clear background, silhouette fills it with color (default #ffffff), matte is white on black (invert: black on white) for create_mask, outline is a path layer of the subject's edge that morphs with it (stroke color, width px, a shape every step frames of up to detail points). grow and feather are layer pixels. above puts the copy above that layer; behind names a text layer that goes behind the subject (the text moves right above the clip, the copy above the text). at, dur and until (scene seconds or \"cue:<name>\") give the copy its own span. Videos up to 1080p; the finished file is kept, so the same cut-out answers at once."
+}
+
+/// at, until (scene seconds or "cue:<name>", resolved in apply) and dur (`cutOutSpan`).
+fn check_span(obj: &Map<String, Value>) -> Result<(), String> {
+    for field in ["at", "until"] {
+        let Some(value) = obj.get(field) else {
+            continue;
+        };
+        if value.as_str().is_some_and(|s| s.starts_with("cue:")) {
+            continue;
+        }
+        if !value.as_f64().is_some_and(|n| (0.0..=86400.0).contains(&n)) {
+            return Err(format!(
+                "{field} must be scene seconds (0 or more) or \"cue:<name>\", not {value}."
+            ));
+        }
+    }
+    if let Some(dur) = obj.get("dur")
+        && !dur.as_f64().is_some_and(|d| d > 0.0 && d <= 86400.0)
+    {
+        return Err(format!(
+            "dur must be seconds above 0 (how long the copy shows), not {dur}."
+        ));
+    }
+    if obj.contains_key("dur") && obj.contains_key("until") {
+        return Err(
+            "cut_out takes dur (how long the copy shows) or until (when it hides), not both."
+                .into(),
+        );
+    }
+    if let (Some(at), Some(until)) = (
+        obj.get("at").and_then(Value::as_f64),
+        obj.get("until").and_then(Value::as_f64),
+    ) && until <= at
+    {
+        return Err(format!(
+            "until ({until} s) must be after at ({at} s): the copy shows from at until until."
+        ));
+    }
+    Ok(())
+}
+
+fn thousandth(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+/// A scene time from at or until: seconds, or a cue's time.
+fn scene_seconds(doc: &Document, op: &Value, field: &str) -> Result<Option<f64>, String> {
+    let Some(value) = op.get(field) else {
+        return Ok(None);
+    };
+    if let Some(name) = value.as_str().and_then(|s| s.strip_prefix("cue:")) {
+        let cues = doc.cues.as_deref().unwrap_or_default();
+        return cues
+            .iter()
+            .find(|cue| cue.name == name)
+            .map(|cue| Some(cue.time))
+            .ok_or_else(|| {
+                format!(
+                    "{field} {value}: there is no cue \"{name}\"{}.",
+                    if cues.is_empty() {
+                        " (set_cue {name, at} makes one)"
+                    } else {
+                        ""
+                    }
+                )
+            });
+    }
+    Ok(value.as_f64())
+}
+
+/// The stretches [from, to] of 0..duration that a layer's Show and Hide leave it showing
+/// (`shownSpans`).
+fn shown_spans(layer: &Layer, duration: f64) -> Vec<[f64; 2]> {
+    let mut spans = Vec::new();
+    let mut from = 0.0;
+    for (start, end) in kino_anim::hidden_ranges(&layer.animations, duration) {
+        if start > from {
+            spans.push([from, start]);
+        }
+        from = end;
+    }
+    if from < duration {
+        spans.push([from, duration]);
+    }
+    spans
+        .into_iter()
+        .map(|[a, b]| [thousandth(a), thousandth(b)])
+        .collect()
+}
+
+/// The copy's own span from at, dur and until (`requestedSpan`): from at (default the layer's own
+/// Show) until until, or dur later, or the scene's end. None when none is given.
+fn requested_span(
+    doc: &Document,
+    op: &Value,
+    layer: &Layer,
+    duration: f64,
+) -> Result<Option<[f64; 2]>, String> {
+    let at = scene_seconds(doc, op, "at")?;
+    let until = scene_seconds(doc, op, "until")?;
+    let dur = op.get("dur").and_then(Value::as_f64);
+    if at.is_none() && until.is_none() && dur.is_none() {
+        return Ok(None);
+    }
+    let from = at
+        .or_else(|| shown_spans(layer, duration).first().map(|s| s[0]))
+        .unwrap_or(0.0);
+    let to = duration.min(until.unwrap_or(dur.map_or(duration, |d| from + d)));
+    if from >= duration {
+        return Err(format!(
+            "the copy cannot show from {} s: the scene ends at {} s.",
+            thousandth(from),
+            thousandth(duration)
+        ));
+    }
+    if to <= from {
+        return Err(format!(
+            "the copy's span is empty ({} to {} s); until must be after at.",
+            thousandth(from),
+            thousandth(to)
+        ));
+    }
+    Ok(Some([thousandth(from), thousandth(to)]))
+}
+
+/// The copy shows only inside its span (`withSpan`): its own Show at the start and Hide at the
+/// end (none at the scene's edges), in place of the Show and Hide it copied from the layer.
+fn with_span(doc: &mut Document, scene_id: &str, layer_id: &str, span: [f64; 2]) {
+    let Some(scene) = doc.scenes.iter_mut().find(|s| s.id == scene_id) else {
+        return;
+    };
+    let duration = scene.duration;
+    let Some(layer) = scene.layers.iter_mut().find(|l| l.id == layer_id) else {
+        return;
+    };
+    layer
+        .animations
+        .retain(|a| !matches!(a, Animation::Show(_) | Animation::Hide(_)));
+    let visibility = |name: &str, start: f64, id: String| VisibilityAnimation {
+        id,
+        name: name.to_string(),
+        start,
+        enabled: None,
+        extra: Default::default(),
+    };
+    if span[0] > 0.0 {
+        layer.animations.push(Animation::Show(visibility(
+            "Show",
+            span[0],
+            format!("{layer_id}.show"),
+        )));
+    }
+    if span[1] < duration {
+        layer.animations.push(Animation::Hide(visibility(
+            "Hide",
+            span[1],
+            format!("{layer_id}.hide"),
+        )));
+    }
+}
+
+/// What the receipt says about the copy's own timing (`showsReport`): "shows a-b s".
+fn shows_report(doc: &Document, scene_id: &str, layer_id: &str) -> Option<String> {
+    let scene = doc.scenes.iter().find(|s| s.id == scene_id)?;
+    let layer = scene.layers.iter().find(|l| l.id == layer_id)?;
+    let spans = shown_spans(layer, scene.duration);
+    let first = spans.first()?;
+    Some(if spans.len() > 1 {
+        format!(
+            "shows {}-{} s (and {} more span{})",
+            first[0],
+            first[1],
+            spans.len() - 1,
+            if spans.len() == 2 { "" } else { "s" }
+        )
+    } else {
+        format!("shows {}-{} s", first[0], first[1])
+    })
 }
 
 fn refuse_missing(what: &str) -> String {
@@ -112,7 +292,7 @@ pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) -> Resu
         .collect();
     if let Some(first) = unknown.first() {
         return Err(format!(
-            "cut_out has no field \"{first}\". It takes layer, output, engine, grow, feather, color, invert, above, behind, name, refine, fillHoles, openEdges and edge."
+            "cut_out has no field \"{first}\". It takes layer, output, engine, grow, feather, color, invert, above, behind, name, refine, fillHoles, openEdges, edge, at, dur, until, and for output \"outline\" width, step and detail."
         ));
     }
     if obj.get("engine").and_then(Value::as_str) == Some("color") {
@@ -131,28 +311,44 @@ pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) -> Resu
             obj["output"]
         ));
     }
-    if output == "outline" {
-        return Err(refuse_missing(
-            "output \"outline\" (the subject's edge as a moving path)",
-        ));
-    }
     for field in ["points", "exclude", "time"] {
         if obj.contains_key(field) {
             return Err(refuse_missing("points (picking objects by where they are)"));
         }
     }
-    for field in ["at", "dur", "until"] {
-        if obj.contains_key(field) {
-            return Err(refuse_missing(
-                "with at, dur or until (a span of its own); cut it out whole, then add Show and Hide animations to the copy",
-            ));
-        }
-    }
-    for field in ["width", "step", "detail"] {
-        if obj.contains_key(field) {
+    check_span(obj)?;
+    // outline: a path layer of the matte's own edge: width is its stroke in px, step the frames
+    // between traced shapes, detail the points of each shape.
+    for (field, low, high, whole) in [
+        ("width", 0.5, 200.0, false),
+        ("step", 1.0, 60.0, true),
+        ("detail", 24.0, 600.0, true),
+    ] {
+        let Some(value) = obj.get(field) else {
+            continue;
+        };
+        if output != "outline" {
             return Err(format!(
                 "{field} is for output \"outline\" (the subject's outline as a vector path)."
             ));
+        }
+        if !value
+            .as_f64()
+            .is_some_and(|n| n >= low && n <= high && (!whole || n.fract() == 0.0))
+        {
+            return Err(format!(
+                "{field} must be {} from {low} to {high}, not {value}.",
+                if whole { "a whole number" } else { "a number" }
+            ));
+        }
+    }
+    if output == "outline" {
+        for field in ["grow", "feather", "invert", "openEdges", "edge"] {
+            if obj.contains_key(field) {
+                return Err(format!(
+                    "{field} does not apply to output \"outline\": it traces the matte's own edge (refine and fillHoles clean that edge first)."
+                ));
+            }
         }
     }
     if obj.contains_key("keepInside") {
@@ -211,8 +407,8 @@ pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) -> Resu
         );
     }
     if let Some(color) = obj.get("color") {
-        if output != "silhouette" {
-            return Err("color is the color of output \"silhouette\"; the subject keeps its own colors and a matte is white on black.".into());
+        if output != "silhouette" && output != "outline" {
+            return Err("color is the color of output \"silhouette\" or \"outline\"; the subject keeps its own colors and a matte is white on black.".into());
         }
         if !color.as_str().is_some_and(is_hex) {
             return Err(format!(
@@ -323,6 +519,8 @@ enum Output {
     Subject,
     Silhouette,
     Matte,
+    /// The matte's edge, traced here every `step` frames (no file is made).
+    Outline,
 }
 
 impl Output {
@@ -331,9 +529,13 @@ impl Output {
             Self::Subject => "subject",
             Self::Silhouette => "silhouette",
             Self::Matte => "matte",
+            Self::Outline => "outline",
         }
     }
 }
+
+/// One traced frame: its index and its points (None: no subject there).
+type TracedFrame = (usize, Option<Vec<[f64; 2]>>);
 
 /// One cut-out run: where, how big and what to make.
 struct Job {
@@ -353,14 +555,20 @@ struct Job {
     holes: f64,
     color: [u8; 3],
     invert: bool,
+    /// Outline: a shape every this many frames, of at most this many points.
+    step: usize,
+    points: usize,
 }
 
-/// What a run found: frames, empty frames, the see-through share and the boxes it sampled.
+/// What a run found: frames, empty frames, the see-through share, the boxes it sampled and, for
+/// an outline, the traced shapes (at `outline_size`).
 struct Made {
     frames: usize,
     empty: usize,
     soft: f64,
     boxes: Vec<(usize, Option<[f64; 4]>)>,
+    outline: Vec<TracedFrame>,
+    outline_size: (usize, usize),
 }
 
 fn drain(child: &mut Child) -> std::thread::JoinHandle<String> {
@@ -442,6 +650,199 @@ fn run_cutout(job: &Job) -> Result<Made, String> {
         .spawn()
         .map_err(|e| format!("The kino-cutout helper did not start: {e}"))?;
     let helper_err = drain(&mut helper);
+    // An outline makes no file: its shapes are traced here.
+    let mut encode = match job.output {
+        Output::Outline => None,
+        _ => Some(encoder(job)?),
+    };
+    let encode_err = encode.as_mut().map(drain);
+
+    // The decoded pictures go to the helper and, through a queue, to the steadier here. The
+    // helper holds up to 1 MB of mattes before it writes them (18 at 320x180), so a short queue
+    // would wait on it forever; the queue stays small anyway, as the helper stops reading once its
+    // own output is full.
+    let (send, pictures) = channel::<Vec<u8>>();
+    let mut decoded = decode.stdout.take().ok_or("FFmpeg gave no output.")?;
+    let mut to_helper = helper
+        .stdin
+        .take()
+        .ok_or("The kino-cutout helper took no input.")?;
+    let writer = std::thread::spawn(move || {
+        let mut buf = vec![0u8; w * h * 4];
+        while let Ok(true) = read_frame(&mut decoded, &mut buf) {
+            if send.send(buf.clone()).is_err() || to_helper.write_all(&buf).is_err() {
+                break;
+            }
+        }
+    });
+    let mut from_helper = helper
+        .stdout
+        .take()
+        .ok_or("The kino-cutout helper gave no output.")?;
+    let mut to_encoder = match encode.as_mut() {
+        Some(child) => Some(child.stdin.take().ok_or("FFmpeg took no input.")?),
+        None => None,
+    };
+    let mut steadier: Steadier<Vec<u8>> = Steadier::new(w, h);
+    let outline_size = crate::cutout_outline::outline_size(w, h);
+    let mut made = Made {
+        frames: 0,
+        empty: 0,
+        soft: 0.0,
+        boxes: Vec::new(),
+        outline: Vec::new(),
+        outline_size,
+    };
+    let (mut seen, mut soft) = (0usize, 0usize);
+    let mut frame_out = Vec::with_capacity(w * h * 4);
+    let mut emit = |matte: Vec<u8>, picture: Vec<u8>, made: &mut Made| -> Result<(), String> {
+        let index = made.frames;
+        made.frames += 1;
+        if is_empty(&matte) {
+            made.empty += 1;
+        }
+        if index.is_multiple_of(8) {
+            let (s, f) = soft_counts(&matte);
+            seen += s;
+            soft += f;
+        }
+        if index.is_multiple_of(BOX_STEP) {
+            made.boxes.push((index, matte_box(&matte, w, h)));
+        }
+        if job.output == Output::Outline {
+            if index.is_multiple_of(job.step) {
+                let (ow, oh) = outline_size;
+                let small = crate::cutout_outline::shrink(&matte, w, h, ow, oh);
+                let traced = crate::cutout_outline::trace_outline(&small, ow, oh, job.points);
+                made.outline.push((index, traced));
+            }
+            return Ok(());
+        }
+        let mut matte = matte;
+        if job.crisp {
+            crispen(&mut matte);
+        }
+        let finished = finish_matte(&matte, w, h, job.grow, job.feather, job.open_edges);
+        frame_out.clear();
+        match job.output {
+            Output::Matte => frame_out.extend(
+                finished
+                    .iter()
+                    .map(|v| if job.invert { 255 - v } else { *v }),
+            ),
+            Output::Subject => {
+                for (p, m) in picture.as_chunks::<4>().0.iter().zip(&finished) {
+                    let alpha = (u32::from(p[3]) * u32::from(*m) + 127) / 255;
+                    frame_out.extend([p[2], p[1], p[0], alpha as u8]);
+                }
+            }
+            Output::Silhouette => {
+                for m in &finished {
+                    frame_out.extend([job.color[0], job.color[1], job.color[2], *m]);
+                }
+            }
+            Output::Outline => {}
+        }
+        match to_encoder.as_mut() {
+            Some(to) => to
+                .write_all(&frame_out)
+                .map_err(|e| format!("FFmpeg stopped taking frames: {e}")),
+            None => Ok(()),
+        }
+    };
+    let mut matte = vec![0u8; w * h];
+    let mut failure: Option<String> = None;
+    loop {
+        match read_frame(&mut from_helper, &mut matte) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(e) => {
+                failure = Some(format!("kino-cutout: {e}"));
+                break;
+            }
+        }
+        let Ok(picture) = pictures.recv() else {
+            failure = Some("kino-cutout gave more mattes than frames.".into());
+            break;
+        };
+        let guide = luma_from_bgra(&picture);
+        let cleaned = clean_matte(&matte, &guide, w, h, job.refine, job.holes);
+        for (m, p) in steadier.push(cleaned, picture) {
+            if let Err(e) = emit(m, p, &mut made) {
+                failure.get_or_insert(e);
+            }
+        }
+    }
+    if failure.is_none() {
+        for (m, p) in steadier.finish() {
+            if let Err(e) = emit(m, p, &mut made) {
+                failure.get_or_insert(e);
+            }
+        }
+    }
+    drop(emit);
+    drop(to_encoder);
+    drop(pictures);
+    if failure.is_some() {
+        // Nothing reads the helper any more: stop it and the reader so neither waits forever.
+        let _ = helper.kill();
+        let _ = decode.kill();
+    }
+    let _ = writer.join();
+    let helper_status = helper.wait().map_err(|e| e.to_string())?;
+    let decode_status = decode.wait().map_err(|e| e.to_string())?;
+    let encode_status = match encode.as_mut() {
+        Some(child) => Some(child.wait().map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let (helper_text, decode_text, encode_text) = (
+        helper_err.join().unwrap_or_default(),
+        decode_err.join().unwrap_or_default(),
+        encode_err
+            .map(|e| e.join().unwrap_or_default())
+            .unwrap_or_default(),
+    );
+    if let Some(e) = failure {
+        let said = tail(&format!("{helper_text} {decode_text} {encode_text}"));
+        return Err(if said.is_empty() {
+            e
+        } else {
+            format!("{e} ({said})")
+        });
+    }
+    if !helper_status.success() {
+        if helper_status.code() == Some(3) {
+            return Err(format!(
+                "The {} engine needs a newer macOS than this one: {}",
+                job.engine,
+                tail(&helper_text)
+            ));
+        }
+        return Err(format!("kino-cutout failed: {}", tail(&helper_text)));
+    }
+    if !decode_status.success() {
+        return Err(format!(
+            "FFmpeg could not read the file: {}",
+            tail(&decode_text)
+        ));
+    }
+    if encode_status.is_some_and(|s| !s.success()) {
+        return Err(format!(
+            "FFmpeg could not write the cut-out: {}",
+            tail(&encode_text)
+        ));
+    }
+    made.soft = if seen > 0 {
+        (1000.0 * soft as f64 / seen as f64).round() / 1000.0
+    } else {
+        0.0
+    };
+    Ok(made)
+}
+
+/// The FFmpeg that encodes the finished frames into the cut-out file.
+fn encoder(job: &Job) -> Result<Child, String> {
+    let (w, h) = job.size;
     let (pix_in, pix_out) = match job.output {
         Output::Matte => ("gray", "gray"),
         _ => ("rgba", "rgba"),
@@ -503,172 +904,13 @@ fn run_cutout(job: &Job) -> Result<Made, String> {
         ]);
         encode_cmd.args(["-g", &keys, "-keyint_min", &keys, "-f", "webm"]);
     }
-    let mut encode = encode_cmd
+    encode_cmd
         .arg(&job.target)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("FFmpeg did not start: {e}"))?;
-    let encode_err = drain(&mut encode);
-
-    // The decoded pictures go to the helper and, through a queue, to the steadier here. The
-    // helper holds up to 1 MB of mattes before it writes them (18 at 320x180), so a short queue
-    // would wait on it forever; the queue stays small anyway, as the helper stops reading once its
-    // own output is full.
-    let (send, pictures) = channel::<Vec<u8>>();
-    let mut decoded = decode.stdout.take().ok_or("FFmpeg gave no output.")?;
-    let mut to_helper = helper
-        .stdin
-        .take()
-        .ok_or("The kino-cutout helper took no input.")?;
-    let writer = std::thread::spawn(move || {
-        let mut buf = vec![0u8; w * h * 4];
-        while let Ok(true) = read_frame(&mut decoded, &mut buf) {
-            if send.send(buf.clone()).is_err() || to_helper.write_all(&buf).is_err() {
-                break;
-            }
-        }
-    });
-    let mut from_helper = helper
-        .stdout
-        .take()
-        .ok_or("The kino-cutout helper gave no output.")?;
-    let mut to_encoder = encode.stdin.take().ok_or("FFmpeg took no input.")?;
-    let mut steadier: Steadier<Vec<u8>> = Steadier::new(w, h);
-    let mut made = Made {
-        frames: 0,
-        empty: 0,
-        soft: 0.0,
-        boxes: Vec::new(),
-    };
-    let (mut seen, mut soft) = (0usize, 0usize);
-    let mut frame_out = Vec::with_capacity(w * h * 4);
-    let mut emit = |matte: Vec<u8>, picture: Vec<u8>, made: &mut Made| -> Result<(), String> {
-        let index = made.frames;
-        made.frames += 1;
-        if is_empty(&matte) {
-            made.empty += 1;
-        }
-        if index.is_multiple_of(8) {
-            let (s, f) = soft_counts(&matte);
-            seen += s;
-            soft += f;
-        }
-        if index.is_multiple_of(BOX_STEP) {
-            made.boxes.push((index, matte_box(&matte, w, h)));
-        }
-        let mut matte = matte;
-        if job.crisp {
-            crispen(&mut matte);
-        }
-        let finished = finish_matte(&matte, w, h, job.grow, job.feather, job.open_edges);
-        frame_out.clear();
-        match job.output {
-            Output::Matte => frame_out.extend(
-                finished
-                    .iter()
-                    .map(|v| if job.invert { 255 - v } else { *v }),
-            ),
-            Output::Subject => {
-                for (p, m) in picture.as_chunks::<4>().0.iter().zip(&finished) {
-                    let alpha = (u32::from(p[3]) * u32::from(*m) + 127) / 255;
-                    frame_out.extend([p[2], p[1], p[0], alpha as u8]);
-                }
-            }
-            Output::Silhouette => {
-                for m in &finished {
-                    frame_out.extend([job.color[0], job.color[1], job.color[2], *m]);
-                }
-            }
-        }
-        to_encoder
-            .write_all(&frame_out)
-            .map_err(|e| format!("FFmpeg stopped taking frames: {e}"))
-    };
-    let mut matte = vec![0u8; w * h];
-    let mut failure: Option<String> = None;
-    loop {
-        match read_frame(&mut from_helper, &mut matte) {
-            Ok(true) => {}
-            Ok(false) => break,
-            Err(e) => {
-                failure = Some(format!("kino-cutout: {e}"));
-                break;
-            }
-        }
-        let Ok(picture) = pictures.recv() else {
-            failure = Some("kino-cutout gave more mattes than frames.".into());
-            break;
-        };
-        let guide = luma_from_bgra(&picture);
-        let cleaned = clean_matte(&matte, &guide, w, h, job.refine, job.holes);
-        for (m, p) in steadier.push(cleaned, picture) {
-            if let Err(e) = emit(m, p, &mut made) {
-                failure.get_or_insert(e);
-            }
-        }
-    }
-    if failure.is_none() {
-        for (m, p) in steadier.finish() {
-            if let Err(e) = emit(m, p, &mut made) {
-                failure.get_or_insert(e);
-            }
-        }
-    }
-    drop(emit);
-    drop(to_encoder);
-    drop(pictures);
-    if failure.is_some() {
-        // Nothing reads the helper any more: stop it and the reader so neither waits forever.
-        let _ = helper.kill();
-        let _ = decode.kill();
-    }
-    let _ = writer.join();
-    let helper_status = helper.wait().map_err(|e| e.to_string())?;
-    let decode_status = decode.wait().map_err(|e| e.to_string())?;
-    let encode_status = encode.wait().map_err(|e| e.to_string())?;
-    let (helper_text, decode_text, encode_text) = (
-        helper_err.join().unwrap_or_default(),
-        decode_err.join().unwrap_or_default(),
-        encode_err.join().unwrap_or_default(),
-    );
-    if let Some(e) = failure {
-        let said = tail(&format!("{helper_text} {decode_text} {encode_text}"));
-        return Err(if said.is_empty() {
-            e
-        } else {
-            format!("{e} ({said})")
-        });
-    }
-    if !helper_status.success() {
-        if helper_status.code() == Some(3) {
-            return Err(format!(
-                "The {} engine needs a newer macOS than this one: {}",
-                job.engine,
-                tail(&helper_text)
-            ));
-        }
-        return Err(format!("kino-cutout failed: {}", tail(&helper_text)));
-    }
-    if !decode_status.success() {
-        return Err(format!(
-            "FFmpeg could not read the file: {}",
-            tail(&decode_text)
-        ));
-    }
-    if !encode_status.success() {
-        return Err(format!(
-            "FFmpeg could not write the cut-out: {}",
-            tail(&encode_text)
-        ));
-    }
-    made.soft = if seen > 0 {
-        (1000.0 * soft as f64 / seen as f64).round() / 1000.0
-    } else {
-        0.0
-    };
-    Ok(made)
+        .map_err(|e| format!("FFmpeg did not start: {e}"))
 }
 
 fn uploaded(record: &kino_store::MediaRecord) -> Option<UploadedMediaRecord> {
@@ -768,6 +1010,7 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     {
         "silhouette" => Output::Silhouette,
         "matte" => Output::Matte,
+        "outline" => Output::Outline,
         _ => Output::Subject,
     };
     let cutout_id = op
@@ -787,6 +1030,8 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     {
         return Err(format!("No layer \"{reference}\" in this scene."));
     }
+    // Refused before any picture is decoded when it is empty.
+    let span = requested_span(doc, op, layer, scene.duration)?;
 
     let probe_file = file.clone();
     let (file_w, file_h, fps) = tokio::task::spawn_blocking(move || probe_video(&probe_file))
@@ -860,16 +1105,30 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         (true, _) => "webm",
     };
     let made_name = format!("{} ({}).{extension}", base_name(&file_name), output.name());
+    let step = op
+        .get("step")
+        .and_then(Value::as_u64)
+        .map_or(OUTLINE_STEP, |s| s as usize);
+    let points = op
+        .get("detail")
+        .and_then(Value::as_u64)
+        .map_or(OUTLINE_POINTS, |p| p as usize);
 
     let _turn = ONE_AT_A_TIME.lock().await;
     let (bytes, modified) = file_stamp(&file);
-    let key = cache_key(&json!({
+    let mut settings = json!({
         "format": CUTOUT_FORMAT, "file": [media_id, bytes, modified.to_string()],
         "helper": info.version, "macOS": info.mac_os.split('.').next(), "engine": engine,
         "output": output.name(), "grow": px("grow"), "feather": px("feather"), "open": open_edges,
         "refine": refine, "holes": holes, "crisp": crisp, "color": color, "invert": invert,
         "name": made_name,
-    }));
+    });
+    if output == Output::Outline {
+        // The shapes, not the stroke, are kept: color and width only style the layer.
+        settings["color"] = Value::Null;
+        settings["outline"] = json!([step, points]);
+    }
+    let key = cache_key(&settings);
     let cache_dir = svc.config().data_dir.join("cache").join("cutout");
     let saved_path = cache_dir.join(format!("{key}.json"));
     let saved: Option<Value> = std::fs::read_to_string(&saved_path)
@@ -880,7 +1139,8 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         svc.media().read_record(id).ok().flatten()
     });
     let (facts, copy_record, cached) = match (saved, known) {
-        (Some(s), Some(r)) => (s, r, true),
+        (Some(s), Some(r)) => (s, Some(r), true),
+        (Some(s), None) if output == Output::Outline && s["outline"].is_object() => (s, None, true),
         _ => {
             let work = svc
                 .config()
@@ -905,6 +1165,8 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
                 holes,
                 color: hex_color(&color),
                 invert,
+                step,
+                points,
             };
             let started = Instant::now();
             let (made, job) = match on_blocking(job).await {
@@ -923,33 +1185,69 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
                 return no_subject(doc, op, scene, &name, engine, made.frames, video)
                     .or_else(|e| fall_back(doc, op, &name, e));
             }
-            let imported = crate::media_import::import_for_project(
-                svc,
-                &job.target,
-                Some(&made_name),
-                Some(doc.id.clone()),
-            )
-            .await;
+            let imported = if output == Output::Outline {
+                None
+            } else {
+                Some(
+                    crate::media_import::import_for_project(
+                        svc,
+                        &job.target,
+                        Some(&made_name),
+                        Some(doc.id.clone()),
+                    )
+                    .await,
+                )
+            };
             let _ = std::fs::remove_dir_all(&work);
-            let imported = imported.map_err(|e| e.to_string())?;
-            let facts = json!({
-                "format": CUTOUT_FORMAT, "mediaId": imported.record.id, "engine": engine,
+            let imported = imported
+                .transpose()
+                .map_err(|e| e.to_string())?
+                .map(|i| i.record);
+            let mut facts = json!({
+                "format": CUTOUT_FORMAT, "mediaId": imported.as_ref().map(|r| r.id.clone()), "engine": engine,
                 "frames": made.frames, "empty": made.empty, "soft": made.soft,
                 "fps": job.fps, "boxes": made.boxes.iter().map(|(i, b)| json!([i, b])).collect::<Vec<_>>(),
                 "seconds": round(started.elapsed().as_secs_f64(), 1),
                 "credit": if engine == "subject" { "Apple Vision VNGenerateForegroundInstanceMaskRequest (macOS)" } else { "Apple Vision VNGeneratePersonSegmentationRequest (macOS)" },
             });
+            if output == Output::Outline {
+                let rounded = |points: &Vec<[f64; 2]>| {
+                    points
+                        .iter()
+                        .map(|[x, y]| [round(*x, 2), round(*y, 2)])
+                        .collect::<Vec<_>>()
+                };
+                facts["outline"] = json!({
+                    "width": made.outline_size.0, "height": made.outline_size.1, "step": step,
+                    "frames": made.outline.iter().map(|(i, p)| json!([i, p.as_ref().map(rounded)])).collect::<Vec<_>>(),
+                });
+            }
             std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
             let temp = cache_dir.join(format!(".{key}.tmp"));
             if std::fs::write(&temp, format!("{facts}\n")).is_ok() {
                 let _ = std::fs::rename(&temp, &saved_path);
             }
             prune(&cache_dir, MAX_CACHED_CUTOUTS);
-            (facts, imported.record, false)
+            (facts, imported, false)
         }
     };
     drop(_turn);
 
+    // An outline has no file: a path layer of its shapes takes the copy's place.
+    let Some(copy_record) = copy_record else {
+        return add_outline_layer(&OutlineLayer {
+            doc,
+            op,
+            scene,
+            layer,
+            facts: &facts,
+            cached,
+            engine,
+            id: &cutout_id,
+            name: &cutout_name,
+            span,
+        });
+    };
     let new_media =
         uploaded(&copy_record).ok_or("The cut-out's library record could not be read.")?;
     let mut media_by_id = HashMap::new();
@@ -1049,6 +1347,9 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     }
     let applied = apply_operations(&next, &steps, &ctx).map_err(|e| e.to_string())?;
     next = applied.document;
+    if let Some(span) = span {
+        with_span(&mut next, scene_id, &copy_id, span);
+    }
 
     let frames = facts["frames"].as_u64().unwrap_or(0);
     let empty = facts["empty"].as_u64().unwrap_or(0);
@@ -1063,8 +1364,24 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         output_name = output.name(),
         s = if frames == 1 { "" } else { "s" },
     );
+    if let Some(shows) = shows_report(&next, scene_id, &copy_id) {
+        note.push_str(&format!("; {shows}"));
+    }
     if let Some((_, _, report)) = &subject {
         note.push_str(&format!("; {report}"));
+    }
+    // The copy lines up with the layer at every moment it shows; a span outside the layer's own
+    // is named.
+    if let Some(span) = span {
+        let own = shown_spans(layer, scene.duration);
+        if let (Some(first), Some(last)) = (own.first(), own.last())
+            && (span[0] < first[0] - 0.001 || span[1] > last[1] + 0.001)
+        {
+            note.push_str(&format!(
+                "; the copy shows {}-{} s but \"{name}\" shows {}-{} s: outside that the copy floats over what is under the layer",
+                span[0], span[1], first[0], last[1]
+            ));
+        }
     }
     if let Some(reference) = reference {
         let other = next
@@ -1102,6 +1419,292 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     if glow_kept {
         note.push_str(&format!(
             "; the glow on \"{name}\" now sits behind the subject (the cut-out has none); add a glow to \"{cutout_name}\" to bloom the subject too"
+        ));
+    }
+    Ok(Reached {
+        document: next,
+        notes: vec![note],
+    })
+}
+
+/// What an outline layer is made from.
+struct OutlineLayer<'a> {
+    doc: &'a Document,
+    op: &'a Value,
+    scene: &'a kino_schema::Scene,
+    layer: &'a Layer,
+    facts: &'a Value,
+    cached: bool,
+    engine: &'a str,
+    id: &'a str,
+    name: &'a str,
+    span: Option<[f64; 2]>,
+}
+
+/// One traced shape at the scene time Play shows it.
+struct Shape {
+    time: f64,
+    path: Option<String>,
+    points: usize,
+    share: Option<[f64; 4]>,
+}
+
+/// output "outline" (`addOutlineLayer`): a path layer of the subject's edge instead of a media
+/// copy. It takes the clip's place, size and turn, and the clip's moves, and its path morphs
+/// through the traced shapes at the scene times those frames show (custom animations of up to
+/// OUTLINE_KEYS keys each). Where no subject is found the line holds its last shape, and after
+/// OUTLINE_HOLD seconds fades out until the subject is back.
+fn add_outline_layer(made: &OutlineLayer) -> Result<Reached, String> {
+    const OUTLINE_KEYS: usize = 48;
+    const OUTLINE_HOLD: f64 = 0.5;
+    const OUTLINE_FADE_OUT: f64 = 0.15;
+    const OUTLINE_FADE_IN: f64 = 0.08;
+    let (layer, scene, id) = (made.layer, made.scene, made.id);
+    let traced = &made.facts["outline"];
+    let width = traced["width"].as_f64().unwrap_or(1.0).max(1.0);
+    let height = traced["height"].as_f64().unwrap_or(1.0).max(1.0);
+    let (scale_x, scale_y) = (layer.width / width, layer.height / height);
+    let rate = made.facts["fps"].as_f64().unwrap_or(30.0).max(1.0);
+    let image = layer.layer_type.as_str() == "image";
+    let mut sampled: Vec<Shape> = traced["frames"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let index = row[0].as_f64()?;
+                    let time = if image {
+                        0.0
+                    } else {
+                        kino_anim::playback::media_scene_time(layer, index / rate)?
+                    };
+                    let points: Option<Vec<[f64; 2]>> = serde_json::from_value(row[1].clone())
+                        .ok()
+                        .filter(|p: &Vec<[f64; 2]>| p.len() >= 3);
+                    Some(Shape {
+                        time: thousandth(time),
+                        path: points
+                            .as_ref()
+                            .map(|p| outline_path_data(p, scale_x, scale_y)),
+                        points: points.as_ref().map_or(0, Vec::len),
+                        share: points
+                            .as_ref()
+                            .map(|p| points_box(p, width as usize, height as usize)),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    sampled.sort_by(|a, b| a.time.total_cmp(&b.time));
+    sampled.dedup_by(|later, earlier| later.time <= earlier.time);
+    let found: Vec<&Shape> = sampled.iter().filter(|s| s.path.is_some()).collect();
+    let Some(first_found) = found.first() else {
+        return Err(format!(
+            "no outline could be traced for \"{}\": no sampled frame has a subject that Play shows.",
+            layer.name
+        ));
+    };
+    // A key just before the next found shape holds the last one over a gap, so the line does not
+    // morph across it.
+    let mut shapes: Vec<(f64, String)> = Vec::new();
+    let mut gaps: Vec<(f64, Option<f64>)> = Vec::new();
+    let mut lost: Option<f64> = None;
+    for shape in &sampled {
+        let Some(path) = &shape.path else {
+            if !shapes.is_empty() && lost.is_none() {
+                lost = Some(shape.time);
+            }
+            continue;
+        };
+        if let Some(lost_at) = lost.take() {
+            let held = thousandth(shape.time - 0.001);
+            if let Some(last) = shapes.last().cloned()
+                && held > last.0
+            {
+                shapes.push((held, last.1));
+            }
+            gaps.push((lost_at, Some(shape.time)));
+        }
+        shapes.push((shape.time, path.clone()));
+    }
+    if let Some(lost_at) = lost {
+        gaps.push((lost_at, None));
+    }
+    let empty = sampled.len() - found.len();
+
+    let source = serde_json::to_value(layer).map_err(|e| e.to_string())?;
+    let mut value = serde_json::to_value(kino_schema::create_layer_with_id(
+        kino_schema::LayerType::Path,
+        id,
+    ))
+    .map_err(|e| e.to_string())?;
+    for key in crate::line_art::PLACE_KEYS
+        .iter()
+        .chain(&["opacity", "blendMode"])
+    {
+        if let Some(v) = source.get(*key).filter(|v| !v.is_null()) {
+            value[*key] = v.clone();
+        }
+    }
+    value["name"] = json!(made.name);
+    value["cutoutOf"] = json!(layer.id);
+    value["allowOverlap"] = json!(true);
+    value["path"] = json!(shapes[0].1);
+    value["pathBounds"] = json!({ "x": 0, "y": 0, "width": layer.width, "height": layer.height });
+    value["fillEnabled"] = json!(false);
+    value["stroke"] = json!(
+        made.op
+            .get("color")
+            .and_then(Value::as_str)
+            .unwrap_or("#ffffff")
+    );
+    value["strokeWidth"] = json!(made.op.get("width").and_then(Value::as_f64).unwrap_or(3.0));
+    // The line shows only while its clip is drawn.
+    if let Some(shows) = kino_ops::helpers::clip_show_window(layer, scene.duration) {
+        let mut windows = value["playbackWindows"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        windows.push(serde_json::to_value(shows).map_err(|e| e.to_string())?);
+        value["playbackWindows"] = Value::Array(windows);
+    }
+    // The clip's moves (a push, a slide, a turn, its fades, its Show and Hide) go on the line too,
+    // or a pushed clip's subject grows away from its outline.
+    let all = source["animations"].as_array().cloned().unwrap_or_default();
+    let moves: Vec<Value> = all
+        .iter()
+        .filter(|a| crate::line_art::moves_only(a))
+        .map(|a| {
+            let mut copy = a.clone();
+            copy["id"] = json!(uuid::Uuid::new_v4().to_string());
+            copy
+        })
+        .collect();
+    let others = all
+        .iter()
+        .any(|a| a["kind"] != "effect" && !crate::line_art::moves_only(a));
+    value["animations"] = Value::Array(moves);
+    let outline: Layer = serde_json::from_value(value).map_err(|e| e.to_string())?;
+
+    let scene_id = scene.id.as_str();
+    let mut steps = vec![json!({
+        "type": "move_layers", "sceneId": scene_id, "layerIds": [id], "position": "above",
+        "referenceId": made.op.get("referenceId").and_then(Value::as_str).unwrap_or(&layer.id),
+    })];
+    // One custom animation per run of shapes, each ending where the next begins.
+    let mut from = 0;
+    while from + 1 < shapes.len() {
+        let run = &shapes[from..(from + OUTLINE_KEYS).min(shapes.len())];
+        let start = run[0].0;
+        let duration = (run[run.len() - 1].0 - start).max(0.001);
+        let mut animation = json!({
+            "kind": "custom", "start": start, "duration": duration, "easing": "linear",
+            "from": { "path": run[0].1 }, "to": { "path": run[run.len() - 1].1 },
+        });
+        if run.len() > 2 {
+            animation["keys"] = run
+                .iter()
+                .map(|(t, path)| json!({ "t": ((t - start) / duration).min(1.0), "value": { "path": path } }))
+                .collect();
+        }
+        steps.push(json!({ "type": "add_animation", "sceneId": scene_id, "layerId": id, "animation": animation }));
+        from += OUTLINE_KEYS - 1;
+    }
+    // Their ids say they mark lost frames, so a retimed clip moves them too.
+    let mut fades = 0;
+    let mut fade = |preset: &str, start: f64, duration: f64| -> Result<Value, String> {
+        fades += 1;
+        let animation = kino_anim::preset_animation(
+            preset,
+            &outline,
+            thousandth(start.max(0.0)),
+            format!("{id}.lost-fade-{fades}"),
+        )
+        .map_err(|e| e.to_string())?;
+        let mut animation = serde_json::to_value(animation).map_err(|e| e.to_string())?;
+        animation["duration"] = json!(duration);
+        Ok(
+            json!({ "type": "add_animation", "sceneId": scene_id, "layerId": id, "animation": animation }),
+        )
+    };
+    if first_found.time > sampled[0].time {
+        steps.push(fade("fade-in", first_found.time, OUTLINE_FADE_IN)?);
+    }
+    let mut faded = Vec::new();
+    for (lost_at, back) in &gaps {
+        if back.is_some_and(|b| b - lost_at <= OUTLINE_HOLD) {
+            continue;
+        }
+        steps.push(fade("fade-out", lost_at + OUTLINE_HOLD, OUTLINE_FADE_OUT)?);
+        if let Some(back) = back {
+            steps.push(fade("fade-in", *back, OUTLINE_FADE_IN)?);
+        }
+        faded.push(round(lost_at + OUTLINE_HOLD, 2));
+    }
+    let mut next = made.doc.clone();
+    next.scenes
+        .iter_mut()
+        .find(|s| s.id == scene_id)
+        .ok_or("cut_out needs a scene.")?
+        .layers
+        .push(outline);
+    next = apply_operations(&next, &steps, &OperationContext::default())
+        .map_err(|e| e.to_string())?
+        .document;
+    if let Some(span) = made.span {
+        with_span(&mut next, scene_id, id, span);
+    }
+
+    let frames = made.facts["frames"].as_u64().unwrap_or(0);
+    let most = sampled.iter().map(|s| s.points).max().unwrap_or(0);
+    let mut note = format!(
+        "cut_out \"{}\": \"{}\" traces the outline ({} engine, outline, {frames} frame{}, {} shapes every {} frames of up to {most} points, {} s{})",
+        layer.name,
+        made.name,
+        made.engine,
+        if frames == 1 { "" } else { "s" },
+        shapes.len(),
+        traced["step"].as_u64().unwrap_or(OUTLINE_STEP as u64),
+        made.facts["seconds"].as_f64().unwrap_or(0.0),
+        if made.cached { ", cached" } else { "" },
+    );
+    if let Some(shows) = shows_report(&next, scene_id, id) {
+        note.push_str(&format!("; {shows}"));
+    }
+    let boxes: Vec<(f64, [f64; 4])> = found
+        .iter()
+        .filter_map(|s| s.share.map(|b| (s.time, b)))
+        .collect();
+    if !boxes.is_empty() {
+        let (_, _, report) = subject_report(layer, &boxes, scene);
+        note.push_str(&format!("; {report}"));
+    }
+    if empty > 0 {
+        let looked = if made.engine == "person" {
+            "person"
+        } else {
+            "subject"
+        };
+        let faded_at = if faded.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " (faded out at {} s)",
+                faded
+                    .iter()
+                    .map(f64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        note.push_str(&format!(
+            "; no {looked} in {empty} of {} traced frames Play shows: held {OUTLINE_HOLD} s or faded{faded_at}",
+            sampled.len()
+        ));
+    }
+    if others {
+        note.push_str(&format!(
+            "; \"{}\" has animations the outline does not copy (only its moves, scales, turns, fades, shows and hides); add the same ones to it if they change its place",
+            layer.name
         ));
     }
     Ok(Reached {

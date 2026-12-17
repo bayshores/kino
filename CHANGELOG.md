@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native `cut_out` draws the subject's outline as a morphing path (`output:"outline"`), gives a copy its own span (`at`, `dur`, `until`), and the critic packet ends with the motion trace, as the original does.
 - Native agents borrow a saved reference's rhythm (`borrow_rhythm`) as cue marks, and `board {snap:"beats"}` takes its beats per shot from the project's references, as the original does.
 - Native agents measure footage (motion, faces, events, loudness) and look at a project's hero moments with `look heroes`, then pick 3, as the original does.
 - Native agents render each try round option into a short clip and look at it with `look try`, as the original does.

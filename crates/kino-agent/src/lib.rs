@@ -19,6 +19,7 @@ pub mod crew;
 mod critique;
 mod cutout_matte;
 mod cutout_op;
+mod cutout_outline;
 mod doc_ops;
 pub mod edit;
 mod footage_events;
@@ -2090,10 +2091,52 @@ done
             "{}",
             lines.text
         );
+        // outline: a path of the square's edge every 2 frames, shown only in its own span.
+        let refused = edit(json!([
+            { "op": "cut_out", "layer": "Box", "output": "outline", "grow": 2 }
+        ]))
+        .await;
+        assert!(
+            !refused.ok
+                && refused
+                    .text
+                    .contains("does not apply to output \"outline\""),
+            "{}",
+            refused.text
+        );
+        let traced = edit(json!([
+            { "op": "cut_out", "layer": "Box", "output": "outline", "step": 2, "width": 4,
+              "color": "#00ff88", "at": 0.2, "dur": 0.5 }
+        ]))
+        .await;
+        assert!(
+            traced.ok
+                && traced.text.contains("\"Box-outline\" traces the outline")
+                && traced.text.contains("5 shapes every 2 frames")
+                && traced.text.contains("shows 0.2-0.7 s"),
+            "{}",
+            traced.text
+        );
         let found = svc.store().get_project(clips).await.expect("read");
         let document = found.expect("project").document;
         let layers = &document.scenes[0].layers;
         let at = |name: &str| layers.iter().position(|l| l.name == name);
+        let outline = &layers[at("Box-outline").expect("the outline")];
+        let morph = outline.animations.iter().find_map(|a| match a {
+            kino_schema::Animation::Custom(t) => t.keys.as_ref().map(Vec::len),
+            _ => None,
+        });
+        assert_eq!(
+            (outline.layer_type.as_str(), outline.stroke_width, morph),
+            ("path", 4.0, Some(5))
+        );
+        assert!(outline.path.starts_with('M') && outline.path.ends_with(" Z"));
+        let shows: Vec<&str> = outline.animations.iter().map(|a| a.id()).collect();
+        assert!(
+            shows.iter().any(|id| id.ends_with(".show"))
+                && shows.iter().any(|id| id.ends_with(".hide")),
+            "{shows:?}"
+        );
         let subject = &layers[at("Box-subject").expect("the clip's cut-out")];
         assert_eq!(
             subject.extra.get("cutoutOf"),

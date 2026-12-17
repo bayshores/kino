@@ -33,10 +33,10 @@ const MAX_DRAWINGS: usize = 720;
 const KEPT_FILES: usize = 8;
 const KEPT_BYTES: u64 = 64 * 1024 * 1024;
 /// The animated values a line layer takes over from its clip (cut_out's outline does the same).
-const MOVE_KEYS: [&str; 10] = [
+pub(crate) const MOVE_KEYS: [&str; 10] = [
     "x", "y", "scaleX", "scaleY", "rotation", "skewX", "skewY", "opacity", "anchorX", "anchorY",
 ];
-const PLACE_KEYS: [&str; 17] = [
+pub(crate) const PLACE_KEYS: [&str; 17] = [
     "parentId",
     "x",
     "y",
@@ -403,7 +403,7 @@ fn round_to(value: f64, places: i32) -> f64 {
 }
 
 /// Whether an animation of the clip is a move the lines take over (`MOVE_KEYS` only).
-fn moves_only(animation: &Value) -> bool {
+pub(crate) fn moves_only(animation: &Value) -> bool {
     let kind = animation["kind"].as_str().unwrap_or("");
     if !["custom", "in", "out", "hide", "show"].contains(&kind) {
         return false;
