@@ -67,6 +67,219 @@ pub fn treatment(name: &str) -> Option<Treatment> {
     })
 }
 
+/// The type of an edit made without a brand kit: two pairs per treatment (headline, then
+/// captions and small text), never a common default font.
+fn type_pairs(name: &str) -> [[(&'static str, u32); 2]; 2] {
+    match name {
+        "calm" => [
+            [("Fraunces", 600), ("DM Sans", 500)],
+            [("Cormorant Garamond", 600), ("Karla", 600)],
+        ],
+        "punchy" => [
+            [("Space Grotesk", 700), ("Space Grotesk", 500)],
+            [("Archivo", 800), ("Archivo", 600)],
+        ],
+        "loud" => [
+            [("Anton", 400), ("Space Mono", 700)],
+            [("Bebas Neue", 400), ("IBM Plex Mono", 600)],
+        ],
+        _ => [
+            [("Instrument Serif", 400), ("Manrope", 600)],
+            [("DM Serif Display", 400), ("Work Sans", 500)],
+        ],
+    }
+}
+
+/// Every family kino's own pairs use (`KINO_PAIR_FAMILIES`): check tells these from a font a
+/// reference or the person chose.
+pub fn kino_pair_families() -> Vec<&'static str> {
+    let mut families: Vec<&'static str> = Vec::new();
+    for name in TREATMENT_NAMES {
+        for pair in type_pairs(name) {
+            for (family, _) in pair {
+                if !families.contains(&family) {
+                    families.push(family);
+                }
+            }
+        }
+    }
+    families
+}
+
+fn accents(name: &str) -> [&'static str; 3] {
+    match name {
+        "calm" => ["#E8D2A6", "#B9D3C2", "#D8B4A0"],
+        "punchy" => ["#FF5A36", "#FFD23F", "#3DDC97"],
+        "loud" => ["#C6FF3D", "#FF2E88", "#36E2F2"],
+        _ => ["#F2B544", "#E8846B", "#8FC1E3"],
+    }
+}
+
+/// `footageBrand(name, seed, {fonts})`: a brand kit for an edit made without one, {fonts, colors,
+/// motion} from the treatment and seed. `fonts: false` leaves the fonts out.
+pub fn footage_brand(name: &str, seed: f64, fonts: bool) -> Value {
+    let mut rng = Seeded::new(seed * 17.0 + 11.0);
+    let pairs = type_pairs(name);
+    let list = accents(name);
+    let pair = pairs[(rng.roll() * 2.0).floor() as usize % 2];
+    let index = (rng.roll() * 3.0).floor() as usize % 3;
+    let accent = list[index];
+    let mut kit = serde_json::Map::new();
+    if fonts {
+        kit.insert(
+            "fonts".into(),
+            Value::Array(
+                pair.iter()
+                    .map(|(family, weight)| serde_json::json!({"family": family, "weight": weight}))
+                    .collect(),
+            ),
+        );
+    }
+    kit.insert(
+        "colors".into(),
+        serde_json::json!({"bg": "#0A0A0C", "surface": "#17171B", "text": "#F5F3EE", "accent": accent, "accent2": list[(index + 1) % 3]}),
+    );
+    let motion = match name {
+        "calm" => "calm",
+        "story" => "smooth",
+        _ => "snappy",
+    };
+    kit.insert("motion".into(), Value::String(motion.into()));
+    Value::Object(kit)
+}
+
+fn alias(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "chill" | "soft" | "slow" | "clean" | "elegant" | "dreamy" | "minimal" => "calm",
+        "doc" | "documentary" | "narrative" | "talk" | "explainer" | "interview" => "story",
+        "fast" | "hype" | "energetic" | "upbeat" | "bold" | "trailer" => "punchy",
+        "glitch" | "glitchy" | "raw" | "aggressive" | "noisy" | "rough" => "loud",
+        _ => return None,
+    })
+}
+
+/// `treatmentNamed(word)`: the treatment a word names (its name or a near word).
+pub fn treatment_named(word: Option<&Value>) -> Option<&'static str> {
+    let text = match word {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
+    };
+    let text = text.trim().to_lowercase();
+    TREATMENT_NAMES
+        .iter()
+        .copied()
+        .find(|name| *name == text)
+        .or_else(|| alias(&text))
+}
+
+/// `treatmentFromPick(pick)`: the treatment a brief's picked direction reads as ({idea, move, rhythm}).
+pub fn treatment_from_pick(pick: Option<&Value>) -> Option<&'static str> {
+    let pick = pick.filter(|p| !p.is_null() && p.as_bool() != Some(false))?;
+    let field = |key: &str| match pick.get(key) {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
+    };
+    let text = format!("{} {} {}", field("idea"), field("move"), field("rhythm")).to_lowercase();
+    let mut votes = [0.0f64; 4];
+    let slot = |name: &str| TREATMENT_NAMES.iter().position(|n| *n == name);
+    for word in text
+        .split(|c: char| !c.is_ascii_lowercase())
+        .filter(|w| !w.is_empty())
+    {
+        if let Some(index) = alias(word).and_then(slot).or_else(|| slot(word)) {
+            votes[index] += 1.0;
+        }
+    }
+    let any = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    if any(&["whip", "zoom", "beat", "cut fast", "drop"]) {
+        votes[2] += 1.0;
+    }
+    if any(&["glitch", "flash", "rgb", "split"]) {
+        votes[3] += 1.0;
+    }
+    if any(&["dissolve", "hold", "breath", "quiet"]) {
+        votes[0] += 1.0;
+    }
+    if any(&["story", "voice", "said", "interview", "tell"]) {
+        votes[1] += 1.0;
+    }
+    let mut ranked: Vec<usize> = (0..4).collect();
+    ranked.sort_by(|a, b| order(votes[*b] - votes[*a]));
+    (votes[ranked[0]] > 0.0).then(|| TREATMENT_NAMES[ranked[0]])
+}
+
+/// `guessTreatment({speechShare, bpm, deck, seed})`: the treatment for an edit when none is
+/// given, from the material, the seed choosing between the two best fits when they are close.
+pub fn guess_treatment(
+    speech_share: f64,
+    bpm: Option<f64>,
+    deck: Option<&Value>,
+    seed: f64,
+) -> &'static str {
+    let mut cards = deck_tags(deck);
+    if let Some(name) = deck
+        .and_then(|d| d.get("setPiece"))
+        .and_then(|p| p.get("name"))
+        .and_then(Value::as_str)
+    {
+        cards.push(name.to_string());
+    }
+    let has = |tag: &str| cards.iter().any(|c| c == tag);
+    // calm, story, punchy, loud.
+    let mut score = [1.0f64, 1.0, 1.0, 0.6];
+    if speech_share >= 0.4 {
+        score[1] += 2.0;
+    }
+    let bpm = bpm.filter(|b| *b != 0.0 && !b.is_nan());
+    if let Some(bpm) = bpm {
+        if bpm >= 115.0 {
+            score[2] += 1.5;
+            score[3] += 1.0;
+        }
+        if bpm < 95.0 {
+            score[0] += 1.5;
+        }
+    } else {
+        score[0] += 0.5;
+    }
+    let bump = |score: &mut [f64; 4], tags: &[&str], slot: usize, by: f64| {
+        for tag in tags {
+            if has(tag) {
+                score[slot] += by;
+            }
+        }
+    };
+    bump(
+        &mut score,
+        &["glitch-hit", "rgb-split", "flash", "shake"],
+        3,
+        0.8,
+    );
+    bump(
+        &mut score,
+        &["whip-pan", "zoom-through", "speed-ramp"],
+        2,
+        0.6,
+    );
+    bump(
+        &mut score,
+        &["dissolve", "drift", "slow-push", "blur-through"],
+        0,
+        0.5,
+    );
+    bump(&mut score, &["mask-wipe", "parallax", "type-words"], 1, 0.4);
+    let mut ranked: Vec<usize> = (0..4).collect();
+    ranked.sort_by(|a, b| order(score[*b] - score[*a]));
+    let mut rng = Seeded::new(seed * 7.0 + 3.0);
+    if score[ranked[1]] >= score[ranked[0]] - 1.0 && rng.roll() < 0.35 {
+        TREATMENT_NAMES[ranked[1]]
+    } else {
+        TREATMENT_NAMES[ranked[0]]
+    }
+}
+
 const TRANSITION_CARDS: &[&str] = &[
     "dissolve",
     "fade-black",

@@ -1,6 +1,7 @@
 //! The plan of a whole edit from footage (compose {footage}), ported one to one from
 //! `engine/footage/plan.js` and the modules it reads: `cuts.js`, `moments.js`, `pace.js`,
-//! `lines.js`, `cards.js`, `treatments.js`, the shot layout of `layout.js`, and `refPace.js`.
+//! `lines.js`, `cards.js`, `treatments.js`, the shot layout of `layout.js`, and `refPace.js`;
+//! and the edit ops that build the plan (`ops.js`, [`footage_ops`]).
 //!
 //! Plain data in, plain data out: [`plan_edit`] takes the same measured-clip JSON the original
 //! reads and answers the same plan, key for key and number for number (the parity test in
@@ -17,12 +18,14 @@ pub mod json;
 pub mod layout;
 pub mod lines;
 pub mod moments;
+pub mod ops;
 pub mod pace;
 pub mod plan;
 pub mod ref_pace;
 pub mod treatments;
 
-pub use plan::plan_edit;
+pub use ops::{footage_cues, footage_ops, suffix_footage_ops};
+pub use plan::{plan_edit, plan_edit_with_card_lines};
 
 use std::cmp::Ordering;
 

@@ -189,6 +189,168 @@ const paces = input.paces.map(([refs, beatSeconds]) => defaultPace(refs, { beatS
 process.stdout.write(JSON.stringify({ plans, paces }));
 "#;
 
+/// The clips a plan's ops read (`clips` in blocks.mjs applyFootage): each case's clips with a
+/// file, a media id, and for a speaking clip its sound, in the clip itself (the first case) or in
+/// a file of its own (the third).
+fn clip_maps(plans: &[Value]) -> Vec<Value> {
+    plans
+        .iter()
+        .enumerate()
+        .map(|(index, input)| {
+            let mut map = serde_json::Map::new();
+            for clip in input["clips"].as_array().into_iter().flatten() {
+                let key = clip["key"].as_str().unwrap_or("");
+                let mut entry = json!({"key": key, "src": format!("/media/{key}.mp4"), "duration": clip["duration"],
+                                       "name": clip["name"], "mediaId": format!("m-{key}")});
+                if clip.get("words").is_some() {
+                    entry["sound"] = if index % 4 == 0 {
+                        json!({"own": true, "src": entry["src"], "duration": clip["duration"]})
+                    } else {
+                        json!({"own": false, "src": format!("/media/{key}.m4a"), "duration": clip["duration"]})
+                    };
+                }
+                map.insert(key.to_string(), entry);
+            }
+            Value::Object(map)
+        })
+        .collect()
+}
+
+const OPS_SCRIPT: &str = r#"
+import { planEdit } from "./engine/footage/plan.js";
+import { cardLines } from "./engine/footage/cards.js";
+import { footageCues, footageOps } from "./engine/footage/ops.js";
+import { footageBrand, guessTreatment, treatmentFromPick, treatmentNamed, KINO_PAIR_FAMILIES } from "./engine/footage/treatments.js";
+import { suffixFootageOps } from "./backend/agent/blocks-helpers.mjs";
+let text = "";
+for await (const chunk of process.stdin) text += chunk;
+const input = JSON.parse(text);
+const edits = input.plans.map((entry, index) => {
+  let plan;
+  try { plan = planEdit(entry); } catch (error) { return { error: error.message }; }
+  const clips = new Map(Object.entries(input.clips[index]));
+  const ops = footageOps(plan, clips, { scene: index % 2 ? "s2" : null });
+  return { ops, cues: footageCues(plan), suffixCues: footageCues(plan, { suffix: "-v2", endCardStart: 12.3 }),
+    suffixed: suffixFootageOps(ops, "-v2"), cardLines: cardLines(plan.cards) };
+});
+const brands = input.brands.map(([name, seed, fonts]) => footageBrand(name, seed, { fonts }));
+const named = input.words.map((word) => treatmentNamed(word));
+const picks = input.picks.map((pick) => treatmentFromPick(pick));
+const guesses = input.guesses.map((entry) => guessTreatment(entry));
+process.stdout.write(JSON.stringify({ edits, brands, named, picks, guesses, pairs: KINO_PAIR_FAMILIES }));
+"#;
+
+#[test]
+fn footage_ops_match_the_original() {
+    use kino_blocks::footage_plan::{
+        footage_cues, footage_ops, plan_edit_with_card_lines, suffix_footage_ops, treatments,
+    };
+    let plans = cases();
+    let clips = clip_maps(&plans);
+    let brands: Vec<Value> = ["calm", "story", "punchy", "loud", "odd"]
+        .iter()
+        .flat_map(|name| [1, 7, 42].map(|seed| json!([name, seed, seed != 7])))
+        .collect();
+    let words = json!(["Punchy", " chill ", "documentary", "nope", null, 5, "LOUD"]);
+    let picks = json!([null, {"idea": "a quiet story told in one breath", "move": "dissolve"},
+                       {"idea": "hype trailer", "move": "whip zoom", "rhythm": "cut fast on the drop"},
+                       {"idea": "rgb glitch flash"}, {"idea": "nothing here"}]);
+    let deck = json!({"cards": [{"tag": "glitch-hit"}, {"tag": "whip-pan"}, {"tag": "dissolve"}], "setPiece": {"name": "parallax"}});
+    let guesses = json!([
+        {"speechShare": 0.6, "bpm": null, "seed": 1}, {"speechShare": 0.1, "bpm": 128, "seed": 2},
+        {"speechShare": 0.0, "bpm": 80, "seed": 3}, {"speechShare": 0.2, "bpm": 100, "deck": deck, "seed": 4},
+        {"speechShare": 0.0, "bpm": null, "seed": 5}, {"speechShare": 0.5, "bpm": 130, "deck": deck, "seed": 6},
+    ]);
+    let js = eval_node_json_with_stdin(
+        OPS_SCRIPT,
+        &json!({"plans": plans, "clips": clips, "brands": brands, "words": words, "picks": picks, "guesses": guesses}),
+    )
+    .expect("node runs ops.js");
+    let mut kinds = std::collections::HashSet::new();
+    for (index, input) in plans.iter().enumerate() {
+        let expected = &js["edits"][index];
+        let Ok((plan, lines)) = plan_edit_with_card_lines(input) else {
+            assert!(expected["error"].is_string(), "edit[{index}] fails in both");
+            continue;
+        };
+        let scene = (index % 2 == 1).then_some("s2");
+        let ops = footage_ops(&plan, clips[index].as_object().unwrap(), scene);
+        for op in &ops {
+            kinds.insert(format!(
+                "{}:{}",
+                op["op"].as_str().unwrap_or(""),
+                op["name"].as_str().unwrap_or("")
+            ));
+        }
+        let native = json!({
+            "ops": ops, "cues": footage_cues(&plan, "", None), "suffixCues": footage_cues(&plan, "-v2", Some(12.3)),
+            "suffixed": suffix_footage_ops(&ops, "-v2"), "cardLines": lines,
+        });
+        assert_json_approx_eq(&native, expected, 1e-9, &format!("edit[{index}]")).unwrap();
+    }
+    for name in [
+        "move:caption-words",
+        "move:rgb-split-hit",
+        "move:push-through-type",
+        "recipe:headline-reveal",
+        "recipe:logo-sting",
+        "group_layers:shot-",
+        "add_layer:sound-",
+        "duck_audio:",
+    ] {
+        assert!(
+            kinds.iter().any(|kind| kind.starts_with(name)),
+            "the cases reach {name}: {kinds:?}"
+        );
+    }
+    let native_brands: Vec<Value> = brands
+        .iter()
+        .map(|b| {
+            treatments::footage_brand(
+                b[0].as_str().unwrap(),
+                b[1].as_f64().unwrap(),
+                b[2].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_json_approx_eq(&json!(native_brands), &js["brands"], 1e-9, "brands").unwrap();
+    let native_named: Vec<Value> = words
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| json!(treatments::treatment_named(Some(w))))
+        .collect();
+    assert_json_approx_eq(&json!(native_named), &js["named"], 1e-9, "named").unwrap();
+    let native_picks: Vec<Value> = picks
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| json!(treatments::treatment_from_pick(Some(p))))
+        .collect();
+    assert_json_approx_eq(&json!(native_picks), &js["picks"], 1e-9, "picks").unwrap();
+    let native_guesses: Vec<Value> = guesses
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            json!(treatments::guess_treatment(
+                g["speechShare"].as_f64().unwrap_or(0.0),
+                g["bpm"].as_f64(),
+                g.get("deck"),
+                g["seed"].as_f64().unwrap_or(1.0)
+            ))
+        })
+        .collect();
+    assert_json_approx_eq(&json!(native_guesses), &js["guesses"], 1e-9, "guesses").unwrap();
+    assert_json_approx_eq(
+        &json!(treatments::kino_pair_families()),
+        &js["pairs"],
+        1e-9,
+        "pairs",
+    )
+    .unwrap();
+}
+
 #[test]
 fn footage_plans_match_the_original() {
     let plans = cases();

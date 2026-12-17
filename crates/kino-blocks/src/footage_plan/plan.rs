@@ -664,6 +664,12 @@ fn text_field(input: &Value, key: &str) -> Option<String> {
 
 /// `planEdit(input)`: the whole plan as JSON, or the error the original throws.
 pub fn plan_edit(input: &Value) -> Result<Value, String> {
+    plan_edit_with_card_lines(input).map(|(plan, _)| plan)
+}
+
+/// [`plan_edit`] and `cardLines(plan.cards)`, the receipt's lines for the deck's cards (printed
+/// from the plan's own key order, as the original's `JSON.stringify` prints them).
+pub fn plan_edit_with_card_lines(input: &Value) -> Result<(Value, Vec<String>), String> {
     let empty = Vec::new();
     let mut clips: Vec<Clip> = input
         .get("clips")
@@ -2488,5 +2494,5 @@ pub fn plan_edit(input: &Value) -> Result<Value, String> {
             ),
         ),
     ]);
-    Ok(out.to_value())
+    Ok((out.to_value(), card_lines(cards.as_ref())))
 }
