@@ -42,6 +42,7 @@ mod font_catalog;
 mod fontsource;
 mod footage_compose;
 mod footage_events;
+mod footage_finder;
 mod footage_measure;
 mod footage_scans;
 pub mod frame_op;
@@ -8469,6 +8470,214 @@ done
         // A changed file is parsed again, not served from memory.
         std::fs::write(folder.join("a.json"), b"{\"id\":\"a2\",\"shots\":[]}").expect("rewrite");
         assert_eq!(read_scan(&ws.dir, "a").expect("a")["id"], "a2");
+    }
+
+    /// library {topic:"footage", source:"youtube"} asks yt-dlp (a stub) for 20 results, drops
+    /// edits, reactions and streams over 3 h, ranks verified and named channels first and keeps
+    /// the candidates as F codes; scan downloads the stretch at 360p, measures and ranks its shots
+    /// and saves the scan (keep_scan), which a repeat reuses; note and the list follow. Offline,
+    /// the search is refused.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn footage_finder_searches_scans_and_lists_youtube_videos() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("footage-finder");
+        std::fs::create_dir_all(ws.dir.join("bin")).expect("bin");
+        // 6 s at 320x180: a moving test pattern, then a flat orange shot.
+        let clip = ws.dir.join("clip.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc=size=320x180:rate=25:duration=3")
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=orange:size=320x180:rate=25:duration=3",
+            ])
+            .args([
+                "-filter_complex",
+                "[0][1]concat=n=2:v=1:a=0",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&clip)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            return; // No ffmpeg on this machine.
+        }
+        let line =
+            |id: &str, title: &str, channel: &str, seconds: u32, extra: serde_json::Value| {
+                let mut entry = json!({ "id": id, "title": title, "channel": channel,
+                "duration": seconds, "url": format!("https://www.youtube.com/watch?v={id}"),
+                "view_count": 5000 });
+                for (key, value) in extra.as_object().expect("extra") {
+                    entry[key] = value.clone();
+                }
+                entry.to_string()
+            };
+        let found = [
+            line(
+                "vidAAAAAAA1",
+                "Show fight scene raw 4K",
+                "Small Fan",
+                6,
+                json!({ "view_count": 50 }),
+            ),
+            line("vidCCCCCCC3", "Show fight AMV", "Editor", 90, json!({})),
+            line(
+                "vidBBBBBBB2",
+                "Show fight",
+                "Big Studio",
+                600,
+                json!({ "channel_is_verified": true, "channel_follower_count": 2_000_000 }),
+            ),
+            line(
+                "vidDDDDDDD4",
+                "Reacting to show fight",
+                "Watcher",
+                900,
+                json!({}),
+            ),
+            line(
+                "vidEEEEEEE5",
+                "Clips for edits show fight",
+                "Show Clips",
+                30,
+                json!({}),
+            ),
+            line(
+                "vidFFFFFFF6",
+                "Show fight full stream",
+                "Streamer",
+                20000,
+                json!({}),
+            ),
+        ];
+        let results = ws.dir.join("results.jsonl");
+        std::fs::write(&results, found.join("\n")).expect("results");
+        let probe = json!({ "id": "vidAAAAAAA1", "title": "Show fight scene raw 4K", "duration": 6,
+            "formats": [{ "vcodec": "h264", "height": 360 }] });
+        let probed = ws.dir.join("probe.json");
+        std::fs::write(&probed, probe.to_string()).expect("probe");
+        let log = ws.dir.join("yt-dlp.log");
+        let stub = ws.dir.join("bin").join("yt-dlp");
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" >> '{log}'\nfor a in \"$@\"; do\n  if [ \"$a\" = --flat-playlist ]; then cat '{results}'; exit 0; fi\n  if [ \"$a\" = -j ]; then cat '{probed}'; exit 0; fi\ndone\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = -o ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\ncp '{clip}' \"$(dirname \"$out\")/scan.0.mp4\"\n",
+            log = log.display(),
+            results = results.display(),
+            probed = probed.display(),
+            clip = clip.display(),
+        );
+        std::fs::write(&stub, script).expect("stub");
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let mut cfg = ServiceConfig::new(&ws.dir);
+        cfg.ytdlp = Some(stub.clone());
+        let svc = AgentService::open(cfg).expect("open AgentService");
+        let pid = create_sample_project(&svc, "Footage").await;
+        let call = async |mut input: serde_json::Value| {
+            input["project"] = json!(pid);
+            svc.call(ToolVerb::Library, input, CallerContext::for_channel("test"))
+                .await
+                .expect("library")
+        };
+        let search = json!({ "topic": "footage", "search": "show fight", "source": "youtube",
+            "want": "two people" });
+        let listed = call(search).await;
+        let lines: Vec<&str> = listed.text.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "Found 3 for \"show fight\"; want: \"two people\":",
+                "F1 Big Studio (verified) · 10:00 · \"Show fight\"",
+                "F2 Show Clips · 0:30 · \"Clips for edits show fight\"",
+                "F3 Small Fan · 0:06 · \"Show fight scene raw 4K\" · doubt: few views, upscaled?",
+                "Dropped 3: 1 edits, 1 reactions, 1 over 3 h.",
+                "Scan one to see its best shots (it waits up to about 50 s).",
+            ],
+            "{}",
+            listed.text
+        );
+        assert_eq!(
+            listed.next.as_deref(),
+            Some("library {\"topic\":\"footage\",\"scan\":\"top\"}")
+        );
+        let asked = std::fs::read_to_string(&log).expect("log");
+        assert!(asked.contains("ytsearch20:show fight"), "{asked}");
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(
+            state.extra["footage"]["candidates"]
+                .as_array()
+                .map(Vec::len),
+            Some(3)
+        );
+
+        // The scan needs a JavaScript runtime for yt-dlp, as the original's does.
+        let runtime = crate::ref_fetch::js_runtime(&crate::ref_fetch::tool_folders());
+        if runtime.is_some() {
+            let scanned = Box::pin(call(json!({ "topic": "footage", "scan": "F3" }))).await;
+            assert!(
+                scanned
+                    .text
+                    .starts_with("F3 \"Show fight scene raw 4K\" · scanned 0:06 of 0:06 · ")
+                    && scanned.text.contains("\nThe image model did not run, so \"two people\" was not looked for: shots rank on motion, faces and clean frames.")
+                    && scanned.text.contains("\nStills: look {mode:\"source\", ref:\"F3\"}"),
+                "{}",
+                scanned.text
+            );
+            let asked = std::fs::read_to_string(&log).expect("log");
+            assert!(
+                asked.contains("-S res:360") && asked.contains("--download-sections *0-6 "),
+                "{asked}"
+            );
+            let saved = crate::footage_scans::read_scan(&ws.dir, "yt-vidAAAAAAA1").expect("scan");
+            let shots = saved["shots"].as_array().expect("shots");
+            assert!(
+                saved["version"] == 5 && saved["model"].is_null() && !shots.is_empty(),
+                "{saved}"
+            );
+            assert_eq!(scanned.data["shots"][0]["n"], shots[0]["n"]);
+            let again = Box::pin(call(json!({ "topic": "footage", "scan": "F3" }))).await;
+            assert!(
+                again.text.starts_with(
+                    "F3: already on this computer: reused (its scan is saved here, nothing downloaded).\n"
+                ),
+                "{}",
+                again.text
+            );
+        }
+        let noted = call(json!({ "topic": "footage",
+            "note": { "id": "F2", "verdict": "no", "why": "text over every shot" } }))
+        .await;
+        assert_eq!(noted.text, "F2: no saved.");
+        let all = call(json!({ "topic": "footage" })).await;
+        assert!(
+            all.text
+                .starts_with("3 found videos; want: \"two people\":")
+                && all
+                    .text
+                    .contains("\"Clips for edits show fight\" · no: text over every shot"),
+            "{}",
+            all.text
+        );
+
+        let away = TempWorkspace::new("footage-offline");
+        let mut cfg = ServiceConfig::new(&away.dir);
+        cfg.ytdlp = Some(stub);
+        cfg.no_outside = true;
+        let offline = AgentService::open(cfg).expect("open offline");
+        let away_id = create_sample_project(&offline, "Offline").await;
+        let search = json!({ "topic": "footage", "search": "show fight", "source": "youtube",
+            "project": away_id });
+        let refused = offline
+            .call(
+                ToolVerb::Library,
+                search,
+                CallerContext::for_channel("test"),
+            )
+            .await
+            .expect("offline");
+        assert_eq!(refused.error_code.as_deref(), Some("offline"));
     }
 
     #[tokio::test]

@@ -24,9 +24,8 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 
-/// The saved scan's shape version (`score.mjs SCAN_VERSION`). No native scanner saves a scan yet:
-/// the version and `keep_scan` are for the one that will.
-#[cfg_attr(not(test), allow(dead_code))]
+/// The saved scan's shape version (`score.mjs SCAN_VERSION`); the footage finder's scans
+/// (`footage_finder`) are saved in it.
 pub(crate) const SCAN_VERSION: u64 = 5;
 /// Most files the scans folder keeps (`SCAN_FILES_MOST`).
 pub(crate) const SCAN_FILES_MOST: usize = 300;
@@ -124,7 +123,6 @@ pub(crate) fn read_scan(data_dir: &Path, id: &str) -> Option<Arc<Value>> {
 
 /// Saves `scan` as `id` (`<id>.json`, written whole then renamed) and keeps the folder within its
 /// limits, leaving `keep` and `id` (scanFootage's save). Answers the ids the cap removed.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn keep_scan(
     data_dir: &Path,
     id: &str,

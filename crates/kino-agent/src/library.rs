@@ -250,6 +250,9 @@ pub async fn handle_library(
         "techniques" => topic_techniques(name, search),
         "rules" => topic_rules(input, name, search),
         "inspire" => handle_inspire(svc, caller, input, search).await,
+        "footage" if crate::footage_finder::handles(input) => {
+            crate::footage_finder::handle(svc, input, caller).await
+        }
         "footage" => handle_footage_search(svc, input, search).await,
         other => {
             let hint = closest_topic(other)
