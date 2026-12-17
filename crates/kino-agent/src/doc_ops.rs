@@ -137,7 +137,19 @@ fn set_font(
         .unwrap_or_default();
     let wanted_style = style.unwrap_or(FontStyle::Normal);
     let mut set_weight = weight;
-    if faces.is_empty() {
+    // The faces of kino's font catalog fetched before this ran (`crate::font_catalog`), each
+    // layer's, with the receipt's weight notes.
+    let catalog = op.get("catalogFaces").and_then(Value::as_object);
+    if catalog.is_some() {
+        notes.extend(
+            op.get("catalogNotes")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string),
+        );
+    } else if faces.is_empty() {
         if fonts.is_some() {
             notes.push(format!(
                 "set_font: \"{family}\" is not one of the bundled fonts (Inter, Montserrat, Noto Serif) and no layer in this project uses it yet, so kino cannot confirm it is installed. If it was not imported, text draws in the default font."
@@ -160,25 +172,38 @@ fn set_font(
         }) && (near - want).abs() > f64::EPSILON
         {
             notes.push(format!(
-                "set_font: {family} has no weight {want}; used the nearest, {near}."
+                "set_font: {family} has no weight {want}: set {near}, its nearest"
             ));
             set_weight = Some(near);
         }
     }
 
-    // A face of kino's font catalog, fetched before this ran (`crate::font_catalog`).
-    let source = op.get("catalogSource").and_then(Value::as_str);
+    let face_of = |id: &str| -> (Option<f64>, Option<FontStyle>, Option<&str>) {
+        match catalog.and_then(|faces| faces.get(id)) {
+            Some(face) => (
+                face["fontWeight"].as_f64(),
+                Some(if face["fontStyle"] == "italic" {
+                    FontStyle::Italic
+                } else {
+                    FontStyle::Normal
+                }),
+                face["fontSource"].as_str(),
+            ),
+            None => (set_weight, style, None),
+        }
+    };
     for id in &ids {
+        let (weight, style, source) = face_of(id);
         let Some(layer) = find_layer(doc, id) else {
             // A layer made earlier in the same edit is not in the document yet; set it anyway.
-            operations.push(font_op(doc, id, family, set_weight, style, source));
+            operations.push(font_op(doc, id, family, weight, style, source));
             continue;
         };
         if layer.layer_type != LayerType::Text {
             skipped.push(label_of(&layer.name, id));
             continue;
         }
-        operations.push(font_op(doc, id, family, set_weight, style, source));
+        operations.push(font_op(doc, id, family, weight, style, source));
     }
     if operations.is_empty() {
         let (noun, verb) = if skipped.len() == 1 {

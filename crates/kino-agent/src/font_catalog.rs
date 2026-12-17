@@ -10,9 +10,10 @@
 //! or MOTION_FONT_DOWNLOADS=off; kept faces still work. Kept faces are registered by
 //! `StageMedia::register_fonts` for every renderer, check and edit (`register_kept`).
 //!
-//! The Google (Fontsource) families of the original's catalog are not here.
+//! The Google (Fontsource) families of the catalog (`crate::fontsource`) are kept the same way,
+//! one face file per Unicode subset the layer's text uses.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
@@ -33,6 +34,103 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const SUBSET: &str = "latin";
 const UNICODE_RANGE: &str = "U+0-10FFFF";
 const LICENSE: &str = "OFL-1.1";
+
+/// A catalog family's faces (`detail`): a foundry family or a Google one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Detail {
+    pub id: String,
+    pub family: String,
+    pub version: String,
+    pub def_subset: String,
+    /// Each face: its weight, style and Unicode subsets.
+    pub variants: Vec<(u16, String, Vec<String>)>,
+    pub unicode_range: BTreeMap<String, String>,
+    pub license: String,
+    pub license_details: Option<Value>,
+    pub category: Option<String>,
+    pub classes: Vec<String>,
+    /// A foundry family's commit-pinned face files; empty for a Google family.
+    pub foundry: Vec<FoundryFace>,
+}
+
+impl Detail {
+    pub(crate) fn from_foundry(family: &FoundryFamily) -> Self {
+        Self {
+            id: family.id.clone(),
+            family: family.family.clone(),
+            version: family.version.clone(),
+            def_subset: SUBSET.into(),
+            variants: family
+                .faces
+                .iter()
+                .map(|f| (f.weight, f.style.clone(), vec![SUBSET.to_string()]))
+                .collect(),
+            unicode_range: [(SUBSET.to_string(), UNICODE_RANGE.to_string())].into(),
+            license: LICENSE.into(),
+            license_details: Some(family.license_details.clone()),
+            category: family.category.clone(),
+            classes: family.classes.clone(),
+            foundry: family.faces.clone(),
+        }
+    }
+
+    /// A Google family's detail as the original keeps it (`details/<id>--<version>.json`).
+    pub(crate) fn from_value(value: &Value) -> Result<Self, String> {
+        let invalid = || "Fontsource returned incomplete family metadata.".to_string();
+        let id = value["id"]
+            .as_str()
+            .filter(|id| valid_id(id))
+            .ok_or_else(invalid)?;
+        let version = value["version"]
+            .as_str()
+            .filter(|v| valid_version(v))
+            .ok_or_else(invalid)?;
+        let mut variants = Vec::new();
+        for (weight, styles) in value["variants"].as_object().ok_or_else(invalid)? {
+            let Ok(weight) = weight.parse::<u16>() else {
+                continue;
+            };
+            for style in ["normal", "italic"] {
+                let subsets: Vec<String> = styles[style]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect();
+                if !subsets.is_empty() {
+                    variants.push((weight, style.to_string(), subsets));
+                }
+            }
+        }
+        variants.sort_by_key(|(w, s, _)| (*w, s != "normal"));
+        let unicode_range = value["unicodeRange"]
+            .as_object()
+            .ok_or_else(invalid)?
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+            .collect();
+        Ok(Self {
+            id: id.into(),
+            family: crate::fontsource::safe_text(&value["family"], 200),
+            version: version.into(),
+            def_subset: value["defSubset"].as_str().unwrap_or_default().into(),
+            variants,
+            unicode_range,
+            license: value["license"].as_str().unwrap_or_default().into(),
+            license_details: Some(value["licenseDetails"].clone()).filter(Value::is_object),
+            category: value["category"].as_str().map(str::to_string),
+            classes: value["classes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+            foundry: Vec::new(),
+        })
+    }
+}
 
 /// One face of a foundry family: its weight, style, commit-pinned URL and SHA-256.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,19 +153,24 @@ pub(crate) struct FoundryFamily {
     pub faces: Vec<FoundryFace>,
 }
 
-/// A face kept on this computer.
+/// A face kept on this computer (one Unicode subset of it).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct KeptFace {
     pub id: String,
+    pub catalog_id: String,
+    pub version: String,
     pub family: String,
     pub weight: u16,
     pub style: String,
+    pub subset: String,
+    pub default_subset: String,
+    pub unicode_range: String,
     /// The catalog source (`/api/fonts/fs-<id>--<version>--<weight>-<style>.ttf`).
     pub src: String,
     pub file: PathBuf,
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 100
@@ -78,7 +181,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 /// `^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$`, with no `..`.
-fn valid_version(version: &str) -> bool {
+pub(crate) fn valid_version(version: &str) -> bool {
     let (core, pre) = match version.split_once('-') {
         Some((core, pre)) => (core, Some(pre)),
         None => (version, None),
@@ -289,25 +392,43 @@ pub(crate) fn family(repo_root: Option<&Path>, name: &str) -> Option<FoundryFami
 
 /// The face a request takes (`prepareFontPatches`): the style asked when the family has it, else
 /// normal; then the nearest weight, the lighter one on a tie.
-pub(crate) fn nearest(family: &FoundryFamily, weight: f64, style: &str) -> Option<(u16, String)> {
-    let style = if family.faces.iter().any(|f| f.style == style) {
+pub(crate) fn nearest(family: &Detail, weight: f64, style: &str) -> Option<(u16, String)> {
+    let faces = || family.variants.iter().filter(|(_, _, s)| !s.is_empty());
+    let style = if faces().any(|(_, s, _)| s == style) {
         style
-    } else if family.faces.iter().any(|f| f.style == "normal") {
+    } else if faces().any(|(_, s, _)| s == "normal") {
         "normal"
     } else {
-        family.faces.first()?.style.as_str()
+        faces().next()?.1.as_str()
     };
-    family
-        .faces
-        .iter()
-        .filter(|f| f.style == style)
+    faces()
+        .filter(|(_, s, _)| s == style)
         .min_by(|a, b| {
-            (f64::from(a.weight) - weight)
+            (f64::from(a.0) - weight)
                 .abs()
-                .total_cmp(&(f64::from(b.weight) - weight).abs())
-                .then(a.weight.cmp(&b.weight))
+                .total_cmp(&(f64::from(b.0) - weight).abs())
+                .then(a.0.cmp(&b.0))
         })
-        .map(|f| (f.weight, f.style.clone()))
+        .map(|(w, s, _)| (*w, s.clone()))
+}
+
+/// The catalog family named `name` (case ignored): a foundry family, else a Google family of the
+/// Fontsource list (its faces fetched or read from what is kept). None when neither has it.
+pub(crate) async fn find_family(
+    svc: &crate::AgentService,
+    name: &str,
+) -> Result<Option<Detail>, String> {
+    if let Some(found) = family(svc.config().repo_root.as_deref(), name) {
+        return Ok(Some(Detail::from_foundry(&found)));
+    }
+    let data_dir = &svc.config().data_dir;
+    let downloads = downloads_on(svc);
+    let Some(listed) = crate::fontsource::listed_family(data_dir, name, downloads).await else {
+        return Ok(None);
+    };
+    crate::fontsource::detail(data_dir, &listed, downloads)
+        .await
+        .map(Some)
 }
 
 /// `catalogFontSource`.
@@ -325,7 +446,7 @@ pub(crate) fn faces_dir(data_dir: &Path) -> PathBuf {
 
 /// The record's file name (`faceKey`): the SHA-256 of `JSON.stringify({id, version, weight,
 /// style, subset})`.
-fn face_key(id: &str, version: &str, weight: u16, style: &str) -> String {
+fn face_key(id: &str, version: &str, weight: u16, style: &str, subset: &str) -> String {
     let text = |s: &str| serde_json::to_string(s).unwrap_or_default();
     sha256_hex(
         format!(
@@ -333,7 +454,7 @@ fn face_key(id: &str, version: &str, weight: u16, style: &str) -> String {
             text(id),
             text(version),
             text(style),
-            text(SUBSET)
+            text(subset)
         )
         .as_bytes(),
     )
@@ -350,7 +471,15 @@ fn kept_from(dir: &Path, record: &Value) -> Option<KeptFace> {
     let style = record["style"]
         .as_str()
         .filter(|s| ["normal", "italic"].contains(s))?;
-    let subset = record["subset"].as_str()?;
+    let subset = record["subset"]
+        .as_str()
+        .filter(|s| crate::fontsource::valid_subset(s))?;
+    let default_subset = record["defaultSubset"]
+        .as_str()
+        .filter(|s| crate::fontsource::valid_subset(s))?;
+    let unicode_range = record["unicodeRange"]
+        .as_str()
+        .filter(|r| crate::fontsource::parse_unicode_range(r).is_some())?;
     let family = text_of(&record["family"], 200)?;
     let hash = record["hash"].as_str().filter(|h| is_hex(h, 64))?;
     let id = record["id"].as_str()?;
@@ -382,11 +511,55 @@ fn kept_from(dir: &Path, record: &Value) -> Option<KeptFace> {
     }
     Some(KeptFace {
         id: id.to_string(),
+        catalog_id: catalog_id.to_string(),
+        version: version.to_string(),
         family,
         weight,
         style: style.to_string(),
+        subset: subset.to_string(),
+        default_subset: default_subset.to_string(),
+        unicode_range: unicode_range.to_string(),
         src: catalog_source(catalog_id, version, weight, style),
         file,
+    })
+}
+
+/// The kept faces' families as catalog list rows (`familiesFromCache`).
+pub(crate) fn kept_families(data_dir: &Path) -> Vec<Value> {
+    crate::fontsource::families_of(&kept_faces(data_dir))
+}
+
+/// A family's faces read from its kept faces alone (downloads off, no kept details file).
+pub(crate) fn detail_from_kept(data_dir: &Path, id: &str) -> Option<Detail> {
+    let faces = kept_faces(data_dir);
+    let first = faces.iter().find(|f| f.catalog_id == id)?;
+    let mut variants: Vec<(u16, String, Vec<String>)> = Vec::new();
+    let mut unicode_range = BTreeMap::new();
+    for face in faces
+        .iter()
+        .filter(|f| f.catalog_id == id && f.version == first.version)
+    {
+        unicode_range.insert(face.subset.clone(), face.unicode_range.clone());
+        match variants
+            .iter_mut()
+            .find(|(w, s, _)| *w == face.weight && *s == face.style)
+        {
+            Some((_, _, subsets)) => subsets.push(face.subset.clone()),
+            None => variants.push((face.weight, face.style.clone(), vec![face.subset.clone()])),
+        }
+    }
+    Some(Detail {
+        id: id.to_string(),
+        family: first.family.clone(),
+        version: first.version.clone(),
+        def_subset: first.default_subset.clone(),
+        variants,
+        unicode_range,
+        license: String::new(),
+        license_details: None,
+        category: None,
+        classes: Vec::new(),
+        foundry: Vec::new(),
     })
 }
 
@@ -475,8 +648,8 @@ fn metadata_of(face: &KeptFace) -> FontRegistrationMetadata {
             FontStyle::Normal
         }),
         source: Some(face.src.clone()),
-        subset: Some(SUBSET.to_string()),
-        default_subset: Some(SUBSET.to_string()),
+        subset: Some(face.subset.clone()),
+        default_subset: Some(face.default_subset.clone()),
         ..FontRegistrationMetadata::default()
     }
 }
@@ -494,63 +667,181 @@ pub(crate) fn downloads_on(svc: &crate::AgentService) -> bool {
         && std::env::var("MOTION_FONT_DOWNLOADS").as_deref() != Ok("off")
 }
 
-/// The face kept for this family, weight and style, when its record and file check out.
+/// The face kept for this family, weight, style and subset, when its record and file check out.
 fn kept_face(
     data_dir: &Path,
-    family: &FoundryFamily,
+    family: &Detail,
     weight: u16,
     style: &str,
+    subset: &str,
 ) -> Option<KeptFace> {
     let dir = faces_dir(data_dir);
-    let key = face_key(&family.id, &family.version, weight, style);
+    let key = face_key(&family.id, &family.version, weight, style, subset);
     let record: Value =
         serde_json::from_slice(&std::fs::read(dir.join(format!("{key}.json"))).ok()?).ok()?;
     kept_from(&dir, &record)
         .filter(|face| face.src == catalog_source(&family.id, &family.version, weight, style))
 }
 
-/// The face of `family` at exactly `weight` and `style` (`ensureFace`): the kept one, else fetched
-/// from its commit-pinned file when downloads are on.
-pub(crate) async fn ensure_face(
+/// The faces of `family` at exactly `weight` and `style` that `text` needs (`ensureFace`): the
+/// default subset and each other subset the text uses, each the kept one, else fetched when
+/// downloads are on (a foundry face from its commit-pinned file, checked against its SHA-256; a
+/// Google face from its pinned jsDelivr file).
+pub(crate) async fn ensure_faces(
     data_dir: &Path,
-    family: &FoundryFamily,
+    family: &Detail,
     weight: u16,
     style: &str,
+    text: &str,
     downloads: bool,
-) -> Result<KeptFace, String> {
-    let Some(face) = family
-        .faces
+) -> Result<Vec<KeptFace>, String> {
+    let Some((_, _, available)) = family
+        .variants
         .iter()
-        .find(|f| f.weight == weight && f.style == style)
+        .find(|(w, s, subsets)| *w == weight && s == style && !subsets.is_empty())
     else {
         return Err(format!(
             "Font {} does not have weight {weight} {style}.",
             family.family
         ));
     };
-    if let Some(kept) = kept_face(data_dir, family, weight, style) {
-        return Ok(kept);
-    }
-    if !downloads {
-        return Err(format!(
-            "Font {} needs an uncached subset and downloads are disabled.",
-            family.family
-        ));
-    }
-    let bytes = request(&face.url, MAX_FONT, "Font download").await?;
-    let data_dir = data_dir.to_path_buf();
-    let family = family.clone();
-    let face = face.clone();
-    tokio::task::spawn_blocking(move || write_face(&data_dir, &family, &face, bytes))
+    let default_subset = if available.contains(&family.def_subset) {
+        family.def_subset.clone()
+    } else {
+        available[0].clone()
+    };
+    let needed = crate::fontsource::subsets_for_text(
+        available,
+        &default_subset,
+        &family.unicode_range,
+        text,
+    )?;
+    let mut faces = Vec::new();
+    for subset in needed {
+        if let Some(kept) = kept_face(data_dir, family, weight, style, &subset) {
+            faces.push(kept);
+            continue;
+        }
+        if !downloads {
+            return Err(format!(
+                "Font {} needs an uncached subset and downloads are disabled.",
+                family.family
+            ));
+        }
+        let pinned = family
+            .foundry
+            .iter()
+            .find(|f| f.weight == weight && f.style == style);
+        let url = pinned.map_or_else(
+            || {
+                format!(
+                    "https://cdn.jsdelivr.net/fontsource/fonts/{}@{}/{}-{weight}-{style}.ttf",
+                    family.id,
+                    family.version,
+                    encode_component(&subset)
+                )
+            },
+            |f| f.url.clone(),
+        );
+        let bytes = request(&url, MAX_FONT, "Font download").await?;
+        if let Some(face) = pinned
+            && sha256_hex(&bytes) != face.sha256
+        {
+            return Err("Font download did not match the catalog's checksum.".into());
+        }
+        let data_dir = data_dir.to_path_buf();
+        let family = family.clone();
+        let style = style.to_string();
+        let default_subset = default_subset.clone();
+        let kept = tokio::task::spawn_blocking(move || {
+            write_face(
+                &data_dir,
+                &family,
+                (weight, &style),
+                (&subset, &default_subset),
+                bytes,
+            )
+        })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+        faces.push(kept);
+    }
+    Ok(faces)
 }
 
-/// set_font naming a family of the catalog that no face here has (`prepareFontPatches`): each
-/// named layer's face (the op's weight and style, else the layer's, else 400 normal; the style
-/// asked when the family has it, then the nearest weight) is kept or fetched and added to `fonts`.
-/// The op comes back with the catalog's family name and the face's catalog source
-/// (`catalogSource`, set as the layers' fontSource), or None when this is not a catalog family.
+/// The text a layer draws, for its face's subsets (`fontTextCharacters`): its text, each
+/// change-text animation's text, and digits for a counter.
+pub(crate) fn layer_text(layer: &kino_schema::Layer) -> String {
+    fn walk(value: &Value, out: &mut String) {
+        match value {
+            Value::Object(map) => {
+                match map.get("kind").and_then(Value::as_str) {
+                    Some("change-text") if map.get("enabled") != Some(&json!(false)) => {
+                        if let Some(text) = map.get("text").and_then(Value::as_str) {
+                            out.push_str(text);
+                        }
+                    }
+                    Some("counter") if map.get("enabled") != Some(&json!(false)) => {
+                        out.push_str("0123456789-., ");
+                    }
+                    _ => {}
+                }
+                map.values().for_each(|v| walk(v, out));
+            }
+            Value::Array(list) => list.iter().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut text = layer.text.clone();
+    if !layer.animations.is_empty()
+        && let Ok(animations) = serde_json::to_value(&layer.animations)
+    {
+        walk(&animations, &mut text);
+    }
+    let mut seen = HashSet::new();
+    text.chars().filter(|c| seen.insert(*c)).collect()
+}
+
+/// One layer's face as set_font asks it: the op's weight and style, else the layer's, else 400
+/// normal.
+fn asked_face(op: &Value, layer: Option<&kino_schema::Layer>) -> (f64, String) {
+    let weight = op
+        .get("weight")
+        .and_then(Value::as_f64)
+        .or_else(|| layer.map(|l| l.font_weight).filter(|w| *w > 0.0))
+        .unwrap_or(400.0);
+    let style = op
+        .get("style")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase)
+        .or_else(|| {
+            layer.and_then(|l| {
+                serde_json::to_value(l.font_style)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+            })
+        })
+        .unwrap_or_else(|| "normal".into());
+    (weight, style)
+}
+
+/// A registry face of `family` that draws `weight` (`supports`: its weight, or within its
+/// variable weight axis).
+fn supports(entry: &kino_text::FontEntry, weight: f64) -> bool {
+    entry.weight == weight
+        || entry
+            .variable_axes
+            .get("wght")
+            .is_some_and(|axis| weight >= axis.min && weight <= axis.max)
+}
+
+/// set_font naming a face no font here has (`prepareFontPatches`): each named text layer's face
+/// (the op's weight and style, else the layer's, else 400 normal; the style asked when the family
+/// has it, then the nearest weight) is kept or fetched from kino's font catalog with the subsets
+/// its text needs, and added to `fonts`. The op comes back with the catalog's family name, each
+/// layer's face (`catalogFaces`: layer id to fontSource, fontWeight, fontStyle) and the receipt's
+/// weight notes (`catalogNotes`); None when the faces here draw it (doc_ops takes the nearest
+/// local weight). A family neither here nor in the catalog is refused, as is a class word.
 pub(crate) async fn prepare_set_font(
     svc: &crate::AgentService,
     doc: &kino_schema::Document,
@@ -565,17 +856,35 @@ pub(crate) async fn prepare_set_font(
     else {
         return Ok(None);
     };
-    let here = fonts.entries().iter().any(|entry| {
-        std::iter::once(&entry.family)
-            .chain(&entry.aliases)
-            .any(|n| n.eq_ignore_ascii_case(name))
-    });
-    if here {
+    // An out-of-range weight or an unknown style is refused by the op itself (doc_ops).
+    if op
+        .get("weight")
+        .is_some_and(|w| !w.is_null() && !w.as_f64().is_some_and(|w| (1.0..=1000.0).contains(&w)))
+        || op
+            .get("style")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !["normal", "italic"].contains(&s.to_ascii_lowercase().as_str()))
+    {
         return Ok(None);
     }
-    let Some(family) = family(svc.config().repo_root.as_deref(), name) else {
-        return Ok(None);
+    let named = |fonts: &FontRegistry| -> Vec<kino_text::FontEntry> {
+        fonts
+            .entries()
+            .into_iter()
+            .filter(|entry| {
+                std::iter::once(&entry.family)
+                    .chain(&entry.aliases)
+                    .any(|n| n.trim().eq_ignore_ascii_case(name))
+            })
+            .collect()
     };
+    let mut local = named(fonts);
+    if local.is_empty() {
+        // A font file of the project's media library with this family.
+        crate::stage_media::StageMedia::new(svc.media())
+            .register_families(fonts, std::iter::once(name.to_string()).collect());
+        local = named(fonts);
+    }
     let mut ids: Vec<&str> = op
         .get("layerIds")
         .and_then(Value::as_array)
@@ -585,67 +894,103 @@ pub(crate) async fn prepare_set_font(
         ids.push(id);
     }
     let layers = doc.scenes.iter().flat_map(|s| &s.layers);
-    let mut wanted: Vec<(f64, String)> = Vec::new();
+    // Each text layer (or one made in this edit) with the face it asks.
+    let mut wanted: Vec<(&str, Option<&kino_schema::Layer>, f64, String)> = Vec::new();
     for id in ids {
         let layer = layers.clone().find(|l| l.id == id);
-        let weight = op
-            .get("weight")
-            .and_then(Value::as_f64)
-            .or_else(|| layer.map(|l| l.font_weight).filter(|w| *w > 0.0))
-            .unwrap_or(400.0);
-        let style = op
-            .get("style")
-            .and_then(Value::as_str)
-            .map(str::to_ascii_lowercase)
-            .or_else(|| {
-                layer.map(|l| {
-                    serde_json::to_value(l.font_style)
-                        .ok()
-                        .and_then(|v| v.as_str().map(str::to_string))
-                        .unwrap_or_else(|| "normal".into())
-                })
-            })
-            .unwrap_or_else(|| "normal".into());
-        wanted.push((weight, style));
-    }
-    if wanted.is_empty() {
-        wanted.push((400.0, "normal".into()));
-    }
-    let mut source = None;
-    for (weight, style) in wanted {
-        let Some((weight, style)) = nearest(&family, weight, &style) else {
+        if layer.is_some_and(|l| l.layer_type != kino_schema::LayerType::Text) {
             continue;
+        }
+        let (weight, style) = asked_face(op, layer);
+        wanted.push((id, layer, weight, style));
+    }
+    let exact = |weight: f64, style: &str| {
+        local.iter().any(|entry| {
+            let entry_style = if entry.style == FontStyle::Italic {
+                "italic"
+            } else {
+                "normal"
+            };
+            entry_style == style && supports(entry, weight)
+        })
+    };
+    if wanted.is_empty() || wanted.iter().all(|(_, _, w, s)| exact(*w, s)) {
+        return Ok(None);
+    }
+    let Some(family) = find_family(svc, name).await? else {
+        if !local.is_empty() {
+            // The family's nearest local face is taken (doc_ops says which).
+            return Ok(None);
+        }
+        if crate::fontsource::class_word(name).is_some() {
+            return Err(format!(
+                "\u{201c}{name}\u{201d} is a kind of font, not a family name. library {{topic:\"fonts\", search:\"{name}\"}} lists the families of that class; set_font takes one of their names."
+            ));
+        }
+        return Err(format!(
+            "Font \u{201c}{name}\u{201d} is unavailable. Connect to download it, upload it, or choose a local font."
+        ));
+    };
+    let asked_weight = op.get("weight").and_then(Value::as_f64);
+    let mut faces = serde_json::Map::new();
+    let mut notes: Vec<String> = Vec::new();
+    for (id, layer, weight, style) in wanted {
+        if exact(weight, &style) {
+            continue;
+        }
+        let Some((weight, style)) = nearest(&family, weight, &style) else {
+            return Err(format!(
+                "Font \u{201c}{name}\u{201d} has no usable static faces."
+            ));
         };
-        let face = ensure_face(
+        let text = layer.map(layer_text).unwrap_or_default();
+        let kept = ensure_faces(
             &svc.config().data_dir,
             &family,
             weight,
             &style,
+            &text,
             downloads_on(svc),
         )
         .await?;
-        register_face(fonts, &face);
-        source.get_or_insert(face.src);
+        for face in &kept {
+            register_face(fonts, face);
+        }
+        let Some(first) = kept.first() else {
+            continue;
+        };
+        faces.insert(
+            id.to_string(),
+            json!({ "fontSource": first.src, "fontWeight": weight, "fontStyle": style }),
+        );
+        if let Some(asked) = asked_weight
+            && (asked - f64::from(weight)).abs() > f64::EPSILON
+        {
+            let line = format!(
+                "set_font: {} has no weight {asked}: set {weight}, its nearest",
+                family.family
+            );
+            if !notes.contains(&line) {
+                notes.push(line);
+            }
+        }
     }
     let mut op = op.clone();
     op["family"] = json!(family.family);
-    if let Some(source) = source {
-        op["catalogSource"] = json!(source);
-    }
+    op["catalogFaces"] = Value::Object(faces);
+    op["catalogNotes"] = json!(notes);
     Ok(Some(op))
 }
 
 /// Checks a fetched face and keeps it (`fetchSubset`, `verifyFont`, `writeFace`, `pruneFaces`).
 fn write_face(
     data_dir: &Path,
-    family: &FoundryFamily,
-    face: &FoundryFace,
+    family: &Detail,
+    (weight, style): (u16, &str),
+    (subset, default_subset): (&str, &str),
     bytes: Vec<u8>,
 ) -> Result<KeptFace, String> {
     let hash = sha256_hex(&bytes);
-    if hash != face.sha256 {
-        return Err("Font download did not match the catalog's checksum.".into());
-    }
     // The weight class written inside the file is not checked: the catalog's weight is used.
     let entry = FontRegistry::new()
         .register_bytes(
@@ -653,7 +998,7 @@ fn write_face(
             FontRegistrationMetadata {
                 id: Some("catalog-validation".into()),
                 family: Some(family.family.clone()),
-                weight: Some(f64::from(face.weight)),
+                weight: Some(f64::from(weight)),
                 ..FontRegistrationMetadata::default()
             },
         )
@@ -663,7 +1008,7 @@ fn write_face(
     } else {
         "normal"
     };
-    if read_style != face.style {
+    if read_style != style {
         return Err("Downloaded font style did not match the requested face.".into());
     }
     let dir = faces_dir(data_dir);
@@ -673,34 +1018,38 @@ fn write_face(
     if !same {
         atomic_write(&file, &bytes)?;
     }
-    let src = catalog_source(&family.id, &family.version, face.weight, &face.style);
-    let id = format!(
-        "{}/{}/{}/{}/{SUBSET}",
-        family.id, family.version, face.weight, face.style
-    );
+    let src = catalog_source(&family.id, &family.version, weight, style);
+    let id = format!("{}/{}/{weight}/{style}/{subset}", family.id, family.version);
+    let unicode_range = family
+        .unicode_range
+        .get(subset)
+        .cloned()
+        .unwrap_or_default();
     let mut record = json!({
         "id": id,
         "catalogId": family.id,
         "family": family.family,
-        "weight": face.weight,
-        "style": face.style,
+        "weight": weight,
+        "style": style,
         "src": src,
         "url": format!("/api/fonts/fs-cache-{hash}.ttf"),
-        "subset": SUBSET,
-        "defaultSubset": SUBSET,
-        "unicodeRange": UNICODE_RANGE,
-        "license": LICENSE,
-        "licenseDetails": family.license_details,
-        "version": family.version,
-        "hash": hash,
+        "subset": subset,
+        "defaultSubset": default_subset,
+        "unicodeRange": unicode_range,
+        "license": family.license,
     });
+    if let Some(details) = &family.license_details {
+        record["licenseDetails"] = details.clone();
+    }
     if let Some(category) = &family.category {
         record["category"] = json!(category);
     }
     if !family.classes.is_empty() {
         record["classes"] = json!(family.classes);
     }
-    let key = face_key(&family.id, &family.version, face.weight, &face.style);
+    record["version"] = json!(family.version);
+    record["hash"] = json!(hash);
+    let key = face_key(&family.id, &family.version, weight, style, subset);
     atomic_write(
         &dir.join(format!("{key}.json")),
         &serde_json::to_vec(&record).map_err(|e| e.to_string())?,
@@ -708,16 +1057,21 @@ fn write_face(
     prune_faces(&dir, &hash, MAX_FACE_CACHE);
     Ok(KeptFace {
         id,
+        catalog_id: family.id.clone(),
+        version: family.version.clone(),
         family: family.family.clone(),
-        weight: face.weight,
-        style: face.style.clone(),
+        weight,
+        style: style.to_string(),
+        subset: subset.to_string(),
+        default_subset: default_subset.to_string(),
+        unicode_range,
         src,
         file,
     })
 }
 
 /// Written whole to a temporary file, readable only by this user, then renamed.
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write as _;
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let written = (|| -> std::io::Result<()> {
@@ -786,10 +1140,22 @@ fn prune_faces(dir: &Path, keep: &str, limit: u64) {
     }
 }
 
-/// The bytes at a catalog URL (`request`): https to raw.githubusercontent.com only for a
-/// commit-pinned file, 15 s, no redirects, at most `most` bytes.
-async fn request(url: &str, most: u64, label: &str) -> Result<Vec<u8>, String> {
-    if !foundry_url(url) {
+/// The bytes at a catalog URL (`request`): https to api.fontsource.org, cdn.jsdelivr.net or
+/// data.jsdelivr.com, or to raw.githubusercontent.com only for a commit-pinned file; 15 s, no
+/// redirects, at most `most` bytes.
+pub(crate) async fn request(url: &str, most: u64, label: &str) -> Result<Vec<u8>, String> {
+    let host = url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .unwrap_or_default();
+    let allowed = [
+        "api.fontsource.org",
+        "cdn.jsdelivr.net",
+        "data.jsdelivr.com",
+    ]
+    .contains(&host)
+        || foundry_url(url);
+    if !allowed {
         return Err("The font catalog request target is not allowed.".into());
     }
     fetch(url, most, label).await
@@ -880,14 +1246,59 @@ pub(crate) mod tests {
         );
         // The record name the original writes for this face.
         assert_eq!(
-            face_key("absans", "1.0.0", 400, "normal"),
+            face_key("absans", "1.0.0", 400, "normal", "latin"),
             sha256_hex(
                 br#"{"id":"absans","version":"1.0.0","weight":400,"style":"normal","subset":"latin"}"#
             )
         );
         assert_eq!(
-            nearest(&families[0], 700.0, "italic"),
+            nearest(&Detail::from_foundry(&families[0]), 700.0, "italic"),
             Some((400, "normal".into()))
         );
+    }
+
+    #[test]
+    fn fontsource_details_take_the_originals_shape_and_subsets() {
+        // A Google family's detail (`normalizeApiDetail`): faces with Unicode ranges only, the
+        // license from the list when the detail has none, the npm version.
+        let listed = crate::fontsource::family_record(&json!({
+            "id": "syne", "family": "Syne", "subsets": ["latin", "greek"], "weights": [400, 800],
+            "styles": ["normal"], "defSubset": "latin", "category": "sans-serif", "license": "OFL-1.1", "type": "google"
+        }))
+        .expect("a list row");
+        assert_eq!(listed["classes"], json!(["sans"]));
+        let raw = json!({
+            "id": "syne", "family": "Syne", "subsets": ["latin", "greek"], "weights": [400, 800],
+            "styles": ["normal"], "defSubset": "latin", "npmVersion": "5.2.1", "type": "google",
+            "variants": { "400": { "normal": { "latin": {}, "greek": {}, "[7]": {} } }, "800": { "normal": { "latin": {} } } },
+            "unicodeRange": { "latin": "U+0000-00FF", "greek": "U+0370-03FF" }
+        });
+        let value = crate::fontsource::normalize_api_detail(&raw, Some(&listed)).unwrap();
+        assert_eq!(value["license"], "OFL-1.1");
+        assert_eq!(
+            value["variants"]["400"]["normal"],
+            json!(["greek", "latin"])
+        );
+        let detail = Detail::from_value(&value).unwrap();
+        assert_eq!(
+            nearest(&detail, 700.0, "italic"),
+            Some((800, "normal".into()))
+        );
+        // The default subset, plus only the subsets the text uses; a character none has is refused.
+        let ranges = &detail.unicode_range;
+        let subsets = ["greek".to_string(), "latin".to_string()];
+        assert_eq!(
+            crate::fontsource::subsets_for_text(&subsets, "latin", ranges, "Hi \u{3a9}"),
+            Ok(vec!["latin".to_string(), "greek".to_string()])
+        );
+        assert_eq!(
+            crate::fontsource::subsets_for_text(&subsets, "latin", ranges, "\u{221e}"),
+            Err(
+                "This font does not include \"\u{221e}\". Choose a family that supports this text."
+                    .into()
+            )
+        );
+        assert_eq!(crate::fontsource::class_word("Narrow"), Some("condensed"));
+        assert_eq!(crate::fontsource::class_word("Syne"), None);
     }
 }

@@ -37,6 +37,7 @@ mod doc_ops;
 pub mod edit;
 mod final_gates;
 mod font_catalog;
+mod fontsource;
 mod footage_compose;
 mod footage_events;
 mod footage_measure;
@@ -1434,7 +1435,7 @@ mod tests {
         assert!(set.ok, "{}", set.text);
         assert!(
             set.text
-                .contains("Testface has no weight 700; used the nearest, 400"),
+                .contains("Testface has no weight 700: set 400, its nearest"),
             "{}",
             set.text
         );
@@ -1492,7 +1493,108 @@ mod tests {
             "{}",
             bad.text
         );
+
+        // A Google family of the Fontsource list: the list, the family's detail and the face
+        // files of the subsets the layer's text uses are fetched once from the (stub) hosts and
+        // kept; with no weight asked, the fetched nearest weight is written to the layer.
+        let other = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/Inter-500.ttf"
+        ))
+        .expect("test font");
+        let jsdelivr = "https://cdn.jsdelivr.net/fontsource/fonts/stub-sans@5.0.1";
+        *crate::font_catalog::tests::FONT_HOST.lock().unwrap() = Some(
+            [
+                (
+                    crate::fontsource::CATALOG_URL.to_string(),
+                    serde_json::to_vec(&json!([{ "id": "stub-sans", "family": "Stub Sans", "type": "google",
+                        "subsets": ["latin", "cyrillic"], "weights": [400], "styles": ["normal"],
+                        "defSubset": "latin", "category": "sans-serif", "license": "OFL-1.1" }]))
+                    .unwrap(),
+                ),
+                (
+                    "https://api.fontsource.org/v1/fonts/stub-sans".to_string(),
+                    serde_json::to_vec(&json!({ "id": "stub-sans", "family": "Stub Sans", "type": "google",
+                        "subsets": ["latin", "cyrillic"], "weights": [400], "styles": ["normal"],
+                        "defSubset": "latin", "npmVersion": "5.0.1", "license": { "type": "OFL-1.1", "url": "https://x" },
+                        "variants": { "400": { "normal": { "latin": {}, "cyrillic": {} } } },
+                        "unicodeRange": { "latin": "U+0000-00FF", "cyrillic": "U+0400-04FF" } }))
+                    .unwrap(),
+                ),
+                (format!("{jsdelivr}/latin-400-normal.ttf"), font.clone()),
+                (format!("{jsdelivr}/cyrillic-400-normal.ttf"), other.clone()),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let google = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "add_layer", "layerType": "text", "name": "Title",
+                  "properties": { "text": "\u{41f}\u{440}\u{438} Hi", "fontWeight": 700 } },
+                { "op": "set_font", "layers": ["Title"], "family": "stub sans" }
+            ] }),
+        )
+        .await;
+        assert!(google.ok, "{}", google.text);
+        let doc = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .unwrap()
+            .unwrap()
+            .document;
+        let title = doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Title")
+            .unwrap();
+        assert_eq!(
+            (
+                title.font_family.as_str(),
+                title.font_source.as_str(),
+                title.font_weight
+            ),
+            (
+                "Stub Sans",
+                "/api/fonts/fs-stub-sans--5.0.1--400-normal.ttf",
+                400.0
+            )
+        );
+        let other_sha = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&other));
+        assert!(
+            faces.join(format!("{other_sha}.ttf")).is_file(),
+            "the cyrillic subset is kept"
+        );
+        assert!(ws.dir.join("fonts/catalog.json").is_file());
+        assert!(ws.dir.join("fonts/details/stub-sans--5.0.1.json").is_file());
+        // Kept: the hosts are gone and the same face is set again; a name neither here nor in
+        // the catalog is refused, and a class word is named as one.
         *crate::font_catalog::tests::FONT_HOST.lock().unwrap() = None;
+        let again = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "set_font", "layers": ["Title"], "family": "Stub Sans" }] }),
+        )
+        .await;
+        assert!(again.ok, "{}", again.text);
+        for (name, said) in [
+            (
+                "Nofont",
+                "Font \u{201c}Nofont\u{201d} is unavailable. Connect to download it",
+            ),
+            ("condensed", "is a kind of font, not a family name"),
+        ] {
+            let refused = edit_call(
+                &svc,
+                json!({ "project": pid, "ops": [{ "op": "set_font", "layers": ["Title"], "family": name }] }),
+            )
+            .await;
+            assert!(
+                !refused.ok && refused.text.contains(said),
+                "{}",
+                refused.text
+            );
+        }
     }
 
     #[tokio::test]

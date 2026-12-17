@@ -125,8 +125,7 @@ async fn face_had(svc: &AgentService, family: &str, weight: Option<f64>) -> bool
     if here {
         return true;
     }
-    let Some(listed) = crate::font_catalog::family(svc.config().repo_root.as_deref(), family)
-    else {
+    let Ok(Some(listed)) = crate::font_catalog::find_family(svc, family).await else {
         return false;
     };
     let Some((weight, style)) =
@@ -134,11 +133,12 @@ async fn face_had(svc: &AgentService, family: &str, weight: Option<f64>) -> bool
     else {
         return false;
     };
-    crate::font_catalog::ensure_face(
+    crate::font_catalog::ensure_faces(
         &svc.config().data_dir,
         &listed,
         weight,
         &style,
+        "",
         crate::font_catalog::downloads_on(svc),
     )
     .await
