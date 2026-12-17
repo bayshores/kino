@@ -1915,6 +1915,19 @@ pub fn translate_operations(
                     }
                     continue;
                 }
+                // A group made with its ID (compose {footage} names it: shot-1) can be used by
+                // later operations of the same edit, as the original declares it.
+                "group_layers" | "create_mask" | "trace_image" => {
+                    if let Some(gid) = obj.get("groupId").and_then(Value::as_str) {
+                        let sid = obj
+                            .get("sceneId")
+                            .and_then(Value::as_str)
+                            .unwrap_or(default_scene_id)
+                            .to_string();
+                        let name = obj.get("name").and_then(Value::as_str).unwrap_or("Group");
+                        resolver.declare_layer(gid.to_string(), sid, name.to_string());
+                    }
+                }
                 "update_layer" => {
                     if let (Some(lid), Some(new_name)) = (
                         obj.get("layerId").and_then(Value::as_str),

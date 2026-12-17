@@ -1,6 +1,7 @@
 //! The plan of a whole edit from footage (compose {footage}), ported one to one from
 //! `engine/footage/plan.js` and the modules it reads: `cuts.js`, `moments.js`, `pace.js`,
-//! `lines.js`, `cards.js`, `treatments.js`, the shot layout of `layout.js`, and `refPace.js`;
+//! `lines.js`, `cards.js`, `treatments.js`, the shot layout and `frameShot` of `layout.js`, the
+//! crop of `burned.js`, and `refPace.js`;
 //! and the edit ops that build the plan (`ops.js`, [`footage_ops`]).
 //!
 //! Plain data in, plain data out: [`plan_edit`] takes the same measured-clip JSON the original
@@ -11,6 +12,7 @@
 // `!(x > 0.0)` is the original's own test and is true for NaN, which `x <= 0.0` is not.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+pub mod burned;
 pub mod cards;
 pub mod cuts;
 pub mod input;

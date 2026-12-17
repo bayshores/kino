@@ -5,7 +5,7 @@
 //! the scene compose {footage} built before. match_references runs on it afterward unless
 //! match:false.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use kino_blocks::footage_plan::cards::CARD_NAMES;
@@ -550,9 +550,10 @@ async fn footage_facts(
             match measured {
                 Ok(measured) => {
                     clip["samples"] = measured.get("samples").cloned().unwrap_or(Value::Null);
-                    // The saved subjects need the people scan's saliency, which this app does
-                    // not keep yet: the clip stays unmeasured for subjects.
-                    clip["subjectSamples"] = Value::Null;
+                    // The saved subjects (faces, people and where the eye goes) only when saliency
+                    // ran on the file; otherwise the clip stays unmeasured for subjects, never
+                    // "nothing stands out".
+                    clip["subjectSamples"] = saved_subjects(&file);
                     for key in ["events", "drawing", "rate"] {
                         clip[key] = measured.get(key).cloned().unwrap_or(Value::Null);
                     }
@@ -606,6 +607,13 @@ async fn footage_facts(
             }
         }
         clips.push(clip);
+    }
+    // The subjects marked on a clip's layers anywhere in the video (mark_subject) frame its shots.
+    let marks = marked_subjects(doc);
+    for clip in &mut clips {
+        if let Some(list) = clip["src"].as_str().and_then(|src| marks.get(src)) {
+            clip["subjects"] = Value::Array(list.clone());
+        }
     }
     for (i, sound) in sounds.iter().enumerate() {
         if !used[i] {
@@ -678,6 +686,70 @@ async fn footage_facts(
         voice,
         notes,
     })
+}
+
+/// `peopleCache.savedSubjects(file)` as compose reads it: the samples of the people scan saved
+/// beside the file (`<file>.subjects-v1`), only when saliency ran on it.
+fn saved_subjects(file: &std::path::Path) -> Value {
+    let mut path = file.as_os_str().to_owned();
+    path.push(".subjects-v1");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Value::Null;
+    };
+    let Ok(saved) = serde_json::from_str::<Value>(&text) else {
+        return Value::Null;
+    };
+    let valid = saved.get("version").and_then(Value::as_f64) == Some(1.0)
+        && saved.get("samples").is_some_and(Value::is_array);
+    if valid && saved.get("saliency") == Some(&Value::Bool(true)) {
+        saved["samples"].clone()
+    } else {
+        Value::Null
+    }
+}
+
+/// Moments closer than this are one marked moment (`SAME_MOMENT`).
+const SAME_MOMENT: f64 = 0.02;
+/// The most marked moments kept per file (`MAX_SUBJECT_BOXES`).
+const MAX_SUBJECT_BOXES: usize = 600;
+
+/// `markedSubjects(document)`: the subject boxes marked on each file's video layers, by src.
+fn marked_subjects(doc: &Document) -> HashMap<String, Vec<Value>> {
+    let mut marks: HashMap<String, Vec<Value>> = HashMap::new();
+    let at = |entry: &Value| entry.get("at").and_then(Value::as_f64).unwrap_or(f64::NAN);
+    for layer in doc.scenes.iter().flat_map(|scene| &scene.layers) {
+        let Some(set) = layer.extra.get("subjectBoxes") else {
+            continue;
+        };
+        if layer.layer_type != kino_schema::LayerType::Video
+            || set.get("src").and_then(Value::as_str) != Some(layer.src.as_str())
+        {
+            continue;
+        }
+        let list = marks.entry(layer.src.clone()).or_default();
+        for entry in set
+            .get("boxes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if !list
+                .iter()
+                .any(|kept| (at(kept) - at(entry)).abs() <= SAME_MOMENT)
+            {
+                list.push(entry.clone());
+            }
+        }
+    }
+    for list in marks.values_mut() {
+        list.sort_by(|a, b| {
+            at(a)
+                .partial_cmp(&at(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        list.truncate(MAX_SUBJECT_BOXES);
+    }
+    marks
 }
 
 // ---------------------------------------------------------------- the edit
@@ -872,10 +944,14 @@ fn ids_from_names(ops: &mut [Value], doc: &Document) {
         .iter()
         .flat_map(|s| std::iter::once(s.id.clone()).chain(s.layers.iter().map(|l| l.id.clone())))
         .collect();
-    for op in ops.iter_mut().filter(|op| op["op"] == "add_layer") {
+    for op in ops
+        .iter_mut()
+        .filter(|op| op["op"] == "add_layer" || op["op"] == "group_layers")
+    {
         let Some(name) = op["name"].as_str() else {
             continue;
         };
+        let group = op["op"] == "group_layers";
         let mut base = String::new();
         for c in name.to_lowercase().chars() {
             if c.is_ascii_alphanumeric() {
@@ -886,7 +962,12 @@ fn ids_from_names(ops: &mut [Value], doc: &Document) {
         }
         let base: String = base.trim_matches('-').chars().take(48).collect();
         let base = base.trim_end_matches('-').to_string();
-        if base.is_empty() || op["properties"].get("id").is_some() {
+        let given = if group {
+            op.get("groupId").is_some()
+        } else {
+            op["properties"].get("id").is_some()
+        };
+        if base.is_empty() || given {
             continue;
         }
         let Some(id) = (1..100)
@@ -902,6 +983,10 @@ fn ids_from_names(ops: &mut [Value], doc: &Document) {
             continue;
         };
         taken.insert(id.clone());
+        if group {
+            op["groupId"] = json!(id);
+            continue;
+        }
         if !op["properties"].is_object() {
             op["properties"] = json!({});
         }

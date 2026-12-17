@@ -1874,6 +1874,44 @@ mod tests {
             .document;
         assert_eq!(made_ids(&second), made);
         assert_eq!(second.scenes[0].layers.len(), first.scenes[0].layers.len());
+        // In a tall frame the wide clip is a card over its blurred copy, until the people scan
+        // saved beside the file (with saliency) says where the eye goes: then it fills the frame
+        // around it.
+        let shot_kind = |doc: &kino_schema::Document| {
+            let shot = doc.scenes[0].layers.iter().find(|l| l.id == "shot-1");
+            shot.map(|l| l.layer_type).expect("shot-1")
+        };
+        let tall = json!({ "project": pid, "ops": [{ "op": "compose", "footage": ["moving"], "format": "9:16" }] });
+        let card = Box::pin(edit_call(&svc, tall.clone())).await;
+        assert!(card.ok, "{}", card.text);
+        let store = svc.store();
+        let carded = store.get_project(&pid).await.expect("read").expect("saved");
+        let carded = carded.document;
+        // A card: shot-1 groups shot-1-clip over shot-1-blur.
+        assert_eq!(shot_kind(&carded), kino_schema::LayerType::Group);
+        let src = carded.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.id == "shot-1-clip");
+        let id = src
+            .and_then(|l| l.src.rsplit('/').next())
+            .expect("media id");
+        let samples: Vec<Value> = (0..16)
+            .map(|i| json!({ "t": f64::from(i) * 0.5, "faces": [], "subjects": [{ "box": [0.1, 0.3, 0.12, 0.3], "kind": "saliency" }] }))
+            .collect();
+        let sidecar = svc.media().sidecar_path(id, ".subjects-v1");
+        let scan = json!({ "version": 1, "saliency": true, "samples": samples });
+        std::fs::write(&sidecar, scan.to_string()).expect("people scan");
+        let filled = Box::pin(edit_call(&svc, tall)).await;
+        assert!(filled.ok, "{}", filled.text);
+        let filled = store.get_project(&pid).await.expect("read").expect("saved");
+        let filled = filled.document;
+        let shot = filled.scenes[0].layers.iter().find(|l| l.id == "shot-1");
+        let shot = shot.expect("shot-1");
+        assert!(
+            shot.layer_type == kino_schema::LayerType::Video && shot.width > 1080.0,
+            "{shot:?}"
+        );
     }
 
     #[cfg(unix)]

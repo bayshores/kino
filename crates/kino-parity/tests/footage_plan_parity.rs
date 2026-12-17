@@ -124,6 +124,25 @@ fn music(shape: bool) -> Value {
     song
 }
 
+/// A clip with a subject marked (mark_subject, in percent) across its length.
+fn marked(key: &str) -> Value {
+    let mut clip = camera(key, 10.0, 0.8, false);
+    clip["subjects"] = json!((0..10)
+        .map(|i| json!({"at": i as f64 + 0.5, "box": [30.0 + i as f64, 25, 12, 30]}))
+        .collect::<Vec<_>>());
+    clip
+}
+
+/// A clip with a saved people scan: no face, where the eye goes moving right.
+fn scanned(key: &str) -> Value {
+    let mut clip = camera(key, 8.0, 1.3, false);
+    clip["subjectSamples"] = json!((0..16)
+        .map(|i| json!({"t": i as f64 * 0.5, "faces": [],
+                        "subjects": [{"box": [0.1 + i as f64 * 0.02, 0.3, 0.12, 0.3], "kind": "saliency"}]}))
+        .collect::<Vec<_>>());
+    clip
+}
+
 fn frame() -> Value {
     json!({"width": 1920, "height": 1080})
 }
@@ -159,6 +178,10 @@ fn cases() -> Vec<Value> {
         // A song with a dense passage and footage of even brightness: a burst, at velocity pace.
         json!({"clips": (0..9).map(|i| camera(&format!("even{i}"), 10.0 + i as f64, 10.0 + i as f64 * 0.7, i % 2 == 0)).collect::<Vec<_>>(),
                "music": music(true), "frame": frame(), "treatment": "story", "seed": 11, "pace": "velocity", "duration": 45, "lines": false}),
+        // A tall frame: a clip with marked subjects, one with a people scan (where the eye goes),
+        // one with neither (a card over its blurred copy).
+        json!({"clips": [marked("mark"), scanned("scan"), camera("plain", 9.0, 0.5, false)],
+               "frame": {"width": 1080, "height": 1920}, "treatment": "story", "seed": 6}),
         // No usable moment: the original's error.
         json!({"clips": [], "frame": frame(), "treatment": "story"}),
     ]
@@ -359,6 +382,277 @@ fn footage_ops_match_the_original() {
     }
 }
 
+const FRAME_SCRIPT: &str = r#"
+import { createLayer } from "./engine/model.js";
+import { frameShot, cropPastMarks, markHoldsSalient, subjectsIn } from "./engine/footage/layout.js";
+import { cropPast, markSpan } from "./engine/footage/burned.js";
+let text = "";
+for await (const chunk of process.stdin) text += chunk;
+const input = JSON.parse(text);
+const scenes = input.shots.map((entry) => ({ ...entry.scene, layers: entry.scene.layers.map((layer) => createLayer(layer.type, layer)) }));
+const shots = input.shots.map((entry, index) => {
+  const scene = scenes[index];
+  const layer = scene.layers.find((item) => item.id === entry.layer);
+  try { return frameShot(scene, layer, { size: entry.size, samples: entry.samples ?? [], taken: new Set(entry.taken ?? []), marks: entry.marks ?? [], ...(entry.zoomMost ? { zoomMost: entry.zoomMost } : {}) }); }
+  catch (error) { return { error: error.message }; }
+});
+const crops = input.crops.map(([marks, frame, file, options]) => cropPast(marks, frame, file, options));
+const past = input.past.map(([box, marks, frame, size, aim, most]) => cropPastMarks(box, marks, frame, size, aim, most ?? undefined));
+const holds = input.holds.map(([mark, salient]) => markHoldsSalient(mark, salient));
+const seen = input.seen.map(([samples, from, to]) => subjectsIn(samples, from, to));
+const spans = input.spans.map((box) => markSpan(box));
+process.stdout.write(JSON.stringify({ scenes, shots, crops, past, holds, seen, spans }));
+"#;
+
+/// A scene of `width` x `height`, 10 s, with these layers (each made by the original's createLayer).
+fn frame_scene(width: f64, height: f64, layers: Vec<Value>) -> Value {
+    json!({"id": "s1", "width": width, "height": height, "duration": 10, "layers": layers})
+}
+
+fn video(id: &str, extra: Value) -> Value {
+    let mut layer = json!({"id": id, "name": format!("{id} clip"), "type": "video", "src": format!("/media/{id}.mp4"),
+                           "x": 100, "y": 80, "width": 640, "height": 360});
+    for (key, value) in extra.as_object().cloned().unwrap_or_default() {
+        layer[key] = value;
+    }
+    layer
+}
+
+fn face_samples(bx: [f64; 4]) -> Value {
+    json!(
+        (0..20)
+            .map(|i| json!({"t": i as f64 * 0.5, "faces": [bx]}))
+            .collect::<Vec<_>>()
+    )
+}
+
+#[test]
+fn frame_shot_and_burned_marks_match_the_original() {
+    use kino_blocks::footage_plan::burned::{SIDES, crop_past, mark_span};
+    use kino_blocks::footage_plan::layout::{
+        Rect, crop_past_marks, frame_shot, mark_holds_salient, subjects_seen,
+    };
+    let corner = json!([{"where": "top-left", "box": [0.02, 0.03, 0.15, 0.06]}]);
+    let middle = json!([{"where": "middle", "box": [0.48, 0.5, 0.1, 0.05]}]);
+    let fade = json!([
+        {"id": "a1", "type": "fade", "start": 0, "duration": 0.5, "from": {"opacity": 0, "x": 40}, "to": {"opacity": 1}},
+        {"id": "a2", "type": "move", "start": 1, "duration": 1, "from": {"x": 0}, "to": {"x": 200, "scaleX": 1.2}},
+    ]);
+    let mark = |boxes: Value| json!({"src": "/media/v.mp4", "boxes": boxes});
+    let saliency = json!((0..20).map(|i| json!({"t": i as f64 * 0.5, "faces": [], "subjects": [{"box": [0.3, 0.2, 0.3, 0.4], "kind": "saliency"}]})).collect::<Vec<_>>());
+    let shots = json!([
+        // Same shape, nothing measured: a plain fill.
+        {"scene": frame_scene(1920.0, 1080.0, vec![video("v", json!({}))]), "layer": "v", "size": {"width": 1920, "height": 1080}},
+        // A portrait file in a landscape scene: a card over its blurred copy, fades kept, moves left out.
+        {"scene": frame_scene(1920.0, 1080.0, vec![video("v", json!({"animations": fade, "radius": 12, "volume": 0.8}))]), "layer": "v",
+         "size": {"width": 1080, "height": 1920}, "taken": ["v-blur", "v-blur-2"]},
+        // A marked subject that fits the crop: a fill on the mark in a portrait scene.
+        {"scene": frame_scene(1080.0, 1920.0, vec![video("v", json!({"subjectBoxes": mark(json!([{"at": 2, "box": [40, 30, 10, 15]}]))}))]),
+         "layer": "v", "size": {"width": 1920, "height": 1080}},
+        // A mark inside a saliency box (a mouth in a face): widened to hold both.
+        {"scene": frame_scene(1080.0, 1920.0, vec![video("v", json!({"subjectBoxes": mark(json!([{"at": 2, "box": [40, 30, 5, 5]}]))}))]),
+         "layer": "v", "size": {"width": 1920, "height": 1080}, "samples": saliency},
+        // ... unless the mark names a part (a deliberate part crop).
+        {"scene": frame_scene(1080.0, 1920.0, vec![video("v", json!({"subjectBoxes": mark(json!([{"at": 2, "box": [40, 30, 5, 5], "part": "eyes"}]))}))]),
+         "layer": "v", "size": {"width": 1920, "height": 1080}, "samples": saliency},
+        // Saliency alone, no face, no mark.
+        {"scene": frame_scene(1080.0, 1920.0, vec![video("v", json!({}))]), "layer": "v", "size": {"width": 1920, "height": 1080}, "samples": saliency},
+        // A face, and a mark burned into the top-left corner: cropped past it.
+        {"scene": frame_scene(1920.0, 1080.0, vec![video("v", json!({}))]), "layer": "v", "size": {"width": 1920, "height": 1080},
+         "samples": face_samples([0.45, 0.35, 0.1, 0.2]), "marks": corner},
+        // A face near that corner: the crop would cut it, so it stays.
+        {"scene": frame_scene(1920.0, 1080.0, vec![video("v", json!({}))]), "layer": "v", "size": {"width": 1920, "height": 1080},
+         "samples": face_samples([0.0, 0.0, 0.2, 0.3]), "marks": corner},
+        // A mark mid-frame: no crop takes it out.
+        {"scene": frame_scene(1920.0, 1080.0, vec![video("v", json!({}))]), "layer": "v", "size": {"width": 1920, "height": 1080}, "marks": middle},
+        // A lower zoom limit.
+        {"scene": frame_scene(1920.0, 1080.0, vec![video("v", json!({}))]), "layer": "v", "size": {"width": 1920, "height": 1080},
+         "marks": corner, "zoomMost": 1.05},
+        // A trimmed layer: only the marks in the stretch it plays count.
+        {"scene": frame_scene(1080.0, 1920.0, vec![video("v", json!({"mediaStart": 2, "mediaDuration": 3, "mediaOffset": 4,
+             "subjectBoxes": mark(json!([{"at": 1, "box": [5, 5, 10, 10]}, {"at": 5, "box": [60, 50, 10, 15]}]))}))]),
+         "layer": "v", "size": {"width": 1920, "height": 1080}},
+        // The original's refusals.
+        {"scene": frame_scene(1920.0, 1080.0, vec![json!({"id": "t", "type": "text", "text": "Hi"})]), "layer": "t", "size": {"width": 10, "height": 10}},
+        {"scene": frame_scene(1920.0, 1080.0, vec![json!({"id": "i", "name": "", "type": "image", "src": "/media/i.png"})]), "layer": "i", "size": {"width": 10, "height": 10}},
+        {"scene": frame_scene(1920.0, 1080.0, vec![video("v", json!({"parentId": "g"}))]), "layer": "v", "size": {"width": 1920, "height": 1080}},
+        {"scene": frame_scene(1920.0, 1080.0, vec![video("v", json!({}))]), "layer": "v", "size": {"width": 0, "height": 1080}},
+        {"scene": frame_scene(1920.0, 1080.0, vec![video("vb", json!({"src": "/media/v.mp4", "blur": 30, "width": 2150, "height": 1210})), video("v", json!({}))]),
+         "layer": "v", "size": {"width": 1080, "height": 1920}},
+    ]);
+    let file = json!({"width": 1920, "height": 1080});
+    let crops = json!([
+        [corner, {"width": 1920, "height": 1080}, file, {}],
+        [corner, {"width": 1080, "height": 1920}, file, {}],
+        [corner, {"width": 1080, "height": 1920}, file, {"sides": ["left", "right"]}],
+        [[{"box": [0.02, 0.03, 0.15, 0.06]}, {"box": [0.8, 0.9, 0.15, 0.06]}, {"box": [0.1]}], {"width": 1920, "height": 1080}, file, {"center": [0.4, 0.6], "scale": 1.2}],
+        [middle, {"width": 1920, "height": 1080}, file, {}],
+        [[], {"width": 1920, "height": 1080}, file, {}],
+    ]);
+    let past = json!([
+        [{"x": 0, "y": 0, "width": 1920, "height": 1080}, corner, {"width": 1920, "height": 1080}, file, null, null],
+        [{"x": -200, "y": -100, "width": 2400, "height": 1350}, corner, {"width": 1920, "height": 1080}, file, [0.4, 0.3, 0.2, 0.3], 1.3],
+        [{"x": -800, "y": 0, "width": 1920, "height": 1080}, corner, {"width": 1080, "height": 1080}, file, null, null],
+    ]);
+    let holds = json!([
+        [[0.4, 0.3, 0.05, 0.05], [0.3, 0.2, 0.3, 0.4]],
+        [[0.25, 0.15, 0.4, 0.5], [0.3, 0.2, 0.3, 0.4]],
+        [[0.7, 0.7, 0.1, 0.1], [0.3, 0.2, 0.3, 0.4]],
+        [[0.2, 0.2, 0.2, 0.2], [0.3, 0.2, 0.3, 0.4]],
+    ]);
+    let seen = json!([
+        [[{"t": 1, "faces": [[0.1, 0.1, 0.1, 0.2], [0.5, 0.2, 0.2, 0.3], [0.9, 0.9, 0.01, 0.01]]}], 0.8, 1.2],
+        [saliency, 0, 1],
+        [[{"t": 5, "faces": [[0.1, 0.1, 0.1, 0.2]]}], 0, 1],
+    ]);
+    let spans = json!([[0.02, 0.03, 0.15, 0.06], [-0.001, 0.5, 0.2, 0.1]]);
+    let js = eval_node_json_with_stdin(
+        FRAME_SCRIPT,
+        &json!({"shots": shots, "crops": crops, "past": past, "holds": holds, "seen": seen, "spans": spans}),
+    )
+    .expect("node runs layout.js and burned.js");
+    let pair = |value: &Value| {
+        (
+            value["width"].as_f64().unwrap_or(0.0),
+            value["height"].as_f64().unwrap_or(0.0),
+        )
+    };
+    let mut kinds = Vec::new();
+    for (index, entry) in shots.as_array().unwrap().iter().enumerate() {
+        let scene = &js["scenes"][index];
+        let layer = scene["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|layer| layer["id"] == entry["layer"])
+            .unwrap();
+        let taken: std::collections::HashSet<String> = entry["taken"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|id| id.as_str().map(str::to_string))
+            .collect();
+        let marks = entry["marks"].as_array().cloned().unwrap_or_default();
+        let native = frame_shot(
+            scene,
+            layer,
+            Some(pair(&entry["size"])),
+            entry.get("samples").unwrap_or(&json!([])),
+            &taken,
+            &marks,
+            entry["zoomMost"].as_f64().unwrap_or(1.35),
+        )
+        .unwrap_or_else(|error| json!({"error": error}));
+        kinds.push(format!("{}:{}", native["kind"], native["on"]));
+        assert_json_approx_eq(
+            &native,
+            &js["shots"][index],
+            1e-9,
+            &format!("shot[{index}]"),
+        )
+        .unwrap();
+    }
+    for reached in [
+        "\"mark-salient\"",
+        "\"mark\"",
+        "\"face\"",
+        "\"salient\"",
+        "\"blur-fill\"",
+    ] {
+        assert!(
+            kinds.iter().any(|kind| kind.contains(reached)),
+            "the cases reach {reached}: {kinds:?}"
+        );
+    }
+    let outs: Vec<&Value> = js["shots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| &s["marks"])
+        .collect();
+    assert!(outs.iter().any(|m| m["out"] == true) && outs.iter().any(|m| m["kept"] == "face"));
+    for (index, case) in crops.as_array().unwrap().iter().enumerate() {
+        let options = &case[3];
+        let center = options["center"].as_array().map_or([0.5, 0.5], |c| {
+            [c[0].as_f64().unwrap(), c[1].as_f64().unwrap()]
+        });
+        let sides: Vec<&str> = options["sides"].as_array().map_or(SIDES.to_vec(), |s| {
+            s.iter().filter_map(Value::as_str).collect()
+        });
+        let native = crop_past(
+            case[0].as_array().unwrap(),
+            pair(&case[1]),
+            pair(&case[2]),
+            center,
+            options["scale"].as_f64().unwrap_or(0.0),
+            &sides,
+            1.0 / 24.0,
+        )
+        .map_or(Value::Null, |fit| fit.to_value());
+        assert_json_approx_eq(
+            &native,
+            &js["crops"][index],
+            1e-9,
+            &format!("crop[{index}]"),
+        )
+        .unwrap();
+    }
+    for (index, case) in past.as_array().unwrap().iter().enumerate() {
+        let bx = Rect {
+            x: case[0]["x"].as_f64().unwrap(),
+            y: case[0]["y"].as_f64().unwrap(),
+            width: case[0]["width"].as_f64().unwrap(),
+            height: case[0]["height"].as_f64().unwrap(),
+        };
+        let aim = case[4].as_array().map(|a| {
+            let at = |i: usize| a[i].as_f64().unwrap();
+            [at(0), at(1), at(2), at(3)]
+        });
+        let native = crop_past_marks(
+            bx,
+            case[1].as_array().unwrap(),
+            pair(&case[2]),
+            pair(&case[3]),
+            aim,
+            case[5].as_f64().unwrap_or(1.35),
+        )
+        .unwrap_or(Value::Null);
+        assert_json_approx_eq(&native, &js["past"][index], 1e-9, &format!("past[{index}]"))
+            .unwrap();
+    }
+    let four = |value: &Value| {
+        let at = |i: usize| value[i].as_f64().unwrap();
+        [at(0), at(1), at(2), at(3)]
+    };
+    for (index, case) in holds.as_array().unwrap().iter().enumerate() {
+        assert_eq!(
+            json!(mark_holds_salient(four(&case[0]), four(&case[1]))),
+            js["holds"][index],
+            "holds[{index}]"
+        );
+    }
+    for (index, case) in seen.as_array().unwrap().iter().enumerate() {
+        let got = subjects_seen(
+            &case[0],
+            case[1].as_f64().unwrap(),
+            case[2].as_f64().unwrap(),
+        );
+        let mut native = json!({"face": got.face, "salient": got.salient.map(|s| json!({"box": s.bx, "center": s.center}))});
+        if let Some(face_box) = got.face_box {
+            native["faceBox"] = json!(face_box);
+        }
+        assert_json_approx_eq(&native, &js["seen"][index], 1e-9, &format!("seen[{index}]"))
+            .unwrap();
+    }
+    for (index, case) in spans.as_array().unwrap().iter().enumerate() {
+        assert_eq!(
+            json!(mark_span(four(case))),
+            js["spans"][index],
+            "span[{index}]"
+        );
+    }
+}
+
 #[test]
 fn footage_plans_match_the_original() {
     let plans = cases();
@@ -390,6 +684,23 @@ fn footage_plans_match_the_original() {
     assert!(
         reached,
         "the cases reach a burst and cuts on footage impacts"
+    );
+    // In the tall frame, the marked and the scanned clips fill it; the plain one is a card.
+    let tall = &js["plans"][6]["shots"];
+    let kind_of = |clip: &str| {
+        let shots = tall.as_array().into_iter().flatten();
+        let kinds: Vec<&Value> = shots
+            .filter(|shot| shot["clip"] == clip)
+            .map(|shot| &shot["layout"]["kind"])
+            .collect();
+        kinds
+    };
+    assert!(
+        kind_of("mark").iter().chain(&kind_of("scan")).all(|k| *k == "fill")
+            && !kind_of("mark").is_empty()
+            && !kind_of("scan").is_empty()
+            && kind_of("plain").iter().all(|k| *k == "blur-fill"),
+        "{tall:#}"
     );
     for (index, case) in paces.iter().enumerate() {
         let beat = case[1].as_f64();
