@@ -129,6 +129,8 @@ jobs:
       - run: xvfb-run -a npm test
         env:
           TEST_SHARD: ${{ matrix.shard }}/8
+          # The old JavaScript dashboard's browser tests are left out: the native app replaced it.
+          KINO_TEST_SKIP: '^tests/dashboard.*-browser\.test\.mjs$'
           KINO_TEST_TIMES: ${{ runner.temp }}/test-times.json
           KINO_GOLDEN_FAILURES: ${{ runner.temp }}/golden-failures
           KINO_DASHBOARD_TIMEOUT_SHOTS: ${{ runner.temp }}/dashboard-shots
