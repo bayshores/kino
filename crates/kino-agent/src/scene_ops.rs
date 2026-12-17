@@ -28,6 +28,7 @@ use kino_store::{MediaLibrary, MediaRecord};
 use kino_text::{FontRegistry, FontStyle};
 use serde_json::{Value, json};
 
+use crate::deck_variant;
 use crate::doc_ops::DocExpansion;
 use crate::refs::{RefKind, RefResolver, closest, is_uuid_like};
 use crate::times::{TimeLookup, entrance_window, ids_in_document, resolve_at};
@@ -65,7 +66,7 @@ pub fn scene_op_help(op_type: &str) -> Option<&'static str> {
             "format {name, slots:{...}, aspect?, scene? or id?, seed?}: a whole video in a ready format: its frame, length, beats, pacing, look, transitions and music cues are set; slots fill it (text, lists, imported pictures, logo or name, music, brand). Copy that needs longer than a beat's planned length makes the video longer. It is a compose scene, so variants and compose {scene} change it after. library {topic:\"formats\", name} gives the slots and an example."
         }
         "variants" => {
-            "variants {scene, vary?:\"layout\"|\"timing\"|\"look\"|\"format\", count?, formats?}: new scenes beside a composed scene: layout tries other seeds (up to 5), timing the other feels (2), look the other looks (4), format composes it again in each of formats (default [\"9:16\", \"1:1\", \"4:5\"]). look {mode:\"variants\", scene} shows them side by side; pick_variant {scene} marks the one to keep."
+            "variants {scene, vary?:\"layout\"|\"timing\"|\"look\"|\"deck\"|\"format\", count?, formats?}: new scenes beside a composed scene: layout tries other seeds (up to 5), timing the other feels (2), look the other looks (4), deck the project's next decks (3: seed, transition, entrances, camera and texture cards; the note says which cards are left to build), format composes it again in each of formats (default [\"9:16\", \"1:1\", \"4:5\"]). look {mode:\"variants\", scene} shows them side by side; pick_variant {scene} marks the one to keep."
         }
         "apply_look" => {
             "apply_look {scene?, look}: composes a composed scene again in another look; on another scene it sets the background color."
@@ -83,7 +84,9 @@ const EXTRA_KEYS: [&str; 7] = ["at", "dur", "look", "brand", "feel", "role", "re
 /// The look of recipes made before kino saved one.
 const LEGACY_LOOK: &str = "crisp";
 const MAX_ASSERTIONS: usize = 100;
-const VARY_KINDS: [&str; 4] = ["layout", "timing", "look", "format"];
+const VARY_KINDS: [&str; 5] = ["timing", "layout", "look", "deck", "format"];
+/// The most deck variants one call makes.
+pub(crate) const MOST_DECKS: usize = 3;
 const USUAL_FORMATS: [&str; 3] = ["9:16", "1:1", "4:5"];
 
 type Made<T> = Result<T, BlocksError>;
@@ -486,10 +489,6 @@ fn prepare_compose(
 fn prepare_variants(op: &mut Object, doc: &Document) -> Result<(), Refused> {
     check_fields(op, "variants", &["sceneId", "count", "vary", "formats"])?;
     let vary = text(op, "vary").unwrap_or("layout").trim().to_lowercase();
-    if vary == "deck" {
-        let words = "variants {vary:\"deck\"} is not in this app yet. vary is one of layout, timing, look, format.";
-        return Err((words.into(), vec![]));
-    }
     if !VARY_KINDS.contains(&vary.as_str()) {
         let near = closest(&vary, &names_of(VARY_KINDS), 2);
         return Err((format!("vary is one of {}.", VARY_KINDS.join(", ")), near));
@@ -1582,8 +1581,14 @@ impl SceneBuilder<'_> {
             "type": "update_scene", "sceneId": source.id,
             "properties": { "variant": { "of": source.id, "set": set, "label": "Original", "vary": vary } },
         })];
+        // vary "deck": edit deals the project's next decks into the op (`decks`) before it is built.
+        let decks: &[Value] = match op.get("decks").and_then(Value::as_array) {
+            Some(decks) if vary == "deck" => decks,
+            _ => &[],
+        };
         let mut number = 2;
-        for (title, input) in changes {
+        for (index, (title, input)) in changes.into_iter().enumerate() {
+            let deck = decks.get(index);
             while taken.contains(&format!("{prefix}-v{number}")) {
                 number += 1;
             }
@@ -1605,24 +1610,66 @@ impl SceneBuilder<'_> {
             let brand_value = brand.and_then(|brand| serde_json::to_value(brand).ok());
             let media = |name: &str| self.media(name);
             let reduced = input.get("reduced") == Some(&json!(true));
-            let result = compose_scene(
-                &composition,
-                &ComposeOptions {
-                    fonts: self.fonts,
-                    media: &media,
-                    brand: brand_value.as_ref(),
-                    faces,
-                    logo: self.logo(brand)?,
-                    scene_id: &prefix,
-                    taken: taken.clone(),
-                    suffix: &suffix,
-                    renumber: true,
-                    reduced,
-                    own_roles: roles_of(&own),
-                },
-            )
-            .map_err(|error| refuse(format!("{title}: {error}")))?;
+            let logo = self.logo(brand)?;
+            let compose = |composition: &Object| {
+                compose_scene(
+                    composition,
+                    &ComposeOptions {
+                        fonts: self.fonts,
+                        media: &media,
+                        brand: brand_value.as_ref(),
+                        faces: faces.clone(),
+                        logo: logo.clone(),
+                        scene_id: &prefix,
+                        taken: taken.clone(),
+                        suffix: &suffix,
+                        renumber: true,
+                        reduced,
+                        own_roles: roles_of(&own),
+                    },
+                )
+            };
+            let built = match deck {
+                // A beat whose recipe does not offer the deck's entrance keeps its own.
+                Some(_) => deck_variant::compose_lenient(composition, compose),
+                None => compose(&composition),
+            };
+            let mut result = built.map_err(|error| refuse(format!("{title}: {error}")))?;
             taken.extend(ids_in(&result.layers));
+            if let Some(deck) = deck {
+                let frame = (result.style.frame.width, result.style.frame.height);
+                let base = format!("{prefix}-deck{suffix}");
+                let (added, finished) = deck_variant::deck_finish(
+                    &mut result.layers,
+                    deck,
+                    frame,
+                    result.duration,
+                    &base,
+                    &mut taken,
+                );
+                result.layers.extend(added);
+                let (_, mut shown) = deck_variant::deck_composition(&Object::new(), deck);
+                for tag in finished {
+                    if !shown.contains(&tag) {
+                        shown.push(tag);
+                    }
+                }
+                let names = deck_variant::card_names(deck);
+                let left: Vec<&String> =
+                    names.iter().filter(|name| !shown.contains(name)).collect();
+                let built = if shown.is_empty() {
+                    "its seed only".to_string()
+                } else {
+                    shown.join(", ")
+                };
+                let left = if left.is_empty() {
+                    String::new()
+                } else {
+                    let left: Vec<&str> = left.iter().map(|name| name.as_str()).collect();
+                    format!("; left to build: {}", left.join(", "))
+                };
+                notes.push(format!("{id}: deck {} built {built}{left}", deck["seed"]));
+            }
             if vary == "format" {
                 // The agent's own layers keep their place in proportion to the new frame.
                 let frame = result.style.frame;
@@ -1642,7 +1689,15 @@ impl SceneBuilder<'_> {
             scene.insert("assertions".into(), assertions(&id, result.assertions)?);
             scene.insert("id".into(), json!(id));
             scene.insert("name".into(), json!(name));
-            let variant = json!({ "of": source.id, "set": set, "label": title, "vary": vary });
+            let mut variant = json!({ "of": source.id, "set": set, "label": title, "vary": vary });
+            if let Some(deck) = deck {
+                let cards = deck["cards"].as_array().into_iter().flatten();
+                variant["deck"] = json!({
+                    "seed": deck["seed"], "reroll": deck["reroll"],
+                    "cards": cards.map(|card| card["tag"].clone()).collect::<Vec<_>>(),
+                    "setPiece": deck["setPiece"]["name"],
+                });
+            }
             scene.insert("variant".into(), variant);
             if let Some(drift) = &source.drift {
                 scene.insert("drift".into(), drift.clone());
@@ -1719,6 +1774,7 @@ impl SceneBuilder<'_> {
         }
         let most = match vary {
             "layout" => 5,
+            "deck" => MOST_DECKS,
             "timing" => FEELS.len() - 1,
             _ => LOOKS.len() - 1,
         };
@@ -1731,6 +1787,22 @@ impl SceneBuilder<'_> {
                 .ok_or_else(|| refuse(format!("count is 1 to {most} for vary {vary}.")))?,
         };
         Ok(match vary {
+            // Each variant is the composition made again with one of the project's next decks.
+            "deck" => {
+                let decks = op.get("decks").and_then(Value::as_array);
+                let decks: Vec<&Value> = decks.into_iter().flatten().take(count).collect();
+                if decks.is_empty() {
+                    let words = "vary \"deck\" needs the project's deck: notes {action:\"deck\"} deals one.";
+                    return Err(refuse(words));
+                }
+                decks
+                    .into_iter()
+                    .map(|deck| {
+                        let (input, _) = deck_variant::deck_composition(base, deck);
+                        (deck_variant::deck_label(deck), input)
+                    })
+                    .collect()
+            }
             "layout" => (1..=count)
                 .map(|index| {
                     let step = 7.0 * index as f64;

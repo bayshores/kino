@@ -20,6 +20,7 @@ mod critique;
 mod cutout_matte;
 mod cutout_op;
 mod cutout_outline;
+mod deck_variant;
 mod doc_ops;
 pub mod edit;
 mod footage_events;
@@ -1306,6 +1307,30 @@ mod tests {
         )
         .await;
         assert!(nested.text.contains("is a variant of"), "{}", nested.text);
+
+        // vary "deck": each variant is built with one of the project's next decks, which the
+        // variant keeps; the note says which cards it built.
+        let decked = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "variants", "scene": "s1", "vary": "deck", "count": 2 }] }),
+        )
+        .await;
+        assert!(decked.ok, "{}", decked.text);
+        assert!(decked.text.contains(" built "), "{}", decked.text);
+        let doc = svc.store().get_project(&pid).await.unwrap().unwrap();
+        let decks: Vec<Value> = doc
+            .document
+            .scenes
+            .iter()
+            .filter_map(|s| {
+                s.variant
+                    .as_ref()
+                    .filter(|v| v.vary == "deck" && v.of != s.id)
+            })
+            .filter_map(|v| v.deck.clone())
+            .collect();
+        assert_eq!(decks.len(), 2, "{}", decked.text);
+        assert_ne!(decks[0]["seed"], decks[1]["seed"]);
     }
 
     #[tokio::test]

@@ -430,6 +430,31 @@ pub(crate) async fn apply_agent_ops(
                 media.register_families(&mut fonts, picked_families(&working_doc, style_spec));
                 font_registry = Some(fonts);
             }
+            // variants {vary:"deck"} builds with the project's next decks, dealt here where the
+            // agent state and the recent decks are at hand.
+            let dealt;
+            let op = if op_type == "variants"
+                && op.get("vary").and_then(Value::as_str) == Some("deck")
+            {
+                let count = op
+                    .get("count")
+                    .and_then(Value::as_u64)
+                    .map_or(crate::scene_ops::MOST_DECKS, |n| {
+                        (n as usize).min(crate::scene_ops::MOST_DECKS)
+                    });
+                let recent = svc
+                    .agent_state()
+                    .recent_decks(&working_doc.id, crate::deck_variant::RECENT_PROJECTS)
+                    .await
+                    .unwrap_or_default();
+                let decks = crate::deck_variant::next_decks(&working_doc, state, &recent, count);
+                let mut with = op.clone();
+                with["decks"] = json!(decks);
+                dealt = with;
+                &dealt
+            } else {
+                op
+            };
             let expanded = match font_registry.as_ref().filter(|_| is_scene_op(op_type)) {
                 Some(fonts) => SceneBuilder {
                     doc: &working_doc,

@@ -76,12 +76,18 @@ pub struct Sheet {
     /// Must start on a measured cue.
     pub needs_cue: bool,
     pub needs: Vec<String>,
-    /// Listed with the moves that belong to music.
+    /// The deck may deal it as a set piece; false for a move only a cue motivates.
+    #[serde(default = "dealt")]
     pub deal: bool,
     /// Reads how a clip's file holds its drawings.
     pub reads_holds: bool,
     pub example: Value,
     pub setup: String,
+}
+
+// A move is dealt unless its sheet says "deal": false.
+fn dealt() -> bool {
+    true
 }
 
 impl Sheet {
