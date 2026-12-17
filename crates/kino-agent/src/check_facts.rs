@@ -5,16 +5,16 @@
 //! [`gather`] reads them once per call from what the native app already stores (media records,
 //! the agent state, the document, house memory). It never runs a new analysis and never writes.
 //! The project's saved references count when their record was measured (a scanned file), as the
-//! original counts only fingerprinted ones. A fact the native app does not store (spoken words,
-//! people, song bands, burned-in text, labeled reference moments) is left out, so the rules that
-//! need it stay quiet instead of guessing.
+//! original counts only fingerprinted ones; their labeled moments (`library inspire seen`) feed
+//! the type rules. A fact the native app does not store (spoken words, people, song bands,
+//! burned-in text) is left out, so the rules that need it stay quiet instead of guessing.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use kino_quality::{
     AskItem, CheckContext, DeckSpec, HouseMemoryEntry, HouseMoment, LengthSpec, MediaHolds,
-    MediaSize, SourceShotSpan, StyleContext, TECHNIQUES,
+    MediaSize, ReferenceSpec, SeenRefMoment, SourceShotSpan, StyleContext, TECHNIQUES,
 };
 use kino_render_gpu::shot_detect::{DetectedShot, HoldPattern};
 use kino_schema::{BoardShot, Document, LayerType, Scene};
@@ -54,6 +54,8 @@ pub struct CheckFacts {
     pub source_shots: BTreeMap<String, Vec<SourceShotSpan>>,
     /// The project's saved references that were measured, in save order (`savedRefIds`).
     pub saved_ref_ids: Vec<String>,
+    /// The saved references with moments the agent labeled (`seenRefs`: `library inspire seen`).
+    pub seen_refs: Vec<ReferenceSpec>,
     /// Other projects' house memory. Not serialized: only its stamps count in the fingerprint.
     #[serde(skip)]
     pub house: Vec<HouseMemoryRecord>,
@@ -119,6 +121,7 @@ impl CheckFacts {
         ctx.house = self.house.iter().filter_map(house_entry).collect();
         ctx.saved_ref_ids = self.saved_ref_ids.clone();
         ctx.saved_ref_count = self.saved_ref_ids.len();
+        ctx.seen_refs = self.seen_refs.clone();
     }
 }
 
@@ -165,7 +168,9 @@ pub fn gather(
     // One small record file per saved reference; an unmeasured one (a link this app did not
     // download, a file that did not scan) is not counted.
     let data_dir = &svc.config().data_dir;
-    facts.saved_ref_ids = crate::references::saved_refs(state)
+    let saved = crate::references::saved_refs(state);
+    facts.seen_refs = seen_refs(&saved);
+    facts.saved_ref_ids = saved
         .saved
         .into_iter()
         .filter(|id| {
@@ -174,6 +179,32 @@ pub fn gather(
         .collect();
     facts.house = svc.house().others(project_id, Some(&doc.name));
     facts
+}
+
+/// The saved references with labeled moments, in save order, as the original's
+/// `savedFingerprints({labeled})` lists an unmeasured one: its id and its `seen` labels.
+fn seen_refs(saved: &crate::references::SavedRefs) -> Vec<ReferenceSpec> {
+    saved
+        .saved
+        .iter()
+        .filter_map(|id| {
+            let labels = saved.seen.get(id).filter(|labels| !labels.is_empty())?;
+            let seen = labels
+                .iter()
+                .map(|label| SeenRefMoment {
+                    at: label.at,
+                    kinds: label.kinds.clone(),
+                    label: None,
+                    words: Some(label.words.clone()),
+                })
+                .collect();
+            Some(ReferenceSpec {
+                id: id.clone(),
+                seen,
+                ..ReferenceSpec::default()
+            })
+        })
+        .collect()
 }
 
 /// The longest shown scene: not a component, not a copy of another scene for another format.

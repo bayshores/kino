@@ -70,6 +70,87 @@ pub(crate) struct SavedRefs {
     pub takes: BTreeMap<String, String>,
     pub studied: Vec<String>,
     pub shown: BTreeMap<String, Vec<f64>>,
+    /// What the agent saw on screen at a reference's moments (`library inspire seen`), as the
+    /// original keeps it beside the saved list: `{at, kinds, words}` per reference, sorted by time.
+    pub seen: BTreeMap<String, Vec<SeenLabel>>,
+    /// Counts every change to the saved list or the labels (the original's `labelsRev`).
+    #[serde(rename = "labelsRev", skip_serializing_if = "is_zero")]
+    pub labels_rev: u64,
+    /// Each saved reference's moments to label ([`onscreen_moments`] of its record), kept when it
+    /// is saved or looked at so the order step reads no record file.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub moments: BTreeMap<String, Vec<f64>>,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+/// One labeled moment of a reference: its time, the on-screen kinds and the agent's words.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SeenLabel {
+    pub at: f64,
+    pub kinds: Vec<String>,
+    pub words: String,
+}
+
+/// Labels kept per reference; the oldest by time go first past it.
+pub(crate) const SEEN_KEPT: usize = 60;
+
+/// The moments an agent labels in a reference (the original's `onscreenMoments`): for each sixth
+/// of its length, the strip nearest that sixth's middle. Sorted; fewer than 6 when strips are
+/// shared; none without strips or a length.
+pub(crate) fn onscreen_moments(record: &RefRecord) -> Vec<f64> {
+    let strips: Vec<f64> = record
+        .strips
+        .iter()
+        .map(|strip| strip.at)
+        .filter(|at| at.is_finite())
+        .collect();
+    if strips.is_empty() || record.duration.is_nan() || record.duration <= 0.0 {
+        return Vec::new();
+    }
+    let mut picked: Vec<f64> = Vec::new();
+    for sixth in 0..6 {
+        let middle = record.duration * (2 * sixth + 1) as f64 / 12.0;
+        let nearest = strips.iter().copied().reduce(|best, at| {
+            if (at - middle).abs() < (best - middle).abs() {
+                at
+            } else {
+                best
+            }
+        });
+        if let Some(at) = nearest
+            && !picked.contains(&at)
+        {
+            picked.push(at);
+        }
+    }
+    picked.sort_by(f64::total_cmp);
+    picked
+}
+
+/// A reference's moments not labeled yet, in order (the original's seenStatus `left`).
+pub(crate) fn moments_left(saved: &SavedRefs, id: &str) -> Vec<f64> {
+    let labels = saved.seen.get(id).map(Vec::as_slice).unwrap_or_default();
+    saved
+        .moments
+        .get(id)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|at| !labels.iter().any(|label| (label.at - at).abs() < 0.001))
+        .collect()
+}
+
+/// Keeps a saved reference's moments for the order step (none: forgotten).
+pub(crate) fn keep_moments(saved: &mut SavedRefs, id: &str, record: &RefRecord) {
+    let moments = onscreen_moments(record);
+    if moments.is_empty() {
+        saved.moments.remove(id);
+    } else {
+        saved.moments.insert(id.to_string(), moments);
+    }
 }
 
 pub(crate) fn saved_refs(state: &AgentState) -> SavedRefs {
@@ -130,7 +211,7 @@ pub fn studied_refs(data_dir: &Path, state: &AgentState, limit: usize) -> Vec<St
         .collect()
 }
 
-fn put_saved(state: &mut AgentState, saved: &SavedRefs) {
+pub(crate) fn put_saved(state: &mut AgentState, saved: &SavedRefs) {
     if let Ok(value) = serde_json::to_value(saved) {
         state.extra.insert(STATE_KEY.to_string(), value);
     }
@@ -280,7 +361,7 @@ pub(crate) fn read_record(data_dir: &Path, id: &str) -> Option<RefRecord> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
-fn write_record(data_dir: &Path, record: &RefRecord) -> Result<(), AgentError> {
+pub(crate) fn write_record(data_dir: &Path, record: &RefRecord) -> Result<(), AgentError> {
     let dir = records_dir(data_dir);
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}.json", safe_name(&record.id)));
@@ -316,7 +397,7 @@ fn prune_records(data_dir: &Path, keep: usize) {
     }
 }
 
-fn strips_ready(record: &RefRecord) -> bool {
+pub(crate) fn strips_ready(record: &RefRecord) -> bool {
     !record.strips.is_empty()
         && record
             .strips
@@ -354,7 +435,7 @@ pub(crate) fn file_ref_id(path: &Path) -> std::io::Result<String> {
     Ok(format!("file:{}", &hex[..16]))
 }
 
-fn local_path(raw: &str) -> Option<PathBuf> {
+pub(crate) fn local_path(raw: &str) -> Option<PathBuf> {
     let expanded = match raw.strip_prefix("~/") {
         Some(rest) => dirs_home()?.join(rest),
         None => PathBuf::from(raw),
@@ -565,7 +646,7 @@ fn strip_command(file: &Path, at: f64, out: &Path) -> Command {
 }
 
 /// Measures a local video and makes its strips, one ffmpeg run after another. Blocking.
-fn measure_file(data_dir: &Path, id: &str, path: &Path) -> RefRecord {
+pub(crate) fn measure_file(data_dir: &Path, id: &str, path: &Path) -> RefRecord {
     let title = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -705,6 +786,8 @@ pub(crate) async fn handle_save(
         saved.saved.retain(|one| *one != id);
         saved.takes.remove(&id);
         saved.keys.retain(|_, one| *one != id);
+        saved.moments.remove(&id);
+        saved.labels_rev += 1;
         let count = saved.saved.len();
         svc.agent_state()
             .update(&project_id, |draft| put_saved(draft, &saved))
@@ -775,6 +858,8 @@ pub(crate) async fn handle_save(
     if let Some(key) = &key {
         saved.keys.insert(key.clone(), id.clone());
     }
+    keep_moments(&mut saved, &id, &record);
+    saved.labels_rev += 1;
     let count = saved.saved.len();
     svc.agent_state()
         .update(&project_id, |draft| put_saved(draft, &saved))
@@ -813,7 +898,7 @@ pub(crate) async fn handle_save(
     Ok(answer)
 }
 
-fn no_strips_line(record: &RefRecord) -> String {
+pub(crate) fn no_strips_line(record: &RefRecord) -> String {
     let why = record
         .no_strips
         .as_deref()
@@ -1061,16 +1146,38 @@ pub(crate) async fn look_reference(
         let drop = seen.len() - 60;
         seen.drain(0..drop);
     }
+    if saved.saved.contains(&id) {
+        keep_moments(&mut saved, &id, &record);
+    }
     svc.agent_state()
         .update(project_id, |draft| put_saved(draft, &saved))
         .await?;
-    Ok(ToolResponse::ok(
+    let answer = ToolResponse::ok(
         json!({ "mode": "reference", "rev": rev, "ref": id, "strips": times, "path": path }),
         format!(
             "reference {id} strips ({where_words}): {}. Each row: 6 frames 1/12 s apart from 0.25 s before the moment, 240 px wide.{take}\n{REFERENCE_LOOKUP}",
             rows.join(" · ")
         ),
-    ))
+    );
+    // The next label: the first open moment, labeled now when this look showed it, else looked at.
+    Ok(match moments_left(&saved, &id).first() {
+        Some(&open) => {
+            let call = if times.iter().any(|at| (at - open).abs() < 0.01) {
+                json!({ "tool": "library", "input": { "topic": "inspire", "name": format!("seen {id} @{open} <kinds>: <what you see>") } })
+            } else {
+                json!({ "tool": "look", "input": { "mode": "reference", "ref": id, "t": open } })
+            };
+            with_call(answer, call)
+        }
+        None => answer,
+    })
+}
+
+/// An answer's next call, as text and as `data.nextCall`.
+pub(crate) fn with_call(mut answer: ToolResponse, call: Value) -> ToolResponse {
+    let text = call_text(call["tool"].as_str().unwrap_or(""), call["input"].clone());
+    answer.data["nextCall"] = call;
+    answer.with_next(text)
 }
 
 /// What `look versus` needs to draw one revision beside the saved references.

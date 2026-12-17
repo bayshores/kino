@@ -394,6 +394,13 @@ pub async fn handle_inspire(
     {
         return Box::pin(crate::references::handle_save(svc, caller, input, name)).await;
     }
+    // The other verbs (inspire_verbs.rs): seen, measure, cancel, forget, use, no.
+    if let Some((verb, rest)) = target.and_then(crate::inspire_verbs::verb_of) {
+        return Box::pin(crate::inspire_verbs::handle_verb(
+            svc, caller, input, &verb, &rest,
+        ))
+        .await;
+    }
     let cached = list_cached_refs(data_dir);
 
     // Listing cached references when no query/target is provided.

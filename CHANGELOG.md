@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native `library {topic:"inspire"}` answers `seen` (labels a saved reference's moment after a look showed it, stored as the original stores it, read by check's type rules, `look reference` and the order's label step), `measure` (scans a video on this Mac again), `cancel`, and refuses `forget`, `use` and `no` with the reason; before, these names fell through to a reference lookup.
 - Native `check` flags a text in one of kino's own fonts (the treatment and kind pairs, the looks' fonts, Noto Serif) once the project has a measured saved reference, unless a style line at a saved reference's moment, the person's own style fonts or their words (not after a "no") chose it, with the original's message and fix; before, `default_font` read only the common default fonts and matched names inside other words.
 - Native `notes {action:"answer"}` records the person's chat reply to a stop, an approval or the treatment pick as the original does, so the edit it held goes on; `withdraw`, `plan_done {step}` and `release` work too, and `judge {videos}`, `publish`, `deck` and `helper` say why this app cannot do them yet.
 - Mac app: a panic on any thread leaves a crash log in the data folder's `logs` (newest 10 kept), and the next launch offers Show log; Settings, Agents adds Cursor and VS Code install links and a Claude Desktop config block to copy.

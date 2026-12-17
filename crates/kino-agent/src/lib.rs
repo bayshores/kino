@@ -39,6 +39,7 @@ mod heroes;
 pub mod history;
 pub mod inspect;
 pub mod inspire;
+mod inspire_verbs;
 pub mod kit_ops;
 pub mod layout_ops;
 pub mod library;
@@ -5588,6 +5589,69 @@ done
                 "1 text layer (\"Title\") uses Syne from kino's own fonts; no reference or your words chose it."
             ]
         );
+
+        // `seen` labels a moment a look showed; a type label's words fill the fix's font search.
+        let id = "file:0123456789abcdef";
+        let strips: Vec<Value> = [1.0, 3.0, 5.0, 7.0, 9.0, 11.0]
+            .iter()
+            .map(|at| json!({ "at": at, "kinds": [], "file": "" }))
+            .collect();
+        let measured = json!({ "id": id, "title": "Opener", "channel": "local file", "duration": 12.0, "strips": strips });
+        let file = records.join("file-0123456789abcdef.json");
+        std::fs::write(file, measured.to_string()).expect("record");
+        svc.agent_state()
+            .update(&pid, |state| {
+                let refs = json!({ "saved": ["r1", id], "shown": { id: [3.0] } });
+                state.extra.insert("references".into(), refs);
+            })
+            .await
+            .expect("shown strips");
+        let seen = |name: &str| {
+            let input = json!({ "project": pid, "topic": "inspire", "name": name });
+            svc.call(ToolVerb::Library, input, CallerContext::for_channel("test"))
+        };
+        let unseen = seen("seen file:0123456789abcdef @1 type: big").await;
+        let unseen = unseen.expect("refusal");
+        assert!(!unseen.ok);
+        assert!(
+            unseen.text.contains("you have not looked at 1 s yet"),
+            "{}",
+            unseen.text
+        );
+        assert_eq!(unseen.data["nextCall"]["input"]["t"], 1.0);
+        let wrong = seen("seen file:0123456789abcdef @3 typo: big").await;
+        let wrong = wrong.unwrap_err().to_string();
+        assert!(wrong.contains("kinds are type, overlay"), "{wrong}");
+        let words = "Heavy condensed sans in white caps over the road";
+        let labeled = seen(&format!("seen {id} @3s, type + made: {words}")).await;
+        let labeled = labeled.expect("seen");
+        assert_eq!(
+            labeled.text,
+            format!("seen {id}: 1 of 6 moments labeled (type 1, made 1).")
+        );
+        assert_eq!(labeled.data["nextCall"]["input"]["t"], 1.0);
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(
+            state.extra["references"]["seen"][id],
+            json!([{ "at": 3.0, "kinds": ["type", "made"], "words": words }])
+        );
+        assert_eq!(state.extra["references"]["labelsRev"], 1);
+        // Check reads the label as the type rules' seenRefs (the fonts search words, the like moment).
+        let entry = svc.store().get_project_readonly(&pid).await;
+        let entry = entry.expect("read").expect("project");
+        let facts = crate::check_facts::gather(&svc, &pid, &entry.document, &state, None);
+        let moment = kino_quality::SeenRefMoment {
+            at: 3.0,
+            kinds: vec!["type".into(), "made".into()],
+            label: None,
+            words: Some(words.into()),
+        };
+        let expected = kino_quality::ReferenceSpec {
+            id: id.into(),
+            seen: vec![moment],
+            ..Default::default()
+        };
+        assert_eq!(facts.seen_refs, [expected]);
     }
 
     #[tokio::test]

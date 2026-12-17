@@ -6,8 +6,8 @@
 //! the board (`board_needed`), and so do its draft renders. The person's own calls pass.
 //!
 //! After the references: 5 treatments, their pick (treatments.rs) and the signature and spine
-//! the pick drafts. Not ported yet: the compare and label parts (no reference searches or seen
-//! labels are kept), the song in a search and in the drafted payoff, the sketch round's app
+//! the pick drafts. The label part reads the moments and `seen` labels kept beside the saved list
+//! (references.rs). Not ported yet: the song in a search and in the drafted payoff, the sketch round's app
 //! branches and the project's own picture as a words-only signature's source.
 //! Plain functions over the document and the agent state; no file is read or written here.
 
@@ -41,6 +41,8 @@ pub(crate) struct Step {
     pub input: Value,
     pub alt: Option<Value>,
     pub refs: Vec<String>,
+    /// The label step's moments still to label, per reference (the original's `left`).
+    pub left: Vec<(String, Vec<f64>)>,
 }
 
 impl Step {
@@ -51,6 +53,7 @@ impl Step {
             input,
             alt: None,
             refs: Vec::new(),
+            left: Vec::new(),
         }
     }
 
@@ -925,7 +928,69 @@ fn reference_parts(state: &AgentState) -> Vec<Step> {
         step.refs = still.clone();
         open.push(step);
     }
+    open.extend(label_part(&refs));
     open
+}
+
+/// Then label what each of the first 2 studied references shows on screen (`seen`, its moments
+/// each): look at the first open moment first (seen refuses a moment that was not shown).
+fn label_part(refs: &crate::references::SavedRefs) -> Option<Step> {
+    let wanted: Vec<&String> = refs
+        .saved
+        .iter()
+        .filter(|id| refs.studied.contains(id))
+        .take(REFERENCES_WANTED)
+        .collect();
+    let left: Vec<(String, Vec<f64>)> = wanted
+        .iter()
+        .map(|id| ((*id).clone(), crate::references::moments_left(refs, id)))
+        .filter(|(_, left)| !left.is_empty())
+        .collect();
+    let (first, open) = left.first().map(|(id, at)| (id.clone(), at[0]))?;
+    // Labels done of all, and the moments each reference has ("6 + 4 moments" when they differ).
+    let counts: Vec<(usize, usize)> = wanted
+        .iter()
+        .filter_map(|id| {
+            let of = refs.moments.get(*id).map_or(0, Vec::len);
+            (of > 0).then(|| (of, of - crate::references::moments_left(refs, id).len()))
+        })
+        .collect();
+    let total: usize = counts.iter().map(|(of, _)| of).sum();
+    let done: usize = counts.iter().map(|(_, labeled)| labeled).sum();
+    let sizes: BTreeSet<usize> = counts.iter().map(|(of, _)| *of).collect();
+    let amount = match sizes.iter().next() {
+        _ if total == 0 => String::new(),
+        Some(&per) if sizes.len() == 1 => format!(
+            ": labels {done} of {total}, {per} moment{} for {}",
+            if per == 1 { "" } else { "s" },
+            if counts.len() > 1 {
+                format!("each of {} references", counts.len())
+            } else {
+                "the reference".to_string()
+            }
+        ),
+        _ => format!(
+            ": labels {done} of {total}, {} moments in {} references",
+            counts
+                .iter()
+                .map(|(of, _)| of.to_string())
+                .collect::<Vec<_>>()
+                .join(" + "),
+            counts.len()
+        ),
+    };
+    let more = if left.len() > 1 {
+        format!(" +{}", left.len() - 1)
+    } else {
+        String::new()
+    };
+    let mut step = Step::new(
+        format!("label {first}{more} on screen (seen){amount}"),
+        "look",
+        json!({ "mode": "reference", "ref": first, "t": open }),
+    );
+    step.left = left;
+    Some(step)
 }
 
 /// Every part of the order still open, in order. With `ask`, the person's message comes first
@@ -1097,6 +1162,25 @@ pub(crate) fn refuse_out_of_order(
             calls.join(", ")
         )
     };
+    // The label step names every moment still open, with one ready seen call.
+    let label = match order.left.first() {
+        Some((first, at)) => {
+            let moments: Vec<String> = order
+                .left
+                .iter()
+                .map(|(id, at)| {
+                    let times: Vec<String> = at.iter().map(f64::to_string).collect();
+                    format!("{id} at {}", times.join(", "))
+                })
+                .collect();
+            format!(
+                " Moments still to label: {}. Each: look {{mode:\"reference\", ref, t}} shows it, then library {{topic:\"inspire\", name:\"seen {first} @{} <kinds>: <what you see>\"}}.",
+                moments.join("; "),
+                at[0]
+            )
+        }
+        None => String::new(),
+    };
     Some(refusal(
         "order_needed",
         format!(
@@ -1104,7 +1188,7 @@ pub(crate) fn refuse_out_of_order(
             order.step
         ),
         format!(
-            "Send the call below, then build.{also}{study} Importing media, set_brand, notes, library, look and inspect work now. A deliberate skip the person sees: {skip}."
+            "Send the call below, then build.{also}{study}{label} Importing media, set_brand, notes, library, look and inspect work now. A deliberate skip the person sees: {skip}."
         ),
         order,
     ))
@@ -1292,6 +1376,22 @@ mod tests {
         assert_eq!(steps.len(), 2);
         assert_eq!(steps[0].step, "study r1 (look)");
         assert_eq!(steps[0].refs, vec!["r1"]);
+        // A studied reference's moments are labeled next, the first open one looked at first.
+        state.extra.insert(
+            "references".into(),
+            json!({ "saved": ["r1", "r2"], "studied": ["r2"], "moments": { "r2": [1.0, 3.0, 5.0] },
+                "seen": { "r2": [{ "at": 1.0, "kinds": ["type"], "words": "big caps" }] } }),
+        );
+        let steps = order_steps(&state, &doc, false);
+        assert_eq!(
+            steps[1].step,
+            "label r2 on screen (seen): labels 1 of 3, 3 moments for the reference"
+        );
+        assert_eq!(
+            steps[1].input,
+            json!({ "mode": "reference", "ref": "r2", "t": 3.0 })
+        );
+        assert_eq!(steps[1].left, vec![("r2".to_string(), vec![3.0, 5.0])]);
         // Under 5 s, or without a saved brief, nothing is ordered.
         let (short_state, short) = briefed(4.0);
         assert!(order_steps(&short_state, &short, true).is_empty());
