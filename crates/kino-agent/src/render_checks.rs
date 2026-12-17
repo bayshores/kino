@@ -32,13 +32,18 @@ fn expected_codec(format: ExportOutputFormat) -> Option<&'static str> {
     })
 }
 
-/// Checks `artifact`'s file. `has_audio`: the render mixed a sound track into it. `None` for
-/// formats this does not probe.
+/// Checks `artifact`'s file. `has_audio`: the render mixed a sound track into it. `loudness`: the
+/// mix's leveling facts (`targetLufs`, `heldBy`), whose target the file's loudness is checked
+/// against. `None` for formats this does not probe.
 pub fn check_render_file(
     artifact: &ExportArtifact,
     has_audio: bool,
-    target_lufs: Option<f64>,
+    loudness: Option<&Value>,
 ) -> Option<Value> {
+    let target_lufs = loudness.and_then(|l| l["targetLufs"].as_f64());
+    let held_by = loudness
+        .and_then(|l| l["heldBy"].as_str())
+        .filter(|w| !w.is_empty());
     let codec = expected_codec(artifact.format)?;
     let path = &artifact.output_path;
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -158,7 +163,7 @@ pub fn check_render_file(
             ),
         );
         if probe.has_audio {
-            sound_levels(path, &mut checks, &mut facts, target_lufs);
+            sound_levels(path, &mut checks, &mut facts, target_lufs, held_by);
         }
     }
     Some(finish(checks, facts))
@@ -172,6 +177,7 @@ fn sound_levels(
     checks: &mut Map<String, Value>,
     facts: &mut Value,
     target_lufs: Option<f64>,
+    held_by: Option<&str>,
 ) {
     let report = kino_audio::decode_file(path, Some(48_000))
         .map_err(|e| e.to_string())
@@ -226,8 +232,13 @@ fn sound_levels(
                 json!(format!("{target} LUFS within {LOUDNESS_MISS_LU} LU")),
                 json!(lufs),
                 missed.then(|| {
+                    let why = held_by.map_or(String::new(), |words| {
+                        format!(
+                            " The gain held so the limiter takes at most 6 dB off the mix outside brief peaks (it would pump past that): {words}."
+                        )
+                    });
                     format!(
-                        "The sound is {lufs} LUFS, {} LU {} than the {target} LUFS target.",
+                        "The sound is {lufs} LUFS, {} LU {} than the {target} LUFS target.{why}",
                         off.abs(),
                         if off > 0.0 { "louder" } else { "quieter" }
                     )

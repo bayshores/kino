@@ -130,6 +130,111 @@ fn parse_format(input: &Value) -> Result<(ExportOutputFormat, &'static str), Age
     }
 }
 
+/// The shutter and dither a render draws with (`render-quality.mjs` normalizeRenderQuality and
+/// `export-batches.mjs` sceneOptions): `motionBlur` (0 to 1 of a frame, beside quality or in
+/// options) or `options.shutterAngle` (degrees), `options.motionSamples` and `dither`. A final
+/// draws at motionBlur 0.5 with dither; a draft at 0 without; the scene's own shutter angle
+/// replaces either default; preview:"fast" never blurs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FrameQuality {
+    pub motion_blur: f64,
+    pub motion_samples: Option<u32>,
+    pub dither: bool,
+}
+
+const MAX_MOTION_SAMPLES: u64 = 16;
+
+pub(crate) fn frame_quality(
+    input: &Value,
+    final_quality: bool,
+    preview_fast: bool,
+    project_shutter: Option<f64>,
+) -> Result<FrameQuality, AgentError> {
+    let options = input.get("options").filter(|o| o.is_object());
+    let field = |key: &str| {
+        input
+            .get(key)
+            .filter(|v| !v.is_null())
+            .or_else(|| options.and_then(|o| o.get(key)).filter(|v| !v.is_null()))
+    };
+    let bad = |words: &str| AgentError::InvalidInput(words.to_string());
+    let motion_blur = match field("motionBlur") {
+        None => None,
+        Some(value) => {
+            let blur = value
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| bad("Motion blur must be a finite number between 0 and 1."))?;
+            if !(0.0..=1.0).contains(&blur) {
+                return Err(bad("Motion blur must be between 0 and 1."));
+            }
+            Some(blur)
+        }
+    };
+    let from_angle = match field("shutterAngle") {
+        None => None,
+        Some(value) => {
+            let angle = value
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| bad("Shutter angle must be a number of degrees from 0 to 360."))?;
+            if !(0.0..=360.0).contains(&angle) {
+                return Err(bad(
+                    "Shutter angle must be from 0 to 360 degrees (180 is the film look).",
+                ));
+            }
+            if let Some(blur) = motion_blur
+                && (angle / 360.0 - blur).abs() > 1e-9
+            {
+                return Err(AgentError::InvalidInput(format!(
+                    "Give shutterAngle or motionBlur, not both: shutterAngle {angle} is motionBlur {}.",
+                    (angle / 360.0 * 10_000.0).round() / 10_000.0
+                )));
+            }
+            Some(angle / 360.0)
+        }
+    };
+    let motion_samples = match field("motionSamples") {
+        None => None,
+        Some(value) => {
+            let samples = value
+                .as_u64()
+                .filter(|_| value.as_f64().is_some_and(|f| f.fract() == 0.0))
+                .ok_or_else(|| {
+                    AgentError::InvalidInput(format!(
+                        "Motion samples must be a whole number from 2 to {MAX_MOTION_SAMPLES}."
+                    ))
+                })?;
+            if !(2..=MAX_MOTION_SAMPLES).contains(&samples) {
+                return Err(AgentError::InvalidInput(format!(
+                    "Motion samples must be from 2 to {MAX_MOTION_SAMPLES}."
+                )));
+            }
+            Some(samples as u32)
+        }
+    };
+    let dither = match field("dither") {
+        None => final_quality,
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| bad("Dither must be a boolean."))?,
+    };
+    let default_blur = if final_quality { 0.5 } else { 0.0 };
+    let motion_blur = if preview_fast {
+        0.0
+    } else {
+        motion_blur
+            .or(from_angle)
+            .or(project_shutter.map(|deg| deg.clamp(0.0, 360.0) / 360.0))
+            .unwrap_or(default_blur)
+    };
+    Ok(FrameQuality {
+        motion_blur,
+        motion_samples,
+        dither: dither && !preview_fast,
+    })
+}
+
 /// Dispatch `render` verb actions (`queue`, `status`, `wait`, `cancel`, `list`).
 pub async fn handle_render(
     svc: &AgentService,
@@ -415,6 +520,12 @@ async fn action_queue(
         });
 
     let loudness_choice = crate::loudness::choice_of(input).map_err(AgentError::InvalidInput)?;
+    let frame_quality = frame_quality(
+        input,
+        quality_tier == RenderQualityTier::Final,
+        preview_fast,
+        scene.shutter_angle.or(doc.shutter_angle),
+    )?;
     let seg_cache_dir = svc.config().data_dir.join("cache").join("segments");
     let _ = SegmentCache::new(&seg_cache_dir, 512 * 1024 * 1024);
 
@@ -422,6 +533,9 @@ async fn action_queue(
     options.format = format;
     options.preview_fast = preview_fast;
     options.render_quality = quality_tier;
+    options.motion_blur = Some(frame_quality.motion_blur);
+    options.motion_samples = frame_quality.motion_samples;
+    options.dither = frame_quality.dither;
     options.width = input.get("width").and_then(Value::as_u64).map(|v| v as u32);
     options.height = input
         .get("height")
@@ -615,6 +729,8 @@ async fn action_queue(
     let job_id_bg = job_id.clone();
     let project_id_bg = project_id.clone();
     let quality_owned = quality_str.to_string();
+    let lottie_quality = matches!(format, ExportOutputFormat::Lottie)
+        && (frame_quality.motion_blur > 0.0 || frame_quality.dither);
     let scene_clone = scene.clone();
 
     let wait_now = input.get("wait").and_then(Value::as_bool).unwrap_or(false);
@@ -651,9 +767,8 @@ async fn action_queue(
             }
             let has_audio = job.options.audio.is_some();
             let artifact = execute_export_job(&job, &media)?;
-            let target = loudness.as_ref().and_then(|l| l["targetLufs"].as_f64());
             let mut validation =
-                crate::render_checks::check_render_file(&artifact, has_audio, target);
+                crate::render_checks::check_render_file(&artifact, has_audio, loudness.as_ref());
             if let (Some(v), Some(l)) = (validation.as_mut(), loudness) {
                 v["facts"]["loudness"] = l;
             }
@@ -667,6 +782,12 @@ async fn action_queue(
         let finished_ms = Utc::now().timestamp_millis().max(0) as u64;
         match result {
             Ok((mut artifact, validation)) => {
+                if lottie_quality {
+                    artifact.warnings.push(
+                        "Lottie keeps editable vector animation; motion blur and dither apply to raster formats only."
+                            .to_string(),
+                    );
+                }
                 if let Some((path, text)) = credits_txt {
                     match write_private(&path, &text) {
                         Ok(()) => artifact.sidecars.push(path),
@@ -865,9 +986,23 @@ fn execute_export_job(
         fonts: Some(&fonts),
         lottie_images: HashMap::new(),
     };
+    // Motion blur off draws each frame once, as before; on, only frames that move are drawn
+    // more than once (the compositor's auto sample count).
+    let blur = job.options.motion_blur.unwrap_or(0.0);
     let opts = RenderFrameOptions {
         transparent_background: job.options.transparent,
         fps: job.options.fps.unwrap_or(30.0),
+        shutter_angle: Some(blur * 360.0),
+        shutter_samples: if blur > 0.0 {
+            job.options.motion_samples.unwrap_or(0)
+        } else {
+            1
+        },
+        dither: if job.options.dither {
+            kino_render_gpu::DitherMode::Ordered
+        } else {
+            kino_render_gpu::DitherMode::None
+        },
         ..RenderFrameOptions::default()
     };
 
@@ -1080,5 +1215,50 @@ mod tests {
             "s1 has had no critic round"
         );
         assert_eq!(first_sentence(&"a".repeat(300)).len(), 200);
+    }
+
+    #[test]
+    fn motion_blur_and_dither_follow_the_quality_and_the_scene() {
+        let q = |input: Value, last: bool, fast: bool, scene: Option<f64>| {
+            frame_quality(&input, last, fast, scene)
+        };
+        let ok = |blur: f64, samples: Option<u32>, dither: bool| FrameQuality {
+            motion_blur: blur,
+            motion_samples: samples,
+            dither,
+        };
+        // A final blurs half a frame and dithers; a draft neither; the scene's angle wins.
+        assert_eq!(
+            q(json!({}), true, false, None).unwrap(),
+            ok(0.5, None, true)
+        );
+        assert_eq!(
+            q(json!({}), false, false, None).unwrap(),
+            ok(0.0, None, false)
+        );
+        assert_eq!(
+            q(json!({}), false, false, Some(90.0)).unwrap(),
+            ok(0.25, None, false)
+        );
+        // What the agent asks wins, in a draft too; preview:"fast" never blurs or dithers.
+        let asked =
+            json!({ "motionBlur": 0.75, "dither": true, "options": { "motionSamples": 4 } });
+        assert_eq!(
+            q(asked.clone(), false, false, Some(90.0)).unwrap(),
+            ok(0.75, Some(4), true)
+        );
+        assert_eq!(q(asked, true, true, None).unwrap(), ok(0.0, Some(4), false));
+        let angle = json!({ "options": { "shutterAngle": 360 } });
+        assert_eq!(q(angle, false, false, None).unwrap().motion_blur, 1.0);
+        // Refusals in the original's words.
+        let refused = |input: Value| q(input, true, false, None).unwrap_err().to_string();
+        assert!(refused(json!({ "motionBlur": 2 })).contains("between 0 and 1"));
+        assert!(refused(json!({ "motionBlur": "lots" })).contains("finite number"));
+        assert!(refused(json!({ "dither": "yes" })).contains("Dither must be a boolean"));
+        assert!(
+            refused(json!({ "motionBlur": 0.5, "options": { "shutterAngle": 90 } }))
+                .contains("not both")
+        );
+        assert!(refused(json!({ "options": { "motionSamples": 40 } })).contains("2 to 16"));
     }
 }

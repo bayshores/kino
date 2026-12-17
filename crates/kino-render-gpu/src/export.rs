@@ -411,6 +411,14 @@ pub struct ExportOptions {
     pub audit_final_output: bool,
     pub segment_cache_dir: Option<PathBuf>,
     pub segment_cache_max_bytes: u64,
+    /// How long the shutter is open, as a part of one frame (render `motionBlur`; 0.5 = 180
+    /// degrees). `None` keeps the scene's own shutter angle; `Some(0.0)` is no motion blur.
+    pub motion_blur: Option<f64>,
+    /// Shutter samples per moving frame (`options.motionSamples`); `None` is as many as the
+    /// fastest move needs.
+    pub motion_samples: Option<u32>,
+    /// Ordered (Bayer 8x8) dither in the finish pass (render `dither`).
+    pub dither: bool,
 }
 
 impl ExportOptions {
@@ -443,7 +451,26 @@ impl ExportOptions {
             audit_final_output: false,
             segment_cache_dir: None,
             segment_cache_max_bytes: 512 * 1024 * 1024,
+            motion_blur: None,
+            motion_samples: None,
+            dither: false,
         }
+    }
+
+    /// What the frame-quality options add to a cached segment's key ("" when off, so segments
+    /// drawn without them keep their keys).
+    fn quality_key(&self) -> String {
+        let mut key = String::new();
+        if let Some(blur) = self.motion_blur {
+            key.push_str(&format!("-mb{blur}"));
+        }
+        if let Some(samples) = self.motion_samples {
+            key.push_str(&format!("-ms{samples}"));
+        }
+        if self.dither {
+            key.push_str("-d");
+        }
+        key
     }
 }
 
@@ -732,7 +759,11 @@ where
                 let cache = SegmentCache::new(cache_dir, job.options.segment_cache_max_bytes);
                 let plan = export_segment_plan(total_frames, fps);
                 total_segments = plan.len();
-                let scene_hash = stable_scene_fingerprint(scene, width, height, fps);
+                let scene_hash = format!(
+                    "{}{}",
+                    stable_scene_fingerprint(scene, width, height, fps),
+                    job.options.quality_key()
+                );
                 let mut seg_paths = Vec::with_capacity(plan.len());
                 let mut completed = 0usize;
 

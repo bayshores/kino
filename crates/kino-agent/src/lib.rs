@@ -3989,6 +3989,22 @@ done
             "{}",
             leveled.text
         );
+        // A target the gain cannot reach (+20 dB at most) comes back as a warning.
+        let short = svc
+            .call(
+                ToolVerb::Render,
+                json!({ "project": pid, "out": ws.dir.join("loud.mp4"), "wait": true,
+                    "captions": false, "loudness": -6 }),
+                caller.clone(),
+            )
+            .await
+            .expect("loud");
+        let validation = &short.data["job"]["validation"];
+        assert_eq!(
+            validation["checks"]["audioLoudness"]["status"],
+            json!("warn"),
+            "{validation}"
+        );
         let wrong = svc
             .call(
                 ToolVerb::Render,

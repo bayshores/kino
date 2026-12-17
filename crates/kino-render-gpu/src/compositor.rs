@@ -5,12 +5,12 @@
 //! `backgroundBlur`, `glass`, all 68 effects + 7 presets, 3D LUTs, scene finish/dither/letterbox,
 //! multi-sample shutter blur, and zero-copy macOS NV12 IOSurface output.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bytemuck::Pod;
 use kino_anim::{
-    EffectKind, EvaluatedEffect, RenderNode, RenderNodeKind, RenderTree, RenderTreeOptions,
-    build_render_tree,
+    EffectKind, EvaluatedEffect, RenderMediaState, RenderNode, RenderNodeKind, RenderTree,
+    RenderTreeOptions, build_render_tree,
 };
 use kino_geom::matrix::{Affine2D, Point};
 use kino_geom::tilt::{Mat4, tilt_matrix4_around_pivot};
@@ -40,6 +40,88 @@ pub enum DitherMode {
     BlueNoise,
 }
 
+/// One shutter sample per this many output pixels the fastest move covers (previewBlur.js
+/// SAMPLE_SPACING).
+const SHUTTER_SAMPLE_SPACING_PX: f64 = 8.0;
+
+/// The scene's render tree at one shutter moment (text is shaped once, on the frame's own tree).
+fn sample_tree(
+    doc: &Document,
+    scene_id: &str,
+    time: f64,
+    opts: &RenderFrameOptions,
+    fonts: &FontRegistry,
+) -> Result<RenderTree, RenderError> {
+    let tree_opts = RenderTreeOptions {
+        design: opts.design,
+        include_finish: opts.include_finish,
+        fonts: Some(fonts),
+        shape_text: false,
+    };
+    build_render_tree(doc, scene_id, time, &tree_opts)
+        .map_err(|e| RenderError::Render(e.to_string()))
+}
+
+/// How far (scene pixels) the fastest corner of any shown layer moves between two trees of the
+/// same scene: each node's box through its world matrix, matched by id.
+pub(crate) fn shutter_reach(open: &[RenderNode], close: &[RenderNode]) -> f64 {
+    fn corners(node: &RenderNode) -> [(f64, f64); 4] {
+        let t = &node.transform;
+        let [a, b, c, d, e, f] = t.world_matrix.0;
+        let at = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
+        [
+            at(0.0, 0.0),
+            at(t.width, 0.0),
+            at(0.0, t.height),
+            at(t.width, t.height),
+        ]
+    }
+    fn index<'a>(nodes: &'a [RenderNode], out: &mut HashMap<&'a str, &'a RenderNode>) {
+        for node in nodes {
+            out.insert(node.id.as_str(), node);
+            index(&node.children, out);
+        }
+    }
+    let mut before = HashMap::new();
+    index(open, &mut before);
+    let mut after = HashMap::new();
+    index(close, &mut after);
+    let mut fastest: f64 = 0.0;
+    for (id, end) in &after {
+        let Some(start) = before.get(id) else {
+            continue;
+        };
+        if !(start.visible || end.visible) {
+            continue;
+        }
+        for ((x0, y0), (x1, y1)) in corners(start).into_iter().zip(corners(end)) {
+            let moved = (x1 - x0).hypot(y1 - y0);
+            if moved.is_finite() {
+                fastest = fastest.max(moved);
+            }
+        }
+    }
+    fastest
+}
+
+fn collect_media<'a>(nodes: &'a [RenderNode], out: &mut HashMap<&'a str, &'a RenderMediaState>) {
+    for node in nodes {
+        if let Some(media) = &node.media {
+            out.insert(node.id.as_str(), media);
+        }
+        collect_media(&node.children, out);
+    }
+}
+
+fn hold_media(nodes: &mut [RenderNode], held: &HashMap<&str, &RenderMediaState>) {
+    for node in nodes {
+        if let (Some(media), Some(frame)) = (node.media.as_mut(), held.get(node.id.as_str())) {
+            media.clone_from(frame);
+        }
+        hold_media(&mut node.children, held);
+    }
+}
+
 /// Per-frame rendering options for `GpuCompositor`.
 #[derive(Debug, Clone)]
 pub struct RenderFrameOptions {
@@ -55,8 +137,13 @@ pub struct RenderFrameOptions {
     pub no_grain: bool,
     /// Output dithering mode.
     pub dither: DitherMode,
-    /// Explicit shutter motion-blur sample count (`1` = disabled, `0` = auto from `shutter_angle`).
+    /// Explicit shutter motion-blur sample count (`1` = disabled, `0` = auto: as many as the
+    /// fastest move in the frame needs for copies at most 8 px apart, and one draw for a frame
+    /// where nothing moves).
     pub shutter_samples: u32,
+    /// The shutter angle in degrees for this render (render `motionBlur` x 360), in place of the
+    /// scene's own; `None` keeps the scene's.
+    pub shutter_angle: Option<f64>,
     /// Frame rate used to convert `shutter_angle` (degrees) into a time window.
     pub fps: f64,
     /// Monotonic frame index for temporal blue-noise dithering.
@@ -81,6 +168,7 @@ impl Default for RenderFrameOptions {
             no_grain: false,
             dither: DitherMode::None,
             shutter_samples: 1,
+            shutter_angle: None,
             fps: 30.0,
             frame_index: 0,
             hide: Vec::new(),
@@ -326,10 +414,40 @@ impl GpuCompositor {
             .max(1);
         self.ensure_targets(w, h);
 
-        let shutter_deg = base_tree.shutter_angle.unwrap_or(0.0).clamp(0.0, 360.0);
+        let shutter_deg = opts
+            .shutter_angle
+            .or(base_tree.shutter_angle)
+            .unwrap_or(0.0)
+            .clamp(0.0, 360.0);
+        let fps = opts.fps.max(1.0);
+        let angle = if shutter_deg > 0.0 {
+            shutter_deg
+        } else {
+            180.0
+        };
+        let window_s = (angle / 360.0) / fps;
+        let tree_at = |fonts: &FontRegistry, t: f64| sample_tree(doc, scene_id, t, opts, fonts);
         let samples = if opts.shutter_samples == 0 {
             if shutter_deg > 1.0 && !opts.design {
-                ((shutter_deg / 45.0).round() as u32).clamp(2, 8)
+                // Only a frame that moves is drawn more than once (render-quality.mjs,
+                // previewBlur.js shutterSampleCount): the reach of the fastest corner while the
+                // shutter is open, in output pixels, one draw per 8 px.
+                let open = (time - window_s / 2.0).max(0.0);
+                let close = (time + window_s / 2.0).min(base_tree.duration.max(0.0));
+                let reach = if close > open {
+                    shutter_reach(
+                        &tree_at(&self.fonts, open)?.nodes,
+                        &tree_at(&self.fonts, close)?.nodes,
+                    )
+                } else {
+                    0.0
+                };
+                let px = reach * (w as f64 / base_tree.width.max(1.0));
+                if px < 0.5 {
+                    1
+                } else {
+                    ((px / SHUTTER_SAMPLE_SPACING_PX).ceil() as u32).clamp(2, 16)
+                }
             } else {
                 1
             }
@@ -342,29 +460,17 @@ impl GpuCompositor {
             return Ok((w, h, false));
         }
 
-        let fps = opts.fps.max(1.0);
-        let angle = if shutter_deg > 0.0 {
-            shutter_deg
-        } else {
-            180.0
-        };
-        let window_s = (angle / 360.0) / fps;
         let weight = 1.0 / samples as f32;
+        // Footage keeps one picture per frame: each sample shows the frame's own media frame.
+        let mut held = HashMap::new();
+        collect_media(&base_tree.nodes, &mut held);
 
         for s in 0..samples {
             let frac = (s as f64 + 0.5) / samples as f64 - 0.5;
-            let sample_t = (time + frac * window_s).max(0.0);
-            let sample_tree = {
-                let tree_opts = RenderTreeOptions {
-                    design: opts.design,
-                    include_finish: opts.include_finish,
-                    fonts: Some(&self.fonts),
-                    shape_text: false,
-                };
-                build_render_tree(doc, scene_id, sample_t, &tree_opts)
-                    .map_err(|e| RenderError::Render(e.to_string()))?
-            };
-            self.render_single_tree(&sample_tree, w, h, opts, external)?;
+            let sample_t = (time + frac * window_s).clamp(0.0, base_tree.duration.max(0.0));
+            let mut tree = tree_at(&self.fonts, sample_t)?;
+            hold_media(&mut tree.nodes, &held);
+            self.render_single_tree(&tree, w, h, opts, external)?;
 
             let pool = self.targets.as_ref().expect("target pool allocated");
             let mut enc = self
