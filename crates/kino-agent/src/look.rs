@@ -361,9 +361,9 @@ pub async fn handle_look(
             input,
         };
         return if mode == "viewer" {
-            crate::viewer::look_viewer(packet).await
+            Box::pin(crate::viewer::look_viewer(packet)).await
         } else {
-            crate::critique::look_critique(packet).await
+            Box::pin(crate::critique::look_critique(packet)).await
         };
     }
     if mode == "audio" {

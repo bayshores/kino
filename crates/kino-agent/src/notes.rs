@@ -158,16 +158,16 @@ pub async fn handle_notes(
         "ack" => action_ack(svc, &project_id, input).await,
         "summary" => action_summary(svc, &project_id).await,
         "reactions" => action_reactions(svc, &project_id, input).await,
-        "intents" => crate::viewer::notes_intents(svc, &project_id, input).await,
-        "viewer" => crate::viewer::notes_viewer(svc, &project_id, input).await,
-        "critique" => crate::critique::notes_critique(svc, &project_id, input).await,
+        "intents" => Box::pin(crate::viewer::notes_intents(svc, &project_id, input)).await,
+        "viewer" => Box::pin(crate::viewer::notes_viewer(svc, &project_id, input)).await,
+        "critique" => Box::pin(crate::critique::notes_critique(svc, &project_id, input)).await,
         "verdict" => {
             let by = if caller.channel == "desktop" {
                 "you"
             } else {
                 "agent"
             };
-            crate::viewer::notes_verdict(svc, &project_id, input, by).await
+            Box::pin(crate::viewer::notes_verdict(svc, &project_id, input, by)).await
         }
         other => {
             let hint = closest_action(other)
