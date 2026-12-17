@@ -1292,6 +1292,8 @@ pub fn translate_operations(
     let mut fixes = Vec::new();
     let notes = Vec::new();
     let mut sources: Vec<usize> = Vec::new();
+    // The cut_outs of this edit so far, so a move reuses one instead of cutting the same clip twice.
+    let mut cutouts = crate::move_cutout::EditCutouts::default();
 
     for (raw_idx, raw_op) in raw_ops.iter().enumerate() {
         let shaped_list = reshape_raw(raw_op, &mut fixes, &known);
@@ -1410,21 +1412,35 @@ pub fn translate_operations(
                         example: None,
                     },
                 )?;
+                if op_type == "cut_out" {
+                    cutouts.cut(&obj);
+                }
                 out_ops.push(Value::Object(obj));
                 continue;
             }
 
             if is_scene_op(&op_type) {
-                scene_ops::prepare(&mut obj, doc, resolver, default_scene_id).map_err(
-                    |(message, suggestions)| TranslationError {
-                        index: raw_idx,
-                        op_type: Some(op_type.clone()),
-                        message,
-                        fix_hint: None,
-                        suggestions,
-                        example: None,
-                    },
-                )?;
+                let refused = |(message, suggestions): (String, Vec<String>)| TranslationError {
+                    index: raw_idx,
+                    op_type: Some(op_type.clone()),
+                    message,
+                    fix_hint: None,
+                    suggestions,
+                    example: None,
+                };
+                scene_ops::prepare(&mut obj, doc, resolver, default_scene_id).map_err(refused)?;
+                // A move that needs a subject cut-out gets it made (or reused) right before it.
+                if op_type == "move" {
+                    let cuts = crate::move_cutout::move_cutouts(
+                        &mut obj,
+                        doc,
+                        resolver,
+                        default_scene_id,
+                        &mut cutouts,
+                    )
+                    .map_err(|message| refused((message, Vec::new())))?;
+                    out_ops.extend(cuts.into_iter().map(Value::Object));
+                }
                 out_ops.push(Value::Object(obj));
                 continue;
             }
@@ -1877,6 +1893,9 @@ pub fn translate_operations(
                         .unwrap_or_default();
                     if !lid.is_empty() {
                         resolver.declare_layer(lid.clone(), sid.clone(), lname);
+                    }
+                    if let Some(kind) = obj.get("layerType").and_then(Value::as_str) {
+                        cutouts.added(&lid, kind);
                     }
                     out_ops.push(Value::Object(obj));
                     // Emit any inline `animations: [...]` as follow-up `add_animation` ops.

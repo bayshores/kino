@@ -734,8 +734,26 @@ impl SceneBuilder<'_> {
             format!(", animates {}", touched.join(", "))
         };
         let own_notes: String = made.notes.iter().map(|note| format!("; {note}")).collect();
+        // Only the cut-outs that were made (an optional one is skipped where no engine or
+        // subject is found).
+        let layers = find_scene(self.doc, text(op, "sceneId").unwrap_or_default())
+            .map(|scene| scene.layers.as_slice())
+            .unwrap_or_default();
+        let cuts: Vec<&str> = op
+            .get("cutoutMade")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|cut| layers.iter().any(|layer| cut["id"] == layer.id.as_str()))
+            .filter_map(|cut| cut["text"].as_str())
+            .collect();
+        let cut_note = if cuts.is_empty() {
+            String::new()
+        } else {
+            format!("; made the subject {}", cuts.join(", "))
+        };
         format!(
-            "move {id}{again_note}: {}\u{2013}{} s{land_note}; {count} new layer{}{named}{animates}; {}{own_notes}{cue_note}{earlier_note}{look_note}",
+            "move {id}{again_note}: {}\u{2013}{} s{land_note}; {count} new layer{}{named}{animates}{cut_note}; {}{own_notes}{cue_note}{earlier_note}{look_note}",
             made.start,
             made.end,
             if count == 1 { "" } else { "s" },

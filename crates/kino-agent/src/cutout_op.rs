@@ -731,7 +731,10 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             "cut_out finds the subject of a video or image layer, and \"{name}\" is a {kind} layer."
         ));
     }
-    let (media_id, file) = library_file(svc, layer)?;
+    let (media_id, file) = match library_file(svc, layer) {
+        Ok(found) => found,
+        Err(e) => return fall_back(doc, op, &name, e),
+    };
     let record = svc.media().read_record(&media_id).ok().flatten();
     let mime = record
         .as_ref()
@@ -800,10 +803,13 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         .unwrap_or("auto")
         .to_string();
     let svc_for_helper = svc.clone();
-    let (helper_path, info, engine) =
-        tokio::task::spawn_blocking(move || choose_engine(&svc_for_helper, &asked))
-            .await
-            .map_err(|e| e.to_string())??;
+    let chosen = tokio::task::spawn_blocking(move || choose_engine(&svc_for_helper, &asked))
+        .await
+        .map_err(|e| e.to_string())?;
+    let (helper_path, info, engine) = match chosen {
+        Ok(chosen) => chosen,
+        Err(e) => return fall_back(doc, op, &name, e),
+    };
 
     // grow, feather and a numeric openEdges are in the layer's own pixels; Vision's matte is at
     // the analysis size.
@@ -914,7 +920,8 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             }
             if made.empty == made.frames {
                 let _ = std::fs::remove_dir_all(&work);
-                return no_subject(doc, op, scene, &name, engine, made.frames, video);
+                return no_subject(doc, op, scene, &name, engine, made.frames, video)
+                    .or_else(|e| fall_back(doc, op, &name, e));
             }
             let imported = crate::media_import::import_for_project(
                 svc,
@@ -1100,6 +1107,22 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     Ok(Reached {
         document: next,
         notes: vec![note],
+    })
+}
+
+/// A cut-out a move asked for on its own (`optional`, subject left out): with no engine on this
+/// computer, no subject in the clip or its file gone, the edit goes on without it and the move
+/// falls back (backdrop-flash tints the shot) (`runCutOut`). Any other cut_out is refused.
+fn fall_back(doc: &Document, op: &Value, name: &str, error: String) -> Result<Reached, String> {
+    if op.get("optional") != Some(&json!(true)) {
+        return Err(error);
+    }
+    let first = error.split('.').next().unwrap_or(&error);
+    Ok(Reached {
+        document: doc.clone(),
+        notes: vec![format!(
+            "cut_out \"{name}\": no cut-out made ({first}); the move goes on without it"
+        )],
     })
 }
 

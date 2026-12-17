@@ -33,6 +33,7 @@ pub mod loudness;
 pub mod manage;
 pub mod manage_files;
 pub mod media_import;
+mod move_cutout;
 pub mod needs;
 pub mod notes;
 mod op_fields;
@@ -1882,6 +1883,18 @@ done
                 "{}",
                 cut.text
             );
+            // A move's own cut-out is optional: without the engine the move goes on and tints.
+            let flash =
+                json!([{ "op": "move", "name": "backdrop-flash", "layer": "Walk", "at": 0.3 }]);
+            let flash = edit(flash).await;
+            assert!(
+                flash.ok
+                    && flash.text.contains("no cut-out made (")
+                    && flash.text.contains("the move goes on without it")
+                    && !flash.text.contains("made the subject"),
+                "{}",
+                flash.text
+            );
             return;
         }
         Box::pin(cut_out_body(&ws, svc, clips)).await;
@@ -2056,6 +2069,29 @@ done
         let card_cut = &layers[at("Card-subject").expect("the picture's cut-out")];
         assert!(card_cut.src.ends_with(".png") && at("Card") < at("Card-subject"));
         assert!(at("Card-matte").is_some());
+        // A move that takes a subject makes its own cut-out, shown only in its frames.
+        let flash = edit(json!([
+            { "op": "add_layer", "layerType": "image", "name": "Still",
+              "properties": { "src": srcs[0], "x": 0, "y": 400, "width": 640, "height": 360 } },
+            { "op": "move", "name": "backdrop-flash", "layer": "Still", "at": 0.3 },
+        ]))
+        .await;
+        assert!(
+            flash.ok
+                && flash
+                    .text
+                    .contains("made the subject Still-subject (cut_out of Still)"),
+            "{}",
+            flash.text
+        );
+        let found = svc.store().get_project(clips).await.expect("read");
+        let document = found.expect("project").document;
+        let own = document.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Still-subject");
+        let own = own.expect("the move's cut-out");
+        assert_eq!(own.extra.get("cutoutFor"), Some(&json!("backdrop-flash")));
     }
 
     #[test]
