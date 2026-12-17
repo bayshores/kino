@@ -51,11 +51,27 @@ pub struct ExternalRgbaFrame {
     pub content_hash: u64,
 }
 
+/// One drawing of a traced line art side file (`trace_image lines:true`): open strokes in the
+/// traced frame's pixels (`width` x `height`), stretched to the path layer's box when drawn.
+#[derive(Debug, Clone)]
+pub struct LineArtDrawing {
+    pub d: Arc<str>,
+    pub width: f64,
+    pub height: f64,
+    /// Tells drawings apart in the layer cache (the file and the drawing's index).
+    pub content_hash: u64,
+}
+
 /// Pluggable frame source for `Video`, `Image`, and `Script` layers.
 ///
 /// `kino-platform` implements this to stream `AVFoundation` video frames and `kino-script-host`
 /// Three.js / `.riv` raw RGBA frames directly into `GpuCompositor`.
 pub trait ExternalLayerSource: Send + Sync {
+    /// Supplies the line art drawing a traced path layer shows at its clip's `source_time`.
+    fn line_art(&self, _src: &str, _source_time: f64) -> Option<LineArtDrawing> {
+        None
+    }
+
     /// Supplies a raw RGBA frame for a `Video` layer at its evaluated `source_time` (seconds).
     fn video_frame(
         &self,
@@ -357,7 +373,17 @@ impl RasterCache {
     ) -> Result<&CachedLayerTexture, RenderError> {
         // Resolve any external RGBA source first so its content_hash participates in cache keying.
         let ext_frame = fetch_external_frame(node, raster_scale, external, time);
-        let ext_hash = ext_frame.as_ref().map_or(0, |f| f.content_hash);
+        // Traced line art: the drawing its clip shows now. Only the drawing's tag goes into the
+        // key, so a held drawing (on twos) is a cache hit and its path is read only on a miss.
+        let drawing = node
+            .line_art
+            .as_ref()
+            .and_then(|art| external?.line_art(&art.src, art.source_time));
+        let ext_hash = ext_frame
+            .as_ref()
+            .map(|f| f.content_hash)
+            .or(drawing.as_ref().map(|d| d.content_hash))
+            .unwrap_or(0);
         let key = LayerCacheKey {
             layer_id: node.id.clone(),
             eval_hash: Self::compute_eval_hash(node, raster_scale, ext_hash),
@@ -369,6 +395,14 @@ impl RasterCache {
         }
 
         self.misses += 1;
+        let drawn;
+        let node = match drawing.as_ref().and_then(|d| with_drawing(node, d)) {
+            Some(swapped) => {
+                drawn = swapped;
+                &drawn
+            }
+            None => node,
+        };
         let raster = rasterize_node(node, raster_scale, fonts, ext_frame)?;
         let entry = upload_raster_to_gpu(device, queue, &node.id, raster);
         let entry_bytes = entry.bytes;
@@ -384,6 +418,43 @@ impl RasterCache {
         self.current_bytes += entry_bytes;
         Ok(self.entries.get(&key).expect("just inserted"))
     }
+}
+
+/// `node` drawing `drawing` in place of its own path: the strokes stretched from the traced
+/// frame's pixels to the layer's box (`scaledPathData`, the layer's pathBounds are the frame).
+fn with_drawing(node: &RenderNode, drawing: &LineArtDrawing) -> Option<RenderNode> {
+    let RenderNodeKind::Path { fill_rule, .. } = &node.kind else {
+        return None;
+    };
+    let sx = if drawing.width > 0.0 {
+        node.transform.width / drawing.width
+    } else {
+        1.0
+    };
+    let sy = if drawing.height > 0.0 {
+        node.transform.height / drawing.height
+    } else {
+        1.0
+    };
+    let mut contours = parse_path(&drawing.d).ok()?;
+    let scale = |p: &mut [f64; 2]| {
+        p[0] *= sx;
+        p[1] *= sy;
+    };
+    for contour in &mut contours {
+        scale(&mut contour.start);
+        for segment in &mut contour.segments {
+            scale(&mut segment.c1);
+            scale(&mut segment.c2);
+            scale(&mut segment.end);
+        }
+    }
+    let mut swapped = node.clone();
+    swapped.kind = RenderNodeKind::Path {
+        d: kino_geom::path::serialize_path(&contours).ok()?,
+        fill_rule: *fill_rule,
+    };
+    Some(swapped)
 }
 
 fn fetch_external_frame(

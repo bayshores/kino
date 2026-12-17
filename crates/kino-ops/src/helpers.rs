@@ -1834,7 +1834,9 @@ fn play_changed(before: &Layer, after: &Layer) -> bool {
         || before.playback_windows != after.playback_windows
 }
 
-fn clip_show_window(clip: &Layer, scene_duration: f64) -> Option<PlaybackWindow> {
+/// The playback window a cut-out's outline or line art needs to show only while its clip shows
+/// (`cutoutTiming.js` clipShowWindow).
+pub fn clip_show_window(clip: &Layer, scene_duration: f64) -> Option<PlaybackWindow> {
     let media = clip.layer_type == LayerType::Video
         || (clip.layer_type == LayerType::Image && clip.media_duration > 0.0);
     if !media {

@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Native moves that take a subject make their own cut-out (or go on without one where none can be made), as the original does.
 - Native `board {snap:"beats"}` moves the storyboard's cuts after the song's drop onto its measured beats, as the original does.
 - The native app pins a frame note to a clicked spot of the picture (the agent gets `area` and `point`), shows open pinned notes on the frame, and saves good and bad marks to the viewing log instead of as text notes.
+- Native `trace_image {layer, lines:true}` draws a clip's subject as animated line art traced from the footage, in the preview and the export, as the original does.
 - In the native app, an agent's final render names the open viewer and critic passes on its receipt, an agent edit that deletes a layer an always note keeps (`notes keep`) is stopped for the person, and `look` try, heroes, reference and versus say what each still lacks.
 - The native app reviews any turn with `[` and `]` and reverts it, marks the layers the agent changed until you look, shows the frames the agent looked at, draws real layer bounds, and follows the agent's newest save.
 - The native app opens a finished render when asked (Open when done) and leaves a card to open it or show it in Finder; answers the Mac's media keys and shows Now Playing; groups videos by folder (agents file them with `project create {folder}`); and points notes at a time range dragged on the timeline.

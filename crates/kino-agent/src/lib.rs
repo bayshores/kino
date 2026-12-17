@@ -28,6 +28,7 @@ pub mod inspire;
 pub mod kit_ops;
 pub mod layout_ops;
 pub mod library;
+pub mod line_art;
 pub mod look;
 mod look_frames;
 mod look_plan;
@@ -2075,6 +2076,16 @@ done
         );
         let again = edit(json!([{ "op": "cut_out", "layer": "Box", "name": "Box again" }])).await;
         assert!(again.ok && again.text.contains("cached"), "{}", again.text);
+        // Line art traces the cut-out's subject (its alpha is the matte), on twos.
+        let lines = edit(json!([{ "op": "trace_image", "layer": "Box", "lines": true }])).await;
+        assert!(
+            lines.ok
+                && lines
+                    .text
+                    .contains("\"lines\" draws 5 drawings (5 a second, matte cut-out)"),
+            "{}",
+            lines.text
+        );
         let found = svc.store().get_project(clips).await.expect("read");
         let document = found.expect("project").document;
         let layers = &document.scenes[0].layers;
@@ -2449,16 +2460,6 @@ done
             .expect("path");
         assert_eq!(red.parent_id.as_deref(), Some(group.id.as_str()));
         assert!((red.opacity - 0.5).abs() < 1e-9);
-        let lines = edit(
-            &pics,
-            json!([{ "op": "trace_image", "layer": "Pic", "lines": true }]),
-        )
-        .await;
-        assert!(
-            !lines.ok && lines.text.contains("cut-out"),
-            "{}",
-            lines.text
-        );
 
         // Brand kits, saved source material, and a picture cut into pieces of real pixels.
         let kit = edit(

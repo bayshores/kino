@@ -16,7 +16,8 @@ use kino_render_gpu::fit;
 use kino_render_gpu::gif_codec::GifDecoder;
 use kino_render_gpu::raster_cache::decode_image_to_rgba;
 use kino_render_gpu::{
-    ExternalLayerSource, ExternalRgbaFrame, FfmpegPipeConfig, GpuCompositor, RenderError,
+    ExternalLayerSource, ExternalRgbaFrame, FfmpegPipeConfig, GpuCompositor, LineArtDrawing,
+    RenderError,
 };
 use kino_schema::{Document, Layer, LayerType, Scene};
 use kino_store::{MediaLibrary, document_media_ids, parse_media_source};
@@ -100,7 +101,13 @@ struct Opened {
     problems: BTreeSet<String>,
     /// Layer names by id, for what `problems` says.
     names: HashMap<String, String>,
+    /// Line art side files by src, read once (or `None`, its problem noted); emptied when the
+    /// document changes (`prepare`) and past LINE_FILES.
+    lines: HashMap<String, Option<Arc<crate::line_art::LineArtFile>>>,
 }
+
+/// Line art side files one stage keeps open.
+const LINE_FILES: usize = 8;
 
 /// Reads a project's media for the renderer. Keep one for as long as the same frames are drawn:
 /// it holds the decoded pictures and the open clips.
@@ -126,6 +133,7 @@ impl StageMedia {
                 clips: Vec::new(),
                 problems: BTreeSet::new(),
                 names: HashMap::new(),
+                lines: HashMap::new(),
             }),
         }
     }
@@ -159,6 +167,7 @@ impl StageMedia {
     /// Adds the uploaded fonts and LUTs `doc` uses to a renderer that is kept between frames.
     pub fn prepare(&self, compositor: &mut GpuCompositor, doc: &Document) {
         self.register_fonts(compositor.fonts_mut(), doc);
+        self.opened().lines.clear();
         self.opened().names = doc
             .scenes
             .iter()
@@ -473,6 +482,35 @@ impl StageMedia {
 }
 
 impl ExternalLayerSource for StageMedia {
+    /// The drawing a traced line art layer shows at its clip's `source_time`: the side file is
+    /// parsed once and kept, so a frame costs a lookup and a binary search.
+    fn line_art(&self, src: &str, source_time: f64) -> Option<LineArtDrawing> {
+        let file = {
+            let mut opened = self.opened();
+            match opened.lines.get(src) {
+                Some(known) => known.clone(),
+                None => {
+                    let read = crate::line_art::read_line_art(&self.library.media_path(""), src);
+                    let file = read.map_err(|problem| opened.problems.insert(problem)).ok();
+                    if opened.lines.len() >= LINE_FILES {
+                        opened.lines.clear();
+                    }
+                    opened.lines.insert(src.to_string(), file.clone());
+                    file
+                }
+            }
+        }?;
+        let index = kino_blocks::line_trace::drawing_at(&file.times, source_time)?;
+        let mut hasher = DefaultHasher::new();
+        (src, index).hash(&mut hasher);
+        Some(LineArtDrawing {
+            d: file.paths.get(index)?.clone(),
+            width: file.width,
+            height: file.height,
+            content_hash: hasher.finish(),
+        })
+    }
+
     fn video_frame(
         &self,
         layer_id: &str,

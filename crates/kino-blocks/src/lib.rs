@@ -6,6 +6,7 @@ pub mod deck;
 pub mod draw;
 pub mod footage;
 pub mod formats;
+pub mod line_trace;
 pub mod looks;
 pub mod scene;
 pub mod splatter;

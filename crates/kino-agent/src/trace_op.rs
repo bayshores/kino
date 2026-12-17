@@ -21,14 +21,18 @@ const OUTLINE_WIDTH: f64 = 2.0;
 /// Names the group and chooses its id before the edit runs, so later ops of the same edit can
 /// name it (`translate.mjs`): "trace", then "trace-2" when the scene has one.
 pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) {
+    // lines:true makes one path layer, "lines" (`line-art.mjs`), so no "<name> 1" to avoid.
+    let lines = obj.get("lines").and_then(Value::as_bool) == Some(true);
     let base = obj
         .get("name")
         .and_then(Value::as_str)
-        .unwrap_or("trace")
+        .unwrap_or(if lines { "lines" } else { "trace" })
         .to_string();
     let mut name = base.clone();
     let mut n = 2;
-    while resolver.layer_name_taken(&name) || resolver.layer_name_taken(&format!("{name} 1")) {
+    while resolver.layer_name_taken(&name)
+        || (!lines && resolver.layer_name_taken(&format!("{name} 1")))
+    {
         name = format!("{base}-{n}");
         n += 1;
     }
@@ -287,8 +291,9 @@ fn options(op: &Value, scale: f64) -> Result<TraceOptions, String> {
 
 /// Runs one prepared trace_image op on `doc`.
 pub async fn apply(media_root: &Path, doc: &Document, op: &Value) -> Result<Reached, String> {
+    // lines:true draws the clip's subject as line art over time (`line_art.rs`).
     if op.get("lines").and_then(Value::as_bool) == Some(true) {
-        return Err("trace_image lines:true is not in this app yet: the native app has no line-art tracer (the ink lines drawn inside a subject's cut-out). Trace a still with colors and as:\"outline\" instead. Nothing was changed.".into());
+        return Box::pin(crate::line_art::apply(media_root, doc, op)).await;
     }
     if op.get("layerId").is_none() && op.get("media").is_none() && op.get("src").is_none() {
         return Err(
