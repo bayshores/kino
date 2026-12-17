@@ -6,7 +6,8 @@
 //! One job at a time: it waits for the reference job lock (the original's measuring queue) and
 //! for the shared whisper lock, runs whisper and FFmpeg at low priority, off the async threads,
 //! and gives whisper two minutes. Until it is kept, reference_range counts the reference as
-//! `heardPending`.
+//! `heardPending`. The same background job reads the text of a reference studied before text was
+//! kept (`ref_text`), and downloads a YouTube reference again when its kept copy was deleted.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -80,57 +81,173 @@ fn wants_hearing(record: &crate::references::RefRecord) -> bool {
             .is_none_or(|heard| heard.get("voiceLater").and_then(Value::as_bool) == Some(true))
 }
 
-/// Queues the sound measure of each saved reference that needs one (`savedFingerprints` with
-/// `heardLater`), at most once per reference in this process. A reference whose video is not on
-/// this Mac is left out. Called by a full check that listens, before its facts are read.
-pub(crate) fn listen_later(data_dir: &Path, state: &AgentState) {
+/// Whether a record still needs its text read: studied (it has strips) before the text measure
+/// was kept on records, so it has no `fingerprint`.
+fn wants_text(record: &crate::references::RefRecord) -> bool {
+    record.duration > 0.0 && !record.strips.is_empty() && record.fingerprint.is_none()
+}
+
+/// What a full check asks of its saved references in the background: their sound when it
+/// listens, their text always; a YouTube reference whose kept copy was deleted is downloaded
+/// again unless kino is offline (`ytdlp` None).
+pub(crate) struct Later {
+    pub listen: bool,
+    pub ytdlp: Option<PathBuf>,
+    pub repo_root: Option<PathBuf>,
+}
+
+impl Later {
+    /// What a full check of `svc` asks (`listen`: the check listens).
+    pub(crate) fn of(svc: &crate::AgentService, listen: bool) -> Self {
+        let ytdlp = (!crate::inspire::is_offline(svc))
+            .then(|| crate::ref_fetch::ytdlp_command(svc.config().ytdlp.as_deref()));
+        Self {
+            listen,
+            ytdlp,
+            repo_root: svc.config().repo_root.clone(),
+        }
+    }
+}
+
+/// Queues the later measures of each saved reference that needs one, at most once per file in
+/// this process: its sound (`savedFingerprints` with `heardLater`) when the check listens, and the
+/// text Vision reads on it when it was studied before text was kept. A YouTube reference whose kept
+/// copy was deleted is downloaded again into the clip cache (`measureHeard`), not in the pause
+/// after YouTube's bot check; a file on this Mac that is gone is left out. One job at a time
+/// under the reference job lock. Called by a full check with pixels, before its facts are read.
+pub(crate) fn measure_later(data_dir: &Path, state: &AgentState, later: &Later) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return;
     };
     for id in crate::references::saved_refs(state).saved {
-        let Some(record) = crate::references::read_record(data_dir, &id).filter(wants_hearing)
-        else {
+        let Some(record) = crate::references::read_record(data_dir, &id) else {
             continue;
         };
-        let Some(file) = record
+        let hear = later.listen && wants_hearing(&record);
+        let read = wants_text(&record);
+        if !hear && !read {
+            continue;
+        }
+        let file = record
             .file
             .as_deref()
             .map(PathBuf::from)
-            .filter(|file| file.is_file())
-        else {
-            continue;
+            .filter(|file| file.is_file());
+        // A YouTube reference without its copy is downloaded again, once the pause is over.
+        let fetch = match (&file, id.strip_prefix("yt:"), &later.ytdlp) {
+            (Some(_), _, _) => None,
+            (None, Some(video_id), Some(command)) if !crate::ref_fetch::youtube_paused() => {
+                Some((video_id.to_string(), command.clone()))
+            }
+            _ => continue,
         };
-        // Tried once per file: its id, size and modified time.
-        let stamp = std::fs::metadata(&file)
-            .ok()
+        // Tried once per file: its id, size and modified time (a deleted copy by its id).
+        let stamp = file
+            .as_deref()
+            .and_then(|file| std::fs::metadata(file).ok())
             .and_then(|meta| {
                 let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
                 Some(format!("{id}@{}:{}", meta.len(), modified.as_nanos()))
             })
-            .unwrap_or_else(|| id.clone());
-        {
+            .unwrap_or_else(|| format!("{id}@gone"));
+        let (hear, read) = {
             let Ok(mut queue) = queue().lock() else {
                 return;
             };
-            if !queue.tried.insert(stamp) {
-                continue;
+            let hear = hear && queue.tried.insert(format!("heard {stamp}"));
+            let read = read && queue.tried.insert(format!("text {stamp}"));
+            if hear {
+                queue.pending.insert(id.clone());
             }
-            queue.pending.insert(id.clone());
+            (hear, read)
+        };
+        if !hear && !read {
+            continue;
         }
         let data_dir = data_dir.to_path_buf();
+        let repo_root = later.repo_root.clone();
         runtime.spawn(async move {
             let _job = crate::ref_fetch::job_lock().lock().await;
-            if let Ok(heard) = measure_heard(&file, record.duration).await
-                && let Some(mut record) = crate::references::read_record(&data_dir, &id)
-            {
-                record.heard = Some(heard);
-                let _ = crate::references::write_record(&data_dir, &record);
-            }
+            later_job(&data_dir, &id, file, fetch, (hear, read), repo_root).await;
             if let Ok(mut queue) = queue().lock() {
                 queue.pending.remove(&id);
             }
         });
     }
+}
+
+/// One reference's later measures, under the reference job lock: its copy (downloaded again when
+/// `fetch` names the video), then its sound, then its text, each kept on its record.
+async fn later_job(
+    data_dir: &Path,
+    id: &str,
+    file: Option<PathBuf>,
+    fetch: Option<(String, PathBuf)>,
+    (hear, read): (bool, bool),
+    repo_root: Option<PathBuf>,
+) {
+    let fetched = fetch.is_some();
+    let file = match (file, fetch) {
+        (Some(file), _) => file,
+        (None, Some((video_id, command))) => {
+            let dir = data_dir.to_path_buf();
+            let got = tokio::task::spawn_blocking(move || {
+                crate::ref_fetch::fetch_clip(&dir, &video_id, &command, false)
+            })
+            .await;
+            match got {
+                Ok(Ok(file)) => file,
+                _ => return,
+            }
+        }
+        (None, None) => return,
+    };
+    let keep = |change: &dyn Fn(&mut crate::references::RefRecord)| {
+        if let Some(mut record) = crate::references::read_record(data_dir, id) {
+            change(&mut record);
+            if fetched {
+                record.file = Some(file.to_string_lossy().into_owned());
+            }
+            let _ = crate::references::write_record(data_dir, &record);
+        }
+    };
+    if hear {
+        let seconds = crate::references::read_record(data_dir, id).map_or(0.0, |r| r.duration);
+        if let Ok(heard) = measure_heard(&file, seconds).await {
+            keep(&|record| record.heard = Some(heard.clone()));
+        }
+    }
+    if read {
+        let seconds = crate::references::read_record(data_dir, id).map_or(0.0, |r| r.duration);
+        let path = file.clone();
+        let print = tokio::task::spawn_blocking(move || read_text(&path, seconds, repo_root)).await;
+        if let Ok(Some(print)) = print {
+            keep(&|record| record.fingerprint = Some(print.clone()));
+        }
+    }
+}
+
+/// The text Vision reads on the first `seconds` (up to 90) of a studied reference, as its study
+/// reads it (`ref_text::measure_text`), the picture size from ffprobe. None when it has no picture.
+/// Blocking.
+fn read_text(
+    file: &Path,
+    seconds: f64,
+    repo_root: Option<PathBuf>,
+) -> Option<crate::ref_text::RefFingerprint> {
+    let config = kino_render_gpu::FfmpegPipeConfig::default();
+    let probe = kino_render_gpu::ffmpeg_pipe::probe_media(&config, file).ok()?;
+    let (width, height) = (probe.width?, probe.height?);
+    let seconds = seconds.min(crate::ref_text::MEASURE_SECONDS);
+    // The study counts its frames of 12 a second; every one of the measured seconds is there.
+    let frames = (seconds * 12.0).ceil() as usize;
+    Some(crate::ref_text::measure_text(
+        file,
+        (f64::from(width), f64::from(height)),
+        seconds,
+        frames,
+        crate::ref_text::text_helper(repo_root),
+    ))
 }
 
 /// What the file's sound holds, as the original keeps it (`heard`): `{change: {at, kind} | null,

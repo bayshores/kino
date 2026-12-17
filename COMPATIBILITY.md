@@ -1770,8 +1770,8 @@ How to read it:
   (frames under 0.15 mean luma, on its gray frames), and a YouTube download waits 15 minutes after
   a bot check unless `measure` asks. Evidence: `speech_ops_read_the_kept_transcript_levels_and_sync_curves`,
   `a_youtube_reference_is_downloaded_once_and_studied`, `a_bot_check_holds_downloads_back_15_minutes_without_stretching`.
-  Gaps: no Most Replayed graph, a YouTube reference without its kept copy is not downloaded again
-  to be heard.
+  A YouTube reference whose kept copy was deleted is downloaded again (not while paused) to be
+  heard and read.
 - **Native reference text fingerprint**: Test-verified. Measuring a reference reads its text with
   Apple Vision on every 3rd frame of 12 a second (first 90 s, long side 640, one helper and one
   FFmpeg run at low priority, 3 min limit) and keeps the original's `fingerprint` {version,
@@ -1781,8 +1781,15 @@ How to read it:
   Matched against the original on 40 generated track sets and two clips (hand-run node comparison,
   deleted). Evidence: `a_youtube_reference_is_downloaded_once_and_studied` (skips the read without
   the helper), `speech_ops_read_the_kept_transcript_levels_and_sync_curves`,
-  `text_tracks_and_reveals_count_as_the_original`. Gap: references measured before this keep no
-  text until measured again.
+  `text_tracks_and_reveals_count_as_the_original`. A full check reads the text of saved references
+  measured before this once per file in the background (one job at a time, low priority), and
+  passes the saved references to `reference_drift`, as the original's `references: refs`.
+- **Native Most Replayed**: Test-verified. Reading a YouTube reference (`library {topic:"inspire",
+  name}`) or looking one up asks yt-dlp once for its public heatmap (no cookies or account, 60 s
+  limit, waits 10 s at most, kept as `replayAt`/`replay` on the cached entry) and prints up to 3
+  humps with what kino measured inside each, and the caveat, as `replayLines`
+  (`crates/kino-agent/src/ref_replay.rs`). Evidence: `a_heatmap_is_read_as_humps_beside_what_kino_measured`,
+  `a_youtube_reference_is_downloaded_once_and_studied`.
 - **Native held_static fixes**: Test-verified. The original's end card (`stillEnd`: a cut for a dead
   silent end, a slow push on the whole card, auto), creeping end, and hold motions (slow push, letter
   spread, drift, cut_out copies with their clip), same wording and times; a push retargets the

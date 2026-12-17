@@ -148,6 +148,9 @@ impl CheckFacts {
         ctx.saved_ref_count = self.saved_ref_ids.len();
         ctx.seen_refs = self.seen_refs.clone();
         ctx.range_refs = self.range_refs.clone();
+        // The same saved references for reference_drift (the original's `references: refs`): it
+        // holds the scene's text on screen to their text share, a pixel rule.
+        ctx.references = self.range_refs.clone();
         ctx.clip_lines = if is_video {
             self.clip_lines.clone()
         } else {

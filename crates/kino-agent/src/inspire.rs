@@ -155,11 +155,41 @@ pub fn list_cached_refs(data_dir: &Path) -> Vec<Value> {
     serde_json::from_str::<Vec<Value>>(&text).unwrap_or_default()
 }
 
+/// One writer of refs.json at a time (a call and a background replay ask).
+fn cache_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Changes one cached reference in place; nothing when it is not cached.
+pub(crate) fn update_cached_ref(
+    data_dir: &Path,
+    id: &str,
+    change: impl FnOnce(&mut serde_json::Map<String, Value>),
+) {
+    let _lock = cache_lock();
+    let mut items = list_cached_refs(data_dir);
+    let Some(entry) = items
+        .iter_mut()
+        .find(|i| i.get("id").and_then(Value::as_str) == Some(id))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    change(entry);
+    if let Ok(bytes) = serde_json::to_vec_pretty(&items) {
+        let _ = fs::write(inspire_dir(data_dir).join("refs.json"), bytes);
+    }
+}
+
 fn save_cached_ref(data_dir: &Path, entry: Value) {
     let dir = inspire_dir(data_dir);
     if fs::create_dir_all(&dir).is_err() {
         return;
     }
+    let _lock = cache_lock();
     let path = dir.join("refs.json");
     let mut items = list_cached_refs(data_dir);
     let new_id = entry.get("id").and_then(Value::as_str).unwrap_or("");
@@ -214,14 +244,19 @@ pub fn parse_ytdlp_search_lines(stdout: &str) -> Vec<Value> {
             .and_then(Value::as_str)
             .unwrap_or("Unknown");
         let duration = row.get("duration").and_then(Value::as_f64);
-        out.push(json!({
+        let mut found = json!({
             "id": format!("yt:{raw_id}"),
             "title": title,
             "maker": channel,
             "duration": duration,
             "url": format!("https://www.youtube.com/watch?v={raw_id}"),
             "source": "youtube",
-        }));
+        });
+        // A page read carries the most replayed graph (`parseVideoInfo`); a search row has none.
+        if let Some(replay) = crate::ref_replay::read_replay(row.get("heatmap")) {
+            found["replay"] = serde_json::to_value(replay).unwrap_or(Value::Null);
+        }
+        out.push(found);
     }
     out
 }
@@ -373,6 +408,23 @@ pub(crate) fn is_offline(svc: &AgentService) -> bool {
     svc.config().no_outside || std::env::var("KINO_NO_OUTSIDE").ok().as_deref() == Some("1")
 }
 
+/// The most replayed lines of a cached reference (`replayLines`), beside what kino measured of it
+/// (its kept record's cuts and heard sound), or none without a graph.
+fn replay_lines_of(data_dir: &Path, entry: &Value) -> Vec<String> {
+    let Some(replay) = crate::ref_replay::kept_replay(entry) else {
+        return Vec::new();
+    };
+    let id = entry.get("id").and_then(Value::as_str).unwrap_or("");
+    let record = crate::references::read_record(data_dir, id).filter(|r| r.duration > 0.0);
+    let measured = record.as_ref().map(|record| crate::ref_replay::Measured {
+        seconds: record.duration,
+        cuts: record.cuts.as_deref().unwrap_or(&[]),
+        heard: record.heard.as_ref(),
+    });
+    let duration = entry.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
+    crate::ref_replay::replay_lines(Some(&replay), duration, measured.as_ref())
+}
+
 /// Handle `library { topic: "inspire", ... }` requests.
 pub async fn handle_inspire(
     svc: &AgentService,
@@ -443,17 +495,35 @@ pub async fn handle_inspire(
             .iter()
             .find(|r| r.get("id").and_then(Value::as_str) == Some(wanted_id.as_str()))
         {
+            // Its most replayed graph, asked once (`reference(id, {replay: true})`).
+            let ytdlp = (!is_offline(svc))
+                .then(|| crate::ref_fetch::ytdlp_command(svc.config().ytdlp.as_deref()));
+            crate::ref_replay::fill_replay(data_dir, hit, ytdlp).await;
+            let hit = list_cached_refs(data_dir)
+                .into_iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(wanted_id.as_str()))
+                .unwrap_or_else(|| hit.clone());
             let title = hit
                 .get("title")
                 .and_then(Value::as_str)
                 .unwrap_or(&wanted_id);
+            let mut text = format!("Cached reference {wanted_id}: {title}");
+            for line in replay_lines_of(data_dir, &hit) {
+                text.push('\n');
+                text.push_str(&line);
+            }
+            // The data keeps the reference, not the graph's 100 numbers.
+            let mut short = hit.clone();
+            if let Some(map) = short.as_object_mut() {
+                map.remove("replay");
+            }
             return Ok(ToolResponse::ok(
                 json!({
                     "topic": "inspire",
                     "cached": true,
-                    "ref": hit,
+                    "ref": short,
                 }),
-                format!("Cached reference {wanted_id}: {title}"),
+                text,
             ));
         }
     }
@@ -528,10 +598,15 @@ pub async fn handle_inspire(
         ]
     };
 
-    let output = tokio::task::spawn_blocking(move || Command::new(bin).args(&args).output())
-        .await
-        .map_err(|e| AgentError::Internal(format!("yt-dlp join error: {e}")))?
-        .map_err(AgentError::Io)?;
+    let output = tokio::task::spawn_blocking(move || {
+        Command::new(bin)
+            .args(crate::ref_fetch::PRIVATE_ARGS)
+            .args(&args)
+            .output()
+    })
+    .await
+    .map_err(|e| AgentError::Internal(format!("yt-dlp join error: {e}")))?
+    .map_err(AgentError::Io)?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -542,19 +617,32 @@ pub async fn handle_inspire(
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let results = parse_ytdlp_search_lines(&stdout);
-    for item in &results {
+    let mut results = parse_ytdlp_search_lines(&stdout);
+    let mut replay = Vec::new();
+    for item in &mut results {
         let mut with_ts = item.clone();
         if let Some(map) = with_ts.as_object_mut() {
             map.insert("cachedAt".to_string(), json!(Utc::now().to_rfc3339()));
+            // A page read of one video asked for its graph too (`add` sets replayAt).
+            if target.is_some() {
+                map.insert("replayAt".to_string(), json!(Utc::now().to_rfc3339()));
+                replay.extend(replay_lines_of(data_dir, &with_ts));
+            }
         }
         save_cached_ref(data_dir, with_ts);
+        if let Some(map) = item.as_object_mut() {
+            map.remove("replay");
+        }
     }
 
-    let text = format!(
+    let mut text = format!(
         "Found {} reference(s) via yt-dlp {ytdlp_ver}.",
         results.len()
     );
+    for line in replay {
+        text.push('\n');
+        text.push_str(&line);
+    }
     Ok(ToolResponse::ok(
         json!({
             "topic": "inspire",

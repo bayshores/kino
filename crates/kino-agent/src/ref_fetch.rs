@@ -31,7 +31,11 @@ const MAX_HEIGHT: u32 = 1080;
 /// Downloaded copies kept on disk; the oldest are deleted first (`inspire.mjs CLIPS_KEPT_BYTES`).
 pub(crate) const CLIPS_KEPT_BYTES: u64 = 512 * 1024 * 1024;
 const DOWNLOAD_SECONDS: u64 = 180;
-const PRIVATE_ARGS: [&str; 5] = [
+/// A page read (`--dump-json`) is stopped after 60 s, or past 4,000,000 bytes printed
+/// (`runYtDlp` timeoutMs and its stdout cap).
+const LOOKUP_SECONDS: u64 = 60;
+const STDOUT_MOST: u64 = 4_000_000;
+pub(crate) const PRIVATE_ARGS: [&str; 5] = [
     "--ignore-config",
     "--no-cookies",
     "--no-cache-dir",
@@ -56,6 +60,14 @@ pub(crate) fn job_lock() -> &'static tokio::sync::Mutex<()> {
 fn paused_until() -> &'static Mutex<Option<Instant>> {
     static UNTIL: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
     UNTIL.get_or_init(Mutex::default)
+}
+
+/// Whether YouTube downloads wait now, after its bot check (`youtube.paused()`).
+pub(crate) fn youtube_paused() -> bool {
+    is_paused(
+        *paused_until().lock().unwrap_or_else(|e| e.into_inner()),
+        Instant::now(),
+    )
 }
 
 /// Whether `until` still holds downloads back at `now`.
@@ -221,9 +233,10 @@ fn cannot_play(line: &str) -> Option<&'static str> {
     }
 }
 
-/// Runs yt-dlp at low priority in its own process group, stopped after `limit`. The error is the
-/// original's plain reason.
-fn run_ytdlp(command: &Path, args: &[OsString], limit: Duration) -> Result<(), String> {
+/// Runs yt-dlp at low priority in its own process group, stopped after `limit`; its standard
+/// output (at most `STDOUT_MOST` bytes, past that it is stopped). The error is the original's
+/// plain reason.
+fn run_ytdlp(command: &Path, args: &[OsString], limit: Duration) -> Result<String, String> {
     let folders = tool_folders();
     let mut cmd = Command::new(command);
     cmd.args(PRIVATE_ARGS)
@@ -233,7 +246,7 @@ fn run_ytdlp(command: &Path, args: &[OsString], limit: Duration) -> Result<(), S
             std::env::join_paths(&folders).unwrap_or_else(|_| OsString::from("/usr/bin:/bin")),
         )
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::audio_peaks::lower_priority(&mut cmd);
     #[cfg(unix)]
@@ -261,10 +274,30 @@ fn run_ytdlp(command: &Path, args: &[OsString], limit: Duration) -> Result<(), S
             .unwrap_or(said.len());
         said[from..].to_string()
     });
+    let stdout = child.stdout.take();
+    let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let printed = std::thread::spawn({
+        let over = over.clone();
+        move || {
+            let mut out = Vec::new();
+            if let Some(stdout) = stdout {
+                let _ = stdout.take(STDOUT_MOST + 1).read_to_end(&mut out);
+            }
+            if out.len() as u64 > STDOUT_MOST {
+                over.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            out
+        }
+    });
     let deadline = Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
+            // It printed past the limit: stopped, as the original stops one over 4 MB.
+            Ok(None) if over.load(std::sync::atomic::Ordering::Relaxed) => {
+                stop_group(&mut child);
+                break child.try_wait().ok().flatten();
+            }
             Ok(None) if Instant::now() >= deadline => {
                 stop_group(&mut child);
                 break None;
@@ -277,11 +310,12 @@ fn run_ytdlp(command: &Path, args: &[OsString], limit: Duration) -> Result<(), S
         }
     };
     let said = reader.join().unwrap_or_default();
+    let printed = printed.join().unwrap_or_default();
     let Some(status) = status else {
         return Err(format!("yt-dlp took longer than {} s.", limit.as_secs()));
     };
-    if status.success() {
-        return Ok(());
+    if status.success() && !over.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(String::from_utf8_lossy(&printed).into_owned());
     }
     let lines: Vec<&str> = said
         .lines()
@@ -360,7 +394,7 @@ pub(crate) fn prune_clips(dir: &Path, max_bytes: u64, keep: &Path) {
 /// The copy of a YouTube video kino studies: the kept one (marked as just used), else downloaded
 /// once into the clip cache. For 15 minutes after YouTube's bot check nothing is downloaded,
 /// unless `force` (the agent asked to measure it again). Blocking; the caller holds `job_lock`.
-fn fetch_clip(
+pub(crate) fn fetch_clip(
     data_dir: &Path,
     video_id: &str,
     command: &Path,
@@ -395,7 +429,7 @@ fn fetch_clip(
         let mut until = pause.lock().unwrap_or_else(|e| e.into_inner());
         *until = pause_after_check(*until, Instant::now());
     }
-    let made = ran.and_then(|()| {
+    let made = ran.and_then(|_| {
         let file = fs::read_dir(&work)
             .map_err(|e| e.to_string())?
             .flatten()
@@ -423,6 +457,39 @@ fn fetch_clip(
         }
         Err(why) => Err(why),
     }
+}
+
+/// The yt-dlp arguments that read one video's page, downloading nothing (`lookupYouTube`).
+fn lookup_args(video_id: &str) -> Vec<OsString> {
+    [
+        "--no-playlist",
+        "--skip-download",
+        "--dump-json",
+        "--ignore-no-formats-error",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .chain([format!("https://www.youtube.com/watch?v={video_id}").into()])
+    .collect()
+}
+
+/// One video's metadata from its page (`lookupYouTube`, `parseVideoInfo`): the last line yt-dlp
+/// prints, which must describe this video. Blocking, stopped after 60 s.
+pub(crate) fn lookup_video(command: &Path, video_id: &str) -> Result<serde_json::Value, String> {
+    let printed = run_ytdlp(
+        command,
+        &lookup_args(video_id),
+        Duration::from_secs(LOOKUP_SECONDS),
+    )?;
+    let last = printed.trim().lines().last().unwrap_or("");
+    let entry: serde_json::Value = serde_json::from_str(last)
+        .map_err(|_| format!("yt-dlp did not describe yt:{video_id}."))?;
+    if entry.get("id").and_then(serde_json::Value::as_str) != Some(video_id) {
+        return Err(format!(
+            "yt:{video_id} has no length yet (a live stream or premiere), so kino cannot measure it."
+        ));
+    }
+    Ok(entry)
 }
 
 /// Downloads (once) and studies a YouTube reference: its cuts, picture changes, frame strips,
@@ -505,5 +572,14 @@ mod tests {
         );
         assert!(!joined.contains("cookies-from") && !joined.contains("user-agent"));
         assert!(PRIVATE_ARGS.contains(&"--no-cookies"));
+        // The page read for the most replayed graph downloads nothing (`lookupYouTube`).
+        let read: Vec<String> = lookup_args("dQw4w9WgXcQ")
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            read.join(" "),
+            "--no-playlist --skip-download --dump-json --ignore-no-formats-error https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
     }
 }

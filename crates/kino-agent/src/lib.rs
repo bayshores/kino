@@ -77,6 +77,7 @@ pub mod ready;
 pub mod recorder;
 mod ref_fetch;
 mod ref_heard;
+mod ref_replay;
 mod ref_text;
 pub mod references;
 pub mod refs;
@@ -1930,9 +1931,28 @@ mod tests {
         assert!(facts.range_refs[1].heard.is_none() && !facts.range_refs[1].heard_pending);
         let dark = facts.range_refs[1].fingerprint.as_ref();
         assert_eq!(dark.and_then(|f| f.dark_share), Some(0.25));
+        // reference_drift reads the same references (the original's `references: refs`).
+        let mut ctx = kino_quality::CheckContext::default();
+        facts.apply(&mut ctx, &entry.document.scenes[0].id);
+        let shares: Vec<_> = ctx
+            .references
+            .iter()
+            .map(|r| {
+                (
+                    r.id.as_str(),
+                    r.fingerprint.as_ref().and_then(|f| f.text_share),
+                )
+            })
+            .collect();
+        assert_eq!(shares, [("r1", Some(0.4)), ("r2", None)]);
         // A full check that listens queues r2's sound measure once (measureHeardLater): pending
         // until its heard facts are kept on the record, then read from it.
-        crate::ref_heard::listen_later(&ws.dir, &state);
+        let later = crate::ref_heard::Later {
+            listen: true,
+            ytdlp: None,
+            repo_root: None,
+        };
+        crate::ref_heard::measure_later(&ws.dir, &state, &later);
         let facts = crate::check_facts::gather(&svc, &pid, &entry.document, &state, None);
         assert!(facts.range_refs[1].heard_pending && !facts.range_refs[0].heard_pending);
         let mut kept = None;
@@ -5821,10 +5841,28 @@ done
         }
         let log = ws.dir.join("yt-dlp.log");
         std::fs::create_dir_all(ws.dir.join("bin")).expect("bin");
+        // A page read (--dump-json) prints the video's metadata with its most replayed graph: a
+        // 200 s video, flat at 0.2, high at the start and topping at 0.9 at 102-108 s.
+        let heatmap: Vec<Value> = (0..100)
+            .map(|i| {
+                let value = match i {
+                    0 => 1.0,
+                    1 => 0.6,
+                    50..=54 => [0.5, 0.7, 0.9, 0.7, 0.5][i - 50],
+                    _ => 0.2,
+                };
+                json!({ "start_time": i as f64 * 2.0, "end_time": (i + 1) as f64 * 2.0, "value": value })
+            })
+            .collect();
+        let page = ws.dir.join("page.json");
+        let described =
+            json!({ "id": "dQw4w9WgXcQ", "title": "Never", "duration": 200.0, "heatmap": heatmap });
+        std::fs::write(&page, described.to_string()).expect("page");
         let script = format!(
-            "#!/bin/sh\necho run >> '{}'\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = -o ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\ncp '{}' \"$(dirname \"$out\")/clip.mp4\"\n",
-            log.display(),
-            clip.display()
+            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = --dump-json ]; then echo page >> '{log}'; cat '{}'; exit 0; fi\ndone\necho run >> '{log}'\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = -o ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\ncp '{}' \"$(dirname \"$out\")/clip.mp4\"\n",
+            page.display(),
+            clip.display(),
+            log = log.display(),
         );
         std::fs::write(&stub, script).expect("stub");
         std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -5873,6 +5911,58 @@ done
             "{}",
             lent.text
         );
+
+        // A record studied before text was kept, whose kept copy was deleted: a full check's later
+        // measure downloads it again and reads its text, once.
+        let mut old = crate::references::read_record(&ws.dir, id).expect("record");
+        old.fingerprint = None;
+        crate::references::write_record(&ws.dir, &old).expect("old record");
+        std::fs::remove_file(ws.dir.join("inspire/clips/dQw4w9WgXcQ.mp4")).expect("delete copy");
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        let later = crate::ref_heard::Later {
+            listen: true,
+            ytdlp: Some(stub.clone()),
+            repo_root: None,
+        };
+        crate::ref_heard::measure_later(&ws.dir, &state, &later);
+        assert!(crate::ref_heard::is_pending(id));
+        crate::ref_heard::measure_later(&ws.dir, &state, &later);
+        for _ in 0..600 {
+            if !crate::ref_heard::is_pending(id) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let kept = crate::references::read_record(&ws.dir, id).expect("record");
+        assert!(kept.fingerprint.is_some() && !crate::ref_heard::is_pending(id));
+        assert!(ws.dir.join("inspire/clips/dQw4w9WgXcQ.mp4").is_file());
+        let runs = std::fs::read_to_string(&log).expect("log");
+        assert_eq!(runs.lines().filter(|l| *l == "run").count(), 2);
+
+        // A read of the reference asks once for its most replayed graph and prints its humps
+        // beside what kino measured (the first 1.8 s).
+        let cached = json!([{ "id": id, "title": "Never", "maker": "Rick", "duration": 212.0, "source": "youtube" }]);
+        std::fs::write(ws.dir.join("inspire/refs.json"), cached.to_string()).expect("cache");
+        let read = json!({ "topic": "inspire", "name": id });
+        for _ in 0..2 {
+            let view = call(ToolVerb::Library, read.clone()).await.expect("read");
+            let lines: Vec<&str> = view.text.lines().collect();
+            assert_eq!(lines.len(), 3, "{}", view.text);
+            assert_eq!(
+                lines[1],
+                "most replayed (viewers' public graph, 100 parts of 2 s, graph median 0.2, a hump rises 0.1 over it (a starting guess), it spans 200 s, the video 212 s): 102-108 s top 0.9 (past the 1.8 s kino measured) · at the start, apart: 0-2 s top 1 (kino measured 0-1.8 s of it: 2 shots, median 0.92 s)"
+            );
+            assert!(lines[2].starts_with("each video's graph is scaled to itself"));
+            assert!(view.data["ref"].get("replay").is_none());
+        }
+        let runs = std::fs::read_to_string(&log).expect("log");
+        assert_eq!(
+            runs.lines().filter(|l| *l == "page").count(),
+            1,
+            "asked once"
+        );
+        let entry = &crate::inspire::list_cached_refs(&ws.dir)[0];
+        assert!(entry["replayAt"].is_string() && entry["replay"]["values"].as_array().is_some());
     }
 
     #[tokio::test]
