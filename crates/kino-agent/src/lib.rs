@@ -1055,14 +1055,12 @@ mod tests {
             }
         }
         let audio = kino_audio::StereoAudio::new(left.clone(), left, rate, rate, 2);
-        let wav = ws.dir.join("clicks.wav");
+        // Straight into the media folder: importing needs ffprobe, which the agent CI job lacks.
+        let id = "0123abcd-0000-4000-8000-00000000c11c.wav";
+        let wav = svc.media().media_path(id);
+        std::fs::create_dir_all(wav.parent().expect("media dir")).expect("media dir");
         kino_audio::write_wav_file(&wav, &audio, kino_audio::WavSampleFormat::Pcm16).expect("wav");
-        let made = crate::media_import::import_for_project(&svc, &wav, None, None)
-            .await
-            .expect("import");
-        let heard = crate::look::hear_media(&svc, &made.record.id)
-            .await
-            .expect("heard");
+        let heard = crate::look::hear_media(&svc, id).await.expect("heard");
         assert!((heard.duration - 8.0).abs() < 0.05, "{heard:?}");
         assert!(heard.peaks.iter().any(|&p| p > 0.5), "{heard:?}");
         let bpm = heard.bpm.expect("bpm");
