@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native references keep the text Apple Vision reads, as the original: measuring a reference reads its text 4 times a second (first 90 s) and keeps the shares, reveal counts and limits on its record, so `reference_range`'s text row runs for native-measured references.
 - Native references are heard as the original: a full check that listens measures each saved reference's sound once in the background (voice spans, first lines, loudest change, LUFS), counted as pending until kept, so `reference_range`'s voice row runs; the scan keeps each reference's dark share for its dark row, and YouTube downloads pause 15 minutes after a bot check unless `measure` asks.
 - Native `notes checkpoint {id:"board"}` asks the storyboard stop as the original: the board's shots in its wording, its refusals, and after a redo which named shots changed, changed without being asked or were missed; status shows the `to final:` line once the video is built and checked, and a final render's refusal lists every gate left with its call (`A final render still needs: ...`).
 - Native final renders wait for every open stop as the original: board, rough, color and sound, each from its skip length, unless the settings, the brief's controls or "stop asking" let it go; a stop answer that passed on a built video ends with the `to final:` line naming every gate left.

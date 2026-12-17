@@ -1,0 +1,951 @@
+//! The text part of a reference's fingerprint, as the original measures it (`measure.mjs
+//! measureVideo`, `fingerprint.mjs` text): Apple Vision reads the text on every 3rd frame of 12 a
+//! second (4 a second) of the first 90 s, at most 640 px on the long side; kino follows each line
+//! across those samples (`trackText`), says how each appeared (`classifyReveals`) and keeps the
+//! shares, counts and limits on the reference's record (`fingerprint.text`), so reference_range's
+//! text row reads them and the measure never runs again for that file.
+//!
+//! One run of the kino-measure helper and one FFmpeg decode, streamed frame by frame (no frame is
+//! kept), both at low priority, stopped after `READ_LIMIT`. Without the helper (not macOS, not
+//! built, KINO_MEASURE_HELPER=none) the text is null and `vision.text` says why.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock, mpsc};
+use std::time::Duration;
+
+use kino_platform::helpers::{
+    HelperDiscovery, HelperKind, MeasureAbilities, MeasureFrameAnswer, MeasureJobs,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::footage_events::js_round;
+
+/// Text lines smaller than this (share of the frame's height) are small print (`BIG_TEXT`).
+const BIG_TEXT: f64 = 0.035;
+/// How text appears is read from every line at least this tall (`READABLE_TEXT`).
+const READABLE_TEXT: f64 = 0.02;
+/// A frame is a plain background when at least this share of its patches is flat (`PLAIN_SHARE`).
+const PLAIN_SHARE: f64 = 0.7;
+/// Frames a second sampled, how often text is read, the longest side measured at and the part of
+/// a reference measured (`SAMPLE_FPS`, `TEXT_EVERY`, `MEASURE_SIDE`, `MEASURE_SECONDS`).
+const SAMPLE_FPS: f64 = 12.0;
+const TEXT_EVERY: usize = 3;
+const MEASURE_SIDE: f64 = 640.0;
+pub(crate) const MEASURE_SECONDS: f64 = 90.0;
+/// The helper and its decode are stopped after this long.
+const READ_LIMIT: Duration = Duration::from_secs(180);
+const SHARP_W: usize = 160;
+const SHARP_H: usize = 90;
+const CELL_COLS: usize = 16;
+const CELL_ROWS: usize = 9;
+
+fn round(value: f64, places: i32) -> f64 {
+    let scale = 10f64.powi(places);
+    js_round(value * scale) / scale + 0.0
+}
+
+/// The text part of a reference's fingerprint as the original keeps it (`fingerprint.text`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct RefText {
+    pub share: f64,
+    pub big_share: f64,
+    pub on_plain: f64,
+    pub only_share: f64,
+    pub area: f64,
+    pub per_second: f64,
+    pub counts: RevealCounts,
+    pub examples: RevealExamples,
+    pub dominant: Option<String>,
+    pub lowercase: Option<f64>,
+    pub lines: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<TextLimits>,
+}
+
+/// How many lines appeared each way (`classifyReveals` counts).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct RevealCounts {
+    pub whole: usize,
+    pub words: usize,
+    pub letters: usize,
+    pub slides: usize,
+    pub grows: usize,
+}
+
+impl RevealCounts {
+    pub fn total(&self) -> usize {
+        self.whole + self.words + self.letters + self.slides + self.grows
+    }
+}
+
+/// Up to 3 example times (seconds, 1 decimal) of each reveal style.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct RevealExamples {
+    pub whole: Vec<f64>,
+    pub words: Vec<f64>,
+    pub letters: Vec<f64>,
+    pub slides: Vec<f64>,
+    pub grows: Vec<f64>,
+}
+
+/// How far the video's text goes (`textLimits`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct TextLimits {
+    pub hold: f64,
+    pub height: f64,
+    pub edge: f64,
+    pub lines: usize,
+}
+
+/// What a reference's fingerprint keeps of its text measure (`fingerprint`: version, the
+/// measured seconds, what Vision could do and the text).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct RefFingerprint {
+    pub version: u32,
+    pub seconds: f64,
+    pub vision: serde_json::Map<String, Value>,
+    pub text: Option<RefText>,
+}
+
+impl RefFingerprint {
+    /// Text entrances per 10 s (`referenceRanges` entrances): every counted reveal over the
+    /// measured seconds.
+    pub fn entrances_per_10s(&self) -> Option<f64> {
+        let text = self.text.as_ref()?;
+        (self.seconds > 0.0).then(|| text.counts.total() as f64 / self.seconds * 10.0)
+    }
+}
+
+/// One line Vision read: its box `[x, y, w, h]` (fractions from the top left) and its words.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Line {
+    pub bx: [f64; 4],
+    pub s: String,
+}
+
+/// One text sample: its time, the lines read and whether the frame is a plain background.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Sample {
+    pub t: f64,
+    pub lines: Vec<Line>,
+    pub plain: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Sighting {
+    t: f64,
+    bx: [f64; 4],
+    s: String,
+}
+
+/// A line followed across samples (`trackText`).
+#[derive(Debug, Clone)]
+pub(crate) struct Track {
+    seen: Vec<Sighting>,
+}
+
+impl Track {
+    fn first(&self) -> &Sighting {
+        &self.seen[0]
+    }
+    fn last(&self) -> &Sighting {
+        &self.seen[self.seen.len() - 1]
+    }
+}
+
+// ---- text math (fingerprint.mjs) ----------------------------------------------------------
+
+/// Lowercase letters, digits and single spaces (`normalize`), as UTF-16 code units so lengths and
+/// slices match the original's.
+fn normalize(text: &str) -> Vec<u16> {
+    let kept: String = text
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphabetic() || c.is_numeric() || c.is_whitespace())
+        .collect();
+    let joined = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    joined.encode_utf16().collect()
+}
+
+fn no_spaces(text: &str) -> Vec<u16> {
+    normalize(text)
+        .into_iter()
+        .filter(|&c| c != u16::from(b' '))
+        .collect()
+}
+
+fn words(text: &[u16]) -> usize {
+    text.split(|&c| c == u16::from(b' '))
+        .filter(|w| !w.is_empty())
+        .count()
+}
+
+fn center(bx: &[f64; 4]) -> (f64, f64) {
+    (bx[0] + bx[2] / 2.0, bx[1] + bx[3] / 2.0)
+}
+
+/// The lines at least `min` tall with at least two letters or digits (`bigLines`).
+fn big_lines(lines: &[Line], min: f64) -> Vec<&Line> {
+    lines
+        .iter()
+        .filter(|line| line.bx[3] >= min && no_spaces(&line.s).len() >= 2)
+        .collect()
+}
+
+fn pairs_of(text: &[u16]) -> HashMap<(u16, u16), usize> {
+    let mut found = HashMap::new();
+    for pair in text.windows(2) {
+        *found.entry((pair[0], pair[1])).or_insert(0) += 1;
+    }
+    found
+}
+
+/// Whether two readings are the same line of text (`sameLine`).
+fn same_line(a: &str, b: &str) -> bool {
+    let (x, y) = (no_spaces(a), no_spaces(b));
+    if x.is_empty() || y.is_empty() {
+        return false;
+    }
+    let (short, long) = if x.len() <= y.len() {
+        (&x, &y)
+    } else {
+        (&y, &x)
+    };
+    if long.starts_with(short) || (short.len() >= 3 && long.starts_with(&short[..short.len() - 1]))
+    {
+        return true;
+    }
+    let (px, py) = (pairs_of(&x), pairs_of(&y));
+    let shared: usize = px
+        .iter()
+        .map(|(pair, count)| (*count).min(py.get(pair).copied().unwrap_or(0)))
+        .sum();
+    (2 * shared) as f64 / ((x.len() - 1 + y.len() - 1).max(1)) as f64 >= 0.5
+}
+
+/// Follows text lines across the samples (`trackText`): the same place on consecutive samples,
+/// one missed sample forgiven.
+pub(crate) fn track_text(samples: &[Sample]) -> Vec<Track> {
+    let mut tracks: Vec<Track> = Vec::new();
+    let mut last_seen: Vec<usize> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    for (index, sample) in samples.iter().enumerate() {
+        let mut claimed: Vec<usize> = Vec::new();
+        let mut next: Vec<usize> = Vec::new();
+        for line in big_lines(&sample.lines, READABLE_TEXT) {
+            let (cx, cy) = center(&line.bx);
+            let mut best: Option<usize> = None;
+            let mut best_score = f64::INFINITY;
+            for &id in &open {
+                if claimed.contains(&id) {
+                    continue;
+                }
+                let last = tracks[id].last();
+                let (lx, ly) = center(&last.bx);
+                let dy = (cy - ly).abs();
+                let overlap = (line.bx[0] + line.bx[2]).min(last.bx[0] + last.bx[2])
+                    - line.bx[0].max(last.bx[0]);
+                if dy > 0.06 || (overlap < 0.0 && (cx - lx).abs() > 0.12) {
+                    continue;
+                }
+                if !same_line(&last.s, &line.s) {
+                    continue;
+                }
+                let score = dy + (cx - lx).abs();
+                if score < best_score {
+                    best = Some(id);
+                    best_score = score;
+                }
+            }
+            let sighting = Sighting {
+                t: sample.t,
+                bx: line.bx,
+                s: line.s.clone(),
+            };
+            if let Some(id) = best {
+                claimed.push(id);
+                tracks[id].seen.push(sighting);
+                last_seen[id] = index;
+                next.push(id);
+            } else {
+                tracks.push(Track {
+                    seen: vec![sighting],
+                });
+                last_seen.push(index);
+                next.push(tracks.len() - 1);
+            }
+        }
+        // A track not seen now stays open for one more sample.
+        for &id in &open {
+            if !claimed.contains(&id) && index - last_seen[id] < 2 {
+                next.push(id);
+            }
+        }
+        open = next;
+    }
+    tracks
+}
+
+/// How one tracked line appeared (`revealOf`).
+fn reveal_of(track: &Track) -> Option<&'static str> {
+    let seen = &track.seen;
+    if seen.len() < 2 {
+        return None;
+    }
+    let (first, last) = (track.first(), track.last());
+    let (a, b) = (normalize(&first.s), normalize(&last.s));
+    let grew = seen.iter().enumerate().skip(1).any(|(index, sighting)| {
+        let now = normalize(&sighting.s);
+        let before = normalize(&seen[index - 1].s);
+        now.len() > before.len() + 1 && now.starts_with(&before[..before.len().saturating_sub(1)])
+    });
+    if grew && b.len() > a.len() {
+        let from = a.len().saturating_sub(1).min(b.len());
+        let spaced = b[from..].contains(&u16::from(b' '));
+        return Some(if words(&b) > words(&a) && spaced {
+            "words"
+        } else {
+            "letters"
+        });
+    }
+    let entrance: Vec<&Sighting> = seen.iter().filter(|s| s.t - first.t <= 1.0).collect();
+    let after: Vec<&Sighting> = seen.iter().filter(|s| s.t - first.t > 1.0).collect();
+    if after.len() >= 2 {
+        let (ax, ay) = center(&after[0].bx);
+        let (bx, by) = center(&after[after.len() - 1].bx);
+        if (bx - ax).hypot(by - ay) > 0.04 {
+            return None;
+        }
+    }
+    let settled = entrance[entrance.len() - 1];
+    let (x0, y0) = center(&first.bx);
+    let (x1, y1) = center(&settled.bx);
+    let moved = (x1 - x0).hypot(y1 - y0);
+    let scaled = settled.bx[3] / first.bx[3].max(1e-6);
+    if !(0.8..=1.2).contains(&scaled) {
+        return Some("grows");
+    }
+    if moved > 0.04 {
+        return Some("slides");
+    }
+    Some("whole")
+}
+
+fn median(values: &mut [f64]) -> Option<f64> {
+    values.sort_by(f64::total_cmp);
+    let half = values.len() / 2;
+    match values.len() {
+        0 => None,
+        n if n % 2 == 1 => Some(values[half]),
+        _ => Some((values[half - 1] + values[half]) / 2.0),
+    }
+}
+
+/// How far the video's text goes (`textLimits`), from lines seen on 2 samples or more.
+fn text_limits(tracks: &[Track], spacing: f64, tall: f64) -> Option<TextLimits> {
+    let seen: Vec<&Track> = tracks.iter().filter(|t| t.seen.len() >= 2).collect();
+    if seen.is_empty() {
+        return None;
+    }
+    let low = |mut values: Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        values[(0.1 * values.len() as f64).floor() as usize]
+    };
+    let holds = seen
+        .iter()
+        .map(|t| t.last().t - t.first().t + spacing)
+        .collect();
+    let heights = seen
+        .iter()
+        .map(|t| {
+            let mut hs: Vec<f64> = t.seen.iter().map(|s| s.bx[3]).collect();
+            median(&mut hs).unwrap_or(0.0) * tall
+        })
+        .collect();
+    let edges = seen
+        .iter()
+        .map(|t| {
+            t.seen
+                .iter()
+                .map(|s| {
+                    let [x, y, w, h] = s.bx;
+                    x.min(y).min(1.0 - x - w).min(1.0 - y - h).max(0.0)
+                })
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect();
+    Some(TextLimits {
+        hold: round(low(holds), 2),
+        height: round(low(heights), 3),
+        edge: round(low(edges), 3),
+        lines: seen.len(),
+    })
+}
+
+fn letters(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphabetic()).count()
+}
+
+/// Short words (1 to 3, mostly letters): a caption shown a few words at a time (`wordLike`).
+fn word_like(track: &Track) -> bool {
+    let text = normalize(&track.last().s);
+    let as_text = String::from_utf16_lossy(&text);
+    let count = letters(&as_text);
+    let length = text.iter().filter(|&&c| c != u16::from(b' ')).count();
+    words(&text) <= 3 && count >= 2 && count as f64 >= 0.6 * length as f64
+}
+
+/// The counts, examples, dominant style and lowercase share of how text appears
+/// (`classifyReveals`): `(counts, examples, dominant, lowercase, lines)`.
+fn classify_reveals(
+    tracks: &[Track],
+) -> (
+    RevealCounts,
+    RevealExamples,
+    Option<String>,
+    Option<f64>,
+    usize,
+) {
+    let mut counts = RevealCounts::default();
+    let mut examples = RevealExamples::default();
+    let mut add = |style: &str, t: f64| {
+        let (count, list) = match style {
+            "whole" => (&mut counts.whole, &mut examples.whole),
+            "words" => (&mut counts.words, &mut examples.words),
+            "letters" => (&mut counts.letters, &mut examples.letters),
+            "slides" => (&mut counts.slides, &mut examples.slides),
+            _ => (&mut counts.grows, &mut examples.grows),
+        };
+        *count += 1;
+        if list.len() < 3 {
+            list.push(round(t, 1));
+        }
+    };
+    let mut ordered: Vec<usize> = (0..tracks.len()).collect();
+    ordered.sort_by(|&a, &b| tracks[a].first().t.total_cmp(&tracks[b].first().t));
+    let mut in_run: Vec<usize> = Vec::new();
+    for index in 0..ordered.len() {
+        if !word_like(&tracks[ordered[index]]) {
+            continue;
+        }
+        let mut run = vec![ordered[index]];
+        for &after_id in &ordered[index + 1..] {
+            let before = &tracks[run[run.len() - 1]];
+            let after = &tracks[after_id];
+            let gap = after.first().t - before.last().t;
+            if gap < -0.01 {
+                continue;
+            }
+            if gap > 0.8 {
+                break;
+            }
+            let (x0, y0) = center(&before.last().bx);
+            let (x1, y1) = center(&after.first().bx);
+            let ratio = after.first().bx[3] / before.last().bx[3].max(1e-6);
+            if (y1 - y0).abs() > 0.03 || (x1 - x0).abs() > 0.05 || ratio > 1.3 || ratio < 0.77 {
+                continue;
+            }
+            if !word_like(after) || same_line(&after.last().s, &before.last().s) {
+                break;
+            }
+            run.push(after_id);
+        }
+        if run.len() >= 3 {
+            for id in run {
+                if !in_run.contains(&id) {
+                    in_run.push(id);
+                    add("words", tracks[id].first().t);
+                }
+            }
+        }
+    }
+    let (mut lower, mut cased) = (0usize, 0usize);
+    for &id in &ordered {
+        let text = &tracks[id].last().s;
+        lower += text.chars().filter(|c| c.is_lowercase()).count();
+        cased += text
+            .chars()
+            .filter(|c| c.is_lowercase() || c.is_uppercase())
+            .count();
+        if in_run.contains(&id) {
+            continue;
+        }
+        if let Some(style) = reveal_of(&tracks[id]) {
+            add(style, tracks[id].first().t);
+        }
+    }
+    let ranked = [
+        ("whole", counts.whole),
+        ("words", counts.words),
+        ("letters", counts.letters),
+        ("slides", counts.slides),
+        ("grows", counts.grows),
+    ];
+    let dominant = (counts.total() > 0).then(|| {
+        let most = ranked.iter().map(|r| r.1).max().unwrap_or(0);
+        ranked
+            .iter()
+            .find(|r| r.1 == most)
+            .map_or("whole", |r| r.0)
+            .to_string()
+    });
+    let lowercase = (cased >= 8).then(|| round(lower as f64 / cased as f64, 2));
+    (counts, examples, dominant, lowercase, tracks.len())
+}
+
+/// The text part of the fingerprint from the text samples (`fingerprint` text, dense), over
+/// `seconds` measured at `width` x `height`.
+pub(crate) fn text_of(samples: &[Sample], seconds: f64, (width, height): (f64, f64)) -> RefText {
+    let n = samples.len().max(1) as f64;
+    let any = samples
+        .iter()
+        .filter(|s| s.lines.iter().any(|l| no_spaces(&l.s).len() >= 2))
+        .count();
+    let big = samples
+        .iter()
+        .filter(|s| !big_lines(&s.lines, BIG_TEXT).is_empty())
+        .count();
+    let mut coverage: Vec<f64> = samples
+        .iter()
+        .map(|s| {
+            big_lines(&s.lines, BIG_TEXT)
+                .iter()
+                .map(|l| l.bx[2] * l.bx[3])
+                .sum::<f64>()
+        })
+        .filter(|v| *v > 0.0)
+        .collect();
+    let with_text: Vec<&Sample> = samples
+        .iter()
+        .filter(|s| !big_lines(&s.lines, READABLE_TEXT).is_empty())
+        .collect();
+    let text_only = with_text.iter().filter(|s| s.plain).count();
+    let per_second = round(samples.len() as f64 / seconds.max(1e-6), 1);
+    let tracks = track_text(samples);
+    let (counts, examples, dominant, lowercase, lines) = classify_reveals(&tracks);
+    let tall = if width > 0.0 && height > 0.0 {
+        height / width.min(height)
+    } else {
+        1.0
+    };
+    RefText {
+        share: round(any as f64 / n, 2),
+        big_share: round(big as f64 / n, 2),
+        on_plain: if with_text.is_empty() {
+            0.0
+        } else {
+            round(text_only as f64 / with_text.len() as f64, 2)
+        },
+        only_share: round(text_only as f64 / n, 2),
+        area: round(median(&mut coverage).unwrap_or(0.0), 3),
+        per_second,
+        counts,
+        examples,
+        dominant,
+        lowercase,
+        lines,
+        limits: text_limits(&tracks, 1.0 / per_second.max(1e-6), tall),
+    }
+}
+
+// ---- pixels -------------------------------------------------------------------------------
+
+/// Whether a BGRA frame is mostly one flat color (`pixelStats` cells, then `plainFrame`): at least
+/// 70% of its 16 x 9 patches spread under 0.02 on a 160 x 90 gray copy.
+fn plain_frame(bgra: &[u8], width: usize, height: usize) -> bool {
+    let mut gray = vec![0f32; SHARP_W * SHARP_H];
+    let mut count = vec![0u16; SHARP_W * SHARP_H];
+    let step = (width.min(height) / 180).max(1);
+    for y in (0..height).step_by(step) {
+        let sy = (y * SHARP_H / height).min(SHARP_H - 1);
+        for x in (0..width).step_by(step) {
+            let at = (y * width + x) * 4;
+            let (b, g, r) = (
+                f64::from(bgra[at]),
+                f64::from(bgra[at + 1]),
+                f64::from(bgra[at + 2]),
+            );
+            let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+            let sc = sy * SHARP_W + (x * SHARP_W / width).min(SHARP_W - 1);
+            // Float32 cells added and divided in double, as the original's Float32Array.
+            gray[sc] = (f64::from(gray[sc]) + luma) as f32;
+            count[sc] += 1;
+        }
+    }
+    for (value, n) in gray.iter_mut().zip(&count) {
+        *value = (f64::from(*value) / f64::from((*n).max(1))) as f32;
+    }
+    let (cell_w, cell_h) = (SHARP_W / CELL_COLS, SHARP_H / CELL_ROWS);
+    let mut flat = 0usize;
+    for row in 0..CELL_ROWS {
+        for col in 0..CELL_COLS {
+            let (mut sum, mut squares) = (0f64, 0f64);
+            for y in row * cell_h..(row + 1) * cell_h {
+                for x in col * cell_w..(col + 1) * cell_w {
+                    let value = f64::from(gray[y * SHARP_W + x]);
+                    sum += value;
+                    squares += value * value;
+                }
+            }
+            let n = (cell_w * cell_h) as f64;
+            let average = sum / n;
+            let spread = (squares / n - average * average).max(0.0).sqrt() as f32;
+            if f64::from(spread) < 0.02 {
+                flat += 1;
+            }
+        }
+    }
+    flat as f64 / (CELL_COLS * CELL_ROWS) as f64 >= PLAIN_SHARE
+}
+
+/// The size a picture is measured at: the long side at most 640, even (`measureSize`).
+fn measure_size(width: f64, height: f64) -> (usize, usize) {
+    let scale = (MEASURE_SIDE / width.max(height)).min(1.0);
+    let even = |value: f64| (2.0 * js_round(value * scale / 2.0)).max(16.0) as usize;
+    (even(width), even(height))
+}
+
+// ---- the measure --------------------------------------------------------------------------
+
+/// The kino-measure helper when it can read text, else why not (`measureAbilities` text).
+/// Its abilities are asked once per helper in this process.
+pub(crate) fn text_helper(repo_root: Option<PathBuf>) -> Result<PathBuf, String> {
+    if std::env::var("KINO_MEASURE_HELPER").as_deref() == Ok("none") {
+        return Err("Apple Vision is turned off (KINO_MEASURE_HELPER=none)".into());
+    }
+    let Some(helper) = HelperDiscovery::for_current_process(repo_root).resolve(HelperKind::Measure)
+    else {
+        return Err("the kino-measure helper is not built (npm run desktop:tools, or install the Xcode command line tools)".into());
+    };
+    static ABLE: OnceLock<Mutex<HashMap<PathBuf, Result<bool, String>>>> = OnceLock::new();
+    let able = ABLE.get_or_init(Mutex::default);
+    let known = able
+        .lock()
+        .ok()
+        .and_then(|found| found.get(&helper).cloned());
+    let text = known.unwrap_or_else(|| {
+        let asked = Command::new(&helper)
+            .arg("--abilities")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|e| e.to_string())
+            .and_then(|out| {
+                if !out.status.success() {
+                    return Err(format!("exit {}", out.status.code().unwrap_or(-1)));
+                }
+                serde_json::from_slice::<MeasureAbilities>(&out.stdout)
+                    .map(|info| info.text)
+                    .map_err(|_| "it printed something kino cannot read".to_string())
+            });
+        if let Ok(mut found) = able.lock() {
+            found.insert(helper.clone(), asked.clone());
+        }
+        asked
+    });
+    match text {
+        Ok(true) => Ok(helper),
+        Ok(false) => Err("text recognition is missing".into()),
+        Err(why) => Err(format!("the kino-measure helper could not start: {why}")),
+    }
+}
+
+fn lines_of(text: &Value) -> Option<Vec<Line>> {
+    let lines = text.as_array()?;
+    Some(
+        lines
+            .iter()
+            .filter_map(|line| {
+                let bx = line["box"].as_array()?;
+                let n = |i: usize| bx.get(i).and_then(Value::as_f64);
+                Some(Line {
+                    bx: [n(0)?, n(1)?, n(2)?, n(3)?],
+                    s: match &line["s"] {
+                        Value::String(s) => s.clone(),
+                        Value::Null => String::new(),
+                        other => other.to_string(),
+                    },
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Stops both processes when the read takes longer than its limit.
+fn watchdog(pids: Vec<u32>, limit: Duration) -> (mpsc::Sender<()>, std::thread::JoinHandle<bool>) {
+    let (done, wait) = mpsc::channel::<()>();
+    let handle = std::thread::spawn(move || {
+        if wait.recv_timeout(limit) != Err(mpsc::RecvTimeoutError::Timeout) {
+            return false;
+        }
+        #[cfg(unix)]
+        for pid in pids {
+            if let Ok(pid) = i32::try_from(pid) {
+                // SAFETY: kill only signals the two processes this measure started.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+        true
+    });
+    (done, handle)
+}
+
+/// Reads the text of the first `seconds` of a video (`width` x `height`) with the helper, every
+/// 3rd frame of 12 a second. `frames` is how many frames of 12 a second the video has (the cut
+/// scan's count), so the measured seconds are the original's (`records.length / SAMPLE_FPS`).
+/// Blocking.
+pub(crate) fn measure_text(
+    file: &Path,
+    (width, height): (f64, f64),
+    seconds: f64,
+    frames: usize,
+    helper: Result<PathBuf, String>,
+) -> RefFingerprint {
+    let measured = seconds.min(frames as f64 / SAMPLE_FPS);
+    let mut print = RefFingerprint {
+        version: 1,
+        seconds: round(measured, 1),
+        vision: serde_json::Map::new(),
+        text: None,
+    };
+    let read = helper.and_then(|helper| read_samples(file, (width, height), seconds, &helper));
+    match read {
+        Ok(samples) => {
+            print.vision.insert("text".into(), json!(true));
+            let size = measure_size(width, height);
+            // No frame read stays null text, as the original (`if (samples.length)`).
+            print.text = (!samples.is_empty())
+                .then(|| text_of(&samples, measured, (size.0 as f64, size.1 as f64)));
+        }
+        Err(why) => {
+            print.vision.insert("text".into(), json!(why));
+        }
+    }
+    print
+}
+
+fn read_samples(
+    file: &Path,
+    (width, height): (f64, f64),
+    seconds: f64,
+    helper: &Path,
+) -> Result<Vec<Sample>, String> {
+    let (w, h) = measure_size(width, height);
+    let mut decode = Command::new(kino_render_gpu::FfmpegPipeConfig::default().ffmpeg_path);
+    decode
+        .args(["-hide_banner", "-nostdin", "-v", "error", "-t"])
+        .arg(seconds.to_string())
+        .arg("-i")
+        .arg(file)
+        .args(["-map", "0:V:0", "-an", "-sn", "-dn", "-vf"])
+        .arg(format!(
+            "fps={SAMPLE_FPS},select='not(mod(n\\,{TEXT_EVERY}))',scale={w}:{h}:flags=area,format=bgra"
+        ))
+        .args(["-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    crate::audio_peaks::lower_priority(&mut decode);
+    let mut decode = decode
+        .spawn()
+        .map_err(|e| format!("FFmpeg did not start: {e}"))?;
+    let mut read = Command::new(helper);
+    read.args(["--width", &w.to_string(), "--height", &h.to_string()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::audio_peaks::lower_priority(&mut read);
+    let mut reader = match read.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            let _ = decode.kill();
+            let _ = decode.wait();
+            return Err(format!("the kino-measure helper stopped: {e}"));
+        }
+    };
+    let (done, watch) = watchdog(vec![decode.id(), reader.id()], READ_LIMIT);
+    let stdout = reader.stdout.take();
+    let answers = std::thread::spawn(move || {
+        let mut found: Vec<Option<MeasureFrameAnswer>> = Vec::new();
+        let mut unreadable = false;
+        if let Some(stdout) = stdout {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<MeasureFrameAnswer>(line.trim()) {
+                    Ok(answer) => {
+                        let at = answer.i;
+                        if found.len() <= at {
+                            found.resize_with(at + 1, || None);
+                        }
+                        found[at] = Some(answer);
+                    }
+                    Err(_) => unreadable = true,
+                }
+            }
+        }
+        (found, unreadable)
+    });
+    let stderr = reader.stderr.take();
+    let said = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(mut stderr) = stderr {
+            let _ = stderr.read_to_string(&mut text);
+        }
+        text.trim().lines().last().unwrap_or_default().to_string()
+    });
+    let mut plain = Vec::new();
+    let mut frame = vec![0u8; w * h * 4];
+    if let (Some(mut picture), Some(mut input)) = (decode.stdout.take(), reader.stdin.take()) {
+        while picture.read_exact(&mut frame).is_ok() {
+            plain.push(plain_frame(&frame, w, h));
+            if input.write_all(&[MeasureJobs::TEXT]).is_err() || input.write_all(&frame).is_err() {
+                break;
+            }
+        }
+    }
+    let _ = decode.wait();
+    let status = reader.wait();
+    let _ = done.send(());
+    let stopped = watch.join().unwrap_or(false);
+    let (found, unreadable) = answers.join().unwrap_or_default();
+    let said = said.join().unwrap_or_default();
+    if stopped {
+        return Err(format!(
+            "the kino-measure helper stopped: it took longer than {} s",
+            READ_LIMIT.as_secs()
+        ));
+    }
+    match status {
+        Ok(status) if !status.success() => {
+            let why = if said.is_empty() {
+                format!("exit {}", status.code().unwrap_or(-1))
+            } else {
+                said
+            };
+            return Err(format!("the kino-measure helper stopped: {why}"));
+        }
+        Err(e) => return Err(format!("the kino-measure helper stopped: {e}")),
+        Ok(_) if unreadable => {
+            return Err(
+                "the kino-measure helper stopped: the helper printed a line kino cannot read"
+                    .into(),
+            );
+        }
+        Ok(_) => {}
+    }
+    let mut failure = None;
+    let mut samples = Vec::new();
+    for (index, is_plain) in plain.into_iter().enumerate() {
+        let answer = found.get(index).and_then(Option::as_ref);
+        if let Some(why) = answer.and_then(|a| a.errors.get("text")) {
+            failure.get_or_insert_with(|| {
+                why.as_str().map_or_else(|| why.to_string(), str::to_string)
+            });
+        }
+        if let Some(lines) = answer.and_then(|a| a.text.as_ref()).and_then(lines_of) {
+            samples.push(Sample {
+                t: (index * TEXT_EVERY) as f64 / SAMPLE_FPS,
+                lines,
+                plain: is_plain,
+            });
+        }
+    }
+    match failure {
+        Some(why) if samples.is_empty() => Err(format!("Vision could not: {why}")),
+        _ => Ok(samples),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(x: f64, y: f64, w: f64, h: f64, s: &str) -> Line {
+        Line {
+            bx: [x, y, w, h],
+            s: s.into(),
+        }
+    }
+
+    fn sample(t: f64, lines: Vec<Line>) -> Sample {
+        Sample {
+            t,
+            lines,
+            plain: false,
+        }
+    }
+
+    /// The original's own cases (fingerprint.test.mjs): a title in place, a line typed on, a
+    /// caption that swaps words, counted and timed as the original counts them.
+    #[test]
+    fn text_tracks_and_reveals_count_as_the_original() {
+        assert!(same_line("Hello world", "hello worl"));
+        assert!(same_line("HELLO", "Hell"));
+        assert!(!same_line("one", "two"));
+        let title = |t| sample(t, vec![line(0.3, 0.4, 0.4, 0.1, "BIG TITLE")]);
+        let typed = ["Mak", "Make it", "Make it move"];
+        let mut samples: Vec<Sample> = (0..4).map(|i| title(f64::from(i) * 0.25)).collect();
+        for (i, words) in typed.iter().enumerate() {
+            samples.push(sample(
+                2.0 + i as f64 * 0.25,
+                vec![line(0.1, 0.1, 0.3, 0.05, words)],
+            ));
+        }
+        for (i, word) in ["one", "two", "three"].iter().enumerate() {
+            samples.push(sample(
+                4.0 + i as f64 * 0.25,
+                vec![line(0.45, 0.8, 0.1, 0.05, word)],
+            ));
+        }
+        let text = text_of(&samples, 10.0, (640.0, 360.0));
+        let counts = &text.counts;
+        // The same samples through the original (node, fingerprint.mjs): whole 1, words 4, the
+        // run's words first; lowercase 0.69; limits hold 1.5, height 0.05, edge 0.1, 2 lines.
+        assert_eq!(
+            (counts.whole, counts.words, counts.letters),
+            (1, 4, 0),
+            "{text:?}"
+        );
+        assert_eq!(text.examples.words, vec![4.0, 4.3, 4.5]);
+        assert_eq!(text.examples.whole, vec![0.0]);
+        assert_eq!(text.dominant.as_deref(), Some("words"));
+        assert_eq!(text.lowercase, Some(0.69));
+        assert_eq!((text.share, text.per_second, text.lines), (1.0, 1.0, 5));
+        let limits = text.limits.expect("limits");
+        let measured = (limits.hold, limits.height, limits.edge, limits.lines);
+        assert_eq!(measured, (1.5, 0.05, 0.1, 2));
+        let print = RefFingerprint {
+            version: 1,
+            seconds: 10.0,
+            text: Some(RefText {
+                counts: RevealCounts {
+                    whole: 1,
+                    words: 3,
+                    letters: 1,
+                    ..RevealCounts::default()
+                },
+                ..RefText::default()
+            }),
+            ..RefFingerprint::default()
+        };
+        assert_eq!(print.entrances_per_10s(), Some(5.0));
+        let flat = vec![40u8; 320 * 180 * 4];
+        assert!(plain_frame(&flat, 320, 180));
+        let noisy: Vec<u8> = (0..320 * 180 * 4).map(|i| ((i * 37) % 251) as u8).collect();
+        assert!(!plain_frame(&noisy, 320, 180));
+    }
+}

@@ -77,6 +77,7 @@ pub mod ready;
 pub mod recorder;
 mod ref_fetch;
 mod ref_heard;
+mod ref_text;
 pub mod references;
 pub mod refs;
 pub mod render;
@@ -1874,6 +1875,10 @@ mod tests {
                 "duration": 12.0, "look": { "brightness": look, "contrast": 0.3 } });
             if id == "r1" {
                 record["heard"] = heard.clone();
+                // The text Vision read on it, as the original's fingerprint keeps it.
+                record["fingerprint"] = json!({ "version": 1, "seconds": 12.0,
+                    "vision": { "text": true }, "text": { "share": 0.4, "onPlain": 0.5,
+                    "counts": { "whole": 2, "words": 4 } } });
             } else {
                 record["look"]["darkShare"] = json!(0.25);
                 record["file"] = json!(wav.to_string_lossy());
@@ -1902,6 +1907,17 @@ mod tests {
             })
             .collect();
         assert_eq!(looks, [("r1", Some(0.4)), ("r2", Some(0.5))]);
+        // reference_range's text row: 6 entrances over 12 s are 5 per 10 s; r2 read no text.
+        let texts: Vec<_> = facts
+            .range_refs
+            .iter()
+            .filter_map(|r| r.fingerprint.as_ref())
+            .map(|f| (f.text_entrances_per_10s, f.text_share, f.text_on_plain))
+            .collect();
+        assert_eq!(
+            texts,
+            [(Some(5.0), Some(0.4), Some(0.5)), (None, None, None)]
+        );
         let voice = facts.range_refs[0].heard.as_ref().expect("heard");
         assert_eq!(
             (
@@ -5775,11 +5791,27 @@ done
         );
 
         let clip = ws.dir.join("two-shots.mp4");
+        // The red shot says FILE in black blocks (this FFmpeg has no font to draw text with).
+        let letters = [
+            (50, 60, 10, 60),
+            (50, 60, 35, 10),
+            (50, 85, 27, 10),
+            (100, 60, 10, 60),
+            (125, 60, 10, 60),
+            (125, 110, 35, 10),
+            (175, 60, 10, 60),
+            (175, 60, 35, 10),
+            (175, 85, 27, 10),
+            (175, 110, 35, 10),
+        ]
+        .map(|(x, y, w, h)| format!("drawbox={x}:{y}:{w}:{h}:black:fill"))
+        .join(",");
         let made = std::process::Command::new("ffmpeg")
             .args(["-v", "error", "-f", "lavfi", "-i"])
             .arg("color=c=red:s=320x180:d=0.9:r=24")
             .args(["-f", "lavfi", "-i", "color=c=blue:s=320x180:d=0.9:r=24"])
-            .args(["-filter_complex", "[0][1]concat=n=2:v=1"])
+            .arg("-filter_complex")
+            .arg(format!("[0]{letters}[a];[a][1]concat=n=2:v=1"))
             .args(["-pix_fmt", "yuv420p"])
             .arg(&clip)
             .status();
@@ -5802,6 +5834,30 @@ done
         let look = crate::references::read_record(&ws.dir, id).and_then(|r| r.look);
         let dark = look.and_then(|look| look.dark_share).expect("dark share");
         assert!((0.4..=0.6).contains(&dark), "{dark}");
+        // Vision read the text on 4 frames a second (fingerprint.text): FILE on the 4 red
+        // samples of 8, one line in place ("whole"), 1 entrance over 1.8 s. Without the helper
+        // the text is null and vision.text says why.
+        let print = crate::references::read_record(&ws.dir, id).and_then(|r| r.fingerprint);
+        let print = print.expect("fingerprint");
+        let helper = crate::ref_text::text_helper(None);
+        match (&print.text, helper) {
+            (Some(text), Ok(_)) => {
+                let read = (
+                    text.share,
+                    text.counts.whole,
+                    text.per_second,
+                    print.seconds,
+                );
+                assert_eq!(read, (0.5, 1, 4.4, 1.8), "{print:?}");
+                let rate = print.entrances_per_10s().expect("rate");
+                assert!((rate - 10.0 / 1.8).abs() < 1e-9, "{rate}");
+            }
+            (None, Err(why)) => {
+                eprintln!("skipping the text read: {why}");
+                assert_eq!(print.vision["text"], json!(why));
+            }
+            (text, helper) => panic!("text {text:?} with helper {helper:?}"),
+        }
         let again = call(ToolVerb::Library, measure).await.expect("measure");
         assert!(
             again.text.starts_with("Measured yt:dQw4w9WgXcQ again: "),

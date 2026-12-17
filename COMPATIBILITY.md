@@ -1765,8 +1765,19 @@ How to read it:
   (frames under 0.15 mean luma, on its gray frames), and a YouTube download waits 15 minutes after
   a bot check unless `measure` asks. Evidence: `speech_ops_read_the_kept_transcript_levels_and_sync_curves`,
   `a_youtube_reference_is_downloaded_once_and_studied`, `a_bot_check_holds_downloads_back_15_minutes_without_stretching`.
-  Gaps: no text counts (OCR reveals), no Most Replayed graph, a YouTube reference without its kept
-  copy is not downloaded again to be heard.
+  Gaps: no Most Replayed graph, a YouTube reference without its kept copy is not downloaded again
+  to be heard.
+- **Native reference text fingerprint**: Test-verified. Measuring a reference reads its text with
+  Apple Vision on every 3rd frame of 12 a second (first 90 s, long side 640, one helper and one
+  FFmpeg run at low priority, 3 min limit) and keeps the original's `fingerprint` {version,
+  seconds, vision, text} on the record: shares, area, per second, `trackText` and
+  `classifyReveals` counts, examples, dominant, lowercase and `textLimits`
+  (`crates/kino-agent/src/ref_text.rs`). reference_range's text row reads its entrances per 10 s.
+  Matched against the original on 40 generated track sets and two clips (hand-run node comparison,
+  deleted). Evidence: `a_youtube_reference_is_downloaded_once_and_studied` (skips the read without
+  the helper), `speech_ops_read_the_kept_transcript_levels_and_sync_curves`,
+  `text_tracks_and_reveals_count_as_the_original`. Gap: references measured before this keep no
+  text until measured again.
 - **Native held_static fixes**: Test-verified. The original's end card (`stillEnd`: a cut for a dead
   silent end, a slow push on the whole card, auto), creeping end, and hold motions (slow push, letter
   spread, drift, cut_out copies with their clip), same wording and times; a push retargets the

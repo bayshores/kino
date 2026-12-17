@@ -267,6 +267,10 @@ pub(crate) struct RefRecord {
     /// written again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heard: Option<serde_json::Value>,
+    /// The text part of its fingerprint, as the original keeps it (`fingerprint`: version,
+    /// seconds, vision, text), read once by Apple Vision when it is measured (`ref_text`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<crate::ref_text::RefFingerprint>,
 }
 
 /// A reference's look as the original's fingerprint keeps it (`fingerprint.mjs look`): the
@@ -571,6 +575,9 @@ struct Scan {
     fps: Option<f64>,
     /// The share of its frames that are dark, 2 decimals.
     dark_share: f64,
+    /// Its picture size and the frames read (12 a second).
+    size: (f64, f64),
+    frames: usize,
 }
 
 /// Cuts and picture changes of a local video, from 32x18 gray frames at 12 a second.
@@ -642,6 +649,8 @@ fn scan_reference(path: &Path) -> Result<Scan, String> {
             .collect(),
         fps: probe.fps.filter(|fps| *fps > 0.0),
         dark_share: round2(dark as f64 / count as f64),
+        size: (f64::from(width), f64::from(height)),
+        frames: count,
     })
 }
 
@@ -674,8 +683,14 @@ fn strip_command(file: &Path, at: f64, out: &Path) -> Command {
     cmd
 }
 
-/// Measures a local video and makes its strips, one ffmpeg run after another. Blocking.
-pub(crate) fn measure_file(data_dir: &Path, id: &str, path: &Path) -> RefRecord {
+/// Measures a local video and makes its strips, one ffmpeg run after another, then reads its
+/// text with `helper` (`ref_text::text_helper`, or why there is none). Blocking.
+pub(crate) fn measure_file(
+    data_dir: &Path,
+    id: &str,
+    path: &Path,
+    helper: Result<PathBuf, String>,
+) -> RefRecord {
     let title = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -693,6 +708,7 @@ pub(crate) fn measure_file(data_dir: &Path, id: &str, path: &Path) -> RefRecord 
         fps: None,
         look: None,
         heard: None,
+        fingerprint: None,
     };
     let scan = match scan_reference(path) {
         Ok(scan) => scan,
@@ -752,6 +768,13 @@ pub(crate) fn measure_file(data_dir: &Path, id: &str, path: &Path) -> RefRecord 
         ..look
     });
     record.strips = strips;
+    record.fingerprint = Some(crate::ref_text::measure_text(
+        path,
+        scan.size,
+        scan.duration.min(crate::ref_text::MEASURE_SECONDS),
+        scan.frames,
+        helper,
+    ));
     record
 }
 
@@ -788,10 +811,21 @@ pub(crate) async fn study_reference(
         text("title").or_else(|| read_record(&data_dir, id).map(|r| r.title)),
         text("maker"),
     );
+    let repo_root = svc.config().repo_root.clone();
     let _job = crate::ref_fetch::job_lock().lock().await;
-    tokio::task::spawn_blocking(move || match local {
-        Some(file) => Ok(measure_file(&data_dir, &rid, &file)),
-        None => crate::ref_fetch::study_youtube(&data_dir, &rid, &command, (title, maker), force),
+    tokio::task::spawn_blocking(move || {
+        let helper = crate::ref_text::text_helper(repo_root);
+        match local {
+            Some(file) => Ok(measure_file(&data_dir, &rid, &file, helper)),
+            None => crate::ref_fetch::study_youtube(
+                &data_dir,
+                &rid,
+                &command,
+                (title, maker),
+                force,
+                helper,
+            ),
+        }
     })
     .await
     .map_err(|e| format!("its measure stopped: {e}"))?
@@ -920,6 +954,7 @@ pub(crate) async fn handle_save(
                         fps: None,
                         look: None,
                         heard: None,
+                        fingerprint: None,
                     }
                 }
             };

@@ -286,12 +286,20 @@ fn range_ref(id: &str, record: crate::references::RefRecord) -> ReferenceSpec {
     let heard = record
         .heard
         .and_then(|heard| serde_json::from_value::<ReferenceHeard>(heard).ok());
+    // The text Vision read on it (`fingerprint.text`): entrances per 10 s over its measured
+    // seconds (`referenceRanges` text10), the share of samples with text and with a text card.
+    let print = record.fingerprint.as_ref();
+    let text = print.and_then(|print| print.text.as_ref());
     ReferenceSpec {
         id: id.to_string(),
         fingerprint: record.look.map(|look| ReferenceFingerprint {
             brightness: Some(look.brightness),
             dark_share: look.dark_share,
             contrast: look.contrast,
+            text_entrances_per_10s: print
+                .and_then(crate::ref_text::RefFingerprint::entrances_per_10s),
+            text_share: text.map(|text| text.share),
+            text_on_plain: text.map(|text| text.on_plain),
             ..ReferenceFingerprint::default()
         }),
         heard_pending: heard.is_none() && crate::ref_heard::is_pending(id),

@@ -434,12 +434,13 @@ pub(crate) fn study_youtube(
     command: &Path,
     (title, maker): (Option<String>, Option<String>),
     force: bool,
+    helper: Result<PathBuf, String>,
 ) -> Result<RefRecord, String> {
     let video_id = id
         .strip_prefix("yt:")
         .ok_or_else(|| format!("{id} is not a YouTube reference"))?;
     let clip = fetch_clip(data_dir, video_id, command, force)?;
-    let mut record = measure_file(data_dir, id, &clip);
+    let mut record = measure_file(data_dir, id, &clip, helper);
     record.title = title.unwrap_or_else(|| id.to_string());
     record.channel = maker.unwrap_or_else(|| "YouTube".to_string());
     Ok(record)
