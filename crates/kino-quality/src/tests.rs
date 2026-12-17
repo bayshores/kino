@@ -1103,6 +1103,74 @@ fn role_font_drift_holds_display_text_to_the_style_bibles_face() {
         }
         other => panic!("{other:?}"),
     }
+    // A bible size the person did not give is a guess: display off it is information only.
+    let sized = |backed: bool| StyleContext {
+        fonts: [(
+            "display".to_string(),
+            json!({ "family": "Space Grotesk", "size": 120 }),
+        )]
+        .into(),
+        fonts_backed: backed,
+        quote: Some("titles at 120 px".to_string()),
+        ..Default::default()
+    };
+    ctx.style = Some(sized(false));
+    let found = drift(&ctx);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].severity, Severity::Info);
+    assert_eq!(
+        found[0].message,
+        "\"one\", \"two\" are display text at another size than the style says (display 120 px). Information only: 120 px is the agent's guess (the person did not give it), so the size on screen stands unless it reads wrong."
+    );
+    assert_eq!(
+        found[0].required.as_deref(),
+        Some("the style bible's 120 px (a guess) for display text (within 15%)")
+    );
+    // The person's words name 120: it warns and says how to set it.
+    ctx.style = Some(sized(true));
+    let found = drift(&ctx);
+    assert_eq!(found[0].severity, Severity::Warn);
+    assert_eq!(found[0].measured.as_deref(), Some("display at 96 px"));
+    match &found[0].fix {
+        Some(FixSpec::Hint { text, .. }) => assert_eq!(
+            text,
+            "Set fontSize 120 on \"one\", \"two\" (update_layer), or change style.fonts.display.size (notes brief), or give a title the role headline."
+        ),
+        other => panic!("{other:?}"),
+    }
+    // Captions keep one size: the most used, the first seen on a tie.
+    let mut first = make_text_layer(
+        "c1",
+        "We drove all night long",
+        200.0,
+        800.0,
+        40.0,
+        0.0,
+        2.0,
+        4.0,
+    );
+    let mut second = make_text_layer(
+        "c2",
+        "and saw the sun come up",
+        200.0,
+        800.0,
+        56.0,
+        2.0,
+        4.0,
+        4.0,
+    );
+    first.role = Some(LayerRole::Caption);
+    second.role = Some(LayerRole::Caption);
+    scene.layers = vec![first, second];
+    doc.scenes = vec![scene.clone()];
+    let found = check_scene(&doc, &scene, &opts, &CheckContext::new())
+        .unwrap()
+        .findings;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].message,
+        "\"c2\" is caption text at another size than the others (40 px)."
+    );
 }
 
 #[test]

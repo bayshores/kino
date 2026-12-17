@@ -14,6 +14,10 @@ kino-audio-plan = { workspace = true }
 kino-ops = { workspace = true }
 kino-blocks = { workspace = true }
 image = { workspace = true }
+# library {topic:"fonts", like} draws sample letters in each face to measure them (font_like.rs).
+skrifa = { workspace = true }
+rustybuzz = { workspace = true }
+tiny-skia = { workspace = true }
 kino-quality = { workspace = true }
 kino-store = { workspace = true }
 kino-render-gpu = { workspace = true }

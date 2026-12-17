@@ -1012,7 +1012,7 @@ fn typed_moment<'c>(ctx: &'c CheckContext<'_>) -> Option<(&'c str, f64)> {
 }
 
 /// A number as JS writes it in a template (`${1.5}` is 1.5, `${2}` is 2).
-fn js_number(value: f64) -> String {
+pub(super) fn js_number(value: f64) -> String {
     serde_json::Number::from_f64(value)
         .map(|n| {
             let text = n.to_string();

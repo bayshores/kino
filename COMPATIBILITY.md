@@ -478,6 +478,20 @@ How to read it:
   the deck as service-stops.mjs does once the brief is settled, saves it in the call's one
   bookkeeping write, and prints the deck line and swaps in the brief and `data.deck`:
   `notes_deck_deals_rerolls_and_swaps_and_publish_answers`.
+- **Native font match from a picture**: Test-verified. `library {topic:"fonts", like:"<absolute
+  path>", region?, text?, count?}` finds the lettering box, measures its ink and ranks the faces
+  installed here by drawn-letter measures with font-like.mjs's numbers and wording, each with a
+  set_font call (`font_like.rs`, measures kept by face and sample, 2048 entries):
+  `library_fonts_like_ranks_installed_faces_by_the_lettering`,
+  `lettering_measures_and_boxes_follow_font_like`. Gaps: no catalog class downloads, no `yt:`
+  reference frames, no house memory "seen before".
+- **Native size drift as the original**: Test-verified. role_font_drift's size half follows
+  consistency.js: body, caption and speech keep one size (the most used, the first seen on a tie),
+  display and label text against a bible size, a guessed bible size as information only, with the
+  original's measured, required, message and hint: `role_font_drift_holds_display_text_to_the_style_bibles_face`.
+- **Native board footage line**: Test-verified. `look {mode:"board"}` page 1 adds the
+  face-and-place line of the saved scans (pictureLine) after the Move Bank lines:
+  `look_honors_its_fields_and_shows_what_changed_since`.
 - **Effects by name**: Verified. `library {topic:"effects"}` lists the whole catalog in one small answer by group; with `name` it gives the effect's fields, ranges and defaults (plain words such as "depth of field" reach focus-band, a misspelling gets close names); saved text effects are `library {topic:"text-effects"}`. Evidence: `backend/agent-answers.test.mjs`, `backend/agent-reach-workspace.test.mjs`.
 - **Look words reach a maker**: Verified. Search maps vignette, edges, rim, streak, depth of field, grain, neon, scrawl, brush, typed and highlight to the effect, move or font help that makes them; letterbox bars and lightning say they are built from shapes. Evidence: `backend/agent-answers.test.mjs`, `backend/agent-inspire.test.mjs`.
 - **Font class and script search**: Verified. `library {topic:"fonts", search:"brush"}` (also marker, handwritten, scrawl, stencil, slab, blackletter, a script such as japanese) answers from catalog categories, subsets and name parts, alone or combined. Evidence: `backend/agent-fonts.test.mjs`.

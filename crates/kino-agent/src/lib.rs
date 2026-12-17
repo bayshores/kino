@@ -39,6 +39,7 @@ pub mod edit;
 mod face_at_call;
 mod final_gates;
 mod font_catalog;
+mod font_like;
 mod fontsource;
 mod footage_compose;
 mod footage_events;
@@ -1470,6 +1471,66 @@ mod tests {
             )
             .await;
         assert!(alone.is_err());
+    }
+
+    #[tokio::test]
+    async fn library_fonts_like_ranks_installed_faces_by_the_lettering() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("fonts-like");
+        let svc = ws.service();
+        let picture = ws.dir.join("title.png");
+        crate::font_like::tests::drawn("HAMBURGEFONS", 700.0)
+            .save(&picture)
+            .expect("picture");
+        let like = |input: Value| {
+            let svc = &svc;
+            async move {
+                svc.call(ToolVerb::Library, input, CallerContext::for_channel("test"))
+                    .await
+            }
+        };
+        let found =
+            like(json!({ "topic": "fonts", "like": picture.to_string_lossy(), "count": 3 }))
+                .await
+                .expect("fonts like");
+        let first = found.text.lines().nth(2).unwrap_or_default();
+        assert!(
+            found.text.starts_with(&format!(
+                "fonts like the lettering in {}",
+                picture.display()
+            )),
+            "{}",
+            found.text
+        );
+        assert!(
+            found
+                .text
+                .contains("the largest of 1 lettering box kino found"),
+            "{}",
+            found.text
+        );
+        assert!(
+            first.starts_with("1. Inter 700 (distance "),
+            "{}",
+            found.text
+        );
+        assert!(
+            first.ends_with("set_font {layerIds:[\"<layer>\"], family:\"Inter\", weight:700}"),
+            "{first}"
+        );
+        assert!(
+            found.text.contains("faces measured on \"HAMBURGEFONS\""),
+            "{}",
+            found.text
+        );
+        assert_eq!(found.data["fonts"].as_array().map(Vec::len), Some(3));
+        // A relative path is refused with the original's words.
+        let wrong = like(json!({ "topic": "fonts", "like": "title.png" })).await;
+        let error = wrong.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(
+            error.contains("like takes an absolute path of a picture"),
+            "{error}"
+        );
     }
 
     #[tokio::test]
@@ -7980,7 +8041,27 @@ done
                 .contains("page is 1 to 1 (2 shots, 4 a page)."),
             "{page}"
         );
+        // A saved scan of found footage: page 1 says what it holds for a face and the place.
+        let shots = json!([{ "n": 1, "start": 0.0, "end": 2.0, "face": 1, "flags": [] }]);
+        let scan = json!({ "version": 5, "id": "yt-vidBOARD01", "shots": shots,
+            "vision": { "faces": true, "people": false } });
+        crate::footage_scans::keep_scan(&ws.dir, "yt-vidBOARD01", &scan, &[]).expect("scan");
+        svc.agent_state()
+            .update(&pid, |state| {
+                state.extra.insert(
+                    "footage".into(),
+                    json!({ "want": "two people", "candidates": [{ "code": "F1",
+                        "id": "yt-vidBOARD01", "scan": { "id": "yt-vidBOARD01", "shots": 1 } }] }),
+                );
+            })
+            .await
+            .expect("footage state");
         let board = look(json!({ "mode": "board" })).await.expect("board");
+        assert!(
+            board.text.contains("\nfootage: want \"two people\": a face and a figure in one frame at medium or wider (a face under 25% of the frame's height, a starting guess; the place itself is not measured): not measured in the 1 scanned video. Not read: F1 figures not read in this scan.\n"),
+            "{}",
+            board.text
+        );
         let head = format!(
             "board r1, page 1 of 1: shots 1\u{2013}2 of 2, {} s, ",
             scene.duration

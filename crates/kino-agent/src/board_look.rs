@@ -1020,8 +1020,9 @@ fn draw_page(media: &StageMedia, plan: &PagePlan) -> Result<RgbaFrameBuffer, Age
 }
 
 /// Page 1's pace, beat and cue lines (`boardPaceLines`), then the Move Bank's picks for the song
-/// cues (`bankCueLines`). Reads the saved song shape and beats, the saved references' records and
-/// the shipped bank; writes nothing.
+/// cues (`bankCueLines`), then the face-and-place line of the scanned footage (`faceAndPlaceLine`).
+/// Reads the saved song shape and beats, the saved references' records, the shipped bank and the
+/// saved scans; writes nothing.
 fn pace_and_bank_lines(
     svc: &AgentService,
     doc: &Document,
@@ -1053,6 +1054,16 @@ fn pace_and_bank_lines(
         crate::board_pace::BANK_CUES,
         false,
     ));
+    // The face-and-place line of the scanned footage (`pictureLine`): saved scans only.
+    let footage = crate::footage_finder::footage_of(state);
+    let picture = crate::footage_shots::face_and_place_line(
+        &crate::footage_shots::saved_scans(svc, &footage),
+        &crate::footage_finder::text_of(footage.get("want")),
+        false,
+    );
+    if !picture.is_empty() {
+        lines.push(format!("footage: {picture}"));
+    }
     lines
 }
 

@@ -303,6 +303,12 @@ impl FontRegistry {
         self.faces.iter().map(|f| f.entry.clone()).collect()
     }
 
+    /// The registered faces with their bytes, in registration order (font-like.mjs reads
+    /// `fonts.faces` to draw and measure each one).
+    pub fn faces(&self) -> &[Arc<RegisteredFace>] {
+        &self.faces
+    }
+
     /// Removes the face with this id. Answers whether one was removed.
     pub fn unregister(&mut self, id: &str) -> bool {
         let before = self.faces.len();

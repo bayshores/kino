@@ -214,6 +214,9 @@ pub async fn handle_library(
         "transitions" => topic_transitions(search),
         "effects" => topic_effects(name, search),
         "presets" => topic_presets(name, search),
+        "fonts" if input.get("like").is_some_and(|like| !like.is_null()) => {
+            crate::font_like::fonts_like(svc, input, caller).await
+        }
         "fonts" => topic_fonts(svc, search),
         "media" => topic_media(svc, search),
         "pieces" => topic_pieces(svc, search),
