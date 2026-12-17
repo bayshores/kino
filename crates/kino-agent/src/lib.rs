@@ -5353,6 +5353,11 @@ done
             eprintln!("skipped: this build has no kino-script-host");
             return;
         }
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        if kino_platform::WkWebViewScriptHost::discover_libs(Some(&repo)).is_none() {
+            eprintln!("skipped: no built script-libraries (npm run build makes them)");
+            return;
+        }
         let ws = TempWorkspace::new("script-files");
         let svc = ws.service();
         let mut doc = create_document();
