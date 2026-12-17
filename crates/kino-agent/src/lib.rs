@@ -576,6 +576,19 @@ mod tests {
             .expect("block edit");
         assert!(blk.ok, "block edit failed: {}", blk.text);
         assert_eq!(blk.data["rev"], 3);
+        // The turn's save names the layers it added, so the app can mark them.
+        let turns = svc.agent_state().read(&pid).await.expect("state").turns;
+        let saved = turns
+            .iter()
+            .rev()
+            .find_map(|t| t.edits.last())
+            .expect("an edit record");
+        assert!(
+            saved["layers"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty()),
+            "edit record lists touched layers: {saved}"
+        );
 
         // 6. history list, diff, undo, redo, restore
         let h_list = svc
@@ -3587,6 +3600,13 @@ done
         let frames = look(json!({ "mode": "frames", "from": 0, "to": 5 })).await;
         let frames = frames.expect("frames");
         assert_eq!(frames.data["times"].as_array().map(Vec::len), Some(36));
+        // The saved look says when it looked, so the app can put it under its turn.
+        let looks = svc.agent_state().read(&pid).await.expect("state").looks;
+        assert!(
+            looks
+                .values()
+                .all(|seen| seen["at"].as_i64().is_some_and(|at| at > 0))
+        );
         assert_eq!(
             frames.next.as_deref(),
             Some("look {mode:\"frames\", from:1.2, to:5}")

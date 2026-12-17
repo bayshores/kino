@@ -720,6 +720,13 @@ pub struct TimelineLayer {
     pub muted: bool,
     /// When `Some(idx)`, highlights this row with the `idx`-th active agent's color.
     pub active_agent_index: Option<usize>,
+    /// The agent changed this layer since the person last looked, or in the turn under review.
+    #[serde(default)]
+    pub changed: bool,
+    /// The layer's box on the frame as fractions of the scene (left, top, width, height), from
+    /// its saved position and size; `None` when it has no box of its own (sound, a grouped child).
+    #[serde(default)]
+    pub frame_box: Option<[f32; 4]>,
 }
 
 /// Under-stage voice line state locked strictly to the video frame's left and right edges.
@@ -780,6 +787,9 @@ pub struct InspectedFrame {
     pub label: String,
     pub time_secs: f64,
     pub note: String,
+    /// The scene the frame was rendered from (the timeline marks frames of the shown scene).
+    #[serde(default)]
+    pub scene_id: String,
 }
 
 /// Chronological edit turn grouping tool calls inside `Activity`.
@@ -792,6 +802,18 @@ pub struct ActivityTurn {
     pub expanded: bool,
     pub can_undo: bool,
     pub calls: Vec<ToolCallItem>,
+    /// The turn changed the video and is not undone: the person may revert it, newest or not.
+    #[serde(default)]
+    pub can_revert: bool,
+    /// Layers the turn's saves added or changed.
+    #[serde(default)]
+    pub changed_layer_ids: Vec<String>,
+    /// The version the turn's last save made (0 when it saved nothing).
+    #[serde(default)]
+    pub after_rev: u64,
+    /// Frames the agent rendered to look at during the turn.
+    #[serde(default)]
+    pub looked: Vec<InspectedFrame>,
 }
 
 /// Active agent session. Multi-agent Crew controls only appear when `crew.len() >= 2`.
@@ -1173,6 +1195,18 @@ pub struct AppState {
     pub notes_view: NotesView,
     pub viewer_comments: Vec<ViewerComment>,
     pub unread_changes_count: usize,
+    /// The version the person last marked seen: later turns mark what they changed.
+    #[serde(default)]
+    pub seen_rev: u64,
+    /// The turn the person is reviewing (`[` and `]` step through turns).
+    #[serde(default)]
+    pub reviewed_turn: Option<String>,
+    /// The newest version follow mode already moved to.
+    #[serde(default)]
+    pub followed_rev: u64,
+    /// Times in the shown scene the agent rendered to look at (reviewed or newest turn).
+    #[serde(default)]
+    pub looked_times: Vec<f64>,
 
     // Secondary screens & overlays parity state
     pub projects: Vec<ProjectMeta>,
@@ -1334,6 +1368,10 @@ impl AppState {
             notes_view: NotesView::default(),
             viewer_comments: Vec::new(),
             unread_changes_count: 0,
+            seen_rev: 0,
+            reviewed_turn: None,
+            followed_rev: 0,
+            looked_times: Vec::new(),
             projects: vec![project],
             projects_filter: ProjectsFilter::Mine,
             projects_query: String::new(),
@@ -1396,6 +1434,8 @@ impl AppState {
                 selected: true,
                 muted: false,
                 active_agent_index: Some(0),
+                changed: false,
+                frame_box: None,
             },
             TimelineLayer {
                 id: "l-rig".to_string(),
@@ -1406,6 +1446,8 @@ impl AppState {
                 selected: false,
                 muted: false,
                 active_agent_index: None,
+                changed: false,
+                frame_box: None,
             },
             TimelineLayer {
                 id: "l-3d".to_string(),
@@ -1416,6 +1458,8 @@ impl AppState {
                 selected: false,
                 muted: false,
                 active_agent_index: Some(1),
+                changed: false,
+                frame_box: None,
             },
             TimelineLayer {
                 id: "l-grade".to_string(),
@@ -1426,6 +1470,8 @@ impl AppState {
                 selected: false,
                 muted: false,
                 active_agent_index: None,
+                changed: false,
+                frame_box: None,
             },
             TimelineLayer {
                 id: "l-audio".to_string(),
@@ -1436,6 +1482,8 @@ impl AppState {
                 selected: false,
                 muted: false,
                 active_agent_index: None,
+                changed: false,
+                frame_box: None,
             },
         ];
         state.chat_messages = vec![
@@ -1504,11 +1552,13 @@ impl AppState {
                             label: "Before".to_string(),
                             time_secs: 4.2,
                             note: "Title enters slightly after beat".to_string(),
+                            scene_id: String::new(),
                         },
                         InspectedFrame {
                             label: "After".to_string(),
                             time_secs: 4.07,
                             note: "Title locks onto snare transient".to_string(),
+                            scene_id: String::new(),
                         },
                     ],
                 },
@@ -1524,6 +1574,10 @@ impl AppState {
                     inspected_frames: Vec::new(),
                 },
             ],
+            can_revert: true,
+            changed_layer_ids: vec!["l-title".to_string()],
+            after_rev: 14,
+            looked: Vec::new(),
         }];
         state.crew = vec![
             CrewMember {

@@ -44,11 +44,11 @@ use tokio::sync::{broadcast, mpsc};
 
 use crate::state::{
     ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckSeverity, CrewMember,
-    DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab, InstalledStagePack,
-    LayerKind, MaterialNeed, MediaItem, NeedOption, NeedsItem, NewVideoPopover, NoteRow,
-    NoteStatus, NotesView, OverlayState, ProjectMeta, ProjectsFilter, QualityCheck, ReactionKind,
-    RenderRecord, SceneSummary, SettingsState, ShareLinkItem, StageBackgroundMode, StageMode,
-    StageMotionMode, StopCheckpoint, StoppedEdit, StoryboardShot, StudioReferenceItem,
+    DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab, InspectedFrame,
+    InstalledStagePack, LayerKind, MaterialNeed, MediaItem, NeedOption, NeedsItem, NewVideoPopover,
+    NoteRow, NoteStatus, NotesView, OverlayState, ProjectMeta, ProjectsFilter, QualityCheck,
+    ReactionKind, RenderRecord, SceneSummary, SettingsState, ShareLinkItem, StageBackgroundMode,
+    StageMode, StageMotionMode, StopCheckpoint, StoppedEdit, StoryboardShot, StudioReferenceItem,
     TimelineLayer, ToolCallItem, ViewerComment, VoiceState, WorkStep, format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
@@ -96,6 +96,10 @@ pub enum UiCommand {
     },
     StopAgent,
     UndoLastEdit,
+    /// Take back one turn the person reviewed, newest or older (`history` undo of that turn).
+    RevertTurn {
+        turn_id: String,
+    },
     /// Bring back the edit the last undo removed.
     RedoLastEdit,
     ToggleHold {
@@ -408,6 +412,10 @@ impl WorkspaceSyncPayload {
                 state.playhead_secs = 0.0;
                 state.playing = false;
                 state.active_scene_index = 0;
+                // Opening a video shows nothing as new and does not jump to an old change.
+                state.seen_rev = proj.rev;
+                state.followed_rev = proj.rev;
+                state.reviewed_turn = None;
             } else if state.active_scene_index > 0 {
                 // The window follows its own scene; `KinoWorkspaceView` projects it again.
                 state.active_scene_index = state
@@ -995,6 +1003,10 @@ pub fn build_clean_empty_state(
         notes_view: NotesView::default(),
         viewer_comments: Vec::new(),
         unread_changes_count: 0,
+        seen_rev: 0,
+        reviewed_turn: None,
+        followed_rev: 0,
+        looked_times: Vec::new(),
         projects: Vec::new(),
         projects_filter: ProjectsFilter::Mine,
         projects_query: String::new(),
@@ -1111,9 +1123,36 @@ pub fn timeline_layers_for_scene(doc: &Document, scene_index: usize) -> Vec<Time
                 selected: idx == 0,
                 muted: !layer.visible,
                 active_agent_index: None,
+                changed: false,
+                frame_box: layer_frame_box(layer, scene.width, scene.height),
             }
         })
         .collect()
+}
+
+/// A layer's saved box as fractions of its scene (left, top, width, height). Sound has no box,
+/// and a grouped child is placed by its group, so neither gets one here.
+fn layer_frame_box(layer: &kino_schema::Layer, scene_w: f64, scene_h: f64) -> Option<[f32; 4]> {
+    if layer.layer_type == LayerType::Audio
+        || layer.parent_id.is_some()
+        || scene_w <= 0.0
+        || scene_h <= 0.0
+        || layer.width <= 0.0
+        || layer.height <= 0.0
+    {
+        return None;
+    }
+    let w = layer.width * layer.scale_x.abs();
+    let h = layer.height * layer.scale_y.abs();
+    // Scale grows the box around its middle.
+    let left = layer.x + (layer.width - w) / 2.0;
+    let top = layer.y + (layer.height - h) / 2.0;
+    Some([
+        (left / scene_w) as f32,
+        (top / scene_h) as f32,
+        (w / scene_w) as f32,
+        (h / scene_h) as f32,
+    ])
 }
 
 fn read_ui_prefs_file(data_dir: &Path) -> Option<UiPrefsFile> {
@@ -1832,7 +1871,7 @@ async fn handle_ui_command(
             push_event(queue, notify, LiveEvent::StatusFlash(msg));
         }
 
-        UiCommand::UndoLastEdit => {
+        UiCommand::UndoLastEdit | UiCommand::RevertTurn { .. } => {
             let Some(pid) = service.current_project().read() else {
                 push_event(
                     queue,
@@ -1841,12 +1880,12 @@ async fn handle_ui_command(
                 );
                 return;
             };
+            let mut input = json!({ "action": "undo", "project": pid });
+            if let UiCommand::RevertTurn { turn_id } = &cmd {
+                input["turn"] = json!(turn_id);
+            }
             match service
-                .call(
-                    ToolVerb::History,
-                    json!({ "action": "undo", "project": pid }),
-                    desktop_caller(Some(pid.clone())),
-                )
+                .call(ToolVerb::History, input, desktop_caller(Some(pid.clone())))
                 .await
             {
                 Ok(resp) => {
@@ -3121,7 +3160,7 @@ async fn build_workspace_snapshot_inner(
         let agent_state = service.agent_state().read(&pid).await.unwrap_or_default();
         brief_summary = extract_brief_summary(&agent_state);
         plan_steps = extract_plan_steps(&agent_state);
-        activity_turns = project_activity_turns(&agent_state);
+        activity_turns = project_activity_turns(&agent_state, &doc);
         stops = project_stops(&agent_state, &dash_settings.approvals);
         needs_items = project_needs_items(service, &pid, &agent_state);
         viewer_comments = project_viewer_comments(&agent_state);
@@ -3794,13 +3833,86 @@ fn turn_summary(changes: u64, saves: usize, reverted: bool) -> String {
     }
 }
 
-fn project_activity_turns(agent_state: &AgentState) -> Vec<ActivityTurn> {
+/// The frames the agent rendered to look at, by turn index: each saved look (`look` keeps the
+/// newest per scene, with when it looked) goes to the last turn that started before it.
+fn looks_by_turn(agent_state: &AgentState, doc: &Document) -> HashMap<usize, Vec<InspectedFrame>> {
+    let starts: Vec<u64> = agent_state
+        .turns
+        .iter()
+        .map(|t| iso_epoch_secs(&t.started_at).unwrap_or(0) * 1000)
+        .collect();
+    let scene_name = |id: &str| {
+        doc.scenes
+            .iter()
+            .position(|s| s.id == id)
+            .map(|i| {
+                let name = doc.scenes[i].name.trim();
+                if name.is_empty() {
+                    format!("Scene {}", i + 1)
+                } else {
+                    name.to_string()
+                }
+            })
+            .unwrap_or_default()
+    };
+    let mut by_turn: HashMap<usize, Vec<InspectedFrame>> = HashMap::new();
+    for look in agent_state.looks.values() {
+        let Some(at) = look.get("at").and_then(Value::as_u64) else {
+            continue;
+        };
+        let Some(turn_idx) = starts.iter().rposition(|start| *start <= at) else {
+            continue;
+        };
+        let mode = look.get("mode").and_then(Value::as_str).unwrap_or("look");
+        let frames = look.get("frames").and_then(Value::as_array);
+        let list = by_turn.entry(turn_idx).or_default();
+        for frame in frames.into_iter().flatten().take(12) {
+            let (Some(scene_id), Some(time)) = (
+                frame.get("scene").and_then(Value::as_str),
+                frame.get("time").and_then(Value::as_f64),
+            ) else {
+                continue;
+            };
+            list.push(InspectedFrame {
+                label: scene_name(scene_id),
+                time_secs: time,
+                note: mode.to_string(),
+                scene_id: scene_id.to_string(),
+            });
+        }
+    }
+    for list in by_turn.values_mut() {
+        list.sort_by(|a, b| a.time_secs.total_cmp(&b.time_secs));
+        list.truncate(12);
+    }
+    by_turn
+}
+
+/// The ids of the layers a turn's saves added or changed, each once, in save order.
+fn turn_layer_ids(turn: &kino_store::AgentTurn) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in turn
+        .edits
+        .iter()
+        .filter_map(|e| e.get("layers").and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if !ids.iter().any(|known| known == id) {
+            ids.push(id.to_string());
+        }
+    }
+    ids
+}
+
+fn project_activity_turns(agent_state: &AgentState, doc: &Document) -> Vec<ActivityTurn> {
     let now = now_epoch_ms() / 1000;
     // Undo takes back the newest turn that changed the video, so only that row offers it.
     let undo_idx = agent_state
         .turns
         .iter()
         .rposition(|t| !t.edits.is_empty() && t.reverted != Some(true));
+    let mut looks = looks_by_turn(agent_state, doc);
     agent_state
         .turns
         .iter()
@@ -3862,6 +3974,15 @@ fn project_activity_turns(agent_state: &AgentState) -> Vec<ActivityTurn> {
                     && turn.edits.iter().any(|e| e.get("summary").is_some()),
                 can_undo: undo_idx == Some(idx),
                 calls,
+                can_revert: !turn.edits.is_empty() && turn.reverted != Some(true),
+                changed_layer_ids: turn_layer_ids(turn),
+                after_rev: turn
+                    .edits
+                    .last()
+                    .and_then(|e| e.get("after"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                looked: looks.remove(&idx).unwrap_or_default(),
             }
         })
         .collect()
@@ -5212,6 +5333,83 @@ mod tests {
             (2, None)
         );
         assert_eq!(view.needs[1].answered.as_deref(), Some("Quiet pad"));
+    }
+
+    #[test]
+    fn turns_carry_changed_layers_revert_and_the_frames_the_agent_looked_at() {
+        let turn = |id: &str, started: &str, edits: Vec<Value>, reverted: Option<bool>| {
+            kino_store::AgentTurn {
+                id: id.into(),
+                started_at: started.into(),
+                last_call_at: started.into(),
+                calls: 2,
+                edits,
+                reverted,
+                extra: Default::default(),
+            }
+        };
+        let mut state = AgentState {
+            turns: vec![
+                turn(
+                    "T1",
+                    "2026-12-16T10:00:00Z",
+                    vec![json!({ "before": 3, "after": 4, "ops": 1, "layers": ["L-a", "L-b"] })],
+                    None,
+                ),
+                turn(
+                    "T2",
+                    "2026-12-16T10:05:00Z",
+                    vec![
+                        json!({ "before": 4, "after": 5, "ops": 1, "layers": ["L-b"] }),
+                        json!({ "before": 5, "after": 6, "ops": 1, "layers": ["L-c", "L-b"] }),
+                    ],
+                    Some(true),
+                ),
+            ],
+            ..AgentState::default()
+        };
+        // A look during T1 (10:01), saved with when it looked.
+        let at = iso_epoch_secs("2026-12-16T10:01:00Z").unwrap() * 1000;
+        state.looks.insert(
+            "s1".into(),
+            json!({ "mode": "sheet", "rev": 4, "at": at,
+                    "frames": [{ "scene": "s1", "time": 2.0 }, { "scene": "s1", "time": 0.5 }] }),
+        );
+        let mut doc = kino_schema::create_document();
+        doc.scenes = vec![kino_schema::create_scene_with_id("s1")];
+        doc.scenes[0].name = "Intro".into();
+
+        let turns = project_activity_turns(&state, &doc);
+        let (t2, t1) = (&turns[0], &turns[1]);
+        assert_eq!(t1.changed_layer_ids, ["L-a", "L-b"]);
+        assert_eq!((t1.after_rev, t1.can_revert), (4, true));
+        assert_eq!(t2.changed_layer_ids, ["L-b", "L-c"]);
+        assert_eq!((t2.after_rev, t2.can_revert), (6, false));
+        let looked: Vec<(f64, &str, &str)> = t1
+            .looked
+            .iter()
+            .map(|f| (f.time_secs, f.scene_id.as_str(), f.label.as_str()))
+            .collect();
+        assert_eq!(looked, [(0.5, "s1", "Intro"), (2.0, "s1", "Intro")]);
+        assert!(t2.looked.is_empty());
+    }
+
+    #[test]
+    fn layer_boxes_are_fractions_of_the_scene_and_sound_has_none() {
+        let mut layer = kino_schema::create_layer_with_id(LayerType::Rectangle, "L1");
+        layer.x = 480.0;
+        layer.y = 270.0;
+        layer.width = 960.0;
+        layer.height = 540.0;
+        layer.scale_x = 0.5;
+        layer.scale_y = 0.5;
+        // Half size, grown around its middle: a quarter of the frame, centered.
+        assert_eq!(
+            layer_frame_box(&layer, 1920.0, 1080.0),
+            Some([0.375, 0.375, 0.25, 0.25])
+        );
+        layer.layer_type = LayerType::Audio;
+        assert_eq!(layer_frame_box(&layer, 1920.0, 1080.0), None);
     }
 
     #[test]

@@ -344,6 +344,28 @@ fn summarize_diff(before: &Document, after: &Document, codes: &kino_store::Agent
     })
 }
 
+/// Most layer ids one save records, so a turn's record stays small.
+const MAX_TOUCHED_LAYERS: usize = 32;
+
+/// The ids of the layers a save added or changed, in document order (at most 32): the app marks
+/// them on the timeline and follows the agent to them.
+pub(crate) fn touched_layer_ids(before: &Document, after: &Document) -> Vec<String> {
+    let before_layers: BTreeMap<&str, &kino_schema::Layer> = before
+        .scenes
+        .iter()
+        .flat_map(|s| s.layers.iter())
+        .map(|l| (l.id.as_str(), l))
+        .collect();
+    after
+        .scenes
+        .iter()
+        .flat_map(|s| s.layers.iter())
+        .filter(|l| before_layers.get(l.id.as_str()) != Some(l))
+        .take(MAX_TOUCHED_LAYERS)
+        .map(|l| l.id.clone())
+        .collect()
+}
+
 /// Execute the `edit` verb.
 pub async fn handle_edit(
     svc: &AgentService,
@@ -844,6 +866,7 @@ pub async fn handle_edit(
                 "after": new_rev,
                 "ops": engine_ops_applied.len(),
                 "at": Utc::now().to_rfc3339(),
+                "layers": touched_layer_ids(&entry.document, final_doc),
             }));
             settle_board(draft, final_doc)
         })

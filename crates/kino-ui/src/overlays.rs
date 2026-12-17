@@ -770,6 +770,7 @@ where
                 ("Focus timeline", "3"),
                 ("Raw tool calls", "t"),
                 ("Mark timeline changes seen", "l"),
+                ("Review older or newer turn", "[ / ]"),
                 ("Zoom or restore stage", "+ / _"),
                 ("Filter the log", "/"),
                 ("Zoom the timeline", "< / >"),

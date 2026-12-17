@@ -68,6 +68,15 @@ pub enum DrawerEvent {
     StopAgent,
     ToggleRawCalls,
     UndoTurn,
+    /// Opens a turn for review (marks what it changed), or closes the review.
+    ReviewTurn(String),
+    /// Reverts the reviewed turn, newest or older.
+    RevertTurn(String),
+    /// A frame the agent looked at was clicked: show that scene at that time.
+    SeeLooked {
+        scene_id: String,
+        time_secs: f64,
+    },
     SeeCall(String),
     CrewWatch(String),
     CrewHold(String),
@@ -1741,6 +1750,7 @@ where
                     SharedString::from(format!("activity-turn-{}", turn.id)),
                     render_activity_turn(
                         turn,
+                        state.reviewed_turn.as_deref() == Some(turn.id.as_str()),
                         state.activity_raw_calls,
                         state.show_crew_bar(),
                         theme,
@@ -1897,6 +1907,7 @@ where
 
 fn render_activity_turn<F>(
     turn: &ActivityTurn,
+    reviewed: bool,
     raw_calls: bool,
     multi_agent: bool,
     theme: &KinoTheme,
@@ -1909,15 +1920,20 @@ where
     let matte = crate::theme::matte_look();
     // What happened and when read as one line from the left; the one action sits at the right.
     let changed = !turn.calls.is_empty();
-    let mut turn_header = div()
-        .w_full()
-        .min_h(px(if matte {
-            36.0
-        } else {
-            Geometry::ACTIVITY_ROW_MIN_H
-        }))
-        .px(px(if matte { 0.0 } else { 12.0 }))
-        .py(px(if matte { 4.0 } else { 8.0 }))
+    let on_review = on_event.clone();
+    let review_id = turn.id.clone();
+    // Clicking what happened opens the turn for review; the action at the right stays apart.
+    let review_area = div()
+        .id(SharedString::from(format!("turn-review-{}", turn.id)))
+        .role(gpui::Role::Button)
+        .aria_label(format!("Review {}", turn.summary))
+        .aria_expanded(reviewed)
+        .cursor_pointer()
+        .on_click(move |_, window, cx| {
+            on_review(DrawerEvent::ReviewTurn(review_id.clone()), window, cx)
+        })
+        .flex_1()
+        .min_w(px(0.0))
         .flex()
         .flex_row()
         .items_center()
@@ -1927,7 +1943,11 @@ where
                 .flex_shrink_0()
                 .text_size(px(13.5))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if changed { theme.fg0 } else { theme.fg1 })
+                .text_color(if changed || reviewed {
+                    theme.fg0
+                } else {
+                    theme.fg1
+                })
                 .child(turn.summary.clone()),
         )
         .child(
@@ -1941,6 +1961,20 @@ where
                 .text_color(theme.fg2)
                 .child(turn.timestamp_label.clone()),
         );
+    let mut turn_header = div()
+        .w_full()
+        .min_h(px(if matte {
+            36.0
+        } else {
+            Geometry::ACTIVITY_ROW_MIN_H
+        }))
+        .px(px(if matte { 0.0 } else { 12.0 }))
+        .py(px(if matte { 4.0 } else { 8.0 }))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .child(review_area);
 
     if turn.can_undo {
         let on_undo = on_event.clone();
@@ -1954,6 +1988,27 @@ where
             .when(matte, |b| b.mr(px(-12.0)))
             .on_click(move |_, window, cx| on_undo(DrawerEvent::UndoTurn, window, cx)),
         );
+    } else if reviewed && turn.can_revert {
+        // An older turn, opened for review, can be taken back on its own.
+        let on_revert = on_event.clone();
+        let revert_id = turn.id.clone();
+        turn_header = turn_header.child(
+            crate::motion::entrance(
+                SharedString::from(format!("turn-revert-in-{}", turn.id)),
+                compact_button(
+                    SharedString::from(format!("turn-revert-{}", turn.id)),
+                    "Revert",
+                    false,
+                    theme,
+                )
+                .aria_label(format!("Revert {}", turn.summary))
+                .when(matte, |b| b.mr(px(-12.0)))
+                .on_click(move |_, window, cx| {
+                    on_revert(DrawerEvent::RevertTurn(revert_id.clone()), window, cx)
+                }),
+            )
+            .duration(crate::motion::MotionSpec::ITEM_ENTER),
+        );
     }
 
     let turn_mat = OpticalMaterial::LiquidGlass {
@@ -1965,6 +2020,12 @@ where
         .w_full()
         .rounded(px(16.0))
         .relative()
+        .when(reviewed, |d| {
+            // The flat look has no inner padding of its own, so the rim gets some room.
+            d.border_1()
+                .border_color(theme.accent)
+                .when(matte, |d| d.px(px(10.0)))
+        })
         .shadow(optical_drop_shadows(turn_mat, false, theme))
         .flex()
         .flex_col()
@@ -1991,6 +2052,15 @@ where
                 .duration(crate::motion::MotionSpec::ITEM_ENTER)
                 .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
             );
+        }
+        // The frames the agent rendered to look at, newest look per scene.
+        if !turn.looked.is_empty() {
+            section = section.child(render_inspected_frames(
+                &turn.looked,
+                theme,
+                fonts,
+                on_event.clone(),
+            ));
         }
         // "Details" adds each save's tool and timing. It sits with the saves it explains.
         if !turn.calls.is_empty() {
@@ -2195,9 +2265,29 @@ where
     for (idx, frame) in frames.iter().enumerate() {
         let secs = frame.time_secs;
         let on_seek = on_event.clone();
+        let scene_id = frame.scene_id.clone();
+        let event = move || {
+            if scene_id.is_empty() {
+                DrawerEvent::SeekToTime(secs)
+            } else {
+                DrawerEvent::SeeLooked {
+                    scene_id: scene_id.clone(),
+                    time_secs: secs,
+                }
+            }
+        };
         strip = strip.child(
             div()
-                .id(SharedString::from(format!("inspected-frame-{idx}")))
+                .id(SharedString::from(format!(
+                    "inspected-frame-{}-{idx}",
+                    frame.scene_id
+                )))
+                .role(gpui::Role::Button)
+                .aria_label(format!(
+                    "Show {} at {}",
+                    frame.label,
+                    format_short_time(frame.time_secs)
+                ))
                 .flex_1()
                 .min_w(px(0.0))
                 .p(px(9.0))
@@ -2207,7 +2297,7 @@ where
                 .flex_col()
                 .gap(px(4.0))
                 .cursor_pointer()
-                .on_click(move |_, window, cx| on_seek(DrawerEvent::SeekToTime(secs), window, cx))
+                .on_click(move |_, window, cx| on_seek(event(), window, cx))
                 .child(optical_surface_backdrop(tile_mat, 12.0, theme))
                 .child(crate::components::control_wash(12.0, false, theme))
                 .child(

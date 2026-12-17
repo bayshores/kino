@@ -137,6 +137,41 @@ fn main() {
             800,
         ),
         (
+            // An older turn under review: its Revert chip, the frames it looked at, and the
+            // layers it changed marked on the timeline.
+            "activity-turn-review",
+            {
+                let mut s = AppState::demo_populated();
+                s.drawer_open = true;
+                s.drawer_tab = DrawerTab::Activity;
+                let mut older = s.activity_turns[0].clone();
+                older.id = "turn-2".into();
+                older.number = 2;
+                older.summary = "Edit 2: added the badge".into();
+                older.can_undo = false;
+                older.expanded = false;
+                older.changed_layer_ids = vec!["l-rig".into()];
+                older.after_rev = 12;
+                older.looked = vec![kino_ui::state::InspectedFrame {
+                    label: "Scene 1".into(),
+                    time_secs: 3.0,
+                    note: "sheet".into(),
+                    scene_id: s.scenes[0].id.clone(),
+                }];
+                s.activity_turns.push(older);
+                s.seen_rev = 13;
+                s.layers[1].frame_box = Some([0.1, 0.1, 0.3, 0.2]);
+                kino_ui::turn_review::step_review(&mut s, true);
+                kino_ui::turn_review::step_review(&mut s, true);
+                assert_eq!(s.reviewed_turn.as_deref(), Some("turn-2"));
+                assert!(s.layers[1].changed);
+                assert_eq!(s.looked_times, [3.0]);
+                s
+            },
+            1440,
+            900,
+        ),
+        (
             // A fixed frame note with its answers, a stopped edit and a material need.
             "drawer-notes-lifecycle",
             {

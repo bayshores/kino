@@ -16,7 +16,7 @@ use crate::components::{
     CrystalTone, OpticalMaterial, lock_clamp_mark, machined_well, optical_surface_backdrop,
     paint_optical_surface,
 };
-use crate::motion::{lerp, mix};
+use crate::motion::{Tween, lerp, mix};
 use crate::state::{AppState, LayerKind, TimelineLayer, format_short_time, format_timecode};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
@@ -418,6 +418,7 @@ where
                     theme,
                     fonts,
                 ));
+                lane = lane.child(change_mark(layer, left, width, theme));
             }
         }
         content = content.child(lane);
@@ -465,6 +466,7 @@ where
                     local_locks,
                     theme,
                 ));
+                lane = lane.child(change_mark(layer, left, width, theme));
             }
         }
         content = content.child(lane);
@@ -906,6 +908,27 @@ fn fade(color: Hsla, amount: f32) -> Hsla {
 
 /// A picture layer clip: glass body, top highlight, trim grips, name and length.
 /// The rim, grips and name ease when the clip is picked or let go.
+/// The agent changed this clip since the person looked (or in the turn under review): an accent
+/// line along its foot that eases in, and out once seen.
+fn change_mark(layer: &TimelineLayer, left_px: f32, width_px: f32, theme: &KinoTheme) -> Tween {
+    let accent = theme.accent;
+    crate::motion::presence(
+        SharedString::from(format!("layer-changed-{}", layer.id)),
+        layer.changed,
+        move |t| {
+            div()
+                .absolute()
+                .left(px(left_px + 4.0))
+                .bottom(px(1.0))
+                .w(px((width_px - 8.0).max(2.0)))
+                .h(px(2.0))
+                .rounded(px(1.0))
+                .opacity(t)
+                .bg(accent)
+        },
+    )
+}
+
 fn render_layer_clip(
     layer: &TimelineLayer,
     left_px: f32,
@@ -1480,6 +1503,29 @@ where
                         true,
                     ))
                     .child(format_short_time(beat_t)),
+            )
+            .rise(0.0)
+            .duration(crate::motion::MotionSpec::ITEM_ENTER),
+        );
+    }
+
+    // Frames the agent rendered to look at: a short tick at the foot of the ruler.
+    for &look_t in &state.looked_times {
+        if look_t < view_start || look_t > view_end {
+            continue;
+        }
+        let lx = ((look_t - view_start) / view_dur) as f32 * track_w;
+        lane = lane.child(
+            crate::motion::entrance(
+                ("ruler-look-in", (look_t * 1000.0).round().max(0.0) as usize),
+                div()
+                    .absolute()
+                    .left(px((lx - 1.0).max(0.0)))
+                    .bottom(px(0.0))
+                    .w(px(2.0))
+                    .h(px(8.0))
+                    .rounded(px(1.0))
+                    .bg(theme.fg2),
             )
             .rise(0.0)
             .duration(crate::motion::MotionSpec::ITEM_ENTER),

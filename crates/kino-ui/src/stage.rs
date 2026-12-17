@@ -859,6 +859,9 @@ fn render_safe_area_overlay(frame_w: f32, frame_h: f32) -> Div {
         )
 }
 
+/// Most layer boxes the bounds view draws at once.
+const MAX_BOUNDS_BOXES: usize = 12;
+
 fn render_bounds_overlay(
     state: &AppState,
     theme: &KinoTheme,
@@ -866,62 +869,59 @@ fn render_bounds_overlay(
     frame_w: f32,
     frame_h: f32,
 ) -> Div {
-    let active_layers: Vec<_> = state
+    // Each layer on screen at the playhead, drawn where it sits; what the agent changed (or the
+    // person picked) is lit and named, the rest is a quiet outline. Grouped children and sound
+    // have no box of their own and are left out.
+    let mut on_screen: Vec<(&crate::state::TimelineLayer, [f32; 4])> = state
         .layers
         .iter()
         .filter(|l| {
             !l.muted && state.playhead_secs >= l.start_secs && state.playhead_secs <= l.end_secs
         })
+        .filter_map(|l| l.frame_box.map(|b| (l, b)))
         .collect();
-
-    if active_layers.is_empty() {
-        let pad_x = frame_w * 0.16;
-        let pad_y = frame_h * 0.22;
-        return div()
-            .absolute()
-            .left(px(pad_x))
-            .right(px(pad_x))
-            .top(px(pad_y))
-            .bottom(px(pad_y))
-            .border_1()
-            .border_color(theme.accent);
-    }
+    on_screen.sort_by_key(|(l, _)| !(l.changed || l.selected));
+    on_screen.truncate(MAX_BOUNDS_BOXES);
 
     let mut container = div().absolute().inset_0();
-    for (idx, layer) in active_layers.into_iter().take(4).enumerate() {
-        let inset_x = frame_w * (0.08 + idx as f32 * 0.06);
-        let inset_y = frame_h * (0.10 + idx as f32 * 0.08);
-        let is_selected = layer.selected;
-        let border_col = if is_selected {
+    for (layer, [bx, by, bw, bh]) in on_screen {
+        let lit = layer.changed || layer.selected;
+        let border_col = if lit {
             theme.accent
         } else {
-            theme.accent.opacity(0.60)
+            theme.fg2.opacity(0.5)
         };
+        let left = (bx * frame_w).clamp(-frame_w, frame_w * 2.0);
+        let top = (by * frame_h).clamp(-frame_h, frame_h * 2.0);
+        let boxed = div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px((bw * frame_w).max(1.0)))
+            .h(px((bh * frame_h).max(1.0)))
+            .border_1()
+            .border_color(border_col);
+        if !lit {
+            container = container.child(boxed);
+            continue;
+        }
         container = container.child(
-            div()
-                .absolute()
-                .left(px(inset_x))
-                .right(px(inset_x))
-                .top(px(inset_y))
-                .bottom(px(inset_y))
-                .border_1()
-                .border_color(border_col)
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(-16.0))
-                        .px(px(6.0))
-                        .py(px(1.5))
-                        .rounded(px(999.0))
-                        .bg(theme.sapphire_top)
-                        .border_1()
-                        .border_color(theme.sapphire_rim)
-                        .text_color(theme.sapphire_ink)
-                        .font_family(fonts.display.clone())
-                        .text_size(px(9.5))
-                        .child(layer.name.clone()),
-                ),
+            boxed.child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(-16.0))
+                    .px(px(6.0))
+                    .py(px(1.5))
+                    .rounded(px(999.0))
+                    .bg(theme.sapphire_top)
+                    .border_1()
+                    .border_color(theme.sapphire_rim)
+                    .text_color(theme.sapphire_ink)
+                    .font_family(fonts.display.clone())
+                    .text_size(px(9.5))
+                    .child(layer.name.clone()),
+            ),
         );
     }
     container

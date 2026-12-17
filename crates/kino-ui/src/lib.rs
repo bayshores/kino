@@ -28,6 +28,7 @@ pub mod theme;
 pub mod timeline;
 pub mod tool_browser;
 pub mod topbar;
+pub mod turn_review;
 
 use std::fs::{self, File};
 use std::io::BufWriter;

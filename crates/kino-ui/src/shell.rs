@@ -777,6 +777,8 @@ impl KinoWorkspaceView {
                         // The sync described the first scene; this window shows another.
                         self.project_active_scene();
                     }
+                    self.follow_agent_save();
+                    crate::turn_review::refresh_marks(&mut self.state);
                     self.sync_ambient_player(cx);
                     self.sync_playback_loop(cx);
                     self.sync_recording_clock(cx);
@@ -992,6 +994,35 @@ impl KinoWorkspaceView {
             for (i, s) in self.state.storyboard.iter_mut().enumerate() {
                 s.selected = i == shot;
             }
+        }
+        crate::turn_review::refresh_marks(&mut self.state);
+    }
+
+    /// Follow mode: takes the stage to the scene, time and layer of the agent's newest save.
+    fn follow_agent_save(&mut self) {
+        let Some(doc) = self.active_document.clone() else {
+            return;
+        };
+        let Some(target) = crate::turn_review::follow_move(&mut self.state, &doc) else {
+            return;
+        };
+        if target.scene_index != self.state.active_scene_index
+            && target.scene_index < self.state.scenes.len()
+        {
+            self.state.active_scene_index = target.scene_index;
+            self.project_active_scene();
+            self.document_count += 1;
+        }
+        self.seek_to(target.time_secs);
+        for layer in &mut self.state.layers {
+            layer.selected = layer.id == target.layer_id;
+        }
+    }
+
+    /// `[` and `]`: reviews the previous or next turn and moves the playhead to what it changed.
+    fn step_turn_review(&mut self, older: bool) {
+        if let Some(secs) = crate::turn_review::step_review(&mut self.state, older) {
+            self.seek_to(secs);
         }
     }
 
@@ -1319,7 +1350,7 @@ impl KinoWorkspaceView {
                         true
                     }
                     ("l", false) => {
-                        self.state.unread_changes_count = 0;
+                        crate::turn_review::mark_seen(&mut self.state);
                         self.state.status_flash = Some("Marked all edits as seen.".to_string());
                         true
                     }
@@ -1368,6 +1399,13 @@ impl KinoWorkspaceView {
                     }
                     ("e", false) if self.state.stage_mode != StageMode::NewVideo => {
                         self.state.overlay = OverlayState::RenderMenu;
+                        true
+                    }
+                    ("[", false) | ("]", false)
+                        if self.state.stage_mode != StageMode::Storyboard
+                            && !self.state.activity_turns.is_empty() =>
+                    {
+                        self.step_turn_review(k == "[");
                         true
                     }
                     ("[", false) if !self.state.storyboard.is_empty() => {
@@ -1973,7 +2011,7 @@ impl KinoWorkspaceView {
                 }
             }
             TopbarEvent::ToggleFollowAgent => {
-                self.state.follow_agent = !self.state.follow_agent;
+                self.set_follow(!self.state.follow_agent);
             }
             TopbarEvent::ToggleHold => {
                 self.state.held = !self.state.held;
@@ -2244,6 +2282,25 @@ impl KinoWorkspaceView {
                 self.state.status_flash = Some("Reverted the last edit.".to_string());
                 self.send_bridge_cmd(UiCommand::UndoLastEdit);
             }
+            DrawerEvent::ReviewTurn(turn_id) => {
+                let open = self.state.reviewed_turn.as_deref() == Some(turn_id.as_str());
+                self.state.reviewed_turn = (!open).then_some(turn_id);
+                crate::turn_review::refresh_marks(&mut self.state);
+            }
+            DrawerEvent::RevertTurn(turn_id) => {
+                self.state.reviewed_turn = None;
+                self.state.status_flash = Some("Reverting that turn.".to_string());
+                self.send_bridge_cmd(UiCommand::RevertTurn { turn_id });
+            }
+            DrawerEvent::SeeLooked {
+                scene_id,
+                time_secs,
+            } => {
+                if let Some(index) = self.state.scenes.iter().position(|s| s.id == scene_id) {
+                    self.show_scene(index);
+                }
+                self.seek_to(time_secs);
+            }
             DrawerEvent::SeeCall(call_id) => {
                 let target_time = self.state.activity_turns.iter().find_map(|turn| {
                     turn.calls
@@ -2266,7 +2323,7 @@ impl KinoWorkspaceView {
                 for member in &mut self.state.crew {
                     member.watched = member.id == id;
                 }
-                self.state.follow_agent = true;
+                self.set_follow(true);
             }
             DrawerEvent::CrewHold(id) => {
                 let mut label_out = None;
@@ -2359,7 +2416,7 @@ impl KinoWorkspaceView {
                 }
             }
             TimelineEvent::MarkSeen => {
-                self.state.unread_changes_count = 0;
+                crate::turn_review::mark_seen(&mut self.state);
             }
         }
     }
@@ -3629,7 +3686,7 @@ impl KinoWorkspaceView {
                 self.state.held = false;
                 self.send_bridge_cmd(UiCommand::ToggleHold { held: false });
             }
-            "follow" => self.state.follow_agent = !self.state.follow_agent,
+            "follow" => self.set_follow(!self.state.follow_agent),
             "shares" => self.state.overlay = OverlayState::Share,
             "safe" => self.show_safe_area = !self.show_safe_area,
             "grid" => self.show_grid = !self.show_grid,
@@ -3700,8 +3757,26 @@ impl KinoWorkspaceView {
         if !self.video_on_screen() {
             return;
         }
-        self.state.follow_agent = !self.state.follow_agent;
+        self.set_follow(!self.state.follow_agent);
         cx.notify();
+    }
+
+    /// Turns follow mode on (going to the agent's newest save right away) or off.
+    fn set_follow(&mut self, on: bool) {
+        self.state.follow_agent = on;
+        if on {
+            self.state.followed_rev = 0;
+            self.follow_agent_save();
+            crate::turn_review::refresh_marks(&mut self.state);
+        }
+        self.state.status_flash = Some(
+            if on {
+                "Following the agent"
+            } else {
+                "Stopped following"
+            }
+            .to_string(),
+        );
     }
 
     fn on_toggle_play(&mut self, _: &TogglePlay, _: &mut Window, cx: &mut Context<Self>) {

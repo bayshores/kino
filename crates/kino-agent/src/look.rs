@@ -456,10 +456,13 @@ pub async fn handle_look(
     .map_err(|e| AgentError::Internal(format!("look worker failed: {e}")))??;
 
     if let Some(seen) = seen {
+        // When it looked, so the app can show which turn rendered these frames.
+        let mut value = seen.value;
+        value["at"] = json!(Utc::now().timestamp_millis());
         svc.agent_state()
             .update(&project_id, |draft| {
                 draft.extra.insert("lastLook".to_string(), json!(seen.key));
-                draft.looks.insert(seen.key, seen.value);
+                draft.looks.insert(seen.key, value);
             })
             .await?;
     }
