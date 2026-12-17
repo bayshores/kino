@@ -44,6 +44,7 @@ pub mod reach_ops;
 pub mod reactions;
 pub mod ready;
 pub mod recorder;
+mod references;
 pub mod refs;
 pub mod render;
 pub mod render_checks;
@@ -4006,13 +4007,88 @@ done
         let compare = compare.expect("compare");
         assert!(compare.data["differing"][0].as_f64() >= Some(3.0));
 
+        // References: versus needs one saved, and the final render's gate refuses without one.
         let missing = look(json!({ "mode": "versus" })).await.unwrap_err();
         assert!(
             missing
                 .to_string()
-                .contains("look versus is not in this app yet: it sets your frames beside saved reference edits"),
+                .contains("versus needs a saved reference"),
             "{missing}"
         );
+        let entry = svc.store().get_project_readonly(&pid).await;
+        let entry = entry.expect("read").expect("project");
+        let scene = entry.document.scenes[0].clone();
+        let gate = async |channel: &str| {
+            let caller = CallerContext::for_channel(channel);
+            let gate = references::reference_gate(
+                &svc,
+                &caller,
+                &pid,
+                entry.revision,
+                &entry.document,
+                &scene,
+                false,
+                None,
+            );
+            Box::pin(gate).await.expect("gate")
+        };
+        let refused = gate("test").await.expect_err("no saved reference");
+        assert_eq!(refused.error_code.as_deref(), Some("reference_needed"));
+        assert_eq!(gate("desktop").await.expect("the person's own render"), "");
+        // A video file on this Mac, saved with a take, gets frame strips.
+        let clip = ws.dir.join("two-shots.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=320x180:d=1:r=24",
+            ])
+            .args(["-f", "lavfi", "-i", "color=c=blue:s=320x180:d=1:r=24"])
+            .args([
+                "-filter_complex",
+                "[0][1]concat=n=2:v=1",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&clip)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            return; // No ffmpeg on this machine.
+        }
+        let name = format!("save {} as two-shots", clip.display());
+        let save = async |take: Option<&str>| {
+            let input = json!({ "topic": "inspire", "name": name, "take": take });
+            call(ToolVerb::Library, input).await
+        };
+        let untaken = save(None).await.unwrap_err().to_string();
+        assert!(
+            untaken.contains("a save says what this edit takes"),
+            "{untaken}"
+        );
+        let saved = save(Some("pacing: one hard cut at the middle")).await;
+        let saved = saved.expect("save");
+        assert!(saved.text.contains(" as two-shots in "), "{}", saved.text);
+        assert!(saved.data["strips"].as_u64() >= Some(1), "{}", saved.text);
+        let strips = look(json!({ "mode": "reference", "ref": "two-shots" })).await;
+        let strips = strips.expect("reference strips");
+        assert!(
+            strips.text.starts_with("reference file:"),
+            "{}",
+            strips.text
+        );
+        assert!(strips.data["images"][0]["data"].is_string());
+        let versus = look(json!({ "mode": "versus" })).await.expect("versus");
+        assert!(
+            versus.text.contains("you take from file:"),
+            "{}",
+            versus.text
+        );
+        assert_eq!(versus.data["rows"][0]["ref"], saved.data["id"]);
+        // Seen beside the references at this revision: the gate lets the render through.
+        assert_eq!(gate("test").await.expect("seen beside them"), "");
     }
 
     #[tokio::test]

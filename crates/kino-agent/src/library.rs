@@ -219,7 +219,7 @@ pub async fn handle_library(
         "luts" => topic_luts(search),
         "techniques" => topic_techniques(name, search),
         "rules" => topic_rules(input, name, search),
-        "inspire" => handle_inspire(svc, input, search).await,
+        "inspire" => handle_inspire(svc, caller, input, search).await,
         "footage" => handle_footage_search(svc, input, search).await,
         other => {
             let hint = closest_topic(other)

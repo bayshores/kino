@@ -1,0 +1,1283 @@
+//! Reference edits saved to a project with their frames, as the original's inspire, strips and
+//! versus do: `library {topic:"inspire", name:"save <ref> [as <key>]", take}` and `unsave`,
+//! `look {mode:"reference"}`, `look {mode:"versus"}` and the final render's `reference_needed`
+//! gate.
+//!
+//! A reference saved from a video file on this Mac gets frame strips: 6 frames 1/12 s apart from
+//! 0.25 s before each cut or picture change, 240 px wide, one ffmpeg run at a time. This app does
+//! not download reference videos, so a YouTube reference is saved with its take but no strips.
+//! Records and strips live under `<data_dir>/inspire/`; at most `KEPT_RECORDS` references keep
+//! them, the oldest deleted first. A project's saved list is in its agent state.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+
+use kino_render_gpu::FfmpegPipeConfig;
+use kino_render_gpu::ffmpeg_pipe::{RgbaFrameBuffer, probe_media};
+use kino_render_gpu::look::{CropRect, LookCanvas};
+use kino_render_gpu::shot_detect::{ShotDetectionOptions, StreamingShotDetector};
+use kino_schema::{Document, Scene};
+use kino_store::AgentState;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::AgentService;
+use crate::inspire::{extract_ref_id, list_cached_refs};
+use crate::stage_media::StageMedia;
+use crate::types::{AgentError, CallerContext, ToolResponse};
+
+/// Where a project's saved references are kept in its agent state.
+const STATE_KEY: &str = "references";
+/// A final render of a scene this long or longer needs saved references.
+pub(crate) const REFERENCE_SKIP_UNDER: f64 = 5.0;
+const REFERENCES_WANTED: usize = 2;
+const REFERENCE_WAIVER: &str = "reference";
+const VIEWER_RECENT: u64 = 10;
+const DEFAULT_SEARCH: &str = "<an edit like yours>";
+const MAX_STRIPS: usize = 24;
+const CUT_SPREAD: usize = 14;
+const JOIN: f64 = 0.6;
+const STRIP_FRAMES: u32 = 6;
+const STRIP_WIDTH: u32 = 240;
+const STRIP_LEAD: f64 = 0.25;
+const SHEET_ROWS: usize = 6;
+const LABEL_HEIGHT: u32 = 22;
+const SHEET_BG: [u8; 4] = [0x11, 0x12, 0x14, 255];
+const TAKE_LIMIT: usize = 160;
+/// References whose records and strips stay on disk; the oldest are deleted first.
+const KEPT_RECORDS: usize = 32;
+/// Never decode a picture larger than 1080p (4K stays out).
+const MAX_EDGE: u32 = 1920;
+/// How much of a reference is scanned for cuts, and how often.
+const SCAN_SECONDS: f64 = 600.0;
+const SCAN_FPS: f64 = 12.0;
+const VERSUS_ROWS: usize = 6;
+const VERSUS_EDGE: u32 = 320;
+const KEY_HINT: &str = "letters, digits, - and _ (up to 48), such as phone-film or teaser-2026";
+const REFERENCE_LOOKUP: &str = "to make what you see (kinds: type, overlay, composite, color, made, frame, spoken, plain): library {topic:\"search\", search:\"<your words: font, glow, cut-out, split screen, duotone, outline>\"}";
+
+/// A project's saved references: ids in save order, keys, takes, and what was studied.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct SavedRefs {
+    pub saved: Vec<String>,
+    pub keys: BTreeMap<String, String>,
+    pub takes: BTreeMap<String, String>,
+    pub studied: Vec<String>,
+    pub shown: BTreeMap<String, Vec<f64>>,
+}
+
+pub(crate) fn saved_refs(state: &AgentState) -> SavedRefs {
+    state
+        .extra
+        .get(STATE_KEY)
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+fn put_saved(state: &mut AgentState, saved: &SavedRefs) {
+    if let Ok(value) = serde_json::to_value(saved) {
+        state.extra.insert(STATE_KEY.to_string(), value);
+    }
+}
+
+/// One reference: where it came from, its measured cuts and its frame strips.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RefRecord {
+    pub id: String,
+    pub title: String,
+    pub channel: String,
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub duration: f64,
+    #[serde(default)]
+    pub shots: usize,
+    #[serde(default)]
+    pub strips: Vec<Strip>,
+    /// Why it has no strips, when it has none.
+    #[serde(default)]
+    pub no_strips: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Strip {
+    pub at: f64,
+    pub kinds: Vec<String>,
+    pub file: String,
+}
+
+fn safe_name(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn records_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("inspire").join("records")
+}
+
+fn strips_dir(data_dir: &Path, id: &str) -> PathBuf {
+    data_dir.join("inspire").join("strips").join(safe_name(id))
+}
+
+pub(crate) fn read_record(data_dir: &Path, id: &str) -> Option<RefRecord> {
+    let path = records_dir(data_dir).join(format!("{}.json", safe_name(id)));
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+fn write_record(data_dir: &Path, record: &RefRecord) -> Result<(), AgentError> {
+    let dir = records_dir(data_dir);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{}.json", safe_name(&record.id)));
+    let partial = path.with_extension("json.partial");
+    let bytes = serde_json::to_vec_pretty(record)
+        .map_err(|e| AgentError::Internal(format!("reference record: {e}")))?;
+    fs::write(&partial, bytes)?;
+    fs::rename(&partial, &path)?;
+    prune_records(data_dir, KEPT_RECORDS);
+    Ok(())
+}
+
+/// Keeps the newest `keep` records with their strips; deletes the oldest first.
+fn prune_records(data_dir: &Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(records_dir(data_dir)) else {
+        return;
+    };
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|path| Some((fs::metadata(&path).ok()?.modified().ok()?, path)))
+        .collect();
+    if found.len() <= keep {
+        return;
+    }
+    found.sort();
+    for (_, path) in found.iter().take(found.len() - keep) {
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+            let _ = fs::remove_dir_all(data_dir.join("inspire").join("strips").join(stem));
+        }
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn strips_ready(record: &RefRecord) -> bool {
+    !record.strips.is_empty()
+        && record
+            .strips
+            .iter()
+            .all(|strip| Path::new(&strip.file).is_file())
+}
+
+/// A local reference's id, as the original's: `file:` and 16 hex of a hash of its size and its
+/// first and last MiB, so the same file has the same id wherever it is.
+pub(crate) fn file_ref_id(path: &Path) -> std::io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    let mut hash = Sha256::new();
+    hash.update(size.to_string().as_bytes());
+    let edge = size.min(1 << 20) as usize;
+    let mut buf = vec![0u8; edge];
+    let starts = if size > edge as u64 * 2 {
+        vec![0, size - edge as u64]
+    } else {
+        vec![0]
+    };
+    for at in starts {
+        file.seek(SeekFrom::Start(at))?;
+        let mut read = 0;
+        while read < edge {
+            let n = file.read(&mut buf[read..])?;
+            if n == 0 {
+                break;
+            }
+            read += n;
+        }
+        hash.update(&buf[..read]);
+    }
+    let hex = format!("{:x}", hash.finalize());
+    Ok(format!("file:{}", &hex[..16]))
+}
+
+fn local_path(raw: &str) -> Option<PathBuf> {
+    let expanded = match raw.strip_prefix("~/") {
+        Some(rest) => dirs_home()?.join(rest),
+        None => PathBuf::from(raw),
+    };
+    (expanded.is_absolute() && expanded.is_file()).then_some(expanded)
+}
+
+fn dirs_home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+fn is_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && key.len() <= 48
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The take on one line, without trailing punctuation, at most 160 letters.
+fn clean_take(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = if flat.chars().count() <= TAKE_LIMIT {
+        flat
+    } else {
+        let head: String = flat.chars().take(TAKE_LIMIT + 1).collect();
+        match head.rfind(' ') {
+            Some(space) if space > 0 => head[..space].to_string(),
+            _ => flat.chars().take(TAKE_LIMIT).collect(),
+        }
+    };
+    cut.trim_end_matches(|c: char| c.is_whitespace() || ".,;:!?".contains(c))
+        .to_string()
+}
+
+/// A take names structure, pacing, type, transitions or sound, in 3 words or more.
+fn take_says_what(take: &str) -> bool {
+    const WORDS: [&str; 7] = [
+        "structure",
+        "pacing",
+        "type",
+        "typography",
+        "transition",
+        "transitions",
+        "sound",
+    ];
+    take.split_whitespace().count() >= 3
+        && take
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| WORDS.contains(&word.to_ascii_lowercase().as_str()))
+}
+
+/// Up to `count` items spread evenly over a list.
+fn spread(list: &[f64], count: usize) -> Vec<f64> {
+    if list.len() <= count {
+        return list.to_vec();
+    }
+    (0..count)
+        .map(|i| {
+            let at = (i * (list.len() - 1)) as f64 / count.saturating_sub(1).max(1) as f64;
+            list[at.round() as usize]
+        })
+        .collect()
+}
+
+fn round2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+/// The moments that get a strip: cuts (spread to 14) and picture changes, joined within 0.6 s;
+/// past 24, every moment that is not only a cut, then cuts spread out (the original's rule).
+pub(crate) fn strip_moments(cuts: &[f64], changes: &[f64]) -> Vec<(f64, Vec<String>)> {
+    let mut wanted: Vec<(f64, &str)> = spread(cuts, CUT_SPREAD)
+        .into_iter()
+        .map(|at| (at, "cut"))
+        .chain(changes.iter().map(|&at| (at, "motion")))
+        .filter(|(at, _)| at.is_finite())
+        .collect();
+    wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut moments: Vec<(f64, Vec<String>)> = Vec::new();
+    for (at, kind) in wanted {
+        if let Some(last) = moments.last_mut()
+            && at - last.0 < JOIN
+        {
+            if !last.1.iter().any(|k| k == kind) {
+                last.1.push(kind.to_string());
+            }
+            continue;
+        }
+        moments.push((round2(at), vec![kind.to_string()]));
+    }
+    if moments.len() <= MAX_STRIPS {
+        return moments;
+    }
+    let only_cut = |m: &(f64, Vec<String>)| m.1.iter().all(|k| k == "cut");
+    let mut kept: Vec<(f64, Vec<String>)> = moments
+        .iter()
+        .filter(|m| !only_cut(m))
+        .take(MAX_STRIPS)
+        .cloned()
+        .collect();
+    let cuts_only: Vec<f64> = moments
+        .iter()
+        .filter(|m| only_cut(m))
+        .map(|m| m.0)
+        .collect();
+    let room = MAX_STRIPS.saturating_sub(kept.len());
+    kept.extend(
+        spread(&cuts_only, room)
+            .into_iter()
+            .map(|at| (at, vec!["cut".to_string()])),
+    );
+    kept.sort_by(|a, b| a.0.total_cmp(&b.0));
+    kept
+}
+
+struct Scan {
+    duration: f64,
+    shots: usize,
+    cuts: Vec<f64>,
+    changes: Vec<f64>,
+}
+
+/// Cuts and picture changes of a local video, from 32x18 gray frames at 12 a second.
+fn scan_reference(path: &Path) -> Result<Scan, String> {
+    let cfg = FfmpegPipeConfig::default();
+    let probe = probe_media(&cfg, path).map_err(|e| format!("it could not be read: {e}"))?;
+    let (Some(width), Some(height)) = (probe.width, probe.height) else {
+        return Err("it has no picture".into());
+    };
+    if width.max(height) > MAX_EDGE {
+        return Err(format!(
+            "it is {width}x{height}, and kino never decodes pictures over {MAX_EDGE} px; save a 1080p copy"
+        ));
+    }
+    let duration = probe.duration_secs.unwrap_or(0.0).min(SCAN_SECONDS);
+    if duration <= 0.0 {
+        return Err("it has no length".into());
+    }
+    let mut child = Command::new(&cfg.ffmpeg_path)
+        .args(["-hide_banner", "-nostdin", "-v", "error", "-t"])
+        .arg(format!("{duration:.3}"))
+        .arg("-i")
+        .arg(path)
+        .args(["-map", "0:V:0", "-an", "-sn", "-dn", "-vf"])
+        .arg(format!("fps={SCAN_FPS},scale=32:18:flags=area,format=gray"))
+        .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("ffmpeg could not start: {e}"))?;
+    let mut detector = StreamingShotDetector::new((duration * SCAN_FPS).ceil() as usize + 8);
+    let mut frame = [0u8; 32 * 18];
+    let mut count = 0usize;
+    if let Some(mut out) = child.stdout.take() {
+        while out.read_exact(&mut frame).is_ok() {
+            if detector
+                .push_gray_frame(count as f64 / SCAN_FPS, &frame, 32, 18)
+                .is_err()
+            {
+                break;
+            }
+            count += 1;
+        }
+    }
+    let _ = child.wait();
+    if count < 2 {
+        return Err("no frames could be read from it".into());
+    }
+    let found = detector
+        .finish(ShotDetectionOptions {
+            duration: Some(duration),
+            ..ShotDetectionOptions::default()
+        })
+        .map_err(|e| format!("its cuts could not be measured: {e}"))?;
+    Ok(Scan {
+        duration,
+        shots: found.shots.len(),
+        cuts: found.shots.iter().skip(1).map(|shot| shot.start).collect(),
+        changes: found
+            .shots
+            .iter()
+            .flat_map(|shot| shot.picture_changes.iter().copied())
+            .collect(),
+    })
+}
+
+/// The ffmpeg arguments for one strip: 6 frames at 12 a second from 0.25 s before `at`.
+fn strip_command(file: &Path, at: f64, out: &Path) -> Command {
+    let start = round2((at - STRIP_LEAD).max(0.0));
+    let mut cmd = Command::new(FfmpegPipeConfig::default().ffmpeg_path);
+    cmd.args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-ss"])
+        .arg(start.to_string())
+        .arg("-t")
+        .arg((f64::from(STRIP_FRAMES) / 12.0 + 0.05).to_string())
+        .arg("-i")
+        .arg(file)
+        .args(["-an", "-sn", "-dn", "-vf"])
+        .arg(format!(
+            "fps=12,scale={STRIP_WIDTH}:-2:flags=area,tile={STRIP_FRAMES}x1"
+        ))
+        .args(["-frames:v", "1", "-q:v", "6"])
+        .arg(out)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd
+}
+
+/// Measures a local video and makes its strips, one ffmpeg run after another. Blocking.
+fn measure_file(data_dir: &Path, id: &str, path: &Path) -> RefRecord {
+    let title = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| id.to_string());
+    let mut record = RefRecord {
+        id: id.to_string(),
+        title,
+        channel: "local file".to_string(),
+        file: Some(path.to_string_lossy().into_owned()),
+        duration: 0.0,
+        shots: 0,
+        strips: Vec::new(),
+        no_strips: None,
+    };
+    let scan = match scan_reference(path) {
+        Ok(scan) => scan,
+        Err(why) => {
+            record.no_strips = Some(why);
+            return record;
+        }
+    };
+    record.duration = round2(scan.duration);
+    record.shots = scan.shots;
+    let mut moments = strip_moments(&scan.cuts, &scan.changes);
+    if moments.is_empty() {
+        // One steady shot: its opening, middle and end, said as such.
+        moments = [0.1, 0.5, 0.9]
+            .iter()
+            .map(|f| (round2(scan.duration * f), vec!["steady".to_string()]))
+            .collect();
+    }
+    let dir = strips_dir(data_dir, id);
+    let partial = dir.with_extension("partial");
+    let _ = fs::remove_dir_all(&partial);
+    if let Err(e) = fs::create_dir_all(&partial) {
+        record.no_strips = Some(format!("its strip folder could not be made: {e}"));
+        return record;
+    }
+    let mut strips = Vec::new();
+    for (index, (at, kinds)) in moments.into_iter().enumerate() {
+        let name = format!("{:02}.jpg", index + 1);
+        let out = partial.join(&name);
+        let made = strip_command(path, at, &out)
+            .status()
+            .is_ok_and(|status| status.success())
+            && out.is_file();
+        if made {
+            strips.push(Strip {
+                at,
+                kinds,
+                file: dir.join(&name).to_string_lossy().into_owned(),
+            });
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+    if strips.is_empty() || fs::rename(&partial, &dir).is_err() {
+        let _ = fs::remove_dir_all(&partial);
+        record.no_strips = Some("ffmpeg made no strip from it".into());
+        return record;
+    }
+    record.strips = strips;
+    record
+}
+
+fn project_of(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<String, AgentError> {
+    crate::look::resolve_project_id(svc, input, caller)
+}
+
+/// The JSON call text the original prints in its refusals (`library {...}`).
+fn call_text(tool: &str, input: Value) -> String {
+    format!("{tool} {input}")
+}
+
+/// `library {topic:"inspire", name:"save <ref> [as <key>]" | "unsave <ref>", take}`.
+pub(crate) async fn handle_save(
+    svc: &AgentService,
+    caller: &CallerContext,
+    input: &Value,
+    name: &str,
+) -> Result<ToolResponse, AgentError> {
+    let (unsave, rest) = match name.strip_prefix("unsave ") {
+        Some(rest) => (true, rest.trim()),
+        None => (false, name.strip_prefix("save ").unwrap_or(name).trim()),
+    };
+    let (raw_ref, key) = match rest.rsplit_once(" as ") {
+        Some((raw, key)) if !unsave => (raw.trim(), Some(key.trim().to_string())),
+        _ => (rest, None),
+    };
+    if let Some(key) = key.as_deref()
+        && !is_key(key)
+    {
+        return Err(AgentError::InvalidInput(format!(
+            "\"{key}\" is not a reference key: {KEY_HINT}."
+        )));
+    }
+    let project_id = project_of(svc, input, caller)?;
+    svc.store()
+        .get_project_readonly(&project_id)
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
+    let data_dir = svc.config().data_dir.clone();
+    let state = svc.agent_state().read(&project_id).await?;
+    let mut saved = saved_refs(&state);
+    let local = local_path(raw_ref);
+    let id = match &local {
+        Some(path) => file_ref_id(path)?,
+        None => saved
+            .keys
+            .get(raw_ref)
+            .cloned()
+            .or_else(|| saved.saved.iter().find(|id| *id == raw_ref).cloned())
+            .or_else(|| extract_ref_id(raw_ref))
+            .ok_or_else(|| {
+                AgentError::InvalidInput(format!(
+                    "\"{raw_ref}\" is not a reference: name a YouTube link or id (yt:<id>) from library {{topic:\"inspire\", search:\"{DEFAULT_SEARCH}\"}}, or a video file on this Mac by its full path."
+                ))
+            })?,
+    };
+
+    if unsave {
+        saved.saved.retain(|one| *one != id);
+        saved.takes.remove(&id);
+        saved.keys.retain(|_, one| *one != id);
+        let count = saved.saved.len();
+        svc.agent_state()
+            .update(&project_id, |draft| put_saved(draft, &saved))
+            .await?;
+        return Ok(ToolResponse::ok(
+            json!({ "topic": "inspire", "id": id, "saved": count }),
+            format!("Unsaved {id} in {project_id} ({count} saved)."),
+        ));
+    }
+
+    let take = input
+        .get("take")
+        .and_then(Value::as_str)
+        .map(clean_take)
+        .filter(|take| !take.is_empty());
+    if !saved.saved.contains(&id) && caller.channel != "desktop" && caller.approved.is_none() {
+        take_gate(&id, key.as_deref(), take.as_deref())?;
+    }
+
+    let record = match (read_record(&data_dir, &id), &local) {
+        (Some(record), Some(_)) if strips_ready(&record) => record,
+        (_, Some(path)) => {
+            let (dir, rid, file) = (data_dir.clone(), id.clone(), path.clone());
+            let record = tokio::task::spawn_blocking(move || measure_file(&dir, &rid, &file))
+                .await
+                .map_err(|e| AgentError::Internal(format!("reference measure failed: {e}")))?;
+            write_record(&data_dir, &record)?;
+            record
+        }
+        (Some(record), None) => record,
+        (None, None) => {
+            let title = list_cached_refs(&data_dir)
+                .into_iter()
+                .find(|one| one["id"].as_str() == Some(id.as_str()))
+                .and_then(|one| one["title"].as_str().map(str::to_string))
+                .unwrap_or_else(|| id.clone());
+            let record = RefRecord {
+                id: id.clone(),
+                title,
+                channel: "YouTube".to_string(),
+                file: None,
+                duration: 0.0,
+                shots: 0,
+                strips: Vec::new(),
+                no_strips: Some("this app does not download reference videos".to_string()),
+            };
+            write_record(&data_dir, &record)?;
+            record
+        }
+    };
+
+    if !saved.saved.contains(&id) {
+        saved.saved.push(id.clone());
+    }
+    if let Some(take) = &take {
+        saved.takes.insert(id.clone(), take.clone());
+    }
+    if let Some(key) = &key {
+        saved.keys.insert(key.clone(), id.clone());
+    }
+    let count = saved.saved.len();
+    svc.agent_state()
+        .update(&project_id, |draft| put_saved(draft, &saved))
+        .await?;
+
+    let as_key = key
+        .as_deref()
+        .map(|k| format!(" as {k}"))
+        .unwrap_or_default();
+    let takes = take
+        .as_deref()
+        .map(|t| format!(" Takes: {t}."))
+        .unwrap_or_default();
+    let frames = if strips_ready(&record) {
+        format!(
+            "\n{} frame strips: look {{mode:\"reference\", ref:\"{id}\"}} shows them.",
+            record.strips.len()
+        )
+    } else {
+        format!("\n{}", no_strips_line(&record))
+    };
+    let mut answer = ToolResponse::ok(
+        json!({
+            "topic": "inspire",
+            "id": id,
+            "saved": count,
+            "strips": record.strips.len(),
+            "take": take,
+            "key": key,
+        }),
+        format!("Saved {id}{as_key} in {project_id} ({count} saved).{takes}{frames}"),
+    );
+    if strips_ready(&record) {
+        answer = answer.with_next(format!("look {{mode:\"reference\", ref:\"{id}\"}}"));
+    }
+    Ok(answer)
+}
+
+fn no_strips_line(record: &RefRecord) -> String {
+    let why = record
+        .no_strips
+        .as_deref()
+        .unwrap_or("its strips were deleted to keep the disk small");
+    format!(
+        "{} has no frame strips ({why}). library {{topic:\"inspire\", name:\"save <full path to a copy on this Mac>\", take:\"<what this edit takes>\"}} saves a local copy with its frames.",
+        record.id
+    )
+}
+
+/// The original's save gate for a take: said, filled in and naming what the edit takes.
+fn take_gate(id: &str, key: Option<&str>, take: Option<&str>) -> Result<(), AgentError> {
+    let mut faults = Vec::new();
+    let placeholder = take.is_some_and(|t| t.contains('<') || t.contains('>'));
+    match take {
+        None => faults.push("a save says what this edit takes from it (one line; status, the study and look versus show it back)"),
+        Some(_) if placeholder => faults.push("the take still has a <...> to fill in with your own words"),
+        Some(t) if !take_says_what(t) => faults.push("a take names one of structure, pacing, type, transitions or sound and says what the edit takes, in a few words"),
+        Some(_) => {}
+    }
+    if faults.is_empty() {
+        return Ok(());
+    }
+    let name = format!(
+        "save {id}{}",
+        key.map(|k| format!(" as {k}")).unwrap_or_default()
+    );
+    let words = match take {
+        Some(t) if placeholder => t
+            .replace(['<', '>'], " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => "<structure, pacing, type, transitions or sound: what this edit takes>".to_string(),
+    };
+    let call = call_text(
+        "library",
+        json!({ "topic": "inspire", "name": name, "take": words }),
+    );
+    Err(AgentError::InvalidInput(format!(
+        "{call}: {}.",
+        faults.join("; and ")
+    )))
+}
+
+fn ref_name(record: Option<&RefRecord>, saved: &SavedRefs, id: &str) -> String {
+    let key = saved
+        .keys
+        .iter()
+        .find(|(_, one)| *one == id)
+        .map(|(key, _)| key.clone());
+    key.or_else(|| record.map(|r| r.channel.clone()))
+        .unwrap_or_else(|| id.to_string())
+        .chars()
+        .take(16)
+        .collect()
+}
+
+fn numbers_line(record: Option<&RefRecord>) -> String {
+    match record {
+        Some(r) if r.duration > 0.0 => {
+            let cuts = r.shots.saturating_sub(1) as f64;
+            format!(
+                "{} cuts/s · {} shots in {} s · {} frame strips",
+                round2(cuts / r.duration),
+                r.shots,
+                r.duration.round(),
+                r.strips.len()
+            )
+        }
+        _ => "not measured".to_string(),
+    }
+}
+
+fn decode_jpeg(path: &str) -> Result<RgbaFrameBuffer, AgentError> {
+    let img = image::open(path)
+        .map_err(|e| AgentError::Internal(format!("strip {path} could not be read: {e}")))?;
+    Ok(RgbaFrameBuffer::from_rgba_image(img.to_rgba8()))
+}
+
+/// The strips as one picture: each row its label above it, on the original's dark ground.
+fn reference_sheet(strips: &[&Strip]) -> Result<RgbaFrameBuffer, AgentError> {
+    let images = strips
+        .iter()
+        .map(|strip| decode_jpeg(&strip.file))
+        .collect::<Result<Vec<_>, _>>()?;
+    let width = images.iter().map(|i| i.width).max().unwrap_or(1).max(1);
+    let height: u32 = images
+        .iter()
+        .map(|i| i.height + LABEL_HEIGHT)
+        .sum::<u32>()
+        .max(1);
+    let mut canvas = LookCanvas::new(width, height, SHEET_BG)?;
+    let mut y = 0u32;
+    for (strip, image) in strips.iter().zip(&images) {
+        let start = round2((strip.at - STRIP_LEAD).max(0.0));
+        let end = round2(start + 5.0 / 12.0);
+        let label = format!(
+            "{:.2} s: {}   (frames {start} s to {end} s, 1/12 s apart)",
+            strip.at,
+            strip.kinds.join(", ")
+        );
+        canvas.draw_text(&label, 6, y as i32 + 4, 2, [230, 230, 230, 255]);
+        canvas.draw_rgba(
+            image,
+            None,
+            0,
+            (y + LABEL_HEIGHT) as i32,
+            image.width,
+            image.height,
+        )?;
+        y += image.height + LABEL_HEIGHT;
+    }
+    Ok(canvas.into_rgba())
+}
+
+fn resolve_saved_id(saved: &SavedRefs, raw: &str) -> String {
+    if let Some(id) = saved.keys.get(raw) {
+        return id.clone();
+    }
+    if let Some(path) = local_path(raw)
+        && let Ok(id) = file_ref_id(&path)
+    {
+        return id;
+    }
+    extract_ref_id(raw).unwrap_or_else(|| raw.to_string())
+}
+
+/// `look {mode:"reference", ref?, t?, page?}`: the saved list, or one reference's strips.
+pub(crate) async fn look_reference(
+    svc: &AgentService,
+    project_id: &str,
+    rev: u64,
+    state: &AgentState,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let data_dir = svc.config().data_dir.clone();
+    let mut saved = saved_refs(state);
+    let asked = input
+        .get("ref")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(raw) = asked else {
+        if saved.saved.is_empty() {
+            return Ok(ToolResponse::ok(
+                json!({ "mode": "reference", "saved": [] }),
+                format!(
+                    "saved references: none in this project. library {{topic:\"inspire\", search:\"{DEFAULT_SEARCH}\"}} finds some; name:\"save yt:<id>\", take:\"<what this edit takes>\" saves one, or name:\"save <full path>\" saves a video file on this Mac with its frames."
+                ),
+            ));
+        }
+        let lines: Vec<String> = saved
+            .saved
+            .iter()
+            .map(|id| {
+                let record = read_record(&data_dir, id);
+                let title = record.as_ref().map_or(id.as_str(), |r| r.title.as_str());
+                let take = saved
+                    .takes
+                    .get(id)
+                    .map(|t| format!(" · takes: {t}"))
+                    .unwrap_or_default();
+                format!("{id} \"{title}\" · {}{take}", numbers_line(record.as_ref()))
+            })
+            .collect();
+        return Ok(ToolResponse::ok(
+            json!({ "mode": "reference", "saved": saved.saved }),
+            format!(
+                "saved references {} (look {{mode:\"reference\", ref:\"<id>\", t?}} shows one's frame strips):\n{}",
+                saved.saved.len(),
+                lines.join("\n")
+            ),
+        ));
+    };
+    let id = resolve_saved_id(&saved, raw);
+    let Some(record) = read_record(&data_dir, &id) else {
+        return Err(AgentError::NotFound(format!(
+            "{id} is not in kino's references: library {{topic:\"inspire\", name:\"save {id}\", take:\"<what this edit takes>\"}} adds it."
+        )));
+    };
+    if !strips_ready(&record) {
+        return Err(AgentError::InvalidInput(no_strips_line(&record)));
+    }
+    let t = input.get("t").and_then(Value::as_f64);
+    let (shown, where_words): (Vec<&Strip>, String) = match t {
+        Some(t) => {
+            let nearest = record
+                .strips
+                .iter()
+                .enumerate()
+                .min_by(|a, b| (a.1.at - t).abs().total_cmp(&(b.1.at - t).abs()))
+                .map_or(0, |(i, _)| i);
+            let from = nearest.saturating_sub(1);
+            let to = (nearest + 2).min(record.strips.len());
+            let at = record.strips[nearest].at;
+            (
+                record.strips[from..to].iter().collect(),
+                format!("nearest {at}s"),
+            )
+        }
+        None => {
+            let pages = record.strips.len().div_ceil(SHEET_ROWS).max(1);
+            let page = input
+                .get("page")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .clamp(1, pages as u64) as usize;
+            let rows = record
+                .strips
+                .iter()
+                .skip((page - 1) * SHEET_ROWS)
+                .take(SHEET_ROWS)
+                .collect();
+            (rows, format!("page {page} of {pages}"))
+        }
+    };
+    let owned: Vec<Strip> = shown.iter().map(|s| (*s).clone()).collect();
+    let (dir, pid) = (data_dir.clone(), project_id.to_string());
+    let path = tokio::task::spawn_blocking(move || {
+        let refs: Vec<&Strip> = owned.iter().collect();
+        let sheet = reference_sheet(&refs)?;
+        crate::look::cache_picture(&dir, &pid, "reference", rev, &sheet)
+    })
+    .await
+    .map_err(|e| AgentError::Internal(format!("reference sheet failed: {e}")))??;
+    let rows: Vec<String> = shown
+        .iter()
+        .map(|s| format!("{}s {}", s.at, s.kinds.join("+")))
+        .collect();
+    let times: Vec<f64> = shown.iter().map(|s| s.at).collect();
+    let take = saved
+        .takes
+        .get(&id)
+        .map(|t| format!("\nyour take: {t}"))
+        .unwrap_or_default();
+    saved.studied.retain(|one| *one != id);
+    saved.studied.push(id.clone());
+    if saved.studied.len() > 20 {
+        saved.studied.remove(0);
+    }
+    let seen = saved.shown.entry(id.clone()).or_default();
+    seen.extend(times.iter().copied());
+    if seen.len() > 60 {
+        let drop = seen.len() - 60;
+        seen.drain(0..drop);
+    }
+    svc.agent_state()
+        .update(project_id, |draft| put_saved(draft, &saved))
+        .await?;
+    Ok(ToolResponse::ok(
+        json!({ "mode": "reference", "rev": rev, "ref": id, "strips": times, "path": path }),
+        format!(
+            "reference {id} strips ({where_words}): {}. Each row: 6 frames 1/12 s apart from 0.25 s before the moment, 240 px wide.{take}\n{REFERENCE_LOOKUP}",
+            rows.join(" · ")
+        ),
+    ))
+}
+
+/// What `look versus` needs to draw one revision beside the saved references.
+pub(crate) struct VersusLook<'a> {
+    pub svc: &'a AgentService,
+    pub project_id: &'a str,
+    pub rev: u64,
+    pub doc: Arc<Document>,
+    pub scene: Scene,
+    pub state: &'a AgentState,
+}
+
+struct Row {
+    n: usize,
+    role: &'static str,
+    at: f64,
+    theirs: Option<(String, f64, String)>,
+}
+
+/// `look {mode:"versus"}`: rows of yours (left) beside a saved reference's frame (right) at the
+/// same place: opening, ending, the rest by position. Records `versus {rev}`.
+pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, AgentError> {
+    let VersusLook {
+        svc,
+        project_id,
+        rev,
+        doc,
+        scene,
+        state,
+    } = look;
+    let saved = saved_refs(state);
+    if saved.saved.is_empty() {
+        return Err(AgentError::InvalidInput(format!(
+            "versus needs a saved reference: library {{topic:\"inspire\", search:\"{DEFAULT_SEARCH}\"}}, then library {{topic:\"inspire\", name:\"save yt:<id>\", take:\"<what this edit takes from it>\"}}; or a video file on this Mac: name:\"save <full path>\"."
+        )));
+    }
+    let data_dir = svc.config().data_dir.clone();
+    let records: Vec<(String, Option<RefRecord>)> = saved
+        .saved
+        .iter()
+        .map(|id| (id.clone(), read_record(&data_dir, id)))
+        .collect();
+    let pool: Vec<&RefRecord> = records
+        .iter()
+        .filter_map(|(_, r)| r.as_ref())
+        .filter(|r| strips_ready(r) && r.duration > 0.0)
+        .collect();
+    let total = scene.duration.max(0.1);
+    let count = VERSUS_ROWS.min(((total / 2.0).round() as usize).max(3));
+    let rows: Vec<Row> = (0..count)
+        .map(|i| {
+            let at = round2(((i as f64 + 0.5) / count as f64) * total);
+            let role = if i == 0 {
+                "opening"
+            } else if i + 1 == count {
+                "ending"
+            } else {
+                "place"
+            };
+            let theirs = (!pool.is_empty()).then(|| {
+                let record = pool[i % pool.len()];
+                let wanted = at / total * record.duration;
+                let strip = record
+                    .strips
+                    .iter()
+                    .min_by(|a, b| (a.at - wanted).abs().total_cmp(&(b.at - wanted).abs()))
+                    .expect("strips_ready has strips");
+                (record.id.clone(), strip.at, strip.file.clone())
+            });
+            Row {
+                n: i + 1,
+                role,
+                at,
+                theirs,
+            }
+        })
+        .collect();
+    let name = |id: &str| {
+        let record = records
+            .iter()
+            .find(|(one, _)| one == id)
+            .and_then(|(_, r)| r.as_ref());
+        ref_name(record, &saved, id)
+    };
+    let labels: Vec<(String, String)> = rows
+        .iter()
+        .map(|row| {
+            let short = match row.role {
+                "opening" => "opening ",
+                "ending" => "ending ",
+                _ => "",
+            };
+            // The picture's font has no "@": its labels say "at".
+            let theirs = match &row.theirs {
+                Some((id, ref_at, _)) => format!("{} {} at {ref_at}s", row.n, name(id)),
+                None => format!("{} no reference still", row.n),
+            };
+            (
+                format!("{} {short}at {}s", row.n, row.at),
+                theirs.chars().take(34).collect(),
+            )
+        })
+        .collect();
+    let times: Vec<f64> = rows
+        .iter()
+        .map(|row| row.at.min(total - 0.01).max(0.0))
+        .collect();
+    let stills: Vec<Option<String>> = rows
+        .iter()
+        .map(|row| row.theirs.as_ref().map(|(_, _, file)| file.clone()))
+        .collect();
+    let media = StageMedia::new(svc.media());
+    let pid = project_id.to_string();
+    let dir = data_dir.clone();
+    let path = tokio::task::spawn_blocking(move || {
+        let (frames, w, h) =
+            crate::look::render_times(&media, &doc, &scene, &times, VERSUS_EDGE, false)?;
+        let image = versus_image(&frames, w, h, &stills, &labels)?;
+        crate::look::cache_picture(&dir, &pid, "versus", rev, &image)
+    })
+    .await
+    .map_err(|e| AgentError::Internal(format!("versus worker failed: {e}")))??;
+
+    let without = rows.iter().filter(|row| row.theirs.is_none()).count();
+    let mut lines = vec![format!(
+        "versus rev {rev}: {count} rows, yours (left) beside a saved reference (right) at the same place (opening, ending, the rest by position){}; this app does not sort shots by kind. Compare craft (hero size, type, overlays, graphics, motion, holds, contrast), not content or footage colors.",
+        if without > 0 {
+            format!(": {without} with no reference still")
+        } else {
+            String::new()
+        }
+    )];
+    for id in &saved.saved {
+        if let Some(take) = saved.takes.get(id) {
+            lines.push(format!(
+                "you take from {id} ({}): {take}. Is it on screen?",
+                name(id)
+            ));
+        }
+    }
+    for row in &rows {
+        let place = match row.role {
+            "opening" => "opening beside theirs",
+            "ending" => "ending beside theirs",
+            _ => "same point of the story",
+        };
+        lines.push(match &row.theirs {
+            Some((id, ref_at, _)) => {
+                format!(
+                    "row {} @{}s: {place} ({} @{ref_at}s).",
+                    row.n,
+                    row.at,
+                    name(id)
+                )
+            }
+            None => format!("row {} @{}s: no saved reference still.", row.n, row.at),
+        });
+    }
+    if pool.is_empty() {
+        let first = records.first().and_then(|(_, r)| r.as_ref());
+        if let Some(record) = first {
+            lines.push(no_strips_line(record));
+        }
+    }
+    lines.push(format!("image {}", path.display()));
+    let data_rows: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let mut one = json!({ "n": row.n, "at": row.at, "role": row.role });
+            if let Some((id, ref_at, _)) = &row.theirs {
+                one["ref"] = json!(id);
+                one["refAt"] = json!(ref_at);
+            }
+            one
+        })
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({ "mode": "versus", "rev": rev, "path": path, "rows": data_rows }),
+        lines.join("\n"),
+    ))
+}
+
+/// Records that this revision was seen beside the references.
+pub(crate) async fn record_versus(
+    svc: &AgentService,
+    project_id: &str,
+    rev: u64,
+) -> Result<(), AgentError> {
+    svc.agent_state()
+        .update(project_id, |draft| {
+            draft
+                .extra
+                .insert("versus".to_string(), json!({ "rev": rev }));
+        })
+        .await?;
+    Ok(())
+}
+
+fn versus_image(
+    frames: &[RgbaFrameBuffer],
+    w: u32,
+    h: u32,
+    stills: &[Option<String>],
+    labels: &[(String, String)],
+) -> Result<RgbaFrameBuffer, AgentError> {
+    const GAP: u32 = 8;
+    let theirs: Vec<Option<RgbaFrameBuffer>> = stills
+        .iter()
+        .map(|file| {
+            let strip = decode_jpeg(file.as_deref()?).ok()?;
+            Some(strip)
+        })
+        .collect();
+    let row_h = |i: usize| -> u32 {
+        let their_h = theirs[i].as_ref().map_or(0, |strip| {
+            let frame_w = (strip.width / STRIP_FRAMES).max(1);
+            strip.height * w / frame_w
+        });
+        h.max(their_h) + LABEL_HEIGHT
+    };
+    let height: u32 = (0..frames.len()).map(row_h).sum::<u32>().max(1);
+    let mut canvas = LookCanvas::new(w * 2 + GAP, height, SHEET_BG)?;
+    let mut y = 0u32;
+    for (i, frame) in frames.iter().enumerate() {
+        let (mine, other) = &labels[i];
+        canvas.draw_text(mine, 4, y as i32 + 4, 2, [230, 230, 230, 255]);
+        canvas.draw_text(
+            other,
+            (w + GAP + 4) as i32,
+            y as i32 + 4,
+            2,
+            [230, 230, 230, 255],
+        );
+        let top = (y + LABEL_HEIGHT) as i32;
+        canvas.draw_rgba(frame, None, 0, top, w, h)?;
+        if let Some(strip) = &theirs[i] {
+            // The moment itself: the 4th of 6 frames (0.25 s after the strip starts).
+            let frame_w = (strip.width / STRIP_FRAMES).max(1);
+            let crop = CropRect {
+                x: frame_w * 3,
+                y: 0,
+                width: frame_w,
+                height: strip.height,
+            };
+            let dst_h = strip.height * w / frame_w;
+            canvas.draw_rgba(strip, Some(crop), (w + GAP) as i32, top, w, dst_h)?;
+        }
+        y += row_h(i);
+    }
+    Ok(canvas.into_rgba())
+}
+
+fn versus_seen(state: &AgentState, rev: u64) -> bool {
+    state
+        .extra
+        .get("versus")
+        .and_then(|v| v["rev"].as_u64())
+        .is_some_and(|seen| rev >= seen && rev - seen <= VIEWER_RECENT)
+}
+
+/// The final render's reference gate, run last as the original does: no saved reference on a
+/// scene of 5 s or more refuses `reference_needed`; saved but this revision not yet seen beside
+/// them runs look versus inside the call and returns its lines for the receipt. The person's own
+/// calls, stills, cut-short renders and a `reference` waiver skip it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn reference_gate(
+    svc: &AgentService,
+    caller: &CallerContext,
+    project_id: &str,
+    rev: u64,
+    doc: &Arc<Document>,
+    scene: &Scene,
+    still: bool,
+    duration: Option<f64>,
+) -> Result<Result<String, ToolResponse>, AgentError> {
+    if caller.channel == "desktop" || caller.approved.is_some() || still {
+        return Ok(Ok(String::new()));
+    }
+    if duration.is_some_and(|d| d < scene.duration - 0.01) {
+        return Ok(Ok(String::new()));
+    }
+    let waived = doc.check_waivers.iter().flatten().any(|waiver| {
+        waiver.code == REFERENCE_WAIVER && (waiver.target == "*" || waiver.target == scene.id)
+    });
+    if waived {
+        return Ok(Ok(String::new()));
+    }
+    let skip = "A deliberate skip: edit waive_check {code:\"reference\", target:\"*\", reason}. A draft render is allowed now.";
+    let state = svc.agent_state().read(project_id).await?;
+    if saved_refs(&state).saved.is_empty() {
+        if scene.duration < REFERENCE_SKIP_UNDER {
+            return Ok(Ok(String::new()));
+        }
+        return Ok(Err(ToolResponse::error(
+            "reference_needed",
+            format!(
+                "No saved reference edits: a final render needs {REFERENCES_WANTED}+ reference edits like this one, saved and studied, so the video is held to something finished."
+            ),
+        )
+        .with_next(format!(
+            "library {{topic:\"inspire\", search:\"{DEFAULT_SEARCH}\"}}, then library {{topic:\"inspire\", name:\"save yt:<id>\", take:\"<what this edit takes from it>\"}}; save {REFERENCES_WANTED}, study their strips, then render final again. {skip}"
+        ))));
+    }
+    if versus_seen(&state, rev) {
+        return Ok(Ok(String::new()));
+    }
+    let shown = Box::pin(look_versus(VersusLook {
+        svc,
+        project_id,
+        rev,
+        doc: Arc::clone(doc),
+        scene: scene.clone(),
+        state: &state,
+    }))
+    .await;
+    match shown {
+        Ok(answer) => {
+            record_versus(svc, project_id, rev).await?;
+            Ok(Ok(format!(
+                "\nkino ran look versus for rev {rev} (the reference gate):\n{}",
+                answer.text
+            )))
+        }
+        Err(error) => Ok(Err(ToolResponse::error(
+            "reference_needed",
+            format!(
+                "rev {rev} was not seen beside the saved references, and kino could not run look versus for it ({error})."
+            ),
+        )
+        .with_next(format!("look {{mode:\"versus\"}}, then render final again. {skip}")))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_moments_join_close_ones_and_keep_kinds() {
+        let moments = strip_moments(&[1.0, 4.0], &[1.3, 7.0]);
+        assert_eq!(
+            moments,
+            vec![
+                (1.0, vec!["cut".to_string(), "motion".to_string()]),
+                (4.0, vec!["cut".to_string()]),
+                (7.0, vec!["motion".to_string()]),
+            ]
+        );
+        let cuts: Vec<f64> = (0..40).map(|i| f64::from(i) * 2.0).collect();
+        assert_eq!(strip_moments(&cuts, &[]).len(), CUT_SPREAD);
+    }
+
+    #[test]
+    fn a_take_names_what_the_edit_takes() {
+        assert!(take_gate("yt:abc", None, Some("pacing: fast cuts on the beat")).is_ok());
+        let none = take_gate("yt:abc", Some("teaser"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            none.contains("\"name\":\"save yt:abc as teaser\""),
+            "{none}"
+        );
+        assert!(none.contains("a save says what this edit takes"), "{none}");
+        let vague = take_gate("yt:abc", None, Some("nice"))
+            .unwrap_err()
+            .to_string();
+        assert!(vague.contains("names one of structure, pacing"), "{vague}");
+        assert_eq!(
+            clean_take("  big   type,  hard cuts. "),
+            "big type,  hard cuts".replace("  ", " ")
+        );
+        assert!(!is_key("-bad"));
+        assert!(is_key("phone-film"));
+    }
+}

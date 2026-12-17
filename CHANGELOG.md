@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native agents save reference edits to a project with their frame strips, look at them with `look reference` and `look versus`, and a final render needs a saved reference, as the original does.
 - In the native app, an agent's final render names the open viewer and critic passes on its receipt, an agent edit that deletes a layer an always note keeps (`notes keep`) is stopped for the person, and `look` try, heroes, reference and versus say what each still lacks.
 - The native app reviews any turn with `[` and `]` and reverts it, marks the layers the agent changed until you look, shows the frames the agent looked at, draws real layer bounds, and follows the agent's newest save.
 - The native app opens a finished render when asked (Open when done) and leaves a card to open it or show it in Finder; answers the Mac's media keys and shows Now Playing; groups videos by folder (agents file them with `project create {folder}`); and points notes at a time range dragged on the timeline.

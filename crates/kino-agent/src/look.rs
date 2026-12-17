@@ -38,7 +38,7 @@ use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// Every `look` mode this app has.
-pub const LOOK_MODES: [&str; 24] = [
+pub const LOOK_MODES: [&str; 26] = [
     "sheet",
     "frame",
     "frames",
@@ -63,11 +63,13 @@ pub const LOOK_MODES: [&str; 24] = [
     "proxy",
     "viewer",
     "critique",
+    "reference",
+    "versus",
 ];
 
 /// Modes the tool's description names that this app cannot do yet, each with what it is missing
 /// (an honest refusal, never faked frames).
-const NOT_YET: [(&str, &str); 4] = [
+const NOT_YET: [(&str, &str); 2] = [
     (
         "try",
         "it shows each try option's rendered clip, and this app keeps a try round's options (notes {action:\"try\"}) without rendering them. Apply an option with edit and look {mode:\"changed\"} instead.",
@@ -76,17 +78,9 @@ const NOT_YET: [(&str, &str); 4] = [
         "heroes",
         "it ranks shots by measured motion, faces, loudness and picture likeness, and this app does not measure footage that way. look {mode:\"source\"} shows every clip.",
     ),
-    (
-        "reference",
-        "it shows a saved reference edit's frames, and this app's inspire search keeps no reference saved to a project with its frames.",
-    ),
-    (
-        "versus",
-        "it sets your frames beside saved reference edits, and this app's inspire search keeps no reference saved to a project with its frames. look {mode:\"sheet\"} shows your frames.",
-    ),
 ];
 
-fn resolve_project_id(
+pub(crate) fn resolve_project_id(
     svc: &AgentService,
     input: &Value,
     caller: &CallerContext,
@@ -383,6 +377,32 @@ pub async fn handle_look(
         } else {
             Box::pin(crate::critique::look_critique(packet)).await
         };
+    }
+    if mode == "reference" || mode == "versus" {
+        let mut answer = if mode == "reference" {
+            Box::pin(crate::references::look_reference(
+                svc,
+                &project_id,
+                rev,
+                &state,
+                input,
+            ))
+            .await?
+        } else {
+            let look = crate::references::VersusLook {
+                svc,
+                project_id: &project_id,
+                rev,
+                doc,
+                scene,
+                state: &state,
+            };
+            let answer = Box::pin(crate::references::look_versus(look)).await?;
+            crate::references::record_versus(svc, &project_id, rev).await?;
+            answer
+        };
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
     }
     if mode == "audio" {
         let mut answer = mode_audio(svc, &project_id, rev, &scene, &data_dir).await?;

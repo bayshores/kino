@@ -338,7 +338,7 @@ async fn action_queue(
 
     // What a final render no longer waits on, said on its receipt: the viewer and critic passes
     // still open, and critic lines about something deleted since (render's fold, run 8).
-    let open_notes = if quality_tier == RenderQualityTier::Final {
+    let mut open_notes = if quality_tier == RenderQualityTier::Final {
         final_open_notes(
             svc,
             caller,
@@ -353,6 +353,25 @@ async fn action_queue(
     } else {
         String::new()
     };
+    // The reference gate runs last, as the original's does: a refusal of its own, or the lines
+    // of the look versus it ran for this revision.
+    if quality_tier == RenderQualityTier::Final {
+        let gate = Box::pin(crate::references::reference_gate(
+            svc,
+            caller,
+            &project_id,
+            rev,
+            &doc,
+            &scene,
+            format.is_still(),
+            input.get("duration").and_then(Value::as_f64),
+        ))
+        .await?;
+        match gate {
+            Ok(versus) => open_notes.push_str(&versus),
+            Err(refusal) => return Ok(refusal),
+        }
+    }
 
     let job_id = format!("R-{}", &Uuid::new_v4().simple().to_string()[..10]);
     let pruner = CachePruner::new(&svc.config().data_dir);

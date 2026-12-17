@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::AgentService;
-use crate::types::{AgentError, ToolResponse};
+use crate::types::{AgentError, CallerContext, ToolResponse};
 
 const ALLOWED_LICENSES: [&str; 12] = [
     "cc0",
@@ -233,11 +233,11 @@ fn is_offline(svc: &AgentService) -> bool {
 /// Handle `library { topic: "inspire", ... }` requests.
 pub async fn handle_inspire(
     svc: &AgentService,
+    caller: &CallerContext,
     input: &Value,
     search: &str,
 ) -> Result<ToolResponse, AgentError> {
     let data_dir = &svc.config().data_dir;
-    let cached = list_cached_refs(data_dir);
     let target = input
         .get("name")
         .or_else(|| input.get("ref"))
@@ -245,6 +245,13 @@ pub async fn handle_inspire(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    // Saving to a project (references.rs): `save <ref> [as <key>]` and `unsave <ref>`.
+    if let Some(name) = target
+        && (name.starts_with("save ") || name.starts_with("unsave "))
+    {
+        return Box::pin(crate::references::handle_save(svc, caller, input, name)).await;
+    }
+    let cached = list_cached_refs(data_dir);
 
     // Listing cached references when no query/target is provided.
     if search.trim().is_empty() && target.is_none() {
