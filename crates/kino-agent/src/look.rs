@@ -38,7 +38,7 @@ use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// Every `look` mode this app has.
-pub const LOOK_MODES: [&str; 22] = [
+pub const LOOK_MODES: [&str; 24] = [
     "sheet",
     "frame",
     "frames",
@@ -61,10 +61,12 @@ pub const LOOK_MODES: [&str; 22] = [
     "shots",
     "poster",
     "proxy",
+    "viewer",
+    "critique",
 ];
 
 /// Modes the tool's description names that this app cannot do yet.
-const NOT_YET: [&str; 6] = ["try", "heroes", "reference", "versus", "viewer", "critique"];
+const NOT_YET: [&str; 4] = ["try", "heroes", "reference", "versus"];
 
 fn resolve_project_id(
     svc: &AgentService,
@@ -88,7 +90,7 @@ fn resolve_project_id(
 }
 
 /// The scene asked for by name or code, else the one the agent works on, else the first.
-fn select_scene<'a>(
+pub(crate) fn select_scene<'a>(
     doc: &'a Document,
     codes: &AgentCodes,
     state: &AgentState,
@@ -120,7 +122,7 @@ fn select_scene<'a>(
 }
 
 /// Render a list of `(time_secs)` samples using `GpuCompositor`.
-fn render_times(
+pub(crate) fn render_times(
     media: &StageMedia,
     doc: &Document,
     scene: &Scene,
@@ -347,6 +349,23 @@ pub async fn handle_look(
     if mode == "proxy" {
         return mode_proxy(svc, &scene, input, &data_dir).await;
     }
+    if mode == "viewer" || mode == "critique" {
+        let packet = crate::viewer::PacketLook {
+            svc,
+            project_id: &project_id,
+            rev,
+            doc,
+            scene,
+            codes,
+            state,
+            input,
+        };
+        return if mode == "viewer" {
+            crate::viewer::look_viewer(packet).await
+        } else {
+            crate::critique::look_critique(packet).await
+        };
+    }
     if mode == "audio" {
         let mut answer = mode_audio(svc, &project_id, rev, &scene, &data_dir).await?;
         attach_pictures(&mut answer, input)?;
@@ -431,7 +450,7 @@ pub async fn handle_look(
 
 /// Put the saved pictures in the answer, so an agent sees them without reading a file.
 /// `inline: false` (the `kino` command) says where they are instead.
-fn attach_pictures(answer: &mut ToolResponse, input: &Value) -> Result<(), AgentError> {
+pub(crate) fn attach_pictures(answer: &mut ToolResponse, input: &Value) -> Result<(), AgentError> {
     let inline = input.get("inline").and_then(Value::as_bool) != Some(false);
     let saved = match answer.data.get("pages").and_then(Value::as_array) {
         Some(pages) => pages.clone(),

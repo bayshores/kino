@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - In the native app, agents duplicate layers (one copy or many in a line, grid or ring), split clips, move, scale and turn several layers at once, and import SVG as layers.
 - In the native app, `duplicate_layers {at, vary, withMoves}` places copies at chosen times or cues and steps a field over them, as the original does.
 - In the native app, agents align, distribute, stack and fit layers (`align`, `distribute`, `stack`, `fit`), as the original does.
+- In the native app, `look {mode:"viewer"}` and `look {mode:"critique"}` make the packets a fresh viewer and a fresh critic read, and `notes` records their answers (`intents`, `viewer`, `critique`, `verdict`), as the original does.
 - In the native app, agents copy layers, scenes and animations from other projects, apply saved easings and text effects, and save, share and reuse pieces (`use_piece`, `manage pieces`).
 - The native app's Help menu has Licenses, which shows the third-party notices in Finder.
 - The native app's Edit menu has Cut, Copy and Paste, and Cmd+X and Cmd+C work in its text fields.
