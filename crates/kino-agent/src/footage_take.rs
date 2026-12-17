@@ -876,13 +876,158 @@ fn mark_line(item: &MediaRecord, frame: Option<(f64, f64)>) -> String {
     )
 }
 
-/// `takeText`: each clip by its code and file and what it says (the video's captions), then the
-/// burned-in mark line and the credit kept as metadata. Whisper's reading of a clip's own sound is
-/// not ported: a clip the captions do not cover says "speech not read" when there are none.
+/// One clip's own sound as heard here (a `hearClips` entry): whisper's lines (the 3 shortest) and
+/// unread voice, its integrated loudness, and the sounds besides words.
+#[derive(Default)]
+struct ClipHeard {
+    summary: kino_audio_plan::speech::ClipSoundSummary,
+    lufs: Option<f64>,
+    sounds: Option<kino_audio_plan::speech::SoundEventsResult>,
+}
+
+/// `hearClips`: what each clip says in its own sound, by media id, and why none could be read.
+#[derive(Default)]
+struct HeardClips {
+    by_id: HashMap<String, ClipHeard>,
+    missing: Option<String>,
+    fetching: bool,
+}
+
+/// `hearClips`: for a clip of SAYS_MIN_SECONDS or more that has sound (over -55 LUFS) and that
+/// the video's captions say nothing about, whisper reads it once and keeps the transcript beside
+/// the file (compose, checks and keep_line reuse it); a voice in another language is heard once
+/// more in it (offline, never fetching the model). Every clip with sound gets its level and its
+/// sounds besides words. None when there is nothing to say.
+async fn hear_clips(
+    svc: &AgentService,
+    project_id: &str,
+    media: &[MediaRecord],
+    captions: &[crate::footage_words::Line],
+) -> Option<HeardClips> {
+    let mut heard = HeardClips::default();
+    let mut project: Option<(kino_schema::Document, Option<Value>)> = None;
+    let offline = crate::inspire::is_offline(svc);
+    for item in media {
+        if item.extra.get("hasAudio") == Some(&Value::Bool(false)) {
+            continue;
+        }
+        let file = svc.media().media_path(&item.id);
+        if !file.is_file() {
+            continue;
+        }
+        let seconds = field(item, "duration").unwrap_or(0.0);
+        let level = file.clone();
+        let lufs = tokio::task::spawn_blocking(move || crate::ref_heard::file_lufs(&level))
+            .await
+            .ok()
+            .flatten();
+        if lufs.is_some() {
+            heard.by_id.insert(
+                item.id.clone(),
+                ClipHeard {
+                    lufs,
+                    ..ClipHeard::default()
+                },
+            );
+        }
+        if seconds.is_nan() || seconds < SAYS_MIN_SECONDS {
+            continue;
+        }
+        let footage = item.extra.get("footage");
+        let at = number(footage.and_then(|f| f.get("cutAt")))
+            .or_else(|| number(footage.and_then(|f| f.get("start"))))
+            .unwrap_or(0.0);
+        if !crate::footage_words::says_text(captions, at, seconds).is_empty() {
+            continue;
+        }
+        let loud = crate::footage_measure::loudness(&file)
+            .await
+            .ok()
+            .and_then(|l| l["loud"].as_f64());
+        if !loud.is_some_and(|l| l > -55.0) {
+            continue;
+        }
+        if project.is_none() {
+            let Some(entry) = svc.store().get_project(project_id).await.ok().flatten() else {
+                continue;
+            };
+            let brief = svc
+                .agent_state()
+                .read(project_id)
+                .await
+                .ok()
+                .and_then(|s| s.brief);
+            project = Some((entry.document, brief));
+        }
+        let Some((doc, brief)) = project.as_ref() else {
+            continue;
+        };
+        let src = item.src.as_deref().unwrap_or_default();
+        let english = match crate::transcripts::get(&file, doc, brief.as_ref(), src).await {
+            Ok(english) => english,
+            Err(why) => {
+                if why.to_lowercase().contains("install") {
+                    heard.missing = Some("no speech model".to_string());
+                }
+                continue;
+            }
+        };
+        let said = if offline {
+            crate::transcripts::hear_in_own_language(&file, &[], english).await
+        } else {
+            Box::pin(crate::transcripts::heard(
+                &file,
+                doc,
+                brief.as_ref(),
+                src,
+                english,
+            ))
+            .await
+        };
+        if crate::transcripts::language_model_fetching() {
+            heard.fetching = true;
+        }
+        let mut summary = kino_audio_plan::speech::read_clip_sound(&said);
+        summary.lines.sort_by(|a, b| {
+            (a.end - a.start)
+                .total_cmp(&(b.end - b.start))
+                .then(a.start.total_cmp(&b.start))
+        });
+        summary.lines.truncate(3);
+        if !summary.lines.is_empty() || !summary.voice.is_empty() || lufs.is_some() {
+            heard.by_id.insert(
+                item.id.clone(),
+                ClipHeard {
+                    summary,
+                    lufs,
+                    sounds: None,
+                },
+            );
+        }
+    }
+    // Sounds besides words for every clip with sound, short ones too.
+    for item in media {
+        if let Some(entry) = heard.by_id.get_mut(&item.id) {
+            entry.sounds = crate::clip_sounds::clip_sounds(
+                &svc.media().media_path(&item.id),
+                svc.config().repo_root.clone(),
+                kino_audio_plan::speech::SOUND_SURE,
+            )
+            .await
+            .ok();
+        }
+    }
+    (!heard.by_id.is_empty() || heard.missing.is_some()).then_some(heard)
+}
+
+/// `takeText`: each clip by its code and file and what it says (the video's captions, else what
+/// whisper read from its own sound), then the burned-in mark line, the heard and sounds lines and
+/// the credit kept as metadata.
 fn take_text(
     candidate: &Value,
     taken: &Taken,
     captions: &[crate::footage_words::Line],
+    heard: Option<&HeardClips>,
     frame: Option<(f64, f64)>,
 ) -> String {
     let code = text_of(candidate.get("code"));
@@ -916,6 +1061,7 @@ fn take_text(
         short(&title, 60),
         round2(total)
     )];
+    let (mut heard_any, mut sound_any) = (false, false);
     for item in &taken.media {
         let footage = item.extra.get("footage");
         let label = match footage.and_then(|f| f["shot"].as_u64()) {
@@ -930,16 +1076,58 @@ fn take_text(
             .or_else(|| number(footage.and_then(|f| f.get("start"))))
             .unwrap_or(0.0);
         let captioned = crate::footage_words::says_text(captions, at, duration);
-        let quiet = if !captioned.is_empty() {
-            captioned
-        } else if duration < SAYS_MIN_SECONDS {
+        // Else what whisper read from the clip's own sound (`hear_clips`).
+        let sound = heard.and_then(|h| h.by_id.get(&item.id));
+        let aloud = match sound {
+            Some(s)
+                if captioned.is_empty()
+                    && (!s.summary.lines.is_empty() || !s.summary.voice.is_empty()) =>
+            {
+                kino_audio_plan::speech::clip_sound_text(s.lufs, &s.summary, s.sounds.as_ref(), 2)
+            }
+            _ => String::new(),
+        };
+        if !aloud.is_empty() {
+            heard_any = true;
+        }
+        // Sounds besides words; clip_sound_text already lists them when the clip says something.
+        let noises = match sound.and_then(|s| s.sounds.as_ref()) {
+            Some(sounds) if aloud.is_empty() && captioned.is_empty() => {
+                kino_audio_plan::speech::clip_sounds_text(sounds, 3)
+            }
+            _ => String::new(),
+        };
+        if sound
+            .and_then(|s| s.sounds.as_ref())
+            .is_some_and(|s| s.events.iter().any(|e| !s.bed.contains(&e.label)))
+        {
+            sound_any = true;
+        }
+        let level = sound
+            .and_then(|s| s.lufs)
+            .map_or(String::new(), |l| format!("{l:.1} LUFS · "));
+        let quiet = if duration < SAYS_MIN_SECONDS {
             format!("no line (under {SAYS_MIN_SECONDS} s)")
         } else if item.extra.get("hasAudio") == Some(&Value::Bool(false)) {
             "no sound".to_string()
-        } else if !captions.is_empty() {
+        } else if heard.is_none_or(|h| h.missing.is_none())
+            && (!captions.is_empty() || heard.is_some())
+        {
             "no voice heard".to_string()
         } else {
             "speech not read".to_string()
+        };
+        let quiet = if !captioned.is_empty() {
+            format!("{level}{captioned}")
+        } else if !aloud.is_empty() {
+            aloud
+        } else {
+            format!("{level}{quiet}")
+        };
+        let quiet = if noises.is_empty() {
+            quiet
+        } else {
+            format!("{quiet} · {noises}")
         };
         let left_out = footage
             .and_then(|f| f.get("edges"))
@@ -1002,6 +1190,34 @@ fn take_text(
             .is_some_and(|m| !m.is_empty())
     }) {
         lines.push(mark_line(marked, frame));
+    }
+    if heard_any {
+        lines.push("heard: lines whisper read from each clip's own sound; \"voice heard ..., words not read\" is voice it could not read (another language, a laugh), file seconds. Keep one: edit {ops:[{op:\"keep_line\", layer, line, duck:\"<song layer>\"}]}, or by time: keep_line {layer, from, to} (scene seconds).".to_string());
+    }
+    // Another language: the gloss is whisper's English, a machine guess; with no multilingual
+    // model yet, its one fetch.
+    if taken.media.iter().any(|item| {
+        heard
+            .and_then(|h| h.by_id.get(&item.id))
+            .is_some_and(|s| s.summary.language.is_some())
+    }) {
+        lines.push(format!(
+            "[{}: \"...\"] is whisper's English for a line in another language and can reverse its meaning; keep_line {{layer, line}} keeps it as said, or {{from, to, text}} with the words to show.",
+            kino_audio_plan::speech::GLOSS_LABEL
+        ));
+    }
+    if heard.is_some_and(|h| h.fetching) {
+        lines.push("Voice in another language: kino is fetching ggml-small.bin (488 MB, once); look source {layer} reads its lines after.".to_string());
+    } else if let Some(missing) = heard
+        .and_then(|h| h.missing.as_deref())
+        .filter(|_| !heard_any)
+    {
+        lines.push(format!(
+            "heard: not read ({missing}; inspect {{targets:[\"speech:<layer>\"]}} says how to install)."
+        ));
+    }
+    if sound_any {
+        lines.push("sounds: what the macOS sound classifier heard besides words (file seconds, loudest first). Keep one with no subtitle: edit {ops:[{op:\"keep_line\", layer, sound:\"<label>\"}]}.".to_string());
     }
     let credit = taken
         .media
@@ -1332,7 +1548,7 @@ pub(crate) async fn import(
     if taken.media.is_empty() {
         return Ok(import_refused(
             "failed",
-            take_text(&candidate, taken, &[], None),
+            take_text(&candidate, taken, &[], None, None),
         ));
     }
     // What the clips say: the video's captions (kept since the scan, so usually no new request),
@@ -1366,9 +1582,11 @@ pub(crate) async fn import(
     } else {
         None
     };
+    // What the clips say in their own sound where the captions say nothing (whisper, kept).
+    let heard = hear_clips(svc, &project_id, &taken.media, captions.lines()).await;
     let text = [
         joined_line,
-        take_text(&candidate, taken, captions.lines(), frame),
+        take_text(&candidate, taken, captions.lines(), heard.as_ref(), frame),
     ]
     .into_iter()
     .filter(|l| !l.is_empty())

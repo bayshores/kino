@@ -47,6 +47,7 @@ mod footage_measure;
 mod footage_needs;
 mod footage_scans;
 mod footage_shots;
+mod footage_spoken;
 mod footage_take;
 mod footage_words;
 pub mod frame_op;
@@ -8691,6 +8692,7 @@ done
             start,
             end,
             text: text.to_string(),
+            gloss: None,
         };
         assert_eq!(
             parsed,
@@ -8703,6 +8705,20 @@ done
             "Hold the line!",
             "hold the LINE"
         ));
+        // Accents fold as the original's NFKD: "cafe" finds "Café", and the other way round.
+        assert!(crate::footage_words::said_matches(
+            "Un café, señor",
+            "cafe senor"
+        ));
+        assert!(crate::footage_words::said_matches("cafe", "Café"));
+        // listening budget: whole windows up to 120 s, the first always, the rest counted as left.
+        assert_eq!(
+            crate::footage_spoken::spoken_budget(
+                &[(0.0, 100.0), (100.0, 130.0), (130.0, 140.0)],
+                120.0
+            ),
+            (vec![(0.0, 100.0), (130.0, 140.0)], 30)
+        );
         assert!(!crate::footage_words::said_matches(
             "Hold on",
             "hold the line"
@@ -9065,6 +9081,64 @@ done
             .await
             .expect("unscanned");
             assert_eq!(unscanned.error_code.as_deref(), Some("not_ready"));
+
+            // A video with no captions: the scan says how said:"..." listens here, once.
+            std::fs::write(
+                ws.dir.join("footage/captions/vidAAAAAAA1.json"),
+                json!({ "at": chrono::Utc::now().timestamp_millis(),
+                    "languages": crate::footage_words::default_languages() })
+                .to_string(),
+            )
+            .expect("no captions");
+            let bare = Box::pin(call(
+                json!({ "topic": "footage", "scan": "F3", "said": "" }),
+            ))
+            .await;
+            assert!(
+                bare.text.ends_with(&format!(
+                    "\nNo captions on this video. {}",
+                    crate::footage_spoken::LISTEN_HINT
+                )),
+                "{}",
+                bare.text
+            );
+            // said:"..." listens to the scanned stretch here; a stretch heard before is kept per
+            // video (no download, no whisper), and a line in another language matches by its gloss.
+            let windows = &saved["windows"];
+            let (from, to) = (windows[0]["start"].clone(), windows[0]["end"].clone());
+            std::fs::create_dir_all(ws.dir.join("footage/spoken")).expect("spoken");
+            std::fs::write(
+                ws.dir.join("footage/spoken/vidAAAAAAA1.json"),
+                json!({ "at": 0, "stretches": [{ "start": from, "end": to, "language": "es",
+                    "lines": [{ "start": 3.6, "end": 5.4, "text": "Un café, por favor",
+                        "gloss": "A coffee, please" }] }] })
+                .to_string(),
+            )
+            .expect("kept stretch");
+            let listened = Box::pin(call(json!({ "topic": "footage", "scan": "F3",
+                "said": "coffee please" })))
+            .await;
+            assert!(
+                listened.text.contains(
+                    "\nLines (es, heard on this computer):\n0:04 \"Un café, por favor\" [gloss (machine, unverified): \"A coffee, please\"] (F3."
+                ) && listened.text.ends_with(") says it"),
+                "{}",
+                listened.text
+            );
+            assert_eq!(listened.data["captions"]["local"], true);
+            assert_eq!(listened.data["lines"][0]["gloss"], "A coffee, please");
+            let unsaid = Box::pin(call(json!({ "topic": "footage", "scan": "F3",
+                "said": "hold the line" })))
+            .await;
+            assert!(
+                unsaid.text.ends_with(
+                    "\nNobody says \"hold the line\" in the scanned part (listened to 6 s here)."
+                ),
+                "{}",
+                unsaid.text
+            );
+            let asked = std::fs::read_to_string(&log).expect("log");
+            assert!(!asked.contains("said.%(section_start)s"), "{asked}");
         }
         let noted = call(json!({ "topic": "footage",
             "note": { "id": "F2", "verdict": "no", "why": "text over every shot" } }))

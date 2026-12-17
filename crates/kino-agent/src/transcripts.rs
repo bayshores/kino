@@ -388,7 +388,9 @@ async fn detect_language(
 /// hears English (or is unsure, LANG_SURE); else the clip heard in its own language once, kept as
 /// `<file>.words-<multilingual model>[-<8 hex>]` with whisper's English segments, answered with
 /// its language and languageP. The language check is kept in `<file>.lang-<model>` and made once.
-/// Never fetches the model; a failed check or hearing answers `english`.
+/// A clip the English model reads as another language while the multilingual model is not here
+/// starts its one fetch (`fetch_language_model`, in the background; `language_model_fetching`
+/// says it runs); a failed check or hearing answers `english`.
 pub(crate) async fn heard(
     file: &Path,
     doc: &Document,
@@ -396,12 +398,37 @@ pub(crate) async fn heard(
     src: &str,
     english: Transcript,
 ) -> Transcript {
+    let (names, _) = speech_names_for(doc, brief, src);
+    heard_with(file, &names, english, true).await
+}
+
+/// `hearInOwnLanguage`: as `heard`, for a file outside a project (a found video's stretch), and
+/// never fetches the model.
+pub(crate) async fn hear_in_own_language(
+    file: &Path,
+    names: &[String],
+    english: Transcript,
+) -> Transcript {
+    heard_with(file, names, english, false).await
+}
+
+/// `transcribeFile`: a file outside a project heard by the English model, kept beside it.
+pub(crate) async fn hear_file(file: &Path) -> Result<Transcript, String> {
+    let config = WhisperCliConfig::discover();
+    let (model, model_name) = setup(&config)?;
+    hear(file, &[], config, model, &model_name, None).await
+}
+
+async fn heard_with(file: &Path, names: &[String], english: Transcript, fetch: bool) -> Transcript {
     let read = kino_audio_plan::speech::read_clip_sound(&english);
     if read.lines.is_empty() && read.voice.is_empty() && !wrote_words(&english) {
         return english;
     }
     let config = WhisperCliConfig::discover();
     let Some((model, model_name)) = language_setup(&config) else {
+        if fetch && read.other_language {
+            start_language_fetch();
+        }
         return english;
     };
     let guess = match guess_of(file, &model_name) {
@@ -424,10 +451,9 @@ pub(crate) async fn heard(
     if !guess.other_language() {
         return english;
     }
-    let (names, _) = speech_names_for(doc, brief, src);
     match hear(
         file,
-        &names,
+        names,
         config,
         model,
         &model_name,
@@ -438,6 +464,137 @@ pub(crate) async fn heard(
         Ok(transcript) => guess.on(transcript),
         Err(_) => english,
     }
+}
+
+// ---- the multilingual model, fetched once (`fetchLanguageModel`) -------------------------------
+
+/// Where the fetch stands in this process: running, or failed (never tried again this run).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Fetch {
+    Running,
+    Failed,
+}
+static LANGUAGE_FETCH: Mutex<Option<Fetch>> = Mutex::new(None);
+
+/// The multilingual model is being fetched now (the answer's `languageModel: "fetching"`).
+pub(crate) fn language_model_fetching() -> bool {
+    LANGUAGE_FETCH
+        .lock()
+        .map(|f| *f == Some(Fetch::Running))
+        .unwrap_or(false)
+}
+
+/// No web request from a test, offline (KINO_NO_OUTSIDE) or with KINO_LANG_DOWNLOAD=0.
+fn fetch_refused() -> Option<&'static str> {
+    let off = |name: &str| std::env::var(name).ok();
+    (cfg!(test)
+        || off("KINO_LANG_DOWNLOAD").as_deref() == Some("0")
+        || off("KINO_NO_OUTSIDE").as_deref() == Some("1"))
+    .then_some("no downloads here")
+}
+
+/// Starts the one fetch of this run when none ran yet (`fetchState === null`).
+fn start_language_fetch() {
+    {
+        let Ok(mut state) = LANGUAGE_FETCH.lock() else {
+            return;
+        };
+        if state.is_some() {
+            return;
+        }
+        *state = Some(Fetch::Running);
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let done = |ok: bool| {
+        if let Ok(mut state) = LANGUAGE_FETCH.lock() {
+            *state = if ok { None } else { Some(Fetch::Failed) };
+        }
+    };
+    let (Some(home), None, Ok(runtime)) =
+        (home, fetch_refused(), tokio::runtime::Handle::try_current())
+    else {
+        done(false);
+        return;
+    };
+    runtime.spawn(async move {
+        let fetched =
+            fetch_language_model(&home, kino_ml::transcribe::MULTILINGUAL_MODEL.url).await;
+        done(fetched.is_ok());
+    });
+}
+
+/// The model hosts a fetch may end on (`MODEL_HOSTS`).
+fn model_host(host: &str) -> bool {
+    ["huggingface.co", "hf.co"]
+        .iter()
+        .any(|h| host == *h || host.ends_with(&format!(".{h}")))
+}
+
+/// Fetches the multilingual model into `<home>/.kino/models` once (488 MB): written to a .part file
+/// beside it and renamed into place only when its size and SHA-256 match. Answers its path.
+pub(crate) async fn fetch_language_model(home: &Path, url: &str) -> Result<PathBuf, String> {
+    let spec = kino_ml::transcribe::MULTILINGUAL_MODEL;
+    let folder = home.join(".kino").join("models");
+    let target = folder.join(spec.file);
+    if target.exists() {
+        return Ok(target);
+    }
+    if let Some(why) = fetch_refused() {
+        return Err(why.to_string());
+    }
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let uuid = uuid::Uuid::new_v4().simple().to_string();
+    let partial = folder.join(format!(
+        "{}.{}.{}.part",
+        spec.file,
+        std::process::id(),
+        &uuid[..8]
+    ));
+    let result = async {
+        let mut response = reqwest::Client::new()
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let host = response
+            .url()
+            .host_str()
+            .unwrap_or("huggingface.co")
+            .to_string();
+        if !response.status().is_success() || !model_host(&host) {
+            return Err(format!(
+                "the download failed (HTTP {}, {host})",
+                response.status().as_u16()
+            ));
+        }
+        let mut out = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut hash = Sha256::new();
+        let mut received: u64 = 0;
+        while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+            received += chunk.len() as u64;
+            hash.update(&chunk);
+            tokio::io::AsyncWriteExt::write_all(&mut out, &chunk)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        tokio::io::AsyncWriteExt::flush(&mut out)
+            .await
+            .map_err(|e| e.to_string())?;
+        let hex: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        if received != spec.bytes || hex != spec.sha256 {
+            return Err(format!("the download did not match ({received} bytes)"));
+        }
+        std::fs::rename(&partial, &target).map_err(|e| e.to_string())?;
+        Ok(target.clone())
+    }
+    .await;
+    let _ = std::fs::remove_file(&partial);
+    result
 }
 
 /// Files whisper failed on lately, by transcript path (never more than FAILED_LIMIT).
@@ -666,6 +823,29 @@ mod tests {
             words_suffix("small en", &["Zuri".into(), "Kino".into()]),
             format!(".words-small_en-{hex}")
         );
+    }
+
+    #[tokio::test]
+    async fn the_multilingual_model_fetch_is_refused_from_tests_and_kept_once_there() {
+        let home = std::env::temp_dir().join(format!("kino-langfetch-{}", uuid::Uuid::new_v4()));
+        let url = kino_ml::transcribe::MULTILINGUAL_MODEL.url;
+        // No web request from a test: refused before any folder or .part file is made.
+        assert_eq!(
+            fetch_language_model(&home, url).await,
+            Err("no downloads here".to_string())
+        );
+        assert!(!home.exists());
+        assert!(model_host("huggingface.co") && model_host("cdn-lfs.hf.co"));
+        assert!(!model_host("evil-huggingface.co"));
+        // A model already in ~/.kino/models answers without a request.
+        let target = home.join(".kino/models/ggml-small.bin");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"model").unwrap();
+        assert_eq!(fetch_language_model(&home, url).await, Ok(target));
+        // Starting the fetch from a test marks it failed for this run, never fetching.
+        start_language_fetch();
+        assert!(!language_model_fetching());
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

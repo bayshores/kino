@@ -2521,16 +2521,21 @@ pub(crate) fn shot_line(code: &str, shot: &Value) -> String {
     parts.join(" ")
 }
 
-/// What the captions told a scan: the answer, the words asked for, and how many shots say them.
+/// What the captions (or listening here) told a scan: the answer, the words asked for, and how
+/// many shots say them.
 pub(crate) struct Heard {
     captions: crate::footage_words::Captions,
     said: String,
     hits: usize,
     no_captions_known: bool,
+    /// Listening here was tried and could not be done: why.
+    listen_why: Option<String>,
+    /// The lines were heard here: seconds listened to, and seconds of the scan not listened to.
+    local: Option<(u64, u64)>,
 }
 
 /// `heardLines`: the spoken lines with the shots each covers, or why there are none. A video
-/// without captions is said so once; asked-for words say it every time. (No native listening.)
+/// without captions is said so once; asked-for words say it every time.
 fn heard_lines(code: &str, shots: &[Value], heard: Option<&Heard>) -> Vec<String> {
     use crate::footage_words::Captions;
     let Some(heard) = heard else {
@@ -2541,6 +2546,17 @@ fn heard_lines(code: &str, shots: &[Value], heard: Option<&Heard>) -> Vec<String
     } else {
         format!("\"{}\"", heard.said)
     };
+    if let Some(why) = &heard.listen_why {
+        return vec![format!(
+            "{} listening here failed ({}), so {said} was not looked for: shots rank on the picture.",
+            if matches!(heard.captions, Captions::Retry(_)) {
+                "Captions could not be read now and"
+            } else {
+                "No captions, and"
+            },
+            short(&one_line(why), 140)
+        )];
+    }
     match &heard.captions {
         Captions::Retry(why) => {
             if said.is_empty() {
@@ -2560,16 +2576,31 @@ fn heard_lines(code: &str, shots: &[Value], heard: Option<&Heard>) -> Vec<String
             } else if heard.no_captions_known {
                 Vec::new()
             } else {
-                vec!["No captions on this video.".to_string()]
+                vec![format!(
+                    "No captions on this video. {}",
+                    crate::footage_spoken::LISTEN_HINT
+                )]
             }
         }
         Captions::Lines { lang, auto, lines } => {
             let spoken = crate::footage_words::spoken_lines(lines, shots, &heard.said);
             let mut out = vec![crate::footage_words::lines_block(
-                code, &spoken, lang, *auto,
+                code,
+                &spoken,
+                lang,
+                *auto,
+                heard.local.is_some(),
             )];
             if !said.is_empty() && heard.hits == 0 {
-                out.push(format!("Nobody says {said} in the scanned part."));
+                let here = heard.local.map_or(String::new(), |(listened, left)| {
+                    let left = if left > 0 {
+                        format!(", {left} s of the scan not listened to")
+                    } else {
+                        String::new()
+                    };
+                    format!(" (listened to {listened} s here{left})")
+                });
+                out.push(format!("Nobody says {said} in the scanned part{here}."));
             }
             out.into_iter().filter(|l| !l.is_empty()).collect()
         }
@@ -2787,6 +2818,9 @@ fn finished_answer(
         heard.map(|h| (&h.captions, h))
     {
         let mut captions = json!({ "lang": lang, "auto": auto });
+        if heard.local.is_some() {
+            captions["local"] = json!(true);
+        }
         if !heard.said.is_empty() {
             captions["said"] = json!(heard.said);
             captions["hits"] = json!(heard.hits);
@@ -2797,6 +2831,9 @@ fn finished_answer(
             .map(|line| {
                 let mut row = json!({ "start": line.start, "end": line.end, "text": line.text,
                     "shots": line.shots });
+                if let Some(gloss) = &line.gloss {
+                    row["gloss"] = json!(gloss);
+                }
                 if line.hit {
                     row["said"] = json!(true);
                 }
@@ -3033,7 +3070,53 @@ async fn scan(
     let heard = if text_of(candidate.get("source")) == "commons" {
         None
     } else {
-        let captions = crate::footage_words::captions(svc, &candidate).await;
+        let mut captions = crate::footage_words::captions(svc, &candidate).await;
+        let no_captions = matches!(captions, crate::footage_words::Captions::None);
+        let mut listen_why = None;
+        let mut local = None;
+        // No captions (or none readable now) and words asked for: listen to the scanned stretch
+        // here (footage_spoken.rs), bounded and kept per video. A long listen answers with a
+        // repeat call.
+        let no_lines = match &captions {
+            crate::footage_words::Captions::Lines { lines, .. } => lines.is_empty(),
+            _ => true,
+        };
+        if !said.is_empty() && no_lines {
+            let windows: Vec<(f64, f64)> = result["windows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|w| Some((number(w.get("start"))?, number(w.get("end"))?)))
+                .collect();
+            match crate::footage_spoken::spoken(svc, &candidate, &windows, FOOTAGE_WAIT).await {
+                None => {
+                    if let Some(entry) = joined.clone() {
+                        save_joined(svc, project_id, entry).await?;
+                    }
+                    return Ok(ToolResponse::ok(
+                        json!({ "listening": code }),
+                        format!(
+                            "{code} has no captions; listening to the scanned part for \"{said}\" on this computer, still going.\nSend the same call again: it joins the listening and waits for it."
+                        ),
+                    )
+                    .with_next(repeat));
+                }
+                Some(crate::footage_spoken::Spoken::None(why)) => listen_why = Some(why),
+                Some(crate::footage_spoken::Spoken::Heard {
+                    lang,
+                    lines,
+                    listened,
+                    left,
+                }) => {
+                    captions = crate::footage_words::Captions::Lines {
+                        lang,
+                        auto: true,
+                        lines,
+                    };
+                    local = Some((listened, left));
+                }
+            }
+        }
         let (shots, hits) = match &captions {
             crate::footage_words::Captions::Lines { lines, .. } => {
                 crate::footage_words::apply_said(
@@ -3047,17 +3130,20 @@ async fn scan(
         if !shots.is_empty() {
             result["shots"] = json!(shots);
         }
-        Some(Heard {
-            captions,
-            said: said.clone(),
-            hits,
-            no_captions_known: candidate["noCaptions"] == Value::Bool(true),
-        })
+        Some((
+            Heard {
+                captions,
+                said: said.clone(),
+                hits,
+                no_captions_known: candidate["noCaptions"] == Value::Bool(true),
+                listen_why,
+                local,
+            },
+            no_captions,
+        ))
     };
-    let no_captions = matches!(
-        heard.as_ref().map(|h| &h.captions),
-        Some(crate::footage_words::Captions::None)
-    );
+    let no_captions = heard.as_ref().is_some_and(|h| h.1);
+    let heard = heard.map(|h| h.0);
     let summary = scan_summary(&id, &result);
     let entry = joined.unwrap_or_else(|| candidate.clone());
     let want_given = input.get("want").is_some_and(|v| !v.is_null());

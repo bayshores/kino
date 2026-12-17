@@ -14,8 +14,9 @@
 //! 3. The pure half the scan and import answers use: which lines a shot or a clip holds, whether
 //!    words are said, and the list of spoken lines with the shots each covers.
 //!
-//! Words are matched lowercased by letters and digits; accents are not folded (the original folds
-//! them through NFKD).
+//! Words are matched lowercased by letters and digits, accents folded as the original does (NFKD,
+//! then the combining marks U+0300 to U+036F dropped), so "cafe" finds "Café". Lines heard on this
+//! computer (footage_spoken.rs) in another language also match by their machine gloss.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -56,6 +57,8 @@ pub(crate) struct Line {
     pub start: f64,
     pub end: f64,
     pub text: String,
+    /// Whisper's English for a line heard here in another language (never on YouTube captions).
+    pub gloss: Option<String>,
 }
 
 /// A video's captions: its lines, none, or none readable now (`retry`, with why).
@@ -117,7 +120,7 @@ pub(crate) fn js_value(value: f64) -> Value {
 }
 
 /// `defaultLanguages`: the computer's own language, then English.
-fn default_languages() -> Vec<String> {
+pub(crate) fn default_languages() -> Vec<String> {
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
         .find_map(|key| std::env::var(key).ok().filter(|v| !v.is_empty()))
@@ -203,6 +206,7 @@ pub(crate) fn parse_captions(text: &str) -> Vec<Line> {
                 start: round_to(start, 3),
                 end: round_to(end, 3),
                 text: words,
+                gloss: None,
             }),
         }
     }
@@ -353,7 +357,7 @@ fn now_ms() -> u128 {
         .map_or(0, |d| d.as_millis())
 }
 
-fn lines_of(value: &Value) -> Vec<Line> {
+pub(crate) fn lines_of(value: &Value) -> Vec<Line> {
     value
         .as_array()
         .into_iter()
@@ -363,7 +367,25 @@ fn lines_of(value: &Value) -> Vec<Line> {
                 start: number(line.get("start"))?,
                 end: number(line.get("end"))?,
                 text: text_of(line.get("text")),
+                gloss: line["gloss"]
+                    .as_str()
+                    .filter(|g| !g.is_empty())
+                    .map(str::to_string),
             })
+        })
+        .collect()
+}
+
+/// Lines as kept on disk: `{start, end, text}`, and `gloss` when there is one.
+pub(crate) fn lines_json(lines: &[Line]) -> Vec<Value> {
+    lines
+        .iter()
+        .map(|l| {
+            let mut out = json!({ "start": l.start, "end": l.end, "text": l.text });
+            if let Some(gloss) = &l.gloss {
+                out["gloss"] = json!(gloss);
+            }
+            out
         })
         .collect()
 }
@@ -398,10 +420,7 @@ fn keep(file: &Path, languages: &[String], answer: &Captions) -> std::io::Result
     if let Captions::Lines { lang, auto, lines } = answer {
         saved["lang"] = json!(lang);
         saved["auto"] = json!(auto);
-        saved["lines"] = lines
-            .iter()
-            .map(|l| json!({ "start": l.start, "end": l.end, "text": l.text }))
-            .collect();
+        saved["lines"] = json!(lines_json(lines));
     }
     let part = file.with_extension("json.part");
     std::fs::write(&part, serde_json::to_vec(&saved)?)?;
@@ -502,13 +521,22 @@ fn quoted(text: &str) -> String {
     short(&one_line(text).replace('"', "'"), SAYS_SHOWN)
 }
 
+/// Lowercased, NFKD, the combining marks U+0300 to U+036F dropped (the original's fold).
+fn folded(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    text.to_lowercase()
+        .nfkd()
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .collect()
+}
+
 fn compact(text: &str) -> String {
-    NOT_WORD.replace_all(&text.to_lowercase(), "").into_owned()
+    NOT_WORD.replace_all(&folded(text), "").into_owned()
 }
 
 fn words_of(text: &str) -> Vec<String> {
     NOT_WORD
-        .split(&text.to_lowercase())
+        .split(&folded(text))
         .filter(|w| !w.is_empty())
         .map(str::to_string)
         .collect()
@@ -562,7 +590,13 @@ pub(crate) fn apply_said(shots: &[Value], lines: &[Line], said: &str) -> (Vec<Va
             }
             let joined: Vec<&str> = near.iter().map(|l| l.text.as_str()).collect();
             out["says"] = json!(quoted(&joined.join(" / ")));
-            if said.is_empty() || !said_matches(&joined.join(" "), said) {
+            // A line heard in another language also matches by its machine gloss.
+            if said.is_empty()
+                || !(said_matches(&joined.join(" "), said)
+                    || near
+                        .iter()
+                        .any(|l| l.gloss.as_deref().is_some_and(|g| said_matches(g, said))))
+            {
                 return out;
             }
             let flags: Vec<Value> = shot["flags"].as_array().cloned().unwrap_or_default();
@@ -597,6 +631,7 @@ pub(crate) struct Spoken {
     pub start: f64,
     pub end: f64,
     pub text: String,
+    pub gloss: Option<String>,
     pub hit: bool,
     pub shots: Vec<u64>,
 }
@@ -612,7 +647,10 @@ pub(crate) fn spoken_lines(lines: &[Line], shots: &[Value], said: &str) -> Vec<S
             start: line.start,
             end: line.end,
             text: quoted(&line.text),
-            hit: !said.is_empty() && said_matches(&line.text, said),
+            gloss: line.gloss.as_deref().map(quoted),
+            hit: !said.is_empty()
+                && (said_matches(&line.text, said)
+                    || line.gloss.as_deref().is_some_and(|g| said_matches(g, said))),
             shots: by_time
                 .iter()
                 .filter(|shot| {
@@ -634,12 +672,25 @@ pub(crate) fn spoken_lines(lines: &[Line], shots: &[Value], said: &str) -> Vec<S
     order.into_iter().map(|i| all[i].clone()).collect()
 }
 
-/// `linesBlock`: `Lines (en, auto captions):` and one `0:41 "..." (F1.12-F1.13)` a line.
-pub(crate) fn lines_block(code: &str, spoken: &[Spoken], lang: &str, auto: bool) -> String {
+/// `linesBlock`: `Lines (en, auto captions):` and one `0:41 "..." (F1.12-F1.13)` a line; lines
+/// heard on this computer (`local`) say so in the head, and a gloss follows its line.
+pub(crate) fn lines_block(
+    code: &str,
+    spoken: &[Spoken],
+    lang: &str,
+    auto: bool,
+    local: bool,
+) -> String {
     if spoken.is_empty() {
         return String::new();
     }
-    let kind = if auto { "auto captions" } else { "captions" };
+    let kind = if local {
+        "heard on this computer"
+    } else if auto {
+        "auto captions"
+    } else {
+        "captions"
+    };
     let head = if lang.is_empty() {
         format!("Lines ({kind}):")
     } else {
@@ -654,8 +705,11 @@ pub(crate) fn lines_block(code: &str, spoken: &[Spoken], lang: &str, auto: bool)
         } else {
             format!("{code}.{first}-{code}.{last}")
         };
+        let gloss = line.gloss.as_deref().map_or(String::new(), |g| {
+            format!(" [{}: \"{g}\"]", kino_audio_plan::speech::GLOSS_LABEL)
+        });
         out.push(format!(
-            "{} \"{}\" ({covered}){}",
+            "{} \"{}\"{gloss} ({covered}){}",
             clock(line.start),
             line.text,
             if line.hit { " says it" } else { "" }
