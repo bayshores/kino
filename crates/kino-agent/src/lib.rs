@@ -4417,6 +4417,14 @@ done
             (share[0] - 0.3125).abs() < 0.03 && (share[3] - 0.667).abs() < 0.03,
             "{share:?}"
         );
+        // Its shape over time: a square covering about 6% of the frame, all of its outline straight.
+        let shapes = subject.extra.get("subjectShapes").and_then(Value::as_array);
+        let first = shapes.and_then(|rows| rows.first()).expect("shapes");
+        assert!(
+            (first[1].as_f64().unwrap_or(0.0) - 0.0625).abs() < 0.02
+                && first[2].as_f64() > Some(0.8),
+            "{shapes:?}"
+        );
         // Box, then the text, then its cut-out: the text is behind the subject.
         assert!(
             at("Box") < at("Title") && at("Title") < at("Box-subject"),

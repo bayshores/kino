@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use kino_audio::analyze::{MAX_GAIN_DB, MAX_LIMITING_DB};
 use kino_audio::dsp::AudioMixer;
 use kino_audio::{LoudnessTarget, StereoAudio, TRUE_PEAK_TARGET_DBTP, analyze_loudness};
+use kino_audio_plan::peaks::{js_round, signed};
 use kino_schema::LayerType;
 use kino_store::MediaLibrary;
 use kino_store::media::parse_media_source;
@@ -282,15 +283,129 @@ pub(crate) fn auto_lead(library: &MediaLibrary, mixer: &AudioMixer, duration: f6
 /// `peak` dBTP: at most +20 dB and at most 6 dB of limiting past -1 dBTP; `held` when the peak
 /// stopped it short.
 pub(crate) fn gain_toward(target_lufs: f64, integrated: f64, peak: f64) -> (f64, bool) {
-    let wanted = target_lufs - integrated;
-    let headroom = TRUE_PEAK_TARGET_DBTP + MAX_LIMITING_DB - peak;
-    let gain_db = round1(wanted.min(MAX_GAIN_DB).min(headroom));
-    (gain_db, headroom < wanted.min(MAX_GAIN_DB))
+    let gain = gain_with(target_lufs, integrated, peak, 0.0);
+    (gain.gain_db, gain.held)
 }
 
-/// Levels `mixer` for `choice`: measures the mix without the limiter, sets one master gain toward
-/// the target (at most +20 dB, and at most 6 dB of limiting past -1 dBTP), and turns the limiter
-/// back on. Returns the receipt's `loudness` facts, or `None` for off or a silent mix.
+/// A trial further than this (LU) from the target corrects the gain (`TARGET_TOLERANCE_LU`).
+const TARGET_TOLERANCE_LU: f64 = 0.3;
+/// The most trials a fitted gain takes (`LOUDNESS_TRIALS`).
+const LOUDNESS_TRIALS: usize = 5;
+
+/// One gain toward a target (`loudnessGain`): `correction` (dB, at 0.1) adds to it after a trial
+/// came out off target; `capped` past +20 dB, `held` (with why) where the limiter would take more
+/// than 6 dB off the mix's true peak.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Gain {
+    pub gain_db: f64,
+    pub correction: f64,
+    pub capped: bool,
+    pub held: bool,
+    pub held_by: Option<String>,
+}
+
+pub(crate) fn gain_with(target_lufs: f64, integrated: f64, peak: f64, correction: f64) -> Gain {
+    let correction = js_round(correction, 1);
+    let wanted = target_lufs - integrated + correction;
+    let top = wanted.min(MAX_GAIN_DB);
+    let headroom = TRUE_PEAK_TARGET_DBTP + MAX_LIMITING_DB - peak;
+    let held = headroom < top;
+    Gain {
+        gain_db: round1(top.min(headroom)),
+        correction,
+        capped: wanted > MAX_GAIN_DB,
+        held,
+        held_by: held.then(|| {
+            format!(
+                "the mix's true peak ({} dBTP) allows {} dB of gain with at most {MAX_LIMITING_DB} dB of limiting",
+                round1(peak),
+                round1(headroom)
+            )
+        }),
+    }
+}
+
+/// The gain a render fits (`fitGain`): `trial(gain_db)` plays the mix at a gain through the
+/// limiter and gives its integrated LUFS. While a trial lands more than 0.3 LU off target the
+/// correction grows by the miss divided by how far the last correction moved the result, at most 5
+/// trials; a capped or held gain cannot go higher, so it stops there. The closest trial wins; a miss
+/// always says why. Returns it with the trial count and the first trial's gain (dB).
+pub(crate) fn fit_gain(
+    target_lufs: f64,
+    integrated: f64,
+    peak: f64,
+    mut trial: impl FnMut(f64) -> Option<f64>,
+) -> (Gain, usize, f64) {
+    let gain = |correction: f64| gain_with(target_lufs, integrated, peak, correction);
+    let mut loudness = gain(0.0);
+    let first = loudness.gain_db;
+    let mut best: Option<(Gain, f64)> = None;
+    let mut previous: Option<(f64, f64)> = None;
+    let mut trials = 0;
+    loop {
+        trials += 1;
+        let off = trial(loudness.gain_db).map_or(0.0, |lufs| js_round(target_lufs - lufs, 1));
+        if best.as_ref().is_none_or(|(_, b)| off.abs() < b.abs()) {
+            best = Some((loudness.clone(), off));
+        }
+        if off.abs() <= TARGET_TOLERANCE_LU
+            || trials == LOUDNESS_TRIALS
+            || ((loudness.capped || loudness.held) && off > 0.0)
+        {
+            break;
+        }
+        let step = previous.map_or(0.0, |(correction, _)| loudness.correction - correction);
+        let slope = match previous {
+            Some((_, last_off)) if step != 0.0 => ((last_off - off) / step).clamp(0.25, 1.0),
+            _ => 1.0,
+        };
+        previous = Some((loudness.correction, off));
+        loudness = gain(loudness.correction + off / slope);
+    }
+    let Some((mut best, off)) = best else {
+        return (loudness, trials, first);
+    };
+    // A peak that limited the gain but still let the mix land on target is not named as the
+    // reason the target was missed.
+    if best.held && off.abs() <= TARGET_TOLERANCE_LU {
+        best.held = false;
+        best.held_by = None;
+    }
+    // A miss always says why: the hold that stopped the trials, else the gain's cap, else the
+    // trials themselves.
+    if off.abs() > TARGET_TOLERANCE_LU && !best.held {
+        let stop = &loudness;
+        best.held = true;
+        best.held_by = if stop.held {
+            stop.held_by.clone()
+        } else if stop.capped {
+            Some(format!(
+                "the gain stops at +{MAX_GAIN_DB} dB: raise the quiet sounds to reach it"
+            ))
+        } else {
+            Some(format!(
+                "{trials} trial encodes from {} to {} dB came no closer: the limiter and the encoder take back part of each gain",
+                signed(first),
+                signed(stop.gain_db)
+            ))
+        };
+    }
+    (best, trials, first)
+}
+
+/// The integrated LUFS of `mixer` played through its limiter at `gain_db` (one fitted trial).
+pub(crate) fn trial_lufs(mixer: &mut AudioMixer, duration: f64, gain_db: f64) -> Option<f64> {
+    mixer.set_limiter_enabled(true);
+    mixer.set_master_gain_db(gain_db);
+    let report = analyze_loudness(&mixer.render_all(duration)).ok();
+    mixer.set_master_gain_db(0.0);
+    report?.integrated_lufs.filter(|l| l.is_finite())
+}
+
+/// Levels `mixer` for `choice`: measures the mix without the limiter, fits one master gain toward
+/// the target as a render fits it (trials through the limiter; at most +20 dB, and at most 6 dB of
+/// limiting past -1 dBTP), and leaves the limiter on at that gain. Returns the receipt's
+/// `loudness` facts, or `None` for off or a silent mix.
 pub fn level_mix(
     library: &MediaLibrary,
     mixer: &mut AudioMixer,
@@ -311,28 +426,25 @@ pub fn level_mix(
     mixer.set_limiter_enabled(true);
     let report = measured.ok()?;
     let (integrated, peak) = (report.integrated_lufs?, report.true_peak_dbtp?);
-    let wanted = lead.target_lufs - integrated;
-    let headroom = TRUE_PEAK_TARGET_DBTP + MAX_LIMITING_DB - peak;
-    let (gain_db, held) = gain_toward(lead.target_lufs, integrated, peak);
-    mixer.set_master_gain_db(gain_db);
+    let (gain, _, _) = fit_gain(lead.target_lufs, integrated, peak, |gain_db| {
+        trial_lufs(mixer, duration, gain_db)
+    });
+    mixer.set_limiter_enabled(true);
+    mixer.set_master_gain_db(gain.gain_db);
     let mut facts = json!({
         "target": lead.target,
         "targetLufs": lead.target_lufs,
-        "gainDb": gain_db,
-        "held": held,
+        "gainDb": gain.gain_db,
+        "held": gain.held,
     });
-    if wanted > MAX_GAIN_DB {
+    if gain.capped {
         facts["capped"] = json!(true);
     }
     if let Some(why) = lead.why {
         facts["why"] = json!(why);
     }
-    if held {
-        facts["heldBy"] = json!(format!(
-            "the mix's true peak ({} dBTP) allows {} dB of gain with at most {MAX_LIMITING_DB} dB of limiting",
-            round1(peak),
-            round1(headroom)
-        ));
+    if let Some(held_by) = gain.held_by.filter(|_| gain.held) {
+        facts["heldBy"] = json!(held_by);
     }
     Some(facts)
 }
@@ -380,5 +492,40 @@ mod tests {
         );
         assert!(choice_of(&json!({"loudness": -40})).is_err());
         assert!(choice_of(&json!({"loudness": "loud"})).is_err());
+    }
+
+    #[test]
+    fn a_fitted_gain_corrects_toward_the_target_and_a_miss_says_why_as_the_original() {
+        // The limiter gives back 30% of each gain: three trials land within 0.3 LU.
+        let (gain, trials, first) = fit_gain(-14.0, -20.0, -10.0, |g| Some(-20.0 + g * 0.7));
+        assert_eq!(
+            (gain.gain_db, trials, first, gain.held),
+            (8.5, 3, 6.0, false)
+        );
+        // Nothing comes back: the trials stop where the peak holds the gain, and say so.
+        let (held, trials, _) = fit_gain(-14.0, -20.0, -10.0, |_| Some(-16.0));
+        assert_eq!((held.gain_db, held.held, trials), (6.0, true, 3));
+        assert!(held.held_by.unwrap().contains("allows 15 dB of gain"));
+        let (capped, _, _) = fit_gain(-14.0, -20.0, -30.0, |_| Some(-16.0));
+        assert_eq!(
+            capped.held_by.as_deref(),
+            Some("the gain stops at +20 dB: raise the quiet sounds to reach it")
+        );
+        let (missed, trials, _) = fit_gain(-14.0, -10.0, -20.0, |_| Some(-12.0));
+        assert_eq!(
+            (missed.gain_db, trials, missed.held_by.as_deref()),
+            (
+                -4.0,
+                5,
+                Some(
+                    "5 trial encodes from -4 to -30 dB came no closer: the limiter and the encoder take back part of each gain"
+                )
+            )
+        );
+        // The mix line names the fit.
+        assert_eq!(
+            kino_audio_plan::peaks::fitted_text(Some((3, 6.0)), |db| format!("{} dB", signed(db))),
+            " (fitted as a render fits it: 3 trials from +6 dB)"
+        );
     }
 }

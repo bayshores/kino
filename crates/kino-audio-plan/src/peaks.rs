@@ -62,6 +62,8 @@ pub struct AutoGain {
     /// Places the limiter works at after the gain, and the worst (`at`, `over_db`).
     pub places: usize,
     pub worst: Option<(f64, f64)>,
+    /// When fitted trials moved the gain: (trials, the first trial's gain in dB).
+    pub fitted: Option<(usize, f64)>,
 }
 
 /// The mix as a default render plays it (`measureMixPeaks`' `heard`): "auto"'s gain, then the
@@ -71,6 +73,22 @@ pub struct HeardMix {
     pub gain_db: f64,
     pub ceiling_db: f64,
     pub windows: Vec<PeakWindow>,
+    /// The gain's fitted trials: (trials, the first trial's gain in dB).
+    pub fitted: Option<(usize, f64)>,
+}
+
+/// " (fitted as a render fits it: 3 trials from +2.1 dB)" after a gain fitted in more than one
+/// trial (`describeMixPeaks`' autoText), with `db` writing the first gain.
+pub fn fitted_text(fitted: Option<(usize, f64)>, db: impl Fn(f64) -> String) -> String {
+    match fitted {
+        Some((trials, first)) if trials > 1 => {
+            format!(
+                " (fitted as a render fits it: {trials} trials from {})",
+                db(first)
+            )
+        }
+        _ => String::new(),
+    }
 }
 
 /// A scene's mix measured without the limiter (`measureMixPeaks`).
@@ -229,10 +247,11 @@ pub fn describe_mix_peaks(mix: &MixPeaks, limit: usize, tail: &str, label: &str)
     );
     let auto_text = mix.auto.as_ref().map_or(String::new(), |auto| {
         format!(
-            "; loudness \"auto\" (the render default, target {} {}) adds {} dB first{}, then the limiter {}",
+            "; loudness \"auto\" (the render default, target {} {}) adds {} dB first{}{}, then the limiter {}",
             auto.target_lufs,
             auto.target,
             signed(auto.gain_db),
+            fitted_text(auto.fitted, |db| format!("{} dB", signed(db))),
             if auto.held { " (held by the peaks)" } else { "" },
             match (auto.places, auto.worst) {
                 (n, Some((at, over))) if n > 0 => {

@@ -21,7 +21,7 @@ use tokio::sync::Mutex;
 use crate::AgentService;
 use crate::cutout_matte::{
     DEFAULT_OPEN_EDGES, HOLD, HOLE_SHARE, Holder, REFINE_RADIUS, Steadier, clean_matte, crispen,
-    finish_matte, is_empty, luma_from_bgra, matte_box, soft_counts,
+    finish_matte, is_empty, luma_from_bgra, matte_box, matte_shape, shape_size, soft_counts,
 };
 use crate::cutout_outline::{OUTLINE_POINTS, OUTLINE_STEP, outline_path_data, points_box};
 use crate::reach_ops::Reached;
@@ -29,7 +29,7 @@ use crate::refs::{RefKind, RefResolver};
 use crate::track_op::{cache_key, cutout_helper, file_stamp, library_file, probe_video, prune};
 
 /// Bumped when the cut-out's look changes, so old kept files are not reused.
-const CUTOUT_FORMAT: u32 = 2;
+const CUTOUT_FORMAT: u32 = 3;
 /// Vision is given the picture at most this long on its long side (`ANALYSIS_SIDE`).
 const ANALYSIS_SIDE: f64 = 1920.0;
 /// Every this many frames the subject's box is read for the receipt (`OUTLINE_DEFAULTS.step`).
@@ -600,6 +600,9 @@ struct Job {
     pick: Option<Pick>,
 }
 
+/// One sampled frame of a run: its index, the subject's box and its shape [cover, straight].
+type BoxRow = (usize, Option<[f64; 4]>, Option<[f64; 2]>);
+
 /// What a run found: frames, empty frames, the see-through share, the boxes it sampled and, for
 /// an outline, the traced shapes (at `outline_size`).
 struct Made {
@@ -611,9 +614,21 @@ struct Made {
     /// points: what was picked (`picked`: frame, objects, lost and weak spans in file seconds).
     picked: Option<Value>,
     soft: f64,
-    boxes: Vec<(usize, Option<[f64; 4]>)>,
+    /// Every 4th frame of the file: its index, the subject's box and its shape [cover, straight].
+    boxes: Vec<BoxRow>,
     outline: Vec<TracedFrame>,
     outline_size: (usize, usize),
+}
+
+/// A matte's box and, read at 160 px on its long side, its shape (`matteBoxes`).
+fn box_and_shape(matte: &[u8], w: usize, h: usize) -> (Option<[f64; 4]>, Option<[f64; 2]>) {
+    let found = matte_box(matte, w, h);
+    let shape = found.and_then(|_| {
+        let (sw, sh) = shape_size(w, h);
+        let small = crate::cutout_outline::shrink(matte, w, h, sw, sh);
+        matte_shape(&small, sw, sh, 128)
+    });
+    (found, shape)
 }
 
 fn drain(child: &mut Child) -> std::thread::JoinHandle<String> {
@@ -1021,8 +1036,10 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
             seen += s;
             soft += f;
         }
-        if index.is_multiple_of(BOX_STEP) {
-            made.boxes.push((index, matte_box(matte, w, h)));
+        // A file's boxes are read from the frames it shows (`emit`); an outline's from Vision's.
+        if job.output == Output::Outline && index.is_multiple_of(BOX_STEP) {
+            let (found, shape) = box_and_shape(matte, w, h);
+            made.boxes.push((index, found, shape));
         }
         if job.output == Output::Outline && index.is_multiple_of(job.step) {
             let (ow, oh) = outline_size;
@@ -1039,6 +1056,7 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         Holder::new(w, h)
     };
     let mut frame_out = Vec::with_capacity(w * h * 4);
+    let mut emitted = 0usize;
     let mut emit = |matte: Vec<u8>, picture: Vec<u8>, made: &mut Made| -> Result<(), String> {
         if job.output == Output::Outline {
             return Ok(());
@@ -1046,6 +1064,12 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         if is_empty(&matte) {
             made.blank += 1;
         }
+        // The box and shape of the frames the file shows (a held frame has its neighbor's).
+        if emitted.is_multiple_of(BOX_STEP) {
+            let (found, shape) = box_and_shape(&matte, w, h);
+            made.boxes.push((emitted, found, shape));
+        }
+        emitted += 1;
         let mut matte = matte;
         if job.crisp {
             crispen(&mut matte);
@@ -1638,7 +1662,7 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             let mut facts = json!({
                 "format": CUTOUT_FORMAT, "mediaId": imported.as_ref().map(|r| r.id.clone()), "engine": engine,
                 "frames": made.frames, "empty": made.empty, "held": made.held, "blank": made.blank, "soft": made.soft,
-                "fps": job.fps, "boxes": made.boxes.iter().map(|(i, b)| json!([i, b])).collect::<Vec<_>>(),
+                "fps": job.fps, "boxes": made.boxes.iter().map(|(i, b, s)| json!([i, b, s])).collect::<Vec<_>>(),
                 "seconds": round(started.elapsed().as_secs_f64(), 1),
                 "credit": if engine == "subject" { "Apple Vision VNGenerateForegroundInstanceMaskRequest (macOS)" } else { "Apple Vision VNGeneratePersonSegmentationRequest (macOS)" },
             });
@@ -1706,28 +1730,24 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         .cloned()
         .ok_or("The layer could not be copied.")?;
     let fps_used = facts["fps"].as_f64().unwrap_or(30.0);
-    let shown: Vec<(f64, [f64; 4])> = facts["boxes"]
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| {
-                    let index = row[0].as_f64()?;
-                    let b = row[1].as_array()?;
-                    let b: Vec<f64> = b.iter().filter_map(Value::as_f64).collect();
-                    let time = if video {
-                        kino_anim::playback::media_scene_time(layer, index / fps_used)?
-                    } else {
-                        0.0
-                    };
-                    (b.len() == 4).then(|| (time, [b[0], b[1], b[2], b[3]]))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut shown = shown;
-    shown.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let samples = shown_samples(&facts["boxes"], |index| {
+        if video {
+            kino_anim::playback::media_scene_time(layer, index / fps_used)
+        } else {
+            Some(0.0)
+        }
+    });
+    let shown: Vec<(f64, [f64; 4])> = samples
+        .iter()
+        .filter_map(|s| s.found.map(|b| (s.time, b)))
+        .collect();
     let subject = (output != Output::Matte && !shown.is_empty())
         .then(|| subject_report(layer, &shown, scene));
+    let shapes = if subject.is_some() {
+        shape_rows(&samples)
+    } else {
+        Vec::new()
+    };
     let mut glow_kept = false;
     if let Some(s) = next.scenes.iter_mut().find(|s| s.id == scene_id)
         && let Some(copy) = s.layers.iter_mut().find(|l| l.id == copy_id)
@@ -1740,6 +1760,10 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         if let Some((share, path, _)) = &subject {
             obj.insert("subjectBox".into(), json!(share));
             obj.insert("subjectPath".into(), json!(path));
+        }
+        // Whether the subject reads as a figure over time (silhouette moves read it).
+        if !shapes.is_empty() {
+            obj.insert("subjectShapes".into(), json!(shapes));
         }
         let for_move = op.get("forMove").filter(|v| !v.is_null()).cloned();
         let drops: Vec<&str> = match (&for_move, output) {
@@ -1856,8 +1880,9 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     // The frames the file still shows nothing in (a longer gap is the subject gone).
     let blank = facts["blank"].as_u64().unwrap_or(empty);
     if blank > 0 {
+        let (at, found) = gaps_words(subject_gaps(&samples).as_ref());
         note.push_str(&format!(
-            "; no {looked} was found in {blank} of {frames} frames; the layer is empty there"
+            "; no {looked} was found in {blank} of {frames} frames{at}; the layer is empty there{found}"
         ));
     }
     if glow_kept {
@@ -2255,6 +2280,138 @@ fn no_subject(
     Err(format!("{found}{next}"))
 }
 
+/// A sampled frame of the cut-out at the scene time Play shows it: its box and shape (`shownBoxes`).
+struct Sample {
+    time: f64,
+    found: Option<[f64; 4]>,
+    shape: Option<[f64; 2]>,
+}
+
+/// The facts' `[index, box, shape]` rows at the scene times `time_of(index)` gives (rows it gives
+/// no time are not shown), in time order.
+fn shown_samples(rows: &Value, time_of: impl Fn(f64) -> Option<f64>) -> Vec<Sample> {
+    let fixed = |value: &Value, n: usize| -> Option<Vec<f64>> {
+        let v: Vec<f64> = value.as_array()?.iter().filter_map(Value::as_f64).collect();
+        (v.len() == n).then_some(v)
+    };
+    let mut samples: Vec<Sample> = rows
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let time = time_of(row[0].as_f64()?)?;
+                    let found = fixed(&row[1], 4).map(|b| [b[0], b[1], b[2], b[3]]);
+                    let shape = fixed(&row[2], 2).map(|s| [s[0], s[1]]);
+                    Some(Sample { time, found, shape })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    samples.sort_by(|a, b| a.time.total_cmp(&b.time));
+    samples
+}
+
+/// [[t, cover, straight]] for up to 48 sampled frames with a measured shape, spread over the clip
+/// (`shapeRows`).
+fn shape_rows(samples: &[Sample]) -> Vec<[f64; 3]> {
+    let measured: Vec<(f64, [f64; 2])> = samples
+        .iter()
+        .filter(|s| s.found.is_some())
+        .filter_map(|s| s.shape.map(|shape| (s.time, shape)))
+        .collect();
+    let count = measured.len().min(48);
+    let mut picks: Vec<usize> = (0..count)
+        .map(|k| ((k * (measured.len() - 1)) as f64 / (count.max(2) - 1) as f64).round() as usize)
+        .collect();
+    picks.dedup();
+    picks
+        .into_iter()
+        .map(|i| {
+            let (t, [cover, straight]) = measured[i];
+            [round(t, 3), cover, straight]
+        })
+        .collect()
+}
+
+/// Where Play shows sampled frames with no subject (`subjectGaps`): up to 4 lost stretches
+/// [from, to] (`to` is the next sample with a subject, or the last empty one) and the longest
+/// stretch with a subject in every sample, all at 0.01 s.
+struct Gaps {
+    lost: Vec<[f64; 2]>,
+    found: Option<[f64; 2]>,
+}
+
+fn subject_gaps(samples: &[Sample]) -> Option<Gaps> {
+    if samples.iter().all(|s| s.found.is_some()) {
+        return None;
+    }
+    let at = |t: f64| round(t, 2);
+    let (mut lost, mut runs) = (Vec::new(), Vec::new());
+    let (mut gap, mut run): (Option<[f64; 2]>, Option<[f64; 2]>) = (None, None);
+    for sample in samples {
+        if sample.found.is_none() {
+            gap.get_or_insert([sample.time, sample.time])[1] = sample.time;
+            if let Some(r) = run.take() {
+                runs.push(r);
+            }
+            continue;
+        }
+        if let Some(g) = gap.take() {
+            lost.push([at(g[0]), at(sample.time)]);
+        }
+        run.get_or_insert([sample.time, sample.time])[1] = sample.time;
+    }
+    if let Some(g) = gap {
+        lost.push([at(g[0]), at(g[1])]);
+    }
+    runs.extend(run);
+    // A stretch of one sample has no length: no move fits on it, so none is given.
+    let longest = runs
+        .iter()
+        .fold(None::<[f64; 2]>, |most, r| match most {
+            Some(m) if r[1] - r[0] <= m[1] - m[0] => Some(m),
+            _ => Some(*r),
+        })
+        .map(|r| [at(r[0]), at(r[1])])
+        .filter(|r| r[1] > r[0]);
+    lost.truncate(4);
+    Some(Gaps {
+        lost,
+        found: longest,
+    })
+}
+
+/// The empty-frames note's " (Play shows them at ...)" and "; the subject is in every sampled
+/// frame from ..." parts.
+fn gaps_words(gaps: Option<&Gaps>) -> (String, String) {
+    let Some(gaps) = gaps else {
+        return (String::new(), String::new());
+    };
+    let at = if gaps.lost.is_empty() {
+        String::new()
+    } else {
+        let spans: Vec<String> = gaps
+            .lost
+            .iter()
+            .map(|[from, to]| {
+                if from == to {
+                    format!("{from}")
+                } else {
+                    format!("{from}-{to}")
+                }
+            })
+            .collect();
+        format!(" (Play shows them at {} s)", spans.join(", "))
+    };
+    let found = gaps.found.map_or(String::new(), |[from, to]| {
+        format!(
+            "; the subject is in every sampled frame from {from} to {to} s: a move on it fits there (at:{from}, dur:{})",
+            round(to - from, 2)
+        )
+    });
+    (at, found)
+}
+
 /// The subject's box for the layer and the receipt (`subjectReport`): the share box around every
 /// shown frame, up to 24 [t, x0, y0, x1, y1] rows, and the words: box and room in scene pixels.
 fn subject_report(
@@ -2298,4 +2455,43 @@ fn subject_report(
         (scene.height - y - h).round().max(0.0),
     );
     (share, path, words)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sampled_frames_give_shape_rows_and_where_the_subject_is_lost_as_the_original() {
+        // Frames 0-24 every 4 at 10 fps, shown from 1 s: lost at 8 and 12, back at 16.
+        let b = json!([0.1, 0.1, 0.5, 0.9]);
+        let rows = json!([
+            [0, b, [0.3, 0.1]],
+            [4, b, [0.3, 0.1]],
+            [8, null, null],
+            [12, null, null],
+            [16, b, [0.31, 0.12]],
+            [20, b, null],
+            [24, b, [0.3, 0.1]]
+        ]);
+        let samples = shown_samples(&rows, |i| Some(1.0 + i / 10.0));
+        let shapes = shape_rows(&samples);
+        assert_eq!(
+            shapes,
+            vec![
+                [1.0, 0.3, 0.1],
+                [1.4, 0.3, 0.1],
+                [2.6, 0.31, 0.12],
+                [3.4, 0.3, 0.1]
+            ]
+        );
+        let (at, found) = gaps_words(subject_gaps(&samples).as_ref());
+        assert_eq!(at, " (Play shows them at 1.8-2.6 s)");
+        assert_eq!(
+            found,
+            "; the subject is in every sampled frame from 2.6 to 3.4 s: a move on it fits there (at:2.6, dur:0.8)"
+        );
+        // Every sample found: no gaps.
+        assert!(subject_gaps(&samples[..2]).is_none());
+    }
 }

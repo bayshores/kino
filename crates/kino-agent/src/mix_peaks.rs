@@ -214,7 +214,7 @@ fn measure_mix(
             }
         }
     }
-    let auto = match (heard.integrated, heard.true_peak) {
+    let mut auto = match (heard.integrated, heard.true_peak) {
         (Some(integrated), Some(peak)) => {
             let lead = crate::loudness::auto_lead(library, &mixer, duration);
             let (gain_db, held) = crate::loudness::gain_toward(lead.target_lufs, integrated, peak);
@@ -226,16 +226,42 @@ fn measure_mix(
                 held,
                 places: count,
                 worst,
+                fitted: None,
             })
         }
         _ => None,
     };
-    // The mix as a default render plays it ("auto"'s gain, else none, then the limiter), read
-    // every 0.1 s for the cue readout (`measureMixPeaks`' heard; a native render fits no ceiling).
-    let gain_db = auto.as_ref().map_or(0.0, |a| a.gain_db);
+    // With a song, "auto"'s gain is fitted as a render fits it (trials through the limiter); the
+    // "auto" clause takes the fitted gain when it moved.
+    let mut fitted = None;
+    if let (true, Some(a), Some(integrated), Some(peak)) =
+        (song, auto.as_mut(), heard.integrated, heard.true_peak)
+    {
+        let (gain, trials, first) =
+            crate::loudness::fit_gain(a.target_lufs, integrated, peak, |gain_db| {
+                crate::loudness::trial_lufs(&mut mixer, duration, gain_db)
+            });
+        fitted = Some((gain.gain_db, trials, first));
+        if gain.gain_db != a.gain_db {
+            let (count, worst) = shifted_limiter_summary(&heard.windows, gain.gain_db);
+            a.gain_db = gain.gain_db;
+            a.held = gain.held;
+            a.places = count;
+            a.worst = worst;
+            a.fitted = Some((trials, first));
+        }
+    }
+    // The mix as a default render plays it ("auto"'s fitted gain, else none, then the limiter),
+    // read every 0.1 s for the cue readout (`measureMixPeaks`' heard; a native render fits no
+    // ceiling).
+    let gain_db = fitted.map_or(0.0, |(gain_db, _, _)| gain_db);
     let played = song
         .then(|| played_windows(&mut mixer, &heard.windows, gain_db, duration))
-        .flatten();
+        .flatten()
+        .map(|mut played| {
+            played.fitted = fitted.map(|(_, trials, first)| (trials, first));
+            played
+        });
     Some(MixPeaks {
         integrated_lufs: heard.integrated,
         true_peak_dbtp: heard.true_peak,
@@ -280,6 +306,7 @@ fn played_windows(
             gain_db,
             ceiling_db,
             windows,
+            fitted: None,
         });
     }
     mixer.set_limiter_enabled(true);
@@ -302,6 +329,7 @@ fn played_windows(
         gain_db,
         ceiling_db,
         windows,
+        fitted: None,
     })
 }
 

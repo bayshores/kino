@@ -131,8 +131,9 @@ pub(crate) fn mix_readout_for(
     let heard = mix.heard.as_ref().filter(|h| !h.windows.is_empty());
     let which = match heard {
         Some(heard) => format!(
-            "the mix as a default render plays it: loudness \"auto\" {}, then the limiter at its starting {} dBFS",
+            "the mix as a default render plays it: loudness \"auto\" {}{}, then the limiter at its starting {} dBFS",
             signed_db(heard.gain_db),
+            kino_audio_plan::peaks::fitted_text(heard.fitted, signed_db),
             heard.ceiling_db
         ),
         None => "the mix at loudness \"off\", before the limiter".to_string(),

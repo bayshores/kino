@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native cut_out gives the copy `subjectShapes` (how much of the frame the subject covers and how straight its outline is, over time) and says where Play shows frames without the subject and where a move on it fits; a native render fits its loudness gain with trials as the original does, and check's mix and cue lines say when "auto" was fitted.
 - Native look versus pairs its rows by kind of shot (opening, loudest change, ending, board pins first), says which board shots and pins it left out, adds hero fill and contrast gaps on matched rows and the softness and accent lines.
 - Native check warns `missing_glyphs` for text that draws as boxes, names the fonts that have those characters and fixes it with `fix:"auto"`; `library {topic:"fonts", search:"∞"}` names fonts with one character; `library {topic:"media"}` finds the shots of a video imported before kino found them.
 - Native `library {topic:"media"}` finds files by part of their name, 30 a page, with a video's shots; a scan of a video without captions offers a line the project's references say as a ready `said:` call; look versus says what is on the reference's screen at each labeled row; measured mixes are kept on disk (128 files, 32 MiB, least recently used deleted first) so a restarted app does not hear them again.

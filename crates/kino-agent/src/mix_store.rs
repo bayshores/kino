@@ -14,7 +14,7 @@ use kino_audio_plan::peaks::{AutoGain, HeardMix, LimiterPlace, MixPeaks, PeakWin
 use serde_json::{Map, Value, json};
 
 /// Raise it when the measure gives another answer for the same sound.
-pub(crate) const MIX_MEASURE_VERSION: u32 = 1;
+pub(crate) const MIX_MEASURE_VERSION: u32 = 2;
 /// Files kept (MIX_MEASURES_KEPT).
 pub(crate) const MIX_MEASURES_KEPT: usize = 128;
 /// Bytes kept in all (MIX_MEASURE_BYTES): a 24 s scene's measure is about 30 KB.
@@ -83,6 +83,19 @@ fn read_windows(value: Option<&Value>) -> Option<Vec<PeakWindow>> {
         .collect()
 }
 
+/// A fitted gain's (trials, first dB) as `[trials, first]`, or null.
+fn fitted_json(fitted: Option<(usize, f64)>) -> Value {
+    fitted.map_or(Value::Null, |(trials, first)| json!([trials, num(first)]))
+}
+
+fn read_fitted(value: Option<&Value>) -> Option<(usize, f64)> {
+    let row = value?.as_array()?;
+    Some((
+        usize::try_from(row.first()?.as_u64()?).ok()?,
+        read_num(row.get(1)?)?,
+    ))
+}
+
 /// A measured mix as the store writes it.
 pub(crate) fn mix_json(mix: &MixPeaks) -> Value {
     let places: Vec<Value> = mix
@@ -106,11 +119,12 @@ pub(crate) fn mix_json(mix: &MixPeaks) -> Value {
     let auto = mix.auto.as_ref().map_or(Value::Null, |a| {
         json!({ "target": a.target, "targetLufs": num(a.target_lufs), "gainDb": num(a.gain_db),
             "held": a.held, "places": a.places,
-            "worst": a.worst.map_or(Value::Null, |(at, over)| json!([num(at), num(over)])) })
+            "worst": a.worst.map_or(Value::Null, |(at, over)| json!([num(at), num(over)])),
+            "fitted": fitted_json(a.fitted) })
     });
     let heard = mix.heard.as_ref().map_or(Value::Null, |h| {
         json!({ "gainDb": num(h.gain_db), "ceilingDb": num(h.ceiling_db),
-            "windows": windows_json(&h.windows) })
+            "windows": windows_json(&h.windows), "fitted": fitted_json(h.fitted) })
     });
     json!({
         "integratedLufs": opt_num(mix.integrated_lufs),
@@ -173,6 +187,7 @@ pub(crate) fn mix_from_json(value: &Value) -> Option<MixPeaks> {
                 None | Some(Value::Null) => None,
                 Some(w) => Some((read_num(w.get(0)?)?, read_num(w.get(1)?)?)),
             },
+            fitted: read_fitted(a.get("fitted")),
         }),
     };
     let heard = match value.get("heard") {
@@ -181,6 +196,7 @@ pub(crate) fn mix_from_json(value: &Value) -> Option<MixPeaks> {
             gain_db: read_num(h.get("gainDb")?)?,
             ceiling_db: read_num(h.get("ceilingDb")?)?,
             windows: read_windows(h.get("windows"))?,
+            fitted: read_fitted(h.get("fitted")),
         }),
     };
     Some(MixPeaks {
@@ -332,6 +348,7 @@ mod tests {
                 held: false,
                 places: 1,
                 worst: Some((1.2, 0.7)),
+                fitted: Some((3, 1.5)),
             }),
             windows: vec![PeakWindow {
                 t: 0.0,
@@ -342,6 +359,7 @@ mod tests {
                 gain_db: 0.2,
                 ceiling_db: -1.0,
                 windows: Vec::new(),
+                fitted: None,
             }),
         }
     }

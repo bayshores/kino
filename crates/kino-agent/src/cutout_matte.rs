@@ -557,6 +557,113 @@ pub fn matte_box(matte: &[u8], width: usize, height: usize) -> Option<[f64; 4]> 
     })
 }
 
+/// The long side (px) a matte is shrunk to before its shape is read (`matteBoxes`' side).
+pub const SHAPE_SIDE: f64 = 160.0;
+/// A straight run of outline pixels this long (share of the matte box's side, at least 6 pixels)
+/// is a line (`silhouette.js` RUN).
+const RUN: f64 = 0.25;
+
+/// The size a `width` x `height` matte is read at for its shape: at most 160 px on its long side,
+/// each side at least 2 (`readMatteFrames`).
+pub fn shape_size(width: usize, height: usize) -> (usize, usize) {
+    let factor = (SHAPE_SIDE / width.max(height).max(1) as f64).min(1.0);
+    let side = |v: usize| ((v as f64 * factor + 0.5).floor() as usize).max(2);
+    (side(width), side(height))
+}
+
+/// A matte's shape facts (`silhouette.js` matteShape), pixels at `level` or more being the subject:
+/// [cover: share of the picture, straight: share of its outline on the picture's edge or on a
+/// straight horizontal or vertical run of at least a quarter of its box's side], each rounded to
+/// 0.001, or None when empty.
+pub fn matte_shape(matte: &[u8], width: usize, height: usize, level: u8) -> Option<[f64; 2]> {
+    let on = |x: isize, y: isize| {
+        x >= 0
+            && y >= 0
+            && (x as usize) < width
+            && (y as usize) < height
+            && matte[y as usize * width + x as usize] >= level
+    };
+    let (mut count, mut x0, mut y0, mut x1, mut y1) = (0usize, width, height, 0usize, 0usize);
+    let mut edge = vec![0u8; width * height];
+    for y in 0..height {
+        for x in 0..width {
+            let (xi, yi) = (x as isize, y as isize);
+            if !on(xi, yi) {
+                continue;
+            }
+            count += 1;
+            x0 = x0.min(x);
+            x1 = x1.max(x);
+            y0 = y0.min(y);
+            y1 = y1.max(y);
+            let framed = x == 0 || y == 0 || x == width - 1 || y == height - 1;
+            if framed || !on(xi - 1, yi) || !on(xi + 1, yi) || !on(xi, yi - 1) || !on(xi, yi + 1) {
+                edge[y * width + x] = if framed { 2 } else { 1 };
+            }
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let mut straight = vec![false; width * height];
+    let long_row = (RUN * (x1 - x0 + 1) as f64).max(6.0);
+    let long_column = (RUN * (y1 - y0 + 1) as f64).max(6.0);
+    // Horizontal runs of outline pixels whose outside is on the same side (a flat top or bottom).
+    for y in 0..height {
+        for side in [-1isize, 1] {
+            let mut start: Option<usize> = None;
+            for x in 0..=width {
+                let lined =
+                    x < width && edge[y * width + x] == 1 && !on(x as isize, y as isize + side);
+                if lined && start.is_none() {
+                    start = Some(x);
+                }
+                if let (false, Some(s)) = (lined, start) {
+                    if (x - s) as f64 >= long_row {
+                        straight[y * width + s..y * width + x].fill(true);
+                    }
+                    start = None;
+                }
+            }
+        }
+    }
+    for x in 0..width {
+        for side in [-1isize, 1] {
+            let mut start: Option<usize> = None;
+            for y in 0..=height {
+                let lined =
+                    y < height && edge[y * width + x] == 1 && !on(x as isize + side, y as isize);
+                if lined && start.is_none() {
+                    start = Some(y);
+                }
+                if let (false, Some(s)) = (lined, start) {
+                    if (y - s) as f64 >= long_column {
+                        for k in s..y {
+                            straight[k * width + x] = true;
+                        }
+                    }
+                    start = None;
+                }
+            }
+        }
+    }
+    let (mut outline, mut flat) = (0usize, 0usize);
+    for (index, e) in edge.iter().enumerate() {
+        if *e == 0 {
+            continue;
+        }
+        outline += 1;
+        if *e == 2 || straight[index] {
+            flat += 1;
+        }
+    }
+    let r = |v: f64| (v * 1000.0 + 0.5).floor() / 1000.0;
+    Some([
+        r(count as f64 / (width * height) as f64),
+        r(flat as f64 / outline as f64),
+    ])
+}
+
 // The temporal median over five frames (`createSteadier`, radius 2). A solid piece the median
 // drops (13 of the 25 pixels around it dropped too) comes back when it moved there.
 const REACH: usize = 2;
@@ -821,6 +928,21 @@ mod tests {
         let filled = fill_holes(&matte, w, h, HOLE_SHARE * 10.0);
         assert_eq!(filled[15 * w + 15], 255);
         assert_eq!(matte_box(&filled, w, h), Some([0.25, 0.333, 0.75, 0.967]));
+        // The square's whole outline is straight; a disc's is not (`matteShape`).
+        assert_eq!(matte_shape(&filled, w, h, 128), Some([0.317, 1.0]));
+        let disc: Vec<u8> = (0..w * h)
+            .map(|i| {
+                let (dx, dy) = ((i % w) as f64 - 20.0, (i / w) as f64 - 15.0);
+                if dx * dx + dy * dy <= 100.0 { 255 } else { 0 }
+            })
+            .collect();
+        let round_shape = matte_shape(&disc, w, h, 128).expect("a disc");
+        assert!(round_shape[1] < 0.2, "{round_shape:?}");
+        assert_eq!(matte_shape(&vec![0u8; w * h], w, h, 128), None);
+        assert_eq!(
+            (shape_size(1920, 1080), shape_size(40, 30)),
+            ((160, 90), (40, 30))
+        );
         // Grown by 2 px the square reaches 2 px further; feathered, its edge is soft.
         let grown = grow(&filled, w, h, 2.0);
         assert_eq!((grown[20 * w + 8], grown[20 * w + 7]), (255, 0));
