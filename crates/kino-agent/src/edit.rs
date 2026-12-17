@@ -480,6 +480,39 @@ pub async fn handle_edit(
             }
         };
 
+    // A video layer that plays a screen recording kino made keeps its pointer, clicks and keys
+    // (layer.recording, from <media id>.recording.json), so the screen-recording move can use them.
+    let mut translated = translated;
+    for op in &mut translated.operations {
+        let kind = op
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let video =
+            kind == "add_layer" && op.get("layerType").and_then(Value::as_str) == Some("video");
+        if !(video || kind == "update_layer") {
+            continue;
+        }
+        let Some(props) = op.get_mut("properties").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let Some(src) = props.get("src").and_then(Value::as_str) else {
+            continue;
+        };
+        let kept = kino_ops::components::media_id_from_source(src)
+            .and_then(|id| crate::recorder::recording_for(svc, &id));
+        match kept {
+            Some(recording) => {
+                props.insert("recording".into(), recording);
+            }
+            None if kind == "update_layer" => {
+                props.insert("recording".into(), Value::Null);
+            }
+            None => {}
+        }
+    }
+
     // 2. Apply operations sequentially, expanding any high-level block ops against the live doc.
     let mut working_doc = entry.document.clone();
     let mut engine_ops_applied: Vec<Value> = Vec::new();

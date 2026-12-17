@@ -29,6 +29,7 @@ pub mod providers;
 pub mod publish;
 pub mod reactions;
 pub mod ready;
+pub mod recorder;
 pub mod refs;
 pub mod render;
 mod scene_ops;
@@ -130,6 +131,7 @@ pub struct AgentService {
     refused_edits: Arc<Mutex<()>>,
     render_jobs: Arc<RwLock<HashMap<String, Value>>>,
     check_cache: Arc<StdMutex<BoundedCheckCache>>,
+    recorder: Arc<recorder::Recorder>,
 }
 
 impl AgentService {
@@ -178,6 +180,7 @@ impl AgentService {
             refused_edits: Arc::new(Mutex::new(())),
             render_jobs: Arc::new(RwLock::new(HashMap::new())),
             check_cache: Arc::new(StdMutex::new(BoundedCheckCache::default())),
+            recorder: Arc::new(recorder::Recorder::default()),
         })
     }
 
@@ -190,6 +193,11 @@ impl AgentService {
     /// Access the underlying persisted project store.
     pub fn store(&self) -> &Arc<Store> {
         &self.store
+    }
+
+    /// The screen recorder (`project {action:"record"}`): one recording at a time.
+    pub fn recorder(&self) -> &Arc<recorder::Recorder> {
+        &self.recorder
     }
 
     /// Access the immutable service configuration.
@@ -997,6 +1005,168 @@ mod tests {
         )
         .await;
         assert!(looked.text.contains("#141414"), "{}", looked.text);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn record_keeps_the_video_with_its_pointer_and_clicks() {
+        // Compacting keeps kinds of keys, never text; drags, marks and the frame.
+        let meta = json!({ "frame": { "width": 800, "height": 600 }, "duration": 2.0, "scale": 2 });
+        let events = [
+            json!({ "t": 0.1, "type": "move", "x": 10, "y": 10 }),
+            json!({ "t": 0.5, "type": "down", "x": 100, "y": 100, "source": "agent" }),
+            json!({ "t": 0.6, "type": "move", "x": 140, "y": 100 }),
+            json!({ "t": 0.7, "type": "up", "x": 140, "y": 100 }),
+            json!({ "t": 0.8, "type": "key", "key": "h" }),
+            json!({ "t": 0.9, "type": "key", "key": "s", "mods": ["cmd"], "shortcut": true }),
+            json!({ "t": 1.0, "type": "mark", "label": "open Export" }),
+            json!({ "t": 9.0, "type": "mark", "label": "too late" }),
+        ];
+        let compact = recorder::compact_recording(&meta, &events);
+        assert_eq!(compact["frame"], json!([800.0, 600.0]));
+        assert_eq!(
+            compact["clicks"][0],
+            json!([0.5, 100.0, 100.0, "left", "agent"])
+        );
+        assert_eq!(compact["drags"], json!([[0.5, 0.7]]));
+        assert_eq!(
+            compact["keys"],
+            json!([[0.8, "letter", 0], [0.9, "cmd+s", 1]])
+        );
+        assert_eq!(compact["marks"], json!([[1.0, "open Export"]]));
+        kino_schema::recording::validate_recording_value(&compact, "recording").expect("valid");
+
+        let ws = TempWorkspace::new("record");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Recorded").await;
+        let record = |options: Value| {
+            let svc = &svc;
+            let caller = caller.clone();
+            async move {
+                svc.call(
+                    ToolVerb::Project,
+                    json!({ "action": "record", "options": options }),
+                    caller,
+                )
+                .await
+            }
+        };
+        let idle = record(json!({ "step": "status" })).await.expect("status");
+        assert_eq!(idle.text, "nothing is recording");
+        assert!(
+            record(json!({ "step": "mark", "label": "x" }))
+                .await
+                .is_err()
+        );
+        // Keeping the video needs FFmpeg, which the agent CI job does not install.
+        let clip = ws.dir.join("clip.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=gray:s=160x120:d=1",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&clip)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("skipping the keep half: no ffmpeg on PATH");
+            return;
+        }
+        // A stand-in helper: start writes a finished folder, stop says it stopped.
+        let helper = ws.dir.join("kino-recorder.sh");
+        let mut events_text = String::new();
+        for event in &events {
+            events_text.push_str(&format!("{event}\n"));
+        }
+        std::fs::write(ws.dir.join("events.jsonl"), events_text).expect("events");
+        std::fs::write(
+            &helper,
+            format!(
+                r#"#!/bin/sh
+echo '{{"event":"ready"}}'
+while IFS= read -r line; do
+  id=$(echo "$line" | sed 's/^{{"id":\([0-9]*\).*/\1/')
+  case "$line" in
+    *'"method":"permissions"'*) echo "{{\"id\":$id,\"result\":{{\"screen\":true,\"accessibility\":true,\"inputMonitoring\":true}}}}" ;;
+    *'"method":"start"'*)
+      folder=$(echo "$line" | sed 's/.*"folder":"\([^"]*\)".*/\1/')
+      mkdir -p "$folder"; cp '{clip}' "$folder/screen.mp4"; cp '{events}' "$folder/events.jsonl"
+      echo '{meta}' > "$folder/recording.json"
+      echo "{{\"id\":$id,\"result\":{{\"target\":{{\"kind\":\"window\",\"app\":\"Notes\"}}}}}}" ;;
+    *'"method":"mark"'*) echo "{{\"id\":$id,\"result\":{{\"label\":\"open Export\",\"t\":1.0}}}}" ;;
+    *'"method":"stop"'*) echo "{{\"id\":$id,\"result\":{{\"state\":\"stopped\",\"stopped\":\"agent\"}}}}" ;;
+  esac
+done
+"#,
+                clip = clip.display(),
+                events = ws.dir.join("events.jsonl").display(),
+                meta = json!({ "state": "stopped", "stopped": "agent", "frame": { "width": 800, "height": 600 }, "duration": 2.0 }),
+            ),
+        )
+        .expect("helper");
+        std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("chmod");
+        svc.recorder().use_helper(&helper);
+        let started = record(json!({ "step": "start", "name": "Export flow" }))
+            .await
+            .expect("start");
+        assert!(
+            started.text.contains("the Notes window"),
+            "{}",
+            started.text
+        );
+        assert!(
+            record(json!({ "step": "start" })).await.is_err(),
+            "one at a time"
+        );
+        let mark = record(json!({ "step": "mark", "label": "open Export" }))
+            .await
+            .expect("mark");
+        assert!(mark.text.contains("at 1 s"), "{}", mark.text);
+        let done = record(json!({ "step": "stop" })).await.expect("stop");
+        assert_eq!(done.data["clicks"], json!(1), "{}", done.text);
+        let src = done.data["src"].as_str().expect("src").to_string();
+        assert!(
+            !svc.config()
+                .data_dir
+                .join("recordings")
+                .read_dir()
+                .expect("dir")
+                .any(|_| true)
+        );
+        // A video layer that plays it carries the pointer and clicks.
+        let added = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [{ "op": "add_layer", "layerType": "video", "name": "Screen",
+                    "properties": { "src": src, "width": 800, "height": 600 } }] }),
+                caller.clone(),
+            )
+            .await
+            .expect("add video");
+        assert!(added.ok, "{}", added.text);
+        let document = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .expect("read")
+            .expect("project")
+            .document;
+        let layer = document.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Screen")
+            .expect("layer");
+        assert_eq!(
+            serde_json::to_value(layer).expect("layer json")["recording"]["clicks"][0][3],
+            json!("left")
+        );
     }
 
     #[tokio::test]

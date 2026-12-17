@@ -1,6 +1,6 @@
-//! `project` verb handler covering all 11 project actions:
+//! `project` verb handler covering all 12 project actions:
 //! `list`, `new` (alias `create`), `open`, `rename`, `duplicate`, `delete` (alias `archive`),
-//! `export`, `import`, `settings` (including `appearance` and `stageThemeId`), `share` and `manage`
+//! `export`, `import`, `settings` (including `appearance` and `stageThemeId`), `share`, `record` and `manage`
 //! (workspace actions, in manage.rs).
 
 use std::fs;
@@ -17,7 +17,7 @@ use crate::AgentService;
 use crate::media_import::{import_for_project, imported_text};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
-const PROJECT_ACTIONS: [&str; 11] = [
+const PROJECT_ACTIONS: [&str; 12] = [
     "list",
     "new",
     "open",
@@ -28,6 +28,7 @@ const PROJECT_ACTIONS: [&str; 11] = [
     "import",
     "settings",
     "share",
+    "record",
     "manage",
 ];
 
@@ -54,7 +55,7 @@ fn resolve_project_id(
     })
 }
 
-/// Dispatch all 11 `project` verb actions against `kino_store`.
+/// Dispatch all 12 `project` verb actions against `kino_store`.
 pub async fn handle_project(
     svc: &AgentService,
     input: &Value,
@@ -78,6 +79,7 @@ pub async fn handle_project(
         "import" => action_import(svc, input, caller).await,
         "settings" => action_settings(svc, input).await,
         "share" => action_share(svc, input, caller).await,
+        "record" => action_record(svc, input).await,
         "manage" => {
             let project = resolve_project_id(svc, input, caller).ok();
             crate::manage::manage(svc, input, caller, project).await
@@ -448,6 +450,14 @@ async fn action_delete(
         )
         .with_events(vec![event]))
     }
+}
+
+/// record {options:{step}}: a screen recording on this Mac (recorder.rs).
+async fn action_record(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {
+    let options = input.get("options").cloned().unwrap_or_else(|| json!({}));
+    let project = svc.current_project().read();
+    let (data, text) = svc.recorder().step(svc, &options, project, false).await?;
+    Ok(ToolResponse::ok(data, text))
 }
 
 /// share {id, role}: a capability link (view, comment or edit) for the person to send. The person

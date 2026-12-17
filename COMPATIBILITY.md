@@ -1274,6 +1274,10 @@ How to read it:
   path and a render), `engine/recording.test.js`. The real helper (`backend/recorder/`) was checked
   by hand on macOS 26 (display, area, window, a covered app, pause, sound and microphone mixed into
   one track, the agent path to a render); not in CI (macOS permissions). Microphone needs macOS 15.
+- **Native record**: the native app runs the bundled kino-recorder for `project record`, keeps the
+  video with its pointer and click data, gives a video layer that plays it that data, and the top
+  bar's REC button stops it for the person. Evidence: kino-agent
+  `record_keeps_the_video_with_its_pointer_and_clicks` (stand-in helper, real FFmpeg clip).
 
 ### Found footage
 

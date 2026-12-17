@@ -174,6 +174,8 @@ pub struct KinoWorkspaceView {
     playback_task: Option<Task<()>>,
     /// Steps the working meter in Director notes (see `sync_meter_ticker`).
     meter_task: Option<Task<()>>,
+    /// Counts the top bar's recording time once a second while a recording runs.
+    rec_task: Option<Task<()>>,
     meter_live: bool,
     /// A video picture is being made for the videos list (one at a time).
     poster_job_running: bool,
@@ -392,6 +394,7 @@ impl KinoWorkspaceView {
             overlay_enter_at: None,
             overlay_enter_fresh: false,
             meter_task: None,
+            rec_task: None,
             meter_live: false,
             overlay_at_press: None,
             new_video_popover_at_press: None,
@@ -675,6 +678,7 @@ impl KinoWorkspaceView {
                     }
                     self.sync_ambient_player(cx);
                     self.sync_playback_loop(cx);
+                    self.sync_recording_clock(cx);
                 }
                 LiveEvent::StatusFlash(msg) => {
                     self.state.status_flash = Some(msg);
@@ -1855,9 +1859,7 @@ impl KinoWorkspaceView {
                 self.sync_ambient_player(cx);
             }
             TopbarEvent::StopRecording => {
-                self.state.recording = false;
-                self.state.recording_elapsed_secs = 0;
-                self.state.status_flash = Some("Stopped screen recording.".to_string());
+                self.send_bridge_cmd(UiCommand::StopRecording);
             }
             TopbarEvent::OpenNeeds => {
                 self.state.overlay = OverlayState::None;
@@ -4617,6 +4619,33 @@ impl KinoWorkspaceView {
     /// while the meter is on screen and moving: an agent is working and not paused, a project
     /// is on screen (the meter is in the notes panel, or in the stage caption when that panel
     /// is closed), the window is the active one, and Reduce Motion is off.
+    /// While a screen recording runs, the top bar's time goes up once a second (each sync
+    /// sets it exactly again); the task ends when the recording does.
+    fn sync_recording_clock(&mut self, cx: &mut Context<Self>) {
+        if !self.state.recording || self.rec_task.is_some() {
+            return;
+        }
+        self.rec_task = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let keep = weak
+                    .update(cx, |this, cx| {
+                        if this.state.recording {
+                            this.state.recording_elapsed_secs += 1;
+                            cx.notify();
+                        } else {
+                            this.rec_task = None;
+                        }
+                        this.state.recording
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        }));
+    }
+
     fn sync_meter_ticker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let working =
             self.state.voice.working || self.state.crew.iter().any(|member| member.working);

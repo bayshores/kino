@@ -120,6 +120,8 @@ pub enum UiCommand {
         time_secs: f64,
         kind: ReactionKind,
     },
+    /// The person's Stop on the top bar's recording button: the agent is told at its next step.
+    StopRecording,
     CreateShare {
         role: String,
         label: String,
@@ -194,6 +196,8 @@ pub struct WorkspaceSyncPayload {
     pub decision: Option<DecisionPayload>,
     pub voice: VoiceState,
     pub held: bool,
+    /// Seconds the screen recording has run, while one runs (`project {action:"record"}`).
+    pub recording_secs: Option<u64>,
     pub share_links: Vec<ShareLinkItem>,
     pub last_created_share_url: Option<String>,
     pub stage_theme_id: String,
@@ -232,6 +236,8 @@ impl WorkspaceSyncPayload {
     pub fn apply_to(&self, state: &mut AppState) {
         state.projects = self.projects.clone();
         state.held = self.held;
+        state.recording = self.recording_secs.is_some();
+        state.recording_elapsed_secs = self.recording_secs.unwrap_or(0);
 
         let prev_reduce_motion = state.settings.reduce_motion;
         let prev_reduce_transparency = state.settings.reduce_transparency;
@@ -1970,6 +1976,22 @@ async fn handle_ui_command(
             }
         }
 
+        UiCommand::StopRecording => {
+            let stop = json!({ "step": "stop" });
+            let flash = match service.recorder().step(service, &stop, None, true).await {
+                Ok((data, _)) => match data.get("seconds").and_then(Value::as_f64) {
+                    Some(secs) => LiveEvent::StatusFlash(format!(
+                        "Recording stopped: {} s kept. The agent is told.",
+                        secs.round()
+                    )),
+                    None => LiveEvent::StatusFlash("Nothing was recording.".to_string()),
+                },
+                Err(err) => LiveEvent::ErrorFlash(format!("Could not stop the recording: {err}")),
+            };
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            push_event(queue, notify, flash);
+        }
+
         UiCommand::CreateShare { role, label } => {
             let Some(pid) = service.current_project().read() else {
                 push_event(
@@ -3074,6 +3096,7 @@ async fn build_workspace_snapshot_inner(
         decision,
         voice,
         held: hold_state.on,
+        recording_secs: service.recorder().active_seconds(),
         share_links,
         last_created_share_url: bridge_state.last_created_share_url.clone(),
         stage_theme_id: active_stage_theme_id,
@@ -5120,6 +5143,7 @@ mod tests {
             decision: None,
             voice: state.voice.clone(),
             held: false,
+            recording_secs: Some(65),
             share_links: Vec::new(),
             last_created_share_url: None,
             stage_theme_id: state.settings.stage_theme_id.clone(),
@@ -5148,6 +5172,8 @@ mod tests {
         payload.apply_keeping_newer_settings(&mut state, 3);
         assert_eq!(state.settings.scrim_pct, saved_pct);
 
+        // A running recording shows on the top bar with its time.
+        assert!(state.recording && state.recording_elapsed_secs == 65);
         assert!(state.layers[2].selected);
         assert!(!state.layers[0].selected);
         assert!(state.storyboard[1].selected);
