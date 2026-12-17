@@ -4354,6 +4354,30 @@ done
             "{}",
             early.text
         );
+        // With other ops, those are saved; the cut_out and the op that uses its copy are put off
+        // with the call that sends them again.
+        crate::cutout_op::NO_WAIT.with(|wait| wait.set(true));
+        let others = edit(json!([
+            grown[0],
+            { "op": "update_layer", "layer": "Title", "properties": { "opacity": 0.7 } },
+            { "op": "update_layer", "layer": "Box grown", "properties": { "opacity": 0.5 } },
+        ]))
+        .await;
+        crate::cutout_op::NO_WAIT.with(|wait| wait.set(false));
+        assert!(
+            others.ok
+                && others.text.contains("deferred [0,2]: the cut-out of \"Box\" is still being made (")
+                && others.text.contains("These ops were not applied (the other ops of the edit were saved). Send them again in a minute: the finished cut-out is kept, so it then answers at once.")
+                && others.next.as_deref().is_some_and(|n| n.starts_with("edit {\"ops\":[{") && n.contains("Box grown") && !n.contains("Title")),
+            "{} | {:?}",
+            others.text,
+            others.next
+        );
+        let entry = svc.store().get_project(clips).await.expect("read");
+        let layers = entry.expect("project").document.scenes[0].layers.clone();
+        let title = layers.iter().find(|l| l.name == "Title").expect("title");
+        assert_eq!(title.opacity, 0.7);
+        assert!(!layers.iter().any(|l| l.name == "Box grown"));
         let later = edit(grown).await;
         assert!(
             later.ok && later.text.contains("\"Box grown\" plays"),

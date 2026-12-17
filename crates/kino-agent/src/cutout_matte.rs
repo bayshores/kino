@@ -848,10 +848,12 @@ impl<T> Holder<T> {
         }
     }
 
-    /// A holder of a 0 x 0 picture passes every frame straight through.
-    pub fn push(&mut self, matte: Vec<u8>, extra: T) -> Vec<(Vec<u8>, T)> {
+    /// A holder of a 0 x 0 picture passes every frame straight through. Each frame comes out with
+    /// its matte, the caller's value and, for a frame given a neighbor's matte, Vision's own (the
+    /// edge refiner keys it against the plate inside and around the neighbor's).
+    pub fn push(&mut self, matte: Vec<u8>, extra: T) -> Vec<HeldFrame<T>> {
         if self.pixels == 0 {
-            return vec![(matte, extra)];
+            return vec![(matte, extra, None)];
         }
         let index = self.next;
         self.next += 1;
@@ -862,24 +864,28 @@ impl<T> Holder<T> {
         };
         if lost {
             if self.gone {
-                return vec![(matte, extra)];
+                return vec![(matte, extra, None)];
             }
             self.waiting.push_back((matte, extra, index));
             if self.waiting.len() > HOLD {
                 self.gone = true;
-                return self.waiting.drain(..).map(|(m, e, _)| (m, e)).collect();
+                return self
+                    .waiting
+                    .drain(..)
+                    .map(|(m, e, _)| (m, e, None))
+                    .collect();
             }
             return Vec::new();
         }
         self.gone = false;
         let mut out = self.release(Some((&matte, index)));
         self.last = Some((matte.clone(), size, index));
-        out.push((matte, extra));
+        out.push((matte, extra, None));
         out
     }
 
     /// The frames still waiting, each with the nearer good neighbor's matte.
-    fn release(&mut self, next: Option<(&Vec<u8>, usize)>) -> Vec<(Vec<u8>, T)> {
+    fn release(&mut self, next: Option<(&Vec<u8>, usize)>) -> Vec<HeldFrame<T>> {
         let mut out = Vec::with_capacity(self.waiting.len());
         while let Some((matte, extra, index)) = self.waiting.pop_front() {
             let gate = match (&self.last, next) {
@@ -897,17 +903,474 @@ impl<T> Holder<T> {
             match gate {
                 Some(gate) => {
                     self.held += 1;
-                    out.push((gate.clone(), extra));
+                    out.push((gate.clone(), extra, Some(matte)));
                 }
-                None => out.push((matte, extra)),
+                None => out.push((matte, extra, None)),
             }
         }
         out
     }
 
-    pub fn finish(&mut self) -> Vec<(Vec<u8>, T)> {
+    pub fn finish(&mut self) -> Vec<HeldFrame<T>> {
         self.release(None)
     }
+}
+
+/// A frame out of the Holder: its matte, the caller's value and, when it was given a neighbor's
+/// matte, Vision's own.
+pub type HeldFrame<T> = (Vec<u8>, T, Option<Vec<u8>>);
+
+// The edge clean-up of a video subject cut-out (`backend/cutout/edges.mjs`). Vision's matte is soft
+// and a few pixels generous, and a fast move is motion-blurred, so a cut-out's edge pixels are
+// partly the wall it was filmed against: a bright halo over a darker background. For a shot whose
+// camera holds still, the plate (the empty background, a per-pixel median of sampled frames where
+// the matte says no subject is there) shows which edge pixels are wall: their matte drops near
+// the edge, and deep inside only where a pixel is the plate itself. Then every edge pixel left
+// partly see-through takes the color of the solid subject next to it. The keys compare YUV numbers
+// (BT.601, limited range, from the decoded picture); the colors are the picture's own.
+
+/// The edge band, as a share of the frame's long side (`BAND_SHARE`).
+pub const BAND_SHARE: f64 = 0.02;
+/// A sample this close to the plate (on every plane) is background; this far, subject.
+const PLATE_NEAR: i32 = 10;
+const PLATE_FAR: i32 = 28;
+/// Outside a stand-in matte, a pixel this far from the plate is added; a darker pixel counts
+/// SHADOW of its darkening, so a shadow on the wall is not added.
+const ADD_NEAR: f64 = 24.0;
+const ADD_FAR: f64 = 48.0;
+const SHADOW: f64 = 0.4;
+/// Deep inside the matte only a pixel this close to the plate is background.
+const DEEP_NEAR: i32 = 6;
+const DEEP_FAR: i32 = 16;
+/// A matte value below this is "no subject here" when the plate is sampled.
+const PLATE_EMPTY: u8 = 24;
+/// The plate holds when 90% of its known pixels vary by at most this much between samples...
+const PLATE_STEADY: u8 = 8;
+/// ...and when at least this share of the frame was seen empty.
+const PLATE_KNOWN: f64 = 0.5;
+/// The plate is built from at most this many sampled frames (`most`).
+pub const PLATE_FRAMES: usize = 24;
+/// The plate's largest width (`plateWidth`).
+pub const PLATE_SIDE: usize = 384;
+/// Solid subject: the matte at or above this value.
+const EDGE_SOLID: u8 = 250;
+
+/// Planar YUV (Y plane, U plane, V plane; BT.601, limited range, as FFmpeg's default) of a BGRA
+/// picture, into `out`.
+pub fn yuv_from_bgra(bgra: &[u8], out: &mut Vec<u8>) {
+    let pixels = bgra.len() / 4;
+    out.clear();
+    out.resize(pixels * 3, 0);
+    for (i, p) in bgra.as_chunks::<4>().0.iter().enumerate() {
+        let (b, g, r) = (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]));
+        out[i] = (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8;
+        out[pixels + i] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
+        out[2 * pixels + i] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
+    }
+}
+
+/// The empty background of a still shot (`createPlateBuilder`'s steady result): planar YUV and
+/// whether each pixel was seen empty often enough.
+pub struct Plate {
+    pub plate: Vec<u8>,
+    pub known: Vec<u8>,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// Collects sampled frames (planar YUV at `width` x `height`, with their matte) and finishes as
+/// the plate, or None when the background moves or was rarely seen (`createPlateBuilder`).
+pub struct PlateBuilder {
+    width: usize,
+    height: usize,
+    frames: Vec<Vec<u8>>,
+    mattes: Vec<Vec<u8>>,
+}
+
+impl PlateBuilder {
+    pub fn new(width: usize, height: usize) -> Self {
+        Self {
+            width,
+            height,
+            frames: Vec::new(),
+            mattes: Vec::new(),
+        }
+    }
+
+    pub fn add(&mut self, yuv: &[u8], matte: &[u8]) {
+        if self.frames.len() >= PLATE_FRAMES {
+            return;
+        }
+        let size = self.width * self.height;
+        self.frames.push(yuv[..size * 3].to_vec());
+        self.mattes.push(matte[..size].to_vec());
+    }
+
+    pub fn finish(&self) -> Option<Plate> {
+        let count = self.frames.len();
+        if count < 3 {
+            return None;
+        }
+        let size = self.width * self.height;
+        let least = 3.max(count.div_ceil(4));
+        let mut plate = vec![0u8; size * 3];
+        let mut known = vec![0u8; size];
+        let mut spreads = Vec::with_capacity(size);
+        let mut values = Vec::with_capacity(count);
+        let mut seen = 0usize;
+        for i in 0..size {
+            let mut spread = 0u8;
+            let mut n = 0;
+            for plane in 0..3 {
+                values.clear();
+                for (frame, matte) in self.frames.iter().zip(&self.mattes) {
+                    if matte[i] < PLATE_EMPTY {
+                        values.push(frame[plane * size + i]);
+                    }
+                }
+                n = values.len();
+                if n < least {
+                    break;
+                }
+                values.sort_unstable();
+                let middle = values[n >> 1];
+                plate[plane * size + i] = middle;
+                for v in values.iter_mut() {
+                    *v = v.abs_diff(middle);
+                }
+                values.sort_unstable();
+                spread = spread.max(values[n >> 1]);
+            }
+            if n < least {
+                continue;
+            }
+            known[i] = 1;
+            seen += 1;
+            spreads.push(spread);
+        }
+        if (seen as f64) < size as f64 * PLATE_KNOWN {
+            return None;
+        }
+        spreads.sort_unstable();
+        let p90 = spreads[(spreads.len() as f64 * 0.9).floor() as usize];
+        (p90 <= PLATE_STEADY).then_some(Plate {
+            plate,
+            known,
+            width: self.width,
+            height: self.height,
+        })
+    }
+}
+
+/// `Math.round` of a share of 255 for a gap between `near` and `far`.
+fn ramp(gap: f64, near: f64, far: f64) -> u8 {
+    if gap >= far {
+        255
+    } else if gap <= near {
+        0
+    } else {
+        (255.0 * (gap - near) / (far - near) + 0.5).floor() as u8
+    }
+}
+
+/// Cleans the edge of each frame of a `width` x `height` subject cut-out (`createEdgeRefiner`),
+/// with work space made once: a clip has hundreds of frames.
+pub struct EdgeRefiner {
+    width: usize,
+    height: usize,
+    pub band: usize,
+    plate: Option<Plate>,
+    plate_x: Vec<usize>,
+    plate_y: Vec<usize>,
+    reach: usize,
+    seeds: Vec<bool>,
+    guide: Vec<u8>,
+    to_outside: Vec<f64>,
+    to_inside: Vec<f64>,
+    tables: [Vec<f64>; 4],
+    f: Vec<f64>,
+    d: Vec<f64>,
+    v: Vec<usize>,
+    z: Vec<f64>,
+}
+
+impl EdgeRefiner {
+    /// `plate` is the plate builder's result (any size; it is sampled to this one) or None.
+    pub fn new(width: usize, height: usize, plate: Option<Plate>) -> Self {
+        let band = 4.max((BAND_SHARE * width.max(height) as f64).round() as usize);
+        let size = width * height;
+        let n = width.max(height) + 2 * band + 2;
+        // The plate's pixel for each frame column and row (nearest sample).
+        let (plate_x, plate_y) = match &plate {
+            Some(p) => (
+                (0..width)
+                    .map(|x| {
+                        (p.width - 1)
+                            .min(((x as f64 + 0.5) * p.width as f64 / width as f64) as usize)
+                    })
+                    .collect(),
+                (0..height)
+                    .map(|y| {
+                        (p.height - 1)
+                            .min(((y as f64 + 0.5) * p.height as f64 / height as f64) as usize)
+                    })
+                    .collect(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        let table = (width + 1) * (height + 1);
+        Self {
+            width,
+            height,
+            band,
+            plate,
+            plate_x,
+            plate_y,
+            reach: 2.max((band as f64 / 4.0).round() as usize),
+            seeds: vec![false; size],
+            guide: Vec::new(),
+            to_outside: vec![0.0; size],
+            to_inside: vec![0.0; size],
+            tables: std::array::from_fn(|_| vec![0.0; table]),
+            f: vec![0.0; n],
+            d: vec![0.0; n],
+            v: vec![0; n],
+            z: vec![0.0; n + 1],
+        }
+    }
+
+    pub fn has_plate(&self) -> bool {
+        self.plate.is_some()
+    }
+
+    /// Squared distance to the nearest seed inside the box (`boxDistance`), into `to_outside`
+    /// (inside: false) or `to_inside`.
+    fn box_distance(&mut self, x0: usize, y0: usize, x1: usize, y1: usize, inside: bool) {
+        let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+        let grid = if inside {
+            &mut self.to_inside
+        } else {
+            &mut self.to_outside
+        };
+        for x in 0..w {
+            for y in 0..h {
+                self.f[y] = if self.seeds[(y0 + y) * self.width + x0 + x] {
+                    0.0
+                } else {
+                    INFINITE
+                };
+            }
+            distance_1d(&self.f, h, &mut self.d, &mut self.v, &mut self.z);
+            for y in 0..h {
+                grid[y * w + x] = self.d[y];
+            }
+        }
+        for y in 0..h {
+            self.f[..w].copy_from_slice(&grid[y * w..(y + 1) * w]);
+            distance_1d(&self.f, w, &mut self.d, &mut self.v, &mut self.z);
+            grid[y * w..(y + 1) * w].copy_from_slice(&self.d[..w]);
+        }
+    }
+
+    /// Cleans one frame in place: `yuv` is its planar YUV (yuv_from_bgra), `picture` its BGRA and
+    /// `matte` its matte. `gate` (a matte of a frame next to this one) stands in when Vision lost
+    /// the subject in this frame: with a plate the subject is keyed against it inside and around
+    /// the gate; without one the gate itself is used.
+    pub fn refine(
+        &mut self,
+        yuv: &[u8],
+        picture: &mut [u8],
+        matte: &mut [u8],
+        gate: Option<&[u8]>,
+    ) {
+        let (width, height) = (self.width, self.height);
+        let size = width * height;
+        let gate = match gate {
+            Some(g) if self.plate.is_none() => {
+                matte.copy_from_slice(g);
+                None
+            }
+            other => other,
+        };
+        self.guide.clear();
+        self.guide.extend_from_slice(gate.unwrap_or(&*matte));
+        let Some((left, top, right, bottom)) = nonzero_box(&self.guide, width, height) else {
+            return;
+        };
+        let band = self.band;
+        let (x0, y0) = (left.saturating_sub(band + 1), top.saturating_sub(band + 1));
+        let (x1, y1) = (
+            (right + band + 1).min(width - 1),
+            (bottom + band + 1).min(height - 1),
+        );
+        let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+        // Distances to the guide's edge: inside it to the nearest pixel outside, and outside it to
+        // the nearest pixel inside. The band is where either is small.
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                self.seeds[y * width + x] = self.guide[y * width + x] < HALF;
+            }
+        }
+        self.box_distance(x0, y0, x1, y1, false);
+        if self.plate.is_some() {
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    self.seeds[y * width + x] = self.guide[y * width + x] >= HALF;
+                }
+            }
+            self.box_distance(x0, y0, x1, y1, true);
+        }
+        let limit = (band * band) as f64;
+        // 1. Where the plate shows through, the matte drops: near the edge where a pixel is close
+        // to the plate, and deep inside only where it is the plate itself. A stand-in gate is keyed
+        // all through, and a part far from the plate around it is added.
+        if let Some(plate) = &self.plate {
+            let plate_size = plate.width * plate.height;
+            for y in 0..h {
+                let py = self.plate_y[y0 + y] * plate.width;
+                for x in 0..w {
+                    let at = y * w + x;
+                    let i = (y0 + y) * width + x0 + x;
+                    let inside = self.guide[i] >= HALF;
+                    let distance = if inside {
+                        self.to_outside[at]
+                    } else {
+                        self.to_inside[at]
+                    };
+                    let deep = gate.is_none() && distance > limit;
+                    if deep && !inside {
+                        continue;
+                    }
+                    let p = py + self.plate_x[x0 + x];
+                    if plate.known[p] == 0 {
+                        if gate.is_some() {
+                            matte[i] = self.guide[i];
+                        }
+                        continue;
+                    }
+                    let dy = i32::from(yuv[i]) - i32::from(plate.plate[p]);
+                    let chroma = (i32::from(yuv[size + i])
+                        - i32::from(plate.plate[plate_size + p]))
+                    .abs()
+                    .max(
+                        (i32::from(yuv[2 * size + i]) - i32::from(plate.plate[2 * plate_size + p]))
+                            .abs(),
+                    );
+                    let gap = dy.abs().max(chroma);
+                    if deep {
+                        if gap < DEEP_FAR {
+                            matte[i] = matte[i].min(ramp(
+                                f64::from(gap),
+                                f64::from(DEEP_NEAR),
+                                f64::from(DEEP_FAR),
+                            ));
+                        }
+                    } else if inside || gate.is_none() {
+                        // A frame's own matte only drops here, its soft rim outside the edge too:
+                        // raising Vision's soft edge would keep the wall mixed into it.
+                        if gate.is_none() && matte[i] == 0 {
+                            continue;
+                        }
+                        let key = ramp(f64::from(gap), f64::from(PLATE_NEAR), f64::from(PLATE_FAR));
+                        matte[i] = if gate.is_some() {
+                            key
+                        } else {
+                            matte[i].min(key)
+                        };
+                    } else {
+                        // Around a stand-in gate, a part far from the plate is added (not a shadow).
+                        let lift = if dy < 0 {
+                            f64::from(-dy) * SHADOW
+                        } else {
+                            f64::from(dy)
+                        };
+                        matte[i] = ramp(f64::from(chroma * 2).max(lift), ADD_NEAR, ADD_FAR);
+                    }
+                }
+            }
+        }
+        // 2. Partly see-through edge pixels take the solid subject's color next to them (box
+        // sums of the solid pixels' channels).
+        let tw = w + 1;
+        for table in self.tables.iter_mut() {
+            table[..tw].fill(0.0);
+        }
+        for y in 0..h {
+            for table in self.tables.iter_mut() {
+                table[(y + 1) * tw] = 0.0;
+            }
+            let (mut c, mut s0, mut s1, mut s2) = (0.0, 0.0, 0.0, 0.0);
+            for x in 0..w {
+                let i = (y0 + y) * width + x0 + x;
+                if matte[i] >= EDGE_SOLID {
+                    c += 1.0;
+                    s0 += f64::from(picture[4 * i]);
+                    s1 += f64::from(picture[4 * i + 1]);
+                    s2 += f64::from(picture[4 * i + 2]);
+                }
+                let (at, above) = ((y + 1) * tw + x + 1, y * tw + x + 1);
+                for (table, s) in self.tables.iter_mut().zip([c, s0, s1, s2]) {
+                    table[at] = table[above] + s;
+                }
+            }
+        }
+        let box_sum = |table: &[f64], ax: usize, ay: usize, bx: usize, by: usize| {
+            table[(by + 1) * tw + bx + 1] - table[ay * tw + bx + 1] - table[(by + 1) * tw + ax]
+                + table[ay * tw + ax]
+        };
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y0 + y) * width + x0 + x;
+                let a = matte[i];
+                if a == 0 || a >= EDGE_SOLID {
+                    continue;
+                }
+                // The nearest solid color: a small box first, wider ones when it holds none.
+                for r in [self.reach, self.reach * 2, self.reach * 4] {
+                    let (ax, ay) = (x.saturating_sub(r), y.saturating_sub(r));
+                    let (bx, by) = ((x + r).min(w - 1), (y + r).min(h - 1));
+                    let count = box_sum(&self.tables[0], ax, ay, bx, by);
+                    if count < 1.0 {
+                        continue;
+                    }
+                    for (c, table) in self.tables[1..].iter().enumerate() {
+                        let sum = box_sum(table, ax, ay, bx, by);
+                        picture[4 * i + c] = (sum / count + 0.5).floor() as u8;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// A subject clip's matte after the edge refiner (`finish` in writeSubjectVideo): feathered, then
+/// its open edges faded (from grow + feather in) or carried out to the borders.
+pub fn finish_subject(
+    matte: &[u8],
+    width: usize,
+    height: usize,
+    grow_by: f64,
+    feather_by: f64,
+    open_edges: f64,
+) -> Vec<u8> {
+    let soft = if feather_by > 0.0 {
+        finish_matte(matte, width, height, 0.0, feather_by, 0.0)
+    } else {
+        matte.to_vec()
+    };
+    if open_edges < 0.0 {
+        return extend_open_edges(&soft, width, height, -open_edges);
+    }
+    let mut out = soft;
+    fade_open_edges(
+        &mut out,
+        width,
+        height,
+        open_edges,
+        grow_by.max(0.0) + feather_by,
+    );
+    out
 }
 
 #[cfg(test)]
@@ -975,6 +1438,72 @@ mod tests {
     }
 
     #[test]
+    fn the_plate_and_edge_refiner_drop_the_wall_and_fill_the_edge_like_the_original() {
+        let (w, h) = (40, 30);
+        let (gray, red) = ([100u8, 100, 100, 255], [0u8, 0, 255, 255]);
+        // A red square on a gray wall, `from`..`to` columns and rows 10..20, and its matte.
+        let frame = |from: usize, to: usize, wall: [u8; 4]| -> (Vec<u8>, Vec<u8>) {
+            let mut picture = Vec::with_capacity(w * h * 4);
+            let mut matte = vec![0u8; w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    let on = (from..to).contains(&x) && (10..20).contains(&y);
+                    picture.extend(if on { red } else { wall });
+                    if on {
+                        matte[y * w + x] = 255;
+                    }
+                }
+            }
+            (picture, matte)
+        };
+        // A still wall seen empty in every pixel makes a plate; a wall that changes does not.
+        let mut yuv = Vec::new();
+        let (mut still, mut moving) = (PlateBuilder::new(w, h), PlateBuilder::new(w, h));
+        for k in 0..4 {
+            let (picture, matte) = frame(k * 10, k * 10 + 10, gray);
+            yuv_from_bgra(&picture, &mut yuv);
+            still.add(&yuv, &matte);
+            let shade = (50 + 30 * k) as u8;
+            let (picture, matte) = frame(k * 10, k * 10 + 10, [shade, shade, shade, 255]);
+            yuv_from_bgra(&picture, &mut yuv);
+            moving.add(&yuv, &matte);
+        }
+        assert!(moving.finish().is_none());
+        let plate = still.finish().expect("a still wall");
+        assert_eq!(plate.known.iter().filter(|k| **k == 1).count(), w * h);
+        // A generous matte (one wall column each side) drops where the plate shows through.
+        let mut refiner = EdgeRefiner::new(w, h, Some(plate));
+        assert_eq!(refiner.band, 4);
+        let (mut picture, _) = frame(10, 20, gray);
+        let (_, mut matte) = frame(9, 21, gray);
+        yuv_from_bgra(&picture, &mut yuv);
+        refiner.refine(&yuv, &mut picture, &mut matte, None);
+        assert_eq!((matte[15 * w + 9], matte[15 * w + 15]), (0, 255));
+        // A lost frame is keyed against the plate in and around its neighbor's matte: a red
+        // column just outside the gate is added, the wall stays out.
+        let (mut picture, _) = frame(10, 22, gray);
+        let (_, gate) = frame(10, 21, gray);
+        let mut own = vec![0u8; w * h];
+        yuv_from_bgra(&picture, &mut yuv);
+        refiner.refine(&yuv, &mut picture, &mut own, Some(&gate));
+        assert_eq!(
+            (own[15 * w + 21], own[15 * w + 15], own[15 * w + 23]),
+            (255, 255, 0)
+        );
+        // Without a plate: a soft edge pixel takes the solid subject's color next to it, and a
+        // stand-in gate is used as it is.
+        let mut plain = EdgeRefiner::new(w, h, None);
+        let (mut picture, mut matte) = frame(10, 20, gray);
+        matte[15 * w + 9] = 128;
+        yuv_from_bgra(&picture, &mut yuv);
+        plain.refine(&yuv, &mut picture, &mut matte, None);
+        assert_eq!(&picture[4 * (15 * w + 9)..4 * (15 * w + 10)], &red);
+        let mut own = vec![0u8; w * h];
+        plain.refine(&yuv, &mut picture, &mut own, Some(&gate));
+        assert!(own == gate);
+    }
+
+    #[test]
     fn a_clip_on_twos_looks_drawn_and_a_moving_or_still_one_does_not() {
         let size = 16;
         let clip = |picture: &dyn Fn(usize) -> u8| -> Vec<u8> {
@@ -1006,9 +1535,11 @@ mod tests {
             out.extend(holder.push(m.clone(), k));
         }
         out.extend(holder.finish());
-        let order: Vec<usize> = out.iter().map(|(_, k)| *k).collect();
+        let order: Vec<usize> = out.iter().map(|(_, k, _)| *k).collect();
         assert_eq!(order, [0, 1, 2, 3, 4]);
         assert!(out[1].0 == found && out[2].0 == found && out[3].0 == other);
+        // A held frame keeps Vision's own matte for the edge refiner; a found one has none.
+        assert!(out[1].2.as_ref() == Some(&none) && out[0].2.is_none());
         assert_eq!(holder.held, 3);
         // A gap longer than HOLD frames is the subject gone: those frames stay empty.
         let mut holder = Holder::new(w, h);
@@ -1019,7 +1550,7 @@ mod tests {
         out.extend(holder.push(found.clone(), 99));
         out.extend(holder.finish());
         assert_eq!(out.len(), HOLD + 5);
-        assert!(out[1..=HOLD + 3].iter().all(|(m, _)| is_empty(m)));
+        assert!(out[1..=HOLD + 3].iter().all(|(m, _, _)| is_empty(m)));
         assert_eq!(holder.held, 0);
     }
 }

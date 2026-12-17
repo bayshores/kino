@@ -24,16 +24,19 @@ use tokio::sync::Mutex;
 
 use crate::AgentService;
 use crate::cutout_matte::{
-    DEFAULT_OPEN_EDGES, HOLD, HOLE_SHARE, Holder, REFINE_RADIUS, Steadier, clean_matte, crispen,
-    finish_matte, is_empty, luma_from_bgra, matte_box, matte_shape, shape_size, soft_counts,
+    DEFAULT_OPEN_EDGES, EdgeRefiner, HOLD, HOLE_SHARE, Holder, PLATE_FRAMES, PLATE_SIDE, Plate,
+    PlateBuilder, REFINE_RADIUS, Steadier, clean_matte, crispen, finish_matte, finish_subject,
+    is_empty, luma_from_bgra, matte_box, matte_shape, refine_edges, shape_size, soft_counts,
+    yuv_from_bgra,
 };
 use crate::cutout_outline::{OUTLINE_POINTS, OUTLINE_STEP, outline_path_data, points_box};
 use crate::reach_ops::Reached;
 use crate::refs::{RefKind, RefResolver};
 use crate::track_op::{cache_key, cutout_helper, file_stamp, library_file, probe_video, prune};
 
-/// Bumped when the cut-out's look changes, so old kept files are not reused.
-const CUTOUT_FORMAT: u32 = 3;
+/// Bumped when the cut-out's look changes, so old kept files are not reused (4: a subject clip's
+/// edge is cleaned against the plate and takes the solid subject's color).
+const CUTOUT_FORMAT: u32 = 4;
 /// Vision is given the picture at most this long on its long side (`ANALYSIS_SIDE`).
 const ANALYSIS_SIDE: f64 = 1920.0;
 /// Every this many frames the subject's box is read for the receipt (`OUTLINE_DEFAULTS.step`).
@@ -677,6 +680,8 @@ struct Job {
     video: bool,
     size: (usize, usize),
     fps: f64,
+    /// About how many frames the clip has (the plate samples every total / 24th).
+    total: usize,
     engine: &'static str,
     output: Output,
     grow: f64,
@@ -1056,8 +1061,143 @@ struct Pick {
     time: f64,
 }
 
+/// The empty background of a still shot for a subject clip's edge refiner (writeSubjectVideo's
+/// step 1): up to 24 frames spread over the clip (every total / 24th), their mattes found and
+/// cleaned as the clip's are (Vision, or a pick's kept objects), both made at most 384 px wide,
+/// then the per-pixel median where no subject is. None when the background moves.
+fn build_plate(job: &Job, picked: Option<&Picked>) -> Result<Option<Plate>, String> {
+    let (w, h) = job.size;
+    let plate_w = w.min(PLATE_SIDE);
+    let plate_h = 2usize.max((h as f64 * plate_w as f64 / w as f64).round() as usize);
+    let every = 1usize.max(job.total / PLATE_FRAMES);
+    let mut decode_cmd = ffmpeg();
+    decode_cmd
+        .arg("-i")
+        .arg(&job.source)
+        .args(["-map", "0:V:0", "-an", "-sn", "-dn", "-vf"])
+        .arg(format!(
+            "fps=fps={}:round=near,select=not(mod(n\\,{every})),scale={w}:{h}:flags=area,format=bgra",
+            job.fps
+        ))
+        .args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"]);
+    let mut decode = decode_cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("FFmpeg did not start: {e}"))?;
+    let decode_err = drain(&mut decode);
+    let mut decoded = decode.stdout.take().ok_or("FFmpeg gave no output.")?;
+    let mut builder = PlateBuilder::new(plate_w, plate_h);
+    let mut yuv = Vec::new();
+    let mut add = |picture: &[u8], matte: &[u8]| {
+        let cleaned = clean_matte(matte, &luma_from_bgra(picture), w, h, job.refine, job.holes);
+        yuv_from_bgra(picture, &mut yuv);
+        let mut small = Vec::with_capacity(plate_w * plate_h * 3);
+        for plane in yuv.chunks(w * h) {
+            small.extend(crate::cutout_outline::shrink(plane, w, h, plate_w, plate_h));
+        }
+        let small_matte = crate::cutout_outline::shrink(&cleaned, w, h, plate_w, plate_h);
+        builder.add(&small, &small_matte);
+    };
+    let mut failure = None;
+    if let Some(picked) = picked {
+        // A pick's kept objects of each sampled frame.
+        let (mut picture, mut unpacked) = (vec![0u8; w * h * 4], Vec::new());
+        let mut index = 0;
+        while index / every < PLATE_FRAMES {
+            match read_frame(&mut decoded, &mut picture) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(e) => {
+                    failure = Some(format!("FFmpeg: {e}"));
+                    break;
+                }
+            }
+            let Some(packed) = picked.frames.get(index) else {
+                break;
+            };
+            crate::cutout_pick::unpack(packed, &mut unpacked);
+            let matte = crate::cutout_pick::keep_labels(
+                &unpacked[..w * h],
+                &unpacked[w * h..],
+                &picked.keeps[index],
+            );
+            add(&picture, &matte);
+            index += every;
+        }
+    } else {
+        let mut helper = vision(job, false)?;
+        let helper_err = drain(&mut helper);
+        let mut to_helper = helper
+            .stdin
+            .take()
+            .ok_or("The kino-cutout helper took no input.")?;
+        let mut from_helper = helper
+            .stdout
+            .take()
+            .ok_or("The kino-cutout helper gave no output.")?;
+        let (send, pictures) = channel::<Vec<u8>>();
+        let writer = std::thread::spawn(move || {
+            let mut buf = vec![0u8; w * h * 4];
+            let mut sent = 0;
+            while sent < PLATE_FRAMES {
+                let Ok(true) = read_frame(&mut decoded, &mut buf) else {
+                    break;
+                };
+                if send.send(buf.clone()).is_err() || to_helper.write_all(&buf).is_err() {
+                    break;
+                }
+                sent += 1;
+            }
+        });
+        let mut matte = vec![0u8; w * h];
+        loop {
+            match read_frame(&mut from_helper, &mut matte) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(e) => {
+                    failure = Some(format!("kino-cutout: {e}"));
+                    break;
+                }
+            }
+            let Ok(picture) = pictures.recv() else {
+                failure = Some("kino-cutout gave more mattes than frames.".into());
+                break;
+            };
+            add(&picture, &matte);
+        }
+        drop(pictures);
+        drop(from_helper);
+        if failure.is_some() {
+            let _ = helper.kill();
+        }
+        let _ = writer.join();
+        let status = helper.wait().map_err(|e| e.to_string())?;
+        let said = helper_err.join().unwrap_or_default();
+        if failure.is_none() && !status.success() {
+            failure = Some(format!("kino-cutout failed: {}", tail(&said)));
+        }
+    }
+    // The sampled frames past the 24th are not read (the plate keeps 24): the decoder stops here.
+    let _ = decode.kill();
+    let _ = decode.wait();
+    let _ = decode_err.join();
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    Ok(builder.finish())
+}
+
 fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     let (w, h) = job.size;
+    // A subject clip's edge is cleaned against the empty background of a still shot.
+    let plate = if job.video && job.output == Output::Subject {
+        build_plate(job, picked)?
+    } else {
+        None
+    };
+    let mut refiner =
+        (job.video && job.output == Output::Subject).then(|| EdgeRefiner::new(w, h, plate));
     let mut decode = decoder(job)?;
     let decode_err = drain(&mut decode);
     // A pick's second pass reads its kept mattes instead of asking Vision again.
@@ -1157,7 +1297,12 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     };
     let mut frame_out = Vec::with_capacity(w * h * 4);
     let mut emitted = 0usize;
-    let mut emit = |matte: Vec<u8>, picture: Vec<u8>, made: &mut Made| -> Result<(), String> {
+    let mut yuv = Vec::new();
+    let mut emit = |matte: Vec<u8>,
+                    mut picture: Vec<u8>,
+                    own: Option<Vec<u8>>,
+                    made: &mut Made|
+     -> Result<(), String> {
         if job.output == Output::Outline {
             return Ok(());
         }
@@ -1170,11 +1315,39 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
             made.boxes.push((emitted, found, shape));
         }
         emitted += 1;
-        let mut matte = matte;
-        if job.crisp {
-            crispen(&mut matte);
-        }
-        let finished = finish_matte(&matte, w, h, job.grow, job.feather, job.open_edges);
+        let finished = match refiner.as_mut() {
+            // A subject clip (writeSubjectVideo): grown, its edge cleaned (a held frame's own
+            // matte keyed in and around its neighbor's when there is a plate), smoothed against
+            // the picture when there is a plate, then made crisp, feathered and its open edges
+            // finished.
+            Some(refiner) => {
+                let grown = |m: &[u8]| finish_matte(m, w, h, job.grow, 0.0, 0.0);
+                let mut matte = grown(&matte);
+                yuv_from_bgra(&picture, &mut yuv);
+                match own.filter(|_| refiner.has_plate()) {
+                    Some(own) => {
+                        let mut own = grown(&own);
+                        refiner.refine(&yuv, &mut picture, &mut own, Some(&matte));
+                        matte = own;
+                    }
+                    None => refiner.refine(&yuv, &mut picture, &mut matte, None),
+                }
+                if job.refine > 0.0 && refiner.has_plate() {
+                    matte = refine_edges(&matte, &luma_from_bgra(&picture), w, h, job.refine);
+                }
+                if job.crisp {
+                    crispen(&mut matte);
+                }
+                finish_subject(&matte, w, h, job.grow, job.feather, job.open_edges)
+            }
+            None => {
+                let mut matte = matte;
+                if job.crisp {
+                    crispen(&mut matte);
+                }
+                finish_matte(&matte, w, h, job.grow, job.feather, job.open_edges)
+            }
+        };
         frame_out.clear();
         match job.output {
             Output::Matte => frame_out.extend(
@@ -1254,8 +1427,8 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         let cleaned = clean_matte(&matte, &guide, w, h, job.refine, job.holes);
         for (m, p) in steadier.push(cleaned, picture) {
             account(&m, &mut made);
-            for (m, p) in holder.push(m, p) {
-                if let Err(e) = emit(m, p, &mut made) {
+            for (m, p, own) in holder.push(m, p) {
+                if let Err(e) = emit(m, p, own, &mut made) {
                     failure.get_or_insert(e);
                 }
             }
@@ -1264,14 +1437,14 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     if failure.is_none() {
         for (m, p) in steadier.finish() {
             account(&m, &mut made);
-            for (m, p) in holder.push(m, p) {
-                if let Err(e) = emit(m, p, &mut made) {
+            for (m, p, own) in holder.push(m, p) {
+                if let Err(e) = emit(m, p, own, &mut made) {
                     failure.get_or_insert(e);
                 }
             }
         }
-        for (m, p) in holder.finish() {
-            if let Err(e) = emit(m, p, &mut made) {
+        for (m, p, own) in holder.finish() {
+            if let Err(e) = emit(m, p, own, &mut made) {
                 failure.get_or_insert(e);
             }
         }
@@ -1886,6 +2059,7 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
                         video,
                         size,
                         fps: job_fps,
+                        total,
                         engine,
                         output,
                         grow: px("grow"),
@@ -2375,6 +2549,11 @@ fn roughly(seconds: f64) -> String {
     } else {
         format!("about {} minutes", (seconds / 60.0).round())
     }
+}
+
+/// Whether a cut_out's answer is still_running's (`CUTOUT_RUNNING`): the edit puts it off.
+pub(crate) fn still_being_made(message: &str) -> bool {
+    message.starts_with("the cut-out of \"") && message.contains("\" is still being made (")
 }
 
 /// The answer while the cut-out is still being made (nothing was changed; it goes on).

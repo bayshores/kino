@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native cut_out cleans a subject clip's edge against the background plate and fills it with the subject's color, and a cut-out still being made no longer refuses the whole edit: the other ops are saved and the receipt's `deferred` names what to send again.
 - Native isolate_voice keeps its stems (at most 100 folders and 2 GB, least recently used deleted first) so a repeat answers at once; native cut_out picks the engine for `behind` from the clip's people scan, replaces another engine's cut-out in place, and answers after 50 s that a long cut-out is still being made.
 - Native cut_out gives the copy `subjectShapes` (how much of the frame the subject covers and how straight its outline is, over time) and says where Play shows frames without the subject and where a move on it fits; a native render fits its loudness gain with trials as the original does, and check's mix and cue lines say when "auto" was fitted.
 - Native look versus pairs its rows by kind of shot (opening, loudest change, ending, board pins first), says which board shots and pins it left out, adds hero fill and contrast gaps on matched rows and the softness and accent lines.

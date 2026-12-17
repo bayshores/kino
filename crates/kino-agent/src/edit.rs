@@ -377,6 +377,129 @@ pub(crate) struct AppliedOps {
     pub borrowed_refs: Vec<String>,
     /// The last compose {footage} of the list: the scene the edit finishes, and its plan in words.
     pub footage: Option<crate::footage_compose::FootageWork>,
+    /// cut_outs still being made when the other ops were applied: [the cut_out's number, then the
+    /// numbers of the ops that use what it makes] and the cut-out's answer.
+    pub deferred: Vec<(Vec<usize>, String)>,
+}
+
+/// The IDs a translated op makes, so the ops that use them wait with it (`createdIds`).
+fn created_ids(op: &Value) -> Vec<String> {
+    let kind = op.get("type").and_then(Value::as_str).unwrap_or("");
+    let mut ids: Vec<Option<&Value>> = Vec::new();
+    if ["add_layer", "add_scene", "insert_component", "add_sequence"].contains(&kind) {
+        ids.push(op.pointer("/properties/id"));
+    }
+    if kind == "add_animation" {
+        ids.push(op.get("id").or_else(|| op.pointer("/animation/id")));
+    }
+    if ["group_layers", "create_mask", "trace_image"].contains(&kind) {
+        ids.push(op.get("groupId"));
+    }
+    if kind == "create_component_from_layers" {
+        ids.extend([op.get("componentSceneId"), op.get("instanceId")]);
+    }
+    if kind == "isolate_voice" {
+        ids.push(op.get("backgroundId"));
+    }
+    if kind == "cut_out" {
+        ids.push(op.get("cutoutId"));
+    }
+    for copy in op
+        .get("copies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        for chosen in copy.as_object().into_iter().flat_map(|c| c.values()) {
+            ids.push(chosen.get("id"));
+        }
+    }
+    ids.into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// The IDs a translated op refers to (`referencedIds`).
+fn referenced_ids(op: &Value) -> Vec<&str> {
+    let kind = op.get("type").and_then(Value::as_str).unwrap_or("");
+    let mut ids: Vec<Option<&Value>> = vec![
+        op.get("sceneId"),
+        op.get("animationId"),
+        op.pointer("/properties/parentId"),
+    ];
+    for field in [
+        "layerId",
+        "referenceId",
+        "parentId",
+        "maskLayerId",
+        "speechId",
+        "toId",
+        "duckId",
+    ] {
+        ids.push(op.get(field));
+    }
+    if kind != "create_component_from_layers" {
+        ids.push(op.get("componentSceneId"));
+    }
+    let lists = match kind {
+        "add_sequence" => vec!["scenes", "layerIds", "animationIds", "items"],
+        "duck_audio" => vec!["under", "layerIds", "animationIds", "items"],
+        _ => vec!["layerIds", "animationIds", "items"],
+    };
+    for list in lists {
+        for entry in op.get(list).and_then(Value::as_array).into_iter().flatten() {
+            if entry.is_string() {
+                ids.push(Some(entry));
+            } else {
+                ids.extend([entry.get("layerId"), entry.get("animationId")]);
+            }
+        }
+    }
+    ids.into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+/// A cut_out put off while its cut-out is still being made: its number, the answer, and the
+/// numbers of the ops that use what it makes.
+struct Waiting {
+    number: usize,
+    message: String,
+    with: std::collections::BTreeSet<usize>,
+}
+
+/// The receipt's `deferred` (`deferredReceipt`): each cut_out put off and why, and every op
+/// number to send again, ascending.
+pub(crate) fn deferred_receipt(deferred: &[(Vec<usize>, String)]) -> (Vec<Value>, Vec<usize>) {
+    let shown = deferred
+        .iter()
+        .map(|(ops, message)| {
+            let head = message.split(';').next().unwrap_or(message);
+            let later = message
+                .split_once("Send the same edit again")
+                .and_then(|(_, rest)| rest.split_once(':'))
+                .filter(|(when, _)| when.starts_with(" in "))
+                .map_or(" in a minute", |(when, _)| when);
+            let (were, them) = if ops.len() == 1 {
+                ("This op was", "it")
+            } else {
+                ("These ops were", "them")
+            };
+            json!({
+                "ops": ops,
+                "why": format!("{head}. {were} not applied (the other ops of the edit were saved). Send {them} again{later}: the finished cut-out is kept, so it then answers at once."),
+            })
+        })
+        .collect();
+    let mut indexes: Vec<usize> = deferred.iter().flat_map(|(ops, _)| ops.clone()).collect();
+    indexes.sort_unstable();
+    indexes.dedup();
+    (shown, indexes)
 }
 
 /// Why one op of a list could not be applied: its number as the agent counted it, its type, the
@@ -421,10 +544,25 @@ pub(crate) async fn apply_agent_ops(
         message,
     };
 
+    // A cut_out still being made is put off, not refused: the edit's other ops apply, and the
+    // receipt's `deferred` names the cut_out and the ops that use what it makes. Only an edit
+    // with nothing else to apply is refused.
+    let mut waiting: Vec<Waiting> = Vec::new();
+    let mut waiting_ids: std::collections::HashMap<String, usize> = Default::default();
     for (idx, op) in operations.iter().enumerate() {
         let op_type = op.get("type").and_then(Value::as_str).unwrap_or("");
         // The number the agent used for this op, from 0, as a `fix` key counts them.
         let number = sources.get(idx).copied().unwrap_or(idx);
+        let pending = referenced_ids(op)
+            .into_iter()
+            .find_map(|id| waiting_ids.get(id).copied());
+        if let Some(wait) = pending {
+            waiting[wait].with.insert(number);
+            for id in created_ids(op) {
+                waiting_ids.insert(id, wait);
+            }
+            continue;
+        }
         if is_doc_op(op_type) || is_scene_op(op_type) {
             if op_type != "pick_variant" && font_registry.is_none() {
                 let mut fonts = svc.base_fonts();
@@ -554,6 +692,22 @@ pub(crate) async fn apply_agent_ops(
                     block_notes.extend(reached.notes);
                     working_doc = reached.document;
                     engine_ops_applied.push(op.clone());
+                }
+                // A cut-out a move asked for on its own is never put off.
+                Err(message)
+                    if op_type == "cut_out"
+                        && crate::cutout_op::still_being_made(&message)
+                        && op.get("optional") != Some(&json!(true))
+                        && op.get("forMove").is_none_or(Value::is_null) =>
+                {
+                    for id in created_ids(op) {
+                        waiting_ids.insert(id, waiting.len());
+                    }
+                    waiting.push(Waiting {
+                        number,
+                        message,
+                        with: Default::default(),
+                    });
                 }
                 Err(message) => return Err(refuse("op_failed", number, op_type, message)),
             }
@@ -695,6 +849,28 @@ pub(crate) async fn apply_agent_ops(
             }
         }
     }
+    // Nothing else to apply: refused as before, with the cut-out's answer.
+    let put: std::collections::BTreeSet<usize> = waiting
+        .iter()
+        .flat_map(|wait| std::iter::once(wait.number).chain(wait.with.iter().copied()))
+        .collect();
+    if let Some(first) = waiting.first()
+        && (0..operations.len()).all(|idx| put.contains(&sources.get(idx).copied().unwrap_or(idx)))
+    {
+        return Err(refuse(
+            "op_failed",
+            first.number,
+            "cut_out",
+            first.message.clone(),
+        ));
+    }
+    let deferred = waiting
+        .into_iter()
+        .map(|wait| {
+            let ops = std::iter::once(wait.number).chain(wait.with).collect();
+            (ops, wait.message)
+        })
+        .collect();
     // Characters no face here draws, in text this edit set, fetch a public fallback face
     // (`ensureFallbackFonts`). The fonts are read for it only when that text goes past ASCII.
     let references = crate::glyph_fallback::changed_references(doc, &working_doc);
@@ -716,6 +892,7 @@ pub(crate) async fn apply_agent_ops(
         reports: all_reports,
         borrowed_refs,
         footage,
+        deferred,
     })
 }
 
@@ -920,7 +1097,17 @@ pub async fn handle_edit(
         reports: all_reports,
         borrowed_refs,
         footage,
+        deferred,
     } = applied;
+    // cut_outs put off: why, and the call that sends them and the ops that use them again.
+    let (deferred_shown, deferred_ops) = deferred_receipt(&deferred);
+    let deferred_call = (!deferred_ops.is_empty()).then(|| {
+        let ops: Vec<&Value> = deferred_ops
+            .iter()
+            .filter_map(|index| raw_ops.get(*index))
+            .collect();
+        format!("edit {}", json!({ "ops": ops }))
+    });
 
     block_notes.extend(translated.notes.iter().cloned());
     // A face this edit named that is not loaded: the face drawn now and the one call that loads
@@ -1210,10 +1397,19 @@ pub async fn handle_edit(
         }
         summary_parts.push(said);
     }
-    let next_call = finished["next"]
-        .as_str()
-        .unwrap_or("check {} or look {mode:\"sheet\"}")
-        .to_string();
+    for shown in &deferred_shown {
+        summary_parts.push(format!(
+            "deferred {}: {}",
+            shown["ops"],
+            shown["why"].as_str().unwrap_or("")
+        ));
+    }
+    let next_call = deferred_call.unwrap_or_else(|| {
+        finished["next"]
+            .as_str()
+            .unwrap_or("check {} or look {mode:\"sheet\"}")
+            .to_string()
+    });
     let mut data = json!({
         "project": project_id,
         "beforeRev": entry.revision,
@@ -1234,6 +1430,9 @@ pub async fn handle_edit(
     }
     if !finished.is_null() {
         data["finished"] = finished;
+    }
+    if !deferred_shown.is_empty() {
+        data["deferred"] = json!(deferred_shown);
     }
 
     Ok(ToolResponse::ok(data, summary_parts.join(" | ")).with_next(next_call))
