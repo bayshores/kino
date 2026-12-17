@@ -17,6 +17,9 @@ pub const KIT_OP_TYPES: &[&str] = &[
     "split_image",
     "frame",
     "mark_subject",
+    "lift_dark",
+    "deblock_upscaled",
+    "match_references",
 ];
 
 /// `engine/sources.js SOURCE_LIMITS`.
@@ -40,7 +43,7 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         "split_image" => {
             "split_image {layer, boxes:[{name, rect:[x, y, w, h]}]}: cuts a picture layer (a screenshot, a still of a screen recording) into pieces in place, real pixels: each piece <layer>-<name> is a clipping group (rect in % of the picture's box) holding the whole picture, so nothing moves until a piece is animated."
         }
-        _ => return None,
+        other => return crate::shot_fix_ops::help(other),
     })
 }
 

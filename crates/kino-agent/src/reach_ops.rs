@@ -494,6 +494,9 @@ pub async fn apply(
         "trace_image" => crate::trace_op::apply(&svc.media().media_path(""), doc, op).await,
         "frame" => crate::frame_op::apply(svc, doc, op, fonts).await,
         "mark_subject" => crate::subject_op::apply(doc, op),
+        t if crate::shot_fix_ops::help(t).is_some() => {
+            crate::shot_fix_ops::apply(svc, doc, op, fonts).await
+        }
         kit if crate::kit_ops::KIT_OP_TYPES.contains(&kit) => crate::kit_ops::apply(svc, doc, op),
         t if crate::timeline_ops::TIMELINE_OP_TYPES.contains(&t) => {
             crate::timeline_ops::apply(svc, doc, op, fonts).await
