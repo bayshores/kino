@@ -1232,6 +1232,53 @@ fn obj_layer_names(obj: &Map<String, Value>) -> Vec<String> {
         .collect()
 }
 
+/// The speech ops' short fields (`translate.mjs` applyAliases): place_broll {clips:{layer: words}}
+/// becomes layerIds and about; add_captions and place_broll {speech} and add_captions {song}
+/// become speechId; keep_line {duck} becomes duckId ("none" or false: duckNone); sync_clips {to}
+/// becomes toId (duck_audio's `to` is a volume).
+fn speech_aliases(op_type: &str, obj: &mut Map<String, Value>) {
+    if op_type == "place_broll"
+        && !obj.contains_key("layerIds")
+        && let Some(Value::Object(clips)) = obj.get("clips").cloned()
+    {
+        obj.remove("clips");
+        obj.insert(
+            "layerIds".into(),
+            Value::Array(clips.keys().cloned().map(Value::String).collect()),
+        );
+        obj.insert(
+            "about".into(),
+            Value::Array(clips.values().cloned().collect()),
+        );
+    }
+    let mut rename = |short: &str, full: &str| {
+        if !obj.contains_key(full)
+            && let Some(value) = obj.remove(short)
+        {
+            obj.insert(full.into(), value);
+        }
+    };
+    if matches!(op_type, "add_captions" | "place_broll") {
+        rename("speech", "speechId");
+    }
+    if op_type == "add_captions" {
+        rename("song", "speechId");
+    }
+    if op_type == "sync_clips" {
+        rename("to", "toId");
+    }
+    if op_type == "keep_line"
+        && !obj.contains_key("duckId")
+        && let Some(duck) = obj.remove("duck")
+    {
+        if duck == Value::Bool(false) || duck.as_str() == Some("none") {
+            obj.insert("duckNone".into(), Value::Bool(true));
+        } else {
+            obj.insert("duckId".into(), duck);
+        }
+    }
+}
+
 /// Translate a list of ergonomic agent operations into canonical `kino_ops` (and block) operations.
 #[allow(clippy::result_large_err)]
 pub fn translate_operations(
@@ -1340,6 +1387,7 @@ pub fn translate_operations(
                     obj.insert(full.to_string(), val);
                 }
             }
+            speech_aliases(&op_type, &mut obj);
             if op_type != "add_animation"
                 && obj.get("animation").is_some_and(Value::is_string)
                 && !obj.contains_key("animationId")
@@ -1578,7 +1626,47 @@ pub fn translate_operations(
 
             // Resolve layer references first (so we can infer `sceneId` from the layer when omitted).
             let mut inferred_scene: Option<String> = None;
-            for field in ["layerId", "referenceId", "parentId", "maskLayerId"] {
+            if op_type == "duck_audio"
+                && let Some(one) = obj.get("under").filter(|v| v.is_string()).cloned()
+            {
+                obj.insert("under".into(), Value::Array(vec![one]));
+            }
+            if op_type == "duck_audio"
+                && let Some(under) = obj.get("under").and_then(Value::as_array).cloned()
+            {
+                let mut ids = Vec::with_capacity(under.len());
+                for entry in under {
+                    match entry.as_str() {
+                        Some(raw) => {
+                            let id = resolver.resolve(raw, RefKind::Layer).map_err(|e| {
+                                TranslationError {
+                                    index: raw_idx,
+                                    op_type: Some(op_type.clone()),
+                                    message: e.message,
+                                    fix_hint: Some(
+                                        "Run `inspect` or `status` to see layer short codes (L1, L2)."
+                                            .to_string(),
+                                    ),
+                                    suggestions: e.suggestions,
+                                    example: None,
+                                }
+                            })?;
+                            ids.push(Value::String(id));
+                        }
+                        None => ids.push(entry),
+                    }
+                }
+                obj.insert("under".into(), Value::Array(ids));
+            }
+            for field in [
+                "layerId",
+                "referenceId",
+                "parentId",
+                "maskLayerId",
+                "speechId",
+                "toId",
+                "duckId",
+            ] {
                 if let Some(raw_ref) = obj.get(field).and_then(Value::as_str).map(String::from) {
                     let resolved = resolver.resolve(&raw_ref, RefKind::Layer).map_err(|e| {
                         TranslationError {

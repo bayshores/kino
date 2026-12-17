@@ -51,6 +51,7 @@ mod scene_ops;
 pub mod service;
 pub mod setup;
 mod shot_fix_ops;
+mod speech_measure;
 mod stabilize_op;
 pub mod stage_media;
 pub mod status;
@@ -60,6 +61,7 @@ mod timeline_ops;
 mod times;
 pub mod trace_op;
 mod track_op;
+mod transcripts;
 pub mod translate;
 pub mod tries;
 pub mod types;
@@ -1454,6 +1456,173 @@ mod tests {
         assert_eq!(
             (song["version"].clone(), song["vocals"].clone()),
             (json!(7), json!("none"))
+        );
+    }
+
+    #[tokio::test]
+    async fn speech_ops_read_the_kept_transcript_levels_and_sync_curves() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("speech-ops");
+        let svc = ws.service();
+        // Four seconds of clicks; the words are a transcript kept beside the file, as whisper
+        // would have kept it.
+        let rate = 16_000u32;
+        let mut left = vec![0.0f32; rate as usize * 4];
+        for beat in 0..7 {
+            let at = (beat as f64 * 0.55 * f64::from(rate)) as usize;
+            for (i, sample) in left.iter_mut().skip(at).take(300).enumerate() {
+                *sample = 0.8 * (1.0 - i as f32 / 300.0) * if i % 2 == 0 { 1.0 } else { -1.0 };
+            }
+        }
+        let audio = kino_audio::StereoAudio::new(left.clone(), left, rate, rate, 2);
+        let id = "0123abcd-0000-4000-8000-00000000c12c.wav";
+        let wav = svc.media().media_path(id);
+        std::fs::create_dir_all(wav.parent().expect("media dir")).expect("media dir");
+        kino_audio::write_wav_file(&wav, &audio, kino_audio::WavSampleFormat::Pcm16).expect("wav");
+        let model = crate::transcripts::current_model_name();
+        let words = json!({ "version": 2, "model": model, "duration": 4.0, "tail": 4.0, "words": [
+            { "text": "Hello", "start": 0.2, "end": 0.6, "p": 0.95 },
+            { "text": "um", "start": 0.8, "end": 1.0, "p": 0.9 },
+            { "text": "world.", "start": 1.2, "end": 1.7, "p": 0.95 },
+        ] });
+        crate::audio_measure::keep(&wav, &format!(".words-{model}"), &words);
+        let pid = create_sample_project(&svc, "Speech").await;
+        let src = format!("/api/media/{id}");
+        // add_captions {speech} reads the kept words; keep_line {line} finds the line in them;
+        // cut_speech cuts word 1 ("um").
+        let edited = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "add_layer", "layerType": "audio", "name": "Voice", "properties": { "src": src } },
+                { "op": "add_layer", "layerType": "audio", "name": "Take", "properties": { "src": src } },
+                { "op": "add_captions", "speech": "Voice" },
+                { "op": "keep_line", "layer": "Voice", "line": "hello" },
+                { "op": "cut_speech", "layer": "Voice", "words": [1] },
+            ] }),
+        ))
+        .await;
+        assert!(edited.ok, "{}", edited.text);
+        let reports = edited.data["reports"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let kept_line = reports
+            .iter()
+            .find(|r| r["operationType"] == json!("keep_line"))
+            .expect("keep_line receipt");
+        assert_eq!(kept_line["report"]["line"], json!("Hello"), "{kept_line}");
+        let doc = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .unwrap()
+            .unwrap()
+            .document;
+        let texts: Vec<&str> = doc.scenes[0]
+            .layers
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect();
+        assert!(texts.iter().any(|t| t.contains("Hello")), "{texts:?}");
+        // duck_audio dips Take under the voice's kept words, by each sound's measured loudness,
+        // kept as <file>.lufs.
+        let ducked = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "duck_audio", "layer": "Take", "under": "Voice" }] }),
+        ))
+        .await;
+        assert!(ducked.ok, "{}", ducked.text);
+        let lufs: Value = serde_json::from_slice(
+            &std::fs::read(format!("{}.lufs", wav.display())).expect("lufs"),
+        )
+        .unwrap();
+        assert_eq!(
+            (lufs["version"].clone(), lufs["step"].clone()),
+            (json!(1), json!(0.1))
+        );
+        // sync_clips matches the two clips' sound curves, kept as <file>.sync. Even clicks look
+        // alike at every beat, so the engine finds 0 s but is not sure enough to move the clip.
+        let synced = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "sync_clips", "layer": "Take", "to": "Voice" }] }),
+        ))
+        .await;
+        assert!(
+            synced
+                .text
+                .contains("0 s of \\\"Take\\\" = 0 s of \\\"Voice\\\"")
+                || synced.text.contains("0 s of \"Take\" = 0 s of \"Voice\""),
+            "{}",
+            synced.text
+        );
+        assert!(std::path::Path::new(&format!("{}.sync", wav.display())).is_file());
+    }
+
+    #[tokio::test]
+    async fn board_shots_keep_their_clip_sound_with_keep_line() {
+        let ws = TempWorkspace::new("board-keep");
+        let svc = ws.service();
+        // A five-second clip with sound (made by ffmpeg, nothing plays); skipped without ffmpeg.
+        let clip = ws.dir.join("talk.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x406080:s=160x90:d=5",
+            ])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=300:duration=5:sample_rate=48000",
+            ])
+            .args(["-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
+            .arg(&clip)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            println!("skipped: ffmpeg is not on this computer");
+            return;
+        }
+        let pid = create_sample_project(&svc, "Board keep").await;
+        let caller = CallerContext::for_channel("test");
+        let imported = Box::pin(svc.call(
+            ToolVerb::Project,
+            json!({ "action": "import", "file": clip, "project": pid }),
+            caller,
+        ))
+        .await
+        .expect("import");
+        let name = imported.data["media"]["name"].as_str().expect("name");
+        let src = imported.data["media"]["src"].as_str().expect("src");
+        // The clip's sound is also the music, so the board covers its 5 s; shot 1 keeps 0.5 to
+        // 1.5 s of its own sound.
+        let shot = json!({ "cue": 0, "dur": 5, "pacing": "free", "media": name,
+            "in": 0, "crop": "whole", "subject": "none", "follow": "steady",
+            "sound": { "keep": [0.5, 1.5] }, "text": "none", "why": "the clip's own words" });
+        let boarded = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "add_layer", "layerType": "audio", "name": "Song", "properties": { "src": src } },
+                { "op": "board", "music": "Song", "shots": [shot] },
+            ] }),
+        ))
+        .await;
+        assert!(boarded.ok, "{}", boarded.text);
+        let built = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "compose", "from": "board" }] }),
+        ))
+        .await;
+        assert!(
+            built.text.contains(
+                "board: 1 shot keeps the clip's own sound (1 s, keep_line, subtitle off)"
+            ),
+            "{}",
+            built.text
         );
     }
 

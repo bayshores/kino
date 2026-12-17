@@ -693,6 +693,26 @@ pub async fn handle_edit(
                         return Ok(refusal(&retry_code, "op_failed", number, op_type, &message));
                     }
                 }
+            } else if crate::speech_measure::needs_measuring(op) {
+                // The speech and mix ops: the voice's transcript, levels, beats, shots or match.
+                match Box::pin(crate::speech_measure::prepare(
+                    svc,
+                    &working_doc,
+                    op,
+                    state.brief.as_ref(),
+                ))
+                .await
+                {
+                    Ok(prepared) => {
+                        measured = prepared;
+                        &measured
+                    }
+                    Err(message) => {
+                        let retry_code =
+                            cache_refused_edit(svc, &project_id, effective_input).await;
+                        return Ok(refusal(&retry_code, "op_failed", number, op_type, &message));
+                    }
+                }
             } else {
                 op
             };

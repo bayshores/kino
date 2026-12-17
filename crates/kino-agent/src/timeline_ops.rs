@@ -464,7 +464,7 @@ fn sidecar(path: &Path, suffix: &str) -> Option<Value> {
 /// The file's saved `.beats` when the file is a song (`service-edit-ops.mjs isMusicFile`): not a
 /// sound effect, and a steady beat (a tempo kino is sure of) or a found song (a music or YouTube
 /// song search result measured as a song). The media record (`<file>.json`) is read once.
-fn music_beats(path: &Path) -> Option<Value> {
+pub(crate) fn music_beats(path: &Path) -> Option<Value> {
     let credit = sidecar(path, ".json")
         .and_then(|record| record["credit"]["id"].as_str().map(str::to_string))
         .unwrap_or_default();

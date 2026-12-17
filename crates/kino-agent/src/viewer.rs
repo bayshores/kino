@@ -327,9 +327,76 @@ pub(crate) fn write_packet(
     Ok((files, text_file))
 }
 
-/// heard.txt: what a first-time viewer hears and when. The app has no speech transcripts, so
-/// words are not listed; each sound's stretch and the jumps in its recording are.
-pub(crate) fn heard_text(scene: &Scene, sheets: usize) -> String {
+/// A pause this long (seconds) or longer starts a new heard line (`viewer.mjs` LINE_GAP).
+const LINE_GAP: f64 = 0.7;
+
+/// heard.txt's word lines (`heardLines`, `heardText`): each voice's words grouped by pauses, as
+/// `  start-end s  [voice] text`, then each voice with no transcript and why.
+fn heard_lines(voices: &[crate::transcripts::VoiceWords]) -> Vec<String> {
+    let time = |value: f64| format!("{value:>5.1}");
+    let mut words: Vec<(&str, f64, f64, &str)> = voices
+        .iter()
+        .filter_map(|(voice, heard)| Some((voice, heard.as_ref().ok()?)))
+        .flat_map(|(voice, list)| {
+            list.iter()
+                .map(move |(start, end, text)| (voice.as_str(), *start, *end, text.as_str()))
+        })
+        .collect();
+    words.sort_by(|a, b| a.1.total_cmp(&b.1));
+    struct Line<'a> {
+        voice: &'a str,
+        start: f64,
+        end: f64,
+        words: Vec<&'a str>,
+    }
+    let mut lines: Vec<Line> = Vec::new();
+    let mut open: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (voice, start, end, text) in words {
+        if let Some(&index) = open.get(voice)
+            && start - lines[index].end <= LINE_GAP
+        {
+            lines[index].words.push(text);
+            lines[index].end = lines[index].end.max(end);
+            continue;
+        }
+        open.insert(voice, lines.len());
+        lines.push(Line {
+            voice,
+            start,
+            end,
+            words: vec![text],
+        });
+    }
+    let tight = regex_lite::Regex::new(r"\s+([,.?!\u{2026}])").expect("punctuation pattern");
+    let mut out: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            let text = tight.replace_all(&line.words.join(" "), "$1").into_owned();
+            format!(
+                "  {}-{}s  [{}] {text}",
+                time(line.start),
+                time(line.end),
+                line.voice
+            )
+        })
+        .collect();
+    for (voice, heard) in voices {
+        if let Err(why) = heard {
+            out.push(format!(
+                "  [{voice}] speaks, but there is no transcript ({why})"
+            ));
+        }
+    }
+    out
+}
+
+/// heard.txt: what a first-time viewer hears and when: each voice's words (from its transcript,
+/// `voices`), each sound's stretch and the jumps in its recording.
+pub(crate) fn heard_text(
+    scene: &Scene,
+    sheets: usize,
+    voices: &[crate::transcripts::VoiceWords],
+) -> String {
     let time = |value: f64| format!("{value:>5.1}");
     let mut out = vec![format!(
         "Video length {} s. Frames every {VIEWER_STEP} s on {sheets} sheets, {VIEWER_PER_SHEET} to a sheet, left to right, top to bottom, each labeled with its time.",
@@ -364,11 +431,16 @@ pub(crate) fn heard_text(scene: &Scene, sheets: usize) -> String {
         })
         .collect();
     sections.sort_by(|a, b| a.start.total_cmp(&b.start));
-    out.push(if sections.is_empty() {
-        "No words are heard.".to_string()
+    let words = heard_lines(voices);
+    let said = voices
+        .iter()
+        .any(|(_, heard)| heard.as_ref().is_ok_and(|w| !w.is_empty()));
+    out.push(if said {
+        "What is heard (lines not shown as captions are a machine transcript, so a few words may be misheard):".to_string()
     } else {
-        "Words are not listed: speech transcripts are not in this app yet.".to_string()
+        "No words are heard.".to_string()
     });
+    out.extend(words);
     out.push(
         if sections.is_empty() {
             "No sound."
@@ -1143,6 +1215,18 @@ pub(crate) async fn look_viewer(look: PacketLook<'_>) -> Result<ToolResponse, Ag
     let spine = spine_of(&style);
     let folder = packet_dir(svc, project_id, &format!("viewer-{}-r{rev}", scene.id));
     let media = StageMedia::new(svc.media());
+    // Each voice's words, from its transcript (made when missing), before the frames are drawn.
+    let brief = state.brief.as_ref();
+    let voices = Box::pin(crate::transcripts::scene_voices(svc, &doc, brief, &scene)).await;
+    let bar_voices = match bar.as_ref() {
+        Some(bar) => {
+            Box::pin(crate::transcripts::scene_voices(
+                svc, &bar.doc, brief, &bar.scene,
+            ))
+            .await
+        }
+        None => Vec::new(),
+    };
     let (pngs, heard, bar_name) = {
         let scene = scene.clone();
         let times = times.clone();
@@ -1157,7 +1241,7 @@ pub(crate) async fn look_viewer(look: PacketLook<'_>) -> Result<ToolResponse, Ag
                 VIEWER_PER_SHEET,
                 3,
             )?;
-            let mut heard = heard_text(&scene, pngs.len());
+            let mut heard = heard_text(&scene, pngs.len(), &voices);
             let mut bar_name = None;
             if let (Some(bar), Some(side)) = (bar, bar_side) {
                 let bar_times: Vec<f64> = times
@@ -1176,7 +1260,7 @@ pub(crate) async fn look_viewer(look: PacketLook<'_>) -> Result<ToolResponse, Ag
                     VIEWER_PER_SHEET,
                     3,
                 )?;
-                let bar_heard = heard_text(&bar.scene, theirs.len());
+                let bar_heard = heard_text(&bar.scene, theirs.len(), &bar_voices);
                 let ours = std::mem::take(&mut pngs);
                 if side == "A" {
                     pngs = theirs.into_iter().chain(ours).collect();
@@ -1495,6 +1579,39 @@ pub(crate) async fn notes_verdict(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heard_lines_group_words_by_voice_and_pause() {
+        let words = |list: &[(f64, f64, &str)]| {
+            Ok(list
+                .iter()
+                .map(|(a, b, t)| (*a, *b, t.to_string()))
+                .collect())
+        };
+        let voices = vec![
+            (
+                "Host".to_string(),
+                words(&[
+                    (0.2, 0.5, "Hi"),
+                    (0.6, 0.9, ","),
+                    (1.0, 1.4, "there"),
+                    (3.0, 3.5, "Bye"),
+                ]),
+            ),
+            (
+                "Guest".to_string(),
+                Err("whisper-cli was not found".to_string()),
+            ),
+        ];
+        assert_eq!(
+            heard_lines(&voices),
+            vec![
+                "    0.2-  1.4s  [Host] Hi, there",
+                "    3.0-  3.5s  [Host] Bye",
+                "  [Guest] speaks, but there is no transcript (whisper-cli was not found)",
+            ]
+        );
+    }
 
     #[test]
     fn a_viewer_report_reads_its_machine_lines_and_misses() {

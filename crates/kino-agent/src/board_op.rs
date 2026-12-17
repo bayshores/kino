@@ -524,7 +524,15 @@ pub async fn apply(
         .await
         .map_err(|e| e.to_string())?;
     if op.get("fromBoard").and_then(Value::as_bool) == Some(true) {
-        return build(svc, doc, &records, &state.codes, fonts).await;
+        return Box::pin(build(
+            svc,
+            doc,
+            &records,
+            &state.codes,
+            fonts,
+            state.brief.as_ref(),
+        ))
+        .await;
     }
     let codes = assign_codes(&state.codes, doc, &Default::default());
     let resolver = RefResolver::new(doc, &codes);
@@ -2775,6 +2783,189 @@ fn entrance_joins(doc: &mut Document, scene_index: usize, shots: &[Value]) -> Ve
     notes
 }
 
+/// The kept stretch of a shot with sound {keep} on the scene's clock (`keptSceneSpan`): the whole
+/// shot for "all", else [from, to] file seconds mapped into the shot; `None` when it keeps none or
+/// the stretch is under 0.1 s.
+fn kept_scene_span(shot: &Value) -> Option<(f64, f64)> {
+    let keep = shot["sound"].get("keep")?;
+    let cue = shot["cue"].as_f64()?;
+    let end = cue + shot["dur"].as_f64()?;
+    if keep.is_string() {
+        return Some((r3(cue), r3(end)));
+    }
+    let [a, b] = keep.as_array()?.as_slice() else {
+        return None;
+    };
+    let speed = shot["speed"].as_f64().filter(|s| *s > 0.0).unwrap_or(1.0);
+    let at = |file: f64| cue + (file - shot["in"].as_f64().unwrap_or(0.0)) / speed;
+    let from = cue.max(at(a.as_f64()?));
+    let to = end.min(at(b.as_f64()?));
+    (to - from >= 0.1).then(|| (r3(from), r3(to)))
+}
+
+/// Building the board (`keepBoardSound`, `engine/boardSound.js`): each shot with sound {keep} keeps
+/// that stretch of its clip's sound with keep_line {from, to, subtitle:false} on the layer this
+/// build placed for it (its dip as keep_line sets it), then one duck_audio covers every kept
+/// stretch when two or more layers keep sound (a later keep_line's dip replaces the earlier ones).
+/// A dip the scene already had stays (duckNone). A refused keep_line is named in the notes and the
+/// build goes on.
+async fn keep_board_sound(
+    svc: &crate::AgentService,
+    mut next: Document,
+    scene_index: usize,
+    shots: &[Value],
+    music: Option<&str>,
+    brief: Option<&Value>,
+) -> (Document, Vec<String>) {
+    use kino_audio_plan::keep_line::LINE_NAMES;
+    use kino_audio_plan::mix::{DUCK_NAME_DOWN, DUCK_NAME_UP};
+    let mut notes = Vec::new();
+    let scene = &next.scenes[scene_index];
+    let scene_id = scene.id.clone();
+    let music = music.filter(|m| {
+        scene
+            .layers
+            .iter()
+            .any(|l| l.id == *m && matches!(l.layer_type, LayerType::Audio | LayerType::Video))
+    });
+    let ducked = scene.layers.iter().any(|l| {
+        l.animations
+            .iter()
+            .any(|a| a.name() == DUCK_NAME_DOWN || a.name() == DUCK_NAME_UP)
+    });
+    let mut planned: Vec<(usize, Value)> = Vec::new();
+    for (index, shot) in shots.iter().enumerate() {
+        let Some((from, to)) = kept_scene_span(shot) else {
+            continue;
+        };
+        let name = format!("{BUILT_PREFIX}{}", shot["id"].as_str().unwrap_or(""));
+        let Some(layer) = scene
+            .layers
+            .iter()
+            .find(|l| l.name == name && l.layer_type == LayerType::Video)
+        else {
+            continue;
+        };
+        if layer
+            .animations
+            .iter()
+            .any(|a| LINE_NAMES.contains(&a.name()))
+        {
+            continue;
+        }
+        let mut op = json!({ "type": "keep_line", "sceneId": &scene_id, "layerId": &layer.id, "from": from, "to": to, "subtitle": false });
+        if ducked {
+            op["duckNone"] = json!(true);
+        } else if let Some(music) = music.filter(|m| *m != layer.id) {
+            op["duckId"] = json!(music);
+        }
+        planned.push((index + 1, op));
+    }
+    if planned.is_empty() {
+        return (next, notes);
+    }
+    let mut kept: Vec<(String, f64, f64)> = Vec::new();
+    let mut dip: Option<f64> = None;
+    for (n, op) in &planned {
+        let prepared = Box::pin(crate::speech_measure::prepare(svc, &next, op, brief)).await;
+        let applied = prepared.and_then(|op| {
+            apply_operations(
+                &next,
+                std::slice::from_ref(&op),
+                &OperationContext::default(),
+            )
+            .map_err(|e| e.to_string())
+        });
+        match applied {
+            Ok(applied) => {
+                next = applied.document;
+                kept.push((
+                    op["layerId"].as_str().unwrap_or_default().to_string(),
+                    op["from"].as_f64().unwrap_or(0.0),
+                    op["to"].as_f64().unwrap_or(0.0),
+                ));
+                // A line too quiet to reach the music gets the music out (0); one shared dip then
+                // follows the last line that reaches the music.
+                let duck = applied.reports.first().map(|r| &r.report["duck"]);
+                if let Some(to) = duck.and_then(|d| d["to"].as_f64())
+                    && (to > 0.0 || dip.is_none())
+                {
+                    dip = Some(to);
+                }
+            }
+            Err(error) => notes.push(format!(
+                "board shot {n} keeps its clip's sound, but keep_line was refused: {error}"
+            )),
+        }
+    }
+    // One dip under every kept stretch (`keptDuck`), with two or more kept layers.
+    let layers: Vec<&str> = {
+        let mut seen = HashSet::new();
+        kept.iter()
+            .map(|(id, _, _)| id.as_str())
+            .filter(|id| seen.insert(*id))
+            .collect()
+    };
+    let scene = &next.scenes[scene_index];
+    if layers.len() >= 2
+        && let (Some(music), Some(to)) = (music, dip)
+        && scene.layers.iter().any(|l| l.id == music)
+    {
+        let mut speech = Map::new();
+        for (id, from, until) in &kept {
+            let Some(layer) = scene.layers.iter().find(|l| &l.id == id) else {
+                continue;
+            };
+            let word = json!({ "text": "line", "start": r3(kino_anim::media_sound_time(layer, *from)), "end": r3(kino_anim::media_sound_time(layer, *until)), "p": 1 });
+            let entry = speech
+                .entry(id.clone())
+                .or_insert_with(|| json!({ "words": [] }));
+            if let Some(words) = entry["words"].as_array_mut() {
+                words.push(word);
+            }
+        }
+        let duck = json!({ "type": "duck_audio", "sceneId": &scene_id, "layerId": music, "under": layers, "to": to, "speech": speech });
+        match apply_operations(&next, &[duck], &OperationContext::default()) {
+            Ok(applied) => next = applied.document,
+            Err(error) => notes.push(format!(
+                "board: one dip under the kept clip sound was not made: {error}"
+            )),
+        }
+    }
+    let seconds: f64 = kept.iter().map(|(_, from, to)| to - from).sum();
+    if !kept.is_empty() {
+        notes.push(format!(
+            "board: {} the clip's own sound ({} s, keep_line, subtitle off)",
+            if kept.len() == 1 {
+                "1 shot keeps".to_string()
+            } else {
+                format!("{} shots keep", kept.len())
+            },
+            (seconds * 100.0).round() / 100.0
+        ));
+    }
+    if !kept.is_empty() && ducked {
+        let scene = &next.scenes[scene_index];
+        let mut names: Vec<String> = Vec::new();
+        for (id, _, _) in &kept {
+            let name = scene
+                .layers
+                .iter()
+                .find(|l| &l.id == id)
+                .map_or(id.clone(), |l| l.name.clone());
+            let quoted = serde_json::to_string(&name).unwrap_or_default();
+            if !names.contains(&quoted) {
+                names.push(quoted);
+            }
+        }
+        notes.push(format!(
+            "board: the music keeps the dip it had, none added under the kept clip sound; duck_audio {{layer:\"<music>\", under:[<its voice>, {}]}} dips it under both",
+            names.join(", ")
+        ));
+    }
+    (next, notes)
+}
+
 /// compose {from:"board"}: the storyboard built in its main scene, one layer per shot in board
 /// order, the board's music layer kept where the board placed it. Building again replaces only
 /// what it made (board-*); a clip of the board's files that starts at 0 s goes.
@@ -2784,6 +2975,7 @@ async fn build(
     records: &[MediaRecord],
     codes: &kino_store::AgentCodes,
     fonts: &FontRegistry,
+    brief: Option<&Value>,
 ) -> Result<Reached, String> {
     let board = saved_board(doc)
         .filter(|b| !shots_of(b).is_empty())
@@ -2986,18 +3178,18 @@ async fn build(
             }
         }
     }
-    let kept: Vec<String> = shots
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s["sound"].get("keep").is_some())
-        .map(|(i, _)| (i + 1).to_string())
-        .collect();
-    if !kept.is_empty() {
-        notes.push(format!(
-            "sound keep on shot {} not run: keep_line is not in this app yet, so the clip plays its own sound as imported",
-            kept.join(", ")
-        ));
-    }
+    let music_id = board["music"].as_str().filter(|m| *m != NONE);
+    let (kept_doc, kept_notes) = Box::pin(keep_board_sound(
+        svc,
+        next,
+        scene_index,
+        &shots,
+        music_id,
+        brief,
+    ))
+    .await;
+    next = kept_doc;
+    notes.extend(kept_notes);
     let built_scene = &next.scenes[scene_index];
     let music = board["music"]
         .as_str()

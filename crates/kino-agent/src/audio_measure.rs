@@ -188,10 +188,30 @@ fn measure(file: &Path, shape: bool) -> Result<(BeatAnalysis, Option<Value>), St
     Ok((beats, song))
 }
 
-/// The sound mixed to mono as FFmpeg's `-ac 1` does (each of two channels at about 71%), the first
-/// 10 minutes.
 fn decode_mono(file: &Path) -> Result<Vec<f32>, String> {
-    let sound = kino_audio::decode_media_sound(file, SAMPLE_RATE)
+    decode_mono_at(file, SAMPLE_RATE)
+}
+
+/// The media library file a layer plays, when it is in the library.
+pub(crate) fn library_file(svc: &AgentService, layer: &kino_schema::Layer) -> Option<PathBuf> {
+    let id = parse_media_source(&layer.src)
+        .map(|src| src.id)
+        .filter(|id| is_valid_media_id(id))?;
+    Some(svc.media().media_path(&id)).filter(|file| file.is_file())
+}
+
+/// The library file a layer plays, or the refusal that says to import it (`mediaFileOf`).
+pub(crate) fn library_file_or_refuse(
+    svc: &AgentService,
+    layer: &kino_schema::Layer,
+) -> Result<PathBuf, String> {
+    library_file(svc, layer).ok_or_else(|| NOT_IN_LIBRARY.to_string())
+}
+
+/// The sound at `rate` mixed to mono as FFmpeg's `-ac 1` does (each of two channels at about
+/// 71%), the first 10 minutes.
+pub(crate) fn decode_mono_at(file: &Path, rate: u32) -> Result<Vec<f32>, String> {
+    let sound = kino_audio::decode_media_sound(file, rate)
         .map_err(|error| format!("kino could not decode the sound: {error}"))?
         .ok_or_else(|| "The file has no sound.".to_string())?;
     let mut samples: Vec<f32> = if sound.source_channels == 1 {
@@ -204,19 +224,19 @@ fn decode_mono(file: &Path) -> Result<Vec<f32>, String> {
             .map(|(l, r)| (l + r) * std::f32::consts::FRAC_1_SQRT_2)
             .collect()
     };
-    samples.truncate(MAX_SECONDS * SAMPLE_RATE as usize);
+    samples.truncate(MAX_SECONDS * rate as usize);
     if samples.is_empty() {
         return Err("The file has no sound.".into());
     }
     Ok(samples)
 }
 
-fn sidecar(file: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn sidecar(file: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(format!("{}{suffix}", file.display()))
 }
 
 /// A kept measurement beside the file, when it is at least as new as the file.
-fn kept(file: &Path, suffix: &str) -> Option<Value> {
+pub(crate) fn kept(file: &Path, suffix: &str) -> Option<Value> {
     let path = sidecar(file, suffix);
     let modified = |path: &Path| {
         std::fs::metadata(path)
@@ -231,7 +251,7 @@ fn kept(file: &Path, suffix: &str) -> Option<Value> {
 
 /// Keep a measurement beside the file: written whole to a temporary file, then renamed, readable
 /// only by this user. A file that cannot be written is measured again next time.
-fn keep(file: &Path, suffix: &str, value: &Value) {
+pub(crate) fn keep(file: &Path, suffix: &str, value: &Value) {
     let path = sidecar(file, suffix);
     let temp = sidecar(file, &format!("{suffix}.{}.tmp", uuid::Uuid::new_v4()));
     let written = (|| -> std::io::Result<()> {
