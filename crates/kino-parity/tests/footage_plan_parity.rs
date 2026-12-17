@@ -690,6 +690,262 @@ fn frame_shot_and_burned_marks_match_the_original() {
     );
 }
 
+const TEXT_SCRIPT: &str = r#"
+import { burnedTextFacts, subtitleRanges, cleanShift, subjectLost } from "./engine/footage/burned.js";
+import { pickFace, facePartPoint } from "./engine/footage/faceParts.js";
+let text = "";
+for await (const chunk of process.stdin) text += chunk;
+const input = JSON.parse(text);
+const facts = burnedTextFacts(input.frames);
+const ranges = [...input.burned, facts].map((burned) => subtitleRanges(burned));
+const shifts = input.shifts.map(([from, to, bounds, most]) => cleanShift(ranges[0], from, to, bounds ?? undefined, most ?? undefined));
+const lost = input.lost.map(([fit, frame, subject]) => subjectLost(fit, frame, subject));
+const faces = input.faces.map((options) => pickFace(options));
+const points = input.points.map(([found, on, options]) => { try { return facePartPoint(found, on, options ?? undefined); } catch { return null; } });
+process.stdout.write(JSON.stringify({ facts, ranges, shifts, lost, faces, points }));
+"#;
+
+#[test]
+fn burned_text_and_face_parts_match_the_original() {
+    use kino_blocks::footage_plan::burned::{CropFit, subject_lost};
+    use kino_blocks::footage_plan::burned_text::{
+        SHIFT_MOST, burned_text_facts, clean_shift, subtitle_ranges,
+    };
+    use kino_blocks::footage_plan::face_parts::{FACE_REACH, face_part_point, pick_face};
+    // Six frames read half a second apart: a corner logo, a ticking counter, a sign mid-picture,
+    // subtitles that change with the speech, stroke texture low in the middle, lines too small or
+    // wordless, accents and a script without Latin vowels.
+    let frames: Vec<Value> = (0..6)
+        .map(|i| {
+            let t = f64::from(i) * 0.5;
+            let jitter = f64::from(i % 2) * 0.004;
+            let mut lines = vec![
+                json!({"box": [0.02 + jitter, 0.03, 0.12, 0.05], "s": "CNN.com"}),
+                json!({"box": [0.7, 0.02, 0.2, 0.04], "s": format!("Rendering frame {} of 432", 8 + i)}),
+                json!({"box": [0.45, 0.4, 0.1, 0.05], "s": "STOP"}),
+                json!({"box": [0.4, 0.5, 0.2, 0.005], "s": "tiny words here"}),
+                json!({"box": [0.1, 0.5, 0.1, 0.05], "s": "|||"}),
+                json!({"box": [0.1, 0.6, 0.1], "s": "short box"}),
+                json!({"box": [0.05, 0.92, 0.08, 0.04], "s": 2024}),
+                json!({"box": [0.6, 0.6, 0.2, 0.05], "s": "Café Ünïcode ñ Tirnelini Iill"}),
+                json!({"box": [0.6, 0.3, 0.2, 0.05], "s": "Привет мир"}),
+            ];
+            if i < 3 {
+                lines.push(json!({"box": [0.3, 0.84, 0.4, 0.06], "s": "  Hello there, friend!  "}));
+            } else if i < 5 {
+                lines.push(json!({"box": [0.35, 0.85, 0.3, 0.05], "s": "I'll go now"}));
+                lines.push(json!({"box": [0.4, 0.92, 0.2, 0.04], "s": "Iill 11111"}));
+            }
+            json!({"t": t, "lines": lines})
+        })
+        .chain([json!({"t": 3.0}), json!({"t": 3.5, "lines": []})])
+        .collect();
+    let low = |words: &str, from: Value, to: f64| json!({"from": from, "to": to, "box": [0.3, 0.8, 0.4, 0.1], "words": words});
+    let burned = json!([
+        {"step": 0.5, "subtitles": [
+            low("Hello there", json!(1), 2.0), low("Next line", json!(2.2), 3.0),
+            {"from": 3.1, "to": 3.4, "box": [0.25, 0.82, 0.5, 0.08], "words": "And more"},
+            low("Iill 11111", json!(5), 6.0), low("Fine 10:42", json!(7), 8.0),
+            low("Later 16", json!("9"), 9.5), {"from": 9, "to": 10, "words": "no box here"},
+            low("Back", json!(0.05), 0.1),
+        ]},
+        {"step": "0.1", "subtitles": [low("Hi you", json!(1), 1.0), low("Hi you", json!(1.3), 1.4)]},
+        {},
+    ]);
+    let shifts = json!([
+        [1.5, 2.5, [0, 20], null],
+        [0.1, 0.9, null, null],
+        [3.5, 4.5, [3.4, 4.6], null],
+        [10, 11, null, null],
+        [2.1, 2.3, null, 0.2],
+        [6.5, 7.2, [0, 9], null],
+    ]);
+    let fit = json!({"x": -420, "y": 0, "width": 3413, "height": 1920});
+    let tall = json!({"width": 1080, "height": 1920});
+    let lost = json!([
+        [fit, tall, [0.45, 0.3, 0.1, 0.2]],
+        [fit, tall, [0.0, 0.0, 0.2, 0.3]],
+        [fit, tall, [0.1]],
+        [fit, tall, [0.5, 0.5, 0, 0.1]],
+        [null, tall, [0.4, 0.3, 0.1, 0.1]],
+        [fit, tall, [0.9, 0.1, 0.1, 0.2]],
+    ]);
+    let marks = json!([
+        {"at": 2, "box": [40, 20, 10, 12]},
+        {"at": 2.2, "box": [42, 35, 6, 4], "part": " Mouth "},
+        {"at": 2.4, "box": [41, 24, 8, 3], "part": "eyes"},
+        {"at": 5, "box": [10, 10, 10, 40]},
+        {"at": 5.1, "box": [12, 12, 10, 30], "part": "head"},
+        {"at": 9, "box": [10, 10, 10, 40]},
+        {"box": [1, 1, 1, 1]},
+    ]);
+    let samples = json!([
+        {"t": 2, "faces": [[0.4, 0.2, 0.1, 0.12], [0.6, 0.2, 0.15, 0.2], [0.1, 0.1, 0.02, 0.02]]},
+        {"t": 7, "subjects": [{"box": [0.2, 0.2, 0.3, 0.3], "kind": "saliency"}, {"box": [0.5, 0.2, 0.1, 0.1], "kind": "face"}]},
+        {"t": 7.2, "faces": [[0.1, 0.1, 0.3, 0.3]]},
+        {"t": 11, "faces": [[0.01, 0.01, 0.05, 0.05]]},
+        {"t": 11.2, "faces": [[0.3, 0.3, 0.2, 0.2]]},
+        {"t": "12", "faces": [[0.3, 0.3, 0.2, 0.2]]},
+    ]);
+    let size = json!({"width": 1920, "height": 1080});
+    let pick = |time: f64, on: &str, with_size: bool| {
+        let mut options = json!({"marks": marks, "samples": samples, "sourceTime": time, "on": on});
+        if with_size {
+            options["size"] = size.clone();
+        }
+        options
+    };
+    let faces = json!([
+        pick(2.0, "mouth", true),
+        pick(2.0, "between-eyes", true),
+        pick(2.0, "face", true),
+        pick(2.0, "above-head", true),
+        pick(5.0, "eyes", true),
+        pick(5.0, "eyes", false),
+        pick(9.0, "eyes", true),
+        pick(9.0, "eyes", false),
+        pick(7.0, "mouth", true),
+        pick(11.1, "face", true),
+        pick(12.0, "face", true),
+        pick(30.0, "face", true),
+    ]);
+    let found = |how: &str| json!({"box": [40, 20, 10, 12], "how": how, "at": 2});
+    let points = json!([
+        [found("part"), "mouth", null], [found("head"), "mouth", null], [found("detected"), "eyes", null],
+        [found("head"), "above-head", {"offset": [10, -20]}], [found("detected"), "between-eyes", {"offset": [5, 5]}],
+        [found("head"), "face", {"shares": {"face": [0.4, 0.7]}}], [found("head"), "chin", null],
+        [found("head"), "mouth", {"shares": {"face": [0.4, 0.7]}}],
+    ]);
+    let js = eval_node_json_with_stdin(
+        TEXT_SCRIPT,
+        &json!({"frames": frames, "burned": burned, "shifts": shifts, "lost": lost, "faces": faces, "points": points}),
+    )
+    .expect("node runs burned.js and faceParts.js");
+
+    let facts = burned_text_facts(&json!(frames));
+    assert_json_approx_eq(&facts, &js["facts"], 1e-9, "facts").unwrap();
+    let marks_found = js["facts"]["marks"].as_array().map_or(0, Vec::len);
+    let stretches = js["facts"]["subtitles"].as_array().map_or(0, Vec::len);
+    assert!(
+        marks_found >= 1 && stretches >= 2,
+        "the frames reach a mark and two subtitles: {}",
+        js["facts"]
+    );
+    let lines: Vec<&Value> = js["facts"]["words"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|frame| frame["lines"].as_array().unwrap())
+        .collect();
+    assert!(
+        lines.iter().any(|line| line[5] == 0)
+            && lines.iter().any(|line| line[5] == 1)
+            && lines.iter().any(|line| line.as_array().unwrap().len() == 7),
+        "the lines reach texture, words and a tick key"
+    );
+    let mut cases: Vec<Value> = burned.as_array().unwrap().clone();
+    cases.push(facts);
+    let ranges: Vec<Vec<Value>> = cases.iter().map(subtitle_ranges).collect();
+    for (index, native) in ranges.iter().enumerate() {
+        assert_json_approx_eq(
+            &json!(native),
+            &js["ranges"][index],
+            1e-9,
+            &format!("ranges[{index}]"),
+        )
+        .unwrap();
+    }
+    for (index, case) in shifts.as_array().unwrap().iter().enumerate() {
+        let bounds = case[2].as_array().map_or((0.0, f64::INFINITY), |b| {
+            (b[0].as_f64().unwrap(), b[1].as_f64().unwrap())
+        });
+        let native = clean_shift(
+            &ranges[0],
+            case[0].as_f64().unwrap(),
+            case[1].as_f64().unwrap(),
+            bounds,
+            case[3].as_f64().unwrap_or(SHIFT_MOST),
+        );
+        assert_json_approx_eq(
+            &json!(native),
+            &js["shifts"][index],
+            1e-9,
+            &format!("shift[{index}]"),
+        )
+        .unwrap();
+    }
+    for (index, case) in lost.as_array().unwrap().iter().enumerate() {
+        let fit = case[0].is_object().then(|| CropFit {
+            x: case[0]["x"].as_f64().unwrap(),
+            y: case[0]["y"].as_f64().unwrap(),
+            width: case[0]["width"].as_f64().unwrap(),
+            height: case[0]["height"].as_f64().unwrap(),
+            cut: [0.0; 4],
+            zoom: 1.0,
+        });
+        let frame = (
+            case[1]["width"].as_f64().unwrap(),
+            case[1]["height"].as_f64().unwrap(),
+        );
+        let native = subject_lost(fit.as_ref(), frame, &case[2]);
+        assert_json_approx_eq(
+            &json!(native),
+            &js["lost"][index],
+            1e-9,
+            &format!("lost[{index}]"),
+        )
+        .unwrap();
+    }
+    for (index, options) in faces.as_array().unwrap().iter().enumerate() {
+        let size = options
+            .get("size")
+            .map(|s| (s["width"].as_f64().unwrap(), s["height"].as_f64().unwrap()));
+        let native = pick_face(
+            &options["marks"],
+            &options["samples"],
+            options["sourceTime"].as_f64().unwrap(),
+            options["on"].as_str().unwrap(),
+            size,
+            FACE_REACH,
+        );
+        assert_json_approx_eq(
+            &json!(native),
+            &js["faces"][index],
+            1e-9,
+            &format!("face[{index}]"),
+        )
+        .unwrap();
+    }
+    let hows: Vec<&Value> = js["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["how"])
+        .collect();
+    for how in ["part", "head", "detected"] {
+        assert!(hows.iter().any(|h| *h == how), "the cases reach {how}");
+    }
+    for (index, case) in points.as_array().unwrap().iter().enumerate() {
+        let options = &case[2];
+        let offset = options["offset"]
+            .as_array()
+            .map(|o| [o[0].as_f64().unwrap(), o[1].as_f64().unwrap()]);
+        let native = face_part_point(
+            &case[0],
+            case[1].as_str().unwrap(),
+            offset,
+            options.get("shares"),
+        );
+        assert_json_approx_eq(
+            &json!(native),
+            &js["points"][index],
+            1e-9,
+            &format!("point[{index}]"),
+        )
+        .unwrap();
+    }
+}
+
 #[test]
 fn footage_plans_match_the_original() {
     let plans = cases();

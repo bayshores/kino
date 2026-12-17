@@ -14,4 +14,6 @@ kino-audio-plan = { workspace = true }
 kino-ops = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# Unicode classes (\p{L}, \p{N}, \p{Script=Latin}) for burned.js's word tests, as the original reads them.
+regex = { workspace = true }
 thiserror = { workspace = true }

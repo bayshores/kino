@@ -102,7 +102,7 @@ const FACE_AREA: f64 = 0.004;
 const SAMPLE_REACH: f64 = 0.5;
 
 /// `boxEntry(entry)`: a box and whether it is a face.
-fn box_entry(entry: &Value) -> Option<([f64; 4], bool)> {
+pub(crate) fn box_entry(entry: &Value) -> Option<([f64; 4], bool)> {
     let read = |list: &Vec<Value>| {
         let at = |i: usize| list[i].as_f64().unwrap_or(f64::NAN);
         [at(0), at(1), at(2), at(3)]
