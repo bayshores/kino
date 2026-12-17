@@ -5,6 +5,7 @@ pub mod creative;
 pub mod deck;
 pub mod draw;
 pub mod footage;
+pub mod footage_plan;
 pub mod formats;
 pub mod line_trace;
 pub mod looks;
