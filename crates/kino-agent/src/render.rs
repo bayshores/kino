@@ -965,7 +965,8 @@ pub(crate) async fn final_open_notes(
     }
     let cut_short = duration.is_some_and(|d| d < scene.duration - 0.01);
     if !still && !cut_short {
-        if let Some(words) = crate::viewer::viewer_open(&state, doc, scene, rev, &codes) {
+        let heard = || crate::transcripts::saved_scene_words(svc, doc, state.brief.as_ref(), scene);
+        if let Some(words) = crate::viewer::viewer_open(&state, doc, scene, rev, &codes, heard) {
             notes.push(format!("viewer: {}", first_sentence(&words)));
         }
         if let Some((kind, words)) = crate::critique::critique_open(&state, doc, scene, rev, &codes)

@@ -73,7 +73,7 @@ fn edit_kind(text: &str) -> Option<&'static str> {
 }
 
 /// The brief's own words, joined (typeKinds.js briefWords).
-fn brief_words(brief: &Value) -> String {
+pub(crate) fn brief_words(brief: &Value) -> String {
     [
         "ask",
         "message",

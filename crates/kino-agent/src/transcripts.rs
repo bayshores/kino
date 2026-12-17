@@ -238,13 +238,206 @@ pub(crate) fn saved(
         return Some(effect_transcript());
     }
     let (names, pinned) = speech_names_for(doc, brief, src);
-    saved_in(
+    let config = WhisperCliConfig::discover();
+    // A clip heard in its own language (`heard`) reads that way first.
+    if any
+        && !pinned
+        && let Some((_, language_model)) = language_setup(&config)
+        && let Some(guess) = guess_of(file, &language_model)
+        && guess.other_language()
+        && let Some(kept) = saved_in(file, &language_model, &names, false, true)
+    {
+        return Some(guess.on(kept));
+    }
+    saved_in(file, &model_name(&config), &names, pinned, any)
+}
+
+// ---- other languages (`transcribe.mjs` heard) --------------------------------------------------
+
+/// Whisper decides the language from its first 30 s window (`DETECT_MOST`).
+const DETECT_MOST: f64 = 30.0;
+
+/// The language whisper heard in a file, kept in `<file>.lang-<model>`: `{language, p}`.
+pub(crate) struct LanguageGuess {
+    pub(crate) language: String,
+    pub(crate) p: Option<f64>,
+}
+
+impl LanguageGuess {
+    /// Whisper is sure enough of a language that is not English to hear the clip in it
+    /// (`heardOtherLanguage`: a guess with no p counts as sure).
+    fn other_language(&self) -> bool {
+        !self.language.is_empty()
+            && self.language != "en"
+            && !self.p.is_some_and(|p| p < kino_ml::transcribe::LANG_SURE)
+    }
+
+    /// The transcript with this language and its p, as `heard` answers it.
+    fn on(&self, mut transcript: Transcript) -> Transcript {
+        transcript.language = Some(self.language.clone());
+        transcript.language_p = self.p;
+        transcript
+    }
+}
+
+/// The multilingual model on this computer and its name (`languageSetup`), or None. Never
+/// fetches it.
+fn language_setup(config: &WhisperCliConfig) -> Option<(PathBuf, String)> {
+    let model = config
+        .multilingual_model_path
+        .clone()
+        .filter(|p| p.is_file())?;
+    let name = model_name_from_path(&model);
+    Some((model, name))
+}
+
+/// The kept language guess of `file` for `model` (`guessOf`), or None when not checked yet.
+fn guess_of(file: &Path, model: &str) -> Option<LanguageGuess> {
+    let value: Value =
+        serde_json::from_slice(&std::fs::read(sidecar(file, &format!(".lang-{model}"))).ok()?)
+            .ok()?;
+    Some(LanguageGuess {
+        language: value["language"].as_str()?.to_string(),
+        p: value["p"].as_f64(),
+    })
+}
+
+/// The English model wrote some word on this transcript (sure or not), so there may be a voice in
+/// it (`wroteWords`): on a Spanish line it writes only unsure sound-alike words.
+fn wrote_words(english: &Transcript) -> bool {
+    english
+        .words
+        .iter()
+        .any(|w| !w.unclear && w.text.chars().any(char::is_alphanumeric))
+}
+
+/// The language whisper hears in the first 30 s of `file` (`detectLanguage` with no spans): one
+/// run of `whisper-cli -l auto -dl`, the language's p read from its log line. None when the file
+/// has no sound or whisper names no language.
+async fn detect_language(
+    file: &Path,
+    config: &WhisperCliConfig,
+    model: &Path,
+) -> Result<Option<LanguageGuess>, String> {
+    let rate = kino_ml::transcribe::SPEECH_SAMPLE_RATE;
+    let source = file.to_path_buf();
+    let samples =
+        tokio::task::spawn_blocking(move || crate::audio_measure::decode_mono_at(&source, rate))
+            .await
+            .map_err(|e| e.to_string())??;
+    if samples.is_empty() {
+        return Ok(None);
+    }
+    let most = (DETECT_MOST * f64::from(rate)) as usize;
+    let folder = std::env::temp_dir().join(format!(
+        "kino-detect-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let wav = folder.join("detect.wav");
+    let result = async {
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let bytes = kino_ml::pcm16_wav_bytes(&samples[..samples.len().min(most)], rate);
+        std::fs::write(&wav, bytes).map_err(|e| e.to_string())?;
+        let args = [
+            "-m".to_string(),
+            model.to_string_lossy().into_owned(),
+            "-l".to_string(),
+            "auto".to_string(),
+            "-dl".to_string(),
+            "-oj".to_string(),
+            "-t".to_string(),
+            "4".to_string(),
+            wav.to_string_lossy().into_owned(),
+        ];
+        let output = {
+            let _one = HEARING.lock().await;
+            let run = tokio::process::Command::new(&config.binary_path)
+                .args(&args)
+                .kill_on_drop(true)
+                .output();
+            tokio::time::timeout(Duration::from_secs(120), run)
+                .await
+                .map_err(|_| "whisper-cli timed out after 120 seconds.".to_string())?
+                .map_err(|e| e.to_string())?
+        };
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let logged = regex_lite::Regex::new(r"auto-detected language: (\w+) \(p = ([\d.]+)\)")
+            .expect("language pattern")
+            .captures(&stderr)
+            .map(|c| (c[1].to_string(), c[2].parse::<f64>().ok()));
+        let written = std::fs::read(format!("{}.json", wav.display()))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|json| json["result"]["language"].as_str().map(str::to_string));
+        let language = written.or_else(|| logged.as_ref().map(|(l, _)| l.clone()));
+        Ok(language.map(|language| LanguageGuess {
+            language,
+            p: logged
+                .and_then(|(_, p)| p)
+                .map(|p| (p * 100.0).round() / 100.0),
+        }))
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&folder);
+    result
+}
+
+/// The transcript of a clip as said (`transcripts.heard`): `english` (the English model's
+/// transcript) when it holds no voice, the multilingual model is not on this computer, or whisper
+/// hears English (or is unsure, LANG_SURE); else the clip heard in its own language once, kept as
+/// `<file>.words-<multilingual model>[-<8 hex>]` with whisper's English segments, answered with
+/// its language and languageP. The language check is kept in `<file>.lang-<model>` and made once.
+/// Never fetches the model; a failed check or hearing answers `english`.
+pub(crate) async fn heard(
+    file: &Path,
+    doc: &Document,
+    brief: Option<&Value>,
+    src: &str,
+    english: Transcript,
+) -> Transcript {
+    let read = kino_audio_plan::speech::read_clip_sound(&english);
+    if read.lines.is_empty() && read.voice.is_empty() && !wrote_words(&english) {
+        return english;
+    }
+    let config = WhisperCliConfig::discover();
+    let Some((model, model_name)) = language_setup(&config) else {
+        return english;
+    };
+    let guess = match guess_of(file, &model_name) {
+        Some(guess) => guess,
+        None => {
+            if !config.binary_exists() {
+                return english;
+            }
+            let Ok(Some(guess)) = detect_language(file, &config, &model).await else {
+                return english;
+            };
+            keep(
+                file,
+                &format!(".lang-{model_name}"),
+                &serde_json::json!({ "language": guess.language, "p": guess.p }),
+            );
+            guess
+        }
+    };
+    if !guess.other_language() {
+        return english;
+    }
+    let (names, _) = speech_names_for(doc, brief, src);
+    match hear(
         file,
-        &model_name(&WhisperCliConfig::discover()),
         &names,
-        pinned,
-        any,
+        config,
+        model,
+        &model_name,
+        Some(&guess.language),
     )
+    .await
+    {
+        Ok(transcript) => guess.on(transcript),
+        Err(_) => english,
+    }
 }
 
 /// Files whisper failed on lately, by transcript path (never more than FAILED_LIMIT).
@@ -289,7 +482,7 @@ pub(crate) async fn get(
         return Ok(kept);
     }
     let (model, model_name) = setup(&config)?;
-    hear(file, &names, config, model, &model_name).await
+    hear(file, &names, config, model, &model_name, None).await
 }
 
 /// The model name kept transcripts are named by on this computer.
@@ -298,13 +491,15 @@ pub(crate) fn current_model_name() -> String {
     model_name(&WhisperCliConfig::discover())
 }
 
-/// The kept transcript for these names, else one whisper run, kept beside the file.
+/// The kept transcript for these names, else one whisper run, kept beside the file. `language`
+/// (not English) hears it in that language with whisper's English segments.
 async fn hear(
     file: &Path,
     names: &[String],
     config: WhisperCliConfig,
     model: PathBuf,
     model_name: &str,
+    language: Option<&str>,
 ) -> Result<Transcript, String> {
     let suffix = words_suffix(model_name, names);
     let path = sidecar(file, &suffix);
@@ -330,6 +525,7 @@ async fn hear(
     let mut request = TranscribeRequest::new(file);
     request.names = names.to_vec();
     request.model_path = Some(model);
+    request.language = language.map(str::to_string);
     match transcriber.transcribe(&request).await {
         Ok(result) => {
             let mut transcript = result.to_audio_plan_transcript();
@@ -367,6 +563,59 @@ pub(crate) async fn scene_voices(
     brief: Option<&Value>,
     scene: &kino_schema::Scene,
 ) -> Vec<VoiceWords> {
+    let mut out = Vec::new();
+    for (pieces, file) in voice_files(svc, scene) {
+        let words = match get(&file, doc, brief, &pieces[0].src).await {
+            Ok(transcript) => {
+                Ok(
+                    kino_audio_plan::speech::speech_words(scene, &pieces, &transcript)
+                        .into_iter()
+                        .filter(|w| !w.unclear)
+                        .map(|w| (w.start, w.end, w.text))
+                        .collect(),
+                )
+            }
+            Err(error) => Err(error
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(120)
+                .collect()),
+        };
+        out.push((pieces[0].name.clone(), words));
+    }
+    out
+}
+
+/// The words every voice of the scene says on the scene's clock, from saved transcripts only
+/// (`viewerHeard({saved: true})`): never transcribes; a voice with none yet adds nothing.
+pub(crate) fn saved_scene_words(
+    svc: &crate::AgentService,
+    doc: &Document,
+    brief: Option<&Value>,
+    scene: &kino_schema::Scene,
+) -> Vec<(f64, f64, String)> {
+    let mut out = Vec::new();
+    for (pieces, file) in voice_files(svc, scene) {
+        if let Some(transcript) = saved(&file, doc, brief, &pieces[0].src, false) {
+            out.extend(
+                kino_audio_plan::speech::speech_words(scene, &pieces, &transcript)
+                    .into_iter()
+                    .filter(|w| !w.unclear)
+                    .map(|w| (w.start, w.end, w.text)),
+            );
+        }
+    }
+    out
+}
+
+/// Each voice the scene plays (not muted, not a song) with its library file: the pieces of one
+/// clip together. Songs (`isMusicFile`) and files outside the library are left out.
+fn voice_files<'a>(
+    svc: &crate::AgentService,
+    scene: &'a kino_schema::Scene,
+) -> Vec<(Vec<&'a kino_schema::Layer>, std::path::PathBuf)> {
     use kino_schema::LayerType;
     let mut done: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -397,25 +646,7 @@ pub(crate) async fn scene_voices(
         if crate::timeline_ops::music_beats(&file).is_some() {
             continue;
         }
-        let words = match get(&file, doc, brief, &pieces[0].src).await {
-            Ok(transcript) => {
-                Ok(
-                    kino_audio_plan::speech::speech_words(scene, &pieces, &transcript)
-                        .into_iter()
-                        .filter(|w| !w.unclear)
-                        .map(|w| (w.start, w.end, w.text))
-                        .collect(),
-                )
-            }
-            Err(error) => Err(error
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .take(120)
-                .collect()),
-        };
-        out.push((pieces[0].name.clone(), words));
+        out.push((pieces, file));
     }
     out
 }
@@ -507,9 +738,30 @@ mod tests {
         kino_audio::write_wav_file(&file, &audio, kino_audio::WavSampleFormat::Pcm16).unwrap();
         config.binary_path = PathBuf::from("/nonexistent/whisper-cli");
         config.default_model_path = Some(file.clone());
-        let missing = hear(&file, &[], config, file.clone(), "test")
+        let missing = hear(&file, &[], config, file.clone(), "test", None)
             .await
             .unwrap_err();
+        // A kept language guess is read back; a sure other language is heard in it, English or an
+        // unsure guess is not, and a guess with no p counts as sure (`heardOtherLanguage`).
+        keep(
+            &file,
+            ".lang-small",
+            &serde_json::json!({ "language": "es", "p": 0.91 }),
+        );
+        let guess = guess_of(&file, "small").expect("kept guess");
+        assert_eq!((guess.language.as_str(), guess.p), ("es", Some(0.91)));
+        for (language, p, other) in [
+            ("es", Some(0.91), true),
+            ("es", None, true),
+            ("es", Some(0.3), false),
+            ("en", Some(0.99), false),
+        ] {
+            let guess = LanguageGuess {
+                language: language.to_string(),
+                p,
+            };
+            assert_eq!(guess.other_language(), other, "{language} {p:?}");
+        }
         assert!(
             missing.starts_with("whisper-cli was not found") && missing.ends_with(INSTALL_HELP),
             "{missing}"
@@ -527,13 +779,22 @@ mod tests {
             .is_ok_and(|s| s.success());
         match setup(&real) {
             Ok((model, name)) if real.binary_exists() && said => {
-                let heard = hear(&spoken, &[], real, model, &name)
+                let heard = hear(&spoken, &[], real.clone(), model, &name, None)
                     .await
                     .expect("whisper ran");
                 let text: String = heard.words.iter().map(|w| w.text.to_lowercase()).collect();
                 assert!(text.contains("hello"), "{text}");
                 let kept = read_kept(&spoken, &sidecar(&spoken, &words_suffix(&name, &[])));
                 assert_eq!(kept.expect("kept").words.len(), heard.words.len());
+                // With the multilingual model here, one `-l auto -dl` run names the language.
+                if let Some((lang_model, _)) = language_setup(&real) {
+                    let guess = detect_language(&spoken, &real, &lang_model)
+                        .await
+                        .expect("detect ran")
+                        .expect("a language");
+                    assert_eq!(guess.language, "en");
+                    assert!(!guess.other_language());
+                }
             }
             _ => {
                 println!("skipped the real whisper run: whisper-cli, its model or `say` is missing")

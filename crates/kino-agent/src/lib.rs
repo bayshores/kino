@@ -1755,6 +1755,13 @@ mod tests {
         crate::audio_measure::keep(&wav, &format!(".words-{model}"), &words);
         let pid = create_sample_project(&svc, "Speech").await;
         let src = format!("/api/media/{id}");
+        // The style bible names a caption font this app has: add_captions with no fontFamily
+        // takes it (`briefPicks` subtitle) and says so in the receipt.
+        let brief = json!({ "style": { "fonts": { "caption": { "family": "Montserrat", "weight": "800" } } } });
+        svc.agent_state()
+            .update(&pid, |state| state.brief = Some(brief))
+            .await
+            .expect("brief");
         // add_captions {speech} reads the kept words; keep_line {line} finds the line in them;
         // cut_speech cuts word 1 ("um").
         let edited = Box::pin(edit_call(
@@ -1791,6 +1798,45 @@ mod tests {
             .map(|l| l.text.as_str())
             .collect();
         assert!(texts.iter().any(|t| t.contains("Hello")), "{texts:?}");
+        assert!(
+            edited.text.contains(
+                "add_captions face from the style bible's caption font Montserrat; fontFamily changes it"
+            ),
+            "{}",
+            edited.text
+        );
+        let caption = doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.text.contains("Hello"))
+            .expect("caption");
+        assert_eq!(
+            (caption.font_family.as_str(), caption.font_weight),
+            ("Montserrat", 800.0)
+        );
+        // A look drawn in its own face (editorial: Noto Serif), a fontFamily sent, or a kind face
+        // this app does not have leaves the op as sent.
+        for (op, brief) in [
+            (
+                json!({ "type": "add_captions", "look": "editorial" }),
+                json!({ "style": { "fonts": { "caption": { "family": "Montserrat" } } } }),
+            ),
+            (
+                json!({ "type": "add_captions", "fontFamily": "Inter" }),
+                json!({ "style": { "fonts": { "caption": { "family": "Montserrat" } } } }),
+            ),
+            (
+                json!({ "type": "add_captions" }),
+                json!({ "fields": { "ask": { "text": "a podcast interview" } } }),
+            ),
+        ] {
+            let mut sent = op.as_object().cloned().unwrap();
+            assert_eq!(
+                crate::speech_measure::caption_face(&svc, &doc, &mut sent, Some(&brief)),
+                None
+            );
+            assert_eq!(Value::Object(sent), op);
+        }
         // inspect speech:"Voice" (the line kept: "Hello") and the [file] form (every word of the
         // file) read the same kept transcript.
         for (input, words) in [

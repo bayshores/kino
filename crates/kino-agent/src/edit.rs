@@ -598,10 +598,19 @@ pub(crate) async fn apply_agent_ops(
                 }
             } else if crate::speech_measure::needs_measuring(op) {
                 // The speech and mix ops: the voice's transcript, levels, beats, shots or match.
+                let mut sent = op.as_object().cloned().unwrap_or_default();
+                if let Some(note) = crate::speech_measure::caption_face(
+                    svc,
+                    &working_doc,
+                    &mut sent,
+                    state.brief.as_ref(),
+                ) {
+                    block_notes.push(note);
+                }
                 match Box::pin(crate::speech_measure::prepare(
                     svc,
                     &working_doc,
-                    op,
+                    &Value::Object(sent),
                     state.brief.as_ref(),
                 ))
                 .await

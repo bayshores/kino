@@ -112,6 +112,90 @@ fn ids_of(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether `family` is a face this app can draw: one of its bundled faces or a font file in the
+/// media library (`briefPicks` has; this app fetches no catalog fonts).
+fn face_installed(svc: &AgentService, family: &str) -> bool {
+    let mut fonts = kino_text::FontRegistry::with_bundled();
+    crate::stage_media::StageMedia::new(svc.media())
+        .register_families(&mut fonts, std::iter::once(family.to_string()).collect());
+    fonts.entries().iter().any(|entry| {
+        std::iter::once(&entry.family)
+            .chain(&entry.aliases)
+            .any(|name| name.eq_ignore_ascii_case(family))
+    })
+}
+
+/// add_captions {speechId} with no fontFamily, in a look drawn in Inter or Montserrat (or no
+/// look), takes the brief's caption face (`runWithTranscript`, `briefPicks` subtitle): the style
+/// bible's caption font when it is here, else kino's caption face for the brief's kind of edit.
+/// fontWeight is set only when the op has none. Returns the receipt's note.
+pub(crate) fn caption_face(
+    svc: &AgentService,
+    doc: &Document,
+    op: &mut Map<String, Value>,
+    brief: Option<&Value>,
+) -> Option<String> {
+    if op.get("type").and_then(Value::as_str) != Some("add_captions")
+        || op.contains_key("fontFamily")
+    {
+        return None;
+    }
+    let look_family = op
+        .get("look")
+        .and_then(Value::as_str)
+        .and_then(kino_audio_plan::captions::caption_look_spec)
+        .map_or("Inter", |spec| spec.font_family);
+    if !["inter", "montserrat"].contains(&look_family.to_ascii_lowercase().as_str()) {
+        return None;
+    }
+    let brief = brief.filter(|brief| !brief.is_null())?;
+    let saved = &brief["style"]["fonts"]["caption"];
+    let saved_family = saved["family"].as_str().filter(|family| !family.is_empty());
+    let (family, weight, from) =
+        if let Some(family) = saved_family.filter(|family| face_installed(svc, family)) {
+            let weight = match &saved["weight"] {
+                Value::Number(n) => n.as_f64(),
+                Value::String(s) => s.trim().parse::<f64>().ok(),
+                _ => None,
+            }
+            .filter(|w| *w != 0.0 && w.is_finite());
+            (
+                family.to_string(),
+                weight,
+                format!("the style bible's caption font {family}"),
+            )
+        } else {
+            let kind = kino_blocks::edit_kind(&crate::direction_lock::brief_words(brief))?;
+            let (entry, pair) = kino_blocks::kind_faces(kind, &doc.id)?;
+            let face = pair.caption;
+            if !face_installed(svc, face.family) {
+                return None;
+            }
+            (
+                face.family.to_string(),
+                Some(f64::from(face.weight)),
+                format!(
+                    "{} {}, kino's caption face for {} ({})",
+                    face.family, face.weight, entry.about, pair.why
+                ),
+            )
+        };
+    op.insert("fontFamily".into(), json!(family));
+    if !op.contains_key("fontWeight")
+        && let Some(weight) = weight
+    {
+        let number = if weight.fract() == 0.0 {
+            json!(weight as i64)
+        } else {
+            json!(weight)
+        };
+        op.insert("fontWeight".into(), number);
+    }
+    Some(format!(
+        "add_captions face from {from}; fontFamily changes it"
+    ))
+}
+
 /// The op with what it needs measured put in. A layer or sound that is missing leaves the op as
 /// sent, so the engine names the problem; a voice whisper cannot hear refuses with whisper's words.
 pub(crate) async fn prepare(

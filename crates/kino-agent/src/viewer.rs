@@ -765,16 +765,268 @@ fn viewer_gap(story: &Value, scene_id: &str, rev: u64) -> Option<String> {
     ))
 }
 
+// ---- captions that spoil the ending (`viewer.mjs` captionSpoilers) ---------------------------
+
+/// Words too plain to say what an ending reveals (`viewer.mjs` PLAIN).
+const PLAIN: [&str; 34] = [
+    "viewer",
+    "viewers",
+    "know",
+    "knows",
+    "feel",
+    "feels",
+    "sees",
+    "that",
+    "this",
+    "with",
+    "they",
+    "their",
+    "them",
+    "what",
+    "when",
+    "where",
+    "from",
+    "into",
+    "about",
+    "after",
+    "before",
+    "there",
+    "then",
+    "have",
+    "been",
+    "will",
+    "just",
+    "more",
+    "also",
+    "only",
+    "every",
+    "each",
+    "gets",
+    "understands",
+];
+/// The waiver code that lets a caption (its id), a scene (its id) or every scene ("*") name the
+/// ending early.
+const SPOILER_WAIVER: &str = "spoiler";
+/// A voice saying the words this close (seconds) to the caption counts as saying them with it.
+const HEARD_SLACK: f64 = 0.5;
+
+/// The words of `text` long enough to carry meaning (4+ letters, not plain).
+fn content_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '\''))
+        .filter(|word| word.len() >= 4 && !PLAIN.contains(word))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The intents' beats in start order.
+fn by_start(beats: &[Value]) -> Vec<&Value> {
+    let mut sorted: Vec<&Value> = beats.iter().collect();
+    sorted.sort_by(|a, b| {
+        a["from"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .total_cmp(&b["from"].as_f64().unwrap_or(0.0))
+    });
+    sorted
+}
+
+/// The words only the last beat's intent uses: what the ending reveals (`endingWords`).
+fn ending_words(beats: &[Value]) -> Vec<String> {
+    if beats.len() < 2 {
+        return Vec::new();
+    }
+    let sorted = by_start(beats);
+    let (last, before) = sorted.split_last().expect("two beats");
+    let before: std::collections::HashSet<String> = before
+        .iter()
+        .flat_map(|beat| content_words(beat["intent"].as_str().unwrap_or("")))
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    for word in content_words(last["intent"].as_str().unwrap_or("")) {
+        if !before.contains(&word) && !out.contains(&word) {
+            out.push(word);
+        }
+    }
+    out
+}
+
+/// When a layer is on screen: its own and its parents' first show to their last hide
+/// (`shownSpan`), or None when it never is.
+fn shown_span(layer: &kino_schema::Layer, scene: &Scene) -> Option<(f64, f64)> {
+    let (mut from, mut to) = (0.0f64, scene.duration);
+    let mut item = Some(layer);
+    let mut hops = 0;
+    while let Some(now) = item {
+        let starts = |kind: &str| -> Vec<f64> {
+            now.animations
+                .iter()
+                .filter(|a| a.kind_str() == kind)
+                .map(kino_schema::Animation::start)
+                .collect()
+        };
+        let (shows, hides) = (starts("show"), starts("hide"));
+        if !shows.is_empty() {
+            from = from.max(shows.iter().copied().fold(f64::INFINITY, f64::min));
+        }
+        if !hides.is_empty() {
+            to = to.min(hides.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        }
+        hops += 1;
+        item = now
+            .parent_id
+            .as_deref()
+            .filter(|_| hops <= scene.layers.len())
+            .and_then(|id| scene.layers.iter().find(|l| l.id == id));
+    }
+    (to > from).then_some((from, to))
+}
+
+/// One caption on screen: its layer id, when it shows and its words (`captionWindows`).
+struct CaptionWindow {
+    id: String,
+    start: f64,
+    end: f64,
+    text: String,
+}
+
+/// The scene's caption layers with plain text, each with when it shows, by start.
+fn caption_windows(scene: &Scene) -> Vec<CaptionWindow> {
+    let quotes = Regex::new("[\u{201c}\u{201d}\"]").expect("quote pattern");
+    let spaces = Regex::new(r"\s+").expect("space pattern");
+    let mut list: Vec<CaptionWindow> = scene
+        .layers
+        .iter()
+        .filter(|l| {
+            l.layer_type == LayerType::Text
+                && l.role == Some(kino_schema::LayerRole::Caption)
+                && !l.text.trim().is_empty()
+                && !kino_quality::has_text_changes(l)
+        })
+        .filter_map(|l| {
+            let (start, end) = shown_span(l, scene)?;
+            let text = quotes.replace_all(&l.text, "");
+            let text = spaces.replace_all(&text, " ").trim().to_string();
+            Some(CaptionWindow {
+                id: l.id.clone(),
+                start,
+                end,
+                text,
+            })
+        })
+        .collect();
+    list.sort_by(|a, b| a.start.total_cmp(&b.start));
+    list
+}
+
+/// A caption shown before the last beat that names what the ending reveals.
+struct Spoiler {
+    start: f64,
+    text: String,
+    words: Vec<String>,
+}
+
+/// Captions shown before the last beat that use the ending's own words when no voice says them
+/// then (`captionSpoilers`): `heard` is the voices' words on the scene's clock, `waived` the
+/// caption ids a "spoiler" waiver lets through.
+fn caption_spoilers(
+    scene: &Scene,
+    beats: &[Value],
+    heard: &[(f64, f64, String)],
+    waived: &[&str],
+) -> Vec<Spoiler> {
+    let ending = ending_words(beats);
+    if ending.is_empty() {
+        return Vec::new();
+    }
+    let from = by_start(beats)
+        .last()
+        .and_then(|beat| beat["from"].as_f64())
+        .unwrap_or(0.0);
+    caption_windows(scene)
+        .into_iter()
+        .filter(|caption| caption.start < from && !waived.contains(&caption.id.as_str()))
+        .filter_map(|caption| {
+            let said: std::collections::HashSet<String> =
+                content_words(&caption.text).into_iter().collect();
+            let voiced: std::collections::HashSet<String> = heard
+                .iter()
+                .filter(|(start, end, _)| {
+                    *end >= caption.start - HEARD_SLACK && *start <= caption.end + HEARD_SLACK
+                })
+                .flat_map(|(_, _, text)| content_words(text))
+                .collect();
+            let words: Vec<String> = ending
+                .iter()
+                .filter(|word| said.contains(*word) && !voiced.contains(*word))
+                .cloned()
+                .collect();
+            (!words.is_empty()).then(|| Spoiler {
+                start: sec(caption.start),
+                text: caption.text,
+                words,
+            })
+        })
+        .collect()
+}
+
+/// The spoiler gate's words (`viewerNeeded`, `refuseWithoutViewer`): a caption before the last
+/// beat naming what the ending reveals, unless a voice says those words then or it is waived.
+/// Saved transcripts are read (`heard`) only when a caption is flagged.
+fn spoiler_words(
+    state: &AgentState,
+    doc: &Document,
+    scene: &Scene,
+    codes: &AgentCodes,
+    heard: impl FnOnce() -> Vec<(f64, f64, String)>,
+) -> Option<String> {
+    let skip: Vec<&str> = doc
+        .check_waivers
+        .iter()
+        .flatten()
+        .filter(|w| w.code == SPOILER_WAIVER)
+        .map(|w| w.target.as_str())
+        .collect();
+    if skip.contains(&"*") || skip.contains(&scene.id.as_str()) {
+        return None;
+    }
+    let story = story_of(state);
+    let beats = story["intents"][&scene.id]["beats"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if caption_spoilers(scene, &beats, &[], &skip).is_empty() {
+        return None;
+    }
+    let spoilers = caption_spoilers(scene, &beats, &heard(), &skip);
+    let first = spoilers.first()?;
+    let name = crate::refs::ref_name(&scene.id, codes);
+    Some(format!(
+        "{name}: the caption \"{}\" at {} s gives away the ending ({}) before its last beat. Fix the caption (show it, or leave out the ending's words); the check runs again on the next render.",
+        clip(&first.text, 60),
+        js(&json!(first.start)),
+        first
+            .words
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
 /// What the viewer pass still asks of a final render (refuseWithoutViewer's words), or None: a
-/// scene 15 s or longer with footage and no fresh report free of story bugs. Since run 8 this
-/// rides on the final render's receipt instead of holding it. Speech without footage is not
-/// counted: the app keeps no speech transcripts to tell a voice from music.
+/// scene 15 s or longer with footage and a caption that spoils the ending, or no fresh report
+/// free of story bugs. Since run 8 this rides on the final render's receipt instead of holding
+/// it. Speech without footage is not counted. `heard` gives the voices' saved words, read only
+/// when a caption may spoil the ending.
 pub(crate) fn viewer_open(
     state: &AgentState,
     doc: &Document,
     scene: &Scene,
     rev: u64,
     codes: &AgentCodes,
+    heard: impl FnOnce() -> Vec<(f64, f64, String)>,
 ) -> Option<String> {
     if scene.duration < VIEWER_UNDER {
         return None;
@@ -790,6 +1042,9 @@ pub(crate) fn viewer_open(
         .any(|l| l.visible && !l.src.is_empty() && l.layer_type == LayerType::Video);
     if waived || !footage {
         return None;
+    }
+    if let Some(words) = spoiler_words(state, doc, scene, codes, heard) {
+        return Some(words);
     }
     let why = viewer_gap(&story_of(state), &scene.id, rev)?;
     let name = crate::refs::ref_name(&scene.id, codes);
@@ -1611,6 +1866,71 @@ mod tests {
                 "  [Guest] speaks, but there is no transcript (whisper-cli was not found)",
             ]
         );
+    }
+
+    #[test]
+    fn a_caption_naming_the_ending_before_its_beat_is_open() {
+        use kino_schema::{Animation, CheckWaiver, VisibilityAnimation};
+        let mut doc = kino_schema::create_document();
+        doc.scenes[0].duration = 20.0;
+        let mut shot = kino_schema::create_layer_with_id(LayerType::Video, "shot");
+        shot.src = "media/shot.mp4".to_string();
+        let mut caption = kino_schema::create_layer_with_id(LayerType::Text, "cap");
+        caption.role = Some(kino_schema::LayerRole::Caption);
+        caption.text = "The \u{201c}ring\u{201d} was in   his pocket".to_string();
+        for (start, show) in [(2.0, true), (5.0, false)] {
+            let at = VisibilityAnimation {
+                id: format!("v{start}"),
+                name: String::new(),
+                start,
+                enabled: None,
+                extra: Default::default(),
+            };
+            caption.animations.push(if show {
+                Animation::Show(at)
+            } else {
+                Animation::Hide(at)
+            });
+        }
+        doc.scenes[0].layers.extend([shot, caption]);
+        let mut state = AgentState::default();
+        let beats = json!([
+            { "from": 10, "to": 20, "intent": "the ring reveals the proposal" },
+            { "from": 0, "to": 10, "intent": "we meet the couple" },
+        ]);
+        state.extra.insert(
+            "story".into(),
+            json!({ "intents": { (doc.scenes[0].id.clone()): { "beats": beats } } }),
+        );
+        let scene = doc.scenes[0].clone();
+        let codes = assign_codes(&state.codes, &doc, &Default::default());
+        let name = crate::refs::ref_name(&scene.id, &codes);
+        assert_eq!(
+            ending_words(beats.as_array().unwrap()),
+            ["ring", "reveals", "proposal"]
+        );
+        let open = |doc: &Document, heard: Vec<(f64, f64, String)>| {
+            viewer_open(&state, doc, &scene, 4, &codes, || heard).expect("open")
+        };
+        assert_eq!(
+            open(&doc, Vec::new()),
+            format!(
+                "{name}: the caption \"The ring was in his pocket\" at 2 s gives away the ending (ring) before its last beat. Fix the caption (show it, or leave out the ending's words); the check runs again on the next render."
+            )
+        );
+        // The voice saying the word then (a speech caption), or a "spoiler" waiver on the caption,
+        // leaves only the viewer pass.
+        let said = vec![(5.3, 5.6, "ring,".to_string())];
+        assert!(open(&doc, said).contains("no viewer report yet"));
+        let mut waived = doc.clone();
+        waived.check_waivers = Some(vec![CheckWaiver {
+            code: SPOILER_WAIVER.to_string(),
+            target: "cap".to_string(),
+            reason: "the title".to_string(),
+            detail: None,
+            extra: Default::default(),
+        }]);
+        assert!(open(&waived, Vec::new()).contains("no viewer report yet"));
     }
 
     #[test]

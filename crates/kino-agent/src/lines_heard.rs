@@ -657,8 +657,28 @@ pub(crate) async fn look_lines(
         let Some(file) = crate::audio_measure::library_file(svc, layer) else {
             continue;
         };
-        let transcript =
+        let mut transcript =
             crate::transcripts::saved(&file, doc, state.brief.as_ref(), &layer.src, true);
+        // A clip read only in English, with the multilingual model on this computer: the clip
+        // readout's language pass (checks its language once, reads it in a sure other one).
+        if language_model
+            && let Some(english) = transcript.take_if(|t| {
+                t.language
+                    .as_deref()
+                    .is_none_or(|l| l.is_empty() || l == "en")
+            })
+        {
+            transcript = Some(
+                Box::pin(crate::transcripts::heard(
+                    &file,
+                    doc,
+                    state.brief.as_ref(),
+                    &layer.src,
+                    english,
+                ))
+                .await,
+            );
+        }
         let guess = language_guess_of(&file, &config);
         lines.extend(kept_lines(
             scene,
