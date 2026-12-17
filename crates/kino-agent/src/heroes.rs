@@ -844,14 +844,24 @@ async fn make_moments(
     Ok(file_moments(&measured, curve.as_deref(), shots.as_deref()))
 }
 
-/// The project's heroes: (heroes, video files, files not measured). `measure` measures a clip
-/// not measured yet (once, kept beside the file); otherwise only kept moments count.
+/// The project's heroes, its video files, the files not measured and why (for those a measure
+/// refused, such as a 4K source).
+struct ProjectHeroes {
+    heroes: Vec<Hero>,
+    files: usize,
+    unmeasured: usize,
+    refused: Vec<String>,
+}
+
+/// The project's heroes. `measure` measures a clip not measured yet (once, kept beside the file);
+/// otherwise only kept moments count.
 async fn project_heroes(
     svc: &AgentService,
     doc: &Document,
     state: &AgentState,
+    records: &[MediaRecord],
     measure: bool,
-) -> Result<(Vec<Hero>, usize, usize), AgentError> {
+) -> Result<ProjectHeroes, AgentError> {
     let used: HashSet<&str> = doc
         .scenes
         .iter()
@@ -859,7 +869,6 @@ async fn project_heroes(
         .filter(|l| l.layer_type == LayerType::Video && !l.src.is_empty())
         .map(|l| l.src.as_str())
         .collect();
-    let records = svc.media().read_all_records()?;
     let media: Vec<&MediaRecord> = records
         .iter()
         .filter(|r| {
@@ -872,16 +881,18 @@ async fn project_heroes(
         .collect();
     let mut files = Vec::new();
     let mut unmeasured = 0;
+    let mut refused = Vec::new();
     for record in &media {
         let file = svc.media().media_path(&record.id);
         let mut moments = kept_moments(&file);
-        if moments.is_none()
-            && measure
-            && file.is_file()
-            && let Ok(made) = Box::pin(make_moments(svc, record, &file)).await
-        {
-            keep_moments(&file, &made);
-            moments = Some(made);
+        if moments.is_none() && measure && file.is_file() {
+            match Box::pin(make_moments(svc, record, &file)).await {
+                Ok(made) => {
+                    keep_moments(&file, &made);
+                    moments = Some(made);
+                }
+                Err(why) => refused.push(why),
+            }
         }
         let Some(moments) = moments else {
             unmeasured += 1;
@@ -904,11 +915,208 @@ async fn project_heroes(
             subtitles: Vec::new(),
         });
     }
-    Ok((
-        rank_heroes(&files, HEROES_MOST, None),
-        media.len(),
+    Ok(ProjectHeroes {
+        heroes: rank_heroes(&files, HEROES_MOST, None),
+        files: media.len(),
         unmeasured,
-    ))
+        refused,
+    })
+}
+
+/// The board's line before the agent picks: the call that shows the candidates.
+pub(crate) const HEROES_NOT_PICKED: &str =
+    "heroes not picked yet: look {mode:\"heroes\"} and pick 3 by eye.";
+
+/// Where a file plays in the edit: file seconds `from` to `to`, and the scene second of a file
+/// second.
+struct FilePlay<'a> {
+    src: &'a str,
+    from: f64,
+    to: f64,
+    layer: &'a kino_schema::Layer,
+    start: f64,
+    offset: f64,
+    slowed: bool,
+}
+
+impl FilePlay<'_> {
+    fn at(&self, file: f64) -> Option<f64> {
+        if self.slowed {
+            kino_anim::playback::media_scene_time(self.layer, file)
+        } else {
+            Some(self.start + file - self.offset)
+        }
+    }
+}
+
+/// The video layers of the edit's longest scene and the file seconds each plays (`filePlays`).
+fn file_plays(doc: &Document) -> Vec<FilePlay<'_>> {
+    use kino_anim::playback::{is_remapped, media_playback_range, media_sound_time};
+    let Some(scene) = crate::check_facts::video_scene(doc) else {
+        return Vec::new();
+    };
+    scene
+        .layers
+        .iter()
+        .filter(|l| {
+            l.layer_type == LayerType::Video
+                && !l.src.is_empty()
+                && l.extra.get("enabled").and_then(Value::as_bool) != Some(false)
+        })
+        .filter_map(|layer| {
+            let range = media_playback_range(layer, scene.duration)?;
+            let slowed = is_remapped(layer);
+            let ends = if slowed {
+                (range.offset, media_sound_time(layer, range.end))
+            } else {
+                (range.offset, range.offset + range.duration)
+            };
+            Some(FilePlay {
+                src: &layer.src,
+                from: ends.0.min(ends.1),
+                to: ends.0.max(ends.1),
+                layer,
+                start: range.start,
+                offset: range.offset,
+                slowed,
+            })
+        })
+        .collect()
+}
+
+/// Where the first `count` heroes are in the edit, in scene seconds (`heroPlaces`).
+fn hero_places(heroes: &[Hero], plays: &[FilePlay], count: usize) -> Vec<(Hero, Option<f64>)> {
+    heroes
+        .iter()
+        .take(count)
+        .map(|hero| {
+            let play = plays
+                .iter()
+                .find(|p| p.src == hero.src && hero.t >= p.from - 0.05 && hero.t <= p.to + 0.05);
+            (hero.clone(), play.and_then(|p| p.at(hero.t)).map(r2))
+        })
+        .collect()
+}
+
+/// The board's heroes line: each pick and where it is in the edit (`heroPlacesLine`; the song's
+/// sections are not named here yet).
+fn hero_places_line(places: &[(Hero, Option<f64>)]) -> Option<String> {
+    if places.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = places
+        .iter()
+        .enumerate()
+        .map(|(i, (hero, at))| {
+            format!(
+                "{} {} {} s {}",
+                i + 1,
+                hero.name,
+                fixed1(hero.t),
+                match at {
+                    Some(at) => format!("at {} s", fixed1(*at)),
+                    None => "not in the edit".into(),
+                }
+            )
+        })
+        .collect();
+    let advice = if places.iter().any(|(_, at)| at.is_none()) {
+        " Put them on the hook, the turn and the payoff."
+    } else {
+        ""
+    };
+    Some(format!("heroes picked: {}.{advice}", parts.join(" · ")))
+}
+
+/// The heroes lines of look source and the board (kept moments only, never a measure). `places`
+/// (the board): where the agent's picks are in the edit, nothing before they are ranked; else
+/// the top 5 candidates (`heroesLines`).
+pub(crate) async fn heroes_lines(
+    svc: &AgentService,
+    doc: &Document,
+    state: &AgentState,
+    records: &[MediaRecord],
+    places: bool,
+) -> Vec<String> {
+    let Ok(found) = Box::pin(project_heroes(svc, doc, state, records, false)).await else {
+        return Vec::new();
+    };
+    if found.files == 0 {
+        return Vec::new();
+    }
+    let picks: Vec<Hero> = state
+        .extra
+        .get("heroPicks")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|p| {
+                    Some(Hero {
+                        src: p["src"].as_str()?.to_string(),
+                        name: p["name"].as_str().unwrap_or_default().to_string(),
+                        t: p["t"].as_f64()?,
+                        luma: None,
+                        score: 0,
+                        reason: String::new(),
+                        signals: serde_json::Map::new(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if places {
+        if picks.is_empty() {
+            return if found.heroes.is_empty() {
+                Vec::new()
+            } else {
+                vec![HEROES_NOT_PICKED.to_string()]
+            };
+        }
+        let places = hero_places(&picks, &file_plays(doc), HEROES_PLACED);
+        return hero_places_line(&places).into_iter().collect();
+    }
+    let ProjectHeroes {
+        heroes,
+        files,
+        unmeasured,
+        ..
+    } = found;
+    let s = |n: usize| if n == 1 { "" } else { "s" };
+    if heroes.is_empty() {
+        return vec![format!(
+            "hero candidates: not ranked yet ({files} clip{} not measured): look {{mode:\"heroes\"}} measures them once and shows the candidates.",
+            s(files)
+        )];
+    }
+    let picked = if picks.is_empty() {
+        "pick 3 by eye: look {mode:\"heroes\"}".to_string()
+    } else {
+        format!(
+            "picked: {}",
+            picks
+                .iter()
+                .map(|p| format!("{} {} s", p.name, fixed1(p.t)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let mut lines = vec![format!(
+        "hero candidates (measured rank, file s; {} ranked{}; {picked}):",
+        heroes.len(),
+        if unmeasured > 0 {
+            format!(", {unmeasured} clip{} not measured", s(unmeasured))
+        } else {
+            String::new()
+        }
+    )];
+    lines.extend(
+        heroes
+            .iter()
+            .take(5)
+            .enumerate()
+            .map(|(i, h)| format!("  {}", hero_line(h, i))),
+    );
+    lines
 }
 
 /// The strips of the first heroes: 3 frames each, 0.3 s apart, cut to 16:9 from the middle.
@@ -995,16 +1203,27 @@ pub(crate) async fn look_heroes(
     input: &Value,
 ) -> Result<ToolResponse, AgentError> {
     let started = Instant::now();
-    let (heroes, files, unmeasured) = Box::pin(project_heroes(svc, doc, state, true)).await?;
+    let records = svc.media().read_all_records()?;
+    let ProjectHeroes {
+        heroes,
+        files,
+        unmeasured,
+        refused,
+    } = Box::pin(project_heroes(svc, doc, state, &records, true)).await?;
     if files == 0 {
         return Err(AgentError::NotFound(
             "No video clips in this project yet: project {action:\"import\", file} brings one in."
                 .into(),
         ));
     }
+    let why = if refused.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", refused.join("; "))
+    };
     if heroes.is_empty() {
         return Err(AgentError::Internal(format!(
-            "None of the {files} clips could be measured, so no moments are ranked."
+            "None of the {files} clips could be measured, so no moments are ranked.{why}"
         )));
     }
     if let Some(pick) = input.get("pick").filter(|p| !p.is_null()) {
@@ -1063,7 +1282,6 @@ pub(crate) async fn look_heroes(
             text,
         ));
     }
-    let records = svc.media().read_all_records()?;
     let shown: Vec<(Hero, (f64, f64, f64))> = heroes
         .iter()
         .take(HERO_STRIPS)
@@ -1076,7 +1294,9 @@ pub(crate) async fn look_heroes(
                 number(record, "height")?,
                 number(record, "duration")?,
             );
-            (size.0 > 0.0 && size.1 > 0.0 && size.2 > 0.0).then(|| (hero.clone(), size))
+            // No 4K decoding: a clip over 1080p kept from an older measure gets no strip.
+            (size.0 > 0.0 && size.1 > 0.0 && size.2 > 0.0 && size.0.max(size.1) <= 1920.0)
+                .then(|| (hero.clone(), size))
         })
         .collect();
     let media = StageMedia::new(svc.media());
@@ -1095,7 +1315,10 @@ pub(crate) async fn look_heroes(
         heroes.len(),
         plural(measured, "clip"),
         if unmeasured > 0 {
-            format!("; {} could not be measured", plural(unmeasured, "clip"))
+            format!(
+                "; {} could not be measured{why}",
+                plural(unmeasured, "clip")
+            )
         } else {
             String::new()
         }

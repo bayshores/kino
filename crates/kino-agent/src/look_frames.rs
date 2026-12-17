@@ -62,6 +62,8 @@ pub(crate) struct LookAt<'a> {
     pub older: Option<&'a Document>,
     /// Media records, read for `source` only.
     pub records: &'a [MediaRecord],
+    /// The hero candidates block of `source` (kept moments only), read before drawing.
+    pub heroes: &'a [String],
 }
 
 /// What a look drew, kept so `changed` can tell what is different since.
@@ -1213,6 +1215,8 @@ impl<'a> LookAt<'a> {
                 x += frame.width + 4;
             }
         }
+        // The best moments, ranked once the clips are measured (look {mode:"heroes"}).
+        lines.extend(self.heroes.iter().cloned());
         let mut text = format!(
             "source: {}{}\n{}\nOne clip: look {{mode:\"source\", layer:\"<file or layer>\", times:[...]}} (file seconds).",
             plural(clips.len(), "file"),

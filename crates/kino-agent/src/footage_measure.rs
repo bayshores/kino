@@ -45,6 +45,22 @@ fn measure_size(width: f64, height: f64, side: f64) -> (usize, usize) {
     (even(width), even(height))
 }
 
+/// The longest side a clip is decoded at: kino never decodes 4K (a smaller copy is the input).
+const MAX_DECODE_SIDE: f64 = 1920.0;
+
+/// Why a clip of this size is not measured, or None when it may be decoded.
+fn too_big(file: &Path, (width, height): (f64, f64)) -> Option<String> {
+    (width.max(height) > MAX_DECODE_SIDE).then(|| {
+        let name = file.file_name().map_or_else(
+            || file.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        format!(
+            "{name} is {width}x{height}; clips are measured up to 1080p (no 4K decoding): import a 1080p copy and measure that"
+        )
+    })
+}
+
 fn read_kept(file: &Path, suffix: &str, version: u64) -> Option<Value> {
     let text = std::fs::read(sidecar(file, suffix)).ok()?;
     let saved: Value = serde_json::from_slice(&text).ok()?;
@@ -61,6 +77,9 @@ pub(crate) async fn footage(
     let suffix = format!(".footage-v{FOOTAGE_VERSION}");
     if let Some(saved) = read_kept(file, &suffix, FOOTAGE_VERSION) {
         return Ok(saved);
+    }
+    if let Some(refused) = too_big(file, (size.0, size.1)) {
+        return Err(refused);
     }
     let _one = ONE_AT_A_TIME.lock().await;
     if let Some(saved) = read_kept(file, &suffix, FOOTAGE_VERSION) {
@@ -537,5 +556,18 @@ mod tests {
         assert_eq!(measure_size(3840.0, 2160.0, SIDE), (480, 270));
         assert_eq!(measure_size(320.0, 240.0, SIDE), (320, 240));
         assert_eq!(measure_size(1080.0, 1920.0, SIDE), (270, 480));
+    }
+
+    #[test]
+    fn a_4k_clip_is_refused_before_any_decode() {
+        let clip = Path::new("/clips/big.mp4");
+        assert_eq!(too_big(clip, (1920.0, 1080.0)), None);
+        assert_eq!(too_big(clip, (1080.0, 1920.0)), None);
+        assert_eq!(
+            too_big(clip, (3840.0, 2160.0)).as_deref(),
+            Some(
+                "big.mp4 is 3840x2160; clips are measured up to 1080p (no 4K decoding): import a 1080p copy and measure that"
+            )
+        );
     }
 }

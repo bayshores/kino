@@ -2775,12 +2775,15 @@ done
         Box::pin(retime_snaps_cuts_to_the_song(&svc, &caller)).await;
 
         // Footage fixes: lift_dark lifts a dark clip with a curve read from its rendered frames,
-        // deblock_upscaled measures a blown-up clip's block grid, match_references is refused.
-        let refused = edit(&pics, json!([{ "op": "match_references" }])).await;
+        // deblock_upscaled measures a blown-up clip's block grid, match_references needs 2
+        // measured references.
+        let unmatched = edit(&pics, json!([{ "op": "match_references" }])).await;
         assert!(
-            !refused.ok && refused.text.contains("not in this app yet"),
+            unmatched
+                .text
+                .contains("needs 2 saved references with a measured brightness (0 now)"),
             "{}",
-            refused.text
+            unmatched.text
         );
         let dark = ws.dir.join("dark.mp4");
         let made_clip = std::process::Command::new("ffmpeg")
@@ -4354,6 +4357,90 @@ done
         );
         let state = svc.agent_state().read(&pid).await.expect("state");
         assert_eq!(state.extra["heroPicks"][0]["src"], first["src"]);
+        // Look source lists the candidates with the pick; the board says it is not in the edit.
+        let source = look(json!({ "mode": "source" })).await.expect("source");
+        assert!(
+            source
+                .text
+                .contains("hero candidates (measured rank, file s; ")
+                && source.text.contains("; picked: moving.mp4 "),
+            "{}",
+            source.text
+        );
+        let board = look(json!({ "mode": "board" })).await.expect("board");
+        assert!(
+            board.text.contains("\nheroes picked: 1 moving.mp4 ")
+                && board
+                    .text
+                    .contains(" s not in the edit. Put them on the hook"),
+            "{}",
+            board.text
+        );
+
+        // match_references: the saved reference's brightness is read on its strips; with 2 it
+        // grades the clip toward their range (brighter ones only with lower:true).
+        let one = edit(json!({ "op": "match_references" }))
+            .await
+            .expect("one");
+        assert!(
+            one.text
+                .contains("needs 2 saved references with a measured brightness (1 now)"),
+            "{}",
+            one.text
+        );
+        let blue = ws.dir.join("blue.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .args(["color=c=blue:s=320x180:d=2:r=24", "-pix_fmt", "yuv420p"])
+            .arg(&blue)
+            .status();
+        assert!(made.is_ok_and(|status| status.success()));
+        let input = json!({ "topic": "inspire", "name": format!("save {} as blue", blue.display()),
+            "take": "pacing: one long hold" });
+        call(ToolVerb::Library, input).await.expect("save blue");
+        let src = first["src"].clone();
+        let (w, h) = (scene.width, scene.height);
+        let clip = json!({ "op": "add_layer", "layerType": "video", "name": "Clip",
+            "properties": { "src": src, "x": 0, "y": 0, "width": w, "height": h } });
+        edit(clip).await.expect("add the clip");
+        let kept = edit(json!({ "op": "match_references" })).await;
+        let kept = kept.expect("brighter kept");
+        assert!(
+            kept.text
+                .contains("no shot is darker than your 2 references ")
+                && kept
+                    .text
+                    .contains("1 brighter than every reference kept (Clip: "),
+            "{}",
+            kept.text
+        );
+        let graded = edit(json!({ "op": "match_references", "lower": true })).await;
+        let graded = graded.expect("graded");
+        assert!(
+            graded
+                .text
+                .contains("mean brightness of 255, your 2 references ")
+                && graded.text.contains(" stops)")
+                && graded.text.contains("each grade is <layer>.match-ref"),
+            "{}",
+            graded.text
+        );
+        let entry = svc.store().get_project_readonly(&pid).await;
+        let doc = entry.expect("read").expect("project").document;
+        let layer = doc.scenes[0].layers.iter().find(|l| l.name == "Clip");
+        let grades = layer.expect("clip").animations.iter();
+        assert_eq!(grades.filter(|a| a.id().ends_with(".match-ref")).count(), 1);
+        let off = edit(json!({ "op": "match_references", "remove": true })).await;
+        assert!(
+            off.expect("remove")
+                .text
+                .ends_with("took off 1 match grade"),
+            "removed"
+        );
+        let board = look(json!({ "mode": "board" }))
+            .await
+            .expect("board in the edit");
+        assert!(board.text.contains(" s at "), "{}", board.text);
     }
 
     #[tokio::test]

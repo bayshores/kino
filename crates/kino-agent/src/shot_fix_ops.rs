@@ -1,7 +1,8 @@
 //! Footage fixes (`backend/agent/lift-dark.mjs`, `upscale-blocks.mjs`, `exposure-match.mjs`, with
 //! the math of `engine/quality/liftDark.js` and `upscaleBlocks.js`). `lift_dark` brightens a dark
 //! shot with a curve read from its own tones, `deblock_upscaled` smooths the codec blocks a
-//! punch-in blows up, and `match_references` needs measured references this app does not keep.
+//! punch-in blows up, and `match_references` grades each shot toward the brightness of the
+//! project's saved references.
 //! The frames come from the native renderer; what is added is ordinary effects (curves, grain,
 //! deblock), so preview, look and render draw them the same way.
 
@@ -25,7 +26,7 @@ use crate::stage_media::StageMedia;
 
 const LIFT_HELP: &str = "lift_dark {layer | layers, target?, grain?, reduced?, remove?}: brightens dark shots with a curve read from each shot's own tones: the black point stays, the mids rise to target (mean luma 0 to 255; left out, the median of the scene's other shots), the highlights roll off; from a 1 stop lift a small grain matched to the curve breaks up compression blocks (grain:false leaves it off, a number sets its amount; one grain per source pixel; still under reduced motion or reduced:true). A video whose codec block grid measures 1.5 times the steps inside the blocks gets a deblock <layer>.lift-deblock before the curve; the receipt gives the block step before and after. Effects <layer>.lift (curves) and <layer>.lift-grain; again replaces them; remove:true takes them off. The receipt: mean and contrast (p90-p10) before and after, beside a plain gamma to the same mean.";
 const DEBLOCK_HELP: &str = "deblock_upscaled {layer? | layers?, ratio?, scene?, remove?}: for video and picture layers drawn over ratio times their file (default 1.3, soft_upscale's line; left out: every such layer in the scene) it measures the source's codec block step on the source grid at the largest scale, on 3 full-size frames of the layer drawn alone with its grain left off, and where the steps on the grid lines are 1.5 times or more those inside the blocks adds an ordinary deblock <layer>.upscale-deblock over the stretch drawn over the ratio, first in the layer's effects so it runs before a curve or grain. Nothing is added to a layer under the ratio or one without blocks. The receipt per layer: the scale, the file pixels across the frame, the block step before and after. Again replaces them; remove:true takes them off.";
-const MATCH_HELP: &str = "match_references {scene?, layer? | layers?, remove?}: not in this app yet: it grades shots toward the brightness of your saved references, and this app does not keep references with a measured brightness. remove:true takes off <layer>.match-ref grades a project already has. To lift one dark shot, use lift_dark {layer, target}.";
+const MATCH_HELP: &str = "match_references {scene?, layer? | layers?, remove?, lower?}: it brings each shot's mean brightness inside your saved references' range (2 or more measured; a reference saved from a video file on this Mac is measured on its frame strips): a dark shot to the lower third of it (never above their median); a shot brighter than every reference is brought down only with lower:true; contrast only when a shot is flatter than every reference, never past its highlights. Exposure only, never a reference's color. Each grade is a color-grade <layer>.match-ref (stops with a soft shoulder); shots inside the range are left alone; sending it again replaces its grades; remove:true takes them off.";
 
 /// The help line of a footage fix, or None for another op.
 pub fn help(op_type: &str) -> Option<&'static str> {
@@ -54,7 +55,16 @@ pub async fn apply(
     match op.get("type").and_then(Value::as_str).unwrap_or("") {
         "lift_dark" => on_big_stack(|| lift_dark(svc, doc, op, fonts)),
         "deblock_upscaled" => on_big_stack(|| deblock_upscaled(svc, doc, op, fonts)),
-        "match_references" => match_references(doc, op),
+        "match_references" if flag(op, "remove", "match_references")? => match_remove(doc, op),
+        "match_references" => {
+            let state = svc
+                .agent_state()
+                .read(&doc.id)
+                .await
+                .map_err(|e| e.to_string())?;
+            let saved = crate::references::saved_refs(&state).saved;
+            on_big_stack(|| match_references(svc, doc, op, fonts, &saved))
+        }
         other => Err(format!("Unknown operation {other}.")),
     }
 }
@@ -2041,14 +2051,337 @@ fn deblock_upscaled(
 
 // ---------------------------------------------------------------- match_references
 
-fn match_references(doc: &Document, op: &Value) -> Result<Reached, String> {
-    if !flag(op, "remove", "match_references")? {
-        return Err("match_references is not in this app yet: it needs saved references with a measured brightness, which this app's inspire does not keep (it saves search results only). Nothing was changed and nothing was made up in its place. To lift one dark shot, use lift_dark {layer, target}.".into());
+// The math of `engine/quality/exposureMatch.js`, the flow of `backend/agent/exposure-match.mjs`.
+
+const MATCH_SUFFIX: &str = ".match-ref";
+/// As reference_range: no bound moves on one reference's say-so.
+const MATCH_REFS: usize = 2;
+/// A dark shot aims at the middle of the references' lower third, never above their median.
+const MATCH_AIM: f64 = 1.0 / 6.0;
+const MATCH_MAX_STOPS: f64 = 3.0;
+const MATCH_MAX_CONTRAST: f64 = 1.3;
+/// The highlight roll-off: 1 bends from 54% sRGB, so a lift never clips skin to one white.
+const MATCH_SHOULDER: f64 = 1.0;
+/// Highlights that must not reach white: this percentile of the brightest channel.
+const TOP_SHARE: f64 = 0.995;
+/// Frames a shot and their width: 3 spread over the shot, 160 px wide.
+const MATCH_PER_SHOT: usize = 3;
+const MATCH_WIDTH: f64 = 160.0;
+const MATCH_LISTED: usize = 8;
+
+/// The spread of the saved references' brightness or contrast (0 to 1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Span {
+    low: f64,
+    high: f64,
+    median: f64,
+    n: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Levels {
+    brightness: Option<Span>,
+    contrast: Option<Span>,
+}
+
+/// The saved references' brightness and contrast, each with MATCH_REFS or more measured
+/// (`referenceLevels`).
+fn reference_levels(looks: &[crate::references::RefLook]) -> Levels {
+    let span = |values: Vec<f64>| {
+        let mut sorted: Vec<f64> = values.into_iter().filter(|v| v.is_finite()).collect();
+        sorted.sort_by(f64::total_cmp);
+        (sorted.len() >= MATCH_REFS).then(|| Span {
+            low: sorted[0],
+            high: sorted[sorted.len() - 1],
+            median: sorted[sorted.len() / 2],
+            n: sorted.len(),
+        })
+    };
+    Levels {
+        brightness: span(looks.iter().map(|l| l.brightness).collect()),
+        contrast: span(looks.iter().filter_map(|l| l.contrast).collect()),
     }
+}
+
+/// The level to bring a shot at `level` to, or None inside the range (or brighter, without
+/// `lower`) (`aimFor`).
+fn aim_for(level: f64, range: &Span, lower: bool) -> Option<f64> {
+    if !level.is_finite() || (level >= range.low && level <= range.high) {
+        return None;
+    }
+    if level > range.high && !lower {
+        return None;
+    }
+    let span = range.high - range.low;
+    Some(if level < range.low {
+        (range.low + span * MATCH_AIM).min(range.median)
+    } else {
+        (range.high - span * MATCH_AIM).max(range.median)
+    })
+}
+
+/// The table a color-grade {stops, shoulder, contrast} draws each sRGB channel with.
+fn grade_table(stops: f64, contrast: f64) -> [u8; 256] {
+    let gain = 2f64.powf(stops);
+    std::array::from_fn(|value| {
+        let v = value as f64 / 255.0;
+        let exposed = if stops == 0.0 {
+            v
+        } else {
+            to_srgb(roll_off(gain * to_linear(v), MATCH_SHOULDER))
+        };
+        ((contrast * (exposed - 0.5) + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8
+    })
+}
+
+/// Mean display luma (0 to 1) of a frame's pixels in [x0, x1) x [y0, y1), drawn through `table`.
+fn mean_luma(
+    frame: &Frame,
+    table: &[u8; 256],
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+) -> f64 {
+    let mut sum = 0.0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            sum += luma(&frame.pixels, (y * frame.width + x) * 4, Some(table));
+        }
+    }
+    sum / ((x1 - x0) * (y1 - y0)).max(1) as f64 / 255.0
+}
+
+/// 2 x the spread of the 16 x 9 cell lumas, 2 decimals (`motionPixels.js frameContrast`).
+fn frame_contrast(frame: &Frame, table: &[u8; 256]) -> f64 {
+    let (w, h) = (frame.width, frame.height);
+    let mut means = Vec::with_capacity(144);
+    for row in 0..9 {
+        let y0 = row * h / 9;
+        let y1 = ((row + 1) * h / 9).max(y0 + 1).min(h);
+        for col in 0..16 {
+            let x0 = col * w / 16;
+            let x1 = ((col + 1) * w / 16).max(x0 + 1).min(w);
+            means.push(mean_luma(frame, table, (x0, y0, x1, y1)));
+        }
+    }
+    let n = means.len() as f64;
+    let average = means.iter().sum::<f64>() / n;
+    let squares = means.iter().map(|v| v * v).sum::<f64>() / n;
+    (2.0 * (squares - average * average).max(0.0).sqrt() * 100.0).round() / 100.0
+}
+
+fn level_of(frames: &[Frame], table: &[u8; 256]) -> Option<f64> {
+    let levels: Vec<f64> = frames
+        .iter()
+        .map(|f| mean_luma(f, table, (0, 0, f.width, f.height)))
+        .collect();
+    median(&levels)
+}
+
+fn contrast_of(frames: &[Frame], table: &[u8; 256]) -> Option<f64> {
+    median(
+        &frames
+            .iter()
+            .map(|f| frame_contrast(f, table))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// The brightest channel's TOP_SHARE percentile (0 to 1) over the frames.
+fn top_of(frames: &[Frame], table: &[u8; 256]) -> f64 {
+    let mut counts = [0usize; 256];
+    let mut total = 0usize;
+    for frame in frames {
+        for px in frame.pixels.as_chunks::<4>().0 {
+            let top = table[px[0] as usize]
+                .max(table[px[1] as usize])
+                .max(table[px[2] as usize]);
+            counts[top as usize] += 1;
+            total += 1;
+        }
+    }
+    let mut seen = 0usize;
+    for (value, count) in counts.iter().enumerate() {
+        seen += count;
+        if seen as f64 >= total as f64 * TOP_SHARE {
+            return value as f64 / 255.0;
+        }
+    }
+    1.0
+}
+
+/// The stops (to 0.05) that bring the frames' level nearest `target` with `contrast`.
+fn solve_stops(frames: &[Frame], target: f64, contrast: f64) -> f64 {
+    let (mut low, mut high) = (-MATCH_MAX_STOPS, MATCH_MAX_STOPS);
+    for _ in 0..14 {
+        let middle = (low + high) / 2.0;
+        if level_of(frames, &grade_table(middle, contrast)).unwrap_or(0.0) < target {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    (((low + high) / 2.0) * 20.0).round() / 20.0
+}
+
+#[derive(Clone, Debug)]
+struct Matched {
+    before: f64,
+    after: f64,
+    target: f64,
+    stops: f64,
+    contrast: f64,
+}
+
+/// The grade that brings one shot's frames inside the references' levels (`matchShot`).
+fn match_shot(frames: &[Frame], levels: &Levels, lower: bool) -> Option<Matched> {
+    let range = levels.brightness.as_ref()?;
+    let plain = grade_table(0.0, 1.0);
+    let before = level_of(frames, &plain)?;
+    let target = aim_for(before, range, lower)?;
+    let mut stops = solve_stops(frames, target, 1.0);
+    let mut contrast = 1.0;
+    // Contrast only when the shot is flatter than every reference after its exposure, and only as
+    // far as its highlights leave room (contrast pivots at middle gray).
+    if let Some(range) = levels.contrast {
+        let exposed = grade_table(stops, 1.0);
+        let flat = contrast_of(frames, &exposed).unwrap_or(0.0);
+        if flat < range.low {
+            let top = top_of(frames, &exposed);
+            let room = if top > 0.5 {
+                0.5 / (top - 0.5)
+            } else {
+                MATCH_MAX_CONTRAST
+            };
+            contrast = (MATCH_MAX_CONTRAST.min(room).min(range.low / flat.max(0.01)) * 20.0)
+                .floor()
+                / 20.0;
+            if contrast > 1.0 {
+                stops = solve_stops(frames, target, contrast);
+            } else {
+                contrast = 1.0;
+            }
+        }
+    }
+    if stops == 0.0 && contrast == 1.0 {
+        return None;
+    }
+    Some(Matched {
+        before,
+        after: level_of(frames, &grade_table(stops, contrast))?,
+        target,
+        stops,
+        contrast,
+    })
+}
+
+/// One secant step on the real render (`correctStops`): the grade sits under overlays and the
+/// finish, so the composite moves less than the model says.
+fn correct_stops(before: f64, after: f64, stops: f64, target: f64) -> f64 {
+    let linear = |v: f64| to_linear(v.clamp(0.0, 1.0));
+    let gain = 2f64.powf(stops) - 1.0;
+    if gain.abs() <= 1e-3 {
+        return stops;
+    }
+    let content = (linear(after) - linear(before)) / gain;
+    if content.is_nan() || content <= 0.0 {
+        return stops;
+    }
+    let want = (linear(target) - (linear(before) - content)) / content;
+    if want.is_nan() || want <= 0.0 {
+        return stops;
+    }
+    ((want.log2() * 20.0).round() / 20.0).clamp(-MATCH_MAX_STOPS, MATCH_MAX_STOPS)
+}
+
+struct MatchShot {
+    layer_id: String,
+    times: Vec<f64>,
+    first: f64,
+}
+
+/// The shots as the viewer sees them: each picture layer that is the top full-frame picture
+/// somewhere, MATCH_PER_SHOT times spread over where it is (`sceneShots`).
+fn match_shots(view: &CheckView, ids: &[String]) -> Vec<MatchShot> {
+    let pictures: Vec<&ViewItem> = kino_quality::techniques::plates(view)
+        .into_iter()
+        .filter(|i| {
+            is_picture(i) && !i.source.layer_id.is_empty() && i.source.component_path.is_none()
+        })
+        .collect();
+    let mut shown: Vec<(usize, Vec<f64>)> = Vec::new();
+    for (index, time) in view.times.iter().enumerate() {
+        let mut top: Option<(usize, &ViewItem)> = None;
+        for (at, item) in pictures.iter().enumerate() {
+            if item.samples.opacity[index] >= 0.9 && top.is_none_or(|(_, t)| item.z > t.z) {
+                top = Some((at, item));
+            }
+        }
+        let Some((at, _)) = top else { continue };
+        match shown.iter_mut().find(|(a, _)| *a == at) {
+            Some((_, times)) => times.push(*time),
+            None => shown.push((at, vec![*time])),
+        }
+    }
+    let mut shots: Vec<MatchShot> = shown
+        .into_iter()
+        .filter(|(at, _)| ids.is_empty() || ids.contains(&pictures[*at].source.layer_id))
+        .map(|(at, times)| {
+            let mut picked: Vec<f64> = Vec::new();
+            for step in 0..MATCH_PER_SHOT {
+                let i = ((((step as f64 + 0.5) / MATCH_PER_SHOT as f64) * times.len() as f64)
+                    .floor() as usize)
+                    .min(times.len() - 1);
+                if !picked.contains(&times[i]) {
+                    picked.push(times[i]);
+                }
+            }
+            MatchShot {
+                layer_id: pictures[at].source.layer_id.clone(),
+                times: picked,
+                first: times[0],
+            }
+        })
+        .collect();
+    shots.sort_by(|a, b| a.first.total_cmp(&b.first));
+    shots
+}
+
+/// The document with each matched shot's grade <layer>.match-ref on its layer.
+fn with_match_grades(
+    base: &Document,
+    si: usize,
+    matched: &[(usize, Matched)],
+    shots: &[MatchShot],
+) -> Result<Document, String> {
+    let mut next = base.clone();
+    let duration = next.scenes[si].duration;
+    for (shot, m) in matched {
+        let id = &shots[*shot].layer_id;
+        let layer = next.scenes[si]
+            .layers
+            .iter_mut()
+            .find(|l| &l.id == id)
+            .ok_or_else(|| format!("No layer \"{id}\"."))?;
+        let mut params = json!({ "stops": m.stops, "shoulder": MATCH_SHOULDER });
+        if m.contrast != 1.0 {
+            params["contrast"] = json!(m.contrast);
+        }
+        let grade = effect(
+            layer,
+            "color-grade",
+            format!("{id}{MATCH_SUFFIX}"),
+            params,
+            duration,
+        )?;
+        layer.animations.push(grade);
+    }
+    Ok(next)
+}
+
+fn match_remove(doc: &Document, op: &Value) -> Result<Reached, String> {
     let si = scene_index(doc, op)?;
     let ids = layer_ids(op);
     let (next, count) = take_off(doc, si, |layer, anim| {
-        anim.ends_with(".match-ref") && (ids.is_empty() || ids.iter().any(|i| i == layer))
+        anim.ends_with(MATCH_SUFFIX) && (ids.is_empty() || ids.iter().any(|i| i == layer))
     });
     let label = doc.scenes[si].name.clone();
     Ok(Reached {
@@ -2058,4 +2391,224 @@ fn match_references(doc: &Document, op: &Value) -> Result<Reached, String> {
             plural(count)
         )],
     })
+}
+
+fn match_references(
+    svc: &crate::AgentService,
+    doc: &Document,
+    op: &Value,
+    fonts: &FontRegistry,
+    saved: &[String],
+) -> Result<Reached, String> {
+    let lower = flag(op, "lower", "match_references")?;
+    let si = scene_index(doc, op)?;
+    let ids = layer_ids(op);
+    let label = doc.scenes[si].name.clone();
+    let data_dir = &svc.config().data_dir;
+    let looks: Vec<crate::references::RefLook> = saved
+        .iter()
+        .filter_map(|id| crate::references::ref_look(data_dir, id))
+        .collect();
+    let levels = reference_levels(&looks);
+    let Some(range) = levels.brightness else {
+        return Ok(Reached {
+            document: doc.clone(),
+            notes: vec![format!(
+                "match_references {label}: needs 2 saved references with a measured brightness ({} now): save them with library {{topic:\"inspire\"}}",
+                looks.len()
+            )],
+        });
+    };
+    let (base, _) = take_off(doc, si, |layer, anim| {
+        anim.ends_with(MATCH_SUFFIX) && (ids.is_empty() || ids.iter().any(|i| i == layer))
+    });
+    let scene = &base.scenes[si];
+    let name = |id: &str| layer_name(scene, id);
+    let view = create_check_view(
+        &base,
+        &scene.id,
+        &CheckViewOptions {
+            fonts: Some(fonts),
+            fps: None,
+            reuse: true,
+        },
+    )
+    .map_err(|e| format!("match_references could not read the scene: {e}"))?;
+    let shots = match_shots(&view, &ids);
+    let times: Vec<f64> = shots.iter().flat_map(|s| s.times.clone()).collect();
+    let width = MATCH_WIDTH.min(view.width);
+    let mut drawer = Drawer::new(svc, &base, "match_references")?;
+    let frames = if times.is_empty() {
+        Vec::new()
+    } else {
+        drawer.draw(&base, scene, &times, width, None)
+    };
+    let shot_frames = |frames: &[Option<Frame>], at: usize, count: usize| -> Vec<Frame> {
+        (at..at + count)
+            .filter_map(|i| frames.get(i).cloned().flatten())
+            .collect()
+    };
+    let mut matched: Vec<(usize, Matched)> = Vec::new();
+    let mut brighter: Vec<usize> = Vec::new();
+    let mut offsets = Vec::with_capacity(shots.len());
+    let mut offset = 0;
+    for (index, shot) in shots.iter().enumerate() {
+        offsets.push(offset);
+        let own = shot_frames(&frames, offset, shot.times.len());
+        offset += shot.times.len();
+        match match_shot(&own, &levels, lower) {
+            Some(m) => matched.push((index, m)),
+            None => {
+                if !lower && !own.is_empty() && match_shot(&own, &levels, true).is_some() {
+                    brighter.push(index);
+                }
+            }
+        }
+    }
+    // The real render: each matched shot's level as drawn with its grade, one correction where it
+    // misses its aim by more than 2 levels of 255, and the receipt's "after" is what it shows.
+    let plain = grade_table(0.0, 1.0);
+    let mut rendered = |doc: &Document, matched: &mut [(usize, Matched)]| {
+        let drawn = drawer.draw(doc, &doc.scenes[si], &times, width, None);
+        for (shot, m) in matched.iter_mut() {
+            let own = shot_frames(&drawn, offsets[*shot], shots[*shot].times.len());
+            if let Some(level) = level_of(&own, &plain) {
+                m.after = level;
+            }
+        }
+    };
+    let mut after = base.clone();
+    if !matched.is_empty() {
+        after = with_match_grades(&base, si, &matched, &shots)?;
+        rendered(&after, &mut matched);
+        let mut changed = false;
+        for (_, m) in matched.iter_mut() {
+            if (m.after - m.target).abs() * 255.0 <= 2.0 {
+                continue;
+            }
+            let stops = correct_stops(m.before, m.after, m.stops, m.target);
+            if stops != m.stops {
+                m.stops = stops;
+                changed = true;
+            }
+        }
+        if changed {
+            after = with_match_grades(&base, si, &matched, &shots)?;
+            rendered(&after, &mut matched);
+        }
+    }
+    let refs_line = format!(
+        "your {} references {} to {} (median {})",
+        range.n,
+        levels255(range.low),
+        levels255(range.high),
+        levels255(range.median)
+    );
+    let shot_line = |(shot, m): &(usize, Matched)| {
+        format!(
+            "{} {} to {} ({}{} stops{})",
+            name(&shots[*shot].layer_id),
+            levels255(m.before),
+            levels255(m.after),
+            if m.stops > 0.0 { "+" } else { "" },
+            m.stops,
+            if m.contrast != 1.0 {
+                format!(", contrast {}", m.contrast)
+            } else {
+                String::new()
+            }
+        )
+    };
+    let inside = shots.len() - matched.len() - brighter.len();
+    let kept = if brighter.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; {} brighter than every reference kept ({}{}: lower:true brings them down)",
+            brighter.len(),
+            brighter
+                .iter()
+                .take(4)
+                .map(|&i| name(&shots[i].layer_id))
+                .collect::<Vec<_>>()
+                .join(", "),
+            if brighter.len() > 4 { ", ..." } else { "" }
+        )
+    };
+    let line = if matched.is_empty() {
+        format!(
+            "match_references {label}: no shot is {} {refs_line}; nothing changed ({inside} inside{kept}).",
+            if lower { "outside" } else { "darker than" }
+        )
+    } else {
+        format!(
+            "match_references {label}: mean brightness of 255, {refs_line}: {}{}{}{kept}. Exposure only (no color); each grade is <layer>{MATCH_SUFFIX}: match_references {{remove:true}} or delete_animation takes it off.",
+            matched
+                .iter()
+                .take(MATCH_LISTED)
+                .map(shot_line)
+                .collect::<Vec<_>>()
+                .join(", "),
+            if matched.len() > MATCH_LISTED {
+                format!(", and {} more", matched.len() - MATCH_LISTED)
+            } else {
+                String::new()
+            },
+            if inside > 0 {
+                format!(
+                    "; {inside} shot{} already inside, left alone",
+                    plural(inside)
+                )
+            } else {
+                String::new()
+            }
+        )
+    };
+    Ok(Reached {
+        document: after,
+        notes: vec![line],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::references::RefLook;
+
+    /// A dark flat shot rises to the lower third of the references' range (never past their
+    /// median), with contrast only up to the references' flattest.
+    #[test]
+    fn a_dark_shot_is_matched_to_the_references_lower_third() {
+        let look = |brightness, contrast| RefLook {
+            brightness,
+            contrast: Some(contrast),
+        };
+        let levels = reference_levels(&[look(0.3, 0.2), look(0.6, 0.4), look(0.45, 0.3)]);
+        let range = levels.brightness.expect("2 or more");
+        assert_eq!(
+            (range.low, range.high, range.median, range.n),
+            (0.3, 0.6, 0.45, 3)
+        );
+        assert_eq!(aim_for(0.5, &range, false), None);
+        assert_eq!(aim_for(0.8, &range, false), None);
+        assert!((aim_for(0.1, &range, false).expect("dark") - 0.35).abs() < 1e-9);
+        assert!((aim_for(0.8, &range, true).expect("lower") - 0.55).abs() < 1e-9);
+        // Half the frame at 20, half at 40 of 255: dark and flat.
+        let mut pixels = Vec::new();
+        for y in 0..18 {
+            for _ in 0..32 {
+                let v = if y < 9 { 20 } else { 40 };
+                pixels.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let frame = Frame {
+            width: 32,
+            height: 18,
+            pixels,
+        };
+        let matched = match_shot(&[frame], &levels, false).expect("matched");
+        assert!(matched.stops > 1.0, "{matched:?}");
+        assert!((matched.after - 0.35).abs() < 0.02, "{matched:?}");
+        assert!(matched.contrast > 1.0 && matched.contrast <= MATCH_MAX_CONTRAST);
+    }
 }

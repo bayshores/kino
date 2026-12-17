@@ -174,6 +174,78 @@ pub(crate) struct RefRecord {
     /// Its frame rate, when the file says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fps: Option<f64>,
+    /// Its brightness and contrast, read on its strip frames (records saved before get it from
+    /// their strips when match_references asks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<RefLook>,
+}
+
+/// A reference's look as the original's fingerprint keeps it (`fingerprint.mjs look`): the
+/// median frame brightness (mean display luma) and contrast (2 x the spread of its 16 x 9 cell
+/// lumas), 0 to 1, 2 decimals. Read on the strip frames, so a saved reference costs no other
+/// decode.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RefLook {
+    pub brightness: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<f64>,
+}
+
+/// The middle value, the mean of the two middle ones for an even count (`fingerprint.mjs median`).
+fn middle_of(values: &mut [f64]) -> Option<f64> {
+    values.sort_by(f64::total_cmp);
+    let half = values.len() / 2;
+    match values.len() {
+        0 => None,
+        n if n % 2 == 1 => Some(values[half]),
+        _ => Some((values[half - 1] + values[half]) / 2.0),
+    }
+}
+
+/// The look of a reference from its strips: each strip is STRIP_FRAMES frames side by side.
+pub(crate) fn measure_look(strips: &[Strip]) -> Option<RefLook> {
+    let (mut lumas, mut contrasts) = (Vec::new(), Vec::new());
+    for strip in strips {
+        let Ok(sheet) = decode_jpeg(&strip.file) else {
+            continue;
+        };
+        let width = sheet.width / STRIP_FRAMES;
+        if width == 0 || sheet.height == 0 {
+            continue;
+        }
+        for index in 0..STRIP_FRAMES {
+            let mut pixels = Vec::with_capacity((width * sheet.height * 4) as usize);
+            for y in 0..sheet.height {
+                let at = ((y * sheet.width + index * width) * 4) as usize;
+                pixels.extend_from_slice(&sheet.data[at..at + (width * 4) as usize]);
+            }
+            let frame = kino_quality::pixels::RgbaFrame {
+                width,
+                height: sheet.height,
+                pixels,
+                cover: None,
+                script_issues: Vec::new(),
+            };
+            lumas.push(kino_quality::pixels::brightness(&frame, None) / 255.0);
+            contrasts.push(kino_quality::pixels::frame_contrast(&frame));
+        }
+    }
+    Some(RefLook {
+        brightness: round2(middle_of(&mut lumas)?),
+        contrast: middle_of(&mut contrasts).map(round2),
+    })
+}
+
+/// A saved reference's look: kept on its record, or read from its strips once and kept.
+pub(crate) fn ref_look(data_dir: &Path, id: &str) -> Option<RefLook> {
+    let mut record = read_record(data_dir, id)?;
+    if record.look.is_none() && strips_ready(&record) {
+        record.look = measure_look(&record.strips);
+        if record.look.is_some() {
+            let _ = write_record(data_dir, &record);
+        }
+    }
+    record.look
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -509,6 +581,7 @@ fn measure_file(data_dir: &Path, id: &str, path: &Path) -> RefRecord {
         no_strips: None,
         cuts: None,
         fps: None,
+        look: None,
     };
     let scan = match scan_reference(path) {
         Ok(scan) => scan,
@@ -563,6 +636,7 @@ fn measure_file(data_dir: &Path, id: &str, path: &Path) -> RefRecord {
         record.no_strips = Some("ffmpeg made no strip from it".into());
         return record;
     }
+    record.look = measure_look(&strips);
     record.strips = strips;
     record
 }
@@ -678,6 +752,7 @@ pub(crate) async fn handle_save(
                 no_strips: Some("this app does not download reference videos".to_string()),
                 cuts: None,
                 fps: None,
+                look: None,
             };
             write_record(&data_dir, &record)?;
             record

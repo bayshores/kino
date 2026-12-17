@@ -432,19 +432,30 @@ pub async fn handle_look(
         None => None,
     };
 
+    // The heroes lines (kept moments only, never a measure): look source of every clip lists the
+    // candidates, page 1 of the board says where the picks are in the edit.
+    let every_clip = mode == "source" && !input["layer"].is_string();
+    let board_first = mode == "board" && input["page"].as_u64().unwrap_or(1) == 1;
+    let records = if mode == "source" || board_first {
+        svc.media().read_all_records()?
+    } else {
+        Vec::new()
+    };
+    let heroes = if every_clip || board_first {
+        let lines = crate::heroes::heroes_lines(svc, &doc, &state, &records, board_first);
+        Box::pin(lines).await
+    } else {
+        Vec::new()
+    };
+
     let input_owned = input.clone();
     let mode_str = mode.to_string();
     let pid_owned = project_id.clone();
 
-    let library = svc.media().clone();
     let media = StageMedia::new(svc.media());
     let (answer, seen) = tokio::task::spawn_blocking(move || {
         let mode = mode_str.as_str();
         let looked = if FRAME_MODES.contains(&mode) {
-            let records = match mode {
-                "source" => library.read_all_records()?,
-                _ => Vec::new(),
-            };
             LookAt {
                 media: &media,
                 data_dir: &data_dir,
@@ -457,10 +468,11 @@ pub async fn handle_look(
                 input: &input_owned,
                 older: older.as_ref(),
                 records: &records,
+                heroes: &heroes,
             }
             .run(mode)?
         } else {
-            let answer = run_visual_look(
+            let mut answer = run_visual_look(
                 &media,
                 &data_dir,
                 &pid_owned,
@@ -471,6 +483,9 @@ pub async fn handle_look(
                 &input_owned,
                 &state,
             )?;
+            if mode == "board" && !heroes.is_empty() {
+                answer.text = format!("{}\n{}", answer.text, heroes.join("\n"));
+            }
             Looked { answer, seen: None }
         };
         let Looked { mut answer, seen } = looked;
