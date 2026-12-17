@@ -11,10 +11,11 @@
 //!
 //! A waiting round that no longer stands closes before the answer (stops::settle_waiting), and a
 //! board answer freezes the board it showed or keeps it for the next round
-//! (board::record_board_answer, by "chat").
+//! (board::record_board_answer, by "chat"). A board redo or approve with notes names the shots
+//! the reply names (board::named_shots), kept on the round as `named`.
 //!
-//! Not ported: the shots a board redo names, the shape question's plays_on line (saveShape and
-//! the scene it reshapes) and the final gates line after the last stop.
+//! Not ported: the shape question's plays_on line (saveShape and the scene it reshapes) and the
+//! final gates line after the last stop (no native finalGates).
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use kino_store::{AgentState, ApprovalAnswer, ApprovalRecord, StoreError};
@@ -596,6 +597,22 @@ fn answer_step(
     let silent = !(no_music.is_null() || no_music == false || no_music == "")
         && matches!(read_as.as_str(), "approve" | "stop asking");
     let client_value = client.map_or(Value::Null, |c| json!(c));
+    // The shots a storyboard redo or approve with notes names: the step says which to change.
+    let shown = if kind == "board" {
+        crate::board::shown_ids(&round, doc)
+    } else {
+        Vec::new()
+    };
+    let named = if kind == "board" && matches!(read_as.as_str(), "redo" | "approve with notes") {
+        crate::board::named_shots(words, &shown)
+    } else {
+        Vec::new()
+    };
+    let which = if named.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", crate::board::named_words(&named, &shown))
+    };
     let ours = serde_json::from_value::<crate::stops::StopRecord>(round.clone()).is_ok();
     let stored = &mut state.stops[index];
     if ours {
@@ -614,6 +631,9 @@ fn answer_step(
         if silent {
             stored["silent"] = json!(true);
         }
+        if !named.is_empty() {
+            stored["named"] = json!(named);
+        }
     } else {
         stored["status"] = json!("answered");
         let mut answer = json!({
@@ -626,6 +646,9 @@ fn answer_step(
         });
         if silent {
             answer["silent"] = json!(true);
+        }
+        if !named.is_empty() {
+            answer["named"] = json!(named);
         }
         stored["answer"] = answer;
     }
@@ -649,11 +672,14 @@ fn answer_step(
     let check_first = if kind == "board" { "" } else { "check, " };
     let next = match read_as.as_str() {
         "approve" => "say \"Read as: approve\" in one line, then go on.".to_string(),
-        "approve with notes" => "say \"Read as: approve with notes (<what>)\" in one line, make those changes, then go on.".to_string(),
-        "redo" => format!(
-            "say \"Read as: redo (<what>)\" in one line; fix only what they named, {check_first}then ask again: notes {{action:\"checkpoint\", id:\"{kind}\"}}."
+        "approve with notes" => format!(
+            "say \"Read as: approve with notes (<what>)\" in one line, make those changes{which}, then go on."
         ),
-        _ => "say in one line that you go on without stopping for rough, color and sound; go on.".to_string(),
+        "redo" => format!(
+            "say \"Read as: redo (<what>)\" in one line; fix only what they named{which}, {check_first}then ask again: notes {{action:\"checkpoint\", id:\"{kind}\"}}."
+        ),
+        _ => "say in one line that you go on without stopping for rough, color and sound; go on."
+            .to_string(),
     };
     // The critique stop: a fix is made once (no critic round after), a keep stands as their waiver.
     let said = if kind == "critique" {

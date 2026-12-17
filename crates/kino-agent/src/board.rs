@@ -511,6 +511,41 @@ pub fn active_approval(state: &AgentState) -> Option<usize> {
     state.boards.iter().rposition(|entry| entry["stop"] == id)
 }
 
+/// How an open board stop stands for the final-render refusal (stops-steps.mjs roundPassed and
+/// openWords): None when its latest round passed and the board it froze still stands, else
+/// "board" (never asked) or "board (C1 waiting)", "(C1 redo)", "(C1 lapsed)" or "(C1 changed
+/// since approved)" when the board changed past kino's tolerances after the approval.
+pub fn board_open_words(state: &AgentState) -> Option<String> {
+    let Some(round) = state
+        .stops
+        .iter()
+        .rev()
+        .find(|round| round["kind"] == "board")
+    else {
+        return Some("board".to_string());
+    };
+    let id = round["id"].as_str().unwrap_or("");
+    let standing = state
+        .boards
+        .iter()
+        .rev()
+        .find(|entry| entry["stop"] == id)
+        .is_some_and(|entry| entry["lapsed"].is_null());
+    if standing && round_passed(round) {
+        return None;
+    }
+    let words = match round["status"].as_str().unwrap_or("") {
+        "rejected" => "redo",
+        "answered" if read_of(round) == Some("redo") => "redo",
+        "waiting" => "waiting",
+        "lapsed" => "lapsed",
+        "reopened" => "reopened",
+        "allowed" => "asking again",
+        _ => "changed since approved",
+    };
+    Some(format!("board ({id} {words})"))
+}
+
 /// A board round passed: keeps a copy of the board it showed and the file its music layer played
 /// (board.mjs freezeBoard; the last 20). An approval adds an entry and never changes one.
 /// `by`: "chat" (the agent recorded the person's reply), "settings" or "dashboard".
@@ -570,6 +605,160 @@ pub fn record_board_answer(
             json!({ "stop": round_id, "rev": board.rev, "copy": board, "musicFile": music_file_of(doc, board) }),
         );
     }
+}
+
+// ---- what the person named (board.mjs namedShots, stops-board.mjs namedWords) ----------------
+
+fn regex(pattern: &str) -> regex_lite::Regex {
+    regex_lite::Regex::new(pattern).expect("named shots pattern")
+}
+
+// The word "shot" or "shots" before a number ("shot 3", "shots #2"); the number is checked after.
+static SHOT_WORD: std::sync::LazyLock<regex_lite::Regex> =
+    std::sync::LazyLock::new(|| regex(r"(?i)\b(shots?)\s*#?\s*"));
+// After "shots": a range ("2-4", "2 to 4") and a list (commas, "and", "&"). After "shot": only a
+// dash range and "and" or "&", so "shot 5 to 1 second" and "shot 4, 2 things" name one shot.
+static RANGE_ONE: std::sync::LazyLock<regex_lite::Regex> =
+    std::sync::LazyLock::new(|| regex(r"^\s*[-\x{2013}\x{2014}]\s*"));
+static RANGE_MANY: std::sync::LazyLock<regex_lite::Regex> =
+    std::sync::LazyLock::new(|| regex(r"^\s*(?:[-\x{2013}\x{2014}]|to\b)\s*"));
+static JOIN_ONE: std::sync::LazyLock<regex_lite::Regex> =
+    std::sync::LazyLock::new(|| regex(r"^\s*(?:and\s+|&\s*)"));
+static JOIN_MANY: std::sync::LazyLock<regex_lite::Regex> =
+    std::sync::LazyLock::new(|| regex(r"^\s*(?:,\s*(?:and\s+)?|and\s+|&\s*)"));
+// What makes a number a length or a count, not a shot: "1.5", "2 s", "3 frames", "20%".
+static MEASURE: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
+    regex(
+        r"(?i)^(?:\.\d|\s*(?:%|(?:s|secs?|seconds?|ms|f|frames?|fps|x|times|mins?|minutes?|beats?|px|pixels?|percent|things?|others?)\b))",
+    )
+});
+static ENDS: std::sync::LazyLock<regex_lite::Regex> =
+    std::sync::LazyLock::new(|| regex(r"(?i)\b(first|last)\s+shot\b"));
+static TOKEN: std::sync::LazyLock<regex_lite::Regex> =
+    std::sync::LazyLock::new(|| regex(r"[A-Za-z0-9_-]+"));
+
+/// Whether the 16 characters after a number make it a length or a count.
+fn is_measure(rest: &str) -> bool {
+    let head: String = rest.chars().take(16).collect();
+    MEASURE.is_match(&head)
+}
+
+/// The number at `from` when it is a place: (value, end).
+fn place_at(text: &str, from: usize) -> Option<(usize, usize)> {
+    let digits = text[from..].bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let end = from + digits;
+    if is_measure(&text[end..]) {
+        return None;
+    }
+    text[from..end].parse().ok().map(|value| (value, end))
+}
+
+/// The [from, to] places a list names, read from `at` (`many`: after "shots").
+fn places_from(text: &str, at: usize, many: bool) -> Vec<(usize, usize)> {
+    let (range, join) = if many {
+        (&*RANGE_MANY, &*JOIN_MANY)
+    } else {
+        (&*RANGE_ONE, &*JOIN_ONE)
+    };
+    let take = |pattern: &regex_lite::Regex, from: usize| {
+        pattern.find(&text[from..]).map(|found| from + found.end())
+    };
+    let mut spans = Vec::new();
+    let mut first = place_at(text, at);
+    while let Some((from, mut end)) = first {
+        let mut to = from;
+        if let Some((last, last_end)) = take(range, end).and_then(|dash| place_at(text, dash)) {
+            (to, end) = (last, last_end);
+        }
+        spans.push((from, to));
+        first = take(join, end).and_then(|joined| place_at(text, joined));
+    }
+    spans
+}
+
+/// Whether an id is read as a word: it has a letter and a digit, and it is not a length or a
+/// count ("2s", "30fps").
+fn word_id(id: &str) -> bool {
+    if !id.bytes().any(|b| b.is_ascii_digit()) || !id.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    let digits = id.bytes().take_while(u8::is_ascii_digit).count();
+    !(digits > 0 && is_measure(&id[digits..]))
+}
+
+/// The shots the person's words name (board.mjs namedShots): the ids, in board order, no
+/// repeats. `ids` are the shot ids in the order the round showed them; numbers are 1-based places
+/// in that list. Reads "shot 3", "shots 3, 5 and 7", "shots 2-4" (or "2 to 4"), an id such as
+/// "S3", "first shot" and "last shot"; a number that is a length or a count is not a shot.
+pub fn named_shots(words: &str, ids: &[String]) -> Vec<String> {
+    let mut places = HashSet::new();
+    for found in SHOT_WORD.captures_iter(words) {
+        let (Some(whole), Some(word)) = (found.get(0), found.get(1)) else {
+            continue;
+        };
+        if !words[whole.end()..].starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        let many = word.as_str().eq_ignore_ascii_case("shots");
+        for (a, b) in places_from(words, whole.end(), many) {
+            let (low, high) = (a.min(b), a.max(b));
+            places.extend(low..=high.min(ids.len()));
+        }
+    }
+    for found in ENDS.captures_iter(words) {
+        if !ids.is_empty() {
+            let first = found[1].eq_ignore_ascii_case("first");
+            places.insert(if first { 1 } else { ids.len() });
+        }
+    }
+    let tokens: HashSet<String> = TOKEN
+        .find_iter(words)
+        .map(|token| token.as_str().to_lowercase())
+        .collect();
+    ids.iter()
+        .enumerate()
+        .filter(|(index, id)| {
+            places.contains(&(index + 1)) || (word_id(id) && tokens.contains(&id.to_lowercase()))
+        })
+        .map(|(_, id)| id.clone())
+        .collect()
+}
+
+/// The named shots as the agent reads them (stops-board.mjs namedWords): "shot 3", "shots 2 and
+/// 5", "shots 1, 2, 3, and 2 more".
+pub fn named_words(named: &[String], shown: &[String]) -> String {
+    let places: Vec<String> = named
+        .iter()
+        .filter_map(|id| shown.iter().position(|s| s == id))
+        .map(|index| (index + 1).to_string())
+        .collect();
+    let listed = &places[..places.len().min(3)];
+    if places.len() > 3 {
+        return format!("shots {}, and {} more", listed.join(", "), places.len() - 3);
+    }
+    match listed {
+        [one] => format!("shot {one}"),
+        [rest @ .., last] => format!("shots {} and {last}", rest.join(", ")),
+        [] => "shots ".to_string(),
+    }
+}
+
+/// The shot ids a board round showed (stops-board.mjs shownIds): the round's own list, else the
+/// board's shots.
+pub fn shown_ids(round: &Value, doc: Option<&Document>) -> Vec<String> {
+    if let Some(shown) = round["shown"].as_array() {
+        return shown
+            .iter()
+            .filter_map(Value::as_str)
+            .map(ToString::to_string)
+            .collect();
+    }
+    doc.and_then(|doc| doc.board.as_ref())
+        .map(|board| board.shots.iter().map(|shot| shot.id.clone()).collect())
+        .unwrap_or_default()
 }
 
 fn now_iso() -> String {

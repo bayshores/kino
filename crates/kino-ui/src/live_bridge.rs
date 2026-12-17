@@ -22,7 +22,7 @@ use kino_agent::providers::{
 };
 use kino_agent::ready::resolve_login_path;
 use kino_agent::setup::{SetupClient, SetupOptions, SingleClient, home_data_dir};
-use kino_agent::stops::{StopDecision, answer_stop, parse_stops, waiting_stop};
+use kino_agent::stops::{AnsweredOn, StopDecision, dashboard_answer, parse_stops, waiting_stop};
 use kino_agent::tries::list_tries;
 use kino_agent::{AgentError, AgentService, CallerContext, ToolVerb};
 use kino_platform::{
@@ -3058,44 +3058,29 @@ async fn answer_decision_live(
                 };
                 let stop_id = stop.id.clone();
                 let note_opt = (!note_str.trim().is_empty()).then_some(note_str.as_str());
-                // A storyboard answer freezes the board it showed (approve) or keeps it (redo).
-                let board_doc = if stop.kind == kino_agent::stops::StopKind::Board {
-                    service
-                        .store()
-                        .get_project_readonly(&pid)
-                        .await
-                        .ok()
-                        .flatten()
-                        .map(|entry| entry.document)
-                } else {
-                    None
+                // The project as it is now, as the agent's answer reads it: a waiting round that
+                // no longer stands settles first, and a board answer freezes the board it showed.
+                let entry = service
+                    .store()
+                    .get_project_readonly(&pid)
+                    .await
+                    .map_err(|e| format!("Read project failed: {e}"))?;
+                let doc = entry.as_ref().map(|entry| entry.document.as_ref());
+                let work = doc.map(kino_agent::stops::work_print);
+                let on = AnsweredOn {
+                    doc,
+                    rev: entry.as_ref().map_or(0, |entry| entry.revision),
+                    work: work.as_deref(),
                 };
-                let read_as = match decision {
-                    StopDecision::Approve => "approve",
-                    StopDecision::ApproveWithNotes => "approve with notes",
-                    StopDecision::Reject => "redo",
-                };
+                let settings = service.dashboard_state().settings();
                 let res = service
                     .agent_state()
                     .update(&pid, |draft| {
-                        let answered =
-                            answer_stop(draft, Some(&stop_id), decision, note_opt, "desktop");
-                        if answered.is_ok()
-                            && let Some(doc) = &board_doc
-                        {
-                            kino_agent::board::record_board_answer(
-                                draft,
-                                doc,
-                                &stop_id,
-                                read_as,
-                                "dashboard",
-                            );
-                        }
-                        answered
+                        dashboard_answer(draft, &settings, &on, &stop_id, decision, note_opt)
                     })
                     .await
                     .map_err(|e| format!("Save stop answer failed: {e}"))?;
-                res.map_err(|e| format!("Answer stop failed: {e}"))?;
+                res?;
                 service.emit_event(json!({
                     "type": "stop_answered",
                     "projectId": pid,
@@ -6535,6 +6520,75 @@ mod tests {
         assert_eq!(patch.stage_theme_id, "mist-pine");
         assert_eq!(patch.synced_settings.stage_theme_id, "mist-pine");
         assert_eq!(patch.synced_settings.pinned_stage_id, "rain-glass");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_answered_in_the_app_settles_first_and_tells_the_agent() {
+        let temp = TempDir::new("stop-answer");
+        let mut cfg = ServiceConfig::new(&temp.path);
+        cfg.no_outside = true;
+        let service = AgentService::open(cfg).expect("open AgentService");
+        service
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "new", "name": "Stops", "duration": 5.0 }),
+                desktop_caller(None),
+            )
+            .await
+            .expect("new project");
+        let pid = service.current_project().read().expect("open project");
+        let rev = service
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .expect("read")
+            .expect("project")
+            .revision;
+        let ask = |id: &str, rev: u64| {
+            json!({ "id": id, "kind": "rough", "status": "waiting", "question": "Approve the rough cut?",
+                "askedAt": "2026-12-16T00:00:00Z", "rev": rev })
+        };
+        service
+            .agent_state()
+            .update(&pid, |state| {
+                state.brief = Some(json!({ "controls": { "skipUnder": { "rough": 0 } } }));
+                state.stops.push(ask("C1", rev));
+            })
+            .await
+            .expect("ask C1");
+        let redo = |note: &str| {
+            answer_decision_live(
+                &service,
+                DecisionKind::Stop,
+                None,
+                Some(false),
+                Some(note.to_string()),
+            )
+        };
+        assert_eq!(
+            redo("warmer").await.as_deref(),
+            Ok("Sent revision request for checkpoint.")
+        );
+        let state = service.agent_state().read(&pid).await.expect("state");
+        assert_eq!(
+            state.inbox.last().expect("told")["text"],
+            "C1 rough: the person asked for a redo in kino: \"warmer\". Fix only what they named, check, then ask again: notes {action:\"checkpoint\", id:\"rough\"}."
+        );
+        // Asked at a revision the work has moved on from: it lapses, and the answer says why.
+        service
+            .agent_state()
+            .update(&pid, |state| state.stops.push(ask("C2", rev + 5)))
+            .await
+            .expect("ask C2");
+        assert_eq!(
+            redo("cooler").await,
+            Err(format!(
+                "C2 no longer waits: the work changed after it was asked (rev {}, now rev {rev}). The agent asks again.",
+                rev + 5
+            ))
+        );
+        let state = service.agent_state().read(&pid).await.expect("state");
+        assert_eq!(state.stops[1]["status"], "lapsed");
     }
 
     #[test]

@@ -4841,6 +4841,34 @@ done
             .expect("answer");
         assert_eq!(again.data["error"], "answered");
 
+        // A board redo names the shots it changes, from the shots the round showed.
+        svc.agent_state()
+            .update(&pid, |draft| {
+                stops::ask_stop(draft, stops::StopKind::Board, "Again?", rev, None);
+                let round = draft.stops.last_mut().expect("C2");
+                round["shown"] = json!(["S1", "S2", "S3"]);
+                round["askedAt"] = json!("2026-01-01T00:00:00Z");
+            })
+            .await
+            .expect("ask C2");
+        let redo = svc
+            .call(
+                ToolVerb::Notes,
+                json!({ "project": pid, "action": "answer", "id": "C2", "rev": rev,
+                    "words": "shots 2 and 3 drag, trim them 2 s", "read_as": "redo" }),
+                caller.clone(),
+            )
+            .await
+            .expect("redo");
+        assert!(
+            redo.text
+                .contains("fix only what they named (shots 2 and 3), then ask again"),
+            "{}",
+            redo.text
+        );
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(state.stops[1]["named"], json!(["S2", "S3"]));
+
         let ok_edit = svc
             .call(
                 ToolVerb::Edit,
@@ -5225,6 +5253,25 @@ done
                 .contains("that approval has lapsed")
         );
         assert_eq!(state.boards[0]["lapsed"]["rev"], 7);
+        assert_eq!(
+            board::board_open_words(&state).as_deref(),
+            Some("board (C1 changed since approved)")
+        );
+        // The shots a reply names: places after "shot(s)", ranges, lists, ids and the ends; a
+        // length or a count is not a shot.
+        let ids: Vec<String> = ["S1", "S2", "S3", "S4", "S5"].map(String::from).to_vec();
+        let named = |words: &str| board::named_shots(words, &ids);
+        assert_eq!(
+            named("shots 2-4 feel slow, trim shot 5 to 2 s"),
+            ["S2", "S3", "S4", "S5"]
+        );
+        assert_eq!(named("the last shot and s1 at 30fps"), ["S1", "S5"]);
+        assert!(named("make the shots 2 seconds longer").is_empty());
+        assert_eq!(
+            board::named_words(&named("shots 1 to 4"), &ids),
+            "shots 1, 2, 3, and 1 more"
+        );
+        assert_eq!(board::named_words(&named("shot 3"), &ids), "shot 3");
         board::record_board_answer(&mut state, &doc_lapse, "C1", "redo", "chat");
         assert_eq!(state.extra["boardAnswered"]["stop"], "C1");
 

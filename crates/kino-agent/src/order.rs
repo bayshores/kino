@@ -1067,6 +1067,91 @@ fn by_person(caller: &CallerContext) -> bool {
     caller.channel == "desktop" || caller.approved.is_some()
 }
 
+/// Whether this video has a board stop to wait for: a briefed video at least as long as the
+/// board's skip length (the brief's controls, else settings), unless the controls say "go" or the
+/// settings allow it.
+fn board_stop_applies(
+    state: &AgentState,
+    settings: &DashboardSettings,
+    document: &Document,
+) -> bool {
+    if !brief_saved(state) {
+        return false;
+    }
+    let controls = state.brief.as_ref().map(|b| &b["controls"]);
+    let skip_under = controls
+        .and_then(|c| c["skipUnder"]["board"].as_u64())
+        .unwrap_or(settings.limits.skip_board_under) as f64;
+    if seconds_of(document) < skip_under {
+        return false;
+    }
+    !match controls.and_then(|c| c["stops"]["board"].as_str()) {
+        Some(value) => value == "go",
+        None => settings.approvals.get("checkpoint-board") == Some(&ApprovalPolicy::Allow),
+    }
+}
+
+/// A final render waits for the board stop (stops-steps.mjs openStops and finalRefusal, for the
+/// storyboard only): never asked, waiting, a redo, or an approval the board's changes lapsed.
+/// The board gate lets the cut go on once a board round passed; this is where a lapsed approval
+/// is refused (`stops_open`). Drafts never wait. The person's own render is told to answer.
+pub(crate) fn refuse_final_while_board_open(
+    state: &AgentState,
+    settings: &DashboardSettings,
+    caller: &CallerContext,
+    document: &Document,
+) -> Option<ToolResponse> {
+    if !board_stop_applies(state, settings, document) {
+        return None;
+    }
+    let listed = crate::board::board_open_words(state)?;
+    let waiting = state
+        .stops
+        .iter()
+        .rev()
+        .find(|round| round["kind"] == "board" && round["status"] == "waiting");
+    let next = match waiting {
+        _ if by_person(caller) => {
+            "Answer them when your agent asks, or set them to allow in settings \u{203a} stops."
+                .to_string()
+        }
+        Some(round) => format!(
+            "{} waits for the person's answer: end your turn.",
+            round["id"].as_str().unwrap_or("")
+        ),
+        None => "Ask them in order: notes {action:\"checkpoint\", id:\"board\"}.".to_string(),
+    };
+    let call = match waiting {
+        Some(round) => Step::new(
+            "record their answer",
+            "notes",
+            json!({ "action": "answer", "id": round["id"], "rev": round["rev"],
+                "words": "<their reply, word for word>", "read_as": "approve" }),
+        ),
+        None => Step::new(
+            "ask board",
+            "notes",
+            json!({ "action": "checkpoint", "id": "board" }),
+        ),
+    };
+    let mut response = refusal(
+        "stops_open",
+        format!("A final render waits for this video's stops: {listed}. A draft render works now."),
+        next,
+        &call,
+    );
+    let latest = state
+        .stops
+        .iter()
+        .rev()
+        .find(|round| round["kind"] == "board");
+    response.data["stops"] = json!([match latest {
+        Some(round) => json!({ "kind": "board", "id": round["id"], "status": round["status"] }),
+        None => json!({ "kind": "board" }),
+    }]);
+    Some(response)
+}
+
 /// The board stop as the board gate reads it: open on a briefed video at least as long as the
 /// board's skip length (the brief's controls, else settings), unless the controls say "go" or
 /// the settings allow it; held until a board round was approved once. `document` is the video
@@ -1078,21 +1163,7 @@ pub(crate) fn board_gate(
     document: &Document,
     saved: bool,
 ) -> Option<Step> {
-    if by_person(caller) || !brief_saved(state) {
-        return None;
-    }
-    let controls = state.brief.as_ref().map(|b| &b["controls"]);
-    let skip_under = controls
-        .and_then(|c| c["skipUnder"]["board"].as_u64())
-        .unwrap_or(settings.limits.skip_board_under) as f64;
-    if seconds_of(document) < skip_under {
-        return None;
-    }
-    let released = match controls.and_then(|c| c["stops"]["board"].as_str()) {
-        Some(value) => value == "go",
-        None => settings.approvals.get("checkpoint-board") == Some(&ApprovalPolicy::Allow),
-    };
-    if released {
+    if by_person(caller) || !board_stop_applies(state, settings, document) {
         return None;
     }
     let passed_once = crate::stops::parse_stops(state)
@@ -1495,7 +1566,30 @@ mod tests {
             ..CallerContext::default()
         };
         assert!(board_gate(&state, &settings, &person, &doc, false).is_none());
+        let final_words = |state: &AgentState| {
+            refuse_final_while_board_open(state, &settings, &caller, &doc).map(|r| r.text)
+        };
+        assert_eq!(
+            final_words(&state).as_deref(),
+            Some("A final render waits for this video's stops: board. A draft render works now.")
+        );
         state.stops.push(json!({ "id": "C1", "kind": "board", "status": "approved", "question": "", "askedAt": "", "rev": 1 }));
         assert!(board_gate(&state, &settings, &caller, &doc, false).is_none());
+        // The approval stands while its frozen board does; once the board's changes lapse it,
+        // the board gate still lets the cut go on and the final render waits.
+        state.boards.push(json!({ "stop": "C1" }));
+        assert_eq!(final_words(&state), None);
+        state.boards[0]["lapsed"] = json!({ "rev": 4 });
+        let refused = refuse_final_while_board_open(&state, &settings, &caller, &doc).unwrap();
+        assert_eq!(
+            (refused.text.as_str(), refused.next.as_deref()),
+            (
+                "A final render waits for this video's stops: board (C1 changed since approved). A draft render works now.",
+                Some("Ask them in order: notes {action:\"checkpoint\", id:\"board\"}.")
+            )
+        );
+        assert_eq!(refused.error_code.as_deref(), Some("stops_open"));
+        assert!(board_gate(&state, &settings, &caller, &doc, false).is_none());
+        assert!(refuse_final_while_board_open(&state, &settings, &caller, &short).is_none());
     }
 }
