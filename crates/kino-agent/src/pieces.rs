@@ -17,33 +17,95 @@ fn bad(message: impl Into<String>) -> AgentError {
     AgentError::InvalidInput(message.into())
 }
 
-/// A piece's .glb model or .riv file is checked as a direct import is (`importPieceMedia`'s
-/// validateUploadBytes): its ending must be its type's, a model's facts go on its record, and a
-/// refusal names the cause and the fix. Other kinds pass as they are.
+/// The types a piece's media file may be, and the ending each is kept under (the original's
+/// http-utils.mjs MEDIA_TYPES).
+const PIECE_TYPES: [(&str, &str); 22] = [
+    ("image/png", "png"),
+    ("image/jpeg", "jpg"),
+    ("image/webp", "webp"),
+    ("image/gif", "gif"),
+    ("image/svg+xml", "svg"),
+    ("video/mp4", "mp4"),
+    ("video/webm", "webm"),
+    ("audio/mpeg", "mp3"),
+    ("audio/wav", "wav"),
+    ("audio/x-wav", "wav"),
+    ("audio/mp4", "m4a"),
+    ("audio/ogg", "ogg"),
+    ("audio/webm", "webm"),
+    ("audio/flac", "flac"),
+    ("audio/aac", "aac"),
+    ("font/ttf", "ttf"),
+    ("font/otf", "otf"),
+    ("font/woff", "woff"),
+    ("font/woff2", "woff2"),
+    ("application/x-cube-lut", "cube"),
+    (crate::model_files::MODEL_MIME, "glb"),
+    (crate::model_files::RIVE_MIME, "riv"),
+];
+
+/// A piece's media file is checked before anything is written (`importPieceMedia` with its
+/// validateUploadBytes): its type must be one kino keeps and its ending that type's, it is at
+/// most the upload limit, its first bytes must be the container its type promises (fonts, SVG,
+/// LUTs, models and Rive files are checked by reading them instead), a font must hold a face and
+/// a LUT must parse. A model's and a LUT's facts go on its record; a refusal names the cause.
 pub(crate) fn piece_media_check(
     id: &str,
     mime: &str,
     bytes: &[u8],
 ) -> Result<BTreeMap<String, Value>, String> {
     use crate::model_files::{MODEL_MIME, RIVE_MIME, check_glb_model, check_rive_file};
-    let ending = id.rsplit_once('.').map_or("", |(_, e)| e);
-    let kept_as = match mime {
-        MODEL_MIME => "glb",
-        RIVE_MIME => "riv",
-        _ if matches!(ending, "glb" | "riv") => "",
-        _ => return Ok(BTreeMap::new()),
-    };
-    if ending != kept_as {
+    const LUT_MIME: &str = "application/x-cube-lut";
+    let ending = id.rsplit('.').next().unwrap_or("");
+    if !PIECE_TYPES.iter().any(|(m, e)| *m == mime && *e == ending) {
         let kind: String = mime.chars().take(40).collect();
         return Err(format!(
             "The piece file's media/{id} is not a kind kino accepts ({kind}). Pieces hold images, video, audio, fonts, .cube LUTs, .glb models and .riv files."
         ));
     }
-    if kept_as == "riv" {
-        return check_rive_file(bytes).map(|_| BTreeMap::new());
+    let limit = kino_schema::MAX_UPLOAD_BYTES;
+    if bytes.len() > limit {
+        return Err(format!(
+            "The piece file's media/{id} is larger than {limit} bytes."
+        ));
     }
-    let facts = check_glb_model(bytes)?;
-    Ok(BTreeMap::from([("model".to_string(), facts)]))
+    let plain = mime.starts_with("font/")
+        || matches!(mime, "image/svg+xml" | LUT_MIME | MODEL_MIME | RIVE_MIME);
+    if !plain && !crate::media_import::media_signature_matches(mime, &bytes[..bytes.len().min(64)])
+    {
+        return Err(format!(
+            "The piece file's media/{id} is not really {mime}: its first bytes do not match."
+        ));
+    }
+    match mime {
+        _ if mime.starts_with("font/") => {
+            let face =
+                kino_text::FontRegistry::new().register_bytes(bytes.to_vec(), Default::default());
+            face.map(|_| BTreeMap::new()).map_err(|_| {
+                format!("The piece file's media/{id} does not contain a supported font face.")
+            })
+        }
+        LUT_MIME => {
+            let text = String::from_utf8_lossy(bytes);
+            let lut = kino_render_gpu::lut::parse_cube_lut(&text).map_err(|e| e.to_string())?;
+            let kind = if lut.kind == kino_render_gpu::lut::CubeLutKind::Lut1D {
+                "1d"
+            } else {
+                "3d"
+            };
+            let mut facts = json!({ "type": kind, "size": lut.size });
+            if !lut.title.is_empty() {
+                facts["title"] = json!(lut.title.chars().take(200).collect::<String>());
+            }
+            Ok(BTreeMap::from([("lut".to_string(), facts)]))
+        }
+        RIVE_MIME => check_rive_file(bytes).map(|_| BTreeMap::new()),
+        MODEL_MIME => {
+            let facts = check_glb_model(bytes)?;
+            Ok(BTreeMap::from([("model".to_string(), facts)]))
+        }
+        _ => Ok(BTreeMap::new()),
+    }
 }
 
 fn brief(stored: &StoredPiece) -> Value {

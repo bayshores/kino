@@ -21,8 +21,8 @@ use crate::references::{RefRecord, measure_file};
 /// The original's words when yt-dlp is not there (`inspire-ytdlp.mjs NO_YTDLP`).
 pub(crate) const NO_YTDLP: &str = "yt-dlp is not installed, so kino cannot search YouTube. Install it (brew install yt-dlp) or set KINO_YTDLP to its path.";
 /// Added to a failed download when kino found no JavaScript runtime for yt-dlp.
-const NO_JS_RUNTIME: &str = "yt-dlp needs a JavaScript runtime (deno, node or bun) to download from YouTube, and kino found none. Install deno (brew install deno) or set KINO_YTDLP_JS to one.";
-const BOT_CHECK: &str = "YouTube asked to sign in to prove this is not a bot. kino never signs in or sends cookies, so it cannot read this video's cuts from this network now.";
+pub(crate) const NO_JS_RUNTIME: &str = "yt-dlp needs a JavaScript runtime (deno, node or bun) to download from YouTube, and kino found none. Install deno (brew install deno) or set KINO_YTDLP_JS to one.";
+pub(crate) const BOT_CHECK: &str = "YouTube asked to sign in to prove this is not a bot. kino never signs in or sends cookies, so it cannot read this video's cuts from this network now.";
 /// The part of each video kino measures, the picture height it asks for first, and the most it
 /// ever takes.
 const MEASURE_SECONDS: u32 = 90;
@@ -70,6 +70,12 @@ pub(crate) fn youtube_paused() -> bool {
     )
 }
 
+/// Holds YouTube downloads back after its bot check met now (`noteBotCheck`).
+pub(crate) fn note_bot_check() {
+    let mut until = paused_until().lock().unwrap_or_else(|e| e.into_inner());
+    *until = pause_after_check(*until, Instant::now());
+}
+
 /// Whether `until` still holds downloads back at `now`.
 fn is_paused(until: Option<Instant>, now: Instant) -> bool {
     until.is_some_and(|until| now < until)
@@ -102,7 +108,7 @@ pub(crate) fn ytdlp_command(configured: Option<&Path>) -> PathBuf {
 
 /// The folders yt-dlp looks in for ffmpeg and a JavaScript runtime: kino's PATH, then the usual
 /// install folders.
-fn tool_folders() -> Vec<PathBuf> {
+pub(crate) fn tool_folders() -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect())
         .unwrap_or_default();
@@ -121,7 +127,7 @@ fn tool_folders() -> Vec<PathBuf> {
 
 /// yt-dlp's JavaScript runtime for YouTube's challenge: KINO_YTDLP_JS (`name:path` or a path),
 /// else deno, node or bun from the tool folders.
-fn js_runtime(folders: &[PathBuf]) -> Option<(String, PathBuf)> {
+pub(crate) fn js_runtime(folders: &[PathBuf]) -> Option<(String, PathBuf)> {
     if let Some(wanted) = std::env::var("KINO_YTDLP_JS")
         .ok()
         .filter(|w| !w.is_empty())
@@ -236,7 +242,11 @@ fn cannot_play(line: &str) -> Option<&'static str> {
 /// Runs yt-dlp at low priority in its own process group, stopped after `limit`; its standard
 /// output (at most `STDOUT_MOST` bytes, past that it is stopped). The error is the original's
 /// plain reason.
-fn run_ytdlp(command: &Path, args: &[OsString], limit: Duration) -> Result<String, String> {
+pub(crate) fn run_ytdlp(
+    command: &Path,
+    args: &[OsString],
+    limit: Duration,
+) -> Result<String, String> {
     let folders = tool_folders();
     let mut cmd = Command::new(command);
     cmd.args(PRIVATE_ARGS)

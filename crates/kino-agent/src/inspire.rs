@@ -339,7 +339,7 @@ const READS_KEPT: usize = 20;
 
 /// What an agent's inspire call keeps for the compare step (order.rs compare_step), as the
 /// original stores it: a search's `{n, query, kind, ids}` in `refSearches` (newest 8; a sounds
-/// search is not kept), or the one reference it read in `read` (newest 20). Saves, lists and
+/// search goes to `soundSearches`, inspire_sounds.rs), or the one reference it read in `read` (newest 20). Saves, lists and
 /// failed calls keep nothing. Runs inside the call's one bookkeeping write.
 pub fn keep_for_compare(state: &mut kino_store::AgentState, input: &Value, data: &Value) {
     if data.get("topic").and_then(Value::as_str) != Some("inspire") {
@@ -381,8 +381,10 @@ pub fn keep_for_compare(state: &mut kino_store::AgentState, input: &Value, data:
     };
     let kind = text("kind").unwrap_or("videos");
     if kind == "sounds" {
+        crate::inspire_sounds::keep_search(state, query, data);
         return;
     }
+    let n = crate::inspire_sounds::next_search(state);
     let ids: Vec<Value> = data["refs"]
         .as_array()
         .into_iter()
@@ -397,7 +399,6 @@ pub fn keep_for_compare(state: &mut kino_store::AgentState, input: &Value, data:
         *searches = json!([]);
     }
     if let Some(list) = searches.as_array_mut() {
-        let n = list.last().and_then(|one| one["n"].as_u64()).unwrap_or(0) + 1;
         list.push(json!({ "n": n, "query": query, "kind": kind, "ids": ids }));
         let over = list.len().saturating_sub(SEARCHES_KEPT);
         list.drain(..over);
@@ -445,6 +446,32 @@ pub async fn handle_inspire(
         && (name.starts_with("save ") || name.starts_with("unsave "))
     {
         return Box::pin(crate::references::handle_save(svc, caller, input, name)).await;
+    }
+    // Sound effects found on YouTube (inspire_sounds.rs): `sounds <n>`, a found sound's id, and a
+    // search with kind "sounds".
+    if let Some(rest) = target.and_then(|name| name.strip_prefix("sounds"))
+        && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+    {
+        return crate::inspire_sounds::ranked(svc, caller, input, rest).await;
+    }
+    if let Some(name) = target
+        && crate::inspire_sounds::is_found_sound(data_dir, name)
+    {
+        return crate::inspire_sounds::read(svc, name).await;
+    }
+    let kind = input.get("kind").filter(|kind| !kind.is_null());
+    if let Some(kind) = kind
+        && !kind
+            .as_str()
+            .is_some_and(|kind| crate::inspire_sounds::KINDS.contains(&kind))
+    {
+        return Err(crate::inspire_sounds::bad_kind(kind));
+    }
+    if target.is_none()
+        && !search.trim().is_empty()
+        && kind.and_then(Value::as_str) == Some("sounds")
+    {
+        return crate::inspire_sounds::search(svc, caller, input, search).await;
     }
     // The other verbs (inspire_verbs.rs): seen, measure, cancel, forget, use, no.
     if let Some((verb, rest)) = target.and_then(crate::inspire_verbs::verb_of) {

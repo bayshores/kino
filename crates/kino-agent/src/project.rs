@@ -699,6 +699,11 @@ async fn import_media(
         );
         return Ok(ToolResponse::ok(json!({ "media": &made.record }), text));
     }
+    // A YouTube sound effect from library {topic:"inspire", search, kind:"sounds"}: its measured
+    // short preview comes in with its credit (inspire_sounds.rs).
+    if let Some(imported) = crate::inspire_sounds::import(svc, file).await {
+        return imported;
+    }
     if !Path::new(file).is_absolute() {
         return Err(AgentError::InvalidInput(format!(
             "\"{file}\" is not a file on this Mac. Give the file's full path, starting with /."
@@ -780,6 +785,7 @@ async fn action_import(
     } else if let Some(path_str) = input
         .get("path")
         .or_else(|| input.get("file"))
+        .or_else(|| input.get("source"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())

@@ -110,6 +110,29 @@ pub fn mime_for_file_name(name: &str) -> Option<&'static str> {
         .map(|(_, mime)| *mime)
 }
 
+/// Whether a file's first bytes are the container its type promises (`mediaSignatureMatches`);
+/// a type without a known signature never matches.
+pub fn media_signature_matches(mime: &str, header: &[u8]) -> bool {
+    let at = |from: usize, to: usize| header.get(from..to).unwrap_or(&[]);
+    let byte = |index: usize| header.get(index).copied();
+    let mpeg_sync =
+        |mask: u8, value: u8| byte(0) == Some(0xff) && byte(1).is_some_and(|b| b & mask == value);
+    match mime {
+        "image/png" => at(0, 8) == [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+        "image/jpeg" => at(0, 3) == [0xff, 0xd8, 0xff],
+        "image/webp" => at(0, 4) == b"RIFF" && at(8, 12) == b"WEBP",
+        "image/gif" => at(0, 6) == b"GIF87a" || at(0, 6) == b"GIF89a",
+        "video/mp4" | "audio/mp4" => at(4, 8) == b"ftyp",
+        "video/webm" | "audio/webm" => at(0, 4) == [0x1a, 0x45, 0xdf, 0xa3],
+        "audio/mpeg" => at(0, 3) == b"ID3" || mpeg_sync(0xe0, 0xe0),
+        "audio/wav" | "audio/x-wav" => at(0, 4) == b"RIFF" && at(8, 12) == b"WAVE",
+        "audio/ogg" => at(0, 4) == b"OggS",
+        "audio/flac" => at(0, 4) == b"fLaC",
+        "audio/aac" => mpeg_sync(0xf6, 0xf0) || at(0, 4) == b"ADIF" || at(4, 8) == b"ftyp",
+        _ => false,
+    }
+}
+
 /// Copies `source` into the library. The original is never changed.
 pub async fn import_media_file(
     library: &MediaLibrary,
@@ -793,11 +816,28 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        // Other kinds must start with their container's bytes, stay within the upload limit, and
+        // a font must hold a face (`importPieceMedia`).
+        let png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
         assert!(
-            piece_media_check("a.png", "image/png", b"png")
+            piece_media_check("a.png", "image/png", &png)
                 .unwrap()
                 .is_empty()
         );
+        assert_eq!(
+            piece_media_check("a.png", "image/png", b"GIF89a").unwrap_err(),
+            "The piece file's media/a.png is not really image/png: its first bytes do not match."
+        );
+        let big = vec![0u8; MAX_UPLOAD_BYTES + 1];
+        assert_eq!(
+            piece_media_check("a.wav", "audio/wav", &big).unwrap_err(),
+            format!("The piece file's media/a.wav is larger than {MAX_UPLOAD_BYTES} bytes.")
+        );
+        assert_eq!(
+            piece_media_check("a.ttf", "font/ttf", b"not a font").unwrap_err(),
+            "The piece file's media/a.ttf does not contain a supported font face."
+        );
+        assert!(piece_media_check("a.mov", "video/quicktime", b"....ftyp").is_err());
         assert_eq!(
             piece_media_check("a.riv", RIVE_MIME, b"not a rive file").unwrap_err(),
             "This file is not a Rive file (.riv): it does not start with RIVE. Export it from the Rive editor as a .riv file."

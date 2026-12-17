@@ -311,7 +311,7 @@ fn loudest_change(shape: &Value) -> Option<Value> {
 
 /// The whole file's integrated loudness in LUFS, 1 decimal, none when silent (`measureFileLevels`
 /// integratedLufs: over -70).
-fn file_lufs(file: &Path) -> Option<f64> {
+pub(crate) fn file_lufs(file: &Path) -> Option<f64> {
     let sound = kino_audio::decode_media_sound(file, LEVEL_RATE).ok()??;
     let lufs = kino_audio::analyze_loudness(&sound).ok()?.integrated_lufs?;
     (lufs.is_finite() && lufs > -70.0).then(|| round(lufs, 1))
