@@ -550,6 +550,20 @@ fn align_layers_multi_transform_selection_and_shared_value() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn duplicate_vary_values_step_numbers_and_colors() {
+    let numbers = vary_values("scaleX", &json!([0.4, 1.6]), 3).expect("numbers");
+    assert_eq!(numbers, vec![json!(0.4), json!(1), json!(1.6)]);
+    let colors = vary_values("fill", &json!(["#000000", "#ff0000"]), 3).expect("colors");
+    assert_eq!(
+        colors,
+        vec![json!("#000000"), json!("#800000"), json!("#ff0000")]
+    );
+    let each = vary_values("text", &json!(["a", "b", "c"]), 3).expect("one per place");
+    assert_eq!(each, vec![json!("a"), json!("b"), json!("c")]);
+    assert!(vary_values("x", &json!([1, 2, 3]), 4).is_err());
+}
+
+#[test]
 fn component_extract_overrides_reset_detach_and_duplicate_scene() {
     let mut doc = doc_with_scene("s1");
     let mut txt = create_layer_with_id(LayerType::Text, "t1");

@@ -63,7 +63,7 @@ pub fn help(op_type: &str) -> Option<&'static str> {
             "use_piece {piece, scene?, at?:s, x?, y?, name?}: put a piece saved in the workspace (project manage pieces) into this project, through the same copy as copy_layers and copy_scene: fresh IDs, components, media, fonts. A layers piece goes into scene, its first Show at at seconds (as saved if omitted) and its top left at x,y; name renames a single top layer. A scene piece becomes a new scene (name names it)."
         }
         "duplicate_layers" => {
-            "duplicate_layers {layers, offset?:24, count?:1..50, layout?:line|grid|radial, spacing?:{x,y}, columns?, radius?, stagger?:s}: duplicate selected subtrees with fresh IDs; one copy is named \"<name> copy\" and later ops can name it; count makes real copies \"<name> 2\"... in a line, grid or ring (original at 12 o'clock), each copy's animations stagger seconds later."
+            "duplicate_layers {layers, offset?:24, count?:1..50, layout?:line|grid|radial, spacing?:{x,y}, columns?, radius?, stagger?:s, at?:[s or \"cue:x\"], withMoves?:true, vary?:{key:[first,last] or one per place}}: duplicate selected subtrees with fresh IDs; one copy is named \"<name> copy\" and later ops can name it; count makes real copies \"<name> 2\"... in a line, grid or ring (original at 12 o'clock), each copy's animations stagger seconds later. at puts copy n at the n-th time instead (in place unless offset or layout is given; count is at's length; the original is read at its Show; its Show, Hide and play time move, whole-scene effects stay whole, the animations a recorded move put on it stay unless withMoves:true; a copy fully under a full-frame layer above it is placed above it, and the receipt lists each). vary:{scaleX:[0.4,1.6]} steps a value over the places in time order (the original is one), or gives one per place (text:[\"1\",\"2\",\"3\"]). A move at several times: send the move again per place."
         }
         "split_layer" => {
             "split_layer {layer, at} or {layer, from, to}: cuts a video, audio or GIF layer in two at scene time at; the new piece \"<name> 2\" plays on from there, so sound and picture stay in sync. from/to also skips the file between. Later ops can name the new piece."
@@ -192,7 +192,9 @@ pub fn prepare(
 }
 
 /// Fields that make duplicate_layers more than one plain copy.
-const REPEAT_FIELDS: &[&str] = &["count", "layout", "spacing", "columns", "radius", "stagger"];
+const REPEAT_FIELDS: &[&str] = &[
+    "count", "layout", "spacing", "columns", "radius", "stagger", "at", "vary",
+];
 
 fn counted(obj: &Map<String, Value>) -> bool {
     REPEAT_FIELDS.iter().any(|f| obj.contains_key(*f))
@@ -485,7 +487,7 @@ pub async fn apply(
             })
         }
         "use_piece" => use_piece(svc, doc, op, fonts),
-        "duplicate_layers" => duplicate(doc, op, fonts),
+        "duplicate_layers" => duplicate(svc, doc, op, fonts).await,
         "split_layer" => split(doc, op),
         "multi_transform" => transform(doc, op, fonts),
         "import_svg" => import_svg(doc, op),
@@ -715,20 +717,72 @@ fn chosen(
     (ids, names)
 }
 
-/// duplicate_layers: one copy at an offset, or `count` copies in a line, grid or ring.
-fn duplicate(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result<Reached, String> {
-    let (scene, ids) = scene_layers(doc, op)?;
-    if let Some(field) = ["at", "vary", "withMoves"]
-        .into_iter()
-        .find(|f| op.get(*f).is_some())
-    {
-        return Err(format!(
-            "duplicate_layers {field} is not in this kino yet: make the copies with count, then move each with update_layer or retime."
-        ));
+/// A value as the receipt says it: text without quotes, numbers as written.
+fn said(value: &Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_string)
+}
+
+fn round3(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0 + 0.0
+}
+
+/// The copies' times in seconds: each `at` value (seconds, "f12", "cue:x", "after:x" ...)
+/// resolved in the scene (`blocks-ops.mjs applyDuplicateAt`). One time alone is one copy.
+async fn copy_times(
+    svc: &AgentService,
+    doc: &Document,
+    scene: &kino_schema::Scene,
+    written: &[Value],
+    fonts: Option<&FontRegistry>,
+) -> Result<Vec<f64>, String> {
+    if written.iter().all(Value::is_number) {
+        return Ok(written
+            .iter()
+            .map(|v| round3(v.as_f64().unwrap_or(f64::NAN)))
+            .collect());
     }
+    let bundled;
+    let fonts = match fonts {
+        Some(f) => f,
+        None => {
+            bundled = FontRegistry::with_bundled();
+            &bundled
+        }
+    };
+    let state = svc
+        .agent_state()
+        .read(&doc.id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let codes = assign_codes(&state.codes, doc, &Default::default());
+    let resolver = RefResolver::new(doc, &codes);
+    let lookup = crate::times::TimeLookup {
+        doc,
+        scene,
+        fonts,
+        resolver: &resolver,
+        skip: Default::default(),
+    };
+    written
+        .iter()
+        .map(|value| crate::times::resolve_at(value, &lookup).map(round3))
+        .collect()
+}
+
+/// duplicate_layers: one copy at an offset, `count` copies in a line, grid or ring, or one copy
+/// per time with `at` (each varied with `vary`).
+async fn duplicate(
+    svc: &AgentService,
+    doc: &Document,
+    op: &Value,
+    fonts: Option<&FontRegistry>,
+) -> Result<Reached, String> {
+    let (scene, ids) = scene_layers(doc, op)?;
     let offset = number(op, "offset", Some(24.0))?;
     let err = |e: kino_ops::OpsError| e.to_string();
-    if !REPEAT_FIELDS.iter().any(|f| op.get(*f).is_some()) {
+    if !REPEAT_FIELDS.iter().any(|f| op.get(*f).is_some()) && op.get("withMoves").is_none() {
         let (chosen_ids, names) = chosen(op);
         let made = kino_ops::duplicate_selection(
             doc,
@@ -744,37 +798,148 @@ fn duplicate(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result
         return Ok(plain(made.document));
     }
     let count = match op.get("count") {
-        None => 1,
-        Some(v) => v
-            .as_u64()
-            .map(|n| n as usize)
-            .ok_or("count must be a whole number from 1 to 50.")?,
+        None => None,
+        Some(v) => Some(
+            v.as_u64()
+                .map(|n| n as usize)
+                .ok_or("count must be a whole number from 1 to 50.")?,
+        ),
     };
+    let layout = op.get("layout").and_then(Value::as_str);
     let spacing = match op.get("spacing") {
         None => None,
-        Some(Value::Number(n)) => n.as_f64().map(|n| (n, n)),
+        Some(Value::Number(n)) => n
+            .as_f64()
+            .map(|n| (n, if layout == Some("line") { 0.0 } else { n })),
         Some(v) => Some((
             v["x"].as_f64().unwrap_or(0.0),
             v["y"].as_f64().unwrap_or(0.0),
         )),
     };
-    let (next, _) = kino_ops::duplicate_repeated(
-        doc,
-        &scene.id,
-        &ids,
+    let with_moves = match op.get("withMoves") {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err(kino_ops::WITH_MOVES_RULE.into()),
+    };
+    let vary = match op.get("vary") {
+        None => None,
+        Some(Value::Object(fields)) => Some(fields.clone()),
+        Some(_) => {
+            return Err("vary is {field: [first, last]} or {field: [one value per place]}.".into());
+        }
+    };
+    let written: Vec<Value> = match op.get("at") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => items.clone(),
+        Some(one) => vec![one.clone()],
+    };
+    let at = match op.get("at") {
+        None => None,
+        Some(_) => Some(copy_times(svc, doc, scene, &written, fonts).await?),
+    };
+    let options = kino_ops::RepeatOptions {
         count,
-        op.get("layout").and_then(Value::as_str),
-        offset,
+        layout: layout.map(str::to_string),
+        offset: op.get("offset").map(|_| offset),
         spacing,
-        op.get("columns")
+        columns: op
+            .get("columns")
             .and_then(Value::as_u64)
             .map(|n| n as usize),
-        op.get("radius").and_then(Value::as_f64),
-        number(op, "stagger", Some(0.0))?,
-        fonts,
-    )
-    .map_err(err)?;
-    Ok(plain(next))
+        radius: op.get("radius").and_then(Value::as_f64),
+        stagger: match op.get("stagger") {
+            None => None,
+            Some(_) => Some(number(op, "stagger", None)?),
+        },
+        at: at.clone(),
+        with_moves,
+        vary,
+    };
+    let made = kino_ops::duplicate_repeated(doc, &scene.id, &ids, &options, fonts).map_err(err)?;
+    let (Some(first), Some(at)) = (made.first, at) else {
+        return Ok(plain(made.document));
+    };
+    // The receipt: where the original and copies show, then what each copy took.
+    let root = scene
+        .layers
+        .iter()
+        .find(|l| l.id == ids[0])
+        .map_or(ids[0].as_str(), |l| l.name.as_str());
+    let times: Vec<String> = at.iter().map(f64::to_string).collect();
+    let cues: Vec<String> = written
+        .iter()
+        .zip(&at)
+        .filter_map(|(value, time)| {
+            value
+                .as_str()
+                .map(|words| format!("{} at {time}", words.trim_start_matches("cue:")))
+        })
+        .collect();
+    let varied: Vec<String> = options
+        .vary
+        .iter()
+        .flatten()
+        .filter_map(|(key, values)| {
+            let list = values.as_array()?;
+            Some(format!(
+                "{key} {} to {}",
+                said(list.first()?),
+                said(list.last()?)
+            ))
+        })
+        .collect();
+    let mut notes = vec![format!(
+        "{root}: the original at {} s (its Show), copies at {} s{}{}",
+        round3(first),
+        times.join(" "),
+        if cues.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", cues.join(", "))
+        },
+        if varied.is_empty() {
+            String::new()
+        } else {
+            format!("; {} in time order", varied.join(", "))
+        }
+    )];
+    let report = made.report.unwrap_or_default();
+    let list = |names: &[String]| {
+        let shown = names.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+        if names.len() > 6 {
+            format!("{shown} and {} more", names.len() - 6)
+        } else {
+            shown
+        }
+    };
+    let parts: Vec<String> = [
+        (!report.moved.is_empty()).then(|| format!("moved with it: {}", list(&report.moved))),
+        (!report.whole.is_empty()).then(|| {
+            format!(
+                "kept whole scene (0-{} s): {}",
+                scene.duration,
+                list(&report.whole)
+            )
+        }),
+        (!report.left.is_empty()).then(|| {
+            format!(
+                "left on the original (put there by a recorded move; withMoves:true copies them): {}",
+                list(&report.left)
+            )
+        }),
+        (!report.cut.is_empty()).then(|| format!("cut to the scene: {}", list(&report.cut))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !parts.is_empty() {
+        notes.push(format!("{root} copies: {}", parts.join("; ")));
+    }
+    // A copy fully under a full-frame layer above it is placed above that layer (or the note says it is hidden).
+    let (document, raised) =
+        kino_ops::raise_hidden_copies(made.document, &scene.id, &made.root_ids);
+    notes.extend(raised);
+    Ok(Reached { document, notes })
 }
 
 /// split_layer: a cut at `at`, or a skip from `from` to `to`.

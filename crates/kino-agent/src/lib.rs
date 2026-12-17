@@ -1499,13 +1499,44 @@ done
                 .any(|(n, x, _)| n == "Title" && (*x - 110.0).abs() < 1e-6),
             "{names:?}"
         );
+        // at puts copy n at the n-th time, its animations moved by the difference; vary steps a
+        // field over the places in time order; vary without at is refused.
+        let dotted = edit(&source, json!([
+            { "op": "add_layer", "layerType": "rectangle", "name": "Dot", "properties": { "width": 40, "height": 40 } },
+            { "op": "add_animation", "layer": "Dot", "preset": "preset-fade", "start": 0.5, "duration": 0.4 },
+        ])).await;
+        assert!(dotted.ok, "{}", dotted.text);
+        let timed = edit(&source, json!([
+            { "op": "duplicate_layers", "layers": ["Dot"], "at": [1, "with:Dot+1.5"], "vary": { "opacity": [1, 0.5] } },
+        ])).await;
+        assert!(
+            timed.ok && timed.text.contains("copies at 1 2 s (with:Dot+1.5 at 2)"),
+            "{}",
+            timed.text
+        );
+        let dots = doc_of(source.clone()).await;
+        for (name, start, opacity) in [("Dot", 0.5, 1.0), ("Dot 2", 1.0, 0.75), ("Dot 3", 2.0, 0.5)]
+        {
+            let layer = dots.scenes[0]
+                .layers
+                .iter()
+                .find(|l| l.name == name)
+                .unwrap_or_else(|| panic!("{name}: {:?}", layers(&dots)));
+            assert!(
+                (layer.animations[0].start() - start).abs() < 1e-9
+                    && (layer.opacity - opacity).abs() < 1e-9,
+                "{name}: {:?} opacity {}",
+                layer.animations,
+                layer.opacity
+            );
+        }
         let refused = edit(
             &source,
             json!([{ "op": "duplicate_layers", "layers": ["Title"], "vary": { "x": [0, 1] } }]),
         )
         .await;
         assert!(
-            !refused.ok && refused.text.contains("vary"),
+            !refused.ok && refused.text.contains("vary works with at"),
             "{}",
             refused.text
         );

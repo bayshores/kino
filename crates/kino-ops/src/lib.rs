@@ -66,14 +66,15 @@ pub use clipboard::{
     paste_scene, rebase_values,
 };
 pub use components::{
-    CreateComponentResult, DUPLICATE_OFFSET, DuplicateSceneResult, DuplicateSelectionResult,
-    MAX_COPIES, SceneRect, SplitLayerResult, UploadedMediaRecord,
-    assert_replacement_keeps_overrides, component_overrides_with_patch,
-    component_overrides_without, component_overrides_without_keys, copy_name, copy_offsets,
-    create_component_from_layers, delay_layers, detach_component, duplicate_repeated,
-    duplicate_scene_in_document, duplicate_selection, layer_with_replacement_media,
-    media_id_from_source, next_scene_position, override_references, play_field_patch,
-    remap_component_overrides, scene_rectangles, selection_start, split_layer,
+    CreateComponentResult, DUPLICATE_OFFSET, DelayOptions, DelayReport, DuplicateSceneResult,
+    DuplicateSelectionResult, MAX_COPIES, RepeatOptions, RepeatResult, SceneRect, SplitLayerResult,
+    UploadedMediaRecord, WITH_MOVES_RULE, assert_replacement_keeps_overrides,
+    component_overrides_with_patch, component_overrides_without, component_overrides_without_keys,
+    copy_name, copy_offsets, create_component_from_layers, delay_layers, delay_layers_with,
+    detach_component, duplicate_repeated, duplicate_scene_in_document, duplicate_selection,
+    layer_with_replacement_media, media_id_from_source, next_scene_position, override_references,
+    play_field_patch, raise_hidden_copies, remap_component_overrides, scene_rectangles,
+    selection_start, split_layer, vary_values,
 };
 pub use grouping::{
     GroupLayersResult, MoveLayersResult, MoveTarget, ORDER_MOVES, ReorderTarget,
