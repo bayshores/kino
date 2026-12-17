@@ -56,7 +56,11 @@ jobs:
           # apt-get, not dpkg -i: it puts the saved packages in order when one replaces a
           # package the image already has, and it changes nothing when they do not fit
           # (dpkg -i stopped halfway there, and the usual way below then failed too).
-          if [ "${{ steps.apt.outputs.cache-hit }}" = true ] && sudo apt-get install -y ~/apt-packages/*.deb > /dev/null; then
+          # The man page index rebuild after an install can take minutes on these runners.
+          sudo rm -f /var/lib/man-db/auto-update
+          # Show the saved-package install (a silent stall hid where it hung) and give up
+          # on it after 3 min, so the usual way below still has time.
+          if [ "${{ steps.apt.outputs.cache-hit }}" = true ] && sudo timeout 180 apt-get install -y -q ~/apt-packages/*.deb; then
             echo "Installed from the saved packages."
             exit 0
           fi
