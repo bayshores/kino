@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - In the native app, `lift_dark` brightens a dark shot with a curve read from its rendered frames, and `deblock_upscaled` smooths the codec blocks of a blown-up clip, as the original does; `match_references` is refused (no measured references yet) except `remove:true`.
 - In the native app, `mark_subject` keeps the agent's subject boxes on video layers.
 - In the native app, `frame` moves a 2D camera so a region of a layer fills the frame.
+- In the native app, agents write the storyboard (`board`) and build it (`compose {from:"board"}`), as the original does.
 - In the native app, agents save brand kits and source material and split a screenshot into pieces they can animate.
 - In the native app, `trace_image` turns a picture or video frame into editable flat-color vector paths.
 - In the native app, agents set and remove named cues (`set_cue`, `remove_cue`), change a scene's length (`retime`), insert or take out time (`shift`) and make new scenes from template scenes (`make_template`, `use_template`).

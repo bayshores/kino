@@ -5,6 +5,7 @@
 pub mod approvals;
 pub mod blocks_bridge;
 pub mod board;
+pub mod board_op;
 pub mod brief;
 pub mod chat;
 pub mod check;
@@ -1744,6 +1745,55 @@ done
             !missing.ok && missing.text.contains("No brand kit"),
             "{}",
             missing.text
+        );
+        // board saves the storyboard; compose {from:"board"} builds one layer per shot.
+        let record: kino_store::MediaRecord = serde_json::from_value(json!({
+            "id": "a1-0001.png", "src": "/api/media/a1-0001.png", "name": "art.png",
+            "mime": "image/png", "width": 40, "height": 30,
+        }))
+        .expect("record");
+        svc.media()
+            .write_record("a1-0001.png", &record)
+            .await
+            .expect("media record");
+        let length = doc_of(pics.clone()).await.scenes[0].duration;
+        let none = |cue: f64, dur: f64| {
+            json!({ "cue": cue, "dur": dur, "pacing": "free", "media": "none", "in": "none",
+                "crop": "none", "subject": "none", "follow": "none", "sound": "none" })
+        };
+        let mut picture = none(0.0, 1.0);
+        picture["media"] = json!("art.png");
+        picture["crop"] = json!("whole");
+        picture["follow"] = json!("steady");
+        picture["text"] = json!("none");
+        picture["why"] = json!("open on the art");
+        let mut card = none(1.0, length - 1.0);
+        card["text"] = json!({ "text": "Hello" });
+        card["why"] = json!("say hello");
+        let boarded = edit(
+            &pics,
+            json!([{ "op": "board", "music": "none", "shots": [picture, card] }]),
+        )
+        .await;
+        assert!(boarded.ok, "{}", boarded.text);
+        let board = doc_of(pics.clone()).await.board.expect("board");
+        assert_eq!((board.rev, board.shots.len()), (1, 2));
+        let built = edit(&pics, json!([{ "op": "compose", "from": "board" }])).await;
+        assert!(built.ok, "{}", built.text);
+        let built_doc = doc_of(pics.clone()).await;
+        let kind_of = |name: &str| {
+            built_doc.scenes[0]
+                .layers
+                .iter()
+                .find(|l| l.name == name)
+                .map(|l| l.layer_type)
+        };
+        assert_eq!(
+            (kind_of("board-S1"), kind_of("board-S2")),
+            (
+                Some(kino_schema::LayerType::Image),
+                Some(kino_schema::LayerType::Text)
+            )
         );
 
         // outlineGlow on add_layer becomes plain fill, strokes and shadows at the text's 48 px.
