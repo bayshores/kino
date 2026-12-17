@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - In the native app, the `splatter` shorthand draws paint splats and ink splashes.
 - In the native app, `outlineGlow` gives text the hollow glowing look.
 - The native app shows macOS notifications when an agent needs you or a render fails.
+- In the native app, `lift_dark` brightens a dark shot with a curve read from its rendered frames, and `deblock_upscaled` smooths the codec blocks of a blown-up clip, as the original does; `match_references` is refused (no measured references yet) except `remove:true`.
 - In the native app, `mark_subject` keeps the agent's subject boxes on video layers.
 - In the native app, `frame` moves a 2D camera so a region of a layer fills the frame.
 - In the native app, agents save brand kits and source material and split a screenshot into pieces they can animate.

@@ -43,6 +43,7 @@ pub mod render_checks;
 mod scene_ops;
 pub mod service;
 pub mod setup;
+mod shot_fix_ops;
 pub mod stage_media;
 pub mod status;
 pub mod stops;
@@ -1854,6 +1855,80 @@ done
             "{}",
             snap.text
         );
+
+        // Footage fixes: lift_dark lifts a dark clip with a curve read from its rendered frames,
+        // deblock_upscaled measures a blown-up clip's block grid, match_references is refused.
+        let refused = edit(&pics, json!([{ "op": "match_references" }])).await;
+        assert!(
+            !refused.ok && refused.text.contains("not in this app yet"),
+            "{}",
+            refused.text
+        );
+        let dark = ws.dir.join("dark.mp4");
+        let made_clip = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x202020:s=160x90:d=1",
+            ])
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&dark)
+            .status()
+            .is_ok_and(|s| s.success());
+        if made_clip {
+            let clips = svc
+                .store()
+                .create_project(create_document(), None)
+                .await
+                .expect("clip project")
+                .document
+                .id;
+            let imported = call(
+                ToolVerb::Project,
+                json!({ "action": "import", "file": dark, "project": clips }),
+            )
+            .await;
+            let src = imported.data["media"]["src"].as_str().expect("src");
+            let added = edit(
+                &clips,
+                json!([{ "op": "add_layer", "layerType": "video", "name": "Clip",
+                "properties": { "src": src, "x": 0, "y": 0, "width": 1920, "height": 1080 } }]),
+            )
+            .await;
+            assert!(added.ok, "{}", added.text);
+            let lifted = edit(
+                &clips,
+                json!([{ "op": "lift_dark", "layer": "Clip", "target": 80 }]),
+            )
+            .await;
+            if lifted.text.contains("could not start") {
+                eprintln!("skipping the footage fixes: no renderer here");
+            } else {
+                assert!(
+                    lifted.ok && lifted.text.contains(" to 80 measured on the edit's render"),
+                    "{}",
+                    lifted.text
+                );
+                let clip_doc = doc_of(clips.clone()).await;
+                let clip = &clip_doc.scenes[0].layers[0];
+                let lift = serde_json::to_value(&clip.animations).expect("json");
+                assert_eq!(lift[0]["id"], format!("{}.lift", clip.id), "{lift}");
+                assert_eq!(lift[0]["effect"], "curves", "{lift}");
+                let upscaled = edit(
+                    &clips,
+                    json!([{ "op": "deblock_upscaled", "layer": "Clip" }]),
+                )
+                .await;
+                assert!(
+                    upscaled.ok && upscaled.text.contains("Clip drawn 12x"),
+                    "{}",
+                    upscaled.text
+                );
+            }
+        }
 
         // Templates, a project as a JSON document, and a scene as a Bulk Create CSV.
         let listed = manage(&target, json!({ "resource": "templates" })).await;
