@@ -41,6 +41,9 @@ actions!(
         OpenReleaseNotes,
         OpenProjectPage,
         CloseOverlay,
+        CutText,
+        CopyText,
+        PasteText,
     ]
 );
 

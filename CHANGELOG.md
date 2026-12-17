@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `move` in the native app runs all 63 moves the JavaScript engine has, from your layers, pictures, brand and fonts (before, a move made simplified layers). The same id makes a move again with your changes; `remove:true` takes it away; a move at a cue lands on it; its cues are written and taken away with it.
 - `library {topic:"moves"}` in the native app lists every move's fields, and with a name gives one move's fields and an example.
 - `render` in the native app writes caption files (`.srt`, `.vtt`) beside a video by default (`captions:false` leaves them out), a `.credits.json` of the found files it plays beside each picture or video file, and a `.credits.txt` to paste beside a final video.
+- The native app's Edit menu has Cut, Copy and Paste, and Cmd+X and Cmd+C work in its text fields.
 - Native renders level their sound to a loudness target (auto by default, or web, podcast, broadcast, off or a LUFS number), and the file check warns when the result misses it.
 - The native app draws shape modifiers (round corners, bloat, twist, zig zag, roughen, offset) in its preview and renders; it ignored them before.
 - The native app checks every finished render file (size, codec, frames, duration, sound levels) and compares a final video with its frames, as the original does.

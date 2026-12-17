@@ -15,19 +15,19 @@ use std::fs;
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, point,
-    prelude::*, px, size,
+    App, Bounds, Menu, MenuItem, OsAction, TitlebarOptions, WindowBounds, WindowOptions, actions,
+    point, prelude::*, px, size,
 };
 use kino_platform::{InstanceLock, parse_desktop_link, set_dock_badge, sync_gpui_reduce_motion};
 use kino_ui::live_bridge::build_clean_empty_state;
 use kino_ui::{
-    AboutKino, AppScreen, AppState, CheckForUpdates, DockLayout, DrawerTab, Geometry, GoProjects,
-    GoSettings, GoStudioReferences, GoYourVideo, HideApp, HideOtherApps, KinoWorkspaceView,
-    MinimizeWindow, OpenPalette, OpenProjectPage, OpenReleaseNotes, OpenTools, OverlayState,
-    RedoTurn, SettingsSection, ShowAllApps, StageMode, StartRender, StepBack, StepForward,
-    ThemeMode, ThemePreference, ToggleDrawer, ToggleFollowAgent, ToggleFullScreen, TogglePlay,
-    ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn, ZoomWindow, capture_workspace_png,
-    register_bundled_fonts, register_workspace_keybindings,
+    AboutKino, AppScreen, AppState, CheckForUpdates, CopyText, CutText, DockLayout, DrawerTab,
+    Geometry, GoProjects, GoSettings, GoStudioReferences, GoYourVideo, HideApp, HideOtherApps,
+    KinoWorkspaceView, MinimizeWindow, OpenPalette, OpenProjectPage, OpenReleaseNotes, OpenTools,
+    OverlayState, PasteText, RedoTurn, SettingsSection, ShowAllApps, StageMode, StartRender,
+    StepBack, StepForward, ThemeMode, ThemePreference, ToggleDrawer, ToggleFollowAgent,
+    ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn,
+    ZoomWindow, capture_workspace_png, register_bundled_fonts, register_workspace_keybindings,
 };
 
 actions!(kino_app, [QuitApp]);
@@ -429,6 +429,10 @@ fn build_app_menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("Undo Last Edit", UndoTurn),
                 MenuItem::action("Redo", RedoTurn),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", CutText, OsAction::Cut),
+                MenuItem::os_action("Copy", CopyText, OsAction::Copy),
+                MenuItem::os_action("Paste", PasteText, OsAction::Paste),
                 MenuItem::separator(),
                 MenuItem::action("Command Palette...", OpenPalette),
             ],

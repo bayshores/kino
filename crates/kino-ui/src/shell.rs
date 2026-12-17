@@ -55,12 +55,12 @@ use crate::state::{
     ShowAllApps, ToggleFullScreen, ZoomWindow,
 };
 use crate::state::{
-    ActiveRender, AppScreen, AppState, ChatMessage, CheckForUpdates, CloseOverlay, DecisionKind,
-    DrawerTab, GoProjects, GoSettings, GoStudioReferences, GoYourVideo, NewVideoPopover,
-    OpenPalette, OpenTools, OverlayState, ReactionKind, ReactionMark, ReferencePayload,
-    SettingsSection, StageBackgroundMode, StageMode, StageMotionMode, StartRender, StepBack,
-    StepForward, ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme,
-    ToggleTimeline, UndoTurn, VoiceState, format_short_time,
+    ActiveRender, AppScreen, AppState, ChatMessage, CheckForUpdates, CloseOverlay, CopyText,
+    CutText, DecisionKind, DrawerTab, GoProjects, GoSettings, GoStudioReferences, GoYourVideo,
+    NewVideoPopover, OpenPalette, OpenTools, OverlayState, PasteText, ReactionKind, ReactionMark,
+    ReferencePayload, SettingsSection, StageBackgroundMode, StageMode, StageMotionMode,
+    StartRender, StepBack, StepForward, ToggleDrawer, ToggleFollowAgent, TogglePlay,
+    ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn, VoiceState, format_short_time,
 };
 use crate::statusbar::render_status_toast;
 use crate::studio::{StudioEvent, render_studio_with_focus};
@@ -90,6 +90,9 @@ pub fn register_workspace_keybindings(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-shift-t", ToggleTheme, None),
         KeyBinding::new("cmd-z", UndoTurn, None),
+        KeyBinding::new("cmd-x", CutText, None),
+        KeyBinding::new("cmd-c", CopyText, None),
+        KeyBinding::new("cmd-v", PasteText, None),
         KeyBinding::new("cmd-shift-z", RedoTurn, None),
         KeyBinding::new("cmd-h", HideApp, None),
         KeyBinding::new("cmd-alt-h", HideOtherApps, None),
@@ -3502,6 +3505,85 @@ impl KinoWorkspaceView {
         cx.notify();
     }
 
+    /// The text of the focused field, or `None` when no field has the focus.
+    fn active_text_mut(&mut self) -> Option<&mut String> {
+        Some(match self.active_field {
+            ActiveTextField::None => return None,
+            ActiveTextField::NewVideoPrompt => &mut self.state.new_video_prompt,
+            ActiveTextField::ChatComposer | ActiveTextField::StageNote => &mut self.chat_draft,
+            ActiveTextField::PaletteQuery => match &mut self.state.overlay {
+                OverlayState::Palette { query } => query,
+                _ => return None,
+            },
+            ActiveTextField::StudioSearch => &mut self.state.studio_query,
+            ActiveTextField::ToolSearch => &mut self.state.tool_query,
+            ActiveTextField::ShareLabel => &mut self.share_label_draft,
+            ActiveTextField::ShotNote => &mut self.shot_note_draft,
+            ActiveTextField::DecisionNote => &mut self.state.decision.as_mut()?.note_text,
+            ActiveTextField::ProjectsSearch => &mut self.state.projects_query,
+            ActiveTextField::SettingsPackPath => &mut self.pack_path_draft,
+            ActiveTextField::SettingsExportFolder => &mut self.state.settings.export_folder,
+            ActiveTextField::SettingsFreesoundKey => &mut self.state.settings.freesound_key,
+        })
+    }
+
+    /// What a list behind a field does when its text changes by cut or paste, as by typing.
+    fn after_text_edit(&mut self) {
+        match self.active_field {
+            ActiveTextField::PaletteQuery => self.palette_selected_index = 0,
+            ActiveTextField::ToolSearch => {
+                self.tool_cursor = (!self.state.tool_query.trim().is_empty()).then_some(0);
+                self.tool_scroll.scroll_to_item(0);
+            }
+            _ => {}
+        }
+    }
+
+    /// Copy (Cmd+C or Edit > Copy): the focused field's text goes to the clipboard. Fields have
+    /// no selection, so it is the whole text.
+    fn on_copy_text(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.active_text_mut().map(|t| t.clone()) else {
+            cx.propagate();
+            return;
+        };
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// Cut (Cmd+X or Edit > Cut): the focused field's text goes to the clipboard and the field
+    /// empties.
+    fn on_cut_text(&mut self, _: &CutText, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.active_text_mut().map(std::mem::take) else {
+            cx.propagate();
+            return;
+        };
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.after_text_edit();
+            cx.notify();
+        }
+    }
+
+    /// Paste (Cmd+V or Edit > Paste) at the end of the focused field; a one-line field turns
+    /// line breaks into spaces.
+    fn on_paste_text(&mut self, _: &PasteText, _: &mut Window, cx: &mut Context<Self>) {
+        let single_line = self.active_field.is_single_line();
+        let pasted = cx.read_from_clipboard().and_then(|item| item.text());
+        let Some(field) = self.active_text_mut() else {
+            cx.propagate();
+            return;
+        };
+        let cleaned = pasted
+            .map(|text| crate::input::sanitize_pasted_text(&text, single_line))
+            .unwrap_or_default();
+        if !cleaned.is_empty() {
+            field.push_str(&cleaned);
+            self.after_text_edit();
+            cx.notify();
+        }
+    }
+
     fn on_undo_turn(&mut self, _: &UndoTurn, _: &mut Window, cx: &mut Context<Self>) {
         if !self.video_on_screen() {
             return;
@@ -5135,6 +5217,9 @@ impl Render for KinoWorkspaceView {
             .on_action(cx.listener(Self::on_step_back))
             .on_action(cx.listener(Self::on_step_forward))
             .on_action(cx.listener(Self::on_undo_turn))
+            .on_action(cx.listener(Self::on_cut_text))
+            .on_action(cx.listener(Self::on_copy_text))
+            .on_action(cx.listener(Self::on_paste_text))
             .on_action(cx.listener(Self::on_redo_turn))
             .on_action(cx.listener(Self::on_about))
             .on_action(cx.listener(Self::on_window_command::<HideApp>))
@@ -5255,6 +5340,22 @@ mod tests {
             assert!(!v.state.tools_open);
             assert_eq!(v.active_field, ActiveTextField::ChatComposer);
         });
+        // Cut, copy and paste in the note: Cmd+X empties it into the clipboard, Cmd+V puts it back.
+        view.update(cx, |v, _| v.chat_draft = "warmer colors".to_string());
+        cx.simulate_keystrokes("cmd-x");
+        view.read_with(cx, |v, _| assert_eq!(v.chat_draft, ""));
+        cx.simulate_keystrokes("cmd-v cmd-v");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.chat_draft, "warmer colorswarmer colors")
+        });
+        view.update(cx, |v, _| v.chat_draft = "slower".to_string());
+        cx.simulate_keystrokes("cmd-c");
+        view.read_with(cx, |v, _| assert_eq!(v.chat_draft, "slower"));
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("slower")
+        );
+        view.update(cx, |v, _| v.chat_draft.clear());
         cx.simulate_keystrokes("enter");
         view.read_with(cx, |v, _| {
             assert_eq!(v.state.status_flash.as_deref(), Some(ENGINE_OFF_NOTICE));

@@ -181,7 +181,7 @@ pub fn apply_key_down(
     TextKeyOutcome::Ignored
 }
 
-fn sanitize_pasted_text(raw: &str, single_line: bool) -> String {
+pub(crate) fn sanitize_pasted_text(raw: &str, single_line: bool) -> String {
     let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
     if single_line {
         normalized
