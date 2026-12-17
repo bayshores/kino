@@ -18,7 +18,7 @@ use crate::components::{
     apply_component_overrides, has_overrides, merge_overrides, overrides_under,
 };
 use crate::evaluate::{
-    animates_speed, enabled_animations, flatten_animations, speed_animations, speed_at,
+    SpeedCurve, animates_speed, enabled_animations, flatten_animations, speed_animations, speed_at,
     total_unit_delay,
 };
 
@@ -187,12 +187,14 @@ enum SpeedPiece {
 
 struct SpeedMap<'a> {
     layer: &'a Layer,
+    curve: SpeedCurve,
     start: f64,
     pieces: Vec<SpeedPiece>,
 }
 
 impl<'a> SpeedMap<'a> {
     fn build(layer: &'a Layer) -> Self {
+        let curve = SpeedCurve::new(layer);
         let anims = speed_animations(layer);
         let start = finite_or(layer.media_start, 0.0);
         let mut edges = vec![start];
@@ -236,7 +238,7 @@ impl<'a> SpeedMap<'a> {
                     .iter()
                     .any(|&(s_from, s_to)| s_to > s_from && s_from < middle && s_to > middle);
             if !ramping {
-                let speed = speed_at(layer, middle);
+                let speed = curve.at(layer, middle);
                 pieces.push(SpeedPiece::Constant {
                     from,
                     to,
@@ -257,11 +259,11 @@ impl<'a> SpeedMap<'a> {
                 } else {
                     from + edge as f64 * step
                 };
-                *slot = speed_at(layer, t);
+                *slot = curve.at(layer, t);
             }
             let mut sums = vec![0.0; count + 1];
             for edge in 0..count {
-                let mid = speed_at(layer, from + (edge as f64 + 0.5) * step);
+                let mid = curve.at(layer, from + (edge as f64 + 0.5) * step);
                 sums[edge + 1] =
                     sums[edge] + (step / 6.0) * (speeds[edge] + 4.0 * mid + speeds[edge + 1]);
             }
@@ -278,6 +280,7 @@ impl<'a> SpeedMap<'a> {
         }
         Self {
             layer,
+            curve,
             start,
             pieces,
         }
@@ -330,8 +333,8 @@ impl<'a> SpeedMap<'a> {
                     + sums[edge]
                     + (width / 6.0)
                         * (speeds[edge]
-                            + 4.0 * speed_at(self.layer, edge_from + width / 2.0)
-                            + speed_at(self.layer, clock))
+                            + 4.0 * self.curve.at(self.layer, edge_from + width / 2.0)
+                            + self.curve.at(self.layer, clock))
             }
         }
     }
@@ -704,6 +707,100 @@ pub fn media_sound_time(layer: &Layer, time: f64) -> f64 {
 }
 
 /// Layer clock time at which Play reaches `source_time` seconds into the file, or `None` if outside.
+/// `media_scene_time` for many times on one layer: builds the clip's speed map once
+/// (each `media_scene_time` call builds it three times), same answers.
+pub struct MediaClock<'a> {
+    layer: &'a Layer,
+    map: Option<SpeedMap<'a>>,
+    start: f64,
+    offset: f64,
+    duration: f64,
+    span: f64,
+}
+
+impl<'a> MediaClock<'a> {
+    pub fn new(layer: &'a Layer) -> Self {
+        let map = if speed_animations(layer).is_empty() {
+            None
+        } else {
+            Some(SpeedMap::build(layer))
+        };
+        let mut clock = Self {
+            layer,
+            map,
+            start: finite_or(layer.media_start, 0.0),
+            offset: finite_or(layer.media_offset, 0.0).max(0.0),
+            duration: f64::INFINITY,
+            span: f64::INFINITY,
+        };
+        let stored = if layer.media_duration > 0.0 {
+            layer.media_duration
+        } else {
+            f64::INFINITY
+        };
+        clock.duration = if !matches!(layer.layer_type, LayerType::Video | LayerType::Audio)
+            || layer.media_source_duration.is_nan()
+            || layer.media_source_duration <= 0.0
+        {
+            stored
+        } else {
+            stored
+                .min(clock.play_seconds_for((layer.media_source_duration - clock.offset).max(0.0)))
+        };
+        if clock.duration.is_finite() {
+            clock.span = clock.file_seconds_played(clock.duration);
+        }
+        clock
+    }
+
+    fn file_seconds_played(&self, local: f64) -> f64 {
+        if local.is_nan() || local <= 0.0 {
+            return 0.0;
+        }
+        match &self.map {
+            None => constant_speed(self.layer) * local,
+            Some(map) => map.read_until(map.start + local),
+        }
+    }
+
+    fn play_seconds_for(&self, amount: f64) -> f64 {
+        if amount.is_nan() || amount <= 0.0 {
+            return 0.0;
+        }
+        if !amount.is_finite() {
+            return f64::INFINITY;
+        }
+        match &self.map {
+            None => amount / constant_speed(self.layer),
+            Some(map) => map.clock_for(amount) - map.start,
+        }
+    }
+
+    /// The layer's shown length (`effective_media_duration`).
+    pub fn duration(&self) -> f64 {
+        self.duration
+    }
+
+    /// The scene time that shows `source_time` of the file (`media_scene_time`).
+    pub fn scene_time(&self, source_time: f64) -> Option<f64> {
+        let along = source_time - self.offset;
+        if along < -1e-9 || along > self.span + 1e-9 {
+            return None;
+        }
+        let read = if is_reversed(self.layer) && self.span.is_finite() {
+            self.span - along
+        } else {
+            along
+        };
+        let local = self.play_seconds_for(read.max(0.0));
+        if local.is_finite() {
+            Some(self.start + local.min(self.duration))
+        } else {
+            None
+        }
+    }
+}
+
 pub fn media_scene_time(layer: &Layer, source_time: f64) -> Option<f64> {
     let start = finite_or(layer.media_start, 0.0);
     let offset = finite_or(layer.media_offset, 0.0).max(0.0);
