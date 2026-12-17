@@ -298,6 +298,77 @@ pub fn remember_found(turn: &mut kino_store::AgentTurn, found: Value) {
     }
 }
 
+/// Searches and reads kept for the compare step (the original's refSearches and read).
+const SEARCHES_KEPT: usize = 8;
+const READS_KEPT: usize = 20;
+
+/// What an agent's inspire call keeps for the compare step (order.rs compare_step), as the
+/// original stores it: a search's `{n, query, kind, ids}` in `refSearches` (newest 8; a sounds
+/// search is not kept), or the one reference it read in `read` (newest 20). Saves, lists and
+/// failed calls keep nothing. Runs inside the call's one bookkeeping write.
+pub fn keep_for_compare(state: &mut kino_store::AgentState, input: &Value, data: &Value) {
+    if data.get("topic").and_then(Value::as_str) != Some("inspire") {
+        return;
+    }
+    let text = |key: &str| {
+        input
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(target) = text("name").or_else(|| text("ref")).or_else(|| text("url")) {
+        if target.starts_with("save ") || target.starts_with("unsave ") {
+            return;
+        }
+        let id = data["ref"]["id"]
+            .as_str()
+            .map(String::from)
+            .or_else(|| extract_ref_id(target));
+        let Some(id) = id else { return };
+        let read = state
+            .extra
+            .entry("read".to_string())
+            .or_insert_with(|| json!([]));
+        if !read.is_array() {
+            *read = json!([]);
+        }
+        if let Some(list) = read.as_array_mut() {
+            list.retain(|one| one.as_str() != Some(id.as_str()));
+            list.push(json!(id));
+            let over = list.len().saturating_sub(READS_KEPT);
+            list.drain(..over);
+        }
+        return;
+    }
+    let Some(query) = text("search").or_else(|| text("query")) else {
+        return;
+    };
+    let kind = text("kind").unwrap_or("videos");
+    if kind == "sounds" {
+        return;
+    }
+    let ids: Vec<Value> = data["refs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["id"].as_str().map(|id| json!(id)))
+        .collect();
+    let searches = state
+        .extra
+        .entry("refSearches".to_string())
+        .or_insert_with(|| json!([]));
+    if !searches.is_array() {
+        *searches = json!([]);
+    }
+    if let Some(list) = searches.as_array_mut() {
+        let n = list.last().and_then(|one| one["n"].as_u64()).unwrap_or(0) + 1;
+        list.push(json!({ "n": n, "query": query, "kind": kind, "ids": ids }));
+        let over = list.len().saturating_sub(SEARCHES_KEPT);
+        list.drain(..over);
+    }
+}
+
 fn is_offline(svc: &AgentService) -> bool {
     svc.config().no_outside || std::env::var("KINO_NO_OUTSIDE").ok().as_deref() == Some("1")
 }

@@ -264,6 +264,11 @@ pub async fn dispatch(
         } else {
             None
         };
+        // An agent's inspire search or read, kept for the compare step (the person's are not).
+        let keeps_compare = matches!(verb, ToolVerb::Library)
+            && resp.ok
+            && caller.channel != "desktop"
+            && resp.data.get("topic").and_then(Value::as_str) == Some("inspire");
         // A full check's record (check.rs), saved here so the call writes its state once.
         let checked = resp
             .data
@@ -277,6 +282,9 @@ pub async fn dispatch(
                 turn.calls += 1;
                 if let Some(found) = &inspire_found {
                     crate::inspire::remember_found(turn, found.clone());
+                }
+                if keeps_compare {
+                    crate::inspire::keep_for_compare(draft, &input, &resp.data);
                 }
 
                 // Update compact step log counter per verb.

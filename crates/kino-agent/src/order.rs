@@ -13,12 +13,17 @@
 
 use kino_schema::{Animation, ApprovalPolicy, DashboardSettings, Document, LayerType};
 use kino_store::AgentState;
+use regex_lite::Regex;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 use crate::types::{CallerContext, ToolResponse};
 
 const REFERENCES_WANTED: usize = 2;
+/// Results of the one search that must be read (a study or a look) before the first save.
+const COMPARE_READ: usize = 3;
+const SUBJECT_SLOT: &str = "<who or what it is about>";
 const REFERENCE_SKIP_UNDER: f64 = crate::references::REFERENCE_SKIP_UNDER;
 /// The brief lines whose quoted names fill the first reference search.
 const NAMED_LINES: [&str; 3] = ["message", "made_from", "look_sound"];
@@ -198,10 +203,71 @@ fn about_words(state: &AgentState) -> String {
     text
 }
 
-/// The first reference search: the brief's quoted names (at most 3), else the person's subject
-/// words, and "edit". None when it names nothing (the step keeps its open placeholder). The app
-/// keeps no song title, so there is no search without the song.
-pub(crate) fn reference_search(state: &AgentState) -> Option<String> {
+static LINK_OR_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:https?:|www\.|yt:)|youtu\.?be").unwrap());
+static SONG_NOISE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:official|lyrics?|audio|video|music video|hd|hq|4k|topic|reupload|re-upload)\b",
+    )
+    .unwrap()
+});
+static BRACKETED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[(\[{][^)\]}]*[)\]}]").unwrap());
+/// Words that name the kind of edit in the person's message ("a fan edit", "a launch trailer").
+static EDIT_KINDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:fan edit|edit|amv|mmv|montage|trailer|teaser|tribute|promo|reel|lyric video|music video|explainer|recap|highlights?)\b").unwrap()
+});
+
+fn squashed(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The song this video is about, in the person's words (the original's songTitleOf): the picked
+/// soundtrack candidate the person named (its title when they gave a link or an id). The agent
+/// state keeps the candidates as the original stores them (`soundtrack.candidates`); "" without one.
+pub(crate) fn song_title(state: &AgentState) -> String {
+    let candidates = state
+        .extra
+        .get("soundtrack")
+        .and_then(|s| s["candidates"].as_array());
+    let named = candidates.and_then(|list| {
+        list.iter()
+            .find(|entry| truthy(&entry["picked"]) && truthy(&entry["named"]))
+    });
+    let Some(named) = named else {
+        return String::new();
+    };
+    let words = match &named["named"] {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    if LINK_OR_ID.is_match(words.trim()) {
+        named["title"].as_str().unwrap_or("").to_string()
+    } else {
+        words
+    }
+}
+
+/// The first reference search and its twin without the song.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Searches {
+    pub search: String,
+    pub without_song: Option<String>,
+}
+
+/// The first reference search words (the original's referenceSearches): who or what the video is
+/// about (the brief's quoted names, at most 3, else the person's subject words, else a slot for
+/// the agent), the song's title when there is one, and "edit". None when it names nothing and has
+/// no song (the step keeps its open placeholder); `without_song` only when there is a song.
+pub(crate) fn reference_searches(state: &AgentState, song_title: &str) -> Option<Searches> {
+    let song = if LINK_OR_ID.is_match(song_title.trim()) {
+        String::new()
+    } else {
+        let plain = BRACKETED.replace_all(song_title, " ");
+        squashed(&SONG_NOISE.replace_all(&plain, " "))
+            .chars()
+            .take(60)
+            .collect()
+    };
     let mut named = named_things(state);
     if named.is_empty() {
         let subject = about_words(state);
@@ -209,20 +275,271 @@ pub(crate) fn reference_search(state: &AgentState) -> Option<String> {
             named.push(subject);
         }
     }
+    let song_lower = song.to_lowercase();
+    named.retain(|name| !song_lower.contains(&name.to_lowercase()));
     named.truncate(MAX_NAMED);
-    if named.is_empty() {
+    if named.is_empty() && song.is_empty() {
         return None;
     }
-    let words = |kept: &[String]| {
-        let mut all = kept.to_vec();
-        all.push("edit".to_string());
-        all.join(" ")
+    let join = |with_song: bool| {
+        let mut kept = if named.is_empty() {
+            vec![SUBJECT_SLOT.to_string()]
+        } else {
+            named.clone()
+        };
+        let words = |kept: &[String]| {
+            let mut all = kept.to_vec();
+            if with_song && !song.is_empty() {
+                all.push(song.clone());
+            }
+            all.push("edit".to_string());
+            all.join(" ")
+        };
+        while words(&kept).chars().count() > SEARCH_LIMIT && kept.len() > 1 {
+            kept.pop();
+        }
+        words(&kept).chars().take(SEARCH_LIMIT).collect::<String>()
     };
-    let mut kept = named;
-    while words(&kept).chars().count() > SEARCH_LIMIT && kept.len() > 1 {
-        kept.pop();
+    Some(Searches {
+        search: join(true),
+        without_song: (!song.is_empty()).then(|| join(false)),
+    })
+}
+
+
+/// One kept search: its kind, words and result ids (the original's state.refSearches entries).
+fn search_key(one: &Value) -> String {
+    let kind = one["kind"].as_str().unwrap_or("videos");
+    let query = match &one["query"] {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    };
+    format!("{kind}|{}", squashed(&query).to_lowercase())
+}
+
+fn ids_of(one: &Value) -> Vec<String> {
+    one["ids"]
+        .as_array()
+        .map(|ids| {
+            ids.iter()
+                .filter_map(|id| id.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The subject words the agent typed in place of the slot in the first search, or "".
+fn typed_subject(filled: Option<&str>, sent: Option<&str>) -> String {
+    let (Some(filled), Some(sent)) = (filled, sent) else {
+        return String::new();
+    };
+    let Some(at) = filled.find(SUBJECT_SLOT) else {
+        return String::new();
+    };
+    let tail = filled[at + SUBJECT_SLOT.len()..].to_lowercase();
+    let words = squashed(sent);
+    if sent.is_empty() || !words.to_lowercase().ends_with(&tail) {
+        return String::new();
     }
-    Some(words(&kept).chars().take(SEARCH_LIMIT).collect())
+    let keep = words.chars().count().saturating_sub(tail.chars().count());
+    words
+        .chars()
+        .take(keep)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// The second search (the original's compareSearch), as library input: the filled search without
+/// the song, or with it, then the subject with the kind of edit the message names, then the first
+/// search as Shorts for a vertical video; the first not run yet. With every one run, words to fill.
+fn compare_search(state: &AgentState, song: &str, ran: &[Value], vertical: bool) -> Value {
+    let done: BTreeSet<String> = ran.iter().map(search_key).collect();
+    let found = reference_searches(state, song);
+    let first_query = ran.first().and_then(|one| one["query"].as_str());
+    let typed = typed_subject(found.as_ref().map(|f| f.search.as_str()), first_query);
+    let subject = named_things(state).into_iter().next().unwrap_or_else(|| {
+        let about = about_words(state);
+        if about.is_empty() {
+            typed.clone()
+        } else {
+            about
+        }
+    });
+    let brief = crate::brief::load_brief(state);
+    let message = brief
+        .fields
+        .get("message")
+        .map(|line| line.text.clone())
+        .unwrap_or_default();
+    let kind = EDIT_KINDS
+        .find(&message)
+        .map(|found| found.as_str().to_lowercase());
+    let first = first_query
+        .map(String::from)
+        .or_else(|| found.as_ref().map(|f| f.search.clone()));
+    let filled = |words: Option<&str>| -> Option<String> {
+        let words = words?;
+        if words.contains(SUBJECT_SLOT) {
+            (!typed.is_empty()).then(|| words.replace(SUBJECT_SLOT, &typed))
+        } else {
+            (!words.is_empty()).then(|| words.to_string())
+        }
+    };
+    let who = if subject.is_empty() { &typed } else { &subject };
+    let mut options: Vec<(String, Option<&str>)> = Vec::new();
+    options
+        .extend(filled(found.as_ref().and_then(|f| f.without_song.as_deref())).map(|s| (s, None)));
+    options.extend(filled(found.as_ref().map(|f| f.search.as_str())).map(|s| (s, None)));
+    if let Some(kind) = &kind
+        && !who.is_empty()
+    {
+        options.push((format!("{who} {kind}"), None));
+    }
+    if vertical
+        && let Some(first) = &first
+        && !first.is_empty()
+        && !first.contains(SUBJECT_SLOT)
+    {
+        options.push((first.clone(), Some("shorts")));
+    }
+    let next = options.into_iter().find(|(search, kind)| {
+        let mut one = json!({ "query": search });
+        if let Some(kind) = kind {
+            one["kind"] = json!(kind);
+        }
+        !done.contains(&search_key(&one))
+    });
+    match next {
+        Some((search, Some(kind))) => json!({ "topic": "inspire", "search": search, "kind": kind }),
+        Some((search, None)) => json!({ "topic": "inspire", "search": search }),
+        None => {
+            let who = if who.is_empty() { "the subject" } else { who };
+            json!({ "topic": "inspire", "search": format!("<{who} plus other words: the song, the kind of edit, or where its makers post>") })
+        }
+    }
+}
+
+/// How many results of a search must be read before a save: 3, or all when it found fewer.
+pub(crate) fn compare_need(ids: &[String]) -> usize {
+    COMPARE_READ.min(ids.len())
+}
+
+/// The agent's searches the compare step counts: not sounds, not a link or an id, no repeat.
+fn distinct_searches(state: &AgentState) -> Vec<Value> {
+    let mut distinct: Vec<Value> = Vec::new();
+    let kept = state.extra.get("refSearches").and_then(Value::as_array);
+    for one in kept.into_iter().flatten() {
+        let query = one["query"].as_str().unwrap_or("");
+        if one["kind"] == "sounds"
+            || LINK_OR_ID.is_match(query)
+            || distinct
+                .iter()
+                .any(|have| search_key(have) == search_key(one))
+        {
+            continue;
+        }
+        distinct.push(one.clone());
+    }
+    distinct
+}
+
+/// The studies an agent read (the original's state.read) and the references it studied.
+pub(crate) fn read_ids(state: &AgentState) -> BTreeSet<String> {
+    let mut read: BTreeSet<String> = state
+        .extra
+        .get("read")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().map(String::from))
+        .collect();
+    read.extend(crate::references::saved_refs(state).studied);
+    read
+}
+
+/// The compare part of the order (the original's compareStep), before the first save: while the
+/// project ran one search and read fewer than 3 of its results, a second search with other words.
+/// None for no brief, a video under 5 s, a waived reference check, a saved reference, no kept
+/// search, or a later search that brought back a result the first did not. Also the first
+/// search's result ids, for the save gate.
+pub(crate) fn compare_step(state: &AgentState, doc: &Document) -> Option<(Step, Vec<String>)> {
+    if !brief_saved(state) || seconds_of(doc) < REFERENCE_SKIP_UNDER || waived(doc, "reference") {
+        return None;
+    }
+    let distinct = distinct_searches(state);
+    if !crate::references::saved_refs(state).saved.is_empty() || distinct.is_empty() {
+        return None;
+    }
+    let (first, later) = distinct.split_first()?;
+    let first_ids = ids_of(first);
+    if later
+        .iter()
+        .any(|one| ids_of(one).iter().any(|id| !first_ids.contains(id)))
+    {
+        return None;
+    }
+    let read = read_ids(state);
+    let count = first_ids.iter().filter(|id| read.contains(*id)).count();
+    let need = compare_need(&first_ids);
+    if count >= need {
+        return None;
+    }
+    let vertical = doc
+        .scenes
+        .iter()
+        .find(|scene| !scene.is_component)
+        .is_some_and(|scene| scene.height > scene.width);
+    let input = compare_search(state, &song_title(state), &distinct, vertical);
+    let step = Step::new(
+        format!("compare: search again ({count} of {need} read)"),
+        "library",
+        input,
+    );
+    Some((step, first_ids))
+}
+
+/// The save gate's compare refusal: an agent's new save of a result of its one search, before it
+/// compared (a second search, or 3 of the results read). The message and the call that fixes it.
+pub(crate) fn compare_refusal(
+    state: &AgentState,
+    doc: &Document,
+    id: &str,
+) -> Option<(String, Value)> {
+    let from_search = state
+        .extra
+        .get("refSearches")
+        .and_then(Value::as_array)
+        .is_some_and(|list| list.iter().any(|one| ids_of(one).iter().any(|i| i == id)));
+    if !from_search {
+        return None;
+    }
+    let (compare, _) = compare_step(state, doc)?;
+    let read = read_ids(state);
+    let kept = state.extra.get("refSearches").and_then(Value::as_array)?;
+    let ids = kept
+        .iter()
+        .map(ids_of)
+        .find(|ids| ids.iter().any(|i| i == id))?;
+    let need = compare_need(&ids);
+    let done = ids.iter().filter(|one| read.contains(*one)).count();
+    let unread: Vec<String> = ids
+        .iter()
+        .filter(|one| !read.contains(*one))
+        .take(2)
+        .map(|one| format!("library {{topic:\"inspire\", name:\"{one}\"}}"))
+        .collect();
+    let listed = if unread.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", unread.join(", "))
+    };
+    let message = format!(
+        "{} first: nothing was compared yet ({done} of {need} results read, and no second search with results of its own). Search again with other words, or read {need} of the results{listed}, then save the 2 that fit this edit.",
+        call_text(compare.tool, &compare.input)
+    );
+    Some((message, compare.next_call()))
 }
 
 /// The parts of the order still open, without the person's message: find 2 references, then
@@ -235,7 +552,8 @@ fn open_parts(state: &AgentState, doc: &Document) -> Vec<Step> {
     let mut open = if waived(doc, "reference") {
         Vec::new()
     } else {
-        reference_parts(state)
+        let compare = compare_step(state, doc).map(|(step, _)| step);
+        compare.into_iter().chain(reference_parts(state)).collect()
     };
     if !waived(doc, "treatments") {
         open.extend(treatment_part(state, doc));
@@ -562,17 +880,24 @@ fn reference_parts(state: &AgentState) -> Vec<Step> {
     let count = refs.saved.len();
     if count < REFERENCES_WANTED {
         let left = REFERENCES_WANTED - count;
-        let search = reference_search(state).unwrap_or_else(|| "<an edit like yours>".to_string());
+        let found = reference_searches(state, &song_title(state));
+        let search = found
+            .as_ref()
+            .map_or("<an edit like yours>", |f| f.search.as_str());
         let words = if count > 0 {
             format!("find {left} more reference (inspire)")
         } else {
             format!("find {REFERENCES_WANTED} references (inspire)")
         };
-        open.push(Step::new(
+        let mut step = Step::new(
             words,
             "library",
             json!({ "topic": "inspire", "search": search }),
-        ));
+        );
+        step.alt = found
+            .and_then(|f| f.without_song)
+            .map(|words| json!({ "topic": "inspire", "search": words }));
+        open.push(step);
     }
     let unstudied: Vec<&String> = refs
         .saved
@@ -886,11 +1211,64 @@ mod tests {
             quoted("it's \"Neon Rain\" (‘Kai’) and 'x' 'Sora'."),
             vec!["Neon Rain", "Kai", "Sora"]
         );
-        let (state, _) = briefed(10.0);
-        assert_eq!(
-            reference_search(&state).as_deref(),
-            Some("Night Bus Kai edit")
+        let (mut state, _) = briefed(10.0);
+        let found = reference_searches(&state, &song_title(&state)).unwrap();
+        assert_eq!(found.search, "Night Bus Kai edit");
+        assert_eq!(found.without_song, None);
+        // The song the person named joins the search (its noise words and brackets off), and the
+        // find step offers the same search without it.
+        state.extra.insert(
+            "soundtrack".into(),
+            json!({ "candidates": [{ "id": "s1", "picked": true, "named": "Kai Theme (Official Audio)" }] }),
         );
+        let found = reference_searches(&state, &song_title(&state)).unwrap();
+        assert_eq!(found.search, "Night Bus Kai Theme edit");
+        assert_eq!(found.without_song.as_deref(), Some("Night Bus edit"));
+        let (_, doc) = briefed(10.0);
+        let find = &order_steps(&state, &doc, false)[0];
+        assert_eq!(
+            find.alt,
+            Some(json!({ "topic": "inspire", "search": "Night Bus edit" }))
+        );
+    }
+
+    #[test]
+    fn one_search_is_compared_before_a_save_by_a_second_search_or_3_reads() {
+        let (mut state, doc) = briefed(10.0);
+        state.extra.insert(
+            "refSearches".into(),
+            json!([{ "n": 1, "query": "Night Bus Kai edit", "kind": "videos", "ids": ["yt:a", "yt:b", "yt:c", "yt:d"] }]),
+        );
+        state.extra.insert("read".into(), json!(["yt:a"]));
+        let (compare, ids) = compare_step(&state, &doc).unwrap();
+        assert_eq!(compare.step, "compare: search again (1 of 3 read)");
+        assert_eq!(ids.len(), 4);
+        assert_eq!(
+            compare.input["search"],
+            "<Night Bus plus other words: the song, the kind of edit, or where its makers post>"
+        );
+        assert_eq!(
+            order_steps(&state, &doc, false)[0].step,
+            "compare: search again (1 of 3 read)"
+        );
+        let (message, call) = compare_refusal(&state, &doc, "yt:b").unwrap();
+        assert!(message.ends_with("first: nothing was compared yet (1 of 3 results read, and no second search with results of its own). Search again with other words, or read 3 of the results (library {topic:\"inspire\", name:\"yt:b\"}, library {topic:\"inspire\", name:\"yt:c\"}), then save the 2 that fit this edit."), "{message}");
+        assert_eq!(call["tool"], "library");
+        // A second search that found something new, or 3 reads, ends it.
+        let mut later = state.clone();
+        later
+            .extra
+            .get_mut("refSearches")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "n": 2, "query": "kai amv", "kind": "videos", "ids": ["yt:z"] }));
+        assert!(compare_step(&later, &doc).is_none());
+        state
+            .extra
+            .insert("read".into(), json!(["yt:a", "yt:b", "yt:c"]));
+        assert!(compare_step(&state, &doc).is_none());
+        assert!(compare_refusal(&state, &doc, "yt:b").is_none());
     }
 
     #[test]

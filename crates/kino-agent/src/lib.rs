@@ -4167,6 +4167,35 @@ done
                 .contains("code:\"reference\"")
         );
 
+        // The agent's search is kept in the call's one bookkeeping write; one search whose
+        // results were not read asks for a second before anything else.
+        let search = json!({ "project": pid, "topic": "inspire", "search": "night bus edit" });
+        let searched = Box::pin(svc.call(ToolVerb::Library, search, caller.clone()))
+            .await
+            .expect("search");
+        assert!(searched.ok, "{}", searched.text);
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(state.extra["refSearches"][0]["query"], "night bus edit");
+        svc.agent_state()
+            .update(&pid, |draft| {
+                draft.extra.insert(
+                    "refSearches".into(),
+                    json!([{ "n": 1, "query": "night bus edit", "kind": "videos", "ids": ["yt:a", "yt:b"] }]),
+                );
+            })
+            .await
+            .expect("results");
+        let compare = Box::pin(svc.call(ToolVerb::Edit, build.clone(), caller.clone()))
+            .await
+            .expect("compare");
+        assert!(
+            compare
+                .text
+                .contains("Next: compare: search again (0 of 2 read). Then: find 2 references"),
+            "{}",
+            compare.text
+        );
+
         // Waived references: the storyboard comes before the cut, and before a draft.
         let waive = json!({ "project": pid, "ops": [
             { "op": "waive_check", "code": "reference", "target": "*", "reason": "a quick test" }] });

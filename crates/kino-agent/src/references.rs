@@ -677,7 +677,8 @@ pub(crate) async fn handle_save(
         )));
     }
     let project_id = project_of(svc, input, caller)?;
-    svc.store()
+    let entry = svc
+        .store()
         .get_project_readonly(&project_id)
         .await?
         .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
@@ -720,6 +721,12 @@ pub(crate) async fn handle_save(
         .map(clean_take)
         .filter(|take| !take.is_empty());
     if !saved.saved.contains(&id) && caller.channel != "desktop" && caller.approved.is_none() {
+        // An agent's new save comes after comparing (the original's saveGate), then its take.
+        if let Some((message, call)) = crate::order::compare_refusal(&state, &entry.document, &id) {
+            let mut refused = ToolResponse::error("bad_input", message);
+            refused.data["nextCall"] = call;
+            return Ok(refused);
+        }
         take_gate(&id, key.as_deref(), take.as_deref())?;
     }
 
