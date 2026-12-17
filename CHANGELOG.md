@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native look versus pairs its rows by kind of shot (opening, loudest change, ending, board pins first), says which board shots and pins it left out, adds hero fill and contrast gaps on matched rows and the softness and accent lines.
 - Native `library {topic:"media"}` finds files by part of their name, 30 a page, with a video's shots; a scan of a video without captions offers a line the project's references say as a ready `said:` call; look versus says what is on the reference's screen at each labeled row; measured mixes are kept on disk (128 files, 32 MiB, least recently used deleted first) so a restarted app does not hear them again.
 - In the native app, set_font of a face that lacks a character of the text (such as "∞") sets the face anyway and draws only that character in a font whose glyphs have it, as the original does; with no such font it is refused with the fonts kino looked at.
 - The native footage finder listens to a found video with no captions when `said` asks for words (whisper on this computer, kept per video), hears imported clips the captions miss, matches said words with accents folded, and fetches the multilingual whisper model once when a clip speaks another language.

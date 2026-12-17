@@ -167,7 +167,7 @@ fn note_failed(file: std::path::PathBuf) {
 }
 
 /// An audio or video layer with a file that is heard: volume over 0, or a volume animation.
-fn heard(layer: &kino_schema::Layer) -> bool {
+pub(crate) fn heard(layer: &kino_schema::Layer) -> bool {
     matches!(layer.layer_type, LayerType::Audio | LayerType::Video)
         && !layer.src.is_empty()
         && (layer.volume > 0.0

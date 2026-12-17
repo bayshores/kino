@@ -10,7 +10,7 @@
 //! `<data_dir>/inspire/`; at most `KEPT_RECORDS` references keep them, the oldest deleted first.
 //! A project's saved list is in its agent state.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -1393,15 +1393,6 @@ pub(crate) struct VersusLook<'a> {
     pub state: &'a AgentState,
 }
 
-struct Row {
-    n: usize,
-    role: &'static str,
-    at: f64,
-    theirs: Option<(String, f64, String)>,
-    /// What the agent saw on their screen there (`seen`).
-    seen: Option<String>,
-}
-
 /// A label this close to a reference moment (s) describes it (the original's SEEN_NEAR).
 const SEEN_NEAR: f64 = 1.0;
 /// The most characters of a label's words a versus row prints (SEEN_WORDS).
@@ -1457,9 +1448,17 @@ fn seen_at(labels: &[SeenLabel], at: f64) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
-/// `look {mode:"versus"}`: rows of yours (left) beside a saved reference's frame (right) at the
-/// same place: opening, ending, the rest by position. Records `versus {rev}`.
+/// `look {mode:"versus"}`: rows of yours (left) beside a saved reference's moment (right) at the
+/// same place, as the original's versus.mjs pairs them: the opening, the loudest change and the
+/// ending beside theirs, the rest by position, the same kind of shot first, a board shot's pinned
+/// moment (`move.ref "key@3.13"`) on its own row. Same-kind and pinned rows say the hero-fill and
+/// contrast gaps; the softness and accent lines read every row. Records `versus {rev}`.
 pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, AgentError> {
+    use crate::versus_pairs::{
+        Moment, Slot, VersusRef, board_shot_kind, edit_loudest, edit_pixel_kind, frame_stats,
+        gap_words, mark_end_card, pair_rows, pick_rows, pinned_pairs, pixel_kind, soft_accent,
+        soft_accent_lines, strip_moment_stats, why_words,
+    };
     let VersusLook {
         svc,
         project_id,
@@ -1480,45 +1479,6 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
         .iter()
         .map(|id| (id.clone(), read_record(&data_dir, id)))
         .collect();
-    let pool: Vec<&RefRecord> = records
-        .iter()
-        .filter_map(|(_, r)| r.as_ref())
-        .filter(|r| strips_ready(r) && r.duration > 0.0)
-        .collect();
-    let total = scene.duration.max(0.1);
-    let count = VERSUS_ROWS.min(((total / 2.0).round() as usize).max(3));
-    let rows: Vec<Row> = (0..count)
-        .map(|i| {
-            let at = round2(((i as f64 + 0.5) / count as f64) * total);
-            let role = if i == 0 {
-                "opening"
-            } else if i + 1 == count {
-                "ending"
-            } else {
-                "place"
-            };
-            let theirs = (!pool.is_empty()).then(|| {
-                let record = pool[i % pool.len()];
-                let wanted = at / total * record.duration;
-                let strip = record
-                    .strips
-                    .iter()
-                    .min_by(|a, b| (a.at - wanted).abs().total_cmp(&(b.at - wanted).abs()))
-                    .expect("strips_ready has strips");
-                (record.id.clone(), strip.at, strip.file.clone())
-            });
-            let seen = theirs.as_ref().and_then(|(id, ref_at, _)| {
-                seen_at(saved.seen.get(id).map_or(&[][..], Vec::as_slice), *ref_at)
-            });
-            Row {
-                n: i + 1,
-                role,
-                at,
-                theirs,
-                seen,
-            }
-        })
-        .collect();
     let name = |id: &str| {
         let record = records
             .iter()
@@ -1526,63 +1486,345 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
             .and_then(|(_, r)| r.as_ref());
         ref_name(record, &saved, id)
     };
-    let labels: Vec<(String, String)> = rows
+    // Every saved reference as the pins and pairs read it; a reference with strips has a moment
+    // at each strip, read off the call's thread.
+    let refs: Vec<(VersusRef, Vec<(f64, String)>)> = records
         .iter()
-        .map(|row| {
-            let short = match row.role {
-                "opening" => "opening ",
-                "ending" => "ending ",
-                _ => "",
+        .map(|(id, record)| {
+            let ready = record
+                .as_ref()
+                .filter(|r| strips_ready(r) && r.duration > 0.0);
+            let one = VersusRef {
+                id: id.clone(),
+                keys: saved
+                    .keys
+                    .iter()
+                    .filter(|(_, of)| *of == id)
+                    .map(|(key, _)| key.to_lowercase())
+                    .collect(),
+                title: record.as_ref().map(|r| r.title.clone()).unwrap_or_default(),
+                channel: record
+                    .as_ref()
+                    .map(|r| r.channel.clone())
+                    .unwrap_or_default(),
+                length: ready.map_or(1.0, |r| r.duration),
+                loudest: record
+                    .as_ref()
+                    .and_then(|r| r.heard.as_ref())
+                    .and_then(|heard| heard["change"]["at"].as_f64()),
+                moments: Vec::new(),
             };
-            // The picture's font has no "@": its labels say "at".
-            // With a label there, its first kind (the original's `pair.seen` cut at `"` and `,`).
-            let kind = row
-                .seen
-                .as_deref()
-                .map(|seen| {
-                    let first = seen.split(" \"").next().unwrap_or_default();
-                    format!(" {}", first.split(',').next().unwrap_or_default())
-                })
-                .unwrap_or_default();
-            let theirs = match &row.theirs {
-                Some((id, ref_at, _)) => format!("{} {} at {ref_at}s{kind}", row.n, name(id)),
-                None => format!("{} no reference still", row.n),
-            };
-            (
-                format!("{} {short}at {}s", row.n, row.at),
-                theirs.chars().take(34).collect(),
-            )
+            let strips = ready.map_or_else(Vec::new, |r| {
+                r.strips.iter().map(|s| (s.at, s.file.clone())).collect()
+            });
+            (one, strips)
         })
         .collect();
-    let times: Vec<f64> = rows
+    let names: HashMap<String, String> = saved
+        .saved
         .iter()
-        .map(|row| row.at.min(total - 0.01).max(0.0))
+        .map(|id| (id.clone(), name(id)))
         .collect();
-    let stills: Vec<Option<String>> = rows
+    let total = scene.duration.max(0.1);
+    let count = VERSUS_ROWS.min(((total / 2.0).round() as usize).max(3));
+    // The board's shot times are the video's: read here for its first scene only.
+    let first = doc
+        .scenes
         .iter()
-        .map(|row| row.theirs.as_ref().map(|(_, _, file)| file.clone()))
-        .collect();
+        .find(|s| !s.is_component)
+        .is_some_and(|s| s.id == scene.id);
+    let board = doc
+        .board
+        .clone()
+        .filter(|board| first && !board.shots.is_empty());
+    // fit_music's cues first, else the music's saved song shape, so a hand-cut edit has one too.
+    let peak = doc
+        .cues
+        .as_deref()
+        .and_then(edit_loudest)
+        .or_else(|| shape_loudest(svc, &scene));
+    let mut files: HashMap<String, Option<String>> = HashMap::new();
+    for shot in board.iter().flat_map(|board| &board.shots) {
+        if shot.media == "none" || files.contains_key(&shot.media) {
+            continue;
+        }
+        let file = kino_store::parse_media_source(&shot.media)
+            .and_then(|src| svc.media().read_record(&src.id).ok().flatten())
+            .and_then(|record| record.name);
+        files.insert(shot.media.clone(), file);
+    }
+    let seen_labels = saved.seen.clone();
     let media = StageMedia::new(svc.media());
     let pid = project_id.to_string();
     let dir = data_dir.clone();
-    let path = tokio::task::spawn_blocking(move || {
-        let (frames, w, h) =
-            crate::look::render_times(&media, &doc, &scene, &times, VERSUS_EDGE, false)?;
-        let image = versus_image(&frames, w, h, &stills, &labels)?;
-        crate::look::cache_picture(&dir, &pid, "versus", rev, &image)
+    let plan = tokio::task::spawn_blocking(move || -> Result<VersusPlan, AgentError> {
+        let refs: Vec<VersusRef> = refs
+            .into_iter()
+            .map(|(mut one, strips)| {
+                one.moments = strips
+                    .into_iter()
+                    .map(|(at, file)| {
+                        let stats = strip_moment_stats(Path::new(&file), STRIP_FRAMES);
+                        crate::versus_pairs::RefMoment {
+                            at,
+                            kind: stats.as_ref().map_or("footage", pixel_kind),
+                            file,
+                            stats,
+                        }
+                    })
+                    .collect();
+                mark_end_card(&mut one.moments);
+                one
+            })
+            .collect();
+        let (pins, missing, waiting) = board
+            .as_ref()
+            .map_or_else(Default::default, |board| pinned_pairs(board, &refs));
+        // The rows: (row, frame time, board kind, pin).
+        let mut rows = Vec::new();
+        let mut not_shown = Vec::new();
+        if let Some(board) = &board {
+            let file_of = |src: &str| files.get(src).cloned().flatten();
+            let mut moments = Vec::new();
+            let mut kinds = HashMap::new();
+            for (index, shot) in board.shots.iter().enumerate() {
+                if !shot.cue.is_finite() || shot.dur.is_nan() || shot.dur <= 0.0 {
+                    continue;
+                }
+                moments.push(Moment {
+                    start: shot.cue,
+                    end: shot.cue + shot.dur,
+                    at: round2(shot.cue + shot.dur / 2.0),
+                    shot: Some(index + 1),
+                });
+                kinds.insert(index + 1, board_shot_kind(board, index, &file_of));
+            }
+            let pin_of = |shot: Option<usize>| pins.iter().find(|pin| Some(pin.shot) == shot);
+            // One row for each pinned moment (the first shot that pins it).
+            let mut first_pins: Vec<(String, usize)> = Vec::new();
+            for (index, moment) in moments.iter().enumerate() {
+                if let Some(pin) = pin_of(moment.shot) {
+                    let key = format!("{}@{}", pin.ref_id, pin.ref_at);
+                    if !first_pins.iter().any(|(one, _)| *one == key) {
+                        first_pins.push((key, index));
+                    }
+                }
+            }
+            let keep: Vec<usize> = first_pins.iter().map(|(_, index)| *index).collect();
+            let picked = pick_rows(&moments, count, peak, &keep);
+            for (_, index) in &first_pins {
+                let shot = moments[*index].shot;
+                if !picked.iter().any(|row| row.moment.shot == shot)
+                    && let Some(pin) = pin_of(shot)
+                {
+                    not_shown.push(format!("shot {} {}", shot.unwrap_or(0), pin.pinned));
+                }
+            }
+            for row in picked {
+                // The loudest change's row shows the frame just after it.
+                let t = match peak {
+                    Some(peak) if row.role == "peak" => round2(
+                        (peak + 0.1)
+                            .max(row.moment.start)
+                            .min(row.moment.end - 0.05),
+                    ),
+                    _ => row.moment.at,
+                };
+                let kind = row.moment.shot.and_then(|shot| kinds.get(&shot).copied());
+                let pin = if row.extra {
+                    None
+                } else {
+                    pin_of(row.moment.shot).cloned()
+                };
+                rows.push((row, t, t, kind, pin));
+            }
+        } else {
+            let points: Vec<Moment> = (0..count)
+                .map(|i| Moment {
+                    start: i as f64 / count as f64 * total,
+                    end: (i + 1) as f64 / count as f64 * total,
+                    at: (i as f64 + 0.5) / count as f64 * total,
+                    shot: None,
+                })
+                .collect();
+            for row in pick_rows(&points, count, peak, &[]) {
+                let at = match peak {
+                    Some(peak) if row.role == "peak" => (peak + 0.1).min(total - 0.05),
+                    _ => row.moment.at,
+                };
+                rows.push((row, round2(at.min(total)), round2(at), None, None));
+            }
+        }
+        // Each row drawn at the tile size (its kind and gaps read it) and at SOFT_EDGE.
+        let times: Vec<f64> = rows
+            .iter()
+            .map(|(_, t, ..)| t.min(total - 0.01).max(0.0))
+            .collect();
+        let wanted: Vec<(f64, u32)> = times
+            .iter()
+            .map(|t| (*t, VERSUS_EDGE))
+            .chain(times.iter().map(|t| (*t, crate::versus_pairs::SOFT_EDGE)))
+            .collect();
+        let frames = crate::look::render_sized(&media, &doc, &scene, &wanted)?;
+        let (tiles, large) = frames.split_at(rows.len());
+        let stats: Vec<_> = tiles
+            .iter()
+            .map(|f| frame_stats(&f.data, f.width as usize, f.height as usize))
+            .collect();
+        let slots: Vec<Slot> = rows
+            .into_iter()
+            .zip(&stats)
+            .map(|((row, _, at, kind, pin), one)| Slot {
+                kind: kind.unwrap_or_else(|| edit_pixel_kind(one, at / total)),
+                row,
+                at,
+                pin,
+            })
+            .collect();
+        let mut pairs = pair_rows(&slots, &refs, total);
+        // The craft gaps of each pair of the same kind and each pinned pair; none across kinds.
+        for pair in &mut pairs {
+            if pair.still.is_some()
+                && (pair.same || pair.matched == "pinned")
+                && let Some(theirs) = &pair.theirs
+            {
+                pair.gaps = gap_words(&stats[pair.slot], theirs);
+            }
+        }
+        let mine: Vec<_> = large
+            .iter()
+            .map(|f| soft_accent(&f.data, f.width as usize, f.height as usize))
+            .collect();
+        let theirs: Vec<Vec<_>> = refs
+            .iter()
+            .map(|one| {
+                one.moments
+                    .iter()
+                    .filter_map(|m| m.stats.map(|s| s.soft))
+                    .collect()
+            })
+            .collect();
+        let soft = soft_accent_lines(&mine, &theirs);
+        let seen: Vec<Option<String>> = pairs
+            .iter()
+            .map(|pair| {
+                let labels = pair.ref_id.as_ref().and_then(|id| seen_labels.get(id));
+                seen_at(labels.map_or(&[][..], Vec::as_slice), pair.ref_at?)
+            })
+            .collect();
+        let labels: Vec<(String, String)> = pairs
+            .iter()
+            .zip(&seen)
+            .map(|(pair, seen)| {
+                let slot = &slots[pair.slot];
+                let short = match slot.row.role {
+                    "opening" => "opening ",
+                    "peak" => "loudest ",
+                    "ending" => "ending ",
+                    _ => "",
+                };
+                let shot = slot
+                    .row
+                    .moment
+                    .shot
+                    .map_or_else(String::new, |s| format!("shot {s} "));
+                // The picture's font has no "@": its labels say "at".
+                // With a label there, its first kind (the original's `pair.seen` cut at `"` and `,`).
+                let kind = seen
+                    .as_deref()
+                    .map(|seen| {
+                        let first = seen.split(" \"").next().unwrap_or_default();
+                        format!(" {}", first.split(',').next().unwrap_or_default())
+                    })
+                    .unwrap_or_default();
+                let theirs = match (&pair.ref_id, pair.ref_at, &pair.still) {
+                    (Some(id), Some(ref_at), Some(_)) => {
+                        let who = match &pair.pinned {
+                            Some(pinned) => {
+                                format!("pin {}", pinned.split('@').next().unwrap_or_default())
+                            }
+                            None => names.get(id).cloned().unwrap_or_else(|| id.clone()),
+                        };
+                        format!("{} {who} at {ref_at}s{kind}", pair.n)
+                    }
+                    _ => format!("{} no reference still", pair.n),
+                };
+                (
+                    format!("{} {short}{shot}at {}s", pair.n, slot.at),
+                    theirs.chars().take(34).collect(),
+                )
+            })
+            .collect();
+        let shown: Vec<RgbaFrameBuffer> =
+            pairs.iter().map(|pair| tiles[pair.slot].clone()).collect();
+        let stills: Vec<Option<String>> = pairs.iter().map(|pair| pair.still.clone()).collect();
+        let (w, h) = tiles.first().map_or((1, 1), |f| (f.width, f.height));
+        let image = versus_image(&shown, w, h, &stills, &labels)?;
+        let path = crate::look::cache_picture(&dir, &pid, "versus", rev, &image)?;
+        Ok(VersusPlan {
+            slots,
+            pairs,
+            seen,
+            not_shown,
+            missing,
+            waiting,
+            soft,
+            path,
+            pool: refs.iter().any(|one| !one.moments.is_empty()),
+        })
     })
     .await
     .map_err(|e| AgentError::Internal(format!("versus worker failed: {e}")))??;
 
-    let without = rows.iter().filter(|row| row.theirs.is_none()).count();
+    let VersusPlan {
+        slots,
+        pairs,
+        seen,
+        not_shown,
+        missing,
+        waiting,
+        soft,
+        path,
+        pool,
+    } = plan;
+    let same = pairs.iter().filter(|p| p.still.is_some() && p.same).count();
+    let other = pairs
+        .iter()
+        .filter(|p| p.still.is_some() && !p.same)
+        .count();
+    let without = pairs.len() - same - other;
     let mut lines = vec![format!(
-        "versus rev {rev}: {count} rows, yours (left) beside a saved reference (right) at the same place (opening, ending, the rest by position){}; this app does not sort shots by kind. Compare craft (hero size, type, overlays, graphics, motion, holds, contrast), not content or footage colors.",
+        "versus rev {rev}: {} rows, yours (left) beside a saved reference (right) at the same place ({}, the rest by position): {same} of the same kind of shot{}{}. Compare craft (hero size, type, overlays, graphics, motion, holds, contrast), not content or footage colors.",
+        pairs.len(),
+        if peak.is_none() {
+            "opening, ending"
+        } else {
+            "opening, loudest change, ending"
+        },
+        if other > 0 {
+            format!(", {other} of another kind")
+        } else {
+            String::new()
+        },
         if without > 0 {
-            format!(": {without} with no reference still")
+            format!(", {without} with no reference still")
         } else {
             String::new()
         }
     )];
+    lines.extend(soft);
+    if !missing.is_empty() {
+        lines.push(format!(
+            "not pinned, no saved reference by that key: {} (library inspire name:\"save yt:<id> as <key>\", take:\"<what this edit takes>\").",
+            missing.join(", ")
+        ));
+    }
+    if !waiting.is_empty() {
+        lines.push(format!(
+            "not pinned yet, that reference is saved but not measured yet: {} (look {{mode:\"versus\"}} again in a minute).",
+            waiting.join(", ")
+        ));
+    }
     for id in &saved.saved {
         if let Some(take) = saved.takes.get(id) {
             lines.push(format!(
@@ -1591,44 +1833,65 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
             ));
         }
     }
-    for row in &rows {
-        let place = match row.role {
-            "opening" => "opening beside theirs",
-            "ending" => "ending beside theirs",
-            _ => "same point of the story",
-        };
-        lines.push(match &row.theirs {
-            Some((id, ref_at, _)) => {
-                format!(
-                    "row {} @{}s: {place} ({} @{ref_at}s).",
-                    row.n,
-                    row.at,
-                    name(id)
-                )
-            }
-            None => format!("row {} @{}s: no saved reference still.", row.n, row.at),
-        });
-        if let (Some(seen), Some((_, ref_at, _))) = (&row.seen, &row.theirs) {
+    for (pair, seen) in pairs.iter().zip(&seen) {
+        let slot = &slots[pair.slot];
+        let shot = slot
+            .row
+            .moment
+            .shot
+            .map_or_else(String::new, |s| format!("shot {s} "));
+        let mut line = format!(
+            "row {} {shot}@{}s: {}",
+            pair.n,
+            slot.at,
+            why_words(pair, slot)
+        );
+        if let (Some(id), Some(ref_at), Some(_)) = (&pair.ref_id, pair.ref_at, &pair.still) {
+            line.push_str(&format!(" ({} @{ref_at}s)", name(id)));
+        }
+        for extra in pair.gaps.iter().chain(&pair.far).chain(&pair.full) {
+            line.push_str("; ");
+            line.push_str(extra);
+        }
+        line.push('.');
+        lines.push(line);
+        if let (Some(seen), Some(ref_at)) = (seen, pair.ref_at) {
             lines.push(format!("  theirs on screen @{ref_at}s: {seen}"));
         }
     }
-    if pool.is_empty() {
+    if !not_shown.is_empty() {
+        lines.push(format!(
+            "not shown (rows full, pin fewer shots to compare each): {}.",
+            not_shown.join(", ")
+        ));
+    }
+    if !pool {
         let first = records.first().and_then(|(_, r)| r.as_ref());
         if let Some(record) = first {
             lines.push(no_strips_line(record));
         }
     }
     lines.push(format!("image {}", path.display()));
-    let data_rows: Vec<Value> = rows
+    let data_rows: Vec<Value> = pairs
         .iter()
-        .map(|row| {
-            let mut one = json!({ "n": row.n, "at": row.at, "role": row.role });
-            if let Some((id, ref_at, _)) = &row.theirs {
-                one["ref"] = json!(id);
-                one["refAt"] = json!(ref_at);
-            }
-            if let Some(seen) = &row.seen {
+        .zip(&seen)
+        .map(|(pair, seen)| {
+            let slot = &slots[pair.slot];
+            let mut one = json!({ "n": pair.n, "at": slot.at, "ref": pair.ref_id, "refAt": pair.ref_at, "match": pair.matched, "role": slot.row.role, "kind": slot.kind });
+            if let Some(seen) = seen {
                 one["seen"] = json!(seen);
+            }
+            if let Some(shot) = slot.row.moment.shot {
+                one["shot"] = json!(shot);
+            }
+            if let Some(pinned) = &pair.pinned {
+                one["pinned"] = json!(pinned);
+            }
+            if !pair.gaps.is_empty() {
+                one["gaps"] = json!(pair.gaps);
+            }
+            if let Some(far) = &pair.far {
+                one["far"] = json!(far);
             }
             one
         })
@@ -1637,6 +1900,46 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
         json!({ "mode": "versus", "rev": rev, "path": path, "rows": data_rows }),
         lines.join("\n"),
     ))
+}
+
+/// What one versus worked out off the call's thread.
+struct VersusPlan {
+    slots: Vec<crate::versus_pairs::Slot>,
+    pairs: Vec<crate::versus_pairs::Pair>,
+    seen: Vec<Option<String>>,
+    not_shown: Vec<String>,
+    missing: Vec<String>,
+    waiting: Vec<String>,
+    soft: Vec<String>,
+    path: PathBuf,
+    /// Some saved reference has moments.
+    pool: bool,
+}
+
+/// The loudest change of an edit cut without fit_music, in seconds: each heard music layer's saved
+/// song shape has its played section with the most weight (not the intro or outro), the earliest
+/// of those (versus.mjs shapeLoudest; one scene here).
+fn shape_loudest(svc: &AgentService, scene: &Scene) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    for layer in scene
+        .layers
+        .iter()
+        .filter(|layer| crate::heard_speech::heard(layer))
+    {
+        let Some(file) = crate::audio_measure::library_file(svc, layer) else {
+            continue;
+        };
+        let sections: Option<Vec<kino_audio_plan::beats::SongSection>> =
+            crate::timeline_ops::saved_song_shape(&file)
+                .and_then(|shape| serde_json::from_value(shape["sections"].clone()).ok());
+        let change = sections.and_then(|sections| {
+            kino_audio_plan::music::loudest_played(scene, &layer.src, &sections)
+        });
+        if let Some((time, _)) = change {
+            best = Some(best.map_or(time, |b: f64| b.min(time)));
+        }
+    }
+    best.map(round2)
 }
 
 /// Records that this revision was seen beside the references.

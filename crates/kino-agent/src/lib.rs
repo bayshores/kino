@@ -140,6 +140,7 @@ mod treatments;
 pub mod tries;
 mod try_clips;
 pub mod types;
+mod versus_pairs;
 mod viewer;
 pub mod voice_lane;
 mod voice_op;
@@ -8004,6 +8005,27 @@ done
             versus.text
         );
         assert_eq!(versus.data["rows"][0]["ref"], saved.data["id"]);
+        // Rows paired by place and kind of shot (versus.mjs): the header counts them, each row
+        // says why its moment; their flat red and blue frames have no edges to compare softness.
+        assert!(
+            versus
+                .text
+                .contains(" at the same place (opening, ending, the rest by position): ")
+                && versus.text.contains(" of the same kind of shot"),
+            "{}",
+            versus.text
+        );
+        assert!(
+            versus.text.contains("\nsoftness: not compared, ")
+                && versus.text.contains("\naccent: "),
+            "{}",
+            versus.text
+        );
+        let first_row = &versus.data["rows"][0];
+        assert!(
+            first_row["kind"].is_string() && first_row["match"].is_string(),
+            "{first_row}"
+        );
         // A row within a second of a labeled moment says what is on their screen there.
         let labeled_at = labels[0]["at"].as_f64().expect("label at");
         let rows = versus.data["rows"].as_array().expect("rows");

@@ -146,6 +146,27 @@ pub(crate) fn render_times(
     Ok((frames, w, h))
 }
 
+/// Each `(time, long edge)` drawn in order with one renderer (look versus draws its rows at the
+/// tile size and again at 640 px for the softness and accent lines).
+pub(crate) fn render_sized(
+    media: &StageMedia,
+    doc: &Document,
+    scene: &Scene,
+    wanted: &[(f64, u32)],
+) -> Result<Vec<RgbaFrameBuffer>, RenderError> {
+    let opts = RenderFrameOptions {
+        fps: doc.fps.map(|r| r.as_f64()).unwrap_or(30.0),
+        ..RenderFrameOptions::default()
+    };
+    let mut comp = media.compositor(doc)?;
+    let mut renderer =
+        CompositorFrameRenderer::new(&mut comp, doc, scene.id.clone(), opts, Some(media));
+    wanted
+        .iter()
+        .map(|&(t, edge)| render_single_frame(&mut renderer, t, scene.width, scene.height, edge))
+        .collect()
+}
+
 /// What the app shows for a sound or video reference: its real waveform, tempo and beats.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeardMedia {
