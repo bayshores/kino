@@ -193,7 +193,7 @@ pub(crate) fn scan_call(code: &str) -> String {
     )
 }
 
-fn search_call() -> String {
+pub(crate) fn search_call() -> String {
     call_text(
         "library",
         &[
@@ -732,7 +732,7 @@ fn scanned_line(listed: &[Value]) -> String {
         .unwrap_or_default()
 }
 
-fn is_scanned(candidate: &Value) -> bool {
+pub(crate) fn is_scanned(candidate: &Value) -> bool {
     candidate.get("scan").is_some_and(Value::is_object)
 }
 
@@ -761,7 +761,7 @@ pub(crate) fn candidates_of(footage: &Value) -> &[Value] {
     footage["candidates"].as_array().map_or(&[], Vec::as_slice)
 }
 
-fn order_of(footage: &Value) -> Vec<String> {
+pub(crate) fn order_of(footage: &Value) -> Vec<String> {
     footage["order"]
         .as_array()
         .map(|o| o.iter().map(|c| text_of(Some(c))).collect())
@@ -1177,9 +1177,34 @@ async fn search(
         number(input.get("count")).map_or(FOOTAGE_SHOWN, |c| (c.round().max(0.0) as usize).max(1));
     let command = crate::ref_fetch::ytdlp_command(svc.config().ytdlp.as_deref());
     let asked = words.clone();
-    let found = tokio::task::spawn_blocking(move || search_footage(&command, &asked, count))
+    // The same search within 24 h answers from today's search and asks YouTube nothing.
+    let key = format!(
+        "youtube\n{}\n\n{}",
+        input
+            .get("count")
+            .filter(|c| !c.is_null())
+            .map(|c| text_of(Some(c)))
+            .unwrap_or_default(),
+        words.to_lowercase()
+    );
+    let cache = search_cache_file(&svc.config().data_dir, &key);
+    let kept = read_search(&cache);
+    let cached = kept.is_some();
+    let found = match kept {
+        Some(found) => Ok(found),
+        None => tokio::task::spawn_blocking(move || {
+            let found = search_footage(&command, &asked, count);
+            // An empty answer is never kept: YouTube once answered nothing for a moment.
+            if let Ok(found) = &found
+                && !found.candidates.is_empty()
+            {
+                keep_search(&cache, found);
+            }
+            found
+        })
         .await
-        .map_err(|e| AgentError::Internal(e.to_string()))?;
+        .map_err(|e| AgentError::Internal(e.to_string()))?,
+    };
     let found = match found {
         Ok(found) => found,
         Err(why) if why == BOT_CHECK => {
@@ -1255,9 +1280,10 @@ async fn search(
     let listed = logo_last(listed_in_order(&after));
     let want_now = text_of(after.get("want"));
     let mut lines = vec![format!(
-        "Found {} for \"{}\"{}:",
+        "Found {} for \"{}\"{}{}:",
         listed.len(),
         found.tried.as_deref().unwrap_or(&found.words),
+        if cached { " (from today's search)" } else { "" },
         if want_now.is_empty() {
             String::new()
         } else {
@@ -1290,6 +1316,74 @@ async fn search(
             .join("\n"),
     )
     .with_next(scan_call("top")))
+}
+
+/// How long a footage search answer is kept (`FOOTAGE_CACHE_MS`), and the kept answers' limits:
+/// past them the oldest go first.
+const SEARCH_KEEP: Duration = Duration::from_secs(24 * 3600);
+const SEARCH_FILES_MOST: usize = 200;
+const SEARCH_BYTES_MOST: u64 = 10 * 1024 * 1024;
+
+/// The kept answer's file for a search key (`<data>/footage/cache/<sha256 of the key>.json`).
+fn search_cache_file(data_dir: &Path, key: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    data_dir
+        .join("footage")
+        .join("cache")
+        .join(format!("{:x}.json", Sha256::digest(key.as_bytes())))
+}
+
+fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_millis() as f64)
+}
+
+/// A kept search answer still fresh (`web-cache.mjs cached`), or `None`.
+fn read_search(file: &Path) -> Option<Found> {
+    let saved: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    if now_ms() - number(saved.get("at"))? >= SEARCH_KEEP.as_millis() as f64 {
+        return None;
+    }
+    let results = &saved["results"];
+    let candidates = results["candidates"].as_array()?.clone();
+    let dropped = results["dropped"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|pair| Some((pair.get(0)?.as_str()?.to_string(), pair.get(1)?.as_u64()?)))
+        .collect();
+    Some(Found {
+        words: text_of(results.get("words")),
+        tried: results["tried"].as_str().map(str::to_string),
+        candidates,
+        dropped: Dropped(dropped),
+    })
+}
+
+/// Keeps a search answer: written under its own temporary name, then renamed, so two searches at
+/// once never read a half-written file; the folder stays within its limits.
+fn keep_search(file: &Path, found: &Found) {
+    let Some(folder) = file.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(folder).is_err() {
+        return;
+    }
+    let saved = json!({ "at": now_ms() as u64, "results": {
+        "words": found.words, "tried": found.tried, "candidates": found.candidates,
+        "dropped": found.dropped.0.iter().map(|(r, n)| json!([r, n])).collect::<Vec<_>>(),
+    } });
+    let part = file.with_extension(format!("{}.tmp", std::process::id()));
+    if serde_json::to_vec(&saved)
+        .ok()
+        .is_some_and(|bytes| std::fs::write(&part, bytes).is_ok())
+        && std::fs::rename(&part, file).is_ok()
+    {
+        crate::footage_words::prune(folder, SEARCH_FILES_MOST, SEARCH_BYTES_MOST);
+    } else {
+        let _ = std::fs::remove_file(&part);
+    }
 }
 
 async fn list(svc: &AgentService, project_id: &str) -> Result<ToolResponse, AgentError> {
@@ -2061,7 +2155,7 @@ fn motion_score(speed: f64, scale: f64) -> f64 {
     (100.0 * (1.0 - (-speed / scale).exp())).round()
 }
 
-fn box_of(value: &Value) -> Option<[f64; 4]> {
+pub(crate) fn box_of(value: &Value) -> Option<[f64; 4]> {
     let list = value.as_array().or_else(|| value.get("box")?.as_array())?;
     if list.len() < 4 {
         return None;
@@ -2078,7 +2172,7 @@ fn is_subtitle(b: [f64; 4]) -> bool {
 }
 
 /// `placeName`: where a box sits, in thirds.
-fn place_name(b: &[f64]) -> String {
+pub(crate) fn place_name(b: &[f64]) -> String {
     let third = |v: f64| {
         if v < 1.0 / 3.0 {
             0
@@ -2342,7 +2436,7 @@ fn number_shots(known: &[Value], shots: &[Value]) -> Vec<(u64, f64, f64)> {
 // ---- the scan answer (actions.mjs) --------------------------------------------------------
 
 /// `shotLine`: `F1.37 3:17.2-3:19.0 1.8s motion 82 light 140 face 40 (middle, 6% of frame)`.
-fn shot_line(code: &str, shot: &Value) -> String {
+pub(crate) fn shot_line(code: &str, shot: &Value) -> String {
     let start = number(shot.get("start")).unwrap_or(0.0);
     let end = number(shot.get("end")).unwrap_or(0.0);
     let moving = text_of(shot.get("moving"));
@@ -2402,20 +2496,15 @@ fn shot_line(code: &str, shot: &Value) -> String {
         };
         parts.push(format!("{kind} {}", place(subject)));
     }
-    if let Some(face) = face_subject.and_then(|s| box_of(&s["box"])) {
-        let height = face[3];
-        let scale = if height >= 0.25 {
-            "close"
-        } else if height >= 0.08 {
-            "medium"
-        } else {
-            "wide"
-        };
+    // Its framing from the figure, else the face box (`framingOf`); drawn footage whose subject
+    // mask was too large to be a figure says so, with its size.
+    if let Some(framing) = crate::footage_shots::framing_of(shot) {
+        parts.push(crate::footage_shots::framing_words(&framing));
+    } else if shot.get("figure") == Some(&Value::Null)
+        && let Some(cover) = number(shot.get("maskCover"))
+    {
         parts.push(format!(
-            "{scale} (face {}% high, {}, room {}%)",
-            (height * 100.0).round().max(1.0),
-            place_name(&face),
-            ((1.0 - face[2] * face[3]) * 100.0).round()
+            "no figure read (mask covers {cover}% of the picture)"
         ));
     }
     let flags = flags_of(shot);
@@ -2488,7 +2577,7 @@ fn heard_lines(code: &str, shots: &[Value], heard: Option<&Heard>) -> Vec<String
 }
 
 /// `scanText`: what was looked at, the 12 best shots, the skips and the match word.
-fn scan_text(candidate: &Value, scan: &Value, heard: Option<&Heard>) -> String {
+fn scan_text(candidate: &Value, scan: &Value, heard: Option<&Heard>, shown: &Shown) -> String {
     let code = text_of(candidate.get("code"));
     let looked: f64 = scan["windows"]
         .as_array()
@@ -2516,13 +2605,23 @@ fn scan_text(candidate: &Value, scan: &Value, heard: Option<&Heard>) -> String {
             .unwrap_or_default(),
         shots.len(),
         if shots.len() == 1 { "" } else { "s" },
-        if shots.len() > SHOTS_SHOWN {
+        if shown.view.shots.len() > SHOTS_SHOWN {
             format!(", best {SHOTS_SHOWN}")
         } else {
             String::new()
         }
     )];
-    lines.extend(shots.iter().take(SHOTS_SHOWN).map(|s| shot_line(&code, s)));
+    if !shown.view.line.is_empty() {
+        lines.push(shown.view.line.clone());
+    }
+    lines.extend(
+        shown
+            .view
+            .shots
+            .iter()
+            .take(SHOTS_SHOWN)
+            .map(|s| shot_line(&code, s)),
+    );
     let skipped = &scan["skipped"];
     let names = [
         ("text", "text"),
@@ -2545,14 +2644,22 @@ fn scan_text(candidate: &Value, scan: &Value, heard: Option<&Heard>) -> String {
     if !marks.is_empty() {
         lines.push(marks);
     }
+    let drawn = scan["drawn"] == Value::Bool(true);
+    if drawn {
+        lines.push("Faces: not read on drawn footage.".to_string());
+    }
     let want = text_of(scan.get("want"));
     if !want.is_empty() && scan["matchShown"] != Value::Bool(true) {
         lines.push(format!(
-            "The image model did not run, so \"{want}\" was not looked for: shots rank on motion, faces and clean frames."
+            "The image model did not run, so \"{want}\" was not looked for: shots rank on motion{} and clean frames.",
+            if drawn { "" } else { ", faces" }
         ));
     }
     if !shots.is_empty() {
         lines.push(format!("Stills: look {{mode:\"source\", ref:\"{code}\"}}"));
+    }
+    if let Some(need) = shown.need.as_ref().filter(|n| n.shots > 0) {
+        lines.push(crate::footage_needs::need_line(need));
     }
     lines.extend(heard_lines(&code, shots, heard));
     lines.join("\n")
@@ -2564,6 +2671,7 @@ fn finished_answer(
     reused: bool,
     listed: &[Value],
     heard: Option<&Heard>,
+    shown: &Shown,
 ) -> ToolResponse {
     let code = text_of(candidate.get("code"));
     let shots = scan["shots"].as_array().map_or(&[][..], Vec::as_slice);
@@ -2573,9 +2681,12 @@ fn finished_answer(
             "{code}: {REUSED_LINE} (its scan is saved here, nothing downloaded)."
         ));
     }
-    lines.push(scan_text(candidate, scan, heard));
+    lines.push(scan_text(candidate, scan, heard, shown));
     lines.push(scanned_line(listed));
-    let data_shots: Vec<Value> = shots
+    lines.push(shown.picture.clone());
+    let data_shots: Vec<Value> = shown
+        .view
+        .shots
         .iter()
         .take(SHOTS_SHOWN)
         .map(|s| {
@@ -2592,6 +2703,20 @@ fn finished_answer(
             if s["moving"].is_string() {
                 row["moving"] = s["moving"].clone();
             }
+            if s["figure"].is_object() {
+                row["figure"] = json!({ "box": s["figure"]["box"],
+                    "by": s["figure"].get("by").cloned().unwrap_or_else(|| json!("body")) });
+            } else if s["figure"].is_null()
+                && s.get("figure").is_some()
+                && let Some(cover) = number(s.get("maskCover"))
+            {
+                row["maskCover"] = json!(cover);
+            }
+            if let Some(framing) = crate::footage_shots::framing_of(s) {
+                row["scale"] = json!(framing.scale);
+                row["height"] = json!((framing.height * 100.0).round());
+                row["room"] = json!((framing.room * 100.0).round());
+            }
             if s["says"].is_string() {
                 row["says"] = s["says"].clone();
             }
@@ -2606,10 +2731,19 @@ fn finished_answer(
     let id = crate::footage_scans::scan_id_of(&text_of(candidate.get("id"))).to_string();
     // The import of the best clean shots (`importPicks`), else the next video to scan; a line
     // that says the asked words imports that line's stretch first.
-    let picks: Vec<Value> = shots
+    // With a song: every clean shot listed, up to 1.5 times what it needs (at most 12).
+    let most = shown
+        .need
+        .as_ref()
+        .map_or(crate::footage_take::IMPORT_PICKS, |need| {
+            SHOTS_SHOWN.min(crate::footage_take::IMPORT_PICKS.max(need.import))
+        });
+    let picks: Vec<Value> = shown
+        .view
+        .shots
         .iter()
         .filter(|s| clean_shot(s))
-        .take(crate::footage_take::IMPORT_PICKS)
+        .take(most)
         .map(|s| s["n"].clone())
         .collect();
     let spoken = match heard.map(|h| (&h.captions, h)) {
@@ -2632,6 +2766,15 @@ fn finished_answer(
         "code": code, "id": id, "shots": data_shots,
         "matchShown": scan["matchShown"] == Value::Bool(true),
     });
+    if !shown.view.line.is_empty() {
+        data["listed"] = json!(shown.view.shots.len());
+    }
+    if scan["drawn"] == Value::Bool(true) {
+        data["drawn"] = json!(true);
+    }
+    if let Some(need) = &shown.need {
+        data["song"] = crate::footage_needs::song_data(need, &shown.want);
+    }
     let marks = scan["marks"].as_array().map_or(&[][..], Vec::as_slice);
     if !marks.is_empty() {
         data["logo"] = json!(mark_places(marks));
@@ -2678,6 +2821,23 @@ async fn scan(
     input: &Value,
 ) -> Result<ToolResponse, AgentError> {
     let asked_text = one_line(&text_of(input.get("scan")));
+    if asked_text.eq_ignore_ascii_case("all") {
+        if input.get("like").is_some_and(|v| !v.is_null()) {
+            return Ok(refuse(
+                "unavailable",
+                "like {ref, t} ranks shots by picture likeness with the image model's kept shot pictures, which this kino does not keep; filter and sort work.",
+                Some(call_text(
+                    "library",
+                    &[
+                        ("topic", json!("footage")),
+                        ("scan", json!("all")),
+                        ("sort", json!("size")),
+                    ],
+                )),
+            ));
+        }
+        return crate::footage_shots::scan_all(svc, project_id, input).await;
+    }
     let Some(asked) = parse_ref(&asked_text) else {
         return Ok(refuse(
             "bad_input",
@@ -2737,6 +2897,32 @@ async fn scan(
     let id = crate::footage_scans::scan_id_of(&candidate_id).to_string();
     let data_dir = svc.config().data_dir.clone();
     let plain = from.is_none() && to.is_none() && !whole;
+    // The same call again (`repeat`): the words, the stretch, filter and sort as asked.
+    let repeat = {
+        let mut fields = vec![("topic", json!("footage")), ("scan", json!(code))];
+        if input.get("want").is_some() {
+            fields.push(("want", json!(want)));
+        }
+        if let Some(said) = input.get("said") {
+            fields.push((
+                "said",
+                json!(short(&one_line(&text_of(Some(said))), SAID_SHOWN)),
+            ));
+        }
+        if !plain {
+            fields.push(("from", input.get("from").cloned().unwrap_or(Value::Null)));
+            fields.push(("to", input.get("to").cloned().unwrap_or(Value::Null)));
+            if whole {
+                fields.push(("whole", json!(true)));
+            }
+        }
+        for key in ["filter", "sort"] {
+            if let Some(value) = input.get(key) {
+                fields.push((key, value.clone()));
+            }
+        }
+        call_text("library", &fields)
+    };
     // A scan saved before with the same words answers at once.
     let saved = plain
         .then(|| crate::footage_scans::read_scan(&data_dir, &id))
@@ -2825,7 +3011,7 @@ async fn scan(
                     "{code} is still scanning. {progress}\nSend the same call again: it joins this scan and waits for it."
                 ),
             )
-            .with_next(scan_call(&code)));
+            .with_next(repeat));
         };
         match waited {
             Ok(scan) => (scan, false),
@@ -2910,13 +3096,53 @@ async fn scan(
         })
         .await?;
     let listed = listed_in_order(&after);
+    // filter and sort narrow the listing (and so the import call) to the shots asked for; with no
+    // line heard, speech is unknown, never "nobody speaks" (`unmeasuredOf`).
+    let heard_any = matches!(
+        heard.as_ref().map(|h| &h.captions),
+        Some(crate::footage_words::Captions::Lines { lines, .. }) if !lines.is_empty()
+    );
+    let view = crate::footage_shots::narrow_shots(
+        result["shots"].as_array().map_or(&[][..], Vec::as_slice),
+        input.get("filter"),
+        input.get("sort"),
+        &crate::footage_shots::unmeasured_of(&result, heard_any),
+    );
+    // Before the board: whether any scanned shot so far shows a face and a figure together.
+    let mut scans = vec![crate::footage_shots::SavedScan {
+        candidate: candidate.clone(),
+        scan: Arc::new(result.clone()),
+    }];
+    scans.extend(
+        crate::footage_shots::saved_scans(svc, &after)
+            .into_iter()
+            .filter(|s| s.candidate.get("id") != candidate.get("id")),
+    );
+    let picture = crate::footage_shots::face_and_place_line(&scans, &want, true);
+    // The video's song, when it has one: how many shots it needs, and an import of up to 1.5x.
+    let need = crate::footage_needs::song_needs(svc, project_id).await;
     Ok(finished_answer(
         &candidate,
         &result,
         reused,
         &listed,
         heard.as_ref(),
+        &Shown {
+            view,
+            need,
+            picture,
+            want,
+        },
     ))
+}
+
+/// What the scan answer lists beyond the scan: the narrowed shots, the song's need and the
+/// face-and-place line.
+struct Shown {
+    view: crate::footage_shots::View,
+    need: Option<crate::footage_needs::Need>,
+    picture: String,
+    want: String,
 }
 
 async fn save_joined(svc: &AgentService, project_id: &str, entry: Value) -> Result<(), AgentError> {

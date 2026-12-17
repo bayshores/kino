@@ -1429,9 +1429,13 @@ How to read it:
   it first and makes that line's stretch the next import, and import rows say their lines or "no
   voice heard". Marks (logos in one corner of 40% of the read shots) are saved with the scan, kept
   out of the text facts, said once in the scan and the list, and the import names the crop that
-  cuts them off. Gaps: whisper lines when there are no captions, accent folding, scan:"all",
-  filter and sort, the search cache, the song-need pick count, the image model's match and contact
-  sheet.
+  cuts them off. `filter` and `sort` narrow a scan's shots and `scan:"all"` every saved scan of the
+  project with the original's keys, wording and per-video counts (`footage_shots.rs`); a scan
+  answer adds the face-and-figure line and, with a measured song, how many shots it needs and the
+  raised pick count `min(12, max(6, import))` (`footage_needs.rs`). A search is kept 24 h in
+  `footage/cache` (200 files, 10 MB, oldest first) and said as "from today's search". Gaps: whisper
+  lines when there are no captions, accent folding, `like` (refused: no image model shot pictures),
+  native scans read no figures (figure filters say "not measured"), the contact sheet.
 - **Shots across every found video** (`library footage scan:"all"`): Stub-verified. One call filters
   every scanned video's saved shots (face, figure, scale), counts matches per video, names videos
   that never read a key, and each scan answer (plus scan:"all" and look board page 1) says how many

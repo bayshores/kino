@@ -44,7 +44,9 @@ mod footage_compose;
 mod footage_events;
 mod footage_finder;
 mod footage_measure;
+mod footage_needs;
 mod footage_scans;
+mod footage_shots;
 mod footage_take;
 mod footage_words;
 pub mod frame_op;
@@ -8760,6 +8762,127 @@ done
                 .map(Vec::len),
             Some(3)
         );
+        // The same search within 24 h answers from today's search: YouTube is not asked again.
+        let again =
+            call(json!({ "topic": "footage", "search": "Show  Fight", "source": "youtube" })).await;
+        assert!(
+            again.text.starts_with(
+                "Found 3 for \"show fight\" (from today's search); want: \"two people\":\n"
+            ),
+            "{}",
+            again.text
+        );
+        let asked = std::fs::read_to_string(&log).expect("log");
+        assert_eq!(asked.matches("ytsearch20:").count(), 1, "{asked}");
+        assert_eq!(
+            std::fs::read_dir(ws.dir.join("footage/cache"))
+                .map(Iterator::count)
+                .ok(),
+            Some(1)
+        );
+        // scan:"all" reads saved scans only; with none it says so.
+        let none = call(json!({ "topic": "footage", "scan": "all" })).await;
+        assert_eq!(
+            none.text,
+            "No scanned video in this project yet, so no shot to filter: library {\"topic\":\"footage\",\"scan\":\"top\"}"
+        );
+        // A saved scan of F1: scan:"all" narrows and orders its shots, says what it left out and
+        // why, and the import of the first match is next.
+        let face = |b: [f64; 4]| json!({ "kind": "face", "box": b, "share": b[2] * b[3] });
+        let f1_shots = json!([
+            { "n": 1, "start": 0.0, "end": 2.0, "luma": 0.6, "face": 1, "score": 5,
+                "subject": face([0.4, 0.1, 0.2, 0.3]), "flags": [] },
+            { "n": 2, "start": 2.0, "end": 3.0, "luma": 0.2, "face": 1, "score": 9,
+                "subject": face([0.1, 0.4, 0.05, 0.1]), "flags": [] },
+            { "n": 3, "start": 3.0, "end": 6.0, "luma": 0.9, "score": 7, "flags": [],
+                "subject": { "kind": "saliency", "box": [0.6, 0.6, 0.3, 0.3], "share": 0.09 } },
+            { "n": 4, "start": 6.0, "end": 7.0, "score": 1, "flags": [] },
+        ]);
+        let f1_scan = json!({ "version": 5, "id": "yt-vidBBBBBBB2", "shots": f1_shots,
+            "vision": { "faces": true, "text": true, "flow": false, "people": false } });
+        crate::footage_scans::keep_scan(&ws.dir, "yt-vidBBBBBBB2", &f1_scan, &[]).expect("scan");
+        svc.agent_state()
+            .update(&pid, |state| {
+                let footage = state.extra.get_mut("footage").expect("footage");
+                let list = footage["candidates"].as_array_mut().expect("candidates");
+                let f1 = list.iter_mut().find(|c| c["code"] == "F1").expect("F1");
+                f1["scan"] = json!({ "id": "yt-vidBBBBBBB2", "shots": 4 });
+            })
+            .await
+            .expect("state");
+        let narrowed = call(json!({ "topic": "footage", "scan": "all", "sort": "dark",
+            "filter": { "brighter": 100, "scale": ["close", "medium"], "bogus": 1 } }))
+        .await;
+        let lines: Vec<&str> = narrowed.text.lines().collect();
+        assert_eq!(
+            lines[..2],
+            [
+                "1 scanned video, saved scans (nothing downloaded). Filter brighter:100 scale:[\"close\",\"medium\"], sorted by dark. 1 kept no light (an older scan) and are left out. 2 have no figure or face box and are left out. Not known, left out: bogus:1 (filter: face, speech, brighter, darker, longer, shorter, bigger, figure, scale, height, room, moving; sort: light, dark, length, size, motion, time, wide, close, room). 1 match.",
+                "Per video: F1: 1 of 4",
+            ],
+            "{}",
+            narrowed.text
+        );
+        assert!(
+            lines[2].starts_with("F1.1 0:00.0-0:02.0 2.0s motion 0 light 153 face 1 (top, 6% of frame) close (face 30% high, top, room 94%)"),
+            "{}",
+            narrowed.text
+        );
+        assert_eq!(
+            lines[3],
+            "want \"two people\": a face and a figure in one frame at medium or wider (a face under 25% of the frame's height, a starting guess; the place itself is not measured): not measured in the 1 scanned video. Not read: F1 figures not read in this scan."
+        );
+        assert_eq!(
+            narrowed.next.as_deref(),
+            Some("project {\"action\":\"import\",\"file\":\"F1\",\"options\":{\"shots\":[1]}}")
+        );
+        // A key the scan never measured leaves that video out, never counted as no.
+        let unmeasured = call(json!({ "topic": "footage", "scan": "all",
+            "filter": { "moving": "still" } }))
+        .await;
+        assert!(
+            unmeasured.text.starts_with("1 scanned video, saved scans (nothing downloaded). No filter. 0 matches.\nPer video: F1: not measured (no optical flow in this scan), left out"),
+            "{}",
+            unmeasured.text
+        );
+        // The video's song: its saved beats and shape say how many shots it needs (needs.mjs).
+        assert_eq!(crate::footage_needs::song_needs(&svc, &pid).await, None);
+        let song_id = "60-0001.wav";
+        let song_record: kino_store::MediaRecord = serde_json::from_value(json!({
+            "id": song_id, "src": format!("/api/media/{song_id}"), "name": "Song.wav",
+            "mime": "audio/wav", "projectId": pid, "duration": 30.0,
+            "credit": { "id": "music:1", "title": "Song" },
+        }))
+        .expect("record");
+        svc.media()
+            .write_record(song_id, &song_record)
+            .await
+            .expect("record");
+        let song_file = svc.media().media_path(song_id);
+        std::fs::write(&song_file, b"RIFF").expect("song");
+        let sidecar = |suffix: &str, value: serde_json::Value| {
+            std::fs::write(
+                format!("{}{suffix}", song_file.display()),
+                value.to_string(),
+            )
+            .expect("sidecar");
+        };
+        sidecar(".beats", json!({ "bpm": 120.0, "confidence": 0.9 }));
+        sidecar(
+            ".song",
+            json!({ "version": 7, "seconds": 30.0, "sections": [
+                { "at": 0.0, "kind": "build" }, { "at": 10.0, "kind": "drop" },
+                { "at": 20.0, "kind": "outro" },
+            ] }),
+        );
+        let need = crate::footage_needs::song_needs(&svc, &pid)
+            .await
+            .expect("need");
+        assert_eq!((need.shots, need.import), (18, 27));
+        assert_eq!(
+            crate::footage_needs::need_line(&need),
+            "The song (120 bpm) needs about 18 shots: 10 on the drop (a cut every 2 beats, high motion), 8 on builds and lyrics (every 4 to 8 beats, calm faces). Import 1.5x: about 27."
+        );
 
         // The scan needs a JavaScript runtime for yt-dlp, as the original's does.
         let runtime = crate::ref_fetch::js_runtime(&crate::ref_fetch::tool_folders());
@@ -8818,6 +8941,27 @@ done
             assert_eq!(again.data["captions"]["hits"], 1);
             let asked = std::fs::read_to_string(&log).expect("log");
             assert_eq!(asked.matches("--write-subs").count(), 1, "{asked}");
+            // The song's need is said, and data.song carries it.
+            assert!(
+                again
+                    .text
+                    .contains("\nThe song (120 bpm) needs about 18 shots: "),
+                "{}",
+                again.text
+            );
+            assert_eq!(again.data["song"]["import"], 27);
+            // filter and sort narrow the listed shots (and so the import call).
+            let filtered = Box::pin(call(json!({ "topic": "footage", "scan": "F3",
+                "filter": { "shorter": 100 }, "sort": "time" })))
+            .await;
+            assert!(
+                filtered
+                    .text
+                    .contains("\nFilter shorter:100, sorted by time: ")
+                    && filtered.data["listed"] == json!(shots.len()),
+                "{}",
+                filtered.text
+            );
             // A mark burned into the video: the import says where and how to crop it out.
             let mut marked = (*saved).clone();
             marked["marks"] = json!([{ "where": "top-left", "box": [0.02, 0.03, 0.16, 0.06],
@@ -8898,7 +9042,7 @@ done
             // Only scanned footage imports.
             let unscanned = Box::pin(svc.call(
                 ToolVerb::Project,
-                json!({ "project": pid, "action": "import", "file": "F1.2" }),
+                json!({ "project": pid, "action": "import", "file": "F2.2" }),
                 CallerContext::for_channel("test"),
             ))
             .await

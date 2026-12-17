@@ -411,7 +411,7 @@ fn keep(file: &Path, languages: &[String], answer: &Captions) -> std::io::Result
 }
 
 /// Keeps the captions folder within `max_files` and `max_bytes`, the oldest files first.
-fn prune(folder: &Path, max_files: usize, max_bytes: u64) {
+pub(crate) fn prune(folder: &Path, max_files: usize, max_bytes: u64) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
