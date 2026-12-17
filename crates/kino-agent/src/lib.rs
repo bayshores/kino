@@ -82,6 +82,7 @@ pub mod trace_op;
 mod track_op;
 mod transcripts;
 pub mod translate;
+mod treatments;
 pub mod tries;
 mod try_clips;
 pub mod types;
@@ -4102,7 +4103,7 @@ done
         assert!(
             order
                 .text
-                .contains("Next: find 2 references (inspire). Then: study a reference (look)."),
+                .contains("Next: find 2 references (inspire). Then: study a reference (look); write 5 treatments."),
             "{}",
             order.text
         );
@@ -4122,6 +4123,67 @@ done
             .await
             .expect("waive");
         assert!(waived.ok, "{}", waived.text);
+
+        // Then 5 treatments, saved through notes as the original stores them, and their pick.
+        let write = Box::pin(svc.call(ToolVerb::Edit, build.clone(), caller.clone()))
+            .await
+            .expect("treatments");
+        assert!(
+            write.text.ends_with("Next: write 5 treatments."),
+            "{}",
+            write.text
+        );
+        let one = |idea: &str, who: &str, p: f64| json!({ "idea": idea, "who": who, "tension": "late?", "turn": "the bus", "move": "push in", "ending": "the stop", "type": format!("{who} sans"), "p": p, "source": "bus.mp4" });
+        let five = json!([
+            one("a", "Kai", 0.2),
+            one("b", "bus", 0.4),
+            one("c", "dog", 0.9),
+            one("d", "city", 0.1),
+            one("e", "rain", 0.3)
+        ]);
+        let save = |fields: Value| json!({ "project": pid, "action": "brief", "fields": fields });
+        let saved = Box::pin(svc.call(
+            ToolVerb::Notes,
+            save(json!({ "treatments": five })),
+            caller.clone(),
+        ))
+        .await
+        .expect("save treatments");
+        assert_eq!(saved.data["brief"]["treatments"]["shown"], json!([3, 0, 4]));
+        let bad = Box::pin(svc.call(
+            ToolVerb::Notes,
+            save(json!({ "treatments": [] })),
+            caller.clone(),
+        ))
+        .await;
+        assert!(bad.is_err() || !bad.as_ref().unwrap().ok);
+        let pick = json!({ "treatments": { "pick": "B", "quote": "the Kai one" } });
+        let picked = Box::pin(svc.call(ToolVerb::Notes, save(pick), caller.clone()))
+            .await
+            .expect("pick");
+        assert_eq!(
+            picked.data["brief"]["fields"]["idea"]["quote"],
+            "the Kai one"
+        );
+        let spine = Box::pin(svc.call(ToolVerb::Edit, build.clone(), caller.clone()))
+            .await
+            .expect("spine");
+        assert!(
+            spine.text.ends_with("Next: save the signature and spine."),
+            "{}",
+            spine.text
+        );
+        assert_eq!(
+            spine.data["nextCall"]["input"]["fields"]["style"]["spine"][1]["purpose"],
+            "late?"
+        );
+        let skip = json!({ "project": pid, "ops": [
+            { "op": "waive_check", "code": "treatments", "target": "*", "reason": "a quick test" }] });
+        let skipped = Box::pin(svc.call(ToolVerb::Edit, skip, caller.clone()))
+            .await
+            .expect("waive treatments");
+        assert!(skipped.ok, "{}", skipped.text);
+
         let board = Box::pin(svc.call(ToolVerb::Edit, build.clone(), caller.clone()))
             .await
             .expect("board");

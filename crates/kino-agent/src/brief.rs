@@ -327,13 +327,16 @@ pub fn apply_brief_patch(
         };
         changed.push("style".to_string());
     }
-    if let Some(treatments_val) = obj.get("treatments") {
-        brief.treatments = if treatments_val.is_null() {
-            None
-        } else {
-            Some(treatments_val.clone())
-        };
-        changed.push("treatments".to_string());
+    if obj.get("treatments").is_some_and(|t| !t.is_null()) {
+        let mut stored = serde_json::to_value(&brief)
+            .map_err(|e| AgentError::Internal(format!("Failed to serialize brief: {e}")))?;
+        if save_treatments(&mut stored, patch)? {
+            // The save raised the revision; the end of this patch raises it once.
+            stored["rev"] = json!(brief.rev);
+            brief = serde_json::from_value(stored)
+                .map_err(|e| AgentError::Internal(format!("Failed to read brief: {e}")))?;
+            changed.push("treatments".to_string());
+        }
     }
     if let Some(controls_val) = obj.get("controls") {
         brief.controls = if controls_val.is_null() {
@@ -392,6 +395,93 @@ pub fn apply_brief_patch(
     }
 
     Ok(BriefUpdateResult { brief, changed })
+}
+
+/// Saves `fields.treatments` into a stored brief (JSON) as the original's briefChanges and
+/// applyBrief do: 5 treatments become {list, dropped, shown, picked:null}; a pick
+/// ({pick, quote?, why?}) is added to the saved ones and, unless the call sends its own, makes the
+/// idea line, and the style spec's idea and type (a new list drops the type the old pick saved).
+/// A change raises the brief's revision; treatments sent again as saved change nothing. Returns
+/// whether it changed. `fields` is the whole call's fields (for the idea and style it sends).
+pub fn save_treatments(brief: &mut Value, fields: &Value) -> Result<bool, AgentError> {
+    use crate::treatments::{clean_treatments, picked_idea, picked_type, treatments_problem};
+    let Some(sent) = fields.get("treatments").filter(|t| !t.is_null()) else {
+        return Ok(false);
+    };
+    let current = brief.get("treatments").filter(|t| !t.is_null()).cloned();
+    if let Some(problem) = treatments_problem(sent, current.as_ref()) {
+        return Err(AgentError::InvalidInput(problem));
+    }
+    let picking = sent.get("pick").is_some();
+    let treatments = clean_treatments(sent, current.as_ref());
+    if current.as_ref() == Some(&treatments) {
+        return Ok(false);
+    }
+    let at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let rev = brief["rev"].as_u64().unwrap_or(0) + 1;
+    let sent_style = fields.get("style").is_some();
+    let saved_style = brief.get("style").filter(|s| s.is_object()).cloned();
+    let mut style: Option<Value> = None;
+    if picking && !sent_style {
+        let entry = crate::treatments::picked_entry(&treatments)
+            .cloned()
+            .unwrap_or_default();
+        let saved_type = saved_style.as_ref().and_then(|s| s["type"].as_str());
+        let type_text = entry["type"].as_str().filter(|t| {
+            !t.is_empty()
+                && (saved_type.is_none() || saved_type == picked_type(current.as_ref()).as_deref())
+        });
+        let has_idea = saved_style
+            .as_ref()
+            .is_some_and(|s| s["idea"].as_str().is_some_and(|i| !i.is_empty()));
+        if !has_idea || type_text.is_some_and(|t| Some(t) != saved_type) {
+            let mut next = saved_style
+                .clone()
+                .unwrap_or_else(|| json!({ "by": "guessed" }));
+            if !has_idea {
+                next["idea"] = entry["idea"].clone();
+            }
+            if let Some(kind) = type_text {
+                next["type"] = json!(kind);
+            }
+            style = Some(next);
+        }
+    }
+    let old_type = picked_type(current.as_ref());
+    if !picking
+        && !sent_style
+        && old_type.is_some()
+        && let Some(saved) = &saved_style
+        && saved["type"].as_str() == old_type.as_deref()
+    {
+        let mut next = saved.clone();
+        if let Some(fields) = next.as_object_mut() {
+            fields.remove("type");
+        }
+        style = Some(next);
+    }
+    if picking
+        && fields.get("idea").is_none()
+        && let Some(mut idea) = picked_idea(&treatments)
+    {
+        idea["rev"] = json!(rev);
+        idea["at"] = json!(at);
+        if !brief["fields"].is_object() {
+            brief["fields"] = json!({});
+        }
+        brief["fields"]["idea"] = idea;
+    }
+    if let Some(mut style) = style {
+        style["rev"] = json!(rev);
+        style["at"] = json!(at);
+        brief["style"] = style;
+    }
+    let mut treatments = treatments;
+    treatments["rev"] = json!(rev);
+    treatments["at"] = json!(at);
+    brief["treatments"] = treatments;
+    brief["rev"] = json!(rev);
+    Ok(true)
 }
 
 /// Return a compact JSON representation of the brief, omitting all empty sections.

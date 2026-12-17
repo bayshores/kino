@@ -5,9 +5,10 @@
 //! cut: the first build or the first cut of a briefed video whose board stop is open waits for
 //! the board (`board_needed`), and so do its draft renders. The person's own calls pass.
 //!
-//! Not ported yet (the app stores none of what they read): the treatments, pick, signature and
-//! spine parts (the app keeps a brief's treatments as sent, with no list or pick), the compare
-//! and label parts (no reference searches or seen labels are kept) and the song in a search.
+//! After the references: 5 treatments, their pick (treatments.rs) and the signature and spine
+//! the pick drafts. Not ported yet: the compare and label parts (no reference searches or seen
+//! labels are kept), the song in a search and in the drafted payoff, the sketch round's app
+//! branches and the project's own picture as a words-only signature's source.
 //! Plain functions over the document and the agent state; no file is read or written here.
 
 use kino_schema::{Animation, ApprovalPolicy, DashboardSettings, Document, LayerType};
@@ -236,10 +237,332 @@ fn open_parts(state: &AgentState, doc: &Document) -> Vec<Step> {
     if !brief_saved(state) || seconds_of(doc) < REFERENCE_SKIP_UNDER {
         return Vec::new();
     }
-    let mut open = Vec::new();
-    if waived(doc, "reference") {
-        return open;
+    let mut open = if waived(doc, "reference") {
+        Vec::new()
+    } else {
+        reference_parts(state)
+    };
+    if !waived(doc, "treatments") {
+        open.extend(treatment_part(state, doc));
     }
+    open
+}
+
+/// The `notes {action:"brief", fields}` call.
+fn brief_call(fields: Value) -> Value {
+    json!({ "action": "brief", "fields": fields })
+}
+
+/// One empty treatment, each placeholder naming its length limit.
+fn treatment_placeholder() -> Value {
+    use crate::treatments::limit;
+    let most = |key: &str| format!("; {} characters at most>", limit(key));
+    json!({
+        "idea": format!("<the story in one line, from this material; {} characters at most>", limit("idea")),
+        "who": format!("<whose want or fear drives it: a person, a crew, a viewer, a thing{}", most("who")),
+        "tension": format!("<what they want, fear or wonder before the turn{}", most("tension")),
+        "turn": format!("<the on-screen moment it flips{}", most("turn")),
+        "move": format!("<the signature move{}", most("move")),
+        "ending": format!("<the last image, from this material{}", most("ending")),
+        "type": format!("<the type and how it appears, from the references you studied{}", most("type")),
+        "p": "<0 to 1: how typical the story is>",
+        "source": format!("<the file or screen the move uses, and the moment{}", most("source")),
+    })
+}
+
+/// The beats the build waits for, the drafted spine's roles and their shares of the runtime.
+const STORY_ROLES: [&str; 3] = ["problem", "turn", "payoff"];
+const IDEA_SPINE: [&str; 6] = ["hook", "problem", "turn", "signature", "payoff", "end"];
+const SPINE_SHARES: [(f64, f64); 6] = [
+    (0.0, 0.1),
+    (0.1, 0.3),
+    (0.3, 0.45),
+    (0.45, 0.7),
+    (0.7, 0.9),
+    (0.9, 1.0),
+];
+
+fn has_purpose(spine: &[Value], role: &str) -> bool {
+    spine.iter().any(|beat| {
+        beat["role"] == role
+            && beat["purpose"]
+                .as_str()
+                .is_some_and(|p| !p.trim().is_empty())
+    })
+}
+
+/// A number as the original prints it: whole numbers without ".0".
+fn plain_number(n: f64) -> Value {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        json!(n as i64)
+    } else {
+        json!(n)
+    }
+}
+
+/// The spine drafted from the pick (the original's draftSpine, without a measured song): with
+/// none saved, the 6 idea beats over the video's seconds (30 when unknown), told by the pick's
+/// who, tension, turn and ending; a saved spine kept, each missing story beat put after the last
+/// saved beat before it. Also where each saved beat moved to.
+fn draft_spine(
+    saved: &[Value],
+    entry: &Value,
+    seconds: Option<f64>,
+    subject: bool,
+) -> (Vec<Value>, Vec<usize>) {
+    let total = seconds
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(30.0);
+    let at = |share: f64| plain_number((share * total * 10.0).round() / 10.0);
+    let text = |key: &str| entry[key].as_str().filter(|t| !t.is_empty());
+    let drafted = |role: &str| {
+        let index = IDEA_SPINE.iter().position(|r| *r == role).unwrap_or(0);
+        let (from, to) = SPINE_SHARES[index];
+        let purpose = match role {
+            "hook" => text("who").map(|who| {
+                if !subject {
+                    format!("<the first image of {who}'s story>")
+                } else if crate::order::viewer_who(who) {
+                    "<the first shot of the subject's story>".to_string()
+                } else {
+                    format!("<the first shot of {who}'s story>")
+                }
+            }),
+            "problem" => text("tension").map(String::from),
+            "turn" => text("turn").map(String::from),
+            "payoff" => Some("<what the turn pays off>".to_string()),
+            "end" => text("ending").map(String::from),
+            _ => None,
+        }
+        .unwrap_or_else(|| format!("<what the {role} does>"));
+        json!({ "role": role, "from": at(from), "to": at(to), "purpose": purpose })
+    };
+    if saved.is_empty() {
+        return (
+            IDEA_SPINE.iter().map(|role| drafted(role)).collect(),
+            Vec::new(),
+        );
+    }
+    let rank_of = |role: &Value| {
+        role.as_str()
+            .and_then(|r| IDEA_SPINE.iter().position(|i| *i == r))
+    };
+    // Each beat with the saved index it came from (None for a drafted one).
+    let mut spine: Vec<(Value, Option<usize>)> = saved
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(i, b)| (b, Some(i)))
+        .collect();
+    for role in STORY_ROLES {
+        let beats: Vec<Value> = spine.iter().map(|(b, _)| b.clone()).collect();
+        if has_purpose(&beats, role) {
+            continue;
+        }
+        let rank = IDEA_SPINE.iter().position(|r| *r == role).unwrap_or(0);
+        let before = spine
+            .iter()
+            .rposition(|(beat, _)| rank_of(&beat["role"]).is_some_and(|r| r < rank));
+        spine.insert(before.map_or(0, |b| b + 1), (drafted(role), None));
+    }
+    let mut moved = vec![0; saved.len()];
+    for (at, (_, from)) in spine.iter().enumerate() {
+        if let Some(from) = from {
+            moved[*from] = at;
+        }
+    }
+    (spine.into_iter().map(|(b, _)| b).collect(), moved)
+}
+
+/// A who that is the viewer, never on camera in found footage.
+pub(crate) fn viewer_who(who: &str) -> bool {
+    static VIEWER: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
+        regex_lite::Regex::new(r"(?i)\b(you|viewers?|audience|watchers?|fans?)\b").unwrap()
+    });
+    VIEWER.is_match(who)
+}
+
+/// An edit of a subject in footage with no product (the original's isSubjectEdit): the brief's
+/// words ask for an edit of existing material and name no product, or the video has footage and
+/// the words name no product's things.
+fn is_subject_edit(state: &AgentState, doc: &Document) -> bool {
+    use regex_lite::Regex;
+    use std::sync::LazyLock;
+    const FORM: &str = "edits?|montages?|compilations?|highlights?|tributes?|recaps?|supercuts?|mashups?|fan ?cams?";
+    static NAMES_PRODUCT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(apps?|products?|startups?|saas|software|websites?|demo|promo|commercial|screenshots?|screen recordings?)\b").unwrap()
+    });
+    static PRODUCT_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(apps?|products?|launch(?:es|ing)?|features?|startups?|saas|software|websites?|brand|stores?|shop|platform|tool|service|demo|promo|ad|commercial|screenshots?|screen recordings?)\b").unwrap()
+    });
+    static FORM_WORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!(r"(?i)\b({FORM})\b")).unwrap());
+    static SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(anime|manga|cartoons?|movies?|films?|sports?|football|soccer|basketball|baseball|hockey|tennis|boxing|mma|wrestling|racing|skat(?:e|ing)|surf(?:ing)?|travel|vacation|gameplay)\b").unwrap()
+    });
+    static GAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!(r"(?i)\b(games?|gaming)\s+({FORM})\b")).unwrap());
+    static ALONE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(amvs?|scene ?packs?)\b").unwrap());
+    let brief = crate::brief::load_brief(state);
+    let mut parts: Vec<String> = Vec::new();
+    for name in ["message", "made_from", "about"] {
+        if let Some(line) = brief.fields.get(name) {
+            parts.push(line.text.clone());
+            parts.extend(line.quote.clone());
+        }
+    }
+    parts.extend(brief.asks.iter().map(|ask| ask.text.clone()));
+    let words = parts.join(" ");
+    if words.trim().is_empty() || NAMES_PRODUCT.is_match(&words) {
+        return false;
+    }
+    if ALONE.is_match(&words)
+        || GAME.is_match(&words)
+        || (FORM_WORD.is_match(&words) && SUBJECT.is_match(&words))
+    {
+        return true;
+    }
+    let footage = doc
+        .scenes
+        .iter()
+        .flat_map(|scene| scene.layers.iter())
+        .any(|layer| layer.layer_type == LayerType::Video);
+    footage && !PRODUCT_WORDS.is_match(&words)
+}
+
+/// The treatments part of the order: write 5, then the pick, then the signature and the spine
+/// the pick drafts. None once all are saved.
+fn treatment_part(state: &AgentState, doc: &Document) -> Option<Step> {
+    let brief = state.brief.as_ref()?;
+    let write = brief_call(json!({ "treatments": vec![treatment_placeholder(); 5] }));
+    let treatments = &brief["treatments"];
+    if treatments["list"].is_null() {
+        return Some(Step::new("write 5 treatments", "notes", write));
+    }
+    let picked = &treatments["picked"];
+    if picked.is_null() {
+        let left = crate::treatments::pick_left_to_agent(brief);
+        let just_start = regex_lite::Regex::new(r"(?i)just start")
+            .is_ok_and(|re| re.is_match(brief["noPlayback"]["reason"].as_str().unwrap_or("")));
+        let step = crate::treatments::pick_step(
+            state.extra.get("tries"),
+            brief,
+            treatments,
+            left || just_start,
+            &write,
+        );
+        return Some(match step {
+            Some((words, input)) => Step::new(words, "notes", input),
+            None => Step::new(
+                "ask their treatment pick",
+                "notes",
+                brief_call(
+                    json!({ "treatments": { "pick": "<A, B or C>", "quote": "<their words>" } }),
+                ),
+            ),
+        });
+    }
+    let entry = crate::treatments::picked_entry(treatments)?;
+    let style = &brief["style"];
+    let saved_spine: Vec<Value> = style["spine"].as_array().cloned().unwrap_or_default();
+    let signatures = style["signatures"].as_array().filter(|s| !s.is_empty());
+    let need_signature = !truthy(&style["idea"]) || signatures.is_none();
+    let missing: Vec<&str> = if truthy(&entry["tension"]) && truthy(&entry["turn"]) {
+        STORY_ROLES
+            .into_iter()
+            .filter(|role| !has_purpose(&saved_spine, role))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if !need_signature && missing.is_empty() {
+        return None;
+    }
+    // Beats are timed over the brief's length; else the scene's, unless it is create's default.
+    let scene_seconds = Some(seconds_of(doc)).filter(|s| Some(*s) != state.default_length);
+    let length = brief["length"]["seconds"].as_f64().filter(|s| *s > 0.0);
+    let subject = is_subject_edit(state, doc);
+    let spine = (!missing.is_empty())
+        .then(|| draft_spine(&saved_spine, entry, length.or(scene_seconds), subject));
+    let beat_in = |index: Option<usize>| -> Option<usize> {
+        if let (Some((_, moved)), Some(index)) = (&spine, index)
+            && let Some(at) = moved.get(index)
+        {
+            return Some(*at);
+        }
+        let beats = spine.as_ref().map_or(&saved_spine, |(beats, _)| beats);
+        beats.iter().position(|beat| beat["role"] == "signature")
+    };
+    let mut fields = serde_json::Map::new();
+    if brief["style"].is_null() {
+        fields.insert("by".into(), json!("guessed"));
+    }
+    if need_signature {
+        let source = entry["source"].as_str();
+        let (only, material) = if subject {
+            (
+                "only this subject and its footage",
+                "the shot of the subject",
+            )
+        } else {
+            ("only this product", "a screenshot or clip of the product")
+        };
+        let source = if crate::treatments::words_only(source) {
+            format!("<{material}, and the moment>")
+        } else {
+            source.unwrap_or_default().to_string()
+        };
+        if !truthy(&style["idea"]) {
+            fields.insert("idea".into(), entry["idea"].clone());
+        }
+        let beat = beat_in(None).map_or_else(|| json!("<index of its spine beat>"), |b| json!(b));
+        fields.insert(
+            "signatures".into(),
+            json!([{ "beat": beat, "what": entry["move"], "source": source, "why": format!("<why {only}>") }]),
+        );
+    } else if spine.is_some()
+        && let Some(saved) = signatures
+    {
+        let moved: Vec<Value> = saved
+            .iter()
+            .map(|signature| {
+                let index = signature["beat"].as_u64().map(|b| b as usize);
+                let mut next = signature.clone();
+                next["beat"] = json!(beat_in(index).unwrap_or(0));
+                next
+            })
+            .collect();
+        if moved.iter().zip(saved).any(|(a, b)| a["beat"] != b["beat"]) {
+            fields.insert("signatures".into(), json!(moved));
+        }
+    }
+    let has_spine = spine.is_some();
+    if let Some((beats, _)) = spine {
+        fields.insert("spine".into(), json!(beats));
+    }
+    let words = if !need_signature {
+        let list = match missing.as_slice() {
+            [one] => (*one).to_string(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+            [] => String::new(),
+        };
+        format!("add the spine's {list} (notes brief style.spine)")
+    } else if has_spine {
+        "save the signature and spine".to_string()
+    } else {
+        "save the signature".to_string()
+    };
+    Some(Step::new(
+        words,
+        "notes",
+        brief_call(json!({ "style": Value::Object(fields) })),
+    ))
+}
+
+/// The reference parts: find 2 references, then study each of the first 2 saved.
+fn reference_parts(state: &AgentState) -> Vec<Step> {
+    let mut open = Vec::new();
     let refs = crate::references::saved_refs(state);
     let count = refs.saved.len();
     if count < REFERENCES_WANTED {
@@ -585,7 +908,8 @@ mod tests {
             vec![
                 "save their message (ask)",
                 "find 2 references (inspire)",
-                "study a reference (look)"
+                "study a reference (look)",
+                "write 5 treatments"
             ]
         );
         state.extra.insert(
@@ -593,7 +917,7 @@ mod tests {
             json!({ "saved": ["r1", "r2"], "studied": ["r2"] }),
         );
         let steps = order_steps(&state, &doc, false);
-        assert_eq!(steps.len(), 1);
+        assert_eq!(steps.len(), 2);
         assert_eq!(steps[0].step, "study r1 (look)");
         assert_eq!(steps[0].refs, vec!["r1"]);
         // Under 5 s, or without a saved brief, nothing is ordered.
@@ -601,6 +925,65 @@ mod tests {
         assert!(order_steps(&short_state, &short, true).is_empty());
         state.brief = Some(json!({ "fields": {} }));
         assert!(order_steps(&state, &doc, true).is_empty());
+    }
+
+    #[test]
+    fn treatments_then_their_pick_then_the_signature_and_spine_it_drafts() {
+        let (mut state, mut doc) = briefed(10.0);
+        doc.check_waivers = Some(vec![kino_schema::CheckWaiver {
+            code: "reference".into(),
+            target: "*".into(),
+            reason: "test".into(),
+            detail: None,
+            extra: Default::default(),
+        }]);
+        let first = order_steps(&state, &doc, false);
+        assert_eq!(first[0].step, "write 5 treatments");
+        let list = first[0].input["fields"]["treatments"].clone();
+        assert_eq!(list.as_array().map(Vec::len), Some(5));
+        assert_eq!(
+            list[0]["who"],
+            "<whose want or fear drives it: a person, a crew, a viewer, a thing; 40 characters at most>"
+        );
+        let entry = |idea: &str, who: &str, p: f64| json!({ "idea": idea, "who": who, "tension": "will it rain?", "turn": "the bus stops", "move": "whip-pan", "ending": "the last stop", "type": format!("{who} serif"), "p": p, "source": "bus.mp4" });
+        let five = json!([
+            entry("a", "Kai", 0.2),
+            entry("b", "the bus", 0.4),
+            entry("c", "a dog", 0.9),
+            entry("d", "the city", 0.1),
+            entry("e", "rain", 0.3)
+        ]);
+        let brief = state.brief.as_mut().unwrap();
+        crate::brief::save_treatments(brief, &json!({ "treatments": five })).unwrap();
+        assert_eq!(brief["rev"], 2);
+        assert_eq!(
+            order_steps(&state, &doc, false)[0].step,
+            "ask their treatment pick"
+        );
+        // A pick left to the agent ("your call") is its own, with why.
+        let brief = state.brief.as_mut().unwrap();
+        brief["log"] = json!([{ "q": crate::treatments::PICK_QUESTION, "a": "your call" }]);
+        assert_eq!(
+            order_steps(&state, &doc, false)[0].step,
+            "pick a treatment, with why"
+        );
+        let pick = json!({ "treatments": { "pick": "A", "why": "everyone rode that bus" } });
+        crate::brief::save_treatments(state.brief.as_mut().unwrap(), &pick).unwrap();
+        let brief = state.brief.as_ref().unwrap();
+        assert_eq!(brief["fields"]["idea"]["text"], "d");
+        assert_eq!(brief["style"]["type"], "the city serif");
+        let step = &order_steps(&state, &doc, false)[0];
+        assert_eq!(step.step, "save the signature and spine");
+        let style = &step.input["fields"]["style"];
+        assert_eq!(style["signatures"][0]["beat"], 3);
+        assert_eq!(
+            style["spine"][1],
+            json!({ "role": "problem", "from": 1, "to": 3, "purpose": "will it rain?" })
+        );
+        let saved = &mut state.brief.as_mut().unwrap()["style"];
+        saved["signatures"] = style["signatures"].clone();
+        saved["spine"] = style["spine"].clone();
+        assert!(order_steps(&state, &doc, false).is_empty());
     }
 
     #[test]

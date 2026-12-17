@@ -1661,8 +1661,15 @@ async fn action_brief(
             .agent_state()
             .update(project_id, |state| {
                 let mut current = state.brief.clone().unwrap_or_else(|| json!({}));
+                // Treatments are checked and saved as the original stores them (brief.rs).
+                if current.is_object() {
+                    crate::brief::save_treatments(&mut current, patch)?;
+                }
                 if let (Some(dst), Some(src)) = (current.as_object_mut(), patch.as_object()) {
                     for (k, v) in src {
+                        if k == "treatments" && !v.is_null() {
+                            continue;
+                        }
                         if v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()) {
                             dst.remove(k);
                         } else {
@@ -1674,9 +1681,9 @@ async fn action_brief(
                     current = patch.clone();
                 }
                 state.brief = Some(current.clone());
-                current
+                Ok::<_, AgentError>(current)
             })
-            .await?;
+            .await??;
         let event = emit_project_event(
             svc,
             project_id,
