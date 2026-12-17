@@ -203,16 +203,7 @@ const TIMING_WORDS: &[&str] = &[
 ];
 
 /// Shorthands the JavaScript engine drew that this app does not: named, so the refusal says so.
-const NOT_HERE_YET: &[(&str, &str)] = &[
-    (
-        "splatter",
-        "splatter is not a layer property in this app yet: use the splatter op ({op:\"splatter\", ...}).",
-    ),
-    (
-        "generate",
-        "generate is not in this app yet: use the splatter op, or layerType rectangle, ellipse, star or path.",
-    ),
-];
+const NOT_HERE_YET: &[(&str, &str)] = &[];
 
 /// Ops that need analysis or a model the native app does not have. They are refused in plain
 /// words instead of being called unknown (or, worse, faked).

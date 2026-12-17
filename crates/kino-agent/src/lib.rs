@@ -1765,6 +1765,37 @@ done
             ),
             (Some(1), Some(2))
         );
+        // generate:"splatter" turns a new layer into a path drawn as a splat; a text layer refuses it.
+        let splat = edit(
+            &pics,
+            json!([{ "op": "add_layer", "name": "Splat", "properties": { "generate": "splatter", "splatter": "splash" } }]),
+        )
+        .await;
+        assert!(
+            splat.ok && splat.text.contains("path (splatter)"),
+            "{}",
+            splat.text
+        );
+        let splat_doc = doc_of(pics.clone()).await;
+        let splat_layer = splat_doc.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Splat")
+            .expect("splat");
+        assert_eq!(
+            (splat_layer.layer_type.as_str(), splat_layer.width),
+            ("path", 360.0)
+        );
+        let wrong = edit(
+            &pics,
+            json!([{ "op": "update_layer", "layer": "Glow", "properties": { "splatter": true } }]),
+        )
+        .await;
+        assert!(
+            !wrong.ok && wrong.text.contains("splatter draws a path layer"),
+            "{}",
+            wrong.text
+        );
 
         // A cue marks a moment; shift inserts a second there; a cue can follow a layer by name.
         let timeline = create_sample_project(&svc, "Timeline").await;
