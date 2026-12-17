@@ -9260,6 +9260,32 @@ done
             crate::footage_finder::scan_marks(&read[..2]),
             Vec::<serde_json::Value>::new()
         );
+        // A shot's figure: the body seen on a quarter of the frames read is its figure; less is
+        // none (null); a shot whose frames never read people has no figure key.
+        let body = [0.3, 0.2, 0.2, 0.7];
+        let people = |t: f64, found: &[[f64; 4]]| json!({ "t": t, "luma": 0.5, "people": found });
+        let samples = [
+            people(0.0, &[body]),
+            people(0.5, &[]),
+            people(1.0, &[]),
+            people(1.5, &[]),
+            people(2.0, &[body]),
+            people(2.5, &[]),
+            people(3.0, &[]),
+            people(3.5, &[]),
+            people(4.0, &[]),
+            json!({ "t": 5.0, "luma": 0.5 }),
+        ];
+        let facts = |start, end| crate::footage_finder::shot_facts(start, end, &samples, &[]);
+        assert_eq!(
+            facts(0.0, 2.0)["figure"],
+            json!({ "kind": "figure", "box": body, "share": 0.14, "seen": 0.25 })
+        );
+        assert_eq!(
+            facts(2.0, 4.5).get("figure"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(facts(5.0, 6.0).get("figure"), None);
         let vtt = ws.dir.join("captions.vtt");
         std::fs::write(&vtt, vtt_text).expect("vtt");
         let log = ws.dir.join("yt-dlp.log");

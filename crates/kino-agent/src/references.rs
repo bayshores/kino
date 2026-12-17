@@ -165,6 +165,29 @@ pub(crate) fn saved_refs(state: &AgentState) -> SavedRefs {
         .unwrap_or_default()
 }
 
+/// The saved references' loudness in save order, as a render's "auto" reads it (`inspire.mjs`
+/// savedLoudness): the LUFS its sound measure kept (`heard.lufs`), `None` for one measured without
+/// it; one not measured yet (no record) is left out. Reads one small record file per reference.
+pub(crate) fn saved_loudness(
+    data_dir: &Path,
+    state: &AgentState,
+) -> Vec<crate::loudness::RefLoudness> {
+    saved_refs(state)
+        .saved
+        .into_iter()
+        .filter_map(|id| {
+            let record = read_record(data_dir, &id)?;
+            let lufs = record
+                .heard
+                .as_ref()
+                .and_then(|heard| heard.get("lufs"))
+                .and_then(serde_json::Value::as_f64)
+                .filter(|lufs| lufs.is_finite());
+            Some(crate::loudness::RefLoudness { id, lufs })
+        })
+        .collect()
+}
+
 /// One saved reference as the app shows it: its name, the take, and a frame strip if it has one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StudiedRef {

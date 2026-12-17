@@ -813,8 +813,9 @@ impl<T: Clone> Steadier<T> {
 /// (`LOST_SHARE` in output.mjs); before any good one, under LOST_FIRST of the picture.
 pub const LOST_SHARE: f64 = 0.35;
 const LOST_FIRST: f64 = 0.002;
-/// How many lost frames wait for the next good one (`HOLD`). A longer gap is the subject gone,
-/// not lost: its frames stay as Vision found them.
+/// How many lost frames wait for the next good one (`HOLD`, each a full frame in memory). Past it
+/// the oldest goes out with the last good one's matte (or as found before any), so a gap of any
+/// length is held, as the original's.
 pub const HOLD: usize = 12;
 
 /// The matte's area in whole pixels (a soft pixel counts its share).
@@ -824,14 +825,12 @@ fn area(matte: &[u8]) -> f64 {
 
 /// Holds the last good shape over frames where Vision lost the subject (output.mjs, a stand-in
 /// gate without a plate): a lost frame waits for the next good one, then takes the matte of the
-/// nearer good neighbor (the earlier on a tie). Frames come out in order; `held` counts the ones
-/// given a neighbor's matte.
+/// nearer good neighbor (the earlier on a tie); past HOLD waiting, the oldest takes the last good
+/// one's. Frames come out in order; `held` counts the ones given a neighbor's matte.
 pub struct Holder<T> {
     pixels: usize,
     last: Option<(Vec<u8>, f64, usize)>,
     waiting: std::collections::VecDeque<(Vec<u8>, T, usize)>,
-    /// The gap ran past HOLD: its frames go out as found until a good one.
-    gone: bool,
     next: usize,
     pub held: usize,
 }
@@ -842,7 +841,6 @@ impl<T> Holder<T> {
             pixels: width * height,
             last: None,
             waiting: std::collections::VecDeque::new(),
-            gone: false,
             next: 0,
             held: 0,
         }
@@ -863,21 +861,20 @@ impl<T> Holder<T> {
             None => size < self.pixels as f64 * LOST_FIRST,
         };
         if lost {
-            if self.gone {
-                return vec![(matte, extra, None)];
-            }
             self.waiting.push_back((matte, extra, index));
-            if self.waiting.len() > HOLD {
-                self.gone = true;
-                return self
-                    .waiting
-                    .drain(..)
-                    .map(|(m, e, _)| (m, e, None))
-                    .collect();
+            if self.waiting.len() > HOLD
+                && let Some((oldest, extra, _)) = self.waiting.pop_front()
+            {
+                return vec![match &self.last {
+                    Some((gate, _, _)) => {
+                        self.held += 1;
+                        (gate.clone(), extra, Some(oldest))
+                    }
+                    None => (oldest, extra, None),
+                }];
             }
             return Vec::new();
         }
-        self.gone = false;
         let mut out = self.release(Some((&matte, index)));
         self.last = Some((matte.clone(), size, index));
         out.push((matte, extra, None));
@@ -1518,7 +1515,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_subject_holds_the_nearest_found_shape_over_a_short_gap_only() {
+    fn a_lost_subject_holds_the_nearest_found_shape_over_any_gap() {
         let (w, h) = (40, 30);
         let mut found = vec![0u8; w * h];
         found[..300].fill(255);
@@ -1541,16 +1538,33 @@ mod tests {
         // A held frame keeps Vision's own matte for the edge refiner; a found one has none.
         assert!(out[1].2.as_ref() == Some(&none) && out[0].2.is_none());
         assert_eq!(holder.held, 3);
-        // A gap longer than HOLD frames is the subject gone: those frames stay empty.
+        // A gap longer than HOLD frames is held too, as the original's: the 3 that waited longest
+        // take the last found shape, the rest the nearer one; lost frames before any found one
+        // past HOLD stay as found.
         let mut holder = Holder::new(w, h);
-        let mut out = holder.push(found.clone(), 0);
-        for k in 1..=HOLD + 3 {
+        let mut out = Vec::new();
+        for k in 0..HOLD + 2 {
             out.extend(holder.push(none.clone(), k));
         }
-        out.extend(holder.push(found.clone(), 99));
+        out.extend(holder.push(found.clone(), 50));
+        for k in 51..=HOLD + 53 {
+            out.extend(holder.push(none.clone(), k));
+        }
+        out.extend(holder.push(other.clone(), 99));
         out.extend(holder.finish());
-        assert_eq!(out.len(), HOLD + 5);
-        assert!(out[1..=HOLD + 3].iter().all(|(m, _, _)| is_empty(m)));
-        assert_eq!(holder.held, 0);
+        assert_eq!(out.len(), 2 * HOLD + 7);
+        let order: Vec<usize> = out.iter().map(|(_, k, _)| *k).collect();
+        assert!(order.windows(2).all(|p| p[0] < p[1]));
+        assert!(
+            out[..2]
+                .iter()
+                .all(|(m, _, held)| is_empty(m) && held.is_none())
+        );
+        assert!(out[2..HOLD + 2].iter().all(|(m, _, _)| *m == found));
+        let gap = &out[HOLD + 3..2 * HOLD + 6];
+        assert!(gap.iter().all(|(_, _, held)| held.as_ref() == Some(&none)));
+        assert_eq!(gap.iter().filter(|(m, _, _)| *m == found).count(), 8);
+        assert_eq!(gap.iter().filter(|(m, _, _)| *m == other).count(), 7);
+        assert_eq!(holder.held, HOLD + 15);
     }
 }

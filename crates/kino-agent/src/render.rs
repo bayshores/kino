@@ -555,6 +555,13 @@ async fn action_queue(
         });
 
     let loudness_choice = crate::loudness::choice_of(input).map_err(AgentError::InvalidInput)?;
+    // "auto" follows the saved references' measured loudness, as the original's render.
+    let reference_loudness = if loudness_choice == crate::loudness::Choice::Auto {
+        let state = svc.agent_state().read(&project_id).await?;
+        crate::references::saved_loudness(&svc.config().data_dir, &state)
+    } else {
+        Vec::new()
+    };
     let frame_quality = frame_quality(
         input,
         quality_tier == RenderQualityTier::Final,
@@ -790,9 +797,14 @@ async fn action_queue(
             let media = StageMedia::new(svc_job.media());
             let mut loudness = None;
             if job.options.format.is_video()
-                && let Some(leveled) =
-                    mix_scene_audio(&svc_job, &scene_clone, &wav_for_job, &loudness_choice)
-                        .map_err(|e| RenderError::Render(e.to_string()))?
+                && let Some(leveled) = mix_scene_audio(
+                    &svc_job,
+                    &scene_clone,
+                    &wav_for_job,
+                    &loudness_choice,
+                    &reference_loudness,
+                )
+                .map_err(|e| RenderError::Render(e.to_string()))?
             {
                 loudness = leveled;
                 job.options.audio = Some(AudioMuxInput {
@@ -1187,7 +1199,7 @@ pub(crate) fn render_stretch(
     options.video_quality = VideoQuality::Small;
     let wav = output.with_extension("wav");
     if sound
-        && mix_scene_audio(svc, &scene, &wav, &crate::loudness::Choice::Auto)
+        && mix_scene_audio(svc, &scene, &wav, &crate::loudness::Choice::Auto, &[])
             .map_err(|e| e.to_string())?
             .is_some()
     {
@@ -1204,12 +1216,14 @@ pub(crate) fn render_stretch(
 
 /// Mix the scene's sound into `wav_out`. `false`: the scene has no sound.
 /// Mixes the scene's sound into `wav_out`, leveled for `choice`. `None` when the scene is silent;
-/// otherwise the loudness facts (`None` inside for loudness off or a silent mix).
+/// otherwise the loudness facts (`None` inside for loudness off or a silent mix). "auto" follows
+/// `refs`, the saved references' loudness, when one is measured.
 fn mix_scene_audio(
     svc: &AgentService,
     scene: &Scene,
     wav_out: &Path,
     choice: &crate::loudness::Choice,
+    refs: &[crate::loudness::RefLoudness],
 ) -> Result<Option<Option<Value>>, AgentError> {
     let mix = scene_sound(svc.media(), scene, &DecodedClipCache::default_budget());
     if !mix.problems.is_empty() {
@@ -1220,7 +1234,7 @@ fn mix_scene_audio(
         return Ok(None);
     }
     let duration = scene.duration.max(0.1);
-    let loudness = crate::loudness::level_mix(svc.media(), &mut mixer, duration, choice);
+    let loudness = crate::loudness::level_mix(svc.media(), &mut mixer, duration, choice, refs);
 
     if let Some(parent) = wav_out.parent()
         && !parent.as_os_str().is_empty()

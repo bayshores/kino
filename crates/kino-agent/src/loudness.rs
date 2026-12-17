@@ -92,6 +92,99 @@ fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
 
+/// A reference lead's target is kept inside this range of LUFS (`audio-levels.mjs`
+/// LOUDNESS_RANGE).
+const LOUDNESS_RANGE: (f64, f64) = (-30.0, -6.0);
+
+/// A saved reference's loudness as a render reads it (`inspire.mjs` savedLoudness): the LUFS its
+/// sound measure heard, `None` for one measured without it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RefLoudness {
+    pub id: String,
+    pub lufs: Option<f64>,
+}
+
+/// "auto" follows the saved references' measured loudness (`audio-levels.mjs` referenceLead): the
+/// median of the measured ones, kept inside -30 to -6 LUFS, and why. `None` when none is measured.
+pub fn reference_lead(refs: &[RefLoudness]) -> Option<Lead> {
+    let mut measured: Vec<(&str, f64)> = refs
+        .iter()
+        .filter_map(|r| r.lufs.filter(|l| l.is_finite()).map(|l| (r.id.as_str(), l)))
+        .collect();
+    if measured.is_empty() {
+        return None;
+    }
+    measured.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let (count, middle) = (measured.len(), measured.len() / 2);
+    let median = js_round(
+        if count % 2 == 1 {
+            measured[middle].1
+        } else {
+            (measured[middle - 1].1 + measured[middle].1) / 2.0
+        },
+        1,
+    );
+    let (low, high) = LOUDNESS_RANGE;
+    let target_lufs = median.max(low).min(high);
+    let mut named: Vec<String> = measured
+        .iter()
+        .take(4)
+        .map(|(id, lufs)| format!("{id} {lufs}"))
+        .collect();
+    if count > 4 {
+        named.push(format!("{} more", count - 4));
+    }
+    let kept = if target_lufs == median {
+        String::new()
+    } else {
+        format!(" ({median} kept inside {low} to {high})")
+    };
+    let unmeasured = refs.len() - count;
+    let left = if unmeasured > 0 {
+        format!("; {unmeasured} saved without measured loudness")
+    } else {
+        String::new()
+    };
+    let noun = if count == 1 {
+        "reference"
+    } else {
+        "references"
+    };
+    Some(Lead {
+        target: "references".into(),
+        target_lufs,
+        why: Some(format!(
+            "median of {count} saved {noun} ({}){kept}{left}",
+            named.join(", ")
+        )),
+    })
+}
+
+/// "auto"'s own lead when no saved reference has measured loudness, saying so
+/// (`export-audio.mjs` withoutReferences).
+fn without_references(lead: Lead, refs: &[RefLoudness]) -> Lead {
+    let unmeasured: Vec<&str> = refs
+        .iter()
+        .filter(|r| !r.lufs.is_some_and(f64::is_finite))
+        .map(|r| r.id.as_str())
+        .collect();
+    let note = match unmeasured.first() {
+        None => "no saved reference with measured loudness".to_string(),
+        Some(first) => format!(
+            "no saved reference with measured loudness ({} saved without it; library {{topic:\"inspire\", name:\"measure {first}\"}} measures one)",
+            unmeasured.len()
+        ),
+    };
+    let why = match lead.why {
+        Some(why) if !why.is_empty() => format!("{why}; {note}"),
+        _ => note,
+    };
+    Lead {
+        why: Some(why),
+        ..lead
+    }
+}
+
 /// A song-led mix keeps the song's own level when that is over the web's -14; anything else gets
 /// -14. `why` appears only when a song plays.
 pub fn mix_lead(duration: f64, songs: &[Song], voice_seconds: f64) -> Lead {
@@ -404,13 +497,15 @@ pub(crate) fn trial_lufs(mixer: &mut AudioMixer, duration: f64, gain_db: f64) ->
 
 /// Levels `mixer` for `choice`: measures the mix without the limiter, fits one master gain toward
 /// the target as a render fits it (trials through the limiter; at most +20 dB, and at most 6 dB of
-/// limiting past -1 dBTP), and leaves the limiter on at that gain. Returns the receipt's
-/// `loudness` facts, or `None` for off or a silent mix.
+/// limiting past -1 dBTP), and leaves the limiter on at that gain. "auto" follows the saved
+/// references' measured loudness (`refs`) before its own lead. Returns the receipt's `loudness`
+/// facts, or `None` for off or a silent mix.
 pub fn level_mix(
     library: &MediaLibrary,
     mixer: &mut AudioMixer,
     duration: f64,
     choice: &Choice,
+    refs: &[RefLoudness],
 ) -> Option<Value> {
     let lead = match choice {
         Choice::Off => return None,
@@ -419,7 +514,8 @@ pub fn level_mix(
             target_lufs: *lufs,
             why: None,
         },
-        Choice::Auto => auto_lead(library, mixer, duration),
+        Choice::Auto => reference_lead(refs)
+            .unwrap_or_else(|| without_references(auto_lead(library, mixer, duration), refs)),
     };
     mixer.set_limiter_enabled(false);
     let measured = analyze_loudness(&mixer.render_all(duration));
@@ -476,6 +572,59 @@ mod tests {
                 .contains("a voice leads")
         );
         assert_eq!(mix_lead(10.0, &[], 0.0).why, None);
+
+        // Saved references lead "auto" by their median, as the original's referenceLead.
+        let heard = |id: &str, lufs: Option<f64>| RefLoudness {
+            id: id.into(),
+            lufs,
+        };
+        assert_eq!(reference_lead(&[heard("r1", None)]), None);
+        let lead = reference_lead(&[
+            heard("r1", Some(-9.0)),
+            heard("r2", Some(-12.25)),
+            heard("r3", None),
+        ])
+        .unwrap();
+        assert_eq!(
+            (lead.target.as_str(), lead.target_lufs),
+            ("references", -10.6)
+        );
+        assert_eq!(
+            lead.why.as_deref(),
+            Some(
+                "median of 2 saved references (r2 -12.25, r1 -9); 1 saved without measured loudness"
+            )
+        );
+        let loud: Vec<RefLoudness> = [-4.0, -5.0, -3.5, -2.0, -8.0]
+            .iter()
+            .enumerate()
+            .map(|(n, lufs)| heard(&format!("r{}", n + 1), Some(*lufs)))
+            .collect();
+        let lead = reference_lead(&loud).unwrap();
+        assert_eq!(lead.target_lufs, -6.0);
+        assert_eq!(
+            lead.why.as_deref(),
+            Some(
+                "median of 5 saved references (r5 -8, r2 -5, r1 -4, r3 -3.5, 1 more) (-4 kept inside -30 to -6)"
+            )
+        );
+        let own = |why: Option<&str>| Lead {
+            target: "web".into(),
+            target_lufs: -14.0,
+            why: why.map(str::to_string),
+        };
+        assert_eq!(
+            without_references(own(None), &[]).why.as_deref(),
+            Some("no saved reference with measured loudness")
+        );
+        assert_eq!(
+            without_references(own(Some("a song leads")), &[heard("r3", None)])
+                .why
+                .as_deref(),
+            Some(
+                "a song leads; no saved reference with measured loudness (1 saved without it; library {topic:\"inspire\", name:\"measure r3\"} measures one)"
+            )
+        );
 
         assert_eq!(choice_of(&json!({})), Ok(Choice::Auto));
         assert_eq!(

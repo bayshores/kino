@@ -1990,7 +1990,7 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
             f64::from(facts.height.unwrap_or(0)),
             duration,
         );
-        let measured = Box::pin(crate::footage_measure::footage(
+        let measured = Box::pin(crate::footage_measure::scan_measure(
             file,
             size,
             ask.repo_root.clone(),
@@ -2084,6 +2084,16 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
             }
             if shot["subject"].is_object() {
                 row["subject"] = shot["subject"].clone();
+            }
+            // The figure (whole-body box): the framing filters. Null: figures were read and none
+            // was found; left out: not read.
+            match shot.get("figure") {
+                Some(figure) if figure.is_object() => {
+                    row["figure"] = json!({ "box": figure["box"], "share": figure["share"],
+                        "seen": figure["seen"] });
+                }
+                Some(Value::Null) => row["figure"] = Value::Null,
+                _ => {}
             }
             if shot["moving"].is_string() {
                 row["moving"] = shot["moving"].clone();
@@ -2291,10 +2301,41 @@ fn subject_of(samples: &[&Value], key: &str, kind: &str) -> Option<Value> {
     Some(json!({ "kind": kind, "box": chosen, "share": round3(chosen[2] * chosen[3]) }))
 }
 
+/// A figure is the shot's when Vision found a whole body on at least this share of the frames it
+/// read (`FIGURE_SEEN`): on drawn footage it finds one on 1 or 2 of 20 frames, a sighting the
+/// shot's framing should not rest on.
+const FIGURE_SEEN: f64 = 0.25;
+
+/// `figureOf` over the body detector's `people` boxes: the shot's figure (subject_of) with `seen`,
+/// its share of the frames read; Null when read and not seen often enough; None when no frame of
+/// the shot read people.
+fn figure_of(samples: &[&Value]) -> Option<Value> {
+    let read: Vec<&Value> = samples
+        .iter()
+        .copied()
+        .filter(|s| s["people"].is_array())
+        .collect();
+    if read.is_empty() {
+        return None;
+    }
+    let found = read
+        .iter()
+        .filter(|s| s["people"].as_array().is_some_and(|p| !p.is_empty()))
+        .count();
+    let seen = found as f64 / read.len() as f64;
+    let figure = (seen >= FIGURE_SEEN)
+        .then(|| subject_of(&read, "people", "figure"))
+        .flatten();
+    Some(figure.map_or(Value::Null, |mut figure| {
+        figure["seen"] = json!(round3(seen));
+        figure
+    }))
+}
+
 /// `shotFacts` without kino's fixed-element reading (no native port reads it yet): motion, face,
-/// light, text and subtitle shares (a line on one of the scan's `marks` is no text), subject and
-/// how the shot moves.
-fn shot_facts(start: f64, end: f64, samples: &[Value], marks: &[[f64; 4]]) -> Value {
+/// light, text and subtitle shares (a line on one of the scan's `marks` is no text), subject, the
+/// figure (`figureOf`: left out when people were not read) and how the shot moves.
+pub(crate) fn shot_facts(start: f64, end: f64, samples: &[Value], marks: &[[f64; 4]]) -> Value {
     let mut inside: Vec<&Value> = samples
         .iter()
         .filter(|s| number(s.get("t")).is_some_and(|t| t >= start - 0.01 && t < end))
@@ -2373,11 +2414,15 @@ fn shot_facts(start: f64, end: f64, samples: &[Value], marks: &[[f64; 4]]) -> Va
             })
         })
     };
-    json!({
+    let mut facts = json!({
         "start": start, "end": end, "motion": motion, "face": face, "luma": luma,
         "text": text, "subs": subs, "logo": 0.0,
         "subject": subject, "moving": moving_kind,
-    })
+    });
+    if let Some(figure) = figure_of(&inside) {
+        facts["figure"] = figure;
+    }
+    facts
 }
 
 fn flags_of(shot: &Value) -> Vec<String> {

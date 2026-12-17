@@ -24,7 +24,7 @@ use tokio::sync::Mutex;
 
 use crate::AgentService;
 use crate::cutout_matte::{
-    DEFAULT_OPEN_EDGES, EdgeRefiner, HOLD, HOLE_SHARE, Holder, PLATE_FRAMES, PLATE_SIDE, Plate,
+    DEFAULT_OPEN_EDGES, EdgeRefiner, HOLE_SHARE, Holder, PLATE_FRAMES, PLATE_SIDE, Plate,
     PlateBuilder, REFINE_RADIUS, Steadier, clean_matte, crispen, finish_matte, finish_subject,
     is_empty, luma_from_bgra, matte_box, matte_shape, refine_edges, shape_size, soft_counts,
     yuv_from_bgra,
@@ -35,8 +35,9 @@ use crate::refs::{RefKind, RefResolver};
 use crate::track_op::{cache_key, cutout_helper, file_stamp, library_file, probe_video, prune};
 
 /// Bumped when the cut-out's look changes, so old kept files are not reused (4: a subject clip's
-/// edge is cleaned against the plate and takes the solid subject's color).
-const CUTOUT_FORMAT: u32 = 4;
+/// edge is cleaned against the plate and takes the solid subject's color; 5: a lost subject is held
+/// over a gap of any length).
+const CUTOUT_FORMAT: u32 = 5;
 /// Vision is given the picture at most this long on its long side (`ANALYSIS_SIDE`).
 const ANALYSIS_SIDE: f64 = 1920.0;
 /// Every this many frames the subject's box is read for the receipt (`OUTLINE_DEFAULTS.step`).
@@ -2367,7 +2368,7 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     let held = facts["held"].as_u64().unwrap_or(0);
     if held > 0 {
         note.push_str(&format!(
-            "; Vision lost the {looked} in {held} frame{} (gaps up to {HOLD} frames): the cut-out holds the nearest found shape there",
+            "; Vision lost the {looked} in {held} frame{}: the cut-out holds the nearest found shape there",
             if held == 1 { "" } else { "s" }
         ));
     }

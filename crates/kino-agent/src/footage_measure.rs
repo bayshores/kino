@@ -85,25 +85,62 @@ pub(crate) async fn footage(
     if let Some(saved) = read_kept(file, &suffix, FOOTAGE_VERSION) {
         return Ok(saved);
     }
-    let helper = HelperDiscovery::for_current_process(repo_root).resolve(HelperKind::Measure);
-    let helper = match helper {
-        Some(path) => {
-            let helper = MeasureHelper::new(path);
-            match helper.abilities(None).await {
-                Ok(able) if able.flow || able.text => Some(helper),
-                _ => None,
-            }
-        }
-        None => None,
-    };
+    let (helper, _) = measure_helper(repo_root).await.unzip();
     let owned = file.to_path_buf();
     let handle = tokio::runtime::Handle::current();
     let measured =
-        tokio::task::spawn_blocking(move || measure_video(&owned, size, helper, &handle))
+        tokio::task::spawn_blocking(move || measure_video(&owned, size, helper, 0, true, &handle))
             .await
             .map_err(|e| format!("the footage measure stopped: {e}"))??;
     keep(file, &suffix, &measured);
     Ok(measured)
+}
+
+/// The measure helper and what it can do, when it can read flow or text.
+async fn measure_helper(
+    repo_root: Option<PathBuf>,
+) -> Option<(MeasureHelper, kino_platform::helpers::MeasureAbilities)> {
+    let path = HelperDiscovery::for_current_process(repo_root).resolve(HelperKind::Measure)?;
+    let helper = MeasureHelper::new(path);
+    match helper.abilities(None).await {
+        Ok(able) if able.flow || able.text => Some((helper, able)),
+        _ => None,
+    }
+}
+
+/// A footage finder scan copy's measure (the original's `measure(file, {events: false, subjects:
+/// true})`): no events, and where faces are read, where the eye goes (`saliency`) and each whole
+/// body's box (`people`) when this computer's Vision has them. Not kept: the copy is removed after
+/// its scan. One measure at a time, as `footage`.
+pub(crate) async fn scan_measure(
+    file: &Path,
+    size: (f64, f64, f64),
+    repo_root: Option<PathBuf>,
+) -> Result<Value, String> {
+    if let Some(refused) = too_big(file, (size.0, size.1)) {
+        return Err(refused);
+    }
+    let _one = ONE_AT_A_TIME.lock().await;
+    let (helper, subjects) = match measure_helper(repo_root).await {
+        Some((helper, able)) => {
+            let mut subjects = 0;
+            if able.saliency {
+                subjects |= MeasureJobs::SALIENCY;
+            }
+            if able.people {
+                subjects |= MeasureJobs::PEOPLE;
+            }
+            (Some(helper), subjects)
+        }
+        None => (None, 0),
+    };
+    let owned = file.to_path_buf();
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        measure_video(&owned, size, helper, subjects, false, &handle)
+    })
+    .await
+    .map_err(|e| format!("the footage measure stopped: {e}"))?
 }
 
 /// The loudness of a video's sound (kept beside it): {version, loud, curve: dB every half second}.
@@ -256,10 +293,13 @@ impl HelperRuns<'_> {
     }
 }
 
+/// `subjects`: the saliency and people job bits asked with the faces; `events` false skips them.
 fn measure_video(
     file: &Path,
     (width, height, duration): (f64, f64, f64),
     helper: Option<MeasureHelper>,
+    subjects: u8,
+    events: bool,
     handle: &tokio::runtime::Handle,
 ) -> Result<Value, String> {
     let (w, h) = measure_size(width, height, SIDE);
@@ -323,7 +363,7 @@ fn measure_video(
         if let Some(runs) = runs.as_mut() {
             let mut jobs = if index > 0 { MeasureJobs::FLOW } else { 0 };
             if index.is_multiple_of(2) {
-                jobs |= MeasureJobs::TEXT | MeasureJobs::FACES;
+                jobs |= MeasureJobs::TEXT | MeasureJobs::FACES | subjects;
             }
             runs.send(jobs, std::mem::replace(&mut frame, vec![0u8; w * h * 4]));
         }
@@ -350,7 +390,8 @@ fn measure_video(
         }
         None => Vec::new(),
     };
-    let (mut faces, mut text) = (false, false);
+    let (mut faces, mut text, mut people) = (false, false, false);
+    let bodies = subjects & MeasureJobs::PEOPLE != 0;
     for (index, sample) in samples.iter_mut().enumerate() {
         let answer = answers.get(index).cloned().unwrap_or_else(|| json!({}));
         match flow_speeds(&answer["flow"], w as f64) {
@@ -363,6 +404,19 @@ fn measure_video(
         if answer["faces"].is_array() {
             sample["faces"] = answer["faces"].clone();
             faces = true;
+        }
+        if subjects & MeasureJobs::SALIENCY != 0 && answer["saliency"].is_array() {
+            sample["saliency"] = answer["saliency"].clone();
+        }
+        // Each person's whole-body box (a figure on the stairs, not only a face).
+        if let Some(found) = answer["people"].as_array().filter(|_| bodies) {
+            let boxes: Vec<Value> = found
+                .iter()
+                .filter(|person| person["box"].is_array())
+                .map(|person| person["box"].clone())
+                .collect();
+            sample["people"] = json!(boxes);
+            people = true;
         }
         if let Some(lines) = answer["text"].as_array() {
             let kept: Vec<Value> = lines
@@ -389,6 +443,9 @@ fn measure_video(
     };
     let flow = samples.iter().any(|s| !s["motion"].is_null());
     let mut vision = json!({ "faces": faces, "text": text, "flow": flow });
+    if bodies {
+        vision["people"] = json!(people);
+    }
     if let Some(error) = vision_error {
         vision["error"] = json!(error);
     }
@@ -396,6 +453,9 @@ fn measure_video(
         "version": FOOTAGE_VERSION, "duration": r3(length), "width": width, "height": height,
         "fps": FPS, "vision": vision, "samples": samples,
     });
+    if !events {
+        return Ok(measured);
+    }
     match clip_events(file, length, (w, h)) {
         Ok((events, drawing, rate)) => {
             measured["events"] = json!(events.iter().map(Event::json).collect::<Vec<_>>());
