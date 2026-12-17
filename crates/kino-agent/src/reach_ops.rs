@@ -487,19 +487,22 @@ pub async fn apply(
             })
         }
         "use_piece" => use_piece(svc, doc, op, fonts),
-        "duplicate_layers" => duplicate(svc, doc, op, fonts).await,
+        "duplicate_layers" => Box::pin(duplicate(svc, doc, op, fonts)).await,
         "split_layer" => split(doc, op),
         "multi_transform" => transform(doc, op, fonts),
         "import_svg" => import_svg(doc, op),
-        "trace_image" => crate::trace_op::apply(&svc.media().media_path(""), doc, op).await,
-        "frame" => crate::frame_op::apply(svc, doc, op, fonts).await,
+        "trace_image" => {
+            Box::pin(crate::trace_op::apply(&svc.media().media_path(""), doc, op)).await
+        }
+        "frame" => Box::pin(crate::frame_op::apply(svc, doc, op, fonts)).await,
         "mark_subject" => crate::subject_op::apply(doc, op),
         t if crate::shot_fix_ops::help(t).is_some() => {
-            crate::shot_fix_ops::apply(svc, doc, op, fonts).await
+            Box::pin(crate::shot_fix_ops::apply(svc, doc, op, fonts)).await
         }
+        "board" => Box::pin(crate::board_op::apply(svc, doc, op, fonts)).await,
         kit if crate::kit_ops::KIT_OP_TYPES.contains(&kit) => crate::kit_ops::apply(svc, doc, op),
         t if crate::timeline_ops::TIMELINE_OP_TYPES.contains(&t) => {
-            crate::timeline_ops::apply(svc, doc, op, fonts).await
+            Box::pin(crate::timeline_ops::apply(svc, doc, op, fonts)).await
         }
         other => Err(format!("Unknown operation {other}.")),
     }

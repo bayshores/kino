@@ -59,7 +59,7 @@ pub fn scene_op_help(op_type: &str) -> Option<&'static str> {
             "recipe {name, scene?, id?, at?, dur?, slot?, copy or its fields (text, sub, ...), media?, look?, brand?, feel?, seed?, align?, enter?, uppercase?, hero?, box?, color?, corner?, role?, reduced?}: adds a recipe's layers (box, color and corner: callout only). at: seconds, \"f12\" (a frame), \"after:<layer or animation>\", \"with:<...>+0.1\", \"cue:<name>\" or \"auto\" (the default: when the last entrance ends). dur: seconds until it has left (left out, it stays to the end). The same id again makes it again with your changes. Between two recipes: recipe {name:\"push\"|\"cut-on-motion\"|\"mask-wipe\", out:<recipe id>, in:<recipe id>, at?}. library {topic:\"recipes\", name} gives a recipe's fields."
         }
         "compose" => {
-            "compose {beats:[{recipe, copy fields, media?, dur?, slot?, id?, transition?, seed?, align?, enter?, hero?, region?}], duration?, format?, look?, brand?, feel?, type?: promo|ad|clip|explainer|sting|other, seed?, reduced?, scene? or id?, name?}: a whole scene from recipes, one beat each. Composing the scene again keeps what you leave out (null removes a field) and the layers you added yourself. Example: {op:\"compose\", type:\"explainer\", duration:8, beats:[{recipe:\"hook-slam\", text:\"Stop guessing\"}, {recipe:\"cta-end\", text:\"Try it free\", transition:\"push\"}]}."
+            "compose {beats:[{recipe, copy fields, media?, dur?, slot?, id?, transition?, seed?, align?, enter?, hero?, region?}], duration?, format?, look?, brand?, feel?, type?: promo|ad|clip|explainer|sting|other, seed?, reduced?, scene? or id?, name?}: a whole scene from recipes, one beat each. Composing the scene again keeps what you leave out (null removes a field) and the layers you added yourself. Example: {op:\"compose\", type:\"explainer\", duration:8, beats:[{recipe:\"hook-slam\", text:\"Stop guessing\"}, {recipe:\"cta-end\", text:\"Try it free\", transition:\"push\"}]}. compose {from:\"board\"} builds the saved storyboard instead (library {topic:\"op\", name:\"board\"})."
         }
         "format" => {
             "format {name, slots:{...}, aspect?, scene? or id?, seed?}: a whole video in a ready format: its frame, length, beats, pacing, look, transitions and music cues are set; slots fill it (text, lists, imported pictures, logo or name, music, brand). Copy that needs longer than a beat's planned length makes the video longer. It is a compose scene, so variants and compose {scene} change it after. library {topic:\"formats\", name} gives the slots and an example."
@@ -396,15 +396,14 @@ fn prepare_compose(
             .map_err(|error| (error, vec![]))?;
         asked_name = format.title.to_string();
     } else {
-        for field in ["footage", "from"] {
-            if op.contains_key(field) {
-                return Err((
-                    format!(
-                        "compose {{{field}}} is not in this app yet. compose {{beats}} builds a scene from recipes."
-                    ),
-                    vec![],
-                ));
-            }
+        if op.contains_key("from") {
+            return crate::board_op::prepare_build(op, doc).map_err(|error| (error, vec![]));
+        }
+        if op.contains_key("footage") {
+            return Err((
+                "compose {footage} is not in this app yet. compose {beats} builds a scene from recipes.".into(),
+                vec![],
+            ));
         }
         let mut fields = vec!["sceneId", "id", "name", "videoType"];
         fields.extend(COMPOSE_KEYS.iter().filter(|key| **key != "type"));

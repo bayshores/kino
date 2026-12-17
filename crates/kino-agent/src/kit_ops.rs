@@ -20,6 +20,7 @@ pub const KIT_OP_TYPES: &[&str] = &[
     "lift_dark",
     "deblock_upscaled",
     "match_references",
+    "board",
 ];
 
 /// `engine/sources.js SOURCE_LIMITS`.
@@ -36,6 +37,7 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         }
         "frame" => crate::frame_op::help(),
         "mark_subject" => crate::subject_op::help(),
+        "board" => crate::board_op::help(),
         "remove_brand" => "remove_brand {name}: removes a brand kit (scenes keep their colors).",
         "source" => {
             "source {name, text}: saves material the person gave you (their message, a README, a script, a transcript), word for word: up to 8000 characters each, 12 in all; the same name replaces it, text:null removes it."
