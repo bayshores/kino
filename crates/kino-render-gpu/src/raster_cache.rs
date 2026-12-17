@@ -96,18 +96,26 @@ pub trait ExternalLayerSource: Send + Sync {
         None
     }
 
-    /// Supplies a raw RGBA frame for a `Script` layer (Three.js / `.riv` via `kino-script-host`).
-    fn script_frame(
-        &self,
-        _layer_id: &str,
-        _script: &str,
-        _time: f64,
-        _width: u32,
-        _height: u32,
-        _values: &serde_json::Value,
-    ) -> Option<ExternalRgbaFrame> {
+    /// Supplies a raw RGBA frame for a `Script` layer (Canvas2D, Three.js or `.riv` via
+    /// `kino-script-host`).
+    fn script_frame(&self, _ask: &ScriptFrameAsk<'_>) -> Option<ExternalRgbaFrame> {
         None
     }
+}
+
+/// What a script layer's picture is asked for: the layer, the scene time, its size in layer
+/// units and the pixels it is drawn at (`width * pixel_ratio`).
+#[derive(Debug, Clone, Copy)]
+pub struct ScriptFrameAsk<'a> {
+    pub layer_id: &'a str,
+    pub script: &'a str,
+    /// Seconds into the scene.
+    pub time: f64,
+    pub width: f64,
+    pub height: f64,
+    pub pixel_ratio: f64,
+    /// The layer's `values` at `time` (animations applied).
+    pub values: &'a serde_json::Value,
 }
 
 /// Simple in-memory `ExternalLayerSource` for images, decoded SVGs, and test media frames.
@@ -479,9 +487,15 @@ fn fetch_external_frame(
             let media = node.media.as_ref()?;
             ext.image_frame(&node.id, &media.src, media.frame.source_time, w, h)
         }
-        RenderNodeKind::Script { script, values } => {
-            ext.script_frame(&node.id, script, time, w, h, values)
-        }
+        RenderNodeKind::Script { script, values } => ext.script_frame(&ScriptFrameAsk {
+            layer_id: &node.id,
+            script,
+            time,
+            width: node.transform.width.max(1.0),
+            height: node.transform.height.max(1.0),
+            pixel_ratio: f64::from(w) / node.transform.width.max(1.0),
+            values,
+        }),
         _ => None,
     }
 }

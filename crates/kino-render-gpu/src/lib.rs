@@ -30,7 +30,9 @@ mod tests_gpu;
 pub use compositor::{CompositorFrameRenderer, DitherMode, GpuCompositor, RenderFrameOptions};
 pub use lut::{CubeLut, LutCache};
 pub use quality_bridge::GpuFrameProvider;
-pub use raster_cache::{ExternalLayerSource, ExternalRgbaFrame, LineArtDrawing, MemoryLayerSource};
+pub use raster_cache::{
+    ExternalLayerSource, ExternalRgbaFrame, LineArtDrawing, MemoryLayerSource, ScriptFrameAsk,
+};
 pub use surface_bridge::{ZeroCopyNv12Surface, supports_zero_copy_nv12};
 
 #[derive(Debug, Error)]

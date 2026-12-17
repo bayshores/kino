@@ -17,7 +17,7 @@ use kino_render_gpu::gif_codec::GifDecoder;
 use kino_render_gpu::raster_cache::decode_image_to_rgba;
 use kino_render_gpu::{
     ExternalLayerSource, ExternalRgbaFrame, FfmpegPipeConfig, GpuCompositor, LineArtDrawing,
-    RenderError,
+    RenderError, ScriptFrameAsk,
 };
 use kino_schema::{Document, Layer, LayerType, Scene};
 use kino_store::{MediaLibrary, document_media_ids, parse_media_source};
@@ -104,6 +104,8 @@ struct Opened {
     /// Line art side files by src, read once (or `None`, its problem noted); emptied when the
     /// document changes (`prepare`) and past LINE_FILES.
     lines: HashMap<String, Option<Arc<crate::line_art::LineArtFile>>>,
+    /// Script layers' inputs, files and hidden stretches by id, read in `prepare`.
+    scripts: HashMap<String, Arc<crate::script_frames::ScriptLayer>>,
 }
 
 /// Line art side files one stage keeps open.
@@ -134,6 +136,7 @@ impl StageMedia {
                 problems: BTreeSet::new(),
                 names: HashMap::new(),
                 lines: HashMap::new(),
+                scripts: HashMap::new(),
             }),
         }
     }
@@ -173,6 +176,16 @@ impl StageMedia {
             .iter()
             .flat_map(|scene| &scene.layers)
             .map(|layer| (layer.id.clone(), layer.name.clone()))
+            .collect();
+        self.opened().scripts = doc
+            .scenes
+            .iter()
+            .flat_map(|scene| scene.layers.iter().map(move |layer| (scene, layer)))
+            .filter(|(_, layer)| layer.layer_type == LayerType::Script)
+            .map(|(scene, layer)| {
+                let script = crate::script_frames::ScriptLayer::of(layer, scene, &self.library);
+                (layer.id.clone(), Arc::new(script))
+            })
             .collect();
         for id in document_media_ids(doc) {
             if !id.ends_with(".cube") {
@@ -542,19 +555,21 @@ impl ExternalLayerSource for StageMedia {
         self.noted(layer_id, self.picture(src, source_time, (width, height)))
     }
 
-    fn script_frame(
-        &self,
-        layer_id: &str,
-        _script: &str,
-        _time: f64,
-        _width: u32,
-        _height: u32,
-        _values: &serde_json::Value,
-    ) -> Option<ExternalRgbaFrame> {
-        self.noted(
-            layer_id,
-            Err("this kino cannot run scripts yet".to_string()),
-        )
+    /// A script layer's picture at the frame's time, drawn by the shared script host and kept in
+    /// its frame cache (script_frames.rs).
+    fn script_frame(&self, ask: &ScriptFrameAsk<'_>) -> Option<ExternalRgbaFrame> {
+        if ask.script.trim().is_empty() {
+            return None;
+        }
+        let layer = self.opened().scripts.get(ask.layer_id).cloned();
+        let layer = layer.unwrap_or_default();
+        crate::script_frames::draw(&layer, ask)
+            .map_err(|reason| {
+                let name = self.opened().names.get(ask.layer_id).cloned();
+                let name = name.unwrap_or_else(|| ask.layer_id.to_string());
+                self.note_problem(format!("script layer \"{name}\": {reason}"));
+            })
+            .ok()
     }
 }
 
@@ -606,7 +621,7 @@ fn collect_fonts(layer: &Layer, sources: &mut BTreeSet<String>, families: &mut B
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use kino_render_gpu::RenderFrameOptions;
 
@@ -650,6 +665,71 @@ mod tests {
         assert!(
             problems.len() == 1 && problems[0].contains("Photo"),
             "{problems:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A Canvas2D script whose color follows `progress` and a random number, so a host that did
+    /// not fix its random numbers per frame would draw two different pictures for one time.
+    pub(crate) const PROGRESS_SCRIPT: &str = "export default function setup(layer) {\n  const g = layer.canvas.getContext('2d');\n  return (frame) => {\n    const noise = Math.floor(Math.random() * 40);\n    g.fillStyle = `rgb(${noise} 220 ${Math.round(frame.progress * 255)})`;\n    g.fillRect(0, 0, layer.width, layer.height);\n  };\n}\n";
+
+    /// A 64 by 64, 4 s scene filled by one script layer; `None` (and a line saying so) when
+    /// this build has no `kino-script-host` to run it.
+    pub(crate) fn script_scene(name: &str) -> Option<Document> {
+        if kino_platform::WkWebViewScriptHost::discover_binary(None).is_none() {
+            eprintln!("skipped: this build has no kino-script-host");
+            return None;
+        }
+        let mut document = kino_schema::create_document();
+        let scene = &mut document.scenes[0];
+        (scene.width, scene.height, scene.duration) = (64.0, 64.0, 4.0);
+        let mut script = kino_schema::create_layer(LayerType::Script);
+        (script.x, script.y, script.width, script.height) = (0.0, 0.0, 64.0, 64.0);
+        script.name = name.to_string();
+        script.script = Some(PROGRESS_SCRIPT.to_string());
+        scene.layers = vec![script];
+        Some(document)
+    }
+
+    #[test]
+    fn a_script_layer_draws_the_same_picture_for_the_same_time() {
+        let Some(document) = script_scene("Progress") else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("kino-stage-{}", uuid::Uuid::new_v4()));
+        let library = MediaLibrary::open(root.join("media")).unwrap();
+        let media = StageMedia::new(&library);
+        let at = |document: &Document, time: f64| {
+            let mut compositor = media.compositor(document).unwrap();
+            let frame = compositor
+                .render_frame_rgba(
+                    document,
+                    &document.scenes[0].id,
+                    time,
+                    &RenderFrameOptions::default(),
+                    Some(&media),
+                )
+                .unwrap();
+            frame[(32 * 64 + 32) * 4..][..3].to_vec()
+        };
+        let start = at(&document, 0.0);
+        let middle = at(&document, 2.0);
+        assert!(start[1] > 200 && start[2] < 10, "{start:?}");
+        assert!((120..=135).contains(&middle[2]), "{middle:?}");
+        // Renamed, the layer is mounted and drawn again (no cached frame): the same pixels.
+        let mut renamed = document.clone();
+        renamed.scenes[0].layers[0].name = "Progress again".to_string();
+        assert_eq!(at(&renamed, 2.0), middle);
+        assert!(media.problems().is_empty(), "{:?}", media.problems());
+        // A script that throws is named with its words, time and phase.
+        let mut broken = document.clone();
+        broken.scenes[0].layers[0].script = Some(PROGRESS_SCRIPT.replace("g.fillRect", "nope"));
+        at(&broken, 1.0);
+        assert_eq!(
+            media.problems(),
+            [
+                r#"script layer "Progress": ReferenceError: Can't find variable: nope at 1.00 s (draw)"#
+            ]
         );
         std::fs::remove_dir_all(root).unwrap();
     }

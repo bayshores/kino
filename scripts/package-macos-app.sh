@@ -246,6 +246,20 @@ if [[ "${SKIP_SCRIPT_HOST}" -eq 0 ]]; then
   if [[ -x "${SCRIPT_HOST_DST}" ]]; then
     ln -sf "../../Helpers/kino-script-host" "${RES_BIN_DIR}/kino-script-host"
   fi
+
+  # The libraries a script layer may import (three.js, its model loader, rive.js), with their
+  # licenses. Canvas2D scripts run without them; 3D and Rive layers need them.
+  SCRIPT_LIBS_SRC="${REPO_ROOT}/dist/script-libraries"
+  if [[ ! -f "${SCRIPT_LIBS_SRC}/three.js" ]] && [[ -d "${REPO_ROOT}/node_modules/three" ]] && command -v node >/dev/null 2>&1; then
+    echo "==> Building the script libraries..."
+    (cd "${REPO_ROOT}" && node backend/script-libraries.mjs)
+  fi
+  if [[ -f "${SCRIPT_LIBS_SRC}/three.js" ]]; then
+    rm -rf "${RESOURCES_DIR}/script-libraries"
+    cp -R "${SCRIPT_LIBS_SRC}" "${RESOURCES_DIR}/script-libraries"
+  else
+    echo "warning: dist/script-libraries missing (npm install, then npm run build); 3D and Rive script layers will not draw" >&2
+  fi
 fi
 
 # Copy any optional prebuilt macOS Swift helpers if present

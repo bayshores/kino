@@ -1261,4 +1261,26 @@ mod tests {
         );
         assert!(refused(json!({ "options": { "motionSamples": 40 } })).contains("2 to 16"));
     }
+
+    #[test]
+    fn an_export_draws_its_script_layers() {
+        let Some(document) = crate::stage_media::tests::script_scene("Exported") else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("kino-script-export-{}", Uuid::new_v4()));
+        let library = kino_store::MediaLibrary::open(root.join("media")).unwrap();
+        let mut options = ExportOptions::mp4(root.join("still.png"));
+        options.format = kino_render_gpu::export::ExportOutputFormat::Png;
+        options.still_time = Some(2.0);
+        let scene_id = document.scenes[0].id.clone();
+        let job = ExportJob::new("script-still", document.into(), scene_id, options);
+        execute_export_job(&job, &StageMedia::new(&library)).unwrap();
+        let still = image::open(root.join("still.png")).unwrap().to_rgba8();
+        let center = still.get_pixel(still.width() / 2, still.height() / 2).0;
+        assert!(
+            center[1] > 200 && (120..=135).contains(&center[2]),
+            "{center:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

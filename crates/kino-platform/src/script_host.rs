@@ -101,6 +101,8 @@ pub struct MountScriptResult {
 pub struct DrawFrameRequest {
     pub time: f64,
     pub duration: f64,
+    /// `time` over `duration`, 0 to 1 (1 for a stretch of no length).
+    pub progress: f64,
     pub fps: f64,
     pub width: u32,
     pub height: u32,
@@ -114,6 +116,11 @@ impl DrawFrameRequest {
         Self {
             time,
             duration,
+            progress: if duration > 0.0 {
+                (time / duration).clamp(0.0, 1.0)
+            } else {
+                1.0
+            },
             fps,
             width,
             height,
@@ -525,14 +532,19 @@ impl WkWebViewScriptHost {
             }
         }
         if let Ok(exe) = std::env::current_exe()
-            && let Some(contents) = exe.parent().and_then(|p| p.parent())
+            && let Some(dir) = exe.parent()
         {
-            let bundled = contents
-                .join("Resources")
-                .join("bin")
-                .join("kino-script-host");
-            if bundled.exists() {
-                return Some(bundled);
+            // The app bundle's copy, then a build beside the program or a few folders up from
+            // it (target/debug, from a test binary deep in target/debug/build).
+            let bundled = dir
+                .parent()
+                .map(|contents| contents.join("Resources/bin/kino-script-host"));
+            let built = dir
+                .ancestors()
+                .take(5)
+                .map(|up| up.join("kino-script-host"));
+            if let Some(found) = bundled.into_iter().chain(built).find(|p| p.is_file()) {
+                return Some(found);
             }
         }
         if let Some(root) = workspace_root {
@@ -547,6 +559,25 @@ impl WkWebViewScriptHost {
             }
         }
         None
+    }
+
+    /// The folder of the libraries a script may import (three.js, its model loader, rive.js):
+    /// `KINO_SCRIPT_LIBS`, the app bundle's `Resources/script-libraries`, or the repository's
+    /// built `dist/script-libraries`. A Canvas2D script needs none of them.
+    pub fn discover_libs(workspace_root: Option<&Path>) -> Option<PathBuf> {
+        if let Ok(env_path) = std::env::var("KINO_SCRIPT_LIBS")
+            && !env_path.is_empty()
+        {
+            return Some(PathBuf::from(env_path));
+        }
+        let bundled = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/script-libraries")));
+        let built = workspace_root.map(|root| root.join("dist/script-libraries"));
+        [bundled, built]
+            .into_iter()
+            .flatten()
+            .find(|dir| dir.join("three.js").is_file())
     }
 
     /// Number of times the parent killed and respawned a hung/crashed script host.
@@ -583,6 +614,22 @@ impl WkWebViewScriptHost {
         if let Ok(fresh) = HostProcess::spawn(config).await {
             state.process = Some(fresh);
         }
+    }
+}
+
+/// The host's failure as the script's own words with the frame's time and phase, e.g.
+/// `ReferenceError: x is not defined at 1.20 s (draw)`.
+fn failure_message(reply: &Value, fallback: &str) -> String {
+    let message = reply
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or(fallback);
+    match reply.get("phase").and_then(Value::as_str) {
+        Some(phase) => {
+            let time = reply.get("time").and_then(Value::as_f64).unwrap_or(0.0);
+            format!("{message} at {time:.2} s ({phase})")
+        }
+        None => message.to_string(),
     }
 }
 
@@ -634,11 +681,7 @@ impl ScriptHost for WkWebViewScriptHost {
             };
 
             if reply.get("ok").and_then(Value::as_bool) != Some(true) {
-                let message = reply
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("script mount failed")
-                    .to_string();
+                let message = failure_message(&reply, "script mount failed");
                 let too_long = reply
                     .get("tooLong")
                     .and_then(Value::as_bool)
@@ -675,6 +718,7 @@ impl ScriptHost for WkWebViewScriptHost {
             let frame_obj = json!({
                 "time": request.time,
                 "duration": request.duration,
+                "progress": request.progress,
                 "fps": request.fps,
                 "width": request.width,
                 "height": request.height,
@@ -704,11 +748,7 @@ impl ScriptHost for WkWebViewScriptHost {
             };
 
             if reply.get("ok").and_then(Value::as_bool) != Some(true) {
-                let message = reply
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("script draw failed")
-                    .to_string();
+                let message = failure_message(&reply, "script draw failed");
                 let too_long = reply
                     .get("tooLong")
                     .and_then(Value::as_bool)

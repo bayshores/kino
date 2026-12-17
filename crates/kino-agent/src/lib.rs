@@ -78,6 +78,7 @@ pub mod render;
 pub mod render_checks;
 mod review;
 mod scene_ops;
+mod script_frames;
 pub mod service;
 pub mod setup;
 mod shot_fix_ops;
