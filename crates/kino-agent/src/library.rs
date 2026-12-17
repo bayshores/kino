@@ -217,8 +217,12 @@ pub async fn handle_library(
         "fonts" if input.get("like").is_some_and(|like| !like.is_null()) => {
             crate::font_like::fonts_like(svc, input, caller).await
         }
+        // One character: the fonts that really draw it (fontsLibraryText).
+        "fonts" if kino_text::grapheme_spans(search).len() == 1 => {
+            Ok(crate::font_help::one_character_fonts(svc, search).await)
+        }
         "fonts" => topic_fonts(svc, search),
-        "media" => crate::library_media::topic_media(svc, input, search),
+        "media" => crate::library_media::topic_media(svc, input, search).await,
         "pieces" => topic_pieces(svc, search),
         "templates" => topic_templates(svc, caller, search).await,
         "formats" => topic_formats(name, search),

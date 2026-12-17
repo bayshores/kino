@@ -709,8 +709,11 @@ How to read it:
   with only that character drawn in the first font whose glyphs have it (installed faces, then up to 6
   catalog downloads, same kind first), as the original's note; refused with its sentence when none has it
   (`font_help.rs`; tests `the_range_draws_only_the_lacking_characters_as_the_original`,
-  `edit_set_font_sets_text_layers_and_notes_the_rest` with stub hosts). Native gaps: no `missing_glyphs`
-  check help, no one-character fonts search.
+  `edit_set_font_sets_text_layers_and_notes_the_rest` with stub hosts). Native check warns
+  `missing_glyphs` (the layer's text, ranges, change-text texts and counter digits, read from the faces
+  already here) with the fonts that have the characters and the update_layer range fix check
+  {fix:"auto"} applies; `library {topic:"fonts", search:"∞"}` names up to 5 fonts with one character
+  (same test). Native gap: a kept data check is keyed by revision, so a face fetched later shows next revision.
 - **Text range selector**: Verified. `range` on one animation times every unit (typewriter,
   center-out, random, traveling wave, own shapes, a wiggly shape and modes; ArtCraft EffectCraft
   port), also on Change text and Counter in/out effects. Evidence: `engine/textTiming.test.js`,
@@ -1860,7 +1863,8 @@ How to read it:
   shots of a video found alone (shotsLine with all: 200 listed, crop hint, drawn-on holds, damage
   line), the "search a video's id" hint, the `N more:` page call and the original's "No media
   matches" answer (`library_media.rs`). Evidence: `board_shots_keep_their_clip_sound_with_keep_line`.
-  Gap: a video imported before shots were found says "not found yet" (the original finds them then).
+  A video imported before shots were found (or by an older finder) gets them then, one search at a
+  time at utility priority, kept in its record (a failure kept as `shotsError`) so it runs once a file.
 - **Native heard speech in checks**: Verified. Native check hands the sound rules each heard layer's kept
   transcript and its loudness from the kept `.peaks` (50 ms short-term level), never transcribing.
   Evidence: `a_song_cut_while_loud_stops_hard_and_one_cut_in_its_quiet_part_does_not` (kino-agent).

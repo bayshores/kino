@@ -534,8 +534,9 @@ impl AgentService {
             sample_fps,
             reuse_still: true,
         };
-        let report = check_scene(doc, scene, &opts, &ctx)
+        let mut report = check_scene(doc, scene, &opts, &ctx)
             .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))?;
+        font_help::add_glyph_findings(&mut report, doc, scene, &fonts, (None, ctx.real_edit));
         // A script layer whose drawing did not finish was judged still: the next check draws again.
         if !facts.drawing_unfinished()
             && let Ok(mut guard) = self.check_cache.lock()
@@ -2014,6 +2015,62 @@ mod tests {
             ] }),
         )
         .await;
+        // library fonts with one character names the fonts whose glyphs have it (fontsLibraryText).
+        let with = Box::pin(svc.call(
+            ToolVerb::Library,
+            json!({ "topic": "fonts", "search": "\u{221e}" }),
+            CallerContext::for_channel("test"),
+        ))
+        .await
+        .expect("fonts with");
+        assert_eq!(
+            with.text,
+            "fonts with \"\u{221e}\" (glyphs checked): Roboto 400 /api/fonts/fs-roboto--1.0.0--400-normal.ttf\nTo draw only \"\u{221e}\" in one, give it a textStyleRanges range {start, end, style:{fontFamily, fontWeight, fontSource}} with update_layer; check's missing_glyphs fix is that op."
+        );
+        // Without its range, check warns missing_glyphs (the face here has no "∞") with the
+        // fonts that have it, and fix:"auto" puts the range back (missingGlyphsHelp).
+        let bare = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "update_layer", "layer": "Title", "properties": { "textStyleRanges": [] } }
+            ] }),
+        )
+        .await;
+        assert!(bare.ok, "{}", bare.text);
+        let check = |input: Value| {
+            Box::pin(svc.call(ToolVerb::Check, input, CallerContext::for_channel("test")))
+        };
+        let warned = check(json!({ "project": pid, "rules": ["missing_glyphs"], "pixels": false }))
+            .await
+            .expect("check")
+            .text;
+        assert!(
+            warned.contains(
+                "has characters its font lacks (\"\u{221e}\"); they render as boxes. Roboto 400 (fontSource /api/fonts/fs-roboto--1.0.0--400-normal.ttf) has them (glyphs checked); the fix draws only those characters in Roboto 400. fix(auto): {\"op\":\"update_layer\""
+            ),
+            "{warned}"
+        );
+        let fixed = check(
+            json!({ "project": pid, "rules": ["missing_glyphs"], "pixels": false,
+            "fix": "auto" }),
+        )
+        .await
+        .expect("check fix")
+        .text;
+        let doc = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .unwrap()
+            .unwrap()
+            .document;
+        let title = doc.scenes[0].layers.iter().find(|l| l.name == "Title");
+        assert_eq!(
+            serde_json::to_value(title.map(|t| &t.text_style_ranges)).unwrap(),
+            json!([{ "start": 6, "end": 7, "style": { "fontFamily": "Roboto",
+                "fontSource": "/api/fonts/fs-roboto--1.0.0--400-normal.ttf", "fontWeight": 400.0 } }]),
+            "{fixed}"
+        );
         *crate::font_catalog::tests::FONT_HOST.lock().unwrap() = None;
         assert!(
             !refused.ok
@@ -3545,6 +3602,27 @@ mod tests {
                 && found.data["total"] == 1,
             "{}",
             found.text
+        );
+        // A video imported before kino found shots gets them now, kept in its record.
+        let id = kino_store::parse_media_source(src).expect("media src").id;
+        svc.media()
+            .update_record(&id, |now| {
+                let mut next = now.clone();
+                for key in ["shots", "holds", "shotsFound"] {
+                    next.extra.remove(key);
+                }
+                Some(next)
+            })
+            .await
+            .expect("forget shots");
+        let again = media("TAL").await.expect("media");
+        let kept = svc.media().read_record(&id).expect("record").expect("kept");
+        assert!(
+            again.text.contains("\nshots: 1 (no cuts found) · crop")
+                && kept.extra["shots"].as_array().map(Vec::len) == Some(1)
+                && kept.extra["shotsFound"]["version"] == 5,
+            "{}",
+            again.text
         );
         let none = media("nothing-like-it").await.expect("media");
         assert_eq!(

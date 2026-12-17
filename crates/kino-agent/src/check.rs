@@ -605,8 +605,16 @@ pub(crate) fn run_reports(
             if let Some(deck) = ctx.deck.as_mut() {
                 deck.moves_used = crate::board_pace::edit_uses(Some(scene), None);
             }
-            check_scene(doc, scene, options, &ctx)
-                .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))
+            let mut report = check_scene(doc, scene, options, &ctx)
+                .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))?;
+            crate::font_help::add_glyph_findings(
+                &mut report,
+                doc,
+                scene,
+                fonts,
+                (options.codes.as_deref(), ctx.real_edit),
+            );
+            Ok(report)
         })
         .collect()
 }
@@ -1145,6 +1153,114 @@ pub(crate) async fn final_render_blockers(
     Ok(Some(lines.join("\n")))
 }
 
+/// checks.mjs `explainMissingGlyphs`: each missing_glyphs warning (up to MAX_FINDINGS) names the
+/// layer by its ref, then the fonts that have its characters (glyphs checked; a catalog subset may
+/// be fetched), and its fix becomes the update_layer op that draws just those characters in the
+/// first of them, which check {fix:"auto"} applies. A warning already explained is left as it is.
+async fn explain_missing_glyphs(
+    svc: &AgentService,
+    reports: &mut [CheckReport],
+    doc: &Document,
+    fonts: &mut FontRegistry,
+    codes: &kino_store::AgentCodes,
+) {
+    use crate::font_help::GLYPHS_RULE;
+    let mut explained = 0usize;
+    for report in reports.iter_mut() {
+        for at in 0..report.findings.len() {
+            let finding = &report.findings[at];
+            if finding.rule != GLYPHS_RULE || finding.waived {
+                continue;
+            }
+            let Some(id) = finding.item_id.clone() else {
+                continue;
+            };
+            let named = ref_name(&id, codes);
+            let prefix = format!("{id} has characters");
+            if named != id && finding.message.starts_with(&prefix) {
+                let rest = finding.message[id.len()..].to_string();
+                report.findings[at].message = format!("{named}{rest}");
+            }
+            let Some(fix_at) = report
+                .auto_fixes
+                .iter()
+                .position(|s| s.rule == GLYPHS_RULE && s.item_id.as_deref() == Some(id.as_str()))
+            else {
+                continue;
+            };
+            let fix = &report.auto_fixes[fix_at];
+            let fresh =
+                fix.ops.is_empty() && fix.hint.as_deref() == Some(crate::font_help::GLYPHS_FIX);
+            if !fresh || explained >= MAX_FINDINGS {
+                continue;
+            }
+            explained += 1;
+            let Some(layer) = doc
+                .scenes
+                .iter()
+                .flat_map(|scene| scene.layers.iter())
+                .find(|layer| layer.id == id)
+            else {
+                continue;
+            };
+            let mut characters = crate::font_help::layer_glyph_problems(layer, fonts);
+            let mut seen = std::collections::HashSet::new();
+            characters.retain(|text| seen.insert(text.clone()));
+            if characters.is_empty() {
+                continue;
+            }
+            let help = crate::font_help::missing_glyphs_help(svc, layer, &characters, fonts).await;
+            if !help.message.is_empty() {
+                let message = &mut report.findings[at].message;
+                *message = format!("{message} {}", help.message);
+            }
+            let fix = &mut report.auto_fixes[fix_at];
+            match help.fix {
+                Ok(op) => {
+                    fix.ops = vec![op];
+                    fix.auto = true;
+                    fix.hint = None;
+                }
+                Err(text) => fix.hint = Some(text),
+            }
+        }
+    }
+}
+
+/// The explained missing_glyphs fixes applied to `doc`, before the other safe fixes are tried.
+struct GlyphFixes {
+    document: Document,
+    ops: usize,
+    kept: Vec<(String, Option<String>)>,
+}
+
+fn glyph_fixes(reports: &[CheckReport], doc: &Document) -> GlyphFixes {
+    let mut fixes = GlyphFixes {
+        document: doc.clone(),
+        ops: 0,
+        kept: Vec::new(),
+    };
+    let op_ctx = OperationContext::default();
+    for report in reports {
+        for fix in &report.auto_fixes {
+            if fix.rule != crate::font_help::GLYPHS_RULE || !fix.auto || fix.ops.is_empty() {
+                continue;
+            }
+            let ops: Vec<Value> = fix
+                .ops
+                .iter()
+                .map(|op| canonical_fix_op(op, &report.scene_id))
+                .collect();
+            if let Ok(applied) = apply_operations(&fixes.document, &ops, &op_ctx) {
+                fixes.document = applied.document;
+                fixes.ops += ops.len();
+                fixes.kept.push((fix.rule.clone(), fix.item_id.clone()));
+            }
+        }
+    }
+    fixes
+}
+
 pub async fn handle_check(
     svc: &AgentService,
     input: &Value,
@@ -1391,7 +1507,18 @@ pub async fn handle_check(
     let mut applied_data: Option<Value> = None;
     if auto_fix {
         let scene_ids: Vec<String> = reports.iter().map(|r| r.scene_id.clone()).collect();
-        let trial = trial_fixes(&doc, &scene_ids, options.sample_fps, &fonts, &facts, &[]);
+        // The missing_glyphs fix (a range in a font that has the characters) is worked out first
+        // so it can be applied.
+        explain_missing_glyphs(svc, &mut reports, &doc, &mut fonts, &codes).await;
+        let glyphs = glyph_fixes(&reports, &doc);
+        let trial = trial_fixes(
+            &glyphs.document,
+            &scene_ids,
+            options.sample_fps,
+            &fonts,
+            &facts,
+            &[],
+        );
         let scene_of = scene_ids.first().cloned().unwrap_or_default();
         let name_of = |id: Option<&str>| match id {
             Some(kino_anim::BACKGROUND_OWNER_ID) => {
@@ -1401,13 +1528,14 @@ pub async fn handle_check(
             None => ref_name(&scene_of, &codes),
         };
         let mut dropped = dropped_lines(&trial.dropped, name_of);
-        fixed = trial
+        fixed = glyphs
             .kept
             .iter()
+            .chain(&trial.kept)
             .map(|(rule, id)| format!("{rule} {}", name_of(id.as_deref())))
             .collect();
         let mut fixed_doc = trial.document;
-        let mut fix_ops = trial.kept_ops;
+        let mut fix_ops = glyphs.ops + trial.kept_ops;
         // The mix's limiter places (the "mix:" line): each place's xN on the layers playing there,
         // over its span (peak_trims). Layers another fix of this check changes wait for the next
         // one; rules limits it too (only without rules or with "mix" among them).
@@ -1549,6 +1677,8 @@ pub async fn handle_check(
         }
         applied_data = Some(data);
     }
+    // Each missing_glyphs warning names the fonts that have its characters, and its fix.
+    explain_missing_glyphs(svc, &mut reports, &doc, &mut fonts, &codes).await;
 
     let total_errors: usize = reports.iter().map(|r| r.counts.error).sum();
     let total_warns: usize = reports.iter().map(|r| r.counts.warn).sum();

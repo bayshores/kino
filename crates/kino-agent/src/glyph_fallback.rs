@@ -146,7 +146,7 @@ fn utf16_len(text: &str) -> usize {
 }
 
 /// The face a text layer asks for, as the renderer resolves it.
-fn spec_of(layer: &Layer) -> FontSpec {
+pub(crate) fn spec_of(layer: &Layer) -> FontSpec {
     let weight = if layer.font_weight > 0.0 && layer.font_weight.is_finite() {
         layer.font_weight
     } else {

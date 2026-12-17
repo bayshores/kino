@@ -689,6 +689,283 @@ pub(crate) async fn missing_characters_help(
     }
 }
 
+/// `fontsLibraryText` for a search of one character: library {topic:"fonts", search:"∞"} names
+/// up to 5 fonts that really draw it (glyphs checked), each with its fontSource.
+pub(crate) async fn one_character_fonts(
+    svc: &crate::AgentService,
+    term: &str,
+) -> crate::ToolResponse {
+    let characters = vec![term.to_string()];
+    let mut fonts = FontRegistry::with_bundled();
+    let (found, catalog_error) =
+        fonts_with_characters(svc, &characters, &mut fonts, None, (400.0, "normal"), 5).await;
+    let listed: Vec<Value> = found
+        .iter()
+        .map(|font| {
+            json!({ "family": font.family, "weight": font.weight,
+            "style": font.style, "fontSource": font.font_source })
+        })
+        .collect();
+    let text = if found.is_empty() {
+        nothing_found(&characters, catalog_error.as_deref())
+    } else {
+        let term = quoted(&characters);
+        format!(
+            "fonts with {term} (glyphs checked): {}\nTo draw only {term} in one, give it a textStyleRanges range {{start, end, style:{{fontFamily, fontWeight, fontSource}}}} with update_layer; check's missing_glyphs fix is that op.",
+            found
+                .iter()
+                .map(|font| format!("{} {}", font_label(font), font.font_source))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    crate::ToolResponse::ok(json!({ "topic": "fonts", "fonts": listed }), text)
+}
+
+/// check's render check for characters no face here draws (checks.mjs `checkDocument`).
+pub(crate) const GLYPHS_RULE: &str = "missing_glyphs";
+/// Its fix until fonts that have the characters are looked up.
+pub(crate) const GLYPHS_FIX: &str =
+    "Choose a font that has these characters (set_font), or change the text.";
+
+/// The texts a text layer draws (`variants`): its own text with its ranges, and without ranges
+/// each enabled change-text animation's other text and a counter's digits.
+fn variants(layer: &Layer) -> Vec<(String, bool)> {
+    fn walk(value: &Value, own: &str, out: &mut Vec<(String, bool)>) {
+        match value {
+            Value::Object(map) => {
+                let enabled = map.get("enabled") != Some(&json!(false));
+                let text = match map.get("kind").and_then(Value::as_str) {
+                    Some("change-text") if enabled => map
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .filter(|text| *text != own),
+                    Some("counter") if enabled => Some("0123456789-., "),
+                    _ => None,
+                };
+                if let Some(text) = text
+                    && !out.iter().any(|(t, ranged)| t == text && !ranged)
+                {
+                    out.push((text.to_string(), false));
+                }
+                map.values().for_each(|v| walk(v, own, out));
+            }
+            Value::Array(list) => list.iter().for_each(|v| walk(v, own, out)),
+            _ => {}
+        }
+    }
+    let mut out = vec![(layer.text.clone(), true)];
+    if !layer.animations.is_empty()
+        && let Ok(animations) = serde_json::to_value(&layer.animations)
+    {
+        walk(&animations, &layer.text, &mut out);
+    }
+    out
+}
+
+/// `layerGlyphProblems`: the graphemes of a text layer's texts that no face here draws (each
+/// once per family that lacks it), read from the faces already in `fonts` (nothing is fetched).
+pub(crate) fn layer_glyph_problems(layer: &Layer, fonts: &FontRegistry) -> Vec<String> {
+    if layer.layer_type != kino_schema::LayerType::Text {
+        return Vec::new();
+    }
+    let base = crate::glyph_fallback::spec_of(layer);
+    let ranges: Vec<_> = layer.text_style_ranges.iter().flatten().collect();
+    let mut problems: Vec<(String, String)> = Vec::new();
+    for (text, ranged) in variants(layer) {
+        let length = kino_text::utf16_len(&text);
+        let mut bounds = vec![0, length];
+        if ranged {
+            bounds.extend(
+                ranges
+                    .iter()
+                    .flat_map(|r| [r.start.min(length), r.end.min(length)]),
+            );
+        }
+        bounds.sort_unstable();
+        bounds.dedup();
+        for pair in bounds.windows(2) {
+            let (start, end) = (pair[0], pair[1]);
+            let mut spec = base.clone();
+            if let Some(range) = ranges
+                .iter()
+                .filter(|_| ranged)
+                .find(|r| r.start <= start && r.end >= end)
+            {
+                let style = &range.style;
+                if let Some(family) = &style.font_family {
+                    spec.family.clone_from(family);
+                }
+                if let Some(source) = &style.font_source {
+                    spec.source = (!source.is_empty()).then(|| source.clone());
+                }
+                if let Some(weight) = style.font_weight.filter(|w| w.is_finite() && *w > 0.0) {
+                    spec.weight = weight;
+                }
+                if let Some(slant) = style.font_style {
+                    spec.style = if slant == kino_schema::FontStyle::Italic {
+                        FontStyle::Italic
+                    } else {
+                        FontStyle::Normal
+                    };
+                }
+            }
+            let piece = &text[kino_text::utf16_to_utf8_offset_lossy(&text, start)
+                ..kino_text::utf16_to_utf8_offset_lossy(&text, end)];
+            let piece = match layer.text_case {
+                kino_schema::TextCase::Upper => piece.to_uppercase(),
+                kino_schema::TextCase::Lower => piece.to_lowercase(),
+                kino_schema::TextCase::Normal => piece.to_string(),
+            };
+            // A face that is not here is the missing_font warning's.
+            let Ok(runs) = fonts.text_runs(&piece, &spec) else {
+                continue;
+            };
+            for run in runs.iter().filter(|run| run.face.missing_glyph) {
+                let family = run.face.missing_for.clone().unwrap_or_default();
+                for part in kino_text::grapheme_spans(&run.text) {
+                    let blank = part.text.trim().is_empty()
+                        || part.text.chars().all(crate::fontsource::ignorable);
+                    let key = (family.clone(), part.text);
+                    if !blank && !problems.contains(&key) {
+                        problems.push(key);
+                    }
+                }
+            }
+        }
+    }
+    problems.into_iter().map(|(_, text)| text).collect()
+}
+
+/// The missing_glyphs warnings of one scene's text layers, put before the quality findings as
+/// the original's `mergeFindings` does (a waiver `{code, target}` silences one; `codes` limits
+/// the check to some rules). Kept with the report, so a check of the same revision costs nothing.
+pub(crate) fn add_glyph_findings(
+    report: &mut kino_quality::CheckReport,
+    doc: &kino_schema::Document,
+    scene: &kino_schema::Scene,
+    fonts: &FontRegistry,
+    (codes, real): (Option<&[String]>, bool),
+) {
+    if codes.is_some_and(|codes| !codes.iter().any(|code| code == GLYPHS_RULE)) {
+        return;
+    }
+    let mut findings = Vec::new();
+    let mut fixes = Vec::new();
+    for layer in &scene.layers {
+        let glyphs = layer_glyph_problems(layer, fonts);
+        if glyphs.is_empty() {
+            continue;
+        }
+        let shown: Vec<String> = glyphs.iter().take(5).cloned().collect();
+        let mut finding = kino_quality::Finding::new(
+            GLYPHS_RULE,
+            kino_quality::Severity::Warn,
+            format!(
+                "{} has characters its font lacks ({}); they render as boxes.",
+                layer.id,
+                quoted(&shown)
+            ),
+        )
+        .with_item(layer.id.clone())
+        .with_fix(kino_quality::FixSpec::Hint {
+            text: GLYPHS_FIX.to_string(),
+            call: None,
+        });
+        let waiver = doc.check_waivers.iter().flatten().find(|w| {
+            w.code == GLYPHS_RULE
+                && (w.target == "*" || w.target == layer.id || w.target == scene.id)
+        });
+        if let Some(waiver) = waiver {
+            finding.waived = true;
+            finding.waiver_reason = Some(waiver.reason.clone());
+            report.counts.waived += 1;
+            report.waived.push(finding);
+            continue;
+        }
+        report.counts.warn += 1;
+        report.final_render_blocked |= kino_quality::blocks_final(&finding, real);
+        fixes.push(kino_quality::AutoFixSuggestion {
+            rule: GLYPHS_RULE.to_string(),
+            item_id: Some(layer.id.clone()),
+            auto: false,
+            ops: Vec::new(),
+            hint: Some(GLYPHS_FIX.to_string()),
+        });
+        findings.push(finding);
+    }
+    if findings.is_empty() {
+        return;
+    }
+    report.top_findings.splice(0..0, findings.iter().cloned());
+    report.top_findings.truncate(10);
+    report.findings.splice(0..0, findings);
+    report.auto_fixes.splice(0..0, fixes);
+}
+
+/// What `missingGlyphsHelp` adds to a missing_glyphs warning: the fonts that have the characters
+/// (glyphs checked), and its fix: the update_layer op that draws just those characters in the
+/// first of them, or the words that say what to do instead.
+pub(crate) struct GlyphHelp {
+    pub message: String,
+    pub fix: Result<Value, String>,
+}
+
+/// `missingGlyphsHelp` for one layer and the characters it lacks.
+pub(crate) async fn missing_glyphs_help(
+    svc: &crate::AgentService,
+    layer: &Layer,
+    characters: &[String],
+    fonts: &mut FontRegistry,
+) -> GlyphHelp {
+    let weight = if layer.font_weight > 0.0 && layer.font_weight.is_finite() {
+        layer.font_weight
+    } else {
+        400.0
+    };
+    let style = if layer.font_style == kino_schema::FontStyle::Italic {
+        "italic"
+    } else {
+        "normal"
+    };
+    let (found, catalog_error) = fonts_with_characters(
+        svc,
+        characters,
+        fonts,
+        Some(&layer.font_family),
+        (weight, style),
+        LIMIT,
+    )
+    .await;
+    let Some(first) = found.first() else {
+        return GlyphHelp {
+            message: String::new(),
+            fix: Err(nothing_found(characters, catalog_error.as_deref())),
+        };
+    };
+    let message = format!(
+        "{} {} them (glyphs checked)",
+        found.iter().map(with_source).collect::<Vec<_>>().join(", "),
+        if found.len() == 1 { "has" } else { "have" }
+    );
+    let Some(ranges) =
+        with_characters_in_font(&layer.text, ranges_of(layer), characters, first, style)
+    else {
+        return GlyphHelp {
+            message: format!("{message}."),
+            fix: Err(NOT_IN_TEXT.to_string()),
+        };
+    };
+    GlyphHelp {
+        message: format!(
+            "{message}; the fix draws only those characters in {}.",
+            font_label(first)
+        ),
+        fix: Ok(json!({ "op": "update_layer", "layerId": layer.id,
+            "properties": { "textStyleRanges": ranges_value(ranges) } })),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -698,6 +975,25 @@ mod tests {
         layer.text = text.to_string();
         layer.text_style_ranges = serde_json::from_value(ranges).expect("ranges");
         layer
+    }
+
+    #[test]
+    fn glyph_problems_read_the_texts_a_layer_draws_as_the_original() {
+        // layerGlyphProblems: the layer's own text, then an enabled change-text animation's other
+        // text; a disabled one and blank characters are not looked at.
+        let mut title = layer("A \u{e000}", json!([]));
+        title.animations = serde_json::from_value(json!([
+            { "id": "a1", "name": "a1", "kind": "change-text", "text": "B\u{e001}", "start": 0,
+              "duration": 1 },
+            { "id": "a2", "name": "a2", "kind": "change-text", "text": "\u{e002}", "start": 0,
+              "duration": 1, "enabled": false }
+        ]))
+        .expect("animations");
+        let fonts = FontRegistry::with_bundled();
+        assert_eq!(
+            layer_glyph_problems(&title, &fonts),
+            vec!["\u{e000}".to_string(), "\u{e001}".to_string()]
+        );
     }
 
     #[test]

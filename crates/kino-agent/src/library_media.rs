@@ -233,8 +233,138 @@ fn shots_line(record: &MediaRecord) -> String {
     )
 }
 
+/// One shot search at a time, so library media never runs two FFmpeg jobs at once (the
+/// original's createShotFinder shares one run per file).
+static SHOT_JOB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// The start of the error a video too long to search gives (shot-detection.mjs TOO_LONG).
+const TOO_LONG: &str = "too long to look for shots in";
+
+/// What kino keeps of a failed search (firstErrorLine): the first line, 200 characters at most.
+fn first_error_line(error: &str) -> String {
+    error
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(200)
+        .collect()
+}
+
+/// Why a video has no shots (shotsErrorReason).
+fn shots_error_reason(line: &str) -> String {
+    if line.starts_with(TOO_LONG) {
+        line.to_string()
+    } else {
+        format!("FFmpeg could not read its frames: {line}")
+    }
+}
+
+/// Shots found with held frames by the current finder (SHOTS_VERSION) stay the answer.
+fn current(record: &MediaRecord) -> bool {
+    let held = record
+        .extra
+        .get("holds")
+        .is_some_and(|holds| !holds.is_null() && *holds != Value::Bool(false));
+    let version = record
+        .extra
+        .get("shotsFound")
+        .and_then(|found| found.get("version"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    held && version >= u64::from(kino_render_gpu::shot_detect::SHOTS_VERSION)
+}
+
+/// Background work must not compete with the preview or an export for the fast cores.
+fn lower_thread_priority() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: changes the scheduling class of the calling thread only.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
+/// `fileShots` (shot-detection.mjs forSource) for a video of the library: the shots kept with its
+/// record, or, for a video imported before kino found shots (or by an older finder), the shots
+/// found now and kept in its record, so this runs once a file. A failure is kept too
+/// (`shotsError`), so later calls do not run FFmpeg on that file again. Err: why there are none.
+async fn file_shots(svc: &AgentService, record: &MediaRecord) -> Result<Value, String> {
+    let known = record.extra.get("shots").filter(|s| s.is_array()).cloned();
+    let failed = record
+        .extra
+        .get("shotsError")
+        .and_then(Value::as_str)
+        .filter(|line| !line.is_empty());
+    if let Some(shots) = &known
+        && (current(record) || failed.is_some())
+    {
+        return Ok(shots.clone());
+    }
+    if let Some(line) = failed {
+        return Err(shots_error_reason(line));
+    }
+    let _job = SHOT_JOB.lock().await;
+    // Another call may have found them while this one waited.
+    if let Ok(Some(now)) = svc.media().read_record(&record.id)
+        && current(&now)
+        && let Some(shots) = now.extra.get("shots").filter(|s| s.is_array())
+    {
+        return Ok(shots.clone());
+    }
+    let path = svc.media().media_path(&record.id);
+    let duration = record.extra.get("duration").and_then(Value::as_f64);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("kino-shots".into())
+        .spawn(move || {
+            lower_thread_priority();
+            let options = kino_render_gpu::shot_detect::ShotDetectionOptions {
+                duration,
+                ..Default::default()
+            };
+            let found = kino_render_gpu::shot_detect::find_shots_ffmpeg(
+                &kino_render_gpu::FfmpegPipeConfig::default(),
+                &path,
+                options,
+            );
+            let _ = tx.send(found.map_err(|error| error.to_string()));
+        })
+        .map_err(|error| error.to_string())?;
+    let found = rx.await.map_err(|error| error.to_string())?;
+    let (fields, answer) = match found {
+        Ok(found) => {
+            let mut holds = json!(found.holds);
+            holds["fps"] = json!(found.fps);
+            let shots = json!(found.shots);
+            let fields = vec![
+                ("shots", shots.clone()),
+                ("holds", holds),
+                ("shotsFound", json!(found.found)),
+            ];
+            (fields, Ok(shots))
+        }
+        Err(error) => {
+            let line = first_error_line(&error);
+            let answer = known.ok_or_else(|| shots_error_reason(&line));
+            (vec![("shotsError", json!(line))], answer)
+        }
+    };
+    // Not kept (a record that cannot be written): this answer still says them, the next call
+    // looks again.
+    let _ = svc
+        .media()
+        .update_record(&record.id, |now| {
+            let mut next = now.clone();
+            for (key, value) in fields {
+                next.extra.insert(key.to_string(), value);
+            }
+            Some(next)
+        })
+        .await;
+    answer
+}
+
 /// `library {topic:"media", search?, page?}`.
-pub(crate) fn topic_media(
+pub(crate) async fn topic_media(
     svc: &AgentService,
     input: &Value,
     search: &str,
@@ -264,8 +394,19 @@ pub(crate) fn topic_media(
         &found[((page - 1) * PAGE_SIZE).min(found.len())..(page * PAGE_SIZE).min(found.len())];
     let left = found.len().saturating_sub(page * PAGE_SIZE);
     let mut lines: Vec<String> = shown.iter().map(|record| media_line(record)).collect();
+    // One video: all of its shots (found now when it was imported before kino found shots).
     if shown.len() == 1 && is_video(shown[0]) {
-        lines.push(shots_line(shown[0]));
+        let mut seen = shown[0].clone();
+        match file_shots(svc, shown[0]).await {
+            Ok(shots) => {
+                seen.extra.insert("shots".into(), shots);
+            }
+            Err(reason) => {
+                seen.extra.remove("shots");
+                seen.extra.insert("shotsError".into(), json!(reason));
+            }
+        }
+        lines.push(shots_line(&seen));
     } else if !search.is_empty() && shown.iter().filter(|r| is_video(r)).count() > 1 {
         lines.push("search a video's id (after /api/media/) to list all its shots".to_string());
     }
