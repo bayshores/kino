@@ -218,7 +218,7 @@ pub async fn handle_library(
             crate::font_like::fonts_like(svc, input, caller).await
         }
         "fonts" => topic_fonts(svc, search),
-        "media" => topic_media(svc, search),
+        "media" => crate::library_media::topic_media(svc, input, search),
         "pieces" => topic_pieces(svc, search),
         "templates" => topic_templates(svc, caller, search).await,
         "formats" => topic_formats(name, search),
@@ -254,7 +254,9 @@ pub async fn handle_library(
         "rules" => topic_rules(input, name, search),
         "inspire" => handle_inspire(svc, caller, input, search).await,
         "footage" if crate::footage_finder::handles(input) => {
-            crate::footage_finder::handle(svc, input, caller).await
+            let mut answer = crate::footage_finder::handle(svc, input, caller).await?;
+            crate::ref_said::add_to_scan(svc, input, caller, &mut answer).await;
+            Ok(answer)
         }
         "footage" => handle_footage_search(svc, input, search).await,
         other => {
@@ -629,40 +631,6 @@ fn topic_fonts(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentEr
     Ok(ToolResponse::ok(
         json!({ "topic": "fonts", "fonts": items }),
         format!("{} built-in font family match(es).", items.len()),
-    ))
-}
-
-fn topic_media(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentError> {
-    let q = search.to_ascii_lowercase();
-    let records = svc.media().read_all_records()?;
-    let items: Vec<Value> = records
-        .iter()
-        .filter(|r| {
-            q.is_empty()
-                || r.id.to_ascii_lowercase().contains(&q)
-                || r.name
-                    .as_deref()
-                    .is_some_and(|n| n.to_ascii_lowercase().contains(&q))
-                || r.mime
-                    .as_deref()
-                    .is_some_and(|m| m.to_ascii_lowercase().contains(&q))
-        })
-        .take(60)
-        .map(|r| {
-            let probe = r.name.as_deref().or(r.mime.as_deref()).unwrap_or(&r.id);
-            json!({
-                "id": r.id,
-                "name": r.name,
-                "kind": describe_media_kind(probe),
-                "mime": r.mime,
-                "size": r.size,
-                "src": r.src,
-            })
-        })
-        .collect();
-    Ok(ToolResponse::ok(
-        json!({ "topic": "media", "media": items, "total": records.len() }),
-        format!("{} media item(s) in workspace library.", items.len()),
     ))
 }
 

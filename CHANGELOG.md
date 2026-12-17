@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native `library {topic:"media"}` finds files by part of their name, 30 a page, with a video's shots; a scan of a video without captions offers a line the project's references say as a ready `said:` call; look versus says what is on the reference's screen at each labeled row; measured mixes are kept on disk (128 files, 32 MiB, least recently used deleted first) so a restarted app does not hear them again.
 - The native footage finder listens to a found video with no captions when `said` asks for words (whisper on this computer, kept per video), hears imported clips the captions miss, matches said words with accents folded, and fetches the multilingual whisper model once when a clip speaks another language.
 - The native app finds installed fonts that look like the lettering in a picture (`library {topic:"fonts", like}`), its role_font_drift size check follows the original (body text, guessed bible sizes as information, its wording), and board page 1 says what the scanned footage holds for a face and the place.
 - The native footage finder narrows a scan with `filter` and `sort`, filters every saved scan with `scan:"all"`, says how many shots the video's song needs and lists that many picks, and answers a repeated search from the day's kept results without asking YouTube again.

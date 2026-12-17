@@ -1398,6 +1398,63 @@ struct Row {
     role: &'static str,
     at: f64,
     theirs: Option<(String, f64, String)>,
+    /// What the agent saw on their screen there (`seen`).
+    seen: Option<String>,
+}
+
+/// A label this close to a reference moment (s) describes it (the original's SEEN_NEAR).
+const SEEN_NEAR: f64 = 1.0;
+/// The most characters of a label's words a versus row prints (SEEN_WORDS).
+const SEEN_WORDS: usize = 40;
+
+/// What the reference shows on screen near `at`, from its saved labels: `type, overlay "WORDS"`,
+/// or `None` without a label within a second (the original's seenAt in versus.mjs).
+fn seen_at(labels: &[SeenLabel], at: f64) -> Option<String> {
+    if !at.is_finite() {
+        return None;
+    }
+    let mut best: Option<&SeenLabel> = None;
+    for entry in labels {
+        if !entry.at.is_finite() || (entry.at - at).abs() > SEEN_NEAR {
+            continue;
+        }
+        if best.is_none_or(|b| (entry.at - at).abs() < (b.at - at).abs()) {
+            best = Some(entry);
+        }
+    }
+    let best = best?;
+    let kinds: Vec<&str> = best
+        .kinds
+        .iter()
+        .filter(|kind| !kind.is_empty())
+        .map(|kind| {
+            if kind == "plain" {
+                "plain footage"
+            } else {
+                kind.as_str()
+            }
+        })
+        .collect();
+    let words = best
+        .words
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('"', "'");
+    let said = if words.is_empty() {
+        String::new()
+    } else if words.chars().count() > SEEN_WORDS {
+        let cut: String = words.chars().take(SEEN_WORDS - 3).collect();
+        format!("\"{cut}...\"")
+    } else {
+        format!("\"{words}\"")
+    };
+    let line = [kinds.join(", "), said]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!line.is_empty()).then_some(line)
 }
 
 /// `look {mode:"versus"}`: rows of yours (left) beside a saved reference's frame (right) at the
@@ -1450,11 +1507,15 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
                     .expect("strips_ready has strips");
                 (record.id.clone(), strip.at, strip.file.clone())
             });
+            let seen = theirs.as_ref().and_then(|(id, ref_at, _)| {
+                seen_at(saved.seen.get(id).map_or(&[][..], Vec::as_slice), *ref_at)
+            });
             Row {
                 n: i + 1,
                 role,
                 at,
                 theirs,
+                seen,
             }
         })
         .collect();
@@ -1474,8 +1535,17 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
                 _ => "",
             };
             // The picture's font has no "@": its labels say "at".
+            // With a label there, its first kind (the original's `pair.seen` cut at `"` and `,`).
+            let kind = row
+                .seen
+                .as_deref()
+                .map(|seen| {
+                    let first = seen.split(" \"").next().unwrap_or_default();
+                    format!(" {}", first.split(',').next().unwrap_or_default())
+                })
+                .unwrap_or_default();
             let theirs = match &row.theirs {
-                Some((id, ref_at, _)) => format!("{} {} at {ref_at}s", row.n, name(id)),
+                Some((id, ref_at, _)) => format!("{} {} at {ref_at}s{kind}", row.n, name(id)),
                 None => format!("{} no reference still", row.n),
             };
             (
@@ -1538,6 +1608,9 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
             }
             None => format!("row {} @{}s: no saved reference still.", row.n, row.at),
         });
+        if let (Some(seen), Some((_, ref_at, _))) = (&row.seen, &row.theirs) {
+            lines.push(format!("  theirs on screen @{ref_at}s: {seen}"));
+        }
     }
     if pool.is_empty() {
         let first = records.first().and_then(|(_, r)| r.as_ref());
@@ -1553,6 +1626,9 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
             if let Some((id, ref_at, _)) = &row.theirs {
                 one["ref"] = json!(id);
                 one["refAt"] = json!(ref_at);
+            }
+            if let Some(seen) = &row.seen {
+                one["seen"] = json!(seen);
             }
             one
         })

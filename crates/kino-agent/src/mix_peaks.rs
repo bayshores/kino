@@ -4,10 +4,9 @@
 //!
 //! The mix is heard as export hears it with the limiter off, every 0.1 s (`analyze_loudness`):
 //! each window's true peak and momentary loudness. Kept by what is heard (the sound layers, the
-//! scene's length and each file's size and modified time): the newest 32 in memory.
+//! scene's length and each file's size and modified time): the newest 32 in memory, and on disk
+//! (`mix_store`) so a restarted app reads them back.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -24,6 +23,7 @@ use kino_schema::{Document, Layer, LayerType, Scene};
 use kino_store::MediaLibrary;
 use kino_store::media::parse_media_source;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::AgentService;
 use crate::sound_map::only;
@@ -305,33 +305,47 @@ fn played_windows(
     })
 }
 
-/// What a mix's measure is kept by: the scene's length, its sound layers as they are, and each
+/// What a mix's measure is kept by, the same in every run (the store on disk reads it): the
+/// store's version, the parts measured, the scene's length, its sound layers as they are, and each
 /// file's size and modified time.
-fn key_of(library: &MediaLibrary, scene: &Scene, per_layer: bool) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    per_layer.hash(&mut hasher);
-    scene.duration.to_bits().hash(&mut hasher);
+fn key_of(library: &MediaLibrary, scene: &Scene, per_layer: bool, song: bool) -> String {
+    let mut hash = Sha256::new();
+    hash.update(
+        format!(
+            "{} {per_layer} {song} {}\n",
+            crate::mix_store::MIX_MEASURE_VERSION,
+            scene.duration.to_bits()
+        )
+        .as_bytes(),
+    );
     for layer in scene.layers.iter().filter(|l| is_sound(l)) {
-        serde_json::to_string(layer)
-            .unwrap_or_default()
-            .hash(&mut hasher);
+        hash.update(serde_json::to_string(layer).unwrap_or_default().as_bytes());
         if let Some(src) = parse_media_source(&layer.src) {
             let path = library.media_path(&src.id);
-            file_stamp(&path).hash(&mut hasher);
+            hash.update(file_stamp(&path).as_bytes());
         }
+        hash.update(b"\n");
     }
-    hasher.finish()
+    format!("{:x}", hash.finalize())
 }
 
-fn file_stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.len(), meta.modified().ok()?))
+/// ` <bytes> <modified ns>`, or ` none` for a missing file.
+fn file_stamp(path: &Path) -> String {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return " none".into();
+    };
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    format!(" {} {modified}", meta.len())
 }
 
-static MEASURED: Mutex<Vec<(u64, Arc<MixPeaks>)>> = Mutex::new(Vec::new());
+static MEASURED: Mutex<Vec<(String, Arc<MixPeaks>)>> = Mutex::new(Vec::new());
 
-/// The scene's mix peaks (`mixPeaksOf`), kept by what is heard; `None` when nothing is heard or a
-/// sound cannot be read.
+/// The scene's mix peaks (`mixPeaksOf`), kept by what is heard (the newest 32 in memory, 128 on
+/// disk in `mix_store`); `None` when nothing is heard or a sound cannot be read.
 pub(crate) async fn mix_peaks_of(
     svc: &AgentService,
     scene: &Scene,
@@ -352,7 +366,7 @@ pub(crate) async fn mix_peaks_of(
                     .any(|suffix| Path::new(&format!("{file}{suffix}")).is_file())
             })
     });
-    let key = key_of(&library, scene, per_layer) ^ u64::from(song);
+    let key = key_of(&library, scene, per_layer, song);
     if let Some(kept) = MEASURED
         .lock()
         .ok()
@@ -361,10 +375,18 @@ pub(crate) async fn mix_peaks_of(
         return Some(kept);
     }
     let owned = scene.clone();
-    let measured =
-        tokio::task::spawn_blocking(move || measure_mix(&library, &owned, per_layer, song))
-            .await
-            .ok()??;
+    let dir = crate::mix_store::store_dir(&svc.config().data_dir);
+    let stored = key.clone();
+    let measured = tokio::task::spawn_blocking(move || {
+        if let Some(kept) = crate::mix_store::get(&dir, &stored) {
+            return Some(kept);
+        }
+        let measured = measure_mix(&library, &owned, per_layer, song)?;
+        let _ = crate::mix_store::set(&dir, &stored, &measured);
+        Some(measured)
+    })
+    .await
+    .ok()??;
     let measured = Arc::new(measured);
     if let Ok(mut kept) = MEASURED.lock() {
         kept.retain(|(k, _)| *k != key);

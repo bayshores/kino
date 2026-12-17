@@ -65,6 +65,7 @@ mod inspire_verbs;
 pub mod kit_ops;
 pub mod layout_ops;
 pub mod library;
+mod library_media;
 pub mod line_art;
 mod line_peak;
 mod lines_heard;
@@ -78,6 +79,7 @@ pub mod manage_files;
 pub mod media_import;
 mod mix_peaks;
 mod mix_readout;
+mod mix_store;
 pub mod model_files;
 mod motion_trace;
 mod move_cutout;
@@ -98,6 +100,7 @@ pub mod recorder;
 mod ref_fetch;
 mod ref_heard;
 mod ref_replay;
+mod ref_said;
 mod ref_text;
 pub mod references;
 pub mod refs;
@@ -3387,6 +3390,31 @@ mod tests {
         .expect("import");
         let name = imported.data["media"]["name"].as_str().expect("name");
         let src = imported.data["media"]["src"].as_str().expect("src");
+        // library media finds a file by part of its name and lists the one video's shots.
+        let media = |search: &str| {
+            Box::pin(svc.call(
+                ToolVerb::Library,
+                json!({ "topic": "media", "search": search }),
+                CallerContext::for_channel("test"),
+            ))
+        };
+        let found = media("TAL").await.expect("media");
+        assert!(
+            found
+                .text
+                .starts_with(&format!("{src} '{name}' video/mp4 160×90 "))
+                && found.text.contains(
+                    "s · 1 shot\nshots: 1 (no cuts found) · crop with look {mode:\"source\", layer}"
+                )
+                && found.data["total"] == 1,
+            "{}",
+            found.text
+        );
+        let none = media("nothing-like-it").await.expect("media");
+        assert_eq!(
+            none.text,
+            "No media matches. project {action:\"import\", file} adds a local file."
+        );
         // The clip's sound is also the music, so the board covers its 5 s; shot 1 keeps 0.5 to
         // 1.5 s of its own sound.
         let shot = json!({ "cue": 0, "dur": 5, "pacing": "free", "media": name,
@@ -7841,6 +7869,22 @@ done
             versus.text
         );
         assert_eq!(versus.data["rows"][0]["ref"], saved.data["id"]);
+        // A row within a second of a labeled moment says what is on their screen there.
+        let labeled_at = labels[0]["at"].as_f64().expect("label at");
+        let rows = versus.data["rows"].as_array().expect("rows");
+        let near = rows
+            .iter()
+            .find(|row| (row["refAt"].as_f64().unwrap_or(f64::NAN) - labeled_at).abs() <= 1.0)
+            .expect("a row near the label");
+        assert_eq!(near["seen"], "overlay \"red frame\"", "{}", versus.text);
+        assert!(
+            versus.text.contains(&format!(
+                "\n  theirs on screen @{}s: overlay \"red frame\"",
+                near["refAt"].as_f64().unwrap_or_default()
+            )),
+            "{}",
+            versus.text
+        );
         // Seen beside the references at this revision: the gate lets the render through.
         assert_eq!(gate("test").await.expect("seen beside them"), "");
         // A briefed video built before any reference was saved: the ones saved afterwards do not
@@ -9171,18 +9215,37 @@ done
                 .to_string(),
             )
             .expect("no captions");
+            // A line a studied reference says follows it, as a ready said: call.
+            let heard: crate::references::RefRecord = serde_json::from_value(json!({
+                "id": "yt:refAAAAAAA1", "title": "Ref", "channel": "Maker",
+                "heard": { "lines": [{ "at": 4.26, "to": 6.0,
+                    "text": "Nobody moves until I say so, right?" }] } }))
+            .expect("record");
+            crate::references::write_record(&ws.dir, &heard).expect("write record");
+            let searches = |ids: Value| {
+                svc.agent_state().update(&pid, move |draft| {
+                    draft.extra.insert(
+                        "refSearches".into(),
+                        json!([{ "n": 1, "query": "q", "kind": "videos", "ids": ids }]),
+                    );
+                })
+            };
+            searches(json!(["yt:refAAAAAAA1"])).await.expect("searches");
             let bare = Box::pin(call(
                 json!({ "topic": "footage", "scan": "F3", "said": "" }),
             ))
             .await;
             assert!(
                 bare.text.ends_with(&format!(
-                    "\nNo captions on this video. {}",
+                    "\nNo captions on this video. {}\nA line your reference yt:refAAAAAAA1 says \
+                     at 4.3 s (a voice or the song): library {{\"topic\":\"footage\",\"scan\":\
+                     \"F3\",\"said\":\"Nobody moves until I say so\"}}",
                     crate::footage_spoken::LISTEN_HINT
                 )),
                 "{}",
                 bare.text
             );
+            searches(json!([])).await.expect("searches");
             // said:"..." listens to the scanned stretch here; a stretch heard before is kept per
             // video (no download, no whisper), and a line in another language matches by its gloss.
             let windows = &saved["windows"];
