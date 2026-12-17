@@ -2,6 +2,7 @@
 //! `inspect`, `look`, `render`, `notes`, `library`, `project`, `history`) over `kino-store` and
 //! the engine/render crates.
 
+pub mod approvals;
 pub mod blocks_bridge;
 pub mod board;
 pub mod brief;
@@ -1085,34 +1086,72 @@ mod tests {
             credits.text
         );
 
-        // Deleting forever needs the project in Trash and confirm:true.
-        let trashed = svc
+        // An agent's archive and delete forever wait for the person; allowing runs the call.
+        let agent = CallerContext::for_channel("mcp");
+        let approve = |id: String| {
+            let svc = &svc;
+            let caller = caller.clone();
+            let pid = pid.clone();
+            async move {
+                svc.call(
+                    ToolVerb::Notes,
+                    json!({ "action": "approve", "project": pid, "id": id }),
+                    caller,
+                )
+                .await
+                .expect("approve")
+            }
+        };
+        let asked = svc
             .call(
                 ToolVerb::Project,
                 json!({ "action": "archive", "id": pid }),
-                caller.clone(),
+                agent.clone(),
             )
             .await
             .expect("archive");
-        assert!(trashed.ok, "{}", trashed.text);
+        assert_eq!(
+            asked.data["status"],
+            json!("awaiting_approval"),
+            "{}",
+            asked.text
+        );
+        assert!(
+            svc.store()
+                .get_project(&pid)
+                .await
+                .expect("get")
+                .is_some_and(|p| p.trashed_at.is_none())
+        );
+        approve(asked.data["id"].as_str().expect("id").to_string()).await;
+        assert!(
+            svc.store()
+                .get_project(&pid)
+                .await
+                .expect("get")
+                .is_some_and(|p| p.trashed_at.is_some())
+        );
         let unconfirmed = svc
             .call(
                 ToolVerb::Project,
                 json!({ "action": "manage", "options": { "resource": "trash", "action": "delete", "id": pid } }),
-                caller.clone(),
+                agent.clone(),
             )
             .await;
         assert!(unconfirmed.is_err_and(|e| e.to_string().contains("confirm:true")));
-        let restored = manage(json!({ "resource": "trash", "action": "restore", "id": pid })).await;
-        assert!(
-            restored.ok
-                && svc
-                    .store()
-                    .get_project(&pid)
-                    .await
-                    .expect("get")
-                    .is_some_and(|p| p.trashed_at.is_none())
+        let forever = json!({ "action": "manage", "options": { "resource": "trash", "action": "delete", "id": pid, "confirm": true } });
+        let asked = svc
+            .call(ToolVerb::Project, forever, agent)
+            .await
+            .expect("delete");
+        assert_eq!(
+            asked.data["status"],
+            json!("awaiting_approval"),
+            "{}",
+            asked.text
         );
+        approve(asked.data["id"].as_str().expect("id").to_string()).await;
+        assert!(svc.store().get_project(&pid).await.expect("get").is_none());
     }
 
     #[tokio::test]

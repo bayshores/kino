@@ -25,10 +25,9 @@ use kino_schema::{
     parse_document_value,
 };
 use kino_store::{
-    Access, AccessRole, ApplyOperationsInput, ApprovalAnswer, ApprovedRunReply, CommentActor,
-    CommentPatch, MediaRecord, NewCommentInput, SavePieceInput, UpdateProjectOptions,
-    comment_inbox_line, comment_key_hash, is_valid_media_id, percent_encode_component,
-    public_comments,
+    Access, AccessRole, ApplyOperationsInput, ApprovalAnswer, CommentActor, CommentPatch,
+    MediaRecord, NewCommentInput, SavePieceInput, UpdateProjectOptions, comment_inbox_line,
+    comment_key_hash, is_valid_media_id, percent_encode_component, public_comments,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -1798,41 +1797,7 @@ async fn answer_approval_inner(
                 via: payload.via,
                 words: payload.words,
             },
-            move |entry| async move {
-                match ToolVerb::from_str(&entry.verb) {
-                    Ok(verb) => {
-                        let mut caller = CallerContext::for_channel("dashboard");
-                        caller.project_id = entry.project_id.clone();
-                        match service
-                            .call(verb, entry.input.unwrap_or_else(|| json!({})), caller)
-                            .await
-                        {
-                            Ok(reply) => ApprovedRunReply {
-                                text: reply.text,
-                                is_error: !reply.ok,
-                                job: reply
-                                    .data
-                                    .get("job")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_string),
-                                share_link: None,
-                            },
-                            Err(err) => ApprovedRunReply {
-                                text: err.to_string(),
-                                is_error: true,
-                                job: None,
-                                share_link: None,
-                            },
-                        }
-                    }
-                    Err(err) => ApprovedRunReply {
-                        text: err.to_string(),
-                        is_error: true,
-                        job: None,
-                        share_link: None,
-                    },
-                }
-            },
+            move |entry| async move { kino_agent::approvals::run_approved(&service, entry).await },
         )
         .await?;
 

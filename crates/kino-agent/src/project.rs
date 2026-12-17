@@ -78,8 +78,7 @@ pub async fn handle_project(
         "settings" => action_settings(svc, input).await,
         "manage" => {
             let project = resolve_project_id(svc, input, caller).ok();
-            let options = input.get("options").cloned().unwrap_or_else(|| json!({}));
-            crate::manage::manage(svc, &options, project).await
+            crate::manage::manage(svc, input, caller, project).await
         }
         other => {
             let suggestion = closest_action(other)
@@ -386,6 +385,32 @@ async fn action_delete(
         .or_else(|| input.get("forever"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    // The person allows it first (approvals.rs), as archive does in the original.
+    let name = svc
+        .store()
+        .get_project_readonly(&project_id)
+        .await?
+        .map(|p| p.document.name.clone())
+        .unwrap_or_default();
+    let summary = if permanent {
+        format!("deleting {project_id} ('{name}') forever")
+    } else {
+        format!("archiving {project_id} ('{name}')")
+    };
+    let asks = vec![crate::approvals::ask("delete-project", summary, None)];
+    if let Some(waiting) = crate::approvals::approval_for(
+        svc,
+        caller,
+        asks,
+        Some(&project_id),
+        crate::types::ToolVerb::Project,
+        input,
+        None,
+    )
+    .await?
+    {
+        return Ok(waiting);
+    }
 
     if permanent {
         let deleted_id = svc.store().delete_project_permanent(&project_id).await?;

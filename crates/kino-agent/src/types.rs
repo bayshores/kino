@@ -122,6 +122,10 @@ pub struct CallerContext {
     pub allow_held: bool,
     pub force_stop: bool,
     pub meter_file: Option<PathBuf>,
+    /// Set only when the person allowed this call in the app (approvals::run_approved); never read
+    /// from the wire.
+    #[serde(skip)]
+    pub approved: Option<crate::approvals::Approved>,
 }
 
 impl Default for CallerContext {
@@ -137,6 +141,7 @@ impl Default for CallerContext {
             allow_held: false,
             force_stop: false,
             meter_file: None,
+            approved: None,
         }
     }
 }

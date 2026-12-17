@@ -10,9 +10,10 @@ use kino_store::{
 use serde_json::{Map, Value, json};
 
 use crate::AgentService;
+use crate::approvals::{approval_for, ask};
 use crate::publish::sources_of;
 use crate::refs::{RefKind, RefResolver, assign_codes};
-use crate::types::{AgentError, ToolResponse};
+use crate::types::{AgentError, CallerContext, ToolResponse, ToolVerb};
 
 /// A field an update may leave alone (None), clear (Some(None)) or set.
 type Clearable = Option<Option<String>>;
@@ -66,9 +67,12 @@ fn answer(data: impl serde::Serialize, words: String) -> Result<ToolResponse, Ag
 /// Runs one workspace action. `project` is the project the call names or the open one.
 pub async fn manage(
     svc: &AgentService,
-    options: &Value,
+    input: &Value,
+    caller: &CallerContext,
     project: Option<String>,
 ) -> Result<ToolResponse, AgentError> {
+    let empty = json!({});
+    let options = input.get("options").unwrap_or(&empty);
     let resource = text(options, "resource").ok_or_else(|| {
         bad(format!(
             "manage needs options:{{resource, action}}; resources: {RESOURCES}."
@@ -136,7 +140,50 @@ pub async fn manage(
             answer(made, words)
         }
         ("folders", "delete") => {
-            let gone = store.delete_folder(&need(options, "id", "delete")?).await?;
+            let id = need(options, "id", "delete")?;
+            let folder = store.list_folders().await?.into_iter().find(|f| f.id == id);
+            let all = store.list_projects().await?;
+            let inside: Vec<_> = all
+                .iter()
+                .filter(|p| p.folder_id.as_deref() == Some(id.as_str()))
+                .collect();
+            if let Some(folder) = folder.filter(|_| !inside.is_empty()) {
+                let mut names: Vec<String> = inside
+                    .iter()
+                    .take(5)
+                    .map(|p| format!("{} ('{}')", p.id, p.name))
+                    .collect();
+                if inside.len() > 5 {
+                    names.push(format!("and {} more", inside.len() - 5));
+                }
+                let summary = format!(
+                    "archiving {} project(s) by deleting folder '{}': {}",
+                    inside.len(),
+                    folder.name,
+                    names.join(", ")
+                );
+                let targets = inside.iter().map(|p| p.id.clone()).collect();
+                // The answer goes to the open project's inbox while it is still there.
+                let shown = project
+                    .clone()
+                    .filter(|open| all.iter().any(|p| &p.id == open))
+                    .or_else(|| inside.first().map(|p| p.id.clone()));
+                let asks = vec![ask("delete-project", summary, Some(targets))];
+                if let Some(waiting) = approval_for(
+                    svc,
+                    caller,
+                    asks,
+                    shown.as_deref(),
+                    ToolVerb::Project,
+                    input,
+                    None,
+                )
+                .await?
+                {
+                    return Ok(waiting);
+                }
+            }
+            let gone = store.delete_folder(&id).await?;
             let words = format!(
                 "Folder {} deleted; {} of its projects moved to Trash.",
                 gone.id,
@@ -179,7 +226,19 @@ pub async fn manage(
                     "Deleting forever cannot be undone: send confirm:true with the id.",
                 ));
             }
+            let asks = vec![ask(
+                "delete-project",
+                format!("deleting {id} forever"),
+                None,
+            )];
+            if let Some(waiting) =
+                approval_for(svc, caller, asks, Some(&id), ToolVerb::Project, input, None).await?
+            {
+                return Ok(waiting);
+            }
             let gone = store.delete_project_forever(&id).await?;
+            let _ = svc.agent_state().remove(&gone).await;
+            svc.current_project().clear_if(&gone)?;
             svc.emit_event(json!({ "type": "lifecycle", "projectId": gone, "state": "deleted" }));
             answer(
                 json!({ "deleted": true, "id": gone }),

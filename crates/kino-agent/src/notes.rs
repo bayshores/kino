@@ -4,10 +4,7 @@
 //! `tries`, `pick`, `judge`, `inbox`, `ack`, and `summary` (plus `reactions` batch intake).
 
 use chrono::Utc;
-use kino_store::{
-    ApprovalAnswer, ApprovedRunReply, CommentActor, MAX_BOARDS, MAX_NOTES, MAX_STOPS,
-    NewCommentInput,
-};
+use kino_store::{ApprovalAnswer, CommentActor, MAX_BOARDS, MAX_NOTES, MAX_STOPS, NewCommentInput};
 use serde_json::{Value, json};
 
 use crate::AgentService;
@@ -589,13 +586,8 @@ async fn action_approval_decision(
         };
         let record = svc
             .dashboard_state()
-            .answer_approval(id, answer, |_| async {
-                ApprovedRunReply {
-                    text: "Approved via notes verb.".to_string(),
-                    is_error: false,
-                    job: None,
-                    share_link: None,
-                }
+            .answer_approval(id, answer, |entry| {
+                crate::approvals::run_approved(svc, entry)
             })
             .await?;
         let event = emit_project_event(
