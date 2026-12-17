@@ -43,7 +43,12 @@ pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) {
     if resolver.layer_name_taken(&name) {
         return;
     }
-    let id = uuid::Uuid::new_v4().to_string();
+    let mut id = format!("{layer}-camera");
+    let mut number = 2;
+    while resolver.exists(crate::refs::RefKind::Layer, &id) {
+        id = format!("{layer}-camera-{number}");
+        number += 1;
+    }
     resolver.declare_layer(id.clone(), scene, name);
     obj.insert("cameraId".into(), json!(id));
 }
