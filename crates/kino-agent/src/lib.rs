@@ -3,6 +3,7 @@
 //! the engine/render crates.
 
 pub mod approvals;
+mod audio_measure;
 pub mod blocks_bridge;
 pub mod board;
 pub mod board_op;
@@ -1297,6 +1298,60 @@ mod tests {
         assert!((bpm - 100.0).abs() < 3.0, "{bpm}");
         assert!(heard.beats.len() >= 8, "{heard:?}");
         assert!(crate::look::hear_media(&svc, "missing.wav").await.is_none());
+
+        // detect_beats through edit measures the sound first and keeps the beats beside the file,
+        // as the original does; sent again, it reads them back instead of measuring again.
+        let pid = create_sample_project(&svc, "Beats").await;
+        let src = format!("/api/media/{id}");
+        let beats = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "add_layer", "layerType": "audio", "name": "Clicks", "properties": { "src": src } },
+                { "op": "detect_beats", "layer": "Clicks" },
+            ] }),
+        ))
+        .await;
+        assert!(beats.ok, "{}", beats.text);
+        let kept = format!("{}.beats", wav.display());
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(&kept).expect("beats kept")).unwrap();
+        assert_eq!(saved["version"], json!(8));
+        assert!(
+            (saved["bpm"].as_f64().expect("bpm") - 100.0).abs() < 3.0,
+            "{saved}"
+        );
+        let receipt = &beats.data["reports"][0]["report"];
+        assert_eq!(
+            (receipt["layer"].clone(), receipt["bpm"].clone()),
+            (json!("Clicks"), saved["bpm"].clone())
+        );
+        let written = std::fs::metadata(&kept).unwrap().modified().unwrap();
+        let again = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "detect_beats", "layer": "Clicks" }] }),
+        ))
+        .await;
+        assert!(again.ok, "{}", again.text);
+        assert_eq!(
+            std::fs::metadata(&kept).unwrap().modified().unwrap(),
+            written
+        );
+        // fit_music gets the beats and the song's shape (kept as `.song`); 8 s is too short to
+        // have sections, so the engine says the song has no drop instead of a missing field.
+        let fit = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "fit_music", "layer": "Clicks" }] }),
+        ))
+        .await;
+        assert!(fit.text.contains("the song has no drop"), "{}", fit.text);
+        let song: Value = serde_json::from_slice(
+            &std::fs::read(format!("{}.song", wav.display())).expect("song kept"),
+        )
+        .unwrap();
+        assert_eq!(
+            (song["version"].clone(), song["vocals"].clone()),
+            (json!(7), json!("none"))
+        );
     }
 
     #[cfg(unix)]

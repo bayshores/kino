@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - In the native app, `outlineGlow` gives text the hollow glowing look.
 - The native app shows macOS notifications when an agent needs you or a render fails.
 - In the native app, `lift_dark` brightens a dark shot with a curve read from its rendered frames, and `deblock_upscaled` smooths the codec blocks of a blown-up clip, as the original does; `match_references` is refused (no measured references yet) except `remove:true`.
+- In the native app, `detect_beats` and `fit_music` measure the song's beats and shape themselves and keep them beside the file, as the original does (before, both were refused for a missing field).
 - In the native app, `retime {snap:"song"}` moves cuts onto the song's saved onsets and beats and the storyboard follows, as the original does; `board {snap:"beats"}` and `borrow_rhythm` are refused for now.
 - In the native app, `match_color` grades footage toward a reference shot and `isolate_voice` splits a layer's voice from its background, as the original does (DPDFNet only when its model is installed).
 - In the native app, `mark_subject` keeps the agent's subject boxes on video layers.

@@ -650,6 +650,30 @@ pub async fn handle_edit(
                 }
             }
         } else {
+            // detect_beats and fit_music measure the layer's sound first, as the document stands.
+            let measured;
+            let op = if crate::audio_measure::needs_measuring(op_type) {
+                match Box::pin(crate::audio_measure::prepare(
+                    svc,
+                    &working_doc,
+                    op,
+                    style_spec,
+                ))
+                .await
+                {
+                    Ok(prepared) => {
+                        measured = prepared;
+                        &measured
+                    }
+                    Err(message) => {
+                        let retry_code =
+                            cache_refused_edit(svc, &project_id, effective_input).await;
+                        return Ok(refusal(&retry_code, "op_failed", number, op_type, &message));
+                    }
+                }
+            } else {
+                op
+            };
             match apply_operations(&working_doc, std::slice::from_ref(op), &op_ctx) {
                 Ok(applied) => {
                     working_doc = applied.document;

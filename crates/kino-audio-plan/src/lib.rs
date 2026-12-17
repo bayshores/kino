@@ -15,6 +15,7 @@ pub mod mix;
 pub mod music;
 pub mod sequence;
 pub mod sfx;
+pub mod song_shape;
 pub mod speech;
 pub mod sync;
 
