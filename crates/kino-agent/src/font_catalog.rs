@@ -567,7 +567,7 @@ pub(crate) fn detail_from_kept(data_dir: &Path, id: &str) -> Option<Detail> {
 type Listing = (Option<SystemTime>, Arc<Vec<KeptFace>>);
 
 /// Every kept face (`cachedEntries`), listed again only when the folder changes.
-fn kept_faces(data_dir: &Path) -> Arc<Vec<KeptFace>> {
+pub(crate) fn kept_faces(data_dir: &Path) -> Arc<Vec<KeptFace>> {
     static LISTED: OnceLock<Mutex<HashMap<PathBuf, Listing>>> = OnceLock::new();
     let dir = faces_dir(data_dir);
     let Ok(meta) = std::fs::metadata(&dir) else {

@@ -3637,6 +3637,7 @@ dependencies = [
  "kino-text",
  "libc",
  "lru",
+ "regex",
  "regex-lite",
  "reqwest",
  "serde",

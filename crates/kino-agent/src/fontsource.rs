@@ -715,6 +715,24 @@ fn write_json(file: &Path, value: &Value) -> Result<(), String> {
 /// kept) the kept faces' families are searched.
 pub(crate) async fn listed_family(data_dir: &Path, name: &str, downloads: bool) -> Option<Value> {
     let key = name.trim().to_lowercase();
+    listed(data_dir, downloads, |f| {
+        f["family"]
+            .as_str()
+            .is_some_and(|n| n.trim().to_lowercase() == key)
+    })
+    .await
+}
+
+/// The Google family with this catalog id (`byId` of `list`), as `listed_family` finds a name.
+pub(crate) async fn listed_by_id(data_dir: &Path, id: &str, downloads: bool) -> Option<Value> {
+    listed(data_dir, downloads, |f| f["id"].as_str() == Some(id)).await
+}
+
+async fn listed(
+    data_dir: &Path,
+    downloads: bool,
+    matches: impl Fn(&Value) -> bool,
+) -> Option<Value> {
     let file = catalog_file(data_dir);
     let mut families: Arc<Vec<Value>> = Arc::default();
     if downloads {
@@ -752,20 +770,9 @@ pub(crate) async fn listed_family(data_dir: &Path, name: &str, downloads: bool) 
     if families.is_empty() {
         return crate::font_catalog::kept_families(data_dir)
             .into_iter()
-            .find(|f| {
-                f["family"]
-                    .as_str()
-                    .is_some_and(|n| n.to_lowercase() == key)
-            });
+            .find(|f| matches(f));
     }
-    families
-        .iter()
-        .find(|f| {
-            f["family"]
-                .as_str()
-                .is_some_and(|n| n.trim().to_lowercase() == key)
-        })
-        .cloned()
+    families.iter().find(|f| matches(f)).cloned()
 }
 
 fn details_file(data_dir: &Path, id: &str, version: &str) -> PathBuf {

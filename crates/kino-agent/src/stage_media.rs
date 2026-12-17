@@ -217,6 +217,7 @@ impl StageMedia {
             .collect();
         if let Some(data_dir) = self.library.media_root().parent() {
             crate::font_catalog::register_kept(fonts, data_dir, &BTreeSet::new(), &catalog);
+            crate::glyph_fallback::register_kept(fonts, data_dir, doc);
         }
         for source in &sources {
             let Some(media) = parse_media_source(source) else {

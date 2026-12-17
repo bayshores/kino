@@ -675,6 +675,19 @@ pub(crate) async fn apply_agent_ops(
             }
         }
     }
+    // Characters no face here draws, in text this edit set, fetch a public fallback face
+    // (`ensureFallbackFonts`). The fonts are read for it only when that text goes past ASCII.
+    let references = crate::glyph_fallback::changed_references(doc, &working_doc);
+    if !references.is_empty()
+        && (font_registry.is_some() || references.iter().any(|(text, _)| !text.is_ascii()))
+    {
+        let fonts = font_registry.get_or_insert_with(|| {
+            let mut fonts = kino_text::FontRegistry::with_bundled();
+            StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
+            fonts
+        });
+        Box::pin(crate::glyph_fallback::ensure(svc, &references, fonts)).await;
+    }
     Ok(AppliedOps {
         document: working_doc,
         engine_ops: engine_ops_applied,

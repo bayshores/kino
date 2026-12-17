@@ -647,7 +647,11 @@ How to read it:
 - **Character fallback and emoji**: Partly verified. Each cluster stays in one font, falling back to
   Noto; a missing character gives `missing_glyphs`. Evidence: `engine/fontFallback.test.js`,
   `backend/font-fallback.test.mjs`, `engine/colorFontTables.test.js`, `tests/color-font.test.mjs`. Gaps:
-  COLR v1, color tables in WOFF/WOFF2; emoji in Lottie passes 33 of 40.
+  COLR v1, color tables in WOFF/WOFF2; emoji in Lottie passes 33 of 40. Native: an edit that sets a
+  text layer's text or face fetches the Noto family for graphemes no face draws (the original's script
+  order, only those graphemes' subsets), and renders draw the kept face (`glyph_fallback.rs`; tests
+  `fallback_families_follow_the_originals_script_order`, `edit_set_font_sets_text_layers_and_notes_the_rest`
+  with stub hosts). Native gaps: text style ranges and bidi-mirrored characters are not looked at.
 - **Fonts**: Verified. The Google Fonts catalog is cached and works offline, downloading only needed
   subsets; `set_font` is refused when a font lacks a character, and a missing font gives
   `missing_font`. Evidence: `backend/font-catalog.test.mjs`, `engine/fontSubsets.test.js`,

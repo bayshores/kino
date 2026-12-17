@@ -43,6 +43,7 @@ mod footage_events;
 mod footage_measure;
 pub mod frame_op;
 mod frame_shot_op;
+mod glyph_fallback;
 mod heard_speech;
 mod heroes;
 pub mod history;
@@ -1597,6 +1598,69 @@ mod tests {
                 refused.text
             );
         }
+
+        // Text no face here draws (Thai in Inter) fetches its Noto family's subsets from the
+        // (stub) hosts at its weight nearest 400, and renders register the kept face.
+        let ws = TempWorkspace::new("glyph-fallback");
+        let thai = "https://cdn.jsdelivr.net/fontsource/fonts/noto-sans-thai@2.0.0";
+        *crate::font_catalog::tests::FONT_HOST.lock().unwrap() = Some(
+            [
+                (
+                    crate::fontsource::CATALOG_URL.to_string(),
+                    serde_json::to_vec(&json!([{ "id": "noto-sans-thai", "family": "Noto Sans Thai", "type": "google",
+                        "subsets": ["latin", "thai"], "weights": [100, 400, 900], "styles": ["normal"],
+                        "defSubset": "latin", "category": "sans-serif", "license": "OFL-1.1" }]))
+                    .unwrap(),
+                ),
+                (
+                    "https://api.fontsource.org/v1/fonts/noto-sans-thai".to_string(),
+                    serde_json::to_vec(&json!({ "id": "noto-sans-thai", "family": "Noto Sans Thai", "type": "google",
+                        "subsets": ["latin", "thai"], "weights": [100, 400, 900], "styles": ["normal"],
+                        "defSubset": "latin", "npmVersion": "2.0.0", "license": { "type": "OFL-1.1", "url": "https://x" },
+                        "variants": { "400": { "normal": { "latin": {}, "thai": {} } } },
+                        "unicodeRange": { "latin": "U+0000-00FF", "thai": "U+0E00-0E7F" } }))
+                    .unwrap(),
+                ),
+                (format!("{thai}/latin-400-normal.ttf"), font.clone()),
+                (format!("{thai}/thai-400-normal.ttf"), other.clone()),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let svc = AgentService::open(ServiceConfig::new(&ws.dir)).expect("open AgentService");
+        let pid = create_sample_project(&svc, "Fallback").await;
+        let sawasdee = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "add_layer", "layerType": "text", "name": "Hello",
+                "properties": { "text": "Hi \u{e2a}\u{e27}\u{e31}\u{e2a}" } }] }),
+        )
+        .await;
+        *crate::font_catalog::tests::FONT_HOST.lock().unwrap() = None;
+        assert!(sawasdee.ok, "{}", sawasdee.text);
+        assert!(
+            ws.dir
+                .join("fonts/faces")
+                .join(format!("{other_sha}.ttf"))
+                .is_file(),
+            "the thai subset is kept"
+        );
+        let doc = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .unwrap()
+            .unwrap()
+            .document;
+        let mut fonts = kino_text::FontRegistry::with_bundled();
+        crate::stage_media::StageMedia::new(svc.media()).register_fonts(&mut fonts, &doc);
+        assert!(
+            fonts
+                .entries()
+                .iter()
+                .any(|e| e.id == "noto-sans-thai/2.0.0/400/normal/thai"),
+            "{:?}",
+            fonts.entries().iter().map(|e| &e.id).collect::<Vec<_>>()
+        );
     }
 
     #[tokio::test]
