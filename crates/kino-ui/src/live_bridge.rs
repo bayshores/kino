@@ -1894,6 +1894,22 @@ async fn handle_ui_command(
             let res = answer_decision_live(service, kind, choice_index, approved, note).await;
             match res {
                 Ok(flash) => {
+                    // An allowed share link from an agent: the app keeps its URL (once, in memory).
+                    for entry in service.dashboard_state().approvals(None) {
+                        if entry.kind == "share-link"
+                            && let Some(link) = service.dashboard_state().take_share_link(&entry.id)
+                            && let Some(grant) = link
+                                .url
+                                .rsplit("/s/")
+                                .next()
+                                .and_then(|token| token.split('.').next())
+                        {
+                            bridge_state
+                                .session_share_urls
+                                .insert(grant.to_string(), link.url.clone());
+                            bridge_state.last_created_share_url = Some(link.url.clone());
+                        }
+                    }
                     bridge_state.mark_storage_dirty();
                     emit_full_sync(service, bridge_state, queue, notify).await;
                     push_event(queue, notify, LiveEvent::StatusFlash(flash));

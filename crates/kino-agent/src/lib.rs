@@ -1102,6 +1102,46 @@ mod tests {
                 .expect("approve")
             }
         };
+        // A share link waits too; once allowed, the app holds its URL and the agent never sees it.
+        std::fs::write(
+            svc.config().data_dir.join("runtime.json"),
+            r#"{"origin":"http://127.0.0.1:4781"}"#,
+        )
+        .expect("runtime");
+        let asked = svc
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "share", "id": pid, "role": "comment" }),
+                agent.clone(),
+            )
+            .await
+            .expect("share");
+        assert_eq!(
+            asked.data["status"],
+            json!("awaiting_approval"),
+            "{}",
+            asked.text
+        );
+        let id = asked.data["id"].as_str().expect("id").to_string();
+        let allowed = approve(id.clone()).await;
+        assert!(!allowed.text.contains("/s/"), "{}", allowed.text);
+        let link = svc
+            .dashboard_state()
+            .take_share_link(&id)
+            .expect("link kept");
+        assert!(
+            link.url.starts_with("http://127.0.0.1:4781/s/"),
+            "{}",
+            link.url
+        );
+        let shares = manage(json!({ "resource": "shares", "action": "list" })).await;
+        let grant = shares.data["shares"][0]["id"]
+            .as_str()
+            .expect("grant")
+            .to_string();
+        assert!(link.url.contains(&grant) && !shares.text.contains(&link.url));
+        manage(json!({ "resource": "shares", "action": "revoke", "id": grant })).await;
+
         let asked = svc
             .call(
                 ToolVerb::Project,

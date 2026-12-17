@@ -10,6 +10,7 @@ use std::str::FromStr;
 
 use kino_store::{
     ApprovalDecision, ApprovalKindSpec, ApprovalRecord, ApprovalRequest, ApprovedRunReply,
+    ShareLinkPayload,
 };
 use serde_json::{Value, json};
 
@@ -174,6 +175,16 @@ pub fn run_approved(
             .await
         {
             Ok(reply) => ApprovedRunReply {
+                // A share link's URL stays in memory for the app (dashboard_state take_share_link).
+                share_link: reply
+                    .data
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .filter(|_| reply.ok)
+                    .map(|url| ShareLinkPayload {
+                        url: url.to_string(),
+                        desktop_url: None,
+                    }),
                 text: reply.text,
                 is_error: !reply.ok,
                 job: reply
@@ -181,7 +192,6 @@ pub fn run_approved(
                     .get("job")
                     .and_then(Value::as_str)
                     .map(str::to_string),
-                share_link: None,
             },
             Err(err) => failed(err.to_string()),
         }

@@ -18,7 +18,7 @@ use crate::types::{AgentError, CallerContext, ToolResponse, ToolVerb};
 /// A field an update may leave alone (None), clear (Some(None)) or set.
 type Clearable = Option<Option<String>>;
 
-const RESOURCES: &str = "projects, folders, trash, comments, easings, effects, media";
+const RESOURCES: &str = "projects, folders, trash, comments, shares, easings, effects, media";
 
 fn bad(message: impl Into<String>) -> AgentError {
     AgentError::InvalidInput(message.into())
@@ -244,6 +244,29 @@ pub async fn manage(
                 json!({ "deleted": true, "id": gone }),
                 format!("{gone} deleted forever."),
             )
+        }
+        ("shares", "list") => {
+            let grants = svc.shares().list(&need_project()?).await?;
+            let words = format!(
+                "{} share links (their secrets stay in the app).",
+                grants.len()
+            );
+            answer(json!({ "shares": grants }), words)
+        }
+        ("shares", "create") => {
+            let mut share = json!({ "action": "share", "id": need_project()?, "role": options.get("role").cloned().unwrap_or(json!("view")) });
+            if let Some(label) = text(options, "label") {
+                share["name"] = json!(label);
+            }
+            crate::project::action_share(svc, &share, caller).await
+        }
+        ("shares", "revoke") => {
+            let gone = svc
+                .shares()
+                .revoke(&need_project()?, &need(options, "id", "revoke")?)
+                .await?;
+            let words = format!("Share link {} revoked.", gone.id);
+            answer(gone, words)
         }
         ("comments", _) => comments(svc, options, &action, &need_project()?).await,
         ("easings", "list") => {

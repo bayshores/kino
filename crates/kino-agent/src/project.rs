@@ -1,6 +1,6 @@
-//! `project` verb handler covering all 10 project actions:
+//! `project` verb handler covering all 11 project actions:
 //! `list`, `new` (alias `create`), `open`, `rename`, `duplicate`, `delete` (alias `archive`),
-//! `export`, `import`, `settings` (including `appearance` and `stageThemeId`) and `manage`
+//! `export`, `import`, `settings` (including `appearance` and `stageThemeId`), `share` and `manage`
 //! (workspace actions, in manage.rs).
 
 use std::fs;
@@ -17,7 +17,7 @@ use crate::AgentService;
 use crate::media_import::{import_for_project, imported_text};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
-const PROJECT_ACTIONS: [&str; 10] = [
+const PROJECT_ACTIONS: [&str; 11] = [
     "list",
     "new",
     "open",
@@ -27,6 +27,7 @@ const PROJECT_ACTIONS: [&str; 10] = [
     "export",
     "import",
     "settings",
+    "share",
     "manage",
 ];
 
@@ -53,7 +54,7 @@ fn resolve_project_id(
     })
 }
 
-/// Dispatch all 10 `project` verb actions against `kino_store`.
+/// Dispatch all 11 `project` verb actions against `kino_store`.
 pub async fn handle_project(
     svc: &AgentService,
     input: &Value,
@@ -76,6 +77,7 @@ pub async fn handle_project(
         "export" => action_export(svc, input, caller).await,
         "import" => action_import(svc, input, caller).await,
         "settings" => action_settings(svc, input).await,
+        "share" => action_share(svc, input, caller).await,
         "manage" => {
             let project = resolve_project_id(svc, input, caller).ok();
             crate::manage::manage(svc, input, caller, project).await
@@ -446,6 +448,93 @@ async fn action_delete(
         )
         .with_events(vec![event]))
     }
+}
+
+/// share {id, role}: a capability link (view, comment or edit) for the person to send. The person
+/// allows it first (approvals.rs); the app keeps the link (service-project.mjs projectShare).
+pub(crate) async fn action_share(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let project_id = resolve_project_id(svc, input, caller)?;
+    let role_name = input.get("role").and_then(Value::as_str).unwrap_or("view");
+    let role = match role_name {
+        "view" => kino_store::AccessRole::View,
+        "comment" => kino_store::AccessRole::Comment,
+        "edit" => kino_store::AccessRole::Edit,
+        _ => {
+            return Err(AgentError::InvalidInput(
+                "role is view, comment or edit.".into(),
+            ));
+        }
+    };
+    if svc
+        .store()
+        .get_project_readonly(&project_id)
+        .await?
+        .is_none()
+    {
+        return Err(AgentError::NotFound(format!(
+            "Project \"{project_id}\" not found."
+        )));
+    }
+    let Some(origin) = server_origin(&svc.config().data_dir) else {
+        return Err(AgentError::InvalidInput(
+            "Share links need the kino app open (its local server makes the link work).".into(),
+        ));
+    };
+    let asks = vec![crate::approvals::ask(
+        "share-link",
+        format!("a {role_name} link to {project_id}"),
+        None,
+    )];
+    if let Some(waiting) = crate::approvals::approval_for(
+        svc,
+        caller,
+        asks,
+        Some(&project_id),
+        crate::types::ToolVerb::Project,
+        input,
+        None,
+    )
+    .await?
+    {
+        return Ok(waiting);
+    }
+    let label: String = input
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("made by an agent")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(100)
+        .collect();
+    let created = svc.shares().create(&project_id, role, &label).await?;
+    let url = format!("{origin}/s/{}", created.token);
+    let can = if role_name == "view" {
+        "watch"
+    } else {
+        role_name
+    };
+    let grant = created.grant.id;
+    Ok(ToolResponse::ok(
+        json!({ "url": url, "role": role_name, "grant": grant }),
+        format!(
+            "{role_name} link to {project_id}: {url} (anyone with it can {can}; revoke it with project {{action:\"manage\", id:\"{project_id}\", options:{{resource:\"shares\", action:\"revoke\", id:\"{grant}\"}}}}, or the person can in the app's share links)"
+        ),
+    ))
+}
+
+/// The kino app's local server origin from its `runtime.json`, when the app is running.
+fn server_origin(data_dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(data_dir.join("runtime.json")).ok()?;
+    let record: Value = serde_json::from_str(&text).ok()?;
+    record
+        .get("origin")
+        .and_then(Value::as_str)
+        .filter(|o| o.starts_with("http://127.0.0.1:") || o.starts_with("https://"))
+        .map(ToString::to_string)
 }
 
 async fn action_export(
