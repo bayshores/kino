@@ -643,7 +643,7 @@ async fn permanent_delete_project_handler(
             "Confirmation does not match the project name.",
         ));
     }
-    let deleted_id = state.service.store().delete_project_forever(&id).await?;
+    let (deleted_id, _) = state.service.delete_project_forever(&id).await?;
     state.ws.project_unavailable(&id, "deleted").await;
     state.sse.publish(
         json!({ "type": "lifecycle", "projectId": id, "state": "deleted" }),

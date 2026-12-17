@@ -236,13 +236,14 @@ pub async fn manage(
             {
                 return Ok(waiting);
             }
-            let gone = store.delete_project_forever(&id).await?;
-            let _ = svc.agent_state().remove(&gone).await;
-            svc.current_project().clear_if(&gone)?;
+            let (gone, freed) = svc.delete_project_forever(&id).await?;
             svc.emit_event(json!({ "type": "lifecycle", "projectId": gone, "state": "deleted" }));
             answer(
-                json!({ "deleted": true, "id": gone }),
-                format!("{gone} deleted forever."),
+                json!({ "deleted": true, "id": gone, "deletedMediaIds": freed }),
+                format!(
+                    "{gone} deleted forever; {} media files no other project uses went with it.",
+                    freed.len()
+                ),
             )
         }
         ("shares", "list") => {

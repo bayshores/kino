@@ -235,6 +235,37 @@ impl AgentService {
         &self.pieces
     }
 
+    /// Deletes a trashed project forever, as the original's `deleteProjectForever` does: revokes
+    /// its share links, forgets its agent state, and deletes the media files and sidecars no other
+    /// project or saved piece still uses. Returns the deleted id and the media ids removed.
+    pub async fn delete_project_forever(
+        &self,
+        id: &str,
+    ) -> Result<(String, Vec<String>), AgentError> {
+        let record = self
+            .store
+            .get_project_readonly(id)
+            .await?
+            .ok_or_else(|| AgentError::NotFound(format!("Project \"{id}\" not found.")))?;
+        let removed = kino_store::media::document_media_ids(&record.document);
+        let mut kept = self.store.project_media_references().await?;
+        kept.retain(|project| project.id != id);
+        kept.extend(self.pieces.media_references().unwrap_or_default());
+        let gone = self.store.delete_project_forever(id).await?;
+        for grant in self.shares.list(&gone).await.unwrap_or_default() {
+            if grant.revoked_at.is_none() {
+                let _ = self.shares.revoke(&gone, &grant.id).await;
+            }
+        }
+        let _ = self.agent_state.remove(&gone).await;
+        self.current_project.clear_if(&gone)?;
+        let released = self
+            .media
+            .release_project_media(&gone, &removed, &kept)
+            .await?;
+        Ok((gone, released.deleted_media_ids))
+    }
+
     /// Run a deterministic data-only scene quality check cached by `(project_id, revision,
     /// scene_id, sample_fps, facts fingerprint)`. At most 64 entries, oldest dropped first.
     pub(crate) fn cached_data_check(
@@ -1272,6 +1303,27 @@ done
                 .expect("approve")
             }
         };
+        // A picture only this project uses goes when it is deleted forever.
+        let png = ws.dir.join("only-here.svg");
+        std::fs::write(
+            &png,
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>"#,
+        )
+        .expect("svg");
+        let only_here =
+            crate::media_import::import_for_project(&svc, &png, None, Some(pid.clone()))
+                .await
+                .expect("import");
+        let src = only_here.record.src.clone().expect("src");
+        let added = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [{ "op": "add_layer", "layerType": "image", "name": "Pic", "properties": { "src": src } }] }),
+                caller.clone(),
+            )
+            .await
+            .expect("add picture");
+        assert!(added.ok, "{}", added.text);
         // Removing a scene waits for the person; allowed, the edit runs as sent.
         let added = svc
             .call(
@@ -1445,6 +1497,7 @@ done
         );
         approve(asked.data["id"].as_str().expect("id").to_string()).await;
         assert!(svc.store().get_project(&pid).await.expect("get").is_none());
+        assert!(!svc.media().media_path(&only_here.record.id).exists());
     }
 
     #[tokio::test]

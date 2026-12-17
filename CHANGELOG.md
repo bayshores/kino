@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `move` in the native app runs all 63 moves the JavaScript engine has, from your layers, pictures, brand and fonts (before, a move made simplified layers). The same id makes a move again with your changes; `remove:true` takes it away; a move at a cue lands on it; its cues are written and taken away with it.
 - `library {topic:"moves"}` in the native app lists every move's fields, and with a name gives one move's fields and an example.
 - `render` in the native app writes caption files (`.srt`, `.vtt`) beside a video by default (`captions:false` leaves them out), a `.credits.json` of the found files it plays beside each picture or video file, and a `.credits.txt` to paste beside a final video.
+- In the native app, deleting a project forever also deletes the media files only it used and revokes its share links, as the original does.
 - In the native app, an agent's long final render, render over an existing file, large import and scene delete wait for the person, as the original does.
 - The native app records the screen for agents (`project record`), and its top bar's REC button stops a recording for real.
 - The native app's `project share` makes a view, comment or edit link once the person allows it; the app keeps the link.

@@ -417,9 +417,7 @@ async fn action_delete(
     }
 
     if permanent {
-        let deleted_id = svc.store().delete_project_permanent(&project_id).await?;
-        let _ = svc.agent_state().remove(&deleted_id).await;
-        svc.current_project().clear_if(&deleted_id)?;
+        let (deleted_id, freed) = svc.delete_project_forever(&project_id).await?;
         let event = json!({
             "type": "project_deleted",
             "projectId": deleted_id,
@@ -427,7 +425,7 @@ async fn action_delete(
         });
         svc.emit_event(event.clone());
         Ok(ToolResponse::ok(
-            json!({ "project": deleted_id, "permanent": true, "deleted": true }),
+            json!({ "project": deleted_id, "permanent": true, "deleted": true, "deletedMediaIds": freed }),
             format!("Permanently deleted project {deleted_id}."),
         )
         .with_events(vec![event]))
