@@ -54,6 +54,13 @@ pub struct Trace {
     cuts: Vec<(f64, String, String)>,
 }
 
+impl Trace {
+    /// The times the top full-frame plate changes in one frame (look review's seams).
+    pub fn cut_times(&self) -> Vec<f64> {
+        self.cuts.iter().map(|(time, _, _)| *time).collect()
+    }
+}
+
 fn drawn(item: &ViewItem) -> bool {
     !item.is_mask && item.kind != "group" && item.kind != "audio" && item.kind != "text"
 }

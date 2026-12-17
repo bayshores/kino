@@ -19,10 +19,9 @@ use kino_blocks::safe_area;
 use kino_render_gpu::ffmpeg_pipe::{RgbaFrameBuffer, write_still_image};
 use kino_render_gpu::look::{
     BoardRowInput, CheckProxyManager, CropRect, LookCanvas, LookTile, POSTER_CACHE_BYTES,
-    POSTER_SAMPLES, POSTER_WIDTH, PosterGenerator, ReviewEntry, TILE_LONG_EDGE, ZOOM_EDGE,
-    ZoomGridSpec, build_review_thumb, changed_pixels, compose_board_image, compose_review_pages,
-    compose_sheet, compose_strip, compose_zoom, even_times, middle_times, render_single_frame,
-    sheet_times, tile_size,
+    POSTER_SAMPLES, POSTER_WIDTH, PosterGenerator, TILE_LONG_EDGE, ZOOM_EDGE, ZoomGridSpec,
+    changed_pixels, compose_board_image, compose_sheet, compose_strip, compose_zoom, even_times,
+    middle_times, render_single_frame, sheet_times, tile_size,
 };
 use kino_render_gpu::shot_detect::{ShotDetectionOptions, StreamingShotDetector};
 use kino_render_gpu::{CompositorFrameRenderer, FfmpegPipeConfig, RenderError, RenderFrameOptions};
@@ -32,7 +31,6 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::look_frames::{FRAME_MODES, LookAt, Looked, earlier_look};
-use crate::reactions::reactions_at_time;
 use crate::refs::{RefKind, RefResolver, assign_codes};
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
@@ -413,6 +411,21 @@ pub async fn handle_look(
         attach_pictures(&mut answer, input)?;
         return Ok(answer);
     }
+    if mode == "review" {
+        let look = crate::review::ReviewLook {
+            svc,
+            project_id: &project_id,
+            rev,
+            doc,
+            scene,
+            codes: &codes,
+            state: &state,
+            input,
+        };
+        let mut answer = Box::pin(crate::review::look_review(look)).await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
     if mode == "audio" {
         let mut answer = mode_audio(svc, &project_id, rev, &scene, &data_dir).await?;
         attach_pictures(&mut answer, input)?;
@@ -481,7 +494,6 @@ pub async fn handle_look(
                 &scene,
                 mode,
                 &input_owned,
-                &state,
             )?;
             if mode == "board" && !heroes.is_empty() {
                 answer.text = format!("{}\n{}", answer.text, heroes.join("\n"));
@@ -548,7 +560,6 @@ fn run_visual_look(
     scene: &Scene,
     mode: &str,
     input: &Value,
-    state: &AgentState,
 ) -> Result<ToolResponse, AgentError> {
     let dur = scene.duration.max(0.1);
     let at = input
@@ -665,58 +676,6 @@ fn run_visual_look(
                     "Storyboard ({} rows) saved to {}",
                     rows.len(),
                     path.display()
-                ),
-            ))
-        }
-        "review" => {
-            let count = input
-                .get("count")
-                .and_then(Value::as_u64)
-                .map(|c| c as usize)
-                .unwrap_or(6)
-                .clamp(1, 12);
-            let times = sheet_times(dur, count);
-            let (frames, _, _) = render_times(media, doc, scene, &times, 640, false)?;
-            let mut entries = Vec::with_capacity(frames.len());
-            let mut digests = Vec::with_capacity(frames.len());
-            for (frame, &t) in frames.into_iter().zip(times.iter()) {
-                let (_, digest) = build_review_thumb(&frame)?;
-                digests.push(digest);
-                let notes = reactions_at_time(state, &scene.id, t, 1.0);
-                entries.push(ReviewEntry {
-                    time: t,
-                    label: format!("{:.2}s {}", t, scene.name),
-                    notes,
-                    frame,
-                });
-            }
-            let pages = compose_review_pages(&entries, scene.width, scene.height, 640, 2)?;
-            let mut paths = Vec::with_capacity(pages.len());
-            for (idx, page) in pages.iter().enumerate() {
-                paths.push(cache_picture(
-                    data_dir,
-                    project_id,
-                    &format!("review-p{}", idx + 1),
-                    rev,
-                    page,
-                )?);
-            }
-            Ok(ToolResponse::ok(
-                json!({
-                    "mode": "review",
-                    "pages": paths,
-                    "times": times,
-                    "digests": digests,
-                }),
-                format!(
-                    "Review grid ({} page(s), {} frames) saved to {}",
-                    paths.len(),
-                    times.len(),
-                    paths
-                        .iter()
-                        .map(|path| path.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
                 ),
             ))
         }

@@ -61,6 +61,7 @@ pub mod references;
 pub mod refs;
 pub mod render;
 pub mod render_checks;
+mod review;
 mod scene_ops;
 pub mod service;
 pub mod setup;
@@ -4315,6 +4316,55 @@ done
         let compare = look(json!({ "mode": "compare", "rev": seen })).await;
         let compare = compare.expect("compare");
         assert!(compare.data["differing"][0].as_f64() >= Some(3.0));
+
+        // Review: its key moments until every one is seen; the final render notes the rest.
+        let open_notes = async || {
+            let entry = svc.store().get_project_readonly(&pid).await;
+            let entry = entry.expect("read").expect("project");
+            let (doc, caller) = (&entry.document, CallerContext::for_channel("test"));
+            let notes = render::final_open_notes(
+                &svc,
+                &caller,
+                &pid,
+                entry.revision,
+                doc,
+                &doc.scenes[0],
+                false,
+                None,
+            );
+            Box::pin(notes).await.expect("open notes")
+        };
+        let unseen = open_notes().await;
+        assert!(unseen.contains("review: 4 of 4 moments in "), "{unseen}");
+        let review = look(json!({ "mode": "review" })).await.expect("review");
+        assert_eq!(review.data["events"], 4, "{}", review.text);
+        assert_eq!(review.data["left"], 0, "{}", review.text);
+        assert!(review.text.contains("Every moment is reviewed."));
+        // The last frame shows what 3.54 s showed: counted as reviewed, not drawn again.
+        assert!(review.text.contains("4.97s (as 3)"), "{}", review.text);
+        assert!(review.data["images"][0]["data"].is_string());
+        let again = look(json!({ "mode": "review" }))
+            .await
+            .expect("review again");
+        assert!(
+            again.text.contains("nothing changed since"),
+            "{}",
+            again.text
+        );
+        assert!(!open_notes().await.contains("review:"));
+        // A change to the late box: only the moments it is on screen are shown again.
+        let fill = json!({ "fill": "#0000ff" });
+        let late = json!({ "op": "update_layer", "layer": "late", "properties": fill });
+        edit(late).await.expect("recolor the late box");
+        let changed = look(json!({ "mode": "review" }))
+            .await
+            .expect("review the change");
+        let times = changed.data["times"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(!times.is_empty(), "{}", changed.text);
+        assert!(times.iter().all(|t| t.as_f64() >= Some(3.0)), "{times:?}");
 
         // References: versus needs one saved, and the final render's gate refuses without one.
         let missing = look(json!({ "mode": "versus" })).await.unwrap_err();

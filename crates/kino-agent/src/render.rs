@@ -336,7 +336,7 @@ async fn action_queue(
         ));
     }
 
-    // What a final render no longer waits on, said on its receipt: the viewer and critic passes
+    // What a final render no longer waits on, said on its receipt: the review, viewer and critic passes
     // still open, and critic lines about something deleted since (render's fold, run 8).
     let mut open_notes = if quality_tier == RenderQualityTier::Final {
         final_open_notes(
@@ -772,11 +772,11 @@ fn first_sentence(message: &str) -> String {
         .collect()
 }
 
-/// The final render's receipt line for the viewer and critic passes it no longer waits on:
-/// "\nOpen notes (not gates; ...): viewer: s1: no viewer report yet · ...", or "". The person's
-/// own calls skip them; stills and cut-short renders skip the viewer and critic passes.
+/// The final render's receipt line for the review, viewer and critic passes it no longer waits
+/// on: "\nOpen notes (not gates; ...): review: 3 of 9 moments ... · viewer: ...", or "". The
+/// person's own calls skip them; stills and cut-short renders skip the passes.
 #[allow(clippy::too_many_arguments)]
-async fn final_open_notes(
+pub(crate) async fn final_open_notes(
     svc: &AgentService,
     caller: &CallerContext,
     project_id: &str,
@@ -792,6 +792,11 @@ async fn final_open_notes(
     let state = svc.agent_state().read(project_id).await?;
     let codes = crate::refs::assign_codes(&state.codes, doc, &Default::default());
     let mut notes = Vec::new();
+    // The review folds in first, as the original's refuseUnreviewed does.
+    let shape = (still, duration);
+    if let Some(words) = crate::review::review_open(svc, &state, doc, scene, &codes, shape) {
+        notes.push(format!("review: {}", first_sentence(&words)));
+    }
     let cut_short = duration.is_some_and(|d| d < scene.duration - 0.01);
     if !still && !cut_short {
         if let Some(words) = crate::viewer::viewer_open(&state, doc, scene, rev, &codes) {
