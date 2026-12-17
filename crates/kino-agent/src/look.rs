@@ -18,10 +18,9 @@ use kino_audio::{decode_file, extract_waveform_peaks_default};
 use kino_blocks::safe_area;
 use kino_render_gpu::ffmpeg_pipe::{RgbaFrameBuffer, write_still_image};
 use kino_render_gpu::look::{
-    BoardRowInput, CheckProxyManager, CropRect, LookCanvas, LookTile, POSTER_CACHE_BYTES,
-    POSTER_SAMPLES, POSTER_WIDTH, PosterGenerator, TILE_LONG_EDGE, ZOOM_EDGE, ZoomGridSpec,
-    compose_board_image, compose_sheet, compose_strip, compose_zoom, even_times, middle_times,
-    render_single_frame, sheet_times, tile_size,
+    CheckProxyManager, CropRect, LookCanvas, LookTile, POSTER_CACHE_BYTES, POSTER_SAMPLES,
+    POSTER_WIDTH, PosterGenerator, TILE_LONG_EDGE, ZOOM_EDGE, ZoomGridSpec, compose_sheet,
+    compose_strip, compose_zoom, even_times, middle_times, render_single_frame, tile_size,
 };
 use kino_render_gpu::shot_detect::{ShotDetectionOptions, StreamingShotDetector};
 use kino_render_gpu::{CompositorFrameRenderer, FfmpegPipeConfig, RenderError, RenderFrameOptions};
@@ -426,6 +425,19 @@ pub async fn handle_look(
         attach_pictures(&mut answer, input)?;
         return Ok(answer);
     }
+    if mode == "board" {
+        let mut answer = Box::pin(crate::board_look::look_board(
+            svc,
+            &project_id,
+            rev,
+            &doc,
+            &state,
+            input,
+        ))
+        .await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
     if mode == "motion" {
         let mut answer = mode_motion(svc, &project_id, rev, &doc, &scene, &codes, &state, input)?;
         attach_pictures(&mut answer, input)?;
@@ -451,16 +463,15 @@ pub async fn handle_look(
     };
 
     // The heroes lines (kept moments only, never a measure): look source of every clip lists the
-    // candidates, page 1 of the board says where the picks are in the edit.
+    // candidates (page 1 of the board says where the picks are in the edit, in board_look).
     let every_clip = mode == "source" && !input["layer"].is_string();
-    let board_first = mode == "board" && input["page"].as_u64().unwrap_or(1) == 1;
-    let records = if mode == "source" || board_first {
+    let records = if mode == "source" {
         svc.media().read_all_records()?
     } else {
         Vec::new()
     };
-    let heroes = if every_clip || board_first {
-        let lines = crate::heroes::heroes_lines(svc, &doc, &state, &records, board_first);
+    let heroes = if every_clip {
+        let lines = crate::heroes::heroes_lines(svc, &doc, &state, &records, false);
         Box::pin(lines).await
     } else {
         Vec::new()
@@ -490,7 +501,7 @@ pub async fn handle_look(
             }
             .run(mode)?
         } else {
-            let mut answer = run_visual_look(
+            let answer = run_visual_look(
                 &media,
                 &data_dir,
                 &pid_owned,
@@ -500,9 +511,6 @@ pub async fn handle_look(
                 mode,
                 &input_owned,
             )?;
-            if mode == "board" && !heroes.is_empty() {
-                answer.text = format!("{}\n{}", answer.text, heroes.join("\n"));
-            }
             Looked { answer, seen: None }
         };
         let Looked { mut answer, seen } = looked;
@@ -677,58 +685,6 @@ fn run_visual_look(
                     "height": img.height,
                 }),
                 format!("filmstrip: {} frames, {from:.2}-{to:.2}s", times.len()),
-            ))
-        }
-        "board" => {
-            let count = input
-                .get("count")
-                .and_then(Value::as_u64)
-                .map(|c| c as usize)
-                .unwrap_or(4)
-                .clamp(1, 8);
-            let times = sheet_times(dur, count);
-            let (frames, _, _) = render_times(media, doc, scene, &times, 320, false)?;
-            let rows: Vec<BoardRowInput> = frames
-                .into_iter()
-                .zip(times.iter())
-                .enumerate()
-                .map(|(idx, (frame, t))| BoardRowInput {
-                    header: format!("Shot {} @ {:.2}s ({})", idx + 1, t, scene.name),
-                    source_frame: None,
-                    no_footage_note: Some("generated canvas".to_string()),
-                    still_frame: frame,
-                    quad_pct: None,
-                    boxes: Vec::new(),
-                    eyes: None,
-                    covered: None,
-                    lines: vec![
-                        (
-                            format!(
-                                "Scene: {} ({:.0}x{:.0})",
-                                scene.name, scene.width, scene.height
-                            ),
-                            "line".to_string(),
-                        ),
-                        (format!("Layers: {}", scene.layers.len()), "why".to_string()),
-                    ],
-                })
-                .collect();
-            let img = compose_board_image(&rows)?;
-            let path = cache_picture(data_dir, project_id, "board", rev, &img)?;
-            Ok(ToolResponse::ok(
-                json!({
-                    "mode": "board",
-                    "rows": rows.len(),
-                    "times": times,
-                    "path": path,
-                    "width": img.width,
-                    "height": img.height,
-                }),
-                format!(
-                    "Storyboard ({} rows) saved to {}",
-                    rows.len(),
-                    path.display()
-                ),
             ))
         }
         "safe" => {

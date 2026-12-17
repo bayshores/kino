@@ -7,6 +7,7 @@ mod audio_measure;
 pub mod blocks_bridge;
 pub mod board;
 mod board_beats;
+mod board_look;
 pub mod board_op;
 mod borrow_rhythm;
 pub mod brief;
@@ -4723,7 +4724,62 @@ done
             "{}",
             source.text
         );
+        // The board look draws document.board: none yet is refused; then one shot of the clip.
+        let empty = look(json!({ "mode": "board" })).await.unwrap_err();
+        assert!(
+            empty
+                .to_string()
+                .contains("No storyboard yet: edit {ops:[{op:\"board\", music, shots}]}"),
+            "{empty}"
+        );
+        let clip_shot = json!({ "id": "S1", "cue": 0, "dur": 2, "pacing": "free",
+            "media": first["src"], "in": 1, "crop": "whole", "subject": "none",
+            "follow": "steady", "text": { "text": "Hello" }, "sound": "none", "why": "open on it" });
+        let card = json!({ "id": "S2", "cue": 2, "dur": scene.duration - 2.0, "pacing": "free",
+            "media": "none", "in": "none", "crop": "none", "subject": "none", "follow": "none",
+            "text": "none", "sound": "none", "move": { "none": "a plain card" }, "why": "end" });
+        let shots = json!([clip_shot, card]);
+        let boarded = edit(json!({ "op": "board", "music": "none", "shots": shots })).await;
+        let boarded = boarded.expect("board");
+        assert!(boarded.ok, "{}", boarded.text);
+        let page = look(json!({ "mode": "board", "page": 2 }))
+            .await
+            .unwrap_err();
+        assert!(
+            page.to_string()
+                .contains("page is 1 to 1 (2 shots, 4 a page)."),
+            "{page}"
+        );
         let board = look(json!({ "mode": "board" })).await.expect("board");
+        let head = format!(
+            "board r1, page 1 of 1: shots 1\u{2013}2 of 2, {} s, ",
+            scene.duration
+        );
+        assert!(board.text.starts_with(&head), "{}", board.text);
+        let lines = [
+            ", music none, sound search off\n1 (S1) 0\u{2013}2 s: text \"Hello\"; sound none",
+            " \u{b7} look: no subject, plain\n2 (S2) 2\u{2013}",
+            " s: no footage; text none; sound none\nstep: ask the person (notes checkpoint board)",
+        ];
+        assert!(
+            lines.iter().all(|line| board.text.contains(line)),
+            "{}",
+            board.text
+        );
+        assert_eq!(
+            board.next.as_deref(),
+            Some("notes {action:\"checkpoint\", id:\"board\"}")
+        );
+        assert_eq!(
+            (board.data["page"].clone(), board.data["pages"].clone()),
+            (json!(1), json!(1))
+        );
+        assert_eq!(
+            board.data["shots"][0]["flags"],
+            json!(["no subject marked"])
+        );
+        assert_eq!(board.data["shots"][1]["plain"], json!(false));
+        assert!(board.data["images"][0]["data"].is_string());
         assert!(
             board.text.contains("\nheroes picked: 1 moving.mp4 ")
                 && board
