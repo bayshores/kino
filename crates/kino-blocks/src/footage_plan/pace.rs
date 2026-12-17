@@ -26,6 +26,9 @@ pub const VELOCITY: Pace = Pace {
 };
 
 /// `PACES[name]`.
+/// `PACE_NAMES`: the paces compose {footage} takes.
+pub const PACE_NAMES: [&str; 2] = ["promo", "velocity"];
+
 pub fn pace_named(name: &str) -> Option<Pace> {
     match name {
         "promo" => Some(PROMO),

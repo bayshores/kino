@@ -36,6 +36,7 @@ pub const REACH_OP_TYPES: &[&str] = &[
     "retime",
     "shift",
     "borrow_rhythm",
+    crate::footage_compose::OP,
 ];
 
 pub fn is_reach_op(op_type: &str) -> bool {
@@ -515,6 +516,9 @@ pub async fn apply(
             Box::pin(crate::shot_fix_ops::apply(svc, doc, op, fonts)).await
         }
         "board" => Box::pin(crate::board_op::apply(svc, doc, op, fonts)).await,
+        crate::footage_compose::OP => {
+            Box::pin(crate::footage_compose::apply(svc, doc, op, fonts)).await
+        }
         kit if crate::kit_ops::KIT_OP_TYPES.contains(&kit) => crate::kit_ops::apply(svc, doc, op),
         t if crate::timeline_ops::TIMELINE_OP_TYPES.contains(&t) => {
             Box::pin(crate::timeline_ops::apply(svc, doc, op, fonts)).await

@@ -25,6 +25,7 @@ mod cutout_pick;
 mod deck_variant;
 mod doc_ops;
 pub mod edit;
+mod footage_compose;
 mod footage_events;
 mod footage_measure;
 pub mod frame_op;
@@ -1753,6 +1754,89 @@ mod tests {
             "{}",
             snapped.text
         );
+    }
+
+    #[tokio::test]
+    async fn compose_footage_builds_an_edit_from_the_clips_and_again_replaces_it() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("compose-footage");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Orbit trailer").await;
+        // Its fields are checked before anything is measured.
+        let empty = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "compose", "footage": [] }] }),
+        ))
+        .await;
+        assert!(
+            empty
+                .text
+                .contains("footage is a list of 1 to 12 imported clips"),
+            "{}",
+            empty.text
+        );
+        // An eight-second moving clip, no sound (made by ffmpeg); skipped without ffmpeg.
+        let clip = ws.dir.join("moving.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .args(["testsrc2=s=320x180:d=8:r=24", "-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            eprintln!("skipped: ffmpeg is not on this computer");
+            return;
+        }
+        let caller = CallerContext::for_channel("test");
+        let import = json!({ "action": "import", "file": clip, "project": pid });
+        Box::pin(svc.call(ToolVerb::Project, import, caller))
+            .await
+            .expect("import");
+        let compose =
+            json!({ "project": pid, "ops": [{ "op": "compose", "footage": ["moving"] }] });
+        let built = Box::pin(edit_call(&svc, compose.clone())).await;
+        assert!(
+            built.ok
+                && built
+                    .text
+                    .contains("compose 'Scene 1' from footage: 1920×1080 ")
+                && !built.text.contains(".0 s, ")
+                && built.text.contains("brand orbit made for this edit: "),
+            "{}",
+            built.text
+        );
+        let made_ids = |doc: &kino_schema::Document| {
+            doc.scenes[0].footage.clone().expect("footage")["made"].clone()
+        };
+        let first = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .expect("project")
+            .expect("saved")
+            .document;
+        let made = made_ids(&first);
+        assert!(
+            made.as_array()
+                .is_some_and(|m| m.iter().any(|id| id == "shot-1")),
+            "{made}"
+        );
+        assert_eq!(
+            first.scenes[0].background,
+            kino_schema::Paint::Solid("#0A0A0C".into())
+        );
+        // Composing again replaces only what it made.
+        let again = Box::pin(edit_call(&svc, compose)).await;
+        assert!(again.ok, "{}", again.text);
+        let second = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .expect("project")
+            .expect("saved")
+            .document;
+        assert_eq!(made_ids(&second), made);
+        assert_eq!(second.scenes[0].layers.len(), first.scenes[0].layers.len());
     }
 
     #[cfg(unix)]

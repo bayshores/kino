@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - Native footage plan (`kino_blocks::footage_plan`): the whole `compose {footage}` plan (moments, song seams, pace, burst, impact cuts, layouts, transitions, captions, deck cards, words) and the reference pace, matching the original plan for plan; `compose {footage}` does not use it yet.
 - Native `look {mode:"review"}` shows the key moments (riskiest full size), saves which it showed and repeats only what changed; a final render lists unreviewed moments in its Open notes, as the original does.
+- Native footage plan (`kino_blocks::footage_plan`): the whole `compose {footage}` plan (moments, song seams, pace, burst, impact cuts, layouts, transitions, captions, deck cards, words) and the reference pace, matching the original plan for plan.
+- Native `compose {footage}`: measures the clips, music and voice, plans the edit, writes its ops, brand kit, end card room and cues into a new or rebuilt scene, then runs match_references, as the original does.
 - Native notes needs finishes a need (status made with layers, sent with media or layers), and a final render waits on needs_open and needs_unchecked, as the original does.
 - Native look board's heroes line names the song's sections and drop from its saved music map, as the original does.
 - Native `cut_out` draws the subject's outline as a morphing path (`output:"outline"`), gives a copy its own span (`at`, `dur`, `until`), and the critic packet ends with the motion trace, as the original does.

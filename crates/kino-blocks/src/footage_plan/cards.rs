@@ -7,6 +7,25 @@ use super::plan::Shot;
 use super::{jmin, js_num, round, whole};
 
 pub const CARD_GAP: f64 = 5.0;
+/// `CARD_NAMES`: the made graphics compose {footage} takes in `cards`.
+pub const CARD_NAMES: [&str; 16] = [
+    "punch-in",
+    "speed-lines",
+    "impact-lines",
+    "edge-lines",
+    "overexpose",
+    "smear",
+    "shatter",
+    "split-fields",
+    "finish",
+    "grain",
+    "vignette",
+    "backdrop-flash",
+    "rim-light",
+    "outline",
+    "type-swap",
+    "build-in",
+];
 const MOVING: [&str; 4] = ["zoom-through", "whip-pan", "mask-wipe", "push-transition"];
 const CUT_OUT: &str = "a cut-out takes up to a minute to make, so compose leaves it to one call";
 

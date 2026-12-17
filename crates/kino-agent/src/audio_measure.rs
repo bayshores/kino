@@ -144,7 +144,7 @@ fn cue_from_board_and_spine(
 
 /// The file's beats, and with `shape` its song shape: from the kept files when they count, else
 /// measured from one decode and kept.
-fn measure(file: &Path, shape: bool) -> Result<(BeatAnalysis, Option<Value>), String> {
+pub(crate) fn measure(file: &Path, shape: bool) -> Result<(BeatAnalysis, Option<Value>), String> {
     let kept_beats = kept(file, ".beats")
         .filter(|beats| {
             beats["version"].as_u64() == Some(u64::from(BEAT_ANALYSIS_VERSION))

@@ -218,7 +218,8 @@ fn clip_maps(plans: &[Value]) -> Vec<Value> {
 
 const OPS_SCRIPT: &str = r#"
 import { planEdit } from "./engine/footage/plan.js";
-import { cardLines } from "./engine/footage/cards.js";
+import { cardLines, CARD_NAMES } from "./engine/footage/cards.js";
+import { PACE_NAMES } from "./engine/footage/pace.js";
 import { footageCues, footageOps } from "./engine/footage/ops.js";
 import { footageBrand, guessTreatment, treatmentFromPick, treatmentNamed, KINO_PAIR_FAMILIES } from "./engine/footage/treatments.js";
 import { suffixFootageOps } from "./backend/agent/blocks-helpers.mjs";
@@ -237,7 +238,7 @@ const brands = input.brands.map(([name, seed, fonts]) => footageBrand(name, seed
 const named = input.words.map((word) => treatmentNamed(word));
 const picks = input.picks.map((pick) => treatmentFromPick(pick));
 const guesses = input.guesses.map((entry) => guessTreatment(entry));
-process.stdout.write(JSON.stringify({ edits, brands, named, picks, guesses, pairs: KINO_PAIR_FAMILIES }));
+process.stdout.write(JSON.stringify({ edits, brands, named, picks, guesses, pairs: KINO_PAIR_FAMILIES, cardNames: CARD_NAMES, paceNames: PACE_NAMES }));
 "#;
 
 #[test]
@@ -349,6 +350,13 @@ fn footage_ops_match_the_original() {
         "pairs",
     )
     .unwrap();
+    let names = json!({
+        "cardNames": kino_blocks::footage_plan::cards::CARD_NAMES,
+        "paceNames": kino_blocks::footage_plan::pace::PACE_NAMES,
+    });
+    for key in ["cardNames", "paceNames"] {
+        assert_json_approx_eq(&names[key], &js[key], 1e-9, key).unwrap();
+    }
 }
 
 #[test]
