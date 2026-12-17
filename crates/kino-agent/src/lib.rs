@@ -5505,9 +5505,27 @@ done
         assert!(lit(looked) && lit(still), "the truck: {looked:?} {still:?}");
     }
 
-    #[tokio::test]
-    async fn look_honors_its_fields_and_shows_what_changed_since() {
-        let _guard = perf_gate().read().await;
+    #[test]
+    fn look_honors_its_fields_and_shows_what_changed_since() {
+        let _guard = perf_gate().blocking_read();
+        // Look renders and checks in one call: like the app's workers (WORKER_STACK), the body
+        // gets a larger stack than the 2 MiB test default.
+        std::thread::Builder::new()
+            .name("look-fields".into())
+            .stack_size(WORKER_STACK)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("test runtime")
+                    .block_on(Box::pin(look_fields_body()));
+            })
+            .expect("start the test thread")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    }
+
+    async fn look_fields_body() {
         let ws = TempWorkspace::new("look-frames");
         let svc = ws.service();
         let pid = create_sample_project(&svc, "Look").await;
