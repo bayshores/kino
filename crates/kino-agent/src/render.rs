@@ -401,6 +401,9 @@ async fn action_queue(
     options.revision = Some(rev);
     options.segment_cache_dir = Some(seg_cache_dir);
     options.video_encoder = VideoEncoder::Auto;
+    // A final video is decoded again and compared with the frames it should hold
+    // (export.mjs auditFrames).
+    options.audit_final_output = quality_tier == RenderQualityTier::Final;
     options.video_quality = if quality_tier == RenderQualityTier::Final {
         VideoQuality::High
     } else {
@@ -580,7 +583,10 @@ async fn action_queue(
                     bitrate_kbps: 192,
                 });
             }
-            execute_export_job(&job, &media)
+            let has_audio = job.options.audio.is_some();
+            let artifact = execute_export_job(&job, &media)?;
+            let validation = crate::render_checks::check_render_file(&artifact, has_audio);
+            Ok((artifact, validation))
         })
         .await
         .map_err(|e| RenderError::Render(format!("render worker panicked: {e}")))
@@ -589,7 +595,7 @@ async fn action_queue(
 
         let finished_ms = Utc::now().timestamp_millis().max(0) as u64;
         match result {
-            Ok(mut artifact) => {
+            Ok((mut artifact, validation)) => {
                 if let Some((path, text)) = credits_txt {
                     match write_private(&path, &text) {
                         Ok(()) => artifact.sidecars.push(path),
@@ -621,6 +627,9 @@ async fn action_queue(
                     map.insert("status".to_string(), json!("completed"));
                     map.insert("finishedAt".to_string(), json!(Utc::now().to_rfc3339()));
                     map.insert("artifact".to_string(), json!(artifact));
+                    if let Some(validation) = validation {
+                        map.insert("validation".to_string(), validation);
+                    }
                 }
                 let pruner = CachePruner::new(&svc_bg.config().data_dir);
                 let _ = pruner
@@ -747,6 +756,12 @@ fn ended_job_response(job_id: &str, job: Value) -> ToolResponse {
                 .map(|list| list.iter().filter_map(Value::as_str).collect())
                 .unwrap_or_default();
             let mut text = format!("Rendered {path} (job {job_id}).");
+            if job["validation"].is_object() {
+                text.push_str(&format!(
+                    " {}.",
+                    crate::render_checks::checks_words(&job["validation"])
+                ));
+            }
             if !beside.is_empty() {
                 text.push_str(&format!(" Beside it: {}.", beside.join(", ")));
             }

@@ -1276,6 +1276,7 @@ How to read it:
   one track, the agent path to a render); not in CI (macOS permissions). Microphone needs macOS 15.
 - **Native record**: the native app runs the bundled kino-recorder for `project record`, keeps the
 - **Native reference waveform**: Verified. Previewing a saved Studio reference in the native app shows the file's measured waveform, tempo and beats (`look::hear_media`, kept by media id, 16 entries), never invented ones; a file with no sound says so. `hear_media_measures_a_real_waveform_tempo_and_beats` drives it.
+- **Native render file checks**: Verified. Every finished native render of a picture or video is probed (size, codec, frame count, frame rate, duration, sound track) and its sound's LUFS and true peak are measured; a final video is also decoded and compared with its frames (`crates/kino-agent/src/render_checks.rs`). The reply says "file checks passed" or names what failed. `final_render_waits_for_open_findings_then_writes_captions_and_credits` drives it. Gap: the loudness target check (`targetLufs`).
   video with its pointer and click data, gives a video layer that plays it that data, and the top
   bar's REC button stops it for the person. Evidence: kino-agent
   `record_keeps_the_video_with_its_pointer_and_clicks` (stand-in helper, real FFmpeg clip).

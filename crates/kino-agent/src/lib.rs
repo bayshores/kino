@@ -32,6 +32,7 @@ pub mod ready;
 pub mod recorder;
 pub mod refs;
 pub mod render;
+pub mod render_checks;
 mod scene_ops;
 pub mod service;
 pub mod setup;
@@ -1591,6 +1592,14 @@ done
             .await
             .expect("render");
         assert!(done.ok, "{}", done.text);
+        // The finished file was probed and its picture compared with the frames it should hold.
+        assert!(done.text.contains("file checks passed"), "{}", done.text);
+        assert_eq!(done.data["job"]["validation"]["ok"], json!(true));
+        assert!(
+            done.data["job"]["artifact"]["audit"].is_object(),
+            "{}",
+            done.data
+        );
         let read = |suffix: &str| std::fs::read_to_string(ws.dir.join(format!("final{suffix}")));
         assert!(read(".srt").expect("srt").contains("Hello there"));
         assert!(read(".vtt").expect("vtt").starts_with("WEBVTT"));
