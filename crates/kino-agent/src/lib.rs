@@ -22,6 +22,7 @@ mod look_frames;
 mod look_plan;
 pub mod loudness;
 pub mod manage;
+pub mod manage_files;
 pub mod media_import;
 pub mod notes;
 mod op_fields;
@@ -1449,6 +1450,51 @@ done
         )
         .await;
         assert!(cut.ok, "{}", cut.text);
+
+        // Templates, a project as a JSON document, and a scene as a Bulk Create CSV.
+        let listed = manage(&target, json!({ "resource": "templates" })).await;
+        assert!(listed.text.contains("lower-third"), "{}", listed.text);
+        let made = manage(
+            &target,
+            json!({ "resource": "templates", "action": "create", "id": "lower-third" }),
+        )
+        .await;
+        assert!(made.ok, "{}", made.text);
+        let made_doc = doc_of(made.data["project"].as_str().expect("id").to_string()).await;
+        assert!(!made_doc.scenes[0].layers.is_empty());
+        let exported = manage(
+            &source,
+            json!({ "resource": "document", "action": "export" }),
+        )
+        .await;
+        assert!(
+            exported.ok
+                && std::path::Path::new(exported.data["path"].as_str().unwrap_or("")).is_file(),
+            "{}",
+            exported.text
+        );
+        let copy = manage(&source, json!({ "resource": "document", "action": "import", "document": exported.data["document"] })).await;
+        assert!(copy.ok, "{}", copy.text);
+        let sheet = manage(&source, json!({ "resource": "csv", "action": "template" })).await;
+        assert!(sheet.ok && sheet.text.starts_with("id,"), "{}", sheet.text);
+        let review = manage(
+            &source,
+            json!({ "resource": "csv", "action": "review", "csv": "id,Title\nbig,Hello" }),
+        )
+        .await;
+        assert!(
+            review.ok && review.text.contains("Preview: Created"),
+            "{}",
+            review.text
+        );
+        let peaks = svc
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "manage", "id": source, "options": { "resource": "media", "action": "peaks", "id": "nope.wav" } }),
+                caller.clone(),
+            )
+            .await;
+        assert!(format!("{peaks:?}").contains("No media"), "{peaks:?}");
         assert_eq!(layers(&doc_of(clips).await).len(), 2);
     }
 
