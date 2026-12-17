@@ -33,6 +33,7 @@ use crate::footage_finder::{
     read_time, refuse, round_to, runtime_args, scan_call, scan_summary, short, stamp, text_of,
     ytdlp_args,
 };
+use crate::footage_words::SAYS_MIN_SECONDS;
 use crate::ref_fetch::{BOT_CHECK, NO_JS_RUNTIME};
 use crate::{AgentError, AgentService, CallerContext, ToolResponse};
 
@@ -51,8 +52,6 @@ const PROJECT_MOST_SECONDS: f64 = 15.0 * 60.0;
 const EXACT_SECONDS: f64 = 0.5;
 /// A frame whose scene score is at least this starts a new shot.
 const CUT_SCORE: f64 = 0.3;
-/// A clip shorter than this carries no line (words.mjs `SAYS_MIN_SECONDS`).
-const SAYS_MIN_SECONDS: f64 = 1.5;
 /// Shots the scan answer's import call names (actions.mjs `FOOTAGE_IMPORT_PICKS`).
 pub(crate) const IMPORT_PICKS: usize = 6;
 /// How long an import call waits (queue time and its own run) before it answers.
@@ -836,9 +835,56 @@ fn field(item: &MediaRecord, key: &str) -> Option<f64> {
     number(item.extra.get(key))
 }
 
-/// `takeText`: each clip by its code and file, then the credit kept as metadata. What a clip says
-/// (captions, whisper) is not read natively yet: a clip long enough to say a line says so.
-fn take_text(candidate: &Value, taken: &Taken) -> String {
+/// `markLine`: when the scan found a mark burned into the clip, where it is and the two ways out
+/// (a clean clip, or the layer box that crops every mark out of `frame`, else a frame shaped like
+/// the clip).
+fn mark_line(item: &MediaRecord, frame: Option<(f64, f64)>) -> String {
+    use kino_blocks::footage_plan::burned::{MARK_PAD, SIDES, crop_past, mark_box, mark_span};
+    use kino_blocks::footage_plan::js_num;
+    let Some(marks) = item
+        .extra
+        .get("footage")
+        .and_then(|f| f["marks"].as_array())
+        .filter(|m| !m.is_empty())
+    else {
+        return String::new();
+    };
+    let places = crate::footage_finder::mark_places(marks);
+    let spans: Vec<String> = marks.iter().filter_map(mark_box).map(mark_span).collect();
+    let file = (
+        field(item, "width").unwrap_or(0.0),
+        field(item, "height").unwrap_or(0.0),
+    );
+    let size = frame.filter(|(w, h)| *w > 0.0 && *h > 0.0).unwrap_or(file);
+    let crop = match crop_past(marks, size, file, [0.5, 0.5], 0.0, &SIDES, MARK_PAD) {
+        Some(fit) => format!(
+            "crop it out: edit {{ops:[{{op:\"update_layer\", layer:<name>, properties:{{x:{}, y:{}, width:{}, height:{}}}}}]}} on a {}×{} frame ({}x zoom; another frame shape: the burned_in_mark check gives the numbers)",
+            js_num(fit.x),
+            js_num(fit.y),
+            js_num(fit.width),
+            js_num(fit.height),
+            js_num(size.0),
+            js_num(size.1),
+            js_num(fit.zoom)
+        ),
+        None => "crop it out: zoom the layer until it leaves the frame (the mark is too far from the edges to cut off in one move)".to_string(),
+    };
+    format!(
+        "Note: {} ({}). Pick a clean clip (library {{topic:\"footage\"}} lists marked ones last), or {crop}.",
+        crate::footage_finder::burned_into(&places),
+        spans.join("; ")
+    )
+}
+
+/// `takeText`: each clip by its code and file and what it says (the video's captions), then the
+/// burned-in mark line and the credit kept as metadata. Whisper's reading of a clip's own sound is
+/// not ported: a clip the captions do not cover says "speech not read" when there are none.
+fn take_text(
+    candidate: &Value,
+    taken: &Taken,
+    captions: &[crate::footage_words::Line],
+    frame: Option<(f64, f64)>,
+) -> String {
     let code = text_of(candidate.get("code"));
     let title = one_line(&text_of(candidate.get("title")));
     let title = if title.is_empty() {
@@ -880,10 +926,18 @@ fn take_text(candidate: &Value, taken: &Taken) -> String {
             ),
         };
         let duration = field(item, "duration").unwrap_or(0.0);
-        let quiet = if duration < SAYS_MIN_SECONDS {
+        let at = number(footage.and_then(|f| f.get("cutAt")))
+            .or_else(|| number(footage.and_then(|f| f.get("start"))))
+            .unwrap_or(0.0);
+        let captioned = crate::footage_words::says_text(captions, at, duration);
+        let quiet = if !captioned.is_empty() {
+            captioned
+        } else if duration < SAYS_MIN_SECONDS {
             format!("no line (under {SAYS_MIN_SECONDS} s)")
         } else if item.extra.get("hasAudio") == Some(&Value::Bool(false)) {
             "no sound".to_string()
+        } else if !captions.is_empty() {
+            "no voice heard".to_string()
         } else {
             "speech not read".to_string()
         };
@@ -940,6 +994,14 @@ fn take_text(candidate: &Value, taken: &Taken) -> String {
             field(first, "height").unwrap_or(0.0),
             round2(field(first, "duration").unwrap_or(0.0))
         ));
+    }
+    if let Some(marked) = taken.media.iter().find(|item| {
+        item.extra
+            .get("footage")
+            .and_then(|f| f["marks"].as_array())
+            .is_some_and(|m| !m.is_empty())
+    }) {
+        lines.push(mark_line(marked, frame));
     }
     let credit = taken
         .media
@@ -1268,13 +1330,50 @@ pub(crate) async fn import(
         }
     };
     if taken.media.is_empty() {
-        return Ok(import_refused("failed", take_text(&candidate, taken)));
+        return Ok(import_refused(
+            "failed",
+            take_text(&candidate, taken, &[], None),
+        ));
     }
-    let text = [joined_line, take_text(&candidate, taken)]
-        .into_iter()
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
+    // What the clips say: the video's captions (kept since the scan, so usually no new request),
+    // only for a clip long enough to carry a line.
+    let captions = if taken
+        .media
+        .iter()
+        .any(|item| field(item, "duration").unwrap_or(0.0) >= SAYS_MIN_SECONDS)
+    {
+        crate::footage_words::captions(svc, &candidate).await
+    } else {
+        crate::footage_words::Captions::None
+    };
+    // The video's frame, so a burned-in mark's crop numbers fit the scene they go into.
+    let marked = taken.media.iter().any(|item| {
+        item.extra
+            .get("footage")
+            .and_then(|f| f["marks"].as_array())
+            .is_some_and(|m| !m.is_empty())
+    });
+    let frame = if marked {
+        svc.store()
+            .get_project(&project_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|entry| {
+                crate::check_facts::video_scene(&entry.document)
+                    .map(|scene| (scene.width, scene.height))
+            })
+    } else {
+        None
+    };
+    let text = [
+        joined_line,
+        take_text(&candidate, taken, captions.lines(), frame),
+    ]
+    .into_iter()
+    .filter(|l| !l.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n");
     let media: Vec<Value> = taken
         .media
         .iter()
@@ -1298,11 +1397,16 @@ pub(crate) async fn import(
             entry
         })
         .collect();
-    Ok(ToolResponse::ok(
-        json!({ "code": code, "media": media, "failed": failed }),
-        text,
-    )
-    .with_next(call_text("look", &[("mode", json!("source"))])))
+    let mut data = json!({ "code": code, "media": media, "failed": failed });
+    if let Some(marks) = taken
+        .media
+        .iter()
+        .find_map(|item| item.extra.get("footage").map(|f| &f["marks"]))
+        .filter(|m| m.as_array().is_some_and(|m| !m.is_empty()))
+    {
+        data["marks"] = marks.clone();
+    }
+    Ok(ToolResponse::ok(data, text).with_next(call_text("look", &[("mode", json!("source"))])))
 }
 
 /// One queued import: reuses clips already cut, downloads and cuts the rest, and saves what the

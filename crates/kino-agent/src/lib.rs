@@ -46,6 +46,7 @@ mod footage_finder;
 mod footage_measure;
 mod footage_scans;
 mod footage_take;
+mod footage_words;
 pub mod frame_op;
 mod frame_shot_op;
 mod glyph_fallback;
@@ -8664,14 +8665,58 @@ done
             "formats": [{ "vcodec": "h264", "height": 360 }] });
         let probed = ws.dir.join("probe.json");
         std::fs::write(&probed, probe.to_string()).expect("probe");
+        // Captions: a tagged cue, a 0.01 s rolling cue and a cue that repeats the row before it.
+        let vtt_text = "WEBVTT\n\n00:00:00.500 --> 00:00:02.500\nWe go <c>now</c> &amp; fast\n\n00:00:02.500 --> 00:00:02.510\nWe go now & fast\n\n00:00:03.500 --> 00:00:05.500\nWe go now &amp; fast\nHold the \"line\"\n";
+        let parsed = crate::footage_words::parse_captions(vtt_text);
+        let said_line = |start: f64, end: f64, text: &str| crate::footage_words::Line {
+            start,
+            end,
+            text: text.to_string(),
+        };
+        assert_eq!(
+            parsed,
+            [
+                said_line(0.5, 2.5, "We go now & fast"),
+                said_line(3.5, 5.5, "Hold the \"line\"")
+            ]
+        );
+        assert!(crate::footage_words::said_matches(
+            "Hold the line!",
+            "hold the LINE"
+        ));
+        assert!(!crate::footage_words::said_matches(
+            "Hold on",
+            "hold the line"
+        ));
+        assert_eq!(
+            crate::footage_words::says_text(&parsed, 3.0, 3.0),
+            "says \"Hold the 'line'\" 0.5-2.5 s"
+        );
+        assert_eq!(crate::footage_words::says_text(&parsed, 3.0, 1.0), "");
+        // A logo in one corner of every read shot is a mark; subtitles in one shot are not.
+        let logo = [0.02, 0.03, 0.1, 0.04];
+        let mut read: Vec<Option<Vec<[f64; 4]>>> = vec![Some(vec![logo]); 4];
+        read.push(Some(vec![logo, [0.3, 0.8, 0.4, 0.06]]));
+        read.push(None);
+        assert_eq!(
+            crate::footage_finder::scan_marks(&read),
+            [json!({ "where": "top-left", "box": [0.0, 0.0, 0.125, 0.083], "share": 1.0 })]
+        );
+        assert_eq!(
+            crate::footage_finder::scan_marks(&read[..2]),
+            Vec::<serde_json::Value>::new()
+        );
+        let vtt = ws.dir.join("captions.vtt");
+        std::fs::write(&vtt, vtt_text).expect("vtt");
         let log = ws.dir.join("yt-dlp.log");
         let stub = ws.dir.join("bin").join("yt-dlp");
         let script = format!(
-            "#!/bin/sh\necho \"$@\" >> '{log}'\nfor a in \"$@\"; do\n  if [ \"$a\" = --flat-playlist ]; then cat '{results}'; exit 0; fi\n  if [ \"$a\" = -j ]; then cat '{probed}'; exit 0; fi\ndone\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = -o ]; then out=\"$a\"; fi\n  if [ \"$prev\" = --download-sections ]; then sec=\"$a\"; fi\n  prev=\"$a\"\ndone\ncase \"$out\" in *take.*) s=\"${{sec#\\*}}\"; cp '{clip}' \"$(dirname \"$out\")/take.${{s%%-*}}.mp4\"; exit 0;; esac\ncp '{clip}' \"$(dirname \"$out\")/scan.0.mp4\"\n",
+            "#!/bin/sh\necho \"$@\" >> '{log}'\nfor a in \"$@\"; do\n  if [ \"$a\" = --flat-playlist ]; then cat '{results}'; exit 0; fi\n  if [ \"$a\" = -j ]; then cat '{probed}'; exit 0; fi\ndone\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = -o ]; then out=\"$a\"; fi\n  if [ \"$prev\" = --download-sections ]; then sec=\"$a\"; fi\n  prev=\"$a\"\ndone\ncase \"$out\" in *take.*) s=\"${{sec#\\*}}\"; cp '{clip}' \"$(dirname \"$out\")/take.${{s%%-*}}.mp4\"; exit 0;; esac\ncase \"$out\" in */cap.*) cp '{vtt}' \"$(dirname \"$out\")/cap.vidAAAAAAA1.en.vtt\"; exit 0;; esac\ncp '{clip}' \"$(dirname \"$out\")/scan.0.mp4\"\n",
             log = log.display(),
             results = results.display(),
             probed = probed.display(),
             clip = clip.display(),
+            vtt = vtt.display(),
         );
         std::fs::write(&stub, script).expect("stub");
         std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -8741,7 +8786,19 @@ done
                 "{saved}"
             );
             assert_eq!(scanned.data["shots"][0]["n"], shots[0]["n"]);
-            let again = Box::pin(call(json!({ "topic": "footage", "scan": "F3" }))).await;
+            // The video's captions: each shot says its lines, and the lines list the shots.
+            assert!(
+                scanned
+                    .text
+                    .contains("\nLines (en, captions):\n0:01 \"We go now & fast\" (F3.")
+                    && scanned.text.contains(" says: \""),
+                "{}",
+                scanned.text
+            );
+            assert!(ws.dir.join("footage/captions/vidAAAAAAA1.json").is_file());
+            let again = Box::pin(call(json!({ "topic": "footage", "scan": "F3",
+                "said": "hold the line" })))
+            .await;
             assert!(
                 again.text.starts_with(
                     "F3: already on this computer: reused (its scan is saved here, nothing downloaded).\n"
@@ -8749,6 +8806,24 @@ done
                 "{}",
                 again.text
             );
+            // Asked words: the line that says them is the next import, with 0.3 s each side.
+            assert_eq!(
+                again.next.as_deref(),
+                Some(
+                    "project {\"action\":\"import\",\"file\":\"F3\",\"options\":{\"from\":3.2,\"to\":5.8}}"
+                ),
+                "{}",
+                again.text
+            );
+            assert_eq!(again.data["captions"]["hits"], 1);
+            let asked = std::fs::read_to_string(&log).expect("log");
+            assert_eq!(asked.matches("--write-subs").count(), 1, "{asked}");
+            // A mark burned into the video: the import says where and how to crop it out.
+            let mut marked = (*saved).clone();
+            marked["marks"] = json!([{ "where": "top-left", "box": [0.02, 0.03, 0.16, 0.06],
+                "share": 1.0 }]);
+            crate::footage_scans::keep_scan(&ws.dir, "yt-vidAAAAAAA1", &marked, &[])
+                .expect("keep scan");
 
             // The scan's next imports its best clean shots; the import downloads the shot's
             // stretch at 1080p at most and keeps the credit and F code with the clip.
@@ -8775,6 +8850,8 @@ done
                 imported
                     .text
                     .starts_with("Imported 1 clip of F3 \"Show fight scene raw 4K\" (")
+                    && imported.text.contains(" says \"")
+                    && imported.text.contains("\nNote: a mark is burned into this clip's top-left (2 to 18% across, 3 to 9% down). Pick a clean clip (library {topic:\"footage\"} lists marked ones last), or crop it out: ")
                     && imported.text.contains(
                         "\ncredit kept with each file: \"Show fight scene raw 4K\" by Small Fan (https://www.youtube.com/watch?v=vidAAAAAAA1)"
                     ),

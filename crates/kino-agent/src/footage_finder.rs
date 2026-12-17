@@ -41,6 +41,8 @@ pub(crate) const RESULT_KEEP: Duration = Duration::from_secs(10 * 60);
 /// Shots a scan answer lists.
 const SHOTS_SHOWN: usize = 12;
 const TITLE_SHOWN: usize = 70;
+/// The most characters of `said` kept (`SAID_SHOWN`).
+const SAID_SHOWN: usize = 120;
 
 /// A video this long or shorter is scanned whole; a longer one by its best stretches, this long
 /// in all.
@@ -663,9 +665,15 @@ fn candidate_label(candidate: &Value, reused: &[String]) -> String {
     if candidate.get("imported").is_some_and(|v| !v.is_null()) {
         status.push("imported".to_string());
     } else if let Some(scan) = candidate.get("scan").filter(|v| v.is_object()) {
+        let logo = text_of(scan.get("logo"));
         status.push(format!(
-            "scanned, {} shots",
-            number(scan.get("shots")).unwrap_or(0.0)
+            "scanned, {} shots{}",
+            number(scan.get("shots")).unwrap_or(0.0),
+            if logo.is_empty() {
+                String::new()
+            } else {
+                format!(", {}", burned_into(&logo))
+            }
         ));
     }
     if reused.contains(&text_of(candidate.get("id"))) {
@@ -898,11 +906,178 @@ fn logo_last(candidates: Vec<Value>) -> Vec<Value> {
 }
 
 pub(crate) fn scan_summary(id: &str, scan: &Value) -> Value {
-    json!({
+    let mut summary = json!({
         "id": id,
         "shots": scan["shots"].as_array().map_or(0, Vec::len),
         "at": scan.get("scannedAt").cloned().unwrap_or(Value::Null),
-    })
+    });
+    let marks = scan["marks"].as_array().map_or(&[][..], Vec::as_slice);
+    if !marks.is_empty() {
+        summary["logo"] = json!(mark_places(marks));
+    }
+    summary
+}
+
+/// `markPlaces`: where a scan's marks sit ("top-left and bottom-right"), or "".
+pub(crate) fn mark_places(marks: &[Value]) -> String {
+    let mut places: Vec<String> = Vec::new();
+    for mark in marks {
+        let place = text_of(mark.get("where"));
+        if !places.contains(&place) {
+            places.push(place);
+        }
+    }
+    places.join(" and ")
+}
+
+/// `burnedInto`: "a mark is burned into this clip's top-left".
+pub(crate) fn burned_into(places: &str) -> String {
+    format!("a mark is burned into this clip's {places}")
+}
+
+/// `marksLine`: the scan's marks, said once, and the two ways out.
+fn marks_line(marks: &[Value]) -> String {
+    if marks.is_empty() {
+        return String::new();
+    }
+    let every = marks
+        .iter()
+        .all(|m| number(m.get("share")).is_some_and(|s| s >= 0.8));
+    format!(
+        "Note: {} (on {}). Pick a clean clip (marked ones list last), or crop it out; the import answer gives the numbers.",
+        burned_into(&mark_places(marks)),
+        if every { "every shot" } else { "most shots" }
+    )
+}
+
+/// One downloaded stretch of a scan: where it starts in the video, its shots (in its own seconds)
+/// and its measured samples.
+type Stretch = (f64, Vec<(f64, f64)>, Vec<Value>);
+
+/// The grid `scanMarks` counts text on: cells of 1/24 of the frame.
+const MARK_CELLS: usize = 24;
+/// A cell seen in this share of the read shots (3 at least) is marked (`MARK_SHARE`).
+const MARK_SHARE: f64 = 0.4;
+/// A mark is at most this wide and high (`MARK_MOST`).
+const MARK_MOST: [f64; 2] = [0.375, 0.25];
+/// Where burned-in subtitles sit (x, y, w, h): no mark reaches into it (`SUBTITLE_BAND`).
+const SUBTITLE_BAND: [f64; 4] = [0.25, 0.65, 0.5, 0.35];
+
+/// `markLike`: a group box that is logo-sized, near an edge and clear of the subtitle band.
+fn mark_like([x, y, w, h]: [f64; 4]) -> bool {
+    use kino_blocks::footage_plan::burned_text::MARK_EDGE;
+    let slack = 1.0 / MARK_CELLS as f64;
+    if w > MARK_MOST[0] + 1e-9 || h > MARK_MOST[1] + 1e-9 {
+        return false;
+    }
+    let near_edge = x + w <= MARK_EDGE + slack
+        || x >= 1.0 - MARK_EDGE - slack
+        || y + h <= MARK_EDGE + slack
+        || y >= 1.0 - MARK_EDGE - slack;
+    let [bx, by, bw, bh] = SUBTITLE_BAND;
+    let in_band = x < bx + bw && x + w > bx && y < by + bh && y + h > by;
+    near_edge && !in_band
+}
+
+/// `scanMarks`: the marks of a whole scan, text that stays in one place across shots. One entry a
+/// shot: the boxes of every text line read in it, or `None` when its text was not read. Only
+/// logo-sized lines count; a grid cell such a line touched in 40% of the read shots (3 at least)
+/// is marked, and touching marked cells make one mark. Answers `[{where, box, share}]`, the most
+/// shared first.
+pub(crate) fn scan_marks(shot_lines: &[Option<Vec<[f64; 4]>>]) -> Vec<Value> {
+    use kino_blocks::footage_plan::burned_text::MARK_LINE_MOST;
+    let read: Vec<&Vec<[f64; 4]>> = shot_lines.iter().flatten().collect();
+    let cells = MARK_CELLS * MARK_CELLS;
+    let mut seen = vec![0usize; cells];
+    let cell_of =
+        |value: f64| ((value * MARK_CELLS as f64).floor().max(0.0) as usize).min(MARK_CELLS - 1);
+    for lines in &read {
+        let mut touched = std::collections::BTreeSet::new();
+        for b in lines.iter() {
+            if b[2] > MARK_LINE_MOST[0] || b[3] > MARK_LINE_MOST[1] {
+                continue;
+            }
+            for row in cell_of(b[1])..=cell_of(b[1] + b[3]) {
+                for col in cell_of(b[0])..=cell_of(b[0] + b[2]) {
+                    touched.insert(row * MARK_CELLS + col);
+                }
+            }
+        }
+        for cell in touched {
+            seen[cell] += 1;
+        }
+    }
+    let need = (MARK_SHARE * read.len() as f64).max(3.0);
+    let on: Vec<bool> = seen.iter().map(|count| *count as f64 >= need).collect();
+    let mut done = vec![false; cells];
+    let mut marks: Vec<Value> = Vec::new();
+    for start in 0..cells {
+        if !on[start] || done[start] {
+            continue;
+        }
+        let mut stack = vec![start];
+        let mut group = Vec::new();
+        done[start] = true;
+        while let Some(cell) = stack.pop() {
+            group.push(cell);
+            let (row, col) = ((cell / MARK_CELLS) as i64, (cell % MARK_CELLS) as i64);
+            for dr in -1..=1 {
+                for dc in -1..=1 {
+                    let (r, c) = (row + dr, col + dc);
+                    if r < 0 || c < 0 || r >= MARK_CELLS as i64 || c >= MARK_CELLS as i64 {
+                        continue;
+                    }
+                    let next = r as usize * MARK_CELLS + c as usize;
+                    if on[next] && !done[next] {
+                        done[next] = true;
+                        stack.push(next);
+                    }
+                }
+            }
+        }
+        let rows: Vec<usize> = group.iter().map(|c| c / MARK_CELLS).collect();
+        let cols: Vec<usize> = group.iter().map(|c| c % MARK_CELLS).collect();
+        let (top, bottom) = (
+            rows.iter().min().copied().unwrap_or(0),
+            rows.iter().max().copied().unwrap_or(0),
+        );
+        let (left, right) = (
+            cols.iter().min().copied().unwrap_or(0),
+            cols.iter().max().copied().unwrap_or(0),
+        );
+        let n = MARK_CELLS as f64;
+        let b = [
+            left as f64 / n,
+            top as f64 / n,
+            (right - left + 1) as f64 / n,
+            (bottom - top + 1) as f64 / n,
+        ];
+        if !mark_like(b) {
+            continue;
+        }
+        let most = group.iter().map(|c| seen[*c]).max().unwrap_or(0);
+        marks.push(json!({
+            "where": place_name(&b),
+            "box": b.map(round3),
+            "share": round3(most as f64 / read.len() as f64),
+        }));
+    }
+    marks.sort_by(|a, b| {
+        number(b.get("share"))
+            .unwrap_or(0.0)
+            .total_cmp(&number(a.get("share")).unwrap_or(0.0))
+    });
+    marks
+}
+
+/// `centerIn`: the middle of `inner` lies inside `outer`, with 0.03 of slack.
+fn center_in(inner: [f64; 4], outer: [f64; 4]) -> bool {
+    let cx = inner[0] + inner[2] / 2.0;
+    let cy = inner[1] + inner[3] / 2.0;
+    cx >= outer[0] - 0.03
+        && cx <= outer[0] + outer[2] + 0.03
+        && cy >= outer[1] - 0.03
+        && cy <= outer[1] + outer[3] + 0.03
 }
 
 // ---- the call -----------------------------------------------------------------------------
@@ -935,20 +1110,34 @@ pub(crate) async fn handle(
     if has("search") || has("query") {
         return search(svc, &project_id, input).await;
     }
-    if has("want") {
-        let want = short(&one_line(&text_of(input.get("want"))), 160);
+    if has("want") || has("said") {
+        let want = has("want").then(|| short(&one_line(&text_of(input.get("want"))), 160));
+        let said = has("said").then(|| short(&one_line(&text_of(input.get("said"))), SAID_SHOWN));
+        let mut data = json!({});
+        let mut lines = Vec::new();
+        if let Some(want) = &want {
+            data["want"] = json!(want);
+            lines.push(format!("want saved: \"{want}\". Scans rank shots by it."));
+        }
+        if let Some(said) = &said {
+            data["said"] = json!(said);
+            lines.push(format!(
+                "said saved: \"{said}\". Scans put shots that say it first."
+            ));
+        }
         svc.agent_state()
             .update(&project_id, |state| {
                 let mut footage = footage_of(state);
-                footage["want"] = json!(want);
+                if let Some(want) = &want {
+                    footage["want"] = json!(want);
+                }
+                if let Some(said) = &said {
+                    footage["said"] = json!(said);
+                }
                 state.extra.insert("footage".into(), footage);
             })
             .await?;
-        return Ok(ToolResponse::ok(
-            json!({ "want": want }),
-            format!("want saved: \"{want}\". Scans rank shots by it."),
-        )
-        .with_next(scan_call("top")));
+        return Ok(ToolResponse::ok(data, lines.join("\n")).with_next(scan_call("top")));
     }
     list(svc, &project_id).await
 }
@@ -1671,6 +1860,7 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
         "Measuring the shots (motion, faces, text) and looking at one still a shot.".into();
     let mut vision = json!({ "faces": false, "text": false, "flow": false, "people": false, "foreground": false });
     let mut all: Vec<Value> = Vec::new();
+    let mut stretches: Vec<Stretch> = Vec::new();
     for (start, end, file) in &files {
         let path = file.clone();
         let facts = tokio::task::spawn_blocking(move || {
@@ -1720,10 +1910,42 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
         }
         let samples = measured["samples"].as_array().cloned().unwrap_or_default();
         let at = start - lead;
-        for shot in shots {
-            let mut row = shot_facts(shot.start, shot.end, &samples);
-            row["start"] = json!(round3((at + shot.start).max(0.0)));
-            row["end"] = json!(round3(at + shot.end));
+        let ranges: Vec<(f64, f64)> = shots.iter().map(|s| (s.start, s.end)).collect();
+        stretches.push((at, ranges, samples));
+    }
+    // Marks are read across the whole scan: a logo on every shot is one fact, said once.
+    let shot_lines: Vec<Option<Vec<[f64; 4]>>> = stretches
+        .iter()
+        .flat_map(|(_, ranges, samples)| {
+            ranges.iter().map(move |(start, end)| {
+                let read: Vec<&Value> = samples
+                    .iter()
+                    .filter(|s| {
+                        number(s.get("t")).is_some_and(|t| t >= start - 0.01 && t < *end)
+                            && s["text"].is_array()
+                    })
+                    .collect();
+                (!read.is_empty()).then(|| {
+                    read.iter()
+                        .flat_map(|s| {
+                            s["text"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(box_of)
+                        })
+                        .collect()
+                })
+            })
+        })
+        .collect();
+    let marks = scan_marks(&shot_lines);
+    let mark_boxes: Vec<[f64; 4]> = marks.iter().filter_map(|m| box_of(&m["box"])).collect();
+    for (at, ranges, samples) in &stretches {
+        for (start, end) in ranges {
+            let mut row = shot_facts(*start, *end, samples, &mark_boxes);
+            row["start"] = json!(round3((at + start).max(0.0)));
+            row["end"] = json!(round3(at + end));
             all.push(row);
         }
     }
@@ -1818,7 +2040,7 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
         "vision": vision,
         "model": Value::Null,
         "drawn": false,
-        "marks": [],
+        "marks": marks,
         "matchShown": false,
         "matchBest": Value::Null,
         "matchBar": Value::Null,
@@ -1903,9 +2125,10 @@ fn subject_of(samples: &[&Value], key: &str, kind: &str) -> Option<Value> {
     Some(json!({ "kind": kind, "box": chosen, "share": round3(chosen[2] * chosen[3]) }))
 }
 
-/// `shotFacts` without kino's fixed-element and mark readings (no native port reads them yet):
-/// motion, face, light, text and subtitle shares, subject and how the shot moves.
-fn shot_facts(start: f64, end: f64, samples: &[Value]) -> Value {
+/// `shotFacts` without kino's fixed-element reading (no native port reads it yet): motion, face,
+/// light, text and subtitle shares (a line on one of the scan's `marks` is no text), subject and
+/// how the shot moves.
+fn shot_facts(start: f64, end: f64, samples: &[Value], marks: &[[f64; 4]]) -> Value {
     let mut inside: Vec<&Value> = samples
         .iter()
         .filter(|s| number(s.get("t")).is_some_and(|t| t >= start - 0.01 && t < end))
@@ -1954,12 +2177,15 @@ fn shot_facts(start: f64, end: f64, samples: &[Value]) -> Value {
             round3(text_frames.iter().filter(|s| test(s)).count() as f64 / text_frames.len() as f64)
         }
     };
+    // A subtitle-like line is never a mark, even when a mark's box takes its middle in.
+    let is_mark = |b: [f64; 4]| !is_subtitle(b) && marks.iter().any(|m| center_in(b, *m));
     let lines = |s: &Value| -> Vec<[f64; 4]> {
         s["text"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(box_of)
+            .filter(|b| !is_mark(*b))
             .collect()
     };
     let text = share(&|s| !lines(s).is_empty());
@@ -2196,11 +2422,73 @@ fn shot_line(code: &str, shot: &Value) -> String {
     if !flags.is_empty() {
         parts.push(flags.join(" "));
     }
+    if shot["hasSubs"] == Value::Bool(true) {
+        parts.push("has subtitles".to_string());
+    }
+    let says = text_of(shot.get("says"));
+    if !says.is_empty() {
+        parts.push(format!("says: \"{says}\""));
+    }
     parts.join(" ")
 }
 
+/// What the captions told a scan: the answer, the words asked for, and how many shots say them.
+pub(crate) struct Heard {
+    captions: crate::footage_words::Captions,
+    said: String,
+    hits: usize,
+    no_captions_known: bool,
+}
+
+/// `heardLines`: the spoken lines with the shots each covers, or why there are none. A video
+/// without captions is said so once; asked-for words say it every time. (No native listening.)
+fn heard_lines(code: &str, shots: &[Value], heard: Option<&Heard>) -> Vec<String> {
+    use crate::footage_words::Captions;
+    let Some(heard) = heard else {
+        return Vec::new();
+    };
+    let said = if heard.said.is_empty() {
+        String::new()
+    } else {
+        format!("\"{}\"", heard.said)
+    };
+    match &heard.captions {
+        Captions::Retry(why) => {
+            if said.is_empty() {
+                Vec::new()
+            } else {
+                vec![format!(
+                    "Captions could not be read now ({}), so {said} was not looked for.",
+                    short(&one_line(why), 60)
+                )]
+            }
+        }
+        Captions::None => {
+            if !said.is_empty() {
+                vec![format!(
+                    "No captions, so {said} was not looked for: shots rank on the picture."
+                )]
+            } else if heard.no_captions_known {
+                Vec::new()
+            } else {
+                vec!["No captions on this video.".to_string()]
+            }
+        }
+        Captions::Lines { lang, auto, lines } => {
+            let spoken = crate::footage_words::spoken_lines(lines, shots, &heard.said);
+            let mut out = vec![crate::footage_words::lines_block(
+                code, &spoken, lang, *auto,
+            )];
+            if !said.is_empty() && heard.hits == 0 {
+                out.push(format!("Nobody says {said} in the scanned part."));
+            }
+            out.into_iter().filter(|l| !l.is_empty()).collect()
+        }
+    }
+}
+
 /// `scanText`: what was looked at, the 12 best shots, the skips and the match word.
-fn scan_text(candidate: &Value, scan: &Value) -> String {
+fn scan_text(candidate: &Value, scan: &Value, heard: Option<&Heard>) -> String {
     let code = text_of(candidate.get("code"));
     let looked: f64 = scan["windows"]
         .as_array()
@@ -2253,6 +2541,10 @@ fn scan_text(candidate: &Value, scan: &Value) -> String {
     if !parts.is_empty() {
         lines.push(format!("Skipped: {}.", parts.join(", ")));
     }
+    let marks = marks_line(scan["marks"].as_array().map_or(&[][..], Vec::as_slice));
+    if !marks.is_empty() {
+        lines.push(marks);
+    }
     let want = text_of(scan.get("want"));
     if !want.is_empty() && scan["matchShown"] != Value::Bool(true) {
         lines.push(format!(
@@ -2262,6 +2554,7 @@ fn scan_text(candidate: &Value, scan: &Value) -> String {
     if !shots.is_empty() {
         lines.push(format!("Stills: look {{mode:\"source\", ref:\"{code}\"}}"));
     }
+    lines.extend(heard_lines(&code, shots, heard));
     lines.join("\n")
 }
 
@@ -2270,6 +2563,7 @@ fn finished_answer(
     scan: &Value,
     reused: bool,
     listed: &[Value],
+    heard: Option<&Heard>,
 ) -> ToolResponse {
     let code = text_of(candidate.get("code"));
     let shots = scan["shots"].as_array().map_or(&[][..], Vec::as_slice);
@@ -2279,7 +2573,7 @@ fn finished_answer(
             "{code}: {REUSED_LINE} (its scan is saved here, nothing downloaded)."
         ));
     }
-    lines.push(scan_text(candidate, scan));
+    lines.push(scan_text(candidate, scan, heard));
     lines.push(scanned_line(listed));
     let data_shots: Vec<Value> = shots
         .iter()
@@ -2298,18 +2592,35 @@ fn finished_answer(
             if s["moving"].is_string() {
                 row["moving"] = s["moving"].clone();
             }
+            if s["says"].is_string() {
+                row["says"] = s["says"].clone();
+            }
+            for key in ["said", "hasSubs"] {
+                if s[key] == Value::Bool(true) {
+                    row[key] = json!(true);
+                }
+            }
             row
         })
         .collect();
     let id = crate::footage_scans::scan_id_of(&text_of(candidate.get("id"))).to_string();
-    // The import of the best clean shots (`importPicks`), else the next video to scan.
+    // The import of the best clean shots (`importPicks`), else the next video to scan; a line
+    // that says the asked words imports that line's stretch first.
     let picks: Vec<Value> = shots
         .iter()
         .filter(|s| clean_shot(s))
         .take(crate::footage_take::IMPORT_PICKS)
         .map(|s| s["n"].clone())
         .collect();
-    let next = if picks.is_empty() {
+    let spoken = match heard.map(|h| (&h.captions, h)) {
+        Some((crate::footage_words::Captions::Lines { lines, .. }, h)) => {
+            crate::footage_words::spoken_lines(lines, shots, &h.said)
+        }
+        _ => Vec::new(),
+    };
+    let next = if let Some(hit) = spoken.iter().find(|line| line.hit) {
+        crate::footage_words::import_line_call(&code, hit, number(candidate.get("seconds")))
+    } else if picks.is_empty() {
         listed
             .iter()
             .find(|c| text_of(c.get("code")) != code && !is_scanned(c))
@@ -2317,11 +2628,41 @@ fn finished_answer(
     } else {
         crate::footage_take::import_call(&code, &picks)
     };
+    let mut data = json!({
+        "code": code, "id": id, "shots": data_shots,
+        "matchShown": scan["matchShown"] == Value::Bool(true),
+    });
+    let marks = scan["marks"].as_array().map_or(&[][..], Vec::as_slice);
+    if !marks.is_empty() {
+        data["logo"] = json!(mark_places(marks));
+        data["marks"] = marks
+            .iter()
+            .map(|m| json!({ "where": m["where"], "box": m["box"] }))
+            .collect();
+    }
+    if let Some((crate::footage_words::Captions::Lines { lang, auto, .. }, heard)) =
+        heard.map(|h| (&h.captions, h))
+    {
+        let mut captions = json!({ "lang": lang, "auto": auto });
+        if !heard.said.is_empty() {
+            captions["said"] = json!(heard.said);
+            captions["hits"] = json!(heard.hits);
+        }
+        data["captions"] = captions;
+        data["lines"] = spoken
+            .iter()
+            .map(|line| {
+                let mut row = json!({ "start": line.start, "end": line.end, "text": line.text,
+                    "shots": line.shots });
+                if line.hit {
+                    row["said"] = json!(true);
+                }
+                row
+            })
+            .collect();
+    }
     ToolResponse::ok(
-        json!({
-            "code": code, "id": id, "shots": data_shots,
-            "matchShown": scan["matchShown"] == Value::Bool(true),
-        }),
+        data,
         lines
             .into_iter()
             .filter(|l| !l.is_empty())
@@ -2404,7 +2745,7 @@ async fn scan(
             s.get("version").and_then(Value::as_u64) == Some(crate::footage_scans::SCAN_VERSION)
                 && text_of(s.get("want")) == want
         });
-    let (result, reused) = if let Some(saved) = saved {
+    let (mut result, reused) = if let Some(saved) = saved {
         ((*saved).clone(), true)
     } else {
         if crate::inspire::is_offline(svc) {
@@ -2495,10 +2836,47 @@ async fn scan(
             }
         }
     };
+    // What is said (captions, kept once per video): each shot gets `says`, and shots that say the
+    // asked words go first. A video without captions is no error.
+    let said_given = input.get("said").is_some_and(|v| !v.is_null());
+    let said = if said_given {
+        short(&one_line(&text_of(input.get("said"))), SAID_SHOWN)
+    } else {
+        text_of(footage.get("said"))
+    };
+    let heard = if text_of(candidate.get("source")) == "commons" {
+        None
+    } else {
+        let captions = crate::footage_words::captions(svc, &candidate).await;
+        let (shots, hits) = match &captions {
+            crate::footage_words::Captions::Lines { lines, .. } => {
+                crate::footage_words::apply_said(
+                    result["shots"].as_array().map_or(&[][..], Vec::as_slice),
+                    lines,
+                    &said,
+                )
+            }
+            _ => (Vec::new(), 0),
+        };
+        if !shots.is_empty() {
+            result["shots"] = json!(shots);
+        }
+        Some(Heard {
+            captions,
+            said: said.clone(),
+            hits,
+            no_captions_known: candidate["noCaptions"] == Value::Bool(true),
+        })
+    };
+    let no_captions = matches!(
+        heard.as_ref().map(|h| &h.captions),
+        Some(crate::footage_words::Captions::None)
+    );
     let summary = scan_summary(&id, &result);
     let entry = joined.unwrap_or_else(|| candidate.clone());
     let want_given = input.get("want").is_some_and(|v| !v.is_null());
     let want_saved = want.clone();
+    let said_saved = said.clone();
     let after = svc
         .agent_state()
         .update(project_id, move |state| {
@@ -2510,6 +2888,9 @@ async fn scan(
                 list.len() - 1
             });
             list[at]["scan"] = summary;
+            if no_captions {
+                list[at]["noCaptions"] = json!(true);
+            }
             if let Some(n) = text_of(entry.get("code"))
                 .trim_start_matches('F')
                 .parse::<u64>()
@@ -2521,12 +2902,21 @@ async fn scan(
             if want_given {
                 footage["want"] = json!(want_saved);
             }
+            if said_given {
+                footage["said"] = json!(said_saved);
+            }
             state.extra.insert("footage".into(), footage.clone());
             footage
         })
         .await?;
     let listed = listed_in_order(&after);
-    Ok(finished_answer(&candidate, &result, reused, &listed))
+    Ok(finished_answer(
+        &candidate,
+        &result,
+        reused,
+        &listed,
+        heard.as_ref(),
+    ))
 }
 
 async fn save_joined(svc: &AgentService, project_id: &str, entry: Value) -> Result<(), AgentError> {

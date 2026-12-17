@@ -1423,8 +1423,15 @@ How to read it:
   a project), downloads the joined stretches at 1080p at most, cuts each shot at FFmpeg's scene cut
   within 0.5 s to H.264, keeps `footage` and `credit` on each record, reuses clips already cut, runs
   one at a time (waits 60 s, joinable) and is refused offline; another project's F code and
-  `clip:yt-<id>` of a saved scan join. Gaps: captions and whisper lines of imported clips, scan:"all",
-  filter and sort, persistent marks, the search cache, the image model's match and contact sheet.
+  `clip:yt-<id>` of a saved scan join. Captions (`footage_words.rs`) are fetched once a video with
+  yt-dlp (uploaded, else its own auto track), kept 30 days in `footage/captions` (500 files, 20 MB,
+  oldest first; a failure retried after 15 min): shots get `says`, `said` puts the shots that say
+  it first and makes that line's stretch the next import, and import rows say their lines or "no
+  voice heard". Marks (logos in one corner of 40% of the read shots) are saved with the scan, kept
+  out of the text facts, said once in the scan and the list, and the import names the crop that
+  cuts them off. Gaps: whisper lines when there are no captions, accent folding, scan:"all",
+  filter and sort, the search cache, the song-need pick count, the image model's match and contact
+  sheet.
 - **Shots across every found video** (`library footage scan:"all"`): Stub-verified. One call filters
   every scanned video's saved shots (face, figure, scale), counts matches per video, names videos
   that never read a key, and each scan answer (plus scan:"all" and look board page 1) says how many
