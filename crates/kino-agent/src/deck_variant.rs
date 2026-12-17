@@ -149,6 +149,8 @@ pub(crate) struct Material {
     pub sound: bool,
     pub device: bool,
     pub subject: bool,
+    /// The clips with a subject the agent marked (a card's why counts them).
+    pub subject_clips: usize,
     pub cut_out: bool,
 }
 
@@ -305,6 +307,7 @@ pub(crate) fn material_of(document: &Value, made_from: &str) -> Material {
             || SOUND_WORDS.is_match(made_from),
         device: tall || named || PHONE_WORDS.is_match(made_from),
         subject: !marked.is_empty(),
+        subject_clips: marked.len(),
         cut_out: !marked.is_empty() && picture_count > 0,
     }
 }
@@ -733,7 +736,7 @@ pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> V
 
 /// True when a recent project shares more than half of the smaller one's footage, or tells the
 /// same story (engine/deck.js sharesMaterial): the deal does not steer away from it.
-fn shares_material(recent: &RecentDeckEntry, media: &[String], story: &str) -> bool {
+pub(crate) fn shares_material(recent: &RecentDeckEntry, media: &[String], story: &str) -> bool {
     let mine: HashSet<&str> = media.iter().map(String::as_str).collect();
     let theirs: HashSet<&str> = recent
         .media

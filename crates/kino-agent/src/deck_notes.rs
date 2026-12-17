@@ -1,0 +1,887 @@
+//! notes {action:"deck"}: read the project's hand, deal again (reroll) or swap a card. A port of
+//! `notesDeck` and `deckFor` (backend/agent/service-deck.mjs), the answers of
+//! backend/agent/deck.mjs (cardWhy, cardCall, cardText, deckText, deckData, deckRequest, dealDue,
+//! newDeal) and engine/deck.js deckLine, swapProblem, applySwap and materialWords.
+//!
+//! The deal is deck_variant.rs deal_deck. The stored deck (agent state `deck`) keeps the shape the
+//! original saves: {seed, reroll, cards:[{tag, group, why}], setPiece, swaps:[{out, in, why, at}],
+//! basis, material, awayFrom, dealtAt, used, media, story, facts?}, so check (deck_unused), the
+//! direction lock, the recent-decks index and variants {vary:"deck"} read it as they read the
+//! original's. Not here yet: labeled references ("seen" cards), the brief's asked moves and the
+//! faces and lines kino measured in footage; a marked subject is the only footage fact dealt on.
+
+use kino_blocks::scene::moves::fields::{SHEETS, Sheet};
+use kino_quality::StyleContext;
+use kino_quality::techniques::{PLAIN_TAGS, technique_of};
+use serde_json::{Value, json};
+
+use crate::AgentService;
+use crate::deck_variant::{
+    DealInputs, Material, RECENT_PROJECTS, card_names, deal_deck, material_of, media_keys,
+    recent_tags, shares_material, story_of,
+};
+use crate::types::{AgentError, ToolResponse};
+
+const SWAP_LIMIT: usize = 2;
+const DECK_GROUPS: [&str; 4] = ["transition", "camera", "type", "texture"];
+const DECK_KEYS: [&str; 6] = ["action", "project", "reroll", "swap", "why", "next"];
+
+/// What a made card is in a line, and the ready call it names (engine/deck.js MADE_CARDS).
+struct MadeText {
+    name: &'static str,
+    kind: &'static str,
+    line: &'static str,
+    call: &'static str,
+}
+
+const MADE_TEXT: [MadeText; 10] = [
+    MadeText {
+        name: "cut_out",
+        kind: "op",
+        line: "the subject cut out of a clip: an outline, a silhouette, words behind it",
+        call: r#"{op:"cut_out", layer:"<clip>", output:"outline"}"#,
+    },
+    MadeText {
+        name: "keep_line",
+        kind: "op",
+        line: "one line a clip says, heard under the song",
+        call: r#"{op:"keep_line", layer:"<clip>", line:"<its words>", duck:"<song>"}"#,
+    },
+    MadeText {
+        name: "rim-light",
+        kind: "effect",
+        line: "light along the subject's edge",
+        call: r#"{op:"add_animation", layer:"<clip>", effect:"rim-light"}"#,
+    },
+    MadeText {
+        name: "backdrop-flash",
+        kind: "move",
+        line: "the subject stays, the picture behind it flashes",
+        call: r#"{op:"move", name:"backdrop-flash", layer:"<clip>", at:<s>}"#,
+    },
+    MadeText {
+        name: "edge-lines",
+        kind: "effect",
+        line: "the footage drawn as line art",
+        call: r#"{op:"add_animation", layer:"<clip>", effect:"edge-lines"}"#,
+    },
+    MadeText {
+        name: "split-fields",
+        kind: "move",
+        line: "the frame split into two color fields for a beat",
+        call: r#"{op:"move", name:"split-fields", layer:"<clip>", at:<s>}"#,
+    },
+    MadeText {
+        name: "overexpose",
+        kind: "move",
+        line: "the picture burns out to white and back",
+        call: r#"{op:"move", name:"overexpose", layer:"<clip>", at:<s>}"#,
+    },
+    MadeText {
+        name: "smear",
+        kind: "move",
+        line: "the picture smears into the next shot",
+        call: r#"{op:"move", name:"smear", layer:"<clip>", at:<s>}"#,
+    },
+    MadeText {
+        name: "shatter",
+        kind: "move",
+        line: "the picture breaks into shards",
+        call: r#"{op:"move", name:"shatter", layer:"<clip>", at:<s>}"#,
+    },
+    MadeText {
+        name: "scene-background",
+        kind: "finish",
+        line: "a finish over the whole frame: grain, lifted blacks, halation, bars",
+        call: r#"{op:"update_scene", properties:{finish:true}}"#,
+    },
+];
+
+fn made_of(name: &str) -> Option<&'static MadeText> {
+    MADE_TEXT.iter().find(|card| card.name == name)
+}
+
+/// The moves a deck may hold (deck.mjs loadMoves: deal !== false).
+fn dealt_move(name: &str) -> Option<&'static Sheet> {
+    SHEETS.iter().find(|sheet| sheet.deal && sheet.name == name)
+}
+
+fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {
+    value.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+fn swaps_of(deck: &Value) -> usize {
+    deck.get("swaps")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len)
+}
+
+fn cards_of(deck: &Value) -> Vec<&Value> {
+    deck.get("cards")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().collect())
+        .unwrap_or_default()
+}
+
+/// The hand in one line: "deck (seed 4821): dissolve, drift, type-words, set piece: zoom-through;
+/// swaps left 2" (engine/deck.js deckLine).
+pub(crate) fn deck_line(deck: &Value) -> String {
+    let left = SWAP_LIMIT as i64 - swaps_of(deck) as i64;
+    let cards: Vec<&str> = cards_of(deck)
+        .iter()
+        .map(|card| str_of(card, "tag"))
+        .collect();
+    let piece = match deck.get("setPiece").filter(|piece| piece.is_object()) {
+        Some(piece) => format!(
+            ", {}: {}",
+            if str_of(piece, "why") == "signature" {
+                "signature"
+            } else {
+                "set piece"
+            },
+            str_of(piece, "name")
+        ),
+        None => String::new(),
+    };
+    let seed = deck
+        .get("seed")
+        .map_or("undefined".to_string(), Value::to_string);
+    format!(
+        "deck (seed {seed}): {}{piece}; swaps left {left}",
+        cards.join(", ")
+    )
+}
+
+fn number_text(value: Option<&Value>) -> String {
+    value.map_or("undefined".to_string(), Value::to_string)
+}
+
+/// Why a card was dealt, in a few words (deck.mjs cardWhy).
+fn card_why(card: &Value, deck: &Value) -> String {
+    let facts = deck.get("facts").cloned().unwrap_or(Value::Null);
+    let why = str_of(card, "why");
+    let fact = str_of(card, "fact");
+    match why {
+        "seen" => {
+            let refs = card.get("refs").and_then(Value::as_f64).unwrap_or(0.0);
+            let labeled = facts
+                .get("labeledRefs")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            format!(
+                "seen in {} of your {} references",
+                number_text(card.get("refs")),
+                json!(refs.max(labeled))
+            )
+        }
+        "fact" if fact == "lines" => {
+            format!("your clips say {} lines", number_text(facts.get("lines")))
+        }
+        "fact" if fact == "subject" => {
+            let clips = facts.get("subjectClips");
+            let word = if clips.and_then(Value::as_f64) == Some(1.0) {
+                "clip"
+            } else {
+                "clips"
+            };
+            format!("a face or marked subject in {} {word}", number_text(clips))
+        }
+        "spec" => "your style spec".to_string(),
+        "signature" => "the picked idea's signature".to_string(),
+        "swap" => "swapped in".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// The ready call for a card: a made card's own op, a move's library entry, else the technique
+/// search (deck.mjs cardCall; the project's own names are not filled in here yet).
+fn card_call(name: &str) -> String {
+    if let Some(made) = made_of(name) {
+        return format!("edit {{ops:[{}]}}", made.call);
+    }
+    if dealt_move(name).is_some() {
+        return format!("library {{topic:\"moves\", name:\"{name}\"}}");
+    }
+    format!(
+        "library {{topic:\"search\", search:\"{}\"}}",
+        name.replace('-', " ")
+    )
+}
+
+/// One card in a line (deck.mjs cardText). `card` is a hand card, or None for the set piece.
+fn card_text(name: &str, card: Option<&Value>, deck: &Value) -> String {
+    let why = card.map(|card| card_why(card, deck)).unwrap_or_default();
+    let tail = if why.is_empty() {
+        String::new()
+    } else {
+        format!(" · {why}")
+    };
+    if let Some(entry) = technique_of(name) {
+        return format!(
+            "- {name} ({}): {}; fits {}{tail}",
+            entry.group, entry.line, entry.fits
+        );
+    }
+    if let Some(made) = made_of(name) {
+        return format!(
+            "- {name} (made, {}): {}; {}{tail}",
+            made.kind,
+            made.line,
+            card_call(name)
+        );
+    }
+    let fits = dealt_move(name).map_or("a move", |sheet| sheet.fits.as_str());
+    format!("- {name} (set piece, move {{name:\"{name}\"}}): {fits}")
+}
+
+/// The answer of notes {action:"deck"}: the hand, each card in a line, and how to change it
+/// (deck.mjs deckText).
+pub(crate) fn deck_text(deck: &Value, said: &str) -> String {
+    let left = SWAP_LIMIT.saturating_sub(swaps_of(deck));
+    let cards = cards_of(deck);
+    let spec: Vec<&str> = cards
+        .iter()
+        .filter(|card| str_of(card, "why") == "spec")
+        .map(|card| str_of(card, "tag"))
+        .collect();
+    let away = deck
+        .get("awayFrom")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let steer: Vec<String> = [
+        (!spec.is_empty()).then(|| format!("spec: {}", spec.join(", "))),
+        (away > 0).then(|| {
+            format!(
+                "away from {away} recent {}",
+                if away == 1 { "project" } else { "projects" }
+            )
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let material = deck
+        .get("material")
+        .and_then(Value::as_str)
+        .unwrap_or("no material yet");
+    let steer = if steer.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", steer.join(" · "))
+    };
+    let mut lines = vec![
+        said.to_string(),
+        deck_line(deck),
+        format!("for: {material}{steer}"),
+    ];
+    lines.extend(
+        cards
+            .iter()
+            .map(|card| card_text(str_of(card, "tag"), Some(card), deck)),
+    );
+    if let Some(piece) = deck.get("setPiece").filter(|piece| piece.is_object()) {
+        lines.push(card_text(str_of(piece, "name"), None, deck));
+    }
+    for swap in deck
+        .get("swaps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        lines.push(format!(
+            "swapped: {} → {} ({})",
+            str_of(swap, "out"),
+            str_of(swap, "in"),
+            str_of(swap, "why")
+        ));
+    }
+    let swaps = if left > 0 {
+        format!("swap {{out, in, why}} ({left} left)")
+    } else {
+        "No swaps left".to_string()
+    };
+    lines.push(format!(
+        "Build each card where it fits (deck_unused warns under half). {swaps}; reroll:true deals again."
+    ));
+    lines
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The facts of a deck answer, for programs (deck.mjs deckData).
+pub(crate) fn deck_data(deck: &Value) -> Value {
+    let mut rest = deck.clone();
+    if let Some(map) = rest.as_object_mut() {
+        for key in ["basis", "media", "story"] {
+            map.remove(key);
+        }
+    }
+    json!({ "deck": rest, "line": deck_line(deck) })
+}
+
+/// What notes {action:"deck"} asks: reroll, and the swap as sent.
+#[derive(Debug, PartialEq)]
+pub(crate) struct DeckRequest {
+    pub reroll: bool,
+    pub swap: Option<Value>,
+}
+
+/// Checks notes {action:"deck"} input (deck.mjs deckRequest).
+pub(crate) fn deck_request(input: &Value) -> Result<DeckRequest, String> {
+    let empty = serde_json::Map::new();
+    let map = input.as_object().unwrap_or(&empty);
+    let unknown: Vec<&str> = map
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !DECK_KEYS.contains(key))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "deck takes reroll or swap, not {}.",
+            unknown.join(", ")
+        ));
+    }
+    let reroll = map.get("reroll");
+    if reroll.is_some_and(|value| value != &Value::Bool(true)) {
+        return Err("reroll is true: deal a new hand.".to_string());
+    }
+    let swap = map.get("swap").cloned();
+    if reroll.is_some() && swap.is_some() {
+        return Err("Send reroll or swap, not both.".to_string());
+    }
+    Ok(DeckRequest {
+        reroll: reroll.is_some(),
+        swap,
+    })
+}
+
+// JSON.stringify of a value as the original prints it in a message.
+fn shown(value: Option<&Value>) -> String {
+    value.map_or("undefined".to_string(), Value::to_string)
+}
+
+/// The problem with a swap {out, in, why}, or None (engine/deck.js swapProblem).
+pub(crate) fn swap_problem(deck: &Value, swap: &Value, avoids: &[String]) -> Option<String> {
+    let Some(map) = swap.as_object() else {
+        return Some(
+            r#"swap is {out:"<card>", in:"<technique or move>", why:"<reason>"}."#.to_string(),
+        );
+    };
+    let extra: Vec<&str> = map
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !["out", "in", "why"].contains(key))
+        .collect();
+    if !extra.is_empty() {
+        return Some(format!(
+            "swap takes out, in and why, not {}.",
+            extra.join(", ")
+        ));
+    }
+    let names = card_names(deck);
+    if swaps_of(deck) >= SWAP_LIMIT {
+        return Some(format!(
+            "This deal has used its {SWAP_LIMIT} swaps. Build with the hand, or deal again: notes {{action:\"deck\", reroll:true}}."
+        ));
+    }
+    let why = map.get("why").and_then(Value::as_str).map(str::trim);
+    if why.is_none_or(|why| why.chars().count() < 3 || why.chars().count() > 120) {
+        return Some(
+            "swap needs why: 3 to 120 characters on why this card does not fit the video (it is kept with the deck)."
+                .to_string(),
+        );
+    }
+    let out = map.get("out");
+    if !out
+        .and_then(Value::as_str)
+        .is_some_and(|out| names.iter().any(|name| name == out))
+    {
+        return Some(format!(
+            "{} is not in the hand; the cards are {}.",
+            shown(out),
+            names.join(", ")
+        ));
+    }
+    let incoming = match map.get("in") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
+    };
+    let is_move = dealt_move(&incoming).is_some();
+    if !is_move {
+        let Some(entry) = technique_of(&incoming) else {
+            return Some(format!(
+                "{} is not a technique or a move; library {{topic:\"techniques\"}} lists them.",
+                shown(map.get("in"))
+            ));
+        };
+        let plain = PLAIN_TAGS.contains(&incoming.as_str()) || entry.group == "rhythm";
+        if !entry.detect || plain {
+            let reason = if plain {
+                "it is a plain default or a rhythm, not a designed choice"
+            } else {
+                "check cannot find it in a document yet"
+            };
+            return Some(format!("{incoming} cannot be a card: {reason}."));
+        }
+    }
+    let incoming = incoming.as_str();
+    if names.iter().any(|name| name == incoming) {
+        return Some(format!("{incoming} is already in the hand."));
+    }
+    // One set piece a hand: a move comes in for the set piece only.
+    if let Some(piece) = deck.get("setPiece").filter(|piece| piece.is_object())
+        && is_move
+        && out.and_then(Value::as_str) != Some(str_of(piece, "name"))
+    {
+        let name = str_of(piece, "name");
+        return Some(format!(
+            "The hand's set piece is {name}; a move swaps it out (out:\"{name}\")."
+        ));
+    }
+    if avoids.iter().any(|avoid| avoid == incoming) {
+        return Some(format!("The style spec avoids {incoming}."));
+    }
+    None
+}
+
+fn group_rank(card: &Value) -> i64 {
+    let group = str_of(card, "group");
+    if group == "made" {
+        return DECK_GROUPS.len() as i64;
+    }
+    DECK_GROUPS
+        .iter()
+        .position(|g| *g == group)
+        .map_or(-1, |at| at as i64)
+}
+
+/// The deck after a checked swap: the card replaced in place, the swap logged (engine/deck.js
+/// applySwap).
+pub(crate) fn apply_swap(deck: &Value, swap: &Value, at: &str) -> Value {
+    let out = str_of(swap, "out").to_string();
+    let incoming = str_of(swap, "in").to_string();
+    let mut next = deck.clone();
+    let mut swaps = deck
+        .get("swaps")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    swaps.push(json!({ "out": out, "in": incoming, "why": str_of(swap, "why").trim(), "at": at }));
+    next["swaps"] = json!(swaps);
+    let mut cards: Vec<Value> = cards_of(deck).into_iter().cloned().collect();
+    let as_move = dealt_move(&incoming)
+        .map(|sheet| json!({ "kind": "move", "name": sheet.name, "tags": sheet.tags }));
+    let group = technique_of(&incoming).map_or("", |entry| entry.group);
+    let piece_name = deck
+        .get("setPiece")
+        .filter(|piece| piece.is_object())
+        .map(|piece| str_of(piece, "name"));
+    if piece_name == Some(out.as_str()) {
+        match as_move {
+            Some(piece) => next["setPiece"] = piece,
+            None if group == "set-piece" => {
+                next["setPiece"] =
+                    json!({ "kind": "technique", "name": incoming, "tags": [incoming] });
+            }
+            // A technique in place of the set piece is a card of its own group.
+            None => {
+                next["setPiece"] = Value::Null;
+                cards.push(json!({ "tag": incoming, "group": group, "why": "swap" }));
+            }
+        }
+        next["cards"] = json!(cards);
+        return next;
+    }
+    if let Some(index) = cards.iter().position(|card| str_of(card, "tag") == out) {
+        match as_move {
+            Some(piece) => {
+                cards.remove(index);
+                next["setPiece"] = piece;
+            }
+            None => cards[index] = json!({ "tag": incoming, "group": group, "why": "swap" }),
+        }
+    }
+    // Made cards stay last (their group is not one of DECK_GROUPS).
+    cards.sort_by_key(group_rank);
+    next["cards"] = json!(cards);
+    next
+}
+
+/// The material in a few words: "video, text, sound" (engine/deck.js materialWords).
+pub(crate) fn material_words(material: &Material) -> String {
+    if !material.known {
+        return "no material yet".to_string();
+    }
+    let words: Vec<&str> = [
+        if material.video {
+            "video"
+        } else if material.pictures {
+            "pictures"
+        } else {
+            ""
+        },
+        if material.device { "phone" } else { "" },
+        if material.text { "text" } else { "" },
+        if material.sound { "sound" } else { "" },
+    ]
+    .into_iter()
+    .filter(|word| !word.is_empty())
+    .collect();
+    if words.is_empty() {
+        "shapes only".to_string()
+    } else {
+        words.join(", ")
+    }
+}
+
+/// True when the saved deck should be dealt again by itself: the material or the spec changed,
+/// and no card was swapped or used yet. A deck the person picked or compose cut with (lockedBy)
+/// stays (deck.mjs dealDue and deckTouched). `holds` names the made cards the document holds.
+pub(crate) fn deal_due(deck: Option<&Value>, basis: &str, holds: &[String]) -> bool {
+    let Some(deck) = deck else {
+        return true;
+    };
+    let used: Vec<&str> = deck
+        .get("used")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let touched = card_names(deck)
+        .iter()
+        .any(|name| used.contains(&name.as_str()) || holds.contains(name));
+    deck.get("basis").and_then(Value::as_str) != Some(basis)
+        && deck.get("lockedBy").is_none_or(|by| {
+            by.is_null() || by == &json!(false) || by == &json!("") || by == &json!(0)
+        })
+        && swaps_of(deck) == 0
+        && !touched
+}
+
+/// What a deal reads besides the reroll: the brief's style, the material, and the words kept with
+/// the saved deck.
+struct Reading {
+    style: Option<StyleContext>,
+    material: Material,
+    basis: String,
+    media: Vec<String>,
+    story: String,
+}
+
+fn reading(document: &Value, state: &kino_store::AgentState) -> Reading {
+    let brief = crate::brief::load_brief(state);
+    let style = brief
+        .style
+        .as_ref()
+        .and_then(crate::check_facts::style_context);
+    let made_from = brief.fields.get("made_from").map_or(String::new(), |line| {
+        format!("{} {}", line.text, line.quote.as_deref().unwrap_or(""))
+            .trim()
+            .to_string()
+    });
+    let material = material_of(document, &made_from);
+    let message = brief
+        .fields
+        .get("message")
+        .map_or(String::new(), |line| line.text.clone());
+    // A new signature (moments or signatures saved) deals again around it.
+    let signature = style.as_ref().and_then(|style| {
+        style
+            .moments
+            .first()
+            .map(|moment| moment.tag.clone())
+            .or_else(|| (!style.signatures.is_empty()).then(|| "set piece".to_string()))
+    });
+    let list = |pick: fn(&StyleContext) -> &Vec<String>| {
+        style.as_ref().map(|s| pick(s).clone()).unwrap_or_default()
+    };
+    let basis = json!({
+        "kinds": format!("{material:?}"),
+        "backed": list(|s| &s.backed),
+        "guessed": list(|s| &s.guessed),
+        "avoids": list(|s| &s.avoids),
+        "signature": signature,
+    })
+    .to_string();
+    Reading {
+        style,
+        basis,
+        media: media_keys(document),
+        story: story_of(&message),
+        material,
+    }
+}
+
+/// A new deal, as it is saved (deck.mjs newDeal).
+fn new_deal(
+    project_id: &str,
+    reroll: u32,
+    read: &Reading,
+    recent: &[kino_store::RecentDeckEntry],
+    now: &str,
+) -> Value {
+    let inputs = DealInputs {
+        style: read.style.as_ref(),
+        material: &read.material,
+        recent: recent_tags(recent, &read.media, &read.story),
+    };
+    let mut deck = deal_deck(project_id, reroll, &inputs);
+    let away: Vec<&str> = recent
+        .iter()
+        .filter(|entry| !shares_material(entry, &read.media, &read.story))
+        .map(|entry| entry.project_id.as_str())
+        .collect();
+    deck["swaps"] = json!([]);
+    deck["basis"] = json!(read.basis);
+    deck["material"] = json!(material_words(&read.material));
+    deck["awayFrom"] = json!(away);
+    deck["dealtAt"] = json!(now);
+    deck["used"] = json!([]);
+    deck["media"] = json!(read.media);
+    deck["story"] = json!(read.story);
+    if read.material.subject_clips > 0 {
+        deck["facts"] = json!({ "subjectClips": read.material.subject_clips });
+    }
+    deck
+}
+
+/// The deal of a picked deck variant (variants {vary:"deck"}, pick_variant), or None.
+fn picked_deck(document: &kino_schema::Document) -> Option<Value> {
+    document.scenes.iter().find_map(|scene| {
+        let variant = scene.variant.as_ref()?;
+        (variant.picked == Some(true) && variant.vary == "deck")
+            .then(|| variant.deck.clone())
+            .flatten()
+            .filter(|deck| !deck.is_null())
+    })
+}
+
+/// notes {action:"deck"}: read the hand, deal again (reroll) or swap a card. A deal is saved in
+/// the project's agent state in one write, the swap with it.
+pub(crate) async fn notes_deck(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let request = deck_request(input).map_err(AgentError::InvalidInput)?;
+    let entry = svc
+        .store()
+        .get_project_readonly(project_id)
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
+    let doc = &entry.document;
+    let state = svc.agent_state().read(project_id).await?;
+    let doc_value = serde_json::to_value(doc.as_ref()).unwrap_or_default();
+    let read = reading(&doc_value, &state);
+    let picked = picked_deck(doc);
+    let same = |key: &str| {
+        picked.as_ref().map(|deck| deck.get(key))
+            == Some(state.deck.as_ref().and_then(|deck| deck.get(key)))
+    };
+    let adopt = picked.is_some() && !(same("seed") && same("reroll"));
+    let holds: Vec<String> = doc
+        .scenes
+        .iter()
+        .flat_map(|scene| crate::board_pace::edit_uses(Some(scene), None))
+        .collect();
+    let chosen = picked.is_some() && !adopt && state.deck.is_some();
+    let keep = !request.reroll
+        && !adopt
+        && (chosen || !deal_due(state.deck.as_ref(), &read.basis, &holds));
+    if keep && request.swap.is_none() {
+        let deck = state.deck.clone().unwrap_or(Value::Null);
+        return Ok(ToolResponse::ok(deck_data(&deck), deck_text(&deck, "")));
+    }
+    let recent = if keep {
+        Vec::new()
+    } else {
+        svc.agent_state()
+            .recent_decks(project_id, RECENT_PROJECTS)
+            .await
+            .unwrap_or_default()
+    };
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let picked_reroll = picked
+        .as_ref()
+        .and_then(|deck| deck.get("reroll"))
+        .and_then(Value::as_u64);
+    let avoids = read
+        .style
+        .as_ref()
+        .map(|style| style.avoids.clone())
+        .unwrap_or_default();
+    let swap = request.swap.clone();
+    let reroll = request.reroll;
+    let answer = svc
+        .agent_state()
+        .update(project_id, |draft| {
+            if !keep {
+                let current = draft
+                    .deck
+                    .as_ref()
+                    .and_then(|deck| deck.get("reroll"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let next_reroll = if reroll {
+                    current + 1
+                } else if adopt {
+                    picked_reroll.unwrap_or(0)
+                } else {
+                    current
+                };
+                let mut deck = new_deal(project_id, next_reroll as u32, &read, &recent, &now);
+                // A picked deck variant locks its deal: the person chose it.
+                if adopt && !reroll {
+                    deck["lockedBy"] = json!("pick");
+                }
+                draft.deck = Some(deck);
+            }
+            let deck = draft.deck.clone().unwrap_or(Value::Null);
+            let Some(swap) = swap else {
+                let said = if reroll {
+                    format!(
+                        "dealt again (deal {}).",
+                        deck.get("reroll").and_then(Value::as_u64).unwrap_or(0) + 1
+                    )
+                } else {
+                    String::new()
+                };
+                return Ok((deck_text(&deck, &said), deck_data(&deck)));
+            };
+            if let Some(problem) = swap_problem(&deck, &swap, &avoids) {
+                return Err(problem);
+            }
+            let next = apply_swap(&deck, &swap, &now);
+            let said = format!(
+                "swapped {} for {}.",
+                str_of(&swap, "out"),
+                str_of(&swap, "in")
+            );
+            let answer = (deck_text(&next, &said), deck_data(&next));
+            draft.deck = Some(next);
+            Ok(answer)
+        })
+        .await?;
+    match answer {
+        Ok((text, data)) => Ok(ToolResponse::ok(data, text)),
+        Err(problem) if problem.contains("used its") => {
+            Ok(ToolResponse::error("swap_limit", problem))
+        }
+        Err(problem) => Err(AgentError::InvalidInput(problem)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The hand engine/deck.js and deck.mjs answer for (seed 784, scratch run of the original).
+    fn hand() -> Value {
+        json!({
+            "seed": 784, "reroll": 1,
+            "cards": [
+                { "tag": "blur-through", "group": "transition", "why": "deal" },
+                { "tag": "type-letters", "group": "type", "why": "spec" },
+                { "tag": "cut_out", "group": "made", "why": "fact", "fact": "subject" },
+            ],
+            "setPiece": { "kind": "move", "name": "light-shape", "tags": [] },
+            "swaps": [], "basis": "b", "material": "video, text", "awayFrom": ["p1"],
+            "dealtAt": "2026-12-17T00:00:00.000Z", "used": [], "media": [], "story": "",
+            "facts": { "subjectClips": 2 },
+        })
+    }
+
+    #[test]
+    fn deck_text_and_swaps_answer_as_the_original() {
+        let deck = hand();
+        assert_eq!(
+            deck_text(&deck, "dealt again (deal 2)."),
+            [
+                "dealt again (deal 2).",
+                "deck (seed 784): blur-through, type-letters, cut_out, set piece: light-shape; swaps left 2",
+                "for: video, text · spec: type-letters · away from 1 recent project",
+                "- blur-through (transition): the picture blurs out and the next blurs in; fits soft changes inside one place or one idea",
+                "- type-letters (type): text is revealed letter by letter; fits titles, typing, a name · your style spec",
+                "- cut_out (made, op): the subject cut out of a clip: an outline, a silhouette, words behind it; edit {ops:[{op:\"cut_out\", layer:\"<clip>\", output:\"outline\"}]} · a face or marked subject in 2 clips",
+                "- light-shape (set piece, move {name:\"light-shape\"}): glow plates, light bars, floor streaks, halos",
+                "Build each card where it fits (deck_unused warns under half). swap {out, in, why} (2 left); reroll:true deals again.",
+            ]
+            .join("\n")
+        );
+        let ask = |swap: Value| swap_problem(&deck, &swap, &[]);
+        assert_eq!(
+            ask(json!({ "out": "blur-through", "in": "cut", "why": "too slow" })).as_deref(),
+            Some("cut cannot be a card: it is a plain default or a rhythm, not a designed choice.")
+        );
+        assert_eq!(
+            ask(json!({ "out": "nope", "in": "dissolve", "why": "too slow" })).as_deref(),
+            Some(
+                "\"nope\" is not in the hand; the cards are blur-through, type-letters, cut_out, light-shape."
+            )
+        );
+        assert!(
+            ask(json!({ "out": "blur-through", "in": "dissolve", "why": "no" }))
+                .is_some_and(|p| p.starts_with("swap needs why: 3 to 120 characters"))
+        );
+        let swap = json!({ "out": "blur-through", "in": "dissolve", "why": "too slow here " });
+        assert_eq!(ask(swap.clone()), None);
+        let next = apply_swap(&deck, &swap, "2026-12-17T00:00:01.000Z");
+        let text = deck_text(&next, "");
+        assert!(text.starts_with("deck (seed 784): dissolve, type-letters, cut_out, set piece: light-shape; swaps left 1\n"), "{text}");
+        assert!(text.contains("\n- dissolve (transition): two full-frame pictures cross, one fading in over the other; fits screen recordings, time passing, a calm or dreamy tone · swapped in\n"), "{text}");
+        assert!(text.ends_with("swapped: blur-through → dissolve (too slow here)\nBuild each card where it fits (deck_unused warns under half). swap {out, in, why} (1 left); reroll:true deals again."), "{text}");
+        // The second swap uses the last; the third is refused.
+        let last = apply_swap(
+            &next,
+            &json!({ "out": "dissolve", "in": "fade-black", "why": "still slow" }),
+            "t",
+        );
+        assert!(
+            ask_on(
+                &last,
+                json!({ "out": "fade-black", "in": "dissolve", "why": "again" })
+            )
+            .is_some_and(|p| p.starts_with("This deal has used its 2 swaps."))
+        );
+        assert_eq!(deck_data(&last)["deck"].get("basis"), None);
+    }
+
+    fn ask_on(deck: &Value, swap: Value) -> Option<String> {
+        swap_problem(deck, &swap, &[])
+    }
+
+    #[test]
+    fn deck_requests_and_due_deals_follow_the_original() {
+        assert_eq!(
+            deck_request(&json!({ "action": "deck", "seed": 3 })),
+            Err("deck takes reroll or swap, not seed.".to_string())
+        );
+        assert_eq!(
+            deck_request(&json!({ "reroll": false })),
+            Err("reroll is true: deal a new hand.".to_string())
+        );
+        assert_eq!(
+            deck_request(&json!({ "reroll": true, "swap": {} })),
+            Err("Send reroll or swap, not both.".to_string())
+        );
+        // A changed basis deals again until a card is swapped, used, held or the deck is locked.
+        let deck = hand();
+        assert!(deal_due(None, "b", &[]));
+        assert!(!deal_due(Some(&deck), "b", &[]));
+        assert!(deal_due(Some(&deck), "new", &[]));
+        assert!(!deal_due(Some(&deck), "new", &["cut_out".to_string()]));
+        let mut locked = deck.clone();
+        locked["lockedBy"] = json!("compose");
+        assert!(!deal_due(Some(&locked), "new", &[]));
+        assert_eq!(material_words(&Material::default()), "no material yet");
+        let shapes = Material {
+            known: true,
+            ..Material::default()
+        };
+        assert_eq!(material_words(&shapes), "shapes only");
+    }
+}

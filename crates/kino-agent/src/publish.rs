@@ -29,6 +29,8 @@ const MAX_CREDITS: usize = 60;
 pub struct Sources {
     pub sources: Vec<RenderCredit>,
     pub fonts: Vec<String>,
+    /// The media src each source plays from, at the same index as `sources`.
+    pub srcs: Vec<String>,
 }
 
 fn text(value: Option<&Value>) -> String {
@@ -196,7 +198,7 @@ pub fn sources_of(
                         used
                     };
                     credit.seconds = tenths(used.min(own));
-                    sources.push(credit);
+                    sources.push((credit, src.clone()));
                 }
             }
         }
@@ -215,7 +217,7 @@ pub fn sources_of(
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| text(credit.get("url")));
         let own = duration_of(item);
-        sources.push(RenderCredit {
+        let entry = RenderCredit {
             kind: kind.to_string(),
             detail: detail.map(str::to_string),
             title,
@@ -225,20 +227,23 @@ pub fn sources_of(
             page,
             seconds: tenths(used.min(if own > 0.0 { own } else { used })),
             audio: is_audio(item),
-        });
+        };
+        sources.push((entry, src));
     }
+    let (sources, srcs) = same_source_once(sources).into_iter().unzip();
     Sources {
-        sources: same_source_once(sources),
+        sources,
         fonts: fonts.into_iter().collect(),
+        srcs,
     }
 }
 
 /// One credit per title, creator, license and link: a clip used twice is listed once, its
-/// seconds added up.
-fn same_source_once(sources: Vec<RenderCredit>) -> Vec<RenderCredit> {
-    let mut once: Vec<RenderCredit> = Vec::new();
+/// seconds added up. Each keeps the src it was first found playing from.
+fn same_source_once(sources: Vec<(RenderCredit, String)>) -> Vec<(RenderCredit, String)> {
+    let mut once: Vec<(RenderCredit, String)> = Vec::new();
     let mut by_key: HashMap<String, usize> = HashMap::new();
-    for entry in sources {
+    for (entry, src) in sources {
         let key = (!entry.title.is_empty()).then(|| {
             let link = if entry.page.is_empty() {
                 &entry.license_url
@@ -250,13 +255,13 @@ fn same_source_once(sources: Vec<RenderCredit>) -> Vec<RenderCredit> {
                 .join("|")
         });
         if let Some(&at) = key.as_ref().and_then(|k| by_key.get(k)) {
-            once[at].seconds = tenths(once[at].seconds + entry.seconds);
+            once[at].0.seconds = tenths(once[at].0.seconds + entry.seconds);
             continue;
         }
         if let Some(key) = key {
             by_key.insert(key, once.len());
         }
-        once.push(entry);
+        once.push((entry, src));
     }
     once
 }
@@ -362,6 +367,581 @@ pub fn credits_text(facts: &Sources) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
+// ---- notes {action:"publish"}: engine/platforms.js, publishLine's words, publish-options.mjs ----
+
+/// Seconds of official footage that count as a long stretch.
+const LONG_STRETCH: f64 = 20.0;
+
+/// What a platform usually does with someone else's music and footage (engine/platforms.js,
+/// checked 2026-11-22). `confirmed` and `reported` are (field, url) pairs in the table's order.
+pub(crate) struct Platform {
+    pub id: &'static str,
+    pub name: &'static str,
+    pattern: &'static str,
+    shape: &'static str,
+    song: &'static str,
+    footage: &'static str,
+    library: &'static str,
+    limits: &'static str,
+    credit: &'static str,
+    confirmed: &'static [(&'static str, &'static str)],
+    reported: &'static [(&'static str, &'static str)],
+}
+
+const YOUTUBE_CLAIMS: &str = "https://support.google.com/youtube/answer/6013276";
+const META_MATCHING: &str = "https://transparency.meta.com/data/intellectual-property/protecting-intellectual-property-rights/";
+const INSTAGRAM_MUSIC: &str = "https://help.instagram.com/iphone-app/329208821595430";
+const INSTAGRAM_REELS: &str = "https://help.instagram.com/1038071743007909";
+const SNAP_MUSIC: &str = "https://www.snap.com/music-guidelines";
+const SNAP_SPOTLIGHT: &str =
+    "https://creators.snapchat.com/learn-shine-in-the-spotlight-how-to-submit-to-spotlight";
+const SNAP_TERMS: &str = "https://www.snap.com/terms/spotlight-terms";
+const X_COPYRIGHT: &str = "https://help.x.com/en/rules-and-policies/copyright-policy";
+const X_VIDEOS: &str = "https://help.x.com/en/using-x/premium-longer-videos";
+const VIMEO_PRIVATE: &str =
+    "https://help.vimeo.com/hc/en-us/articles/14798997442961-Why-was-my-video-set-to-private";
+const TWITCH_CLIPS: &str = "https://dev.twitch.tv/docs/api/clips/";
+const TWITCH_COPYRIGHT: &str =
+    "https://twitch.tv/creatorcamp/paths/getting-started-on-twitch/copyrights-and-your-channel";
+const META_SONG: &str = "Meta usually matches the video to what owners uploaded; the owner then usually picks one: block it (only you can see it), claim its ad earnings, or just watch it";
+const META_FOOTAGE: &str = "the same match covers footage: the owner usually picks to block it, claim its ad earnings, or watch it";
+
+pub(crate) const PLATFORMS: [Platform; 9] = [
+    Platform {
+        id: "youtube",
+        name: "YouTube",
+        pattern: r"(?i)\byoutube\b|\byt\b|\blong[- ]?form\b",
+        shape: "landscape",
+        song: "a commercial song usually gets a Content ID claim: the video usually stays up with ads (the owner may share the money), or is blocked, sometimes only in some countries",
+        footage: "official studio or network footage usually gets a Content ID claim too; a long stretch of it is the most likely to be blocked",
+        library: "the YouTube Audio Library is free to use; some tracks need a credit line",
+        limits: "long video: any length, 16:9 best",
+        credit: "the description",
+        confirmed: &[("song", YOUTUBE_CLAIMS), ("footage", YOUTUBE_CLAIMS)],
+        reported: &[],
+    },
+    Platform {
+        id: "shorts",
+        name: "YouTube Shorts",
+        pattern: r"(?i)\bshorts?\b",
+        shape: "portrait",
+        song: "a commercial song usually gets a Content ID claim, and a claimed Short of 1 to 3 minutes is blocked while the claim is active",
+        footage: "official footage usually gets a Content ID claim; on a Short that usually means it is blocked",
+        library: "Shorts can use the YouTube Audio Library and the songs in the Shorts sound picker (post with the picker's song instead of your own copy)",
+        limits: "up to 3 minutes, square or vertical (9:16); wider is treated as a long video",
+        credit: "the description",
+        confirmed: &[
+            ("song", YOUTUBE_CLAIMS),
+            (
+                "limits",
+                "https://support.google.com/youtube/answer/15424877",
+            ),
+        ],
+        reported: &[],
+    },
+    Platform {
+        id: "tiktok",
+        name: "TikTok",
+        pattern: r"(?i)\btik[- ]?tok\b",
+        shape: "portrait",
+        song: "a commercial song in the file is usually muted or the video removed; post with a song from TikTok's own sound library instead",
+        footage: "others' footage is usually left up unless the owner reports it; a report usually takes it down",
+        library: "TikTok's general music library is usually for personal accounts only; a business account usually gets the Commercial Music Library (tracks cleared for brands)",
+        limits: "vertical 9:16 is the shape it is made for; the length limit depends on the account and changes, so check the uploader (guides say 10 minutes is common)",
+        credit: "the caption",
+        confirmed: &[(
+            "library",
+            "https://ads.tiktok.com/business/en-US/blog/audio-library-royalty-free-music",
+        )],
+        reported: &[
+            (
+                "song",
+                "https://www.socialmediatoday.com/news/tiktok-changes-rules-on-music-usage-by-businesses/577734/",
+            ),
+            ("limits", "https://metricool.com/tiktok-video-length/"),
+        ],
+    },
+    Platform {
+        id: "instagram",
+        name: "Instagram",
+        pattern: r"(?i)\binsta(?:gram)?\b|\breels?\b|\big\b",
+        shape: "portrait",
+        song: META_SONG,
+        footage: META_FOOTAGE,
+        library: "Instagram's own music library is usually not open to business accounts or to every kind of post; business accounts usually use Meta's Sound Collection",
+        limits: "Reels take any shape from 1.91:1 to 9:16 (vertical 9:16 fills the screen), at least 720 px wide; the length limit changes, so check the app",
+        credit: "the caption",
+        confirmed: &[
+            ("song", META_MATCHING),
+            ("footage", META_MATCHING),
+            ("library", INSTAGRAM_MUSIC),
+            ("limits", INSTAGRAM_REELS),
+        ],
+        reported: &[],
+    },
+    Platform {
+        id: "facebook",
+        name: "Facebook",
+        pattern: r"(?i)\bfacebook\b|\bfb\b",
+        shape: "any",
+        song: META_SONG,
+        footage: META_FOOTAGE,
+        library: "Meta's Sound Collection; the music in Facebook's own picker is usually limited on business pages",
+        limits: "Reels vertical 9:16; feed video any shape; the Reels length limit has changed (older guides say 90 seconds), so check the app",
+        credit: "the post text",
+        confirmed: &[("song", META_MATCHING), ("footage", META_MATCHING)],
+        reported: &[(
+            "limits",
+            "https://socialbee.com/blog/how-long-can-a-facebook-reel-be/",
+        )],
+    },
+    Platform {
+        id: "x",
+        name: "X",
+        pattern: r"(?i)\btwitter\b|\bx\.com\b|\b(?:on|to|for) x\b|^\s*x\s*$",
+        shape: "any",
+        song: "X usually acts on a copyright complaint from the owner: it may remove the post or restrict access to the media, and you can send a counter-notice to ask for it back",
+        footage: "the same: X usually acts on a complaint from the owner, by removing the post or restricting the media",
+        library: "no music library of its own",
+        limits: "a free account's video is up to 140 seconds (2 min 20 s); a Premium account's is much longer (up to 4 hours on the web and iOS)",
+        credit: "the post text",
+        confirmed: &[
+            ("song", X_COPYRIGHT),
+            ("footage", X_COPYRIGHT),
+            ("limits", X_VIDEOS),
+        ],
+        reported: &[],
+    },
+    Platform {
+        id: "snapchat",
+        name: "Snapchat Spotlight",
+        pattern: r"(?i)\bsnap(?:chat)?\b|\bspotlight\b",
+        shape: "portrait",
+        song: "a commercial song that did not come from Snapchat's own Sounds may be muted, removed or deleted; repeat cases may lose the account",
+        footage: "the Spotlight terms leave it to you to have what you need for others' footage; Snap may stop showing a Snap in Spotlight",
+        library: "Snapchat's own Sounds: song clips you add in the Snapchat camera",
+        limits: "vertical video with sound; Snapchat's page names no length (older reports say 60 seconds, so stay under that)",
+        credit: "the description",
+        confirmed: &[
+            ("song", SNAP_MUSIC),
+            ("footage", SNAP_TERMS),
+            ("library", SNAP_SPOTLIGHT),
+            ("limits", SNAP_SPOTLIGHT),
+        ],
+        reported: &[(
+            "limits",
+            "https://techcrunch.com/2020/11/23/snapchat-launches-a-tiktok-like-feed-called-spotlight-kick-started-by-paying-creators",
+        )],
+    },
+    Platform {
+        id: "twitch",
+        name: "Twitch clips",
+        pattern: r"(?i)\btwitch\b",
+        shape: "landscape",
+        song: "a clip with a commercial song is usually deleted automatically; a stream recording (VOD) is usually muted for that part, which is not a strike, but the owner can still file a takedown that can lead to one",
+        footage: "others' footage usually stays up until the owner reports it",
+        library: "Soundtrack by Twitch (music that is safe on a stream, not for uploads elsewhere)",
+        limits: "clips are 5 to 60 seconds long; the clip editor can make a vertical copy for TikTok or Shorts (news reports)",
+        credit: "the clip title",
+        confirmed: &[("limits", TWITCH_CLIPS)],
+        reported: &[
+            ("song", TWITCH_COPYRIGHT),
+            ("library", TWITCH_COPYRIGHT),
+            (
+                "limits",
+                "https://techcrunch.com/2023/05/11/twitch-clip-editor-edit-vertical-video-tiktok-reels",
+            ),
+        ],
+    },
+    Platform {
+        id: "vimeo",
+        name: "Vimeo",
+        pattern: r"(?i)\bvimeo\b",
+        shape: "landscape",
+        song: "Vimeo's automatic check usually sets a matched video to private (only you can see it) until you replace the video, swap the matched part, delete its audio, delete it, or appeal",
+        footage: "the same automatic check covers footage; the owner can also send a takedown notice",
+        library: "Vimeo's editing tools offer royalty-free music to swap in for a matched song",
+        limits: "length and shape depend on your plan; check Vimeo",
+        credit: "the description",
+        confirmed: &[
+            ("song", VIMEO_PRIVATE),
+            ("footage", VIMEO_PRIVATE),
+            ("library", VIMEO_PRIVATE),
+        ],
+        reported: &[],
+    },
+];
+
+const FACT_FIELDS: [&str; 4] = ["song", "footage", "library", "limits"];
+// The three most common, said in one line each when the person has not named a place.
+const COMMON_PLATFORMS: [&str; 3] = ["youtube", "tiktok", "instagram"];
+
+static PLATFORM_PATTERNS: std::sync::LazyLock<Vec<regex_lite::Regex>> =
+    std::sync::LazyLock::new(|| {
+        PLATFORMS
+            .iter()
+            .map(|p| regex_lite::Regex::new(p.pattern).expect("a fixed pattern"))
+            .collect()
+    });
+
+/// The platforms a person's words name ("youtube", "a tiktok and reels"), in the table's order.
+pub(crate) fn platforms_named(words: &str) -> Vec<&'static Platform> {
+    if words.trim().is_empty() {
+        return Vec::new();
+    }
+    let found: Vec<&Platform> = PLATFORMS
+        .iter()
+        .zip(PLATFORM_PATTERNS.iter())
+        .filter(|(_, pattern)| pattern.is_match(words))
+        .map(|(platform, _)| platform)
+        .collect();
+    // "youtube shorts" names Shorts, not long video as well.
+    let lower = words.to_lowercase();
+    if found.iter().any(|p| p.id == "shorts") && lower.contains("shorts") {
+        static YOUTUBE_SHORTS: std::sync::LazyLock<regex_lite::Regex> =
+            std::sync::LazyLock::new(|| {
+                regex_lite::Regex::new(r"(?i)youtube\s+shorts?").expect("a fixed pattern")
+            });
+        let both = YOUTUBE_SHORTS.is_match(words);
+        return found
+            .into_iter()
+            .filter(|p| p.id != "youtube" || !both)
+            .collect();
+    }
+    found
+}
+
+/// The platforms to speak about: the ones the words name, else the 3 most common.
+pub(crate) fn platforms_for(words: &str) -> (bool, Vec<&'static Platform>) {
+    let named = platforms_named(words);
+    if named.is_empty() {
+        let common = COMMON_PLATFORMS
+            .iter()
+            .filter_map(|id| PLATFORMS.iter().find(|p| p.id == *id))
+            .collect();
+        return (false, common);
+    }
+    (true, named)
+}
+
+fn unique(urls: impl Iterator<Item = &'static str>) -> Vec<&'static str> {
+    let mut out: Vec<&str> = Vec::new();
+    for url in urls {
+        if !out.contains(&url) {
+            out.push(url);
+        }
+    }
+    out
+}
+
+/// What notes publish says for one named platform: its facts and where they come from.
+pub(crate) fn platform_facts(platform: &Platform) -> String {
+    let unverified: Vec<&str> = FACT_FIELDS
+        .into_iter()
+        .filter(|field| !platform.confirmed.iter().any(|(key, _)| key == field))
+        .collect();
+    let own = unique(platform.confirmed.iter().map(|(_, url)| *url));
+    let second_hand: Vec<&str> = unique(platform.reported.iter().map(|(_, url)| *url))
+        .into_iter()
+        .filter(|url| !own.contains(url))
+        .collect();
+    let shape = match platform.shape {
+        "any" => "any shape",
+        "portrait" => "vertical 9:16",
+        _ => "16:9",
+    };
+    let own = if own.is_empty() {
+        "none read".to_string()
+    } else {
+        own.join(" ")
+    };
+    let missing = if unverified.is_empty() {
+        String::new()
+    } else {
+        format!(" (not confirmed there: {})", unverified.join(", "))
+    };
+    let mut lines = vec![
+        format!("{} ({shape}):", platform.name),
+        format!("  music: {}", platform.song),
+        format!("  footage: {}", platform.footage),
+        format!("  its own music: {}", platform.library),
+        format!("  limits: {}", platform.limits),
+        format!("  credits go in: {}", platform.credit),
+        format!("  from the platform's pages: {own}{missing}"),
+    ];
+    if !second_hand.is_empty() {
+        lines.push(format!("  second-hand only: {}", second_hand.join(" ")));
+    }
+    lines.join("\n")
+}
+
+fn has_kind(facts: &Sources, kinds: &[&str]) -> bool {
+    facts
+        .sources
+        .iter()
+        .any(|e| kinds.contains(&e.kind.as_str()))
+}
+
+/// One platform's sentence for these sources: its song text, its footage text, joined.
+fn platform_words(platform: &Platform, facts: &Sources) -> String {
+    let parts: Vec<&str> = [
+        has_kind(facts, &["song"]).then_some(platform.song),
+        has_kind(facts, &["studio", "fan"]).then_some(platform.footage),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!("{}: {}.", platform.name, parts.join("; "))
+}
+
+/// The sources by kind, in words: "1 song (label's Topic channel), 2 clips from verified channels (41 s)".
+pub(crate) fn source_words(facts: &Sources) -> String {
+    let of = |kind: &str| -> Vec<&RenderCredit> {
+        facts.sources.iter().filter(|e| e.kind == kind).collect()
+    };
+    let count = |n: usize, one: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {one}s")
+        }
+    };
+    let total = |list: &[&RenderCredit]| list.iter().map(|e| e.seconds).sum::<f64>().round();
+    let mut parts = Vec::new();
+    let songs = of("song");
+    if !songs.is_empty() {
+        let mut details: Vec<String> = Vec::new();
+        for song in &songs {
+            let detail = song.detail.clone().unwrap_or_default();
+            if !details.contains(&detail) {
+                details.push(detail);
+            }
+        }
+        parts.push(format!(
+            "{} ({})",
+            count(songs.len(), "song"),
+            details.join(", ")
+        ));
+    }
+    let studio = of("studio");
+    if !studio.is_empty() {
+        let seconds = total(&studio);
+        let long = if seconds >= LONG_STRETCH {
+            ", a long stretch"
+        } else {
+            ""
+        };
+        parts.push(format!(
+            "{} from verified channels ({seconds} s{long})",
+            count(studio.len(), "clip")
+        ));
+    }
+    let fan = of("fan");
+    if !fan.is_empty() {
+        parts.push(format!(
+            "{} from YouTube uploads ({} s)",
+            count(fan.len(), "clip"),
+            total(&fan)
+        ));
+    }
+    let ccby = of("ccby");
+    if !ccby.is_empty() {
+        parts.push(format!(
+            "{} (credit needed)",
+            count(ccby.len(), "CC BY item")
+        ));
+    }
+    let sfx = of("sfx");
+    if !sfx.is_empty() {
+        parts.push(format!(
+            "{} cut from YouTube",
+            count(sfx.len(), "sound effect")
+        ));
+    }
+    let other = of("other");
+    if !other.is_empty() {
+        parts.push(format!(
+            "{} under another license (kept in the credits)",
+            count(other.len(), "item")
+        ));
+    }
+    parts.join(", ")
+}
+
+/// A swap kino can make: what it does and its ready calls ("tool {json}").
+pub(crate) struct Swap {
+    pub label: String,
+    pub calls: Vec<String>,
+}
+
+/// The swap calls for what the video plays (publish-options.mjs swapCalls). `layer_of` names the
+/// first layer playing a source. A long official clip is trimmed. A song swap needs a library
+/// track imported by its id, which this app cannot do: it is never offered (publish_text says so).
+pub(crate) fn swap_calls(facts: &Sources, layer_of: impl Fn(&str) -> Option<String>) -> Vec<Swap> {
+    let mut swaps = Vec::new();
+    for (clip, src) in
+        facts.sources.iter().zip(&facts.srcs).filter(|(e, _)| {
+            matches!(e.kind.as_str(), "studio" | "fan") && e.seconds >= LONG_STRETCH
+        })
+    {
+        let Some(layer) = layer_of(src) else {
+            continue;
+        };
+        let shorter = 6f64.max((clip.seconds * 0.4).round());
+        let layer = serde_json::to_string(&layer).unwrap_or_default();
+        swaps.push(Swap {
+            label: format!(
+                "clip \"{}\" plays {} s: trim it to {shorter} s",
+                clip.title, clip.seconds
+            ),
+            calls: vec![format!(
+                "edit {{\"ops\":[{{\"op\":\"update_layer\",\"layer\":{layer},\"properties\":{{\"mediaDuration\":{shorter}}}}}]}}"
+            )],
+        });
+    }
+    swaps
+}
+
+/// The answer of notes publish: sources, each platform's facts, the swaps as ready calls.
+pub(crate) fn publish_text(
+    facts: &Sources,
+    named: bool,
+    platforms: &[&Platform],
+    swaps: &[Swap],
+) -> String {
+    let mut lines = vec![if facts.sources.is_empty() {
+        "Nothing in this video is found media: no claim is likely, no credit is needed.".to_string()
+    } else {
+        format!("Third-party in this video: {}.", source_words(facts))
+    }];
+    if !facts.fonts.is_empty() {
+        lines.push(format!(
+            "Fonts: {} (SIL OFL, free for video).",
+            facts.fonts.join(", ")
+        ));
+    }
+    let full = named && platforms.len() == 1;
+    for platform in platforms {
+        lines.push(if full {
+            platform_facts(platform)
+        } else {
+            Some(platform_words(platform, facts))
+                .filter(|words| !words.is_empty())
+                .unwrap_or_else(|| {
+                    format!("{}: nothing here that it usually claims.", platform.name)
+                })
+        });
+    }
+    if !named {
+        lines.push("Another place: notes {action:\"publish\", where:\"<youtube|shorts|tiktok|instagram|facebook|x|snapchat|twitch|vimeo>\"}.".to_string());
+    }
+    lines.push(
+        "The credits file beside each final video is ready to paste into the description."
+            .to_string(),
+    );
+    if !swaps.is_empty() {
+        lines.push(
+            "Swaps kino can make (none is applied until you send it; say so to the person first):"
+                .to_string(),
+        );
+        for swap in swaps {
+            lines.push(format!("- {}", swap.label));
+            lines.extend(swap.calls.iter().map(|call| format!("  {call}")));
+        }
+    }
+    if has_kind(facts, &["song"]) {
+        lines.push("No song swap here: this kino cannot import a library track by its id yet, so swap the song by importing a file you have the rights to.".to_string());
+    }
+    lines.join("\n")
+}
+
+/// notes {action:"publish", where}: asked for when the person says they will upload. The facts
+/// for the platform (the brief's plays_on when `where` is not given), then swaps as ready calls;
+/// a swap is never applied here. Read-only: nothing is written.
+pub(crate) async fn notes_publish(
+    svc: &crate::AgentService,
+    project_id: &str,
+    input: &Value,
+) -> Result<crate::types::ToolResponse, crate::types::AgentError> {
+    use crate::types::{AgentError, ToolResponse};
+    let entry = svc
+        .store()
+        .get_project_readonly(project_id)
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
+    let doc = &entry.document;
+    let state = svc.agent_state().read(project_id).await?;
+    // An empty, false or zero where is not given: the brief's plays_on speaks.
+    let place = match input.get("where") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+        Some(Value::String(words)) if words.is_empty() => None,
+        Some(Value::Number(n)) if n.as_f64() == Some(0.0) => None,
+        Some(Value::String(words)) => Some(words.clone()),
+        Some(other) => Some(other.to_string()),
+    };
+    if place
+        .as_deref()
+        .is_some_and(|w| platforms_named(w).is_empty())
+    {
+        return Err(AgentError::InvalidInput(
+            "where is one of youtube, shorts, tiktok, instagram, facebook, x, snapchat, twitch, vimeo."
+                .to_string(),
+        ));
+    }
+    let words = place.unwrap_or_else(|| {
+        crate::brief::load_brief(&state)
+            .fields
+            .get("plays_on")
+            .map(|line| {
+                [line.quote.as_deref().unwrap_or(""), line.text.as_str()]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default()
+    });
+    let (named, platforms) = platforms_for(&words);
+    // The media list is read only when a layer plays a file.
+    let plays = doc.scenes.iter().flat_map(|s| &s.layers).any(|layer| {
+        !layer.src.is_empty()
+            && matches!(
+                layer.layer_type,
+                LayerType::Audio | LayerType::Video | LayerType::Image
+            )
+    });
+    let media = if plays {
+        svc.media().read_all_records().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let scene_ids: Vec<&str> = doc.scenes.iter().map(|s| s.id.as_str()).collect();
+    let facts = sources_of(doc, &media, &scene_ids, None);
+    let codes = crate::refs::assign_codes(&state.codes, doc, &Default::default());
+    let layer_of = |src: &str| {
+        doc.scenes
+            .iter()
+            .flat_map(|s| &s.layers)
+            .find(|layer| layer.src == src)
+            .map(|layer| crate::refs::ref_name(&layer.id, &codes))
+    };
+    let swaps = swap_calls(&facts, layer_of);
+    let text = publish_text(&facts, named, &platforms, &swaps);
+    let sources: Vec<Value> = facts
+        .sources
+        .iter()
+        .map(|e| serde_json::json!({ "kind": e.kind, "title": e.title, "creator": e.creator, "seconds": e.seconds }))
+        .collect();
+    let ids: Vec<&str> = platforms.iter().map(|p| p.id).collect();
+    Ok(ToolResponse::ok(
+        serde_json::json!({ "sources": sources, "platforms": ids, "swaps": swaps.len() }),
+        text,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,5 +1012,69 @@ mod tests {
             Some((0.0, 5.0)),
         );
         assert_eq!(stretch.sources.len(), 1);
+    }
+
+    #[test]
+    fn publish_answers_the_platform_facts_and_swaps_as_the_original() {
+        let names =
+            |words: &str| -> Vec<&str> { platforms_named(words).iter().map(|p| p.id).collect() };
+        assert_eq!(names("youtube shorts"), ["shorts"]);
+        assert_eq!(names("a tiktok and reels"), ["tiktok", "instagram"]);
+        assert_eq!(names("on x"), ["x"]);
+        assert_eq!(names("x"), ["x"]);
+        assert_eq!(names("twitter"), ["x"]);
+        assert!(names("a xylophone").is_empty());
+        let credit = |kind: &str, detail: &str, title: &str, seconds: f64| RenderCredit {
+            kind: kind.into(),
+            detail: Some(detail.into()),
+            title: title.into(),
+            creator: String::new(),
+            license: String::new(),
+            license_url: String::new(),
+            page: String::new(),
+            seconds,
+            audio: kind == "song",
+        };
+        let facts = Sources {
+            sources: vec![
+                credit("song", "label's Topic channel", "Night Drive", 30.0),
+                credit("studio", "verified channel", "Trailer", 25.0),
+            ],
+            fonts: vec!["Inter".into()],
+            srcs: vec!["/api/media/song".into(), "/api/media/trailer".into()],
+        };
+        let layer_of =
+            |src: &str| (src == "/api/media/trailer").then(|| "Trailer clip".to_string());
+        let swaps = swap_calls(&facts, layer_of);
+        let (named, platforms) = platforms_for("youtube");
+        // The texts engine/platforms.js and publish-options.mjs answer (scratch run of the
+        // original); the song swap is left out with the reason.
+        assert_eq!(
+            publish_text(&facts, named, &platforms, &swaps),
+            "Third-party in this video: 1 song (label's Topic channel), 1 clip from verified channels (25 s, a long stretch).
+Fonts: Inter (SIL OFL, free for video).
+YouTube (16:9):
+  music: a commercial song usually gets a Content ID claim: the video usually stays up with ads (the owner may share the money), or is blocked, sometimes only in some countries
+  footage: official studio or network footage usually gets a Content ID claim too; a long stretch of it is the most likely to be blocked
+  its own music: the YouTube Audio Library is free to use; some tracks need a credit line
+  limits: long video: any length, 16:9 best
+  credits go in: the description
+  from the platform's pages: https://support.google.com/youtube/answer/6013276 (not confirmed there: library, limits)
+The credits file beside each final video is ready to paste into the description.
+Swaps kino can make (none is applied until you send it; say so to the person first):
+- clip \"Trailer\" plays 25 s: trim it to 10 s
+  edit {\"ops\":[{\"op\":\"update_layer\",\"layer\":\"Trailer clip\",\"properties\":{\"mediaDuration\":10}}]}
+No song swap here: this kino cannot import a library track by its id yet, so swap the song by importing a file you have the rights to."
+        );
+        let (named, platforms) = platforms_for("");
+        assert_eq!(
+            publish_text(&Sources::default(), named, &platforms, &[]),
+            "Nothing in this video is found media: no claim is likely, no credit is needed.
+YouTube: nothing here that it usually claims.
+TikTok: nothing here that it usually claims.
+Instagram: nothing here that it usually claims.
+Another place: notes {action:\"publish\", where:\"<youtube|shorts|tiktok|instagram|facebook|x|snapchat|twitch|vimeo>\"}.
+The credits file beside each final video is ready to paste into the description."
+        );
     }
 }

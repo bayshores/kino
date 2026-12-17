@@ -1104,6 +1104,7 @@ pub(crate) async fn apply(
                 || c["height"].as_f64().unwrap_or(0.0) >= 1.8 * c["width"].as_f64().unwrap_or(0.0)
         }),
         subject: false,
+        subject_clips: 0,
         cut_out: false,
     };
     let brief = crate::brief::load_brief(&state);

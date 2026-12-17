@@ -26,6 +26,7 @@ mod cutout_matte;
 mod cutout_op;
 mod cutout_outline;
 mod cutout_pick;
+mod deck_notes;
 mod deck_variant;
 mod direction_lock;
 mod doc_ops;
@@ -4714,6 +4715,94 @@ done
             .await
             .expect("withdraw");
         assert_eq!(again.text, "question T1 is already withdrawn, not waiting.");
+    }
+
+    #[tokio::test]
+    async fn notes_deck_deals_rerolls_and_swaps_and_publish_answers() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("notes-deck");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Deck Test").await;
+        let notes = |input: Value| svc.call(ToolVerb::Notes, input, caller.clone());
+        let dealt = notes(json!({ "project": pid, "action": "deck" }))
+            .await
+            .expect("deck");
+        assert!(dealt.text.starts_with("deck (seed "), "{}", dealt.text);
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        let deck = state.deck.expect("a dealt deck");
+        assert!(deck["dealtAt"].is_string() && deck["swaps"] == json!([]));
+        // Asked again, the same hand; a reroll deals the next one.
+        let again = notes(json!({ "project": pid, "action": "deck" }))
+            .await
+            .expect("deck");
+        assert_eq!(again.text, dealt.text);
+        let rerolled = notes(json!({ "project": pid, "action": "deck", "reroll": true }))
+            .await
+            .expect("reroll");
+        assert!(
+            rerolled.text.starts_with(&format!(
+                "dealt again (deal {}).",
+                deck["reroll"].as_u64().unwrap_or(0) + 2
+            )),
+            "{}",
+            rerolled.text
+        );
+        let hand = rerolled.data["deck"].clone();
+        let names = crate::deck_variant::card_names(&hand);
+        let out = hand["cards"][0]["tag"]
+            .as_str()
+            .expect("a card")
+            .to_string();
+        let incoming = ["dissolve", "fade-black", "zoom-through", "whip-pan"]
+            .into_iter()
+            .find(|tag| !names.iter().any(|name| name == tag))
+            .expect("a technique not in the hand");
+        let swapped = notes(json!({ "project": pid, "action": "deck",
+            "swap": { "out": out, "in": incoming, "why": "too busy here" } }))
+        .await
+        .expect("swap");
+        assert!(
+            swapped
+                .text
+                .starts_with(&format!("swapped {out} for {incoming}.")),
+            "{}",
+            swapped.text
+        );
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(state.deck.expect("deck")["swaps"][0]["in"], json!(incoming));
+        let refused = notes(json!({ "project": pid, "action": "deck", "seed": 3 }))
+            .await
+            .expect_err("seed is not a deck field");
+        assert_eq!(refused.code(), "bad_input");
+
+        // publish reads, never writes: no found media here, the 3 common platforms.
+        let published = notes(json!({ "project": pid, "action": "publish" }))
+            .await
+            .expect("publish");
+        assert!(
+            published
+                .text
+                .starts_with("Nothing in this video is found media"),
+            "{}",
+            published.text
+        );
+        assert_eq!(
+            published.data["platforms"],
+            json!(["youtube", "tiktok", "instagram"])
+        );
+        let named = notes(json!({ "project": pid, "action": "publish", "where": "tiktok" }))
+            .await
+            .expect("publish");
+        assert!(
+            named.text.contains("\nTikTok (vertical 9:16):\n"),
+            "{}",
+            named.text
+        );
+        let wrong = notes(json!({ "project": pid, "action": "publish", "where": "myspace" }))
+            .await
+            .expect_err("not a platform");
+        assert_eq!(wrong.code(), "bad_input");
     }
 
     #[tokio::test]

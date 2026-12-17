@@ -1,7 +1,8 @@
 //! `notes` verb handler covering the actions in `NOTES_ACTIONS` (plus `reactions` batch intake).
-//! `answer` records the person's chat reply (stop_answer.rs). `publish`, `deck`, `helper` and
-//! `judge {videos}` are refused with the reason: this app has no platform facts, deck, helper
-//! launcher or blind picks screen yet.
+//! `answer` records the person's chat reply (stop_answer.rs), `publish` answers the platform
+//! facts (publish.rs) and `deck` deals and swaps the project's hand (deck_notes.rs). `helper` and
+//! `judge {videos}` are refused with the reason: this app has no helper launcher or blind picks
+//! screen yet.
 
 use chrono::Utc;
 use kino_store::{ApprovalAnswer, CommentActor, MAX_BOARDS, MAX_NOTES, MAX_STOPS, NewCommentInput};
@@ -162,14 +163,8 @@ pub async fn handle_notes(
         }
         "withdraw" => action_withdraw(svc, &project_id, input).await,
         "helper" | "release" => action_crew(svc, &project_id, input, caller, &raw_action),
-        "publish" => Ok(ToolResponse::error(
-            "unavailable",
-            "This kino has no platform facts yet: notes publish cannot list the platforms' rules or swaps here. The credits file beside a final render names whose media the video uses.",
-        )),
-        "deck" => Ok(ToolResponse::error(
-            "unavailable",
-            "This kino deals no deck of moves yet: notes deck cannot deal or swap here. Pick moves with library {topic:\"presets\"}.",
-        )),
+        "publish" => crate::publish::notes_publish(svc, &project_id, input).await,
+        "deck" => Box::pin(crate::deck_notes::notes_deck(svc, &project_id, input)).await,
         "add" => action_add(svc, &project_id, input, caller).await,
         "reply" => action_reply(svc, &project_id, input, caller).await,
         "resolve" => action_resolve(svc, &project_id, input, caller).await,
