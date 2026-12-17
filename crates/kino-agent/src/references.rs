@@ -260,6 +260,11 @@ pub(crate) struct RefRecord {
     /// their strips when match_references asks).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<RefLook>,
+    /// What its sound measure heard, as the original keeps it (`heard`: voice spans, the loudest
+    /// change of its music): reference_range's voice row reads it. Kept whole when the record is
+    /// written again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard: Option<serde_json::Value>,
 }
 
 /// A reference's look as the original's fingerprint keeps it (`fingerprint.mjs look`): the
@@ -667,6 +672,7 @@ pub(crate) fn measure_file(data_dir: &Path, id: &str, path: &Path) -> RefRecord 
         cuts: None,
         fps: None,
         look: None,
+        heard: None,
     };
     let scan = match scan_reference(path) {
         Ok(scan) => scan,
@@ -888,6 +894,7 @@ pub(crate) async fn handle_save(
                         cuts: None,
                         fps: None,
                         look: None,
+                        heard: None,
                     }
                 }
             };

@@ -677,6 +677,35 @@ fn pixel_script_layer_and_reference_range() {
     let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
     assert!(!rep.findings.iter().any(|f| f.severity == Severity::Info));
     assert!(rep.notes.contains(&"reference_range: 1 saved reference is not measured yet for a voice before the loudest change (measuring in the background); the next check includes it.".to_string()));
+
+    // No frame renders: the picture rows are skipped, the text and voice rows still speak.
+    ctx.range_refs[1].heard_pending = false;
+    for (reference, rate) in ctx.range_refs.iter_mut().zip([20.0, 25.0]) {
+        reference
+            .fingerprint
+            .as_mut()
+            .unwrap()
+            .text_entrances_per_10s = Some(rate);
+    }
+    let blank = FnFrameProvider {
+        func: |_sid, _t, _w, _h| Err(QualityError::Render("no adapter".to_string())),
+    };
+    ctx.frame_provider = Some(&blank);
+    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    let messages: Vec<&str> = rep.findings.iter().map(|f| f.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "Main brings in 0 texts per 10 s; its saved references (ref1, ref2) bring in 20 to 25.",
+            voice.message.as_str()
+        ]
+    );
+    assert_eq!(
+        rep.findings[0].fix,
+        Some(FixSpec::hint(
+            "Add the words the story needs, or keep the count: waive_check {code:\"reference_range\", target:\"Main\", reason}."
+        ))
+    );
 }
 
 /// `voice_under_bed` as the original (`soundMix.js voiceUnderBed`): a whole line under the song,
@@ -1629,7 +1658,7 @@ fn ask_only_source_jump_skipped_by_default_and_runs_when_requested() {
 /// picture held mid-video, a push on the whole end card, both auto; a silent dead end is cut.
 #[test]
 fn held_static_offers_hold_motions_and_the_end_card_push() {
-    let held = |duration: f64, creep: bool| {
+    let held_with = |duration: f64, creep: bool, extra: Vec<Animation>| {
         let (mut doc, mut scene) = make_doc_and_scene(duration);
         let mut photo = create_layer(LayerType::Image);
         photo.id = "photo".to_string();
@@ -1637,6 +1666,7 @@ fn held_static_offers_hold_motions_and_the_end_card_push() {
         photo.src = "/api/media/photo.png".to_string();
         photo.width = 1920.0;
         photo.height = 1080.0;
+        photo.animations = extra;
         if creep {
             photo.animations.push(make_timed_anim(
                 "push", "scaleX", 1.0, 1.06, 4.0, duration, "linear",
@@ -1670,11 +1700,11 @@ fn held_static_offers_hold_motions_and_the_end_card_push() {
             &CheckContext::new(),
         )
         .unwrap();
-        let ops: Vec<String> = rep
+        let ops: Vec<serde_json::Value> = rep
             .auto_fixes
             .iter()
             .filter(|fix| fix.rule == "held_static")
-            .flat_map(|fix| fix.ops.iter().map(|op| op["animation"]["name"].to_string()))
+            .flat_map(|fix| fix.ops.clone())
             .collect();
         let found: Vec<(Severity, String, Option<FixSpec>)> = rep
             .findings
@@ -1684,6 +1714,7 @@ fn held_static_offers_hold_motions_and_the_end_card_push() {
             .collect();
         (found, ops)
     };
+    let held = |duration: f64, creep: bool| held_with(duration, creep, Vec::new());
     let hold = "Nothing moves on screen at 0.9s for 2.6s; at the longest, \"Photo\" just sits there. A held frame reads as a slide.";
     let push_why = |found: &(Severity, String, Option<FixSpec>)| match &found.2 {
         Some(FixSpec::Group {
@@ -1737,4 +1768,104 @@ fn held_static_offers_hold_motions_and_the_end_card_push() {
         "From 4.17s to the end (5.83s) only a slow push or drift moves and nothing is heard: it reads as a frozen card."
     );
     assert_eq!(found[1].1, hold);
+
+    // A scale move after the hold starts from the pushed scale (the original's `later`).
+    let late = make_timed_anim("late", "scaleX", 1.0, 1.02, 3.5, 4.0, "linear");
+    let (_, ops) = held_with(8.0, false, vec![late]);
+    assert_eq!(
+        ops[1],
+        json!({"op": "update_animation", "animationId": "late", "properties": {"from": {"scaleX": 1.02}}})
+    );
+
+    // The original's ops on a nested layer (a group turned 90 degrees at scale 2) that already
+    // has a scale move over the end card: the card push retargets it, a push without a move adds
+    // one, and a keyed animation after it gets the new start on its first key.
+    let (mut doc, mut scene) = make_doc_and_scene(8.0);
+    let mut card = create_layer(LayerType::Group);
+    card.id = "card".to_string();
+    card.name = "Card".to_string();
+    card.x = 200.0;
+    card.y = 100.0;
+    card.width = 800.0;
+    card.height = 600.0;
+    card.scale_x = 2.0;
+    card.scale_y = 2.0;
+    card.rotation = 90.0;
+    let mut logo = make_text_layer("logo", "kino", 120.0, 80.0, 64.0, 0.0, 8.0, 8.0);
+    logo.parent_id = Some("card".to_string());
+    logo.animations.push(
+        serde_json::from_value(
+            json!({"id": "zoom", "name": "Zoom", "kind": "custom", "start": 3.0,
+            "duration": 5.0, "easing": "linear", "from": {"scaleX": 1.1, "scaleY": 1.1},
+            "to": {"scaleX": 1.2, "scaleY": 1.2}}),
+        )
+        .unwrap(),
+    );
+    logo.animations.push(
+        serde_json::from_value(json!({"id": "exit", "name": "Exit", "kind": "custom", "start": 8.0,
+            "duration": 1.0, "easing": "linear", "from": {"x": 120.0, "scaleX": 1.2}, "to": {"x": 0.0, "scaleX": 1.0},
+            "keys": [{"t": 0.0, "value": {"x": 120.0, "scaleX": 1.2}}, {"t": 0.5, "value": {"x": 60.0, "scaleX": 1.1}},
+                {"t": 1.0, "value": {"x": 0.0, "scaleX": 1.0}}]}))
+        .unwrap(),
+    );
+    scene.layers = vec![card, logo];
+    doc.scenes = vec![scene.clone()];
+    let view = create_check_view(&doc, &scene.id, &CheckViewOptions::default()).unwrap();
+    let push = |card: bool, dx: f64| FixSpec::Motion {
+        technique: "slow-push".to_string(),
+        item_id: "logo".to_string(),
+        start: 4.0,
+        duration: 4.0,
+        easing: json!("smooth"),
+        scale: Some(1.04),
+        dx: Some(dx),
+        dy: Some(0.0),
+        spacing: None,
+        card,
+        auto: true,
+        why: None,
+    };
+    let finding = Finding::new("held_static", Severity::Warn, "still").with_item("logo");
+    let exit = |scale: f64| {
+        json!({"op": "update_animation", "animationId": "exit", "properties": {"keys": [
+            {"t": 0.0, "value": {"scaleX": scale, "x": 120.0}}, {"t": 0.5, "value": {"scaleX": 1.1, "x": 60.0}},
+            {"t": 1.0, "value": {"scaleX": 1.0, "x": 0.0}}]}})
+    };
+    assert_eq!(
+        fix_ops_for(&push(true, 10.0), &finding, &view, &doc).ops,
+        [
+            json!({"op": "update_animation", "animationId": "zoom", "properties": {"easing": "smooth",
+                "from": {"x": 120.0, "y": 80.0, "scaleX": 1.1, "scaleY": 1.1},
+                "to": {"scaleX": 1.144, "scaleY": 1.144, "x": 120.0, "y": 75.0}}}),
+            exit(1.144)
+        ]
+    );
+    assert_eq!(
+        fix_ops_for(&push(false, 0.0), &finding, &view, &doc).ops,
+        [
+            json!({"op": "add_animation", "layerId": "logo", "animation": {"id": "logo.hold", "kind": "custom",
+                "name": "Slow push", "start": 4.0, "duration": 4.0, "easing": "smooth",
+                "from": {"scaleX": 1.12, "scaleY": 1.12}, "to": {"scaleX": 1.165, "scaleY": 1.165}}}),
+            exit(1.248)
+        ]
+    );
+    let drift = FixSpec::Motion {
+        technique: "drift".to_string(),
+        item_id: "logo".to_string(),
+        start: 0.5,
+        duration: 2.0,
+        easing: json!("smooth"),
+        scale: None,
+        dx: Some(10.0),
+        dy: None,
+        spacing: None,
+        card: false,
+        auto: true,
+        why: None,
+    };
+    // Across the screen is along the turned group's y: the layer's own x stays.
+    assert_eq!(
+        fix_ops_for(&drift, &finding, &view, &doc).ops[0]["animation"]["to"],
+        json!({"x": 120.0})
+    );
 }

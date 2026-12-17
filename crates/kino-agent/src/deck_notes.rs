@@ -791,7 +791,7 @@ fn has_saved_face(svc: &AgentService, src: &str) -> bool {
 
 /// The lines a video file says (clipLines), from its saved transcript only: none for a song, a
 /// file with no transcript yet or one with no line (service-look-clips.mjs savedLinesOf).
-fn saved_lines_of(
+pub(crate) fn saved_lines_of(
     svc: &AgentService,
     doc: &kino_schema::Document,
     brief: Option<&Value>,

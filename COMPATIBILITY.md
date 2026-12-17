@@ -1753,14 +1753,17 @@ How to read it:
   `voice_under_bed_hears_lines_and_buried_words_as_the_original` (kino-quality).
 - **Native reference_range voice row**: Test-verified. A voice before the music's loudest change
   (song- cue weight, else the song shape), the references' heard voices, the clip-line fix and the
-  pending note, as the original. Evidence: `pixel_script_layer_and_reference_range` (kino-quality).
-  Gap: the check call does not fill the saved references (`range_refs`) or clip lines yet, so the
-  app never reaches the row.
+  pending note, as the original. The check call fills each measured saved reference's look and heard
+  voice and the whole lines the video's clips say (`sceneLines`); with no frame rendered the text and
+  voice rows still run. Evidence: `pixel_script_layer_and_reference_range` (kino-quality),
+  `speech_ops_read_the_kept_transcript_levels_and_sync_curves` (kino-agent). Gap: native kino does
+  not measure a reference's voice yet (no `heardPending`); it reads a `heard` the record already has.
 - **Native held_static fixes**: Test-verified. The original's end card (`stillEnd`: a cut for a dead
   silent end, a slow push on the whole card, auto), creeping end, and hold motions (slow push, letter
-  spread, drift, cut_out copies with their clip), same wording and times. Evidence:
-  `held_static_offers_hold_motions_and_the_end_card_push` (kino-quality). Gap: the fix does not yet
-  retarget an existing scale animation or shift later animations' starting values.
+  spread, drift, cut_out copies with their clip), same wording and times; a push retargets the
+  layer's scale animation when it moves or is a card, later animations start from the changed
+  values, and a nested layer moves by its world delta. Evidence:
+  `held_static_offers_hold_motions_and_the_end_card_push` (kino-quality).
 
 ### Cleaning a voiceover
 

@@ -13,8 +13,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use kino_quality::{
-    AskItem, CheckContext, DeckSpec, HouseMemoryEntry, HouseMoment, LengthSpec, MediaHolds,
-    MediaSize, ReferenceSpec, SeenRefMoment, SourceShotSpan, StyleContext, TECHNIQUES,
+    AskItem, CheckContext, ClipLineSpec, DeckSpec, HouseMemoryEntry, HouseMoment, LengthSpec,
+    MediaHolds, MediaSize, ReferenceFingerprint, ReferenceHeard, ReferenceSpec, SeenRefMoment,
+    SourceShotSpan, StyleContext, TECHNIQUES,
 };
 use kino_render_gpu::shot_detect::{DetectedShot, HoldPattern};
 use kino_schema::{BoardShot, Document, LayerType, Scene};
@@ -33,6 +34,9 @@ const ASKED_FIELDS: [&str; 4] = ["message", "look_sound", "key_moment", "never"]
 const NEGATIONS: [&str; 9] = [
     "no", "not", "never", "avoid", "avoids", "don't", "doesn't", "without", "nothing",
 ];
+/// reference_range speaks with two references with a look (`referenceRange`): below that the
+/// clips' lines are not read.
+const RANGE_REFS: usize = 2;
 
 /// Everything gathered for one check call. Cloneable and cheap to compare: [`CheckFacts::fingerprint`]
 /// keys the cached data check, so a changed brief, note or media record never serves an old answer.
@@ -56,6 +60,12 @@ pub struct CheckFacts {
     pub saved_ref_ids: Vec<String>,
     /// The saved references with moments the agent labeled (`seenRefs`: `library inspire seen`).
     pub seen_refs: Vec<ReferenceSpec>,
+    /// The measured saved references, for reference_range (`rangeRefs`): the look kept on each
+    /// record and the voice its sound measure heard.
+    pub range_refs: Vec<ReferenceSpec>,
+    /// The whole lines the video scene's clips say (`sceneLines`), named in reference_range's fix.
+    /// Read only when reference_range can speak (two references with a look).
+    pub clip_lines: Vec<ClipLineSpec>,
     /// Other projects' house memory. Not serialized: only its stamps count in the fingerprint.
     #[serde(skip)]
     pub house: Vec<HouseMemoryRecord>,
@@ -137,6 +147,12 @@ impl CheckFacts {
         ctx.saved_ref_ids = self.saved_ref_ids.clone();
         ctx.saved_ref_count = self.saved_ref_ids.len();
         ctx.seen_refs = self.seen_refs.clone();
+        ctx.range_refs = self.range_refs.clone();
+        ctx.clip_lines = if is_video {
+            self.clip_lines.clone()
+        } else {
+            Vec::new()
+        };
         ctx.speech = self.speech.get(scene_id).cloned().unwrap_or_default();
     }
 
@@ -198,13 +214,30 @@ pub fn gather(
     let data_dir = &svc.config().data_dir;
     let saved = crate::references::saved_refs(state);
     facts.seen_refs = seen_refs(&saved);
-    facts.saved_ref_ids = saved
-        .saved
-        .into_iter()
-        .filter(|id| {
-            crate::references::read_record(data_dir, id).is_some_and(|record| record.duration > 0.0)
+    for id in saved.saved {
+        let Some(record) =
+            crate::references::read_record(data_dir, &id).filter(|record| record.duration > 0.0)
+        else {
+            continue;
+        };
+        facts.range_refs.push(range_ref(&id, record));
+        facts.saved_ref_ids.push(id);
+    }
+    let looked = facts
+        .range_refs
+        .iter()
+        .filter(|r| {
+            r.fingerprint
+                .as_ref()
+                .is_some_and(|f| f.brightness.is_some())
         })
-        .collect();
+        .count();
+    if looked >= RANGE_REFS
+        && let Some(scene) = video
+    {
+        let codes = crate::refs::assign_codes(&state.codes, doc, &BTreeMap::new());
+        facts.clip_lines = scene_lines(svc, doc, state.brief.as_ref(), scene, &codes);
+    }
     facts.house = svc.house().others(project_id, Some(&doc.name));
     let scripts = doc
         .scenes
@@ -243,6 +276,88 @@ fn seen_refs(saved: &crate::references::SavedRefs) -> Vec<ReferenceSpec> {
             })
         })
         .collect()
+}
+
+/// A measured saved reference as reference_range reads it (`savedFingerprints`): the look kept on
+/// its record and what its sound measure heard. Read only; a record without a look stays without
+/// one (match_references measures it). Native kino has no reference listening job yet, so a
+/// reference is never `heardPending`.
+fn range_ref(id: &str, record: crate::references::RefRecord) -> ReferenceSpec {
+    ReferenceSpec {
+        id: id.to_string(),
+        fingerprint: record.look.map(|look| ReferenceFingerprint {
+            brightness: Some(look.brightness),
+            contrast: look.contrast,
+            ..ReferenceFingerprint::default()
+        }),
+        heard: record
+            .heard
+            .and_then(|heard| serde_json::from_value::<ReferenceHeard>(heard).ok()),
+        ..ReferenceSpec::default()
+    }
+}
+
+/// The whole lines the scene's clips say, in scene seconds (service-look-clips.mjs sceneLines):
+/// each enabled video or audio layer's saved transcript lines it plays from start to end, at the
+/// times the scene plays them (a slowed or sped layer through its time map), earliest first.
+fn scene_lines(
+    svc: &AgentService,
+    doc: &Document,
+    brief: Option<&Value>,
+    scene: &Scene,
+    codes: &kino_store::AgentCodes,
+) -> Vec<ClipLineSpec> {
+    use kino_anim::playback::{
+        is_remapped, media_playback_range, media_scene_time, media_sound_time,
+    };
+    let mut found = Vec::new();
+    for layer in &scene.layers {
+        let sound = matches!(layer.layer_type, LayerType::Video | LayerType::Audio);
+        if !sound || layer.src.is_empty() || !kino_audio_plan::common::layer_enabled(layer) {
+            continue;
+        }
+        let lines = crate::deck_notes::saved_lines_of(svc, doc, brief, &layer.src);
+        if lines.is_empty() {
+            continue;
+        }
+        let Some(range) = media_playback_range(layer, scene.duration) else {
+            continue;
+        };
+        let slowed = is_remapped(layer);
+        let ends = if slowed {
+            (range.offset, media_sound_time(layer, range.end))
+        } else {
+            (range.offset, range.offset + range.duration)
+        };
+        let plays = (ends.0.min(ends.1), ends.0.max(ends.1));
+        let at = |file: f64, step: fn(f64) -> f64| -> Option<f64> {
+            let scene_time = if slowed {
+                media_scene_time(layer, file)?
+            } else {
+                range.start + file - range.offset
+            };
+            let time = step(scene_time * 100.0) / 100.0;
+            time.is_finite().then_some(time)
+        };
+        let name = crate::refs::ref_name(&layer.id, codes);
+        for line in lines {
+            if line.start < plays.0 - 1e-6 || line.end > plays.1 + 1e-6 {
+                continue;
+            }
+            let (Some(a), Some(b)) = (at(line.start, f64::floor), at(line.end, f64::ceil)) else {
+                continue;
+            };
+            found.push(ClipLineSpec {
+                layer: name.clone(),
+                text: line.text,
+                from: a.min(b),
+                to: a.max(b),
+                slowed,
+            });
+        }
+    }
+    found.sort_by(|a, b| a.from.total_cmp(&b.from));
+    found
 }
 
 /// The longest shown scene: not a component, not a copy of another scene for another format.

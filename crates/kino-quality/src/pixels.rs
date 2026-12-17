@@ -14,7 +14,7 @@ use crate::check_view::{
     CheckView, ViewItem, area, box_at, contrast_of, fill_colors_at, hex_rgba, intersection,
     luminance, overlap_area, paint_colors, round_box, runs, sec,
 };
-use crate::techniques::{covered_at, techniques_used, text_entrances, transitions};
+use crate::techniques::{covered_at, techniques_used, transitions};
 use crate::types::{CheckContext, Finding, FixSpec, QualityError, Rect, ScriptIssue, Severity};
 
 /// Rendered RGBA frame buffer passed to pixel quality analyzers.
@@ -2052,6 +2052,8 @@ const LEVEL_MARGIN: f64 = 8.0 / 255.0;
 const SHARE_MARGIN: f64 = 0.15;
 const CONTRAST_GAP: f64 = 0.05;
 const CONTRAST_RATIO: f64 = 1.5;
+/// Text entrances per 10 s past the references' range before the text row speaks.
+const TEXT_MARGIN: f64 = 1.0;
 
 pub fn check_reference_drift(
     view: &CheckView,
@@ -2166,12 +2168,74 @@ pub fn check_reference_range(
                 .map(|f| (tm, f))
         })
         .collect();
-    if frames.is_empty() {
-        return Vec::new();
-    }
 
     let mut findings = Vec::new();
+    // With no frame rendered, the picture rows have nothing to read; the text and voice rows
+    // still speak, as the original.
+    if !frames.is_empty() {
+        picture_rows(view, ctx, (&brights, &names), &frames, &mut findings);
+    }
 
+    // 3. Text entrances per 10 s: one per text layer shown (the original's readingTexts).
+    let ref_text_rates: Vec<f64> = ctx
+        .range_refs
+        .iter()
+        .filter_map(|r| r.fingerprint.as_ref()?.text_entrances_per_10s)
+        .filter(|rate| rate.is_finite())
+        .collect();
+    if !ref_text_rates.is_empty() {
+        let near = crate::rules::reference_voice::near;
+        let texts = view.reading_texts().len() as f64 / view.duration * 10.0;
+        let low = ref_text_rates.iter().copied().fold(f64::INFINITY, f64::min);
+        let high = ref_text_rates
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        if texts > high + TEXT_MARGIN || texts < low - TEXT_MARGIN {
+            let span = if low == high {
+                format!("{}", near(low))
+            } else {
+                format!("{} to {}", near(low), near(high))
+            };
+            let scene = &view.scene_name;
+            let waive =
+                format!("waive_check {{code:\"reference_range\", target:\"{scene}\", reason}}");
+            let how = if texts > high {
+                "Fold texts together or drop the ones the picture already says"
+            } else {
+                "Add the words the story needs"
+            };
+            findings.push(
+                Finding::new(
+                    "reference_range",
+                    Severity::Warn,
+                    format!(
+                        "{scene} brings in {} texts per 10 s; its saved references ({names}) bring in {span}.",
+                        near(texts)
+                    ),
+                )
+                .with_measured(
+                    format!("{} text entrances per 10 s", near(texts)),
+                    format!("{span} per 10 s, as your references"),
+                )
+                .with_fix(FixSpec::hint(format!("{how}, or keep the count: {waive}."))),
+            );
+        }
+    }
+
+    // 4. A voice before the loudest change of the music.
+    findings.extend(crate::rules::reference_voice::voice_row(view, ctx));
+    findings
+}
+
+/// reference_range's brightness and contrast rows, on the rendered `frames`.
+fn picture_rows(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    (brights, names): (&[f64], &str),
+    frames: &[(f64, RgbaFrame)],
+    findings: &mut Vec<Finding>,
+) {
     // 1. Brightness & dark share
     let mut levels: Vec<f64> = frames
         .iter()
@@ -2278,45 +2342,6 @@ pub fn check_reference_range(
             );
         }
     }
-
-    // 3. Text entrances per 10s
-    let ref_text_rates: Vec<f64> = ctx
-        .range_refs
-        .iter()
-        .filter_map(|r| r.fingerprint.as_ref()?.text_entrances_per_10s)
-        .collect();
-    if ref_text_rates.len() >= RANGE_REFS {
-        let our_rate = (text_entrances(view).len() as f64 / view.duration) * 10.0;
-        let r_low = ref_text_rates.iter().copied().fold(f64::INFINITY, f64::min);
-        let r_high = ref_text_rates
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max);
-        if our_rate > r_high + 1.0 || (r_low > 1.0 && our_rate < r_low - 1.0) {
-            findings.push(
-                Finding::new(
-                    "reference_range",
-                    Severity::Warn,
-                    format!(
-                        "\"{}\" has {} text entrances per 10 s against {} to {} in its saved references.",
-                        view.scene_name,
-                        sec(our_rate),
-                        sec(r_low),
-                        sec(r_high)
-                    ),
-                )
-                .with_measured(
-                    format!("{} text entrances per 10 s", sec(our_rate)),
-                    format!("{}-{} per 10 s", sec(r_low), sec(r_high)),
-                )
-                .with_fix(FixSpec::hint("Align text pacing with the saved references, or waive with a reason.")),
-            );
-        }
-    }
-
-    // 4. A voice before the loudest change of the music.
-    findings.extend(crate::rules::reference_voice::voice_row(view, ctx));
-    findings
 }
 
 /// The notes reference_range leaves where it runs (the original's `ctx.note`): references whose

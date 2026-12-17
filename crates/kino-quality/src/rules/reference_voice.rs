@@ -15,7 +15,7 @@ const RANGE_REFS: usize = 2;
 const VOICE_MAJORITY: f64 = 2.0 / 3.0;
 
 /// `Math.round(value * 10) / 10` as JavaScript rounds (half up).
-fn near(value: f64) -> f64 {
+pub(crate) fn near(value: f64) -> f64 {
     (value * 10.0 + 0.5).floor() / 10.0 + 0.0
 }
 

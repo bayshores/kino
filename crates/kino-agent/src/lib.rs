@@ -1860,6 +1860,72 @@ mod tests {
             synced.text
         );
         assert!(std::path::Path::new(&format!("{}.sync", wav.display())).is_file());
+
+        // Check hands reference_range each measured reference's look and heard voice, and the
+        // whole lines the clips say (the original's rangeRefs and sceneLines), read only.
+        let records = ws.dir.join("inspire/records");
+        std::fs::create_dir_all(&records).expect("records dir");
+        let heard = json!({ "voice": [[0.5, 2.0]], "change": { "at": 4.0 }, "lufs": -14.0 });
+        for (id, look) in [("r1", 0.4), ("r2", 0.5)] {
+            let mut record = json!({ "id": id, "title": id, "channel": "local file",
+                "duration": 12.0, "look": { "brightness": look, "contrast": 0.3 } });
+            if id == "r1" {
+                record["heard"] = heard.clone();
+            }
+            std::fs::write(records.join(format!("{id}.json")), record.to_string()).expect("record");
+        }
+        svc.agent_state()
+            .update(&pid, |state| {
+                let refs = json!({ "saved": ["r1", "r2"] });
+                state.extra.insert("references".into(), refs);
+            })
+            .await
+            .expect("saved references");
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        let entry = svc.store().get_project_readonly(&pid).await;
+        let entry = entry.expect("read").expect("project");
+        let facts = crate::check_facts::gather(&svc, &pid, &entry.document, &state, None);
+        let looks: Vec<_> = facts
+            .range_refs
+            .iter()
+            .map(|r| {
+                (
+                    r.id.as_str(),
+                    r.fingerprint.as_ref().and_then(|f| f.brightness),
+                )
+            })
+            .collect();
+        assert_eq!(looks, [("r1", Some(0.4)), ("r2", Some(0.5))]);
+        let voice = facts.range_refs[0].heard.as_ref().expect("heard");
+        assert_eq!(
+            (
+                voice.voice.clone(),
+                voice.change.as_ref().and_then(|c| c.at)
+            ),
+            (Some(vec![vec![0.5, 2.0]]), Some(4.0))
+        );
+        assert!(facts.range_refs[1].heard.is_none() && !facts.range_refs[1].heard_pending);
+        // A whole line only Take plays (the cut Voice pieces play part of it), in scene seconds.
+        let said = json!({ "version": 2, "model": model, "duration": 4.0, "tail": 4.0, "words": [
+            { "text": "We", "start": 0.25, "end": 0.5, "p": 0.95 },
+            { "text": "ship", "start": 0.5, "end": 0.75, "p": 0.95 },
+            { "text": "it", "start": 0.75, "end": 1.0, "p": 0.95 },
+            { "text": "today.", "start": 1.0, "end": 1.5, "p": 0.95 },
+        ] });
+        crate::audio_measure::keep(&wav, &format!(".words-{model}"), &said);
+        let facts = crate::check_facts::gather(&svc, &pid, &entry.document, &state, None);
+        let line = kino_quality::ClipLineSpec {
+            layer: "L2".into(),
+            text: "We ship it today.".into(),
+            from: 0.25,
+            to: 1.5,
+            slowed: false,
+        };
+        assert_eq!(facts.clip_lines, [line]);
+        // Only the video scene's context gets them.
+        let mut ctx = kino_quality::CheckContext::default();
+        facts.apply(&mut ctx, &entry.document.scenes[0].id);
+        assert_eq!((ctx.clip_lines.len(), ctx.range_refs.len()), (1, 2));
     }
 
     #[tokio::test]
