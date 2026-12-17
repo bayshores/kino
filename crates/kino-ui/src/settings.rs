@@ -55,6 +55,13 @@ pub enum SettingsEvent {
     ToggleChannels,
     ToggleWebMediaSearch,
     CopyMcpConfig,
+    /// Copy the block that adds kino to Claude Desktop's config; nothing is written there.
+    CopyClaudeDesktopConfig,
+    /// Hand Cursor or VS Code (`app`) its link that adds kino's MCP server.
+    OpenMcpInstallLink {
+        app: &'static str,
+        link: String,
+    },
     OpenTerminalSignIn(String),
     OpenExternalInstall(String),
     RecheckReadiness,
@@ -1564,14 +1571,73 @@ where
             .into_any_element()
     };
 
+    // Cursor, VS Code and Claude Desktop: their own links or a block to paste; kino writes
+    // nothing into those apps' files.
+    let program = kino_platform::own_program();
+    let editor_rows = |card: Div| {
+        let link_row = |card: Div, app: &'static str, id: &'static str, link: String| {
+            card.child(setting_row(
+                app,
+                None,
+                button(
+                    id.to_string(),
+                    "Add",
+                    false,
+                    SettingsEvent::OpenMcpInstallLink { app, link },
+                ),
+                theme,
+            ))
+        };
+        let card = link_row(
+            card,
+            "Cursor",
+            "connect-cursor",
+            kino_platform::cursor_install_link(program),
+        );
+        let card = link_row(
+            card,
+            "VS Code",
+            "connect-vscode",
+            kino_platform::vscode_install_link(program),
+        );
+        // The block "Copy" puts on the clipboard, on its own line so a long path wraps.
+        let snippet = format!("\"kino\": {{\"command\": \"{program}\", \"args\": [\"mcp\"]}}");
+        card.child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(setting_row(
+                    "Claude Desktop",
+                    Some("Paste in Settings, Developer, Edit Config.".into()),
+                    button(
+                        "connect-claude-desktop".to_string(),
+                        "Copy",
+                        false,
+                        SettingsEvent::CopyClaudeDesktopConfig,
+                    ),
+                    theme,
+                ))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .font_family(fonts.code_mono.clone())
+                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                        .text_color(theme.fg1)
+                        .child(snippet),
+                ),
+        )
+    };
+
     let mut card = card_panel(theme, false);
     let Some(links) = &state.connections else {
-        return card.child(setting_row(
+        return editor_rows(card.child(setting_row(
             "Agents on this Mac",
             None,
             chip("Checking", ChipTone::Neutral),
             theme,
-        ));
+        )));
     };
     for (client, link) in &links.agents {
         let client = *client;
@@ -1604,6 +1670,7 @@ where
             theme,
         ));
     }
+    card = editor_rows(card);
 
     let install = |label| {
         button(

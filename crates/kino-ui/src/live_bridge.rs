@@ -1075,6 +1075,7 @@ pub fn build_clean_empty_state(
         share_last_created_url: None,
         settings,
         status_flash: None,
+        crash_log: None,
     }
 }
 

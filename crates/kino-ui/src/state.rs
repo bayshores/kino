@@ -1361,6 +1361,10 @@ pub struct AppState {
     pub share_last_created_url: Option<String>,
     pub settings: SettingsState,
     pub status_flash: Option<String>,
+    /// The crash log kino wrote after it last closed unexpectedly, told once at the next launch
+    /// until the person shows or dismisses it.
+    #[serde(default)]
+    pub crash_log: Option<std::path::PathBuf>,
 }
 
 /// Alias used by headless snapshot harnesses and backend projections.
@@ -1523,6 +1527,7 @@ impl AppState {
             share_last_created_url: None,
             settings: SettingsState::default(),
             status_flash: None,
+            crash_log: None,
         }
     }
 

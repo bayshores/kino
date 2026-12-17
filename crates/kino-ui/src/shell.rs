@@ -63,7 +63,7 @@ use crate::state::{
     TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn, VoiceState,
     format_short_time,
 };
-use crate::statusbar::render_status_toast;
+use crate::statusbar::{render_crash_notice, render_status_toast};
 use crate::studio::{StudioEvent, render_studio_with_focus};
 use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode, ThemePreference};
 use crate::timeline::{TimelineEvent, render_timeline_with};
@@ -3425,15 +3425,23 @@ impl KinoWorkspaceView {
                 self.send_settings_sync();
             }
             SettingsEvent::CopyMcpConfig => {
-                // The app's own path: the `kino` command may not be installed.
-                let program = std::env::current_exe()
-                    .map(|exe| exe.display().to_string())
-                    .unwrap_or_else(|_| "kino".to_string());
-                let config = serde_json::json!({
-                    "mcpServers": { "kino": { "command": program, "args": ["mcp"] } }
-                });
+                let config = kino_platform::kino_mcp_config(kino_platform::own_program());
                 cx.write_to_clipboard(ClipboardItem::new_string(format!("{config:#}")));
                 self.state.status_flash = Some("Copied local MCP server config.".to_string());
+            }
+            SettingsEvent::CopyClaudeDesktopConfig => {
+                let config = kino_platform::kino_mcp_config(kino_platform::own_program());
+                cx.write_to_clipboard(ClipboardItem::new_string(format!("{config:#}")));
+                self.state.status_flash = Some(
+                    "Copied. In Claude Desktop: Settings, Developer, Edit Config.".to_string(),
+                );
+            }
+            SettingsEvent::OpenMcpInstallLink { app, link } => {
+                self.state.status_flash = Some(match kino_platform::open_external_url(&link) {
+                    Ok(()) => format!("Opened {app}."),
+                    Err(kino_platform::PlatformError::NotAllowed(why)) => why,
+                    Err(_) => format!("{app} could not open the link. Is it installed?"),
+                });
             }
             SettingsEvent::OpenTerminalSignIn(agent) => {
                 let kind = match agent.to_ascii_lowercase().as_str() {
@@ -5872,10 +5880,30 @@ impl Render for KinoWorkspaceView {
 
         self.request_wanted_poster();
 
+        let on_home = self.state.screen == AppScreen::YourVideo
+            && self.state.stage_mode == StageMode::NewVideo;
+        let mut bottom = if on_home { 96.0 } else { 28.0 };
+        if self.state.crash_log.is_some() {
+            root = root.child(render_crash_notice(
+                bottom,
+                &theme,
+                cx.listener(|view, _, _, cx| {
+                    if let Some(log) = view.state.crash_log.take()
+                        && let Err(err) = kino_platform::reveal_in_finder(&log)
+                    {
+                        view.state.status_flash = Some(format!("Could not show the log: {err}"));
+                    }
+                    cx.notify();
+                }),
+                cx.listener(|view, _, _, cx| {
+                    view.state.crash_log = None;
+                    cx.notify();
+                }),
+            ));
+            // A toast shown meanwhile sits just above the notice.
+            bottom += 46.0;
+        }
         if let Some((text, alpha)) = toast {
-            let on_home = self.state.screen == AppScreen::YourVideo
-                && self.state.stage_mode == StageMode::NewVideo;
-            let bottom = if on_home { 96.0 } else { 28.0 };
             root = root.child(render_status_toast(&text, alpha, bottom, &theme));
         }
 

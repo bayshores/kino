@@ -540,6 +540,83 @@ pub fn is_allowed_external_url(url: &str) -> bool {
         || ALLOWED_REFERENCE_HOSTS.contains(&host.as_str())
 }
 
+/// This program's own path, which agents' MCP entries run (the `kino` command may not be
+/// installed). Read once per process.
+pub fn own_program() -> &'static str {
+    static PROGRAM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        std::env::current_exe()
+            .map(|exe| exe.display().to_string())
+            .unwrap_or_else(|_| "kino".to_string())
+    })
+}
+
+/// The MCP server block that starts this app's own kino tools (`<program> mcp`), as
+/// `claude_desktop_config.json` and other agents' MCP files hold it.
+pub fn kino_mcp_config(program: &str) -> serde_json::Value {
+    serde_json::json!({ "mcpServers": { "kino": { "command": program, "args": ["mcp"] } } })
+}
+
+/// The server's fields in the order the install links carry them (`engine/agentLinks.js`).
+#[derive(serde::Serialize)]
+struct McpServerFields<'a> {
+    command: &'a str,
+    args: [&'a str; 1],
+}
+
+#[derive(serde::Serialize)]
+struct VsCodeServer<'a> {
+    name: &'a str,
+    #[serde(rename = "type")]
+    kind: &'a str,
+    #[serde(flatten)]
+    fields: McpServerFields<'a>,
+}
+
+/// The Cursor link that adds kino's MCP server (cursor.com/docs/context/mcp/install-links):
+/// `name=kino&config=<base64 of the server's JSON>`, the same link `engine/agentLinks.js` builds.
+pub fn cursor_install_link(program: &str) -> String {
+    use base64::Engine as _;
+    let fields = McpServerFields {
+        command: program,
+        args: ["mcp"],
+    };
+    let json = serde_json::to_string(&fields).unwrap_or_default();
+    let config = base64::engine::general_purpose::STANDARD.encode(json);
+    format!(
+        "cursor://anysphere.cursor-deeplink/mcp/install?name=kino&config={}",
+        encode_uri_component(&config)
+    )
+}
+
+/// The VS Code link that adds kino's MCP server: `vscode:mcp/install?<URL-encoded JSON with name,
+/// type, command and args>`, the same link `engine/agentLinks.js` builds.
+pub fn vscode_install_link(program: &str) -> String {
+    let server = VsCodeServer {
+        name: "kino",
+        kind: "stdio",
+        fields: McpServerFields {
+            command: program,
+            args: ["mcp"],
+        },
+    };
+    let json = serde_json::to_string(&server).unwrap_or_default();
+    format!("vscode:mcp/install?{}", encode_uri_component(&json))
+}
+
+/// JavaScript's `encodeURIComponent`: every UTF-8 byte but `A-Z a-z 0-9 - _ . ! ~ * ' ( )` as `%XX`.
+fn encode_uri_component(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 3);
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 /// Opens an allowlisted external URL via `NSWorkspace::openURL` on macOS.
 ///
 /// Refuses non-allowlisted URLs and refuses all calls when `KINO_NO_OUTSIDE=1` is set.
@@ -1012,6 +1089,23 @@ mod tests {
                 Err(PlatformError::NotAllowed(_))
             ));
         }
+    }
+
+    #[test]
+    fn cursor_and_vscode_links_match_the_dashboard_links() {
+        // The expected links are what engine/agentLinks.js builds for the same server.
+        let program = "/Applications/kino.app/Contents/MacOS/kino";
+        let cursor = cursor_install_link(program);
+        assert_eq!(
+            cursor,
+            "cursor://anysphere.cursor-deeplink/mcp/install?name=kino&config=eyJjb21tYW5kIjoiL0FwcGxpY2F0aW9ucy9raW5vLmFwcC9Db250ZW50cy9NYWNPUy9raW5vIiwiYXJncyI6WyJtY3AiXX0%3D"
+        );
+        let vscode = vscode_install_link(program);
+        assert_eq!(
+            vscode,
+            "vscode:mcp/install?%7B%22name%22%3A%22kino%22%2C%22type%22%3A%22stdio%22%2C%22command%22%3A%22%2FApplications%2Fkino.app%2FContents%2FMacOS%2Fkino%22%2C%22args%22%3A%5B%22mcp%22%5D%7D"
+        );
+        assert!(is_allowed_external_url(&cursor) && is_allowed_external_url(&vscode));
     }
 
     #[test]

@@ -3665,6 +3665,7 @@ dependencies = [
 name = "kino-app"
 version = "0.2.0"
 dependencies = [
+ "chrono",
  "clap 4.6.10",
  "gpui",
  "gpui_platform",
@@ -3834,6 +3835,7 @@ dependencies = [
 name = "kino-platform"
 version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
  "block2 0.6.2",
  "gpui",
  "kino-schema",

@@ -8,6 +8,7 @@
 //!   in-process `AgentService`, background loopback `kino-server`, and macOS `NSWorkspace`
 //!   accessibility integration (Reduce Motion / Reduce Transparency).
 
+mod crash;
 mod dispatch;
 mod runtime;
 
@@ -207,6 +208,11 @@ fn run_drive(opts: &SnapshotOptions, script_path: &std::path::Path) {
         ThemeMode::Dark => ThemePreference::Dark,
         ThemeMode::Light => ThemePreference::Light,
     };
+    // The folder's crash notice shows as it would at launch; the drive records no launch.
+    state.crash_log = opts
+        .data_dir
+        .as_deref()
+        .and_then(crash::newest_since_last_launch);
     let bridge = runtime.as_ref().map(|rt| rt.live_bridge.clone());
     let played = kino_ui::drive_workspace_with(
         state,
@@ -500,6 +506,12 @@ fn run_desktop(opts: DesktopOptions) {
         .data_dir
         .unwrap_or_else(kino_cli::client::default_data_dir);
     let data_dir_label = data_dir.display().to_string();
+    // A crash log from the last session shows as a notice; from now on panics leave one.
+    crash::keep_notice(crash::check_at_launch(
+        &data_dir,
+        std::time::SystemTime::now(),
+    ));
+    crash::install(&data_dir);
 
     // Acquire single-instance advisory lock (keeps .kino.lock held for app lifetime).
     let _instance_lock = match InstanceLock::acquire(&data_dir) {
@@ -656,13 +668,14 @@ fn open_workspace_window(
         .try_global::<DesktopSessionGuard>()
         .and_then(|guard| guard.runtime.clone());
 
-    let (initial_state, active_doc) = match &runtime {
+    let (mut initial_state, active_doc) = match &runtime {
         Some(rt) => rt.build_initial_state(a11y, launch.theme),
         None => (
             build_clean_empty_state(&a11y, launch.theme, launch.data_dir_label.clone()),
             None,
         ),
     };
+    initial_state.crash_log = crash::take_notice();
 
     let needs_count = u32::try_from(initial_state.needs_items.len()).unwrap_or(999);
     set_dock_badge((needs_count > 0).then_some(needs_count));

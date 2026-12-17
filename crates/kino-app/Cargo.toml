@@ -15,4 +15,5 @@ kino-schema = { workspace = true }
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true }
 clap = { workspace = true }
+chrono = { workspace = true }
 tokio = { workspace = true }

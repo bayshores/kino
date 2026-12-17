@@ -571,6 +571,18 @@ fn main() {
             ThemeMode::Light,
         ),
         (
+            // The launch notice after a crash, with "Show log".
+            "crash-notice",
+            {
+                let mut s = AppState::demo_populated();
+                s.crash_log = Some(PathBuf::from("/tmp/kino-logs/crash-1.log"));
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
             "overlay-shortcuts",
             {
                 let mut s = AppState::demo_populated();
