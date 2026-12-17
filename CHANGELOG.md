@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native edits that set or change a text face say whether it is loaded (`font: ... loaded from kino's font catalog`, or `not loaded: drawn in ... now` with the call that loads it) and set a face kino can fetch at once, as the original; native `look {mode:"review"}` rows carry the person's viewing log and the answer ends with the returns, bare-background and made lines.
 - Native check prints the original's `made:` line after the returns and bare lines: how much of the video scene (or the scene asked) kino made by time and frame area, by kind, with captions apart, the deck's unused cards and the saved references' own made share.
 - The native app ranks found sound effects by how they sound against the words with CLAP when it is installed (`library {topic:"inspire", name:"sounds <n>"}`), and the person's `use` and `no` on a sound are kept as their sound taste, reach the agent and rank later searches, as the original.
 - Native check names where the scene background shows between full-frame shots (`bare background @t:`, with the call that closes the gap) and full-frame pictures that leave an edge uncovered (`bare strip:`), as the original; its `mix:` line and place_sounds now name the limiter ceiling the native render really uses, -1 dBFS.

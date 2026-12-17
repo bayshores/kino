@@ -427,7 +427,7 @@ pub(crate) async fn apply_agent_ops(
         let number = sources.get(idx).copied().unwrap_or(idx);
         if is_doc_op(op_type) || is_scene_op(op_type) {
             if op_type != "pick_variant" && font_registry.is_none() {
-                let mut fonts = kino_text::FontRegistry::with_bundled();
+                let mut fonts = svc.base_fonts();
                 let media = StageMedia::new(svc.media());
                 media.register_fonts(&mut fonts, &working_doc);
                 media.register_families(&mut fonts, picked_families(&working_doc, style_spec));
@@ -537,7 +537,7 @@ pub(crate) async fn apply_agent_ops(
             }
         } else if crate::reach_ops::is_reach_op(op_type) {
             if font_registry.is_none() {
-                let mut fonts = kino_text::FontRegistry::with_bundled();
+                let mut fonts = svc.base_fonts();
                 StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
                 font_registry = Some(fonts);
             }
@@ -552,7 +552,7 @@ pub(crate) async fn apply_agent_ops(
         } else if crate::layout_ops::is_layout_op(op_type) {
             // Layout ops measure text by its font, so the fonts load the first time one runs.
             if font_registry.is_none() {
-                let mut fonts = kino_text::FontRegistry::with_bundled();
+                let mut fonts = svc.base_fonts();
                 StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
                 font_registry = Some(fonts);
             }
@@ -682,7 +682,7 @@ pub(crate) async fn apply_agent_ops(
         && (font_registry.is_some() || references.iter().any(|(text, _)| !text.is_ascii()))
     {
         let fonts = font_registry.get_or_insert_with(|| {
-            let mut fonts = kino_text::FontRegistry::with_bundled();
+            let mut fonts = svc.base_fonts();
             StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
             fonts
         });
@@ -894,7 +894,7 @@ pub async fn handle_edit(
     };
     let AppliedOps {
         document: mut working_doc,
-        engine_ops: engine_ops_applied,
+        engine_ops: mut engine_ops_applied,
         notes: mut block_notes,
         meta: block_meta,
         reports: all_reports,
@@ -903,6 +903,24 @@ pub async fn handle_edit(
     } = applied;
 
     block_notes.extend(translated.notes.iter().cloned());
+    // A face this edit named that is not loaded: the face drawn now and the one call that loads
+    // it, said here rather than first at the render; a face held here, or one kino's font catalog
+    // has at exactly that weight, is set at once (`faceAtCallNotes`).
+    if crate::face_at_call::text_faces_changed(&entry.document, &working_doc) {
+        let codes = assign_codes(&base_codes, &working_doc, &translated.reserved_codes);
+        let (notes, patches) =
+            crate::face_at_call::face_at_call_notes(svc, &entry.document, &working_doc, &codes)
+                .await;
+        if !patches.is_empty()
+            && let Ok(applied) =
+                apply_operations(&working_doc, &patches, &OperationContext::default())
+        {
+            working_doc = applied.document;
+            engine_ops_applied.extend(patches);
+        }
+        block_notes.extend(notes);
+    }
+
     if let Some(note) = retry_note {
         block_notes.insert(0, note);
     }

@@ -263,6 +263,23 @@ impl StageMedia {
         }
     }
 
+    /// Adds every font file of the media library (the project's imported fonts) and answers
+    /// their paths.
+    pub(crate) fn register_library_fonts(&self, fonts: &mut FontRegistry) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for record in self.library.read_all_records().unwrap_or_default() {
+            if record
+                .mime
+                .as_deref()
+                .is_some_and(|m| m.starts_with("font/"))
+            {
+                self.register_font(fonts, &record.id, record.name.as_deref());
+                paths.push(self.library.media_path(&record.id));
+            }
+        }
+        paths
+    }
+
     fn register_font(&self, fonts: &mut FontRegistry, id: &str, file_name: Option<&str>) {
         let stem = file_name
             .and_then(|name| Path::new(name).file_stem())

@@ -40,7 +40,7 @@ use crate::check_facts;
 use crate::look::cache_picture;
 use crate::look_plan::sec;
 use crate::motion_trace::motion_trace;
-use crate::reactions::reactions_at_time;
+use crate::reactions::reaction_rows_at;
 use crate::refs::ref_name;
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, ToolResponse};
@@ -758,7 +758,12 @@ pub(crate) struct ReviewLook<'a> {
     pub codes: &'a AgentCodes,
     pub state: &'a AgentState,
     pub input: &'a Value,
+    /// The kino command asked: it writes its own early next line.
+    pub cli: bool,
 }
+
+/// Agents read the first lines of an answer (service-help.mjs FIRST_LINES).
+const FIRST_LINES: usize = 8;
 
 /// `look {mode:"review", scene?, from?, to?}`: the next moments of the scene the agent has not
 /// reviewed as they are now, in time order, until the call's image budget is used: risky ones at
@@ -775,6 +780,7 @@ pub(crate) async fn look_review(look: ReviewLook<'_>) -> Result<ToolResponse, Ag
         codes,
         state,
         input,
+        cli,
     } = look;
     let range = stretch(input, &scene)?;
     let whole = (0.0, scene.duration);
@@ -870,7 +876,11 @@ pub(crate) async fn look_review(look: ReviewLook<'_>) -> Result<ToolResponse, Ag
     let data_dir = &svc.config().data_dir;
     let mut paths = Vec::new();
     let mut lines = Vec::new();
-    let mut reacted = 0;
+    // The person's unread marks, looks-again and skips, each on its nearest moment (at most 3
+    // rows a call).
+    let mut shown_times: Vec<f64> = drawn.picked.iter().map(|p| p.moment.time).collect();
+    shown_times.sort_by(f64::total_cmp);
+    let reacted = reaction_rows_at(state, &scene.id, &shown_times, &doc, rev, REACTIONS_MOST);
     let mut page_number = 0;
     for full in [true, false] {
         let entries: Vec<&Picked> = drawn.picked.iter().filter(|p| p.full == full).collect();
@@ -913,13 +923,8 @@ pub(crate) async fn look_review(look: ReviewLook<'_>) -> Result<ToolResponse, Ag
                 }
             }
             for p in members {
-                if reacted >= REACTIONS_MOST {
-                    break;
-                }
-                let found = reactions_at_time(state, &scene.id, p.moment.time, 1.0);
-                if let Some(reaction) = found.into_iter().next() {
-                    reacted += 1;
-                    lines.push(format!("  {} @{}s {reaction}", p.n, p.moment.time));
+                if let Some((_, words)) = reacted.iter().find(|(time, _)| *time == p.moment.time) {
+                    lines.push(format!("  {} @{}s {words}", p.n, p.moment.time));
                 }
             }
             paths.push(path);
@@ -1005,6 +1010,18 @@ pub(crate) async fn look_review(look: ReviewLook<'_>) -> Result<ToolResponse, Ag
     } else {
         "Every moment is reviewed. Fix what you saw in one edit; the next review shows only what it changed.".to_string()
     });
+    // What comes back in the scene, where the background shows between shots and the strips the
+    // full-frame pictures leave, and how much of it is designed when a deck or labeled
+    // references stand beside it (sceneReturnsLine, bareGapLines, bareStripLines, madeBesideOf).
+    first.push(crate::returns::scene_returns_line(&scene, &doc.scenes));
+    first.extend(svc.bare_lines(project_id, rev, &scene, codes));
+    if let Some(made) = report
+        .made
+        .as_ref()
+        .filter(|made| made.frames > 0 && (!made.refs.is_empty() || made.deck.is_some()))
+    {
+        first.push(kino_quality::made_line(made));
+    }
     let mut times: Vec<f64> = covered.iter().map(|m| m.time).collect();
     times.sort_by(f64::total_cmp);
     let keys: Vec<String> = covered.iter().map(|m| m.key.clone()).collect();
@@ -1013,9 +1030,7 @@ pub(crate) async fn look_review(look: ReviewLook<'_>) -> Result<ToolResponse, Ag
         "same": drawn.same.len(), "full": full, "compact": compact, "left": left,
         "pages": paths, "times": times,
     });
-    let text = [vec![head], first, lines].concat().join("\n");
-    let mut answer = ToolResponse::ok(data, text);
-    if left > 0 {
+    let next = (left > 0).then(|| {
         let mut fields = vec!["mode:\"review\"".to_string()];
         if doc.scenes.len() > 1 {
             fields.push(format!("scene:\"{scene_ref}\""));
@@ -1023,7 +1038,22 @@ pub(crate) async fn look_review(look: ReviewLook<'_>) -> Result<ToolResponse, Ag
         if let Some((from, to)) = range {
             fields.push(format!("from:{}, to:{}", sec(from), sec(to)));
         }
-        answer = answer.with_next(format!("look {{{}}}", fields.join(", ")));
+        format!("look {{{}}}", fields.join(", "))
+    });
+    let early_at = 1 + first.len();
+    let mut text_lines = [vec![head], first, lines].concat();
+    // An answer of 8 lines or more carries the short next line right after the scene's lines
+    // (the original's early next), so an agent that reads the first lines still sees it. The CLI
+    // writes its own on line 2.
+    if let Some(next) = next.as_ref()
+        && text_lines.len() >= FIRST_LINES
+        && !cli
+    {
+        text_lines.insert(early_at, format!("next: {next}"));
+    }
+    let mut answer = ToolResponse::ok(data, text_lines.join("\n"));
+    if let Some(next) = next {
+        answer = answer.with_next(next);
     }
     // One write: the keys this call covered join the scene's reviewed list.
     let scene_id = scene.id.clone();

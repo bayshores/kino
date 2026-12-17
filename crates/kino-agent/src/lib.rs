@@ -36,6 +36,7 @@ mod deck_variant;
 mod direction_lock;
 mod doc_ops;
 pub mod edit;
+mod face_at_call;
 mod final_gates;
 mod font_catalog;
 mod fontsource;
@@ -227,11 +228,31 @@ pub struct AgentService {
     /// check's bare background and bare strip lines, kept by (project, revision, scene), at most
     /// [`MAX_BARE_LINES_ENTRIES`], oldest dropped first.
     bare_lines: Arc<StdMutex<VecDeque<BareLinesEntry>>>,
+    /// The fonts every edit starts from (kino's bundled faces, the kept catalog faces and the
+    /// media library's fonts), one entry, kept by [`BaseFontsKey`].
+    base_fonts: Arc<StdMutex<Option<(BaseFontsKey, kino_text::FontRegistry)>>>,
     recorder: Arc<recorder::Recorder>,
 }
 
 /// One scene's kept bare lines: (project id, revision, scene id, lines).
 type BareLinesEntry = (String, u64, String, Vec<String>);
+
+/// A file's size and modified time, or None when it cannot be read.
+type FileStamp = Option<(u64, Option<std::time::SystemTime>)>;
+
+/// What the base fonts were built from: the faces folder's and the media folder's modified times,
+/// and each library font file's stamp.
+#[derive(Clone, PartialEq)]
+struct BaseFontsKey {
+    folders: (FileStamp, FileStamp),
+    library: Vec<(std::path::PathBuf, FileStamp)>,
+}
+
+fn file_stamp(path: &std::path::Path) -> FileStamp {
+    std::fs::metadata(path)
+        .ok()
+        .map(|meta| (meta.len(), meta.modified().ok()))
+}
 const MAX_BARE_LINES_ENTRIES: usize = 32;
 
 impl AgentService {
@@ -281,6 +302,7 @@ impl AgentService {
             render_jobs: Arc::new(RwLock::new(HashMap::new())),
             check_cache: Arc::new(StdMutex::new(BoundedCheckCache::default())),
             bare_lines: Arc::new(StdMutex::new(VecDeque::new())),
+            base_fonts: Arc::new(StdMutex::new(None)),
             recorder: Arc::new(recorder::Recorder::default()),
         })
     }
@@ -365,6 +387,51 @@ impl AgentService {
             .release_project_media(&gone, &removed, &kept)
             .await?;
         Ok((gone, released.deleted_media_ids))
+    }
+
+    /// The fonts an edit starts from (`loadFonts`): kino's bundled faces, every face of kino's
+    /// font catalog kept in `<data>/fonts/faces` and every font file of the media library. Built
+    /// once and handed out as copies that share the parsed faces; built again only when the faces
+    /// folder, the media folder or a library font file changes (one entry).
+    pub(crate) fn base_fonts(&self) -> kino_text::FontRegistry {
+        let data_dir = &self.config.data_dir;
+        let folders = (
+            file_stamp(&font_catalog::faces_dir(data_dir)),
+            file_stamp(self.media.media_root()),
+        );
+        let mut old = None;
+        if let Ok(mut kept) = self.base_fonts.lock()
+            && let Some((key, fonts)) = kept.take()
+        {
+            let same = key.folders == folders
+                && key
+                    .library
+                    .iter()
+                    .all(|(path, stamp)| file_stamp(path) == *stamp);
+            if same {
+                let copy = fonts.clone();
+                *kept = Some((key, fonts));
+                return copy;
+            }
+            old = Some(fonts);
+        }
+        kino_store::global_perf_counters().inc_font_registries_built();
+        let mut fonts = old.map_or_else(kino_text::FontRegistry::with_bundled, |old| {
+            old.bundled_keeping_cache()
+        });
+        font_catalog::register_all_kept(&mut fonts, data_dir);
+        let library = stage_media::StageMedia::new(self.media())
+            .register_library_fonts(&mut fonts)
+            .into_iter()
+            .map(|path| {
+                let stamp = file_stamp(&path);
+                (path, stamp)
+            })
+            .collect();
+        if let Ok(mut kept) = self.base_fonts.lock() {
+            *kept = Some((BaseFontsKey { folders, library }, fonts.clone()));
+        }
+        fonts
     }
 
     /// Run a deterministic data-only scene quality check cached by `(project_id, revision,
@@ -1530,6 +1597,16 @@ mod tests {
         )
         .await;
         assert!(again.ok, "{}", again.text);
+        // A weight the catalog lacks, named on the layer: the receipt says the face drawn now and
+        // the one call that loads the nearest.
+        let heavy = json!({ "op": "update_layer", "layer": "Headline", "properties": { "fontWeight": 700 } });
+        let heavy = edit_call(&svc, json!({ "project": pid, "ops": [heavy] })).await;
+        assert!(
+            heavy.text.contains("asks Testface 700, not loaded: drawn in Testface 400 now (Testface loaded here: 400); kino's font catalog has Testface 400: set_font {layers:[")
+                && heavy.text.contains("], family:\"Testface\", weight:400} loads the nearest"),
+            "{}",
+            heavy.text
+        );
         *crate::font_catalog::tests::FONT_HOST.lock().unwrap() =
             Some([(url("badface"), font.clone())].into_iter().collect());
         let bad = edit_call(
@@ -1578,6 +1655,26 @@ mod tests {
             ]
             .into_iter()
             .collect(),
+        );
+        // A layer naming a catalog face at a weight it has: the face is fetched and set at once.
+        let named = json!({ "op": "add_layer", "layerType": "text", "name": "Sub",
+            "properties": { "text": "Hi", "fontFamily": "Stub Sans" } });
+        let named = edit_call(&svc, json!({ "project": pid, "ops": [named] })).await;
+        assert!(
+            named.text.contains(
+                "Stub Sans 400 loaded from kino's font catalog (it drew in Inter 400 until now)"
+            ),
+            "{}",
+            named.text
+        );
+        let doc = svc.store().get_project(&pid).await.unwrap().unwrap();
+        let sub = doc.document.scenes[0]
+            .layers
+            .iter()
+            .find(|l| l.name == "Sub");
+        assert_eq!(
+            sub.map(|l| l.font_source.as_str()),
+            Some("/api/fonts/fs-stub-sans--5.0.1--400-normal.ttf")
         );
         let google = edit_call(
             &svc,
@@ -7428,10 +7525,28 @@ done
         };
         let unseen = open_notes().await;
         assert!(unseen.contains("review: 4 of 4 moments in "), "{unseen}");
+        // The person looked at 3.4 to 3.7 s again: the moment there says so.
+        let entry = svc.store().get_project_readonly(&pid).await;
+        let entry = entry.expect("read").expect("project");
+        let looked = json!({ "entries": [{ "kind": "again", "a": 3.4, "b": 3.7 }] });
+        let state = svc.agent_state().update(&pid, |state| {
+            crate::reactions::record_reactions(state, &looked, &entry.document, entry.revision)
+        });
+        state.await.expect("record a reaction");
         let review = look(json!({ "mode": "review" })).await.expect("review");
         assert_eq!(review.data["events"], 4, "{}", review.text);
         assert_eq!(review.data["left"], 0, "{}", review.text);
         assert!(review.text.contains("Every moment is reviewed."));
+        assert!(
+            review
+                .text
+                .contains("@3.54s person: looked again 3.4 to 3.7 s once"),
+            "{}",
+            review.text
+        );
+        let scene = &entry.document.scenes[0];
+        let returns = crate::returns::scene_returns_line(scene, &entry.document.scenes);
+        assert!(review.text.contains(&returns), "{}", review.text);
         // The last frame shows what 3.54 s showed: counted as reviewed, not drawn again.
         assert!(review.text.contains("4.97s (as 3)"), "{}", review.text);
         assert!(review.data["images"][0]["data"].is_string());

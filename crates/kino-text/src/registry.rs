@@ -236,6 +236,24 @@ impl Default for FontRegistry {
     }
 }
 
+/// A copy shares the parsed faces (`Arc`) and the `(path, size, mtime)` cache entries: no font
+/// is read or parsed again, so a kept registry can be handed out per call.
+impl Clone for FontRegistry {
+    fn clone(&self) -> Self {
+        let mut file_cache = LruCache::new(self.file_cache.cap());
+        for (key, face) in self.file_cache.iter().rev() {
+            file_cache.put(key.clone(), Arc::clone(face));
+        }
+        Self {
+            faces: self.faces.clone(),
+            file_cache,
+            version: self.version,
+            file_cache_hits: self.file_cache_hits,
+            file_loads: self.file_loads,
+        }
+    }
+}
+
 impl FontRegistry {
     /// Creates an empty font registry with a bounded 256-entry `(path, size, mtime)` cache.
     pub fn new() -> Self {
@@ -253,6 +271,15 @@ impl FontRegistry {
         let mut registry = Self::new();
         registry.faces = crate::bundled::bundled_faces().to_vec();
         registry.version = registry.faces.len() as u64;
+        registry
+    }
+
+    /// A registry holding only the bundled faces that keeps this one's `(path, size, mtime)`
+    /// cache, so a file registered again is not read or parsed again.
+    pub fn bundled_keeping_cache(&self) -> Self {
+        let mut registry = self.clone();
+        registry.faces = crate::bundled::bundled_faces().to_vec();
+        registry.version = self.version + 1;
         registry
     }
 

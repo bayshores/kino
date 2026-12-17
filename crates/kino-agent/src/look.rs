@@ -426,6 +426,7 @@ pub async fn handle_look(
             codes: &codes,
             state: &state,
             input,
+            cli: caller.client.as_deref() == Some("cli"),
         };
         let mut answer = Box::pin(crate::review::look_review(look)).await?;
         attach_pictures(&mut answer, input)?;

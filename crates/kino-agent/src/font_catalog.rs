@@ -654,6 +654,18 @@ fn metadata_of(face: &KeptFace) -> FontRegistrationMetadata {
     }
 }
 
+/// Adds every kept face (`loadFonts`' cached entries) the registry does not hold yet.
+pub(crate) fn register_all_kept(fonts: &mut FontRegistry, data_dir: &Path) {
+    let faces = kept_faces(data_dir);
+    if faces.is_empty() {
+        return;
+    }
+    let held: HashSet<String> = fonts.entries().into_iter().map(|e| e.id).collect();
+    for face in faces.iter().filter(|face| !held.contains(&face.id)) {
+        let _ = fonts.register_file(&face.file, metadata_of(face));
+    }
+}
+
 /// Adds one kept face to a registry built before it was fetched.
 pub(crate) fn register_face(fonts: &mut FontRegistry, face: &KeptFace) {
     if !fonts.entries().iter().any(|e| e.id == face.id) {

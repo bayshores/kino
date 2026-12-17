@@ -394,13 +394,117 @@ pub fn summarize_reactions(state: &AgentState, only_unread: bool) -> ReactionSum
     }
 }
 
-/// Return compact reaction note lines near `time` (within `window_secs`) for `look review`.
-pub fn reactions_at_time(
+/// A source time this close counts as the same shot (`SAME_SOURCE`).
+const SAME_SOURCE: f64 = 0.05;
+
+fn times(count: usize) -> String {
+    if count == 1 {
+        "once".to_string()
+    } else {
+        format!("{count} times")
+    }
+}
+
+/// A range in words (`range`): one time when it is under 0.05 s long.
+fn range_words(a: f64, b: f64) -> String {
+    if b - a < 0.05 {
+        format!("{} s", round_tenth(a))
+    } else {
+        format!("{} to {} s", round_tenth(a), round_tenth(b))
+    }
+}
+
+fn num(entry: &Value, key: &str) -> f64 {
+    entry.get(key).and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+/// A saved number as JavaScript prints it ("null" when there is none).
+fn js_number(value: &Value) -> String {
+    value
+        .as_f64()
+        .map_or_else(|| "null".to_string(), |n| format!("{n}"))
+}
+
+/// Whether the shot under an older entry is the same now (`shotWords`): same layer, same source
+/// and the same source second. "" for an entry made on this revision with no shot saved.
+fn shot_words(entry: &Value, doc: &Document, rev: u64) -> String {
+    let shot = entry.get("shot").filter(|shot| shot.is_object());
+    let entry_rev = entry.get("rev").and_then(Value::as_u64).unwrap_or(0);
+    let name = |shot: &Value| shot["name"].as_str().unwrap_or_default().to_string();
+    if entry_rev == rev {
+        return shot.map(name).unwrap_or_default();
+    }
+    let Some(shot) = shot else {
+        return format!("rev {entry_rev}");
+    };
+    let scene_id = entry.get("scene").and_then(Value::as_str);
+    let now = doc
+        .scenes
+        .iter()
+        .find(|scene| Some(scene.id.as_str()) == scene_id)
+        .and_then(|scene| shot_at(scene, entry_time(entry)));
+    let same_layer = now
+        .as_ref()
+        .is_some_and(|now| now["layer"] == shot["layer"] && now["src"] == shot["src"]);
+    let same = same_layer
+        && (shot["source"].is_null()
+            || now.as_ref().is_some_and(|now| {
+                now["source"].as_f64().is_some_and(|source| {
+                    (source - shot["source"].as_f64().unwrap_or(0.0)).abs() <= SAME_SOURCE
+                })
+            }));
+    let changed = match now.as_ref() {
+        Some(now) if same_layer => format!(
+            "shot changed since: same layer, source {} s now {} s",
+            js_number(&shot["source"]),
+            js_number(&now["source"])
+        ),
+        Some(now) => format!("shot changed since: now {}", name(now)),
+        None => "shot changed since: now no picture".to_string(),
+    };
+    format!(
+        "{} on rev {entry_rev}, {}",
+        name(shot),
+        if same { "same shot now" } else { &changed }
+    )
+}
+
+/// One part played again or skipped (`groupRanges`): ranges that overlap by half the shorter
+/// one are one part. The biggest group first, then the earliest; each is (a, b, count).
+fn group_ranges(entries: &[&Value]) -> Vec<(f64, f64, usize)> {
+    let mut groups: Vec<(String, f64, f64, usize)> = Vec::new();
+    for entry in entries {
+        let (a, b) = (num(entry, "a"), num(entry, "b"));
+        let scene = entry["scene"].as_str().unwrap_or_default();
+        let found = groups.iter_mut().find(|(group_scene, ga, gb, _)| {
+            let overlap = gb.min(b) - ga.max(a);
+            overlap >= 0.5 * (gb - ga).min(b - a) && group_scene == scene
+        });
+        match found {
+            Some(group) => {
+                group.1 = group.1.min(a);
+                group.2 = group.2.max(b);
+                group.3 += 1;
+            }
+            None => groups.push((scene.to_string(), a, b, 1)),
+        }
+    }
+    groups.sort_by(|x, y| y.3.cmp(&x.3).then(x.1.total_cmp(&y.1)));
+    groups.into_iter().map(|(_, a, b, n)| (a, b, n)).collect()
+}
+
+/// look review's rows (`reactionRowsAt`): each unread mark, look-again or skip goes to the one
+/// moment in `moments` (seconds) nearest its range (so a range over several moments prints once),
+/// and at most `limit` rows are kept, the ones holding a mark first. Each row is the moment's time
+/// and its words ("person: looked again 1 to 2 s once").
+pub fn reaction_rows_at(
     state: &AgentState,
     scene_id: &str,
-    time: f64,
-    window_secs: f64,
-) -> Vec<String> {
+    moments: &[f64],
+    doc: &Document,
+    rev: u64,
+    limit: usize,
+) -> Vec<(f64, String)> {
     let track = read_track(state);
     let read_id = track.get("readId").and_then(Value::as_u64).unwrap_or(0);
     let entries = track
@@ -408,26 +512,78 @@ pub fn reactions_at_time(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-
-    let mut out = Vec::new();
-    for entry in entries {
-        if entry_id_num(&entry) <= read_id {
-            continue;
-        }
-        if entry.get("scene").and_then(Value::as_str) != Some(scene_id) {
-            continue;
-        }
+    let mut by_time: Vec<(f64, Vec<&Value>)> = Vec::new();
+    for entry in &entries {
         let kind = entry.get("kind").and_then(Value::as_str).unwrap_or("");
-        if kind == "played" || kind == "through" {
+        if entry_id_num(entry) <= read_id
+            || entry.get("scene").and_then(Value::as_str) != Some(scene_id)
+            || !matches!(kind, "again" | "skip" | "good" | "bad")
+        {
             continue;
         }
-        let t = entry_time(&entry);
-        if (t - time).abs() <= window_secs {
-            out.push(format!("reaction: {kind} @ {:.1}s", t));
-            if out.len() >= 3 {
-                break;
+        let (a, b) = (num(entry, "a"), num(entry, "b"));
+        let covered: Vec<f64> = moments
+            .iter()
+            .copied()
+            .filter(|time| *time >= a - 0.3 && *time <= b + 0.3)
+            .collect();
+        let Some(&first) = covered.first() else {
+            continue;
+        };
+        let middle = if is_mark_kind(kind) { b } else { (a + b) / 2.0 };
+        let time = covered.iter().copied().fold(first, |best, item| {
+            if (item - middle).abs() < (best - middle).abs() {
+                item
+            } else {
+                best
             }
+        });
+        match by_time.iter_mut().find(|(t, _)| *t == time) {
+            Some((_, list)) => list.push(entry),
+            None => by_time.push((time, vec![entry])),
         }
     }
-    out
+    let marked = |list: &[&Value]| {
+        list.iter()
+            .any(|e| e["kind"].as_str().is_some_and(is_mark_kind))
+    };
+    by_time.sort_by(|x, y| marked(&y.1).cmp(&marked(&x.1)).then(x.0.total_cmp(&y.0)));
+    by_time.truncate(limit);
+    fn of_kind<'a>(list: &[&'a Value], kind: &str) -> Vec<&'a Value> {
+        list.iter()
+            .copied()
+            .filter(|e| e["kind"].as_str() == Some(kind))
+            .collect()
+    }
+    by_time
+        .into_iter()
+        .map(|(time, list)| {
+            let mut parts = Vec::new();
+            for kind in ["good", "bad"] {
+                let marks = of_kind(&list, kind);
+                if !marks.is_empty() {
+                    let ranges: Vec<String> = marks
+                        .iter()
+                        .take(2)
+                        .map(|e| range_words(num(e, "a"), num(e, "b")))
+                        .collect();
+                    parts.push(format!("{kind} {}", ranges.join(", ")));
+                }
+            }
+            for (kind, label) in [("again", "looked again"), ("skip", "skipped")] {
+                if let Some((a, b, count)) = group_ranges(&of_kind(&list, kind)).first() {
+                    parts.push(format!("{label} {} {}", range_words(*a, *b), times(*count)));
+                }
+            }
+            // One made on an older revision says whether the shot under it changed since.
+            let mut ordered = list.clone();
+            ordered.sort_by_key(|e| !e["kind"].as_str().is_some_and(is_mark_kind));
+            let older = ordered
+                .iter()
+                .find(|e| e.get("rev").and_then(Value::as_u64) != Some(rev))
+                .map(|e| format!(" ({})", shot_words(e, doc, rev)))
+                .unwrap_or_default();
+            (time, format!("person: {}{older}", parts.join("; ")))
+        })
+        .collect()
 }
