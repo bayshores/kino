@@ -29,6 +29,7 @@ pub mod loudness;
 pub mod manage;
 pub mod manage_files;
 pub mod media_import;
+pub mod needs;
 pub mod notes;
 mod op_fields;
 pub mod pieces;
@@ -688,6 +689,140 @@ mod tests {
             .expect("retry edit");
         assert!(retried.ok);
         assert_eq!(retried.data["rev"], 2);
+    }
+
+    #[tokio::test]
+    async fn a_note_goes_working_fixed_and_back_and_always_holds_for_later_edits() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("note-life");
+        let svc = ws.service();
+        let you = CallerContext::for_channel("desktop");
+        let agent = CallerContext::for_channel("mcp");
+        let pid = create_sample_project(&svc, "Note Life").await;
+        let notes = |input: serde_json::Value, caller: CallerContext| {
+            let svc = &svc;
+            let mut input = input;
+            input["project"] = json!(pid);
+            async move { svc.call(ToolVerb::Notes, input, caller).await }
+        };
+        let note_of = |state: &kino_store::AgentState| state.notes[0].clone();
+        notes(
+            json!({ "action": "add", "text": "Bigger logo", "time": 1.0 }),
+            you.clone(),
+        )
+        .await
+        .expect("add");
+        svc.agent_state()
+            .update(&pid, |s| {
+                s.inbox.push(json!({ "text": "N1", "noteId": "N1" }))
+            })
+            .await
+            .expect("inbox");
+        // The agent's next call reads the note: working.
+        notes(json!({ "action": "list" }), agent.clone())
+            .await
+            .expect("list");
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(note_of(&state)["status"], "seen");
+        // Its reply says fixed; Not yet sends it back with an inbox line the person's call keeps.
+        notes(
+            json!({ "action": "reply", "id": "N1", "text": "Done" }),
+            agent.clone(),
+        )
+        .await
+        .expect("reply");
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(note_of(&state)["status"], "addressed");
+        notes(json!({ "action": "reopen", "id": "N1" }), you.clone())
+            .await
+            .expect("reopen");
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(note_of(&state)["status"], "open");
+        assert!(state.inbox.iter().any(|i| i["text"] == "N1 not fixed yet"));
+        // Always is the person's switch; Looks good closes the note and ends always.
+        let refused = notes(
+            json!({ "action": "always", "id": "N1", "on": true }),
+            agent.clone(),
+        )
+        .await;
+        assert!(refused.is_err());
+        notes(
+            json!({ "action": "always", "id": "N1", "on": true }),
+            you.clone(),
+        )
+        .await
+        .expect("always");
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(note_of(&state)["always"], true);
+        notes(json!({ "action": "resolve", "id": "N1" }), you.clone())
+            .await
+            .expect("resolve");
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(note_of(&state)["status"], "resolved");
+        assert_eq!(note_of(&state)["always"], false);
+    }
+
+    #[tokio::test]
+    async fn the_person_answers_stopped_edits_and_material_needs() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("stopped-needs");
+        let svc = ws.service();
+        let you = CallerContext::for_channel("desktop");
+        let agent = CallerContext::for_channel("mcp");
+        let pid = create_sample_project(&svc, "Needs").await;
+        svc.agent_state()
+            .update(&pid, |s| {
+                s.stopped.push(json!({ "id": "S1", "noteId": "N1", "layers": ["logo"], "summary": "delete logo" }));
+            })
+            .await
+            .expect("stopped");
+        let kept = svc
+            .call(
+                ToolVerb::Notes,
+                json!({ "project": pid, "action": "stopped", "id": "S1", "answer": "keep" }),
+                you.clone(),
+            )
+            .await
+            .expect("keep");
+        assert_eq!(kept.text, "S1 kept");
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert!(state.stopped.is_empty());
+
+        let asked = svc
+            .call(ToolVerb::Notes, json!({ "project": pid, "action": "needs", "items": [{
+                "what": "a close shot of the product", "why": "the hook needs a detail shot",
+                "ask": "Do you have a close shot of the product?",
+                "options": [{ "do": "crop the wide shot to the label", "cost": "softer picture", "recommended": true },
+                            { "do": "draw the label as a vector card", "cost": "looks drawn" }] }] }), agent.clone())
+            .await
+            .expect("needs");
+        // The agent's call also hears the person's answer to S1 from its inbox.
+        assert!(
+            asked.text.contains("[inbox] you asked to keep logo"),
+            "{}",
+            asked.text
+        );
+        assert!(asked.text.contains("M1 asked"), "{}", asked.text);
+        let refused = svc
+            .call(
+                ToolVerb::Notes,
+                json!({ "project": pid, "action": "needs", "id": "M1", "answer": "drop" }),
+                agent.clone(),
+            )
+            .await;
+        assert!(refused.is_err());
+        let picked = svc
+            .call(
+                ToolVerb::Notes,
+                json!({ "project": pid, "action": "needs", "id": "M1", "answer": "option 2" }),
+                you.clone(),
+            )
+            .await
+            .expect("answer");
+        assert_eq!(picked.data["need"]["status"], "planned");
+        assert_eq!(picked.data["need"]["answer"]["option"], 2);
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert!(state.inbox.iter().any(|i| i["needId"] == "M1"));
     }
 
     async fn edit_call(svc: &AgentService, input: serde_json::Value) -> ToolResponse {

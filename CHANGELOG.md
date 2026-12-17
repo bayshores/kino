@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - Native compose from the board lifts dark shots marked lift, as the original does.
+- The native app tracks each frame note (queued, working, fixed, done) with Looks good, Not yet and Always; holds with a note ("hold keep the logo"); answers stopped edits and material needs; and lists stops waiting in other projects.
 - Settings > Agents connects Claude Code, Codex and Antigravity to kino and shows which are up to date. After an app update, kino replaces each agent's older copy of its instructions by itself; a copy you changed waits for your click and is backed up first.
 - Settings > Agents installs the `kino` command for Terminal as a link to the app, so it is always the app's own version.
 - `move` in the native app runs all 63 moves the JavaScript engine has, from your layers, pictures, brand and fonts (before, a move made simplified layers). The same id makes a move again with your changes; `remove:true` takes it away; a move at a cue lands on it; its cues are written and taken away with it.

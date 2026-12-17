@@ -2045,7 +2045,13 @@ impl KinoWorkspaceView {
                     .find(|n| n.id == item_id)
                     .cloned()
                 {
-                    if self.state.decision.is_some() {
+                    if item.elsewhere {
+                        // A stop waiting in another project: open that project, where it waits.
+                        self.state.status_flash = Some(item.label);
+                        self.send_bridge_cmd(UiCommand::OpenProject {
+                            project_id: item.project_id,
+                        });
+                    } else if self.state.decision.is_some() {
                         self.state.screen = AppScreen::YourVideo;
                         let kind = self
                             .state
@@ -2073,6 +2079,9 @@ impl KinoWorkspaceView {
                     self.state.drawer_tab = DrawerTab::Chat;
                     self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
                 }
+            }
+            DrawerEvent::NoteAnswer(action) => {
+                self.send_bridge_cmd(UiCommand::NoteAction { action });
             }
             DrawerEvent::ReopenStop(stop_id) => {
                 if let Some(stop) = self.state.stops.iter_mut().find(|s| s.id == stop_id) {
@@ -3498,8 +3507,14 @@ impl KinoWorkspaceView {
             "grid" => self.show_grid = !self.show_grid,
             "boxes" => self.show_bounds = !self.show_bounds,
             "shortcuts" => self.state.overlay = OverlayState::Shortcuts,
-            _ => {
-                self.state.status_flash = Some(format!("Ran command {cmd_id}."));
+            typed => {
+                if let Some(note) = crate::overlays::hold_note(typed) {
+                    // "hold keep the logo": hold agent writes with the person's note for them.
+                    self.state.held = true;
+                    self.send_bridge_cmd(UiCommand::HoldWithNote { note });
+                } else {
+                    self.state.status_flash = Some(format!("Ran command {cmd_id}."));
+                }
             }
         }
     }

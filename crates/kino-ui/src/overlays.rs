@@ -216,6 +216,14 @@ pub fn filter_palette_commands(state: &AppState, query: &str) -> Vec<PaletteComm
         .collect()
 }
 
+/// The note in a typed "hold <note>" command ("hold keep the logo"), if the words are one.
+pub fn hold_note(typed: &str) -> Option<String> {
+    let typed = typed.trim().trim_start_matches(':').trim_start();
+    let (word, rest) = typed.split_once(char::is_whitespace)?;
+    let note = rest.trim();
+    (word.eq_ignore_ascii_case("hold") && !note.is_empty()).then(|| note.to_string())
+}
+
 /// Interactive events emitted by active utility overlays.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OverlayEvent {
@@ -1715,5 +1723,18 @@ mod tests {
         let held_cmds = palette_commands(&held_state);
         let hold_cmd = held_cmds.iter().find(|c| c.id == "hold").expect("hold cmd");
         assert_eq!(hold_cmd.words, "release");
+    }
+
+    #[test]
+    fn hold_with_a_note_is_typed_after_the_word_hold() {
+        // No command matches, so Enter runs the words as typed and the note goes with the hold.
+        let state = AppState::demo_populated();
+        assert!(filter_palette_commands(&state, "hold keep the logo").is_empty());
+        assert_eq!(
+            hold_note(":Hold  keep the logo "),
+            Some("keep the logo".to_string())
+        );
+        assert_eq!(hold_note("hold"), None);
+        assert_eq!(hold_note("holder thing"), None);
     }
 }

@@ -137,10 +137,21 @@ pub async fn handle_notes(
         "set_plan" | "set-plan" | "plan" => action_set_plan(svc, &project_id, input).await,
         "add" => action_add(svc, &project_id, input, caller).await,
         "reply" => action_reply(svc, &project_id, input, caller).await,
-        "resolve" => action_resolve(svc, &project_id, input).await,
-        "reopen" => action_status_change(svc, &project_id, input, "open", "note_reopened").await,
+        "resolve" => action_resolve(svc, &project_id, input, caller).await,
+        "reopen" => action_reopen(svc, &project_id, input, caller).await,
+        "always" => action_always(svc, &project_id, input, caller).await,
+        "stopped" => action_stopped(svc, &project_id, input, caller).await,
+        "needs" => action_needs(svc, &project_id, input, caller).await,
         "dismiss" => {
-            action_status_change(svc, &project_id, input, "dismissed", "note_dismissed").await
+            action_status_change(
+                svc,
+                &project_id,
+                input,
+                "dismissed",
+                "note_dismissed",
+                false,
+            )
+            .await
         }
         "delete" => action_delete(svc, &project_id, input).await,
         "pin" => action_pin(svc, &project_id, input, true).await,
@@ -350,6 +361,7 @@ async fn action_reply(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AgentError::InvalidInput("reply requires non-empty text.".to_string()))?;
     let author = author_name(input, caller);
+    let from_agent = !by_person(caller);
 
     let updated = svc
         .agent_state()
@@ -361,6 +373,11 @@ async fn action_reply(
             })?;
             let now = Utc::now().to_rfc3339();
             let reply = json!({ "author": author, "text": text, "at": now });
+            // The agent's reply says it fixed the note; the person then looks (Looks good / Not yet).
+            let resolved = note.get("status").and_then(Value::as_str) == Some("resolved");
+            if from_agent && !resolved {
+                note["status"] = json!("addressed");
+            }
             if let Some(map) = note.as_object_mut() {
                 if let Some(arr) = map
                     .entry("replies".to_string())
@@ -393,6 +410,7 @@ async fn action_resolve(
     svc: &AgentService,
     project_id: &str,
     input: &Value,
+    caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
     let id = require_id(input, "resolve")?;
     if id.eq_ignore_ascii_case("reactions") {
@@ -412,7 +430,15 @@ async fn action_resolve(
         )
         .with_events(vec![event]));
     }
-    action_status_change(svc, project_id, input, "resolved", "note_resolved").await
+    action_status_change(
+        svc,
+        project_id,
+        input,
+        "resolved",
+        "note_resolved",
+        by_person(caller),
+    )
+    .await
 }
 
 async fn action_status_change(
@@ -421,6 +447,7 @@ async fn action_status_change(
     input: &Value,
     new_status: &str,
     event_type: &str,
+    person: bool,
 ) -> Result<ToolResponse, AgentError> {
     let id = require_id(input, new_status)?;
     let reason = input
@@ -443,6 +470,12 @@ async fn action_status_change(
             if let Some(map) = note.as_object_mut() {
                 map.insert("status".to_string(), json!(new_status));
                 map.insert("updatedAt".to_string(), json!(now));
+                // Closing a note ends it, also one that held for the whole video.
+                if new_status == "resolved" && person {
+                    map.insert("always".to_string(), json!(false));
+                    map.insert("pinned".to_string(), json!(false));
+                    map.remove("keep");
+                }
                 if let Some(ref r) = reason {
                     map.insert("resolution".to_string(), json!(r));
                 }
@@ -538,6 +571,323 @@ async fn action_pin(
         format!("{} note {id}.", if pinned { "Pinned" } else { "Unpinned" }),
     )
     .with_events(vec![event]))
+}
+
+/// The person, in the kino app (the native bridge's caller). Only they answer these.
+fn by_person(caller: &CallerContext) -> bool {
+    caller.channel == "desktop"
+}
+
+fn person_only(caller: &CallerContext, what: &str) -> Result<(), AgentError> {
+    if by_person(caller) {
+        Ok(())
+    } else {
+        Err(AgentError::InvalidInput(format!(
+            "Only the person can {what} (in the kino app)."
+        )))
+    }
+}
+
+fn inbox_entry(kind: &str, text: String) -> Value {
+    json!({
+        "id": format!("inbox-{}", Utc::now().timestamp_millis()),
+        "kind": kind,
+        "text": text,
+        "at": Utc::now().to_rfc3339(),
+    })
+}
+
+fn find_note<'a>(notes: &'a mut [Value], id: &str) -> Option<&'a mut Value> {
+    notes.iter_mut().find(|n| {
+        n.get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|nid| nid.eq_ignore_ascii_case(id))
+    })
+}
+
+/// `reopen {id, text?}` (you): "not fixed yet", the note is new again and the agent hears it.
+async fn action_reopen(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let id = require_id(input, "reopen")?;
+    let text = input
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let person = by_person(caller);
+    let updated = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let note = find_note(&mut state.notes, id)?;
+            let now = Utc::now().to_rfc3339();
+            note["status"] = json!("open");
+            note["updatedAt"] = json!(now);
+            if let Some(ref words) = text
+                && let Some(replies) = note.get_mut("replies").and_then(Value::as_array_mut)
+            {
+                replies.push(json!({ "author": "You", "text": words, "at": now }));
+            }
+            let note = note.clone();
+            if person {
+                let nid = note.get("id").and_then(Value::as_str).unwrap_or(id);
+                let said = text
+                    .as_deref()
+                    .map(|t| format!(": {t}"))
+                    .unwrap_or_default();
+                let mut entry = inbox_entry("note", format!("{nid} not fixed yet{said}"));
+                entry["noteId"] = json!(nid);
+                state.inbox.push(entry);
+                state.turn_break = Some(true);
+            }
+            Some(note)
+        })
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("No note \"{id}\".")))?;
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "note_reopened", "projectId": project_id, "note": updated }),
+    )
+    .await;
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "note": updated }),
+        format!("{id} is new again."),
+    )
+    .with_events(vec![event]))
+}
+
+/// `always {id, on}` (you): the note holds for every later edit, or is a one-time note again.
+async fn action_always(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    person_only(caller, "turn always on or off for a note")?;
+    let id = require_id(input, "always")?;
+    let on = input
+        .get("on")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| AgentError::InvalidInput("always needs on: true or false.".to_string()))?;
+    let updated = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let note = find_note(&mut state.notes, id)?;
+            note["always"] = json!(on);
+            note["pinned"] = json!(on);
+            note["updatedAt"] = json!(Utc::now().to_rfc3339());
+            let note = note.clone();
+            let nid = note.get("id").and_then(Value::as_str).unwrap_or(id);
+            let words = note.get("text").and_then(Value::as_str).unwrap_or("");
+            let said = if on {
+                format!("{nid} \"{words}\" now holds for the whole video")
+            } else {
+                format!("{nid} \"{words}\" no longer holds for the whole video")
+            };
+            state.inbox.push(inbox_entry("note", said));
+            state.turn_break = Some(true);
+            Some(note)
+        })
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("No note \"{id}\".")))?;
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "note_always", "projectId": project_id, "note": updated }),
+    )
+    .await;
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "note": updated }),
+        if on {
+            format!("{id} holds for the whole video.")
+        } else {
+            format!("{id} is a one-time note again.")
+        },
+    )
+    .with_events(vec![event]))
+}
+
+/// `stopped {id:"S1", answer:"keep"|"let"}` (you): answers an edit that was stopped because it
+/// would remove what an always note keeps.
+async fn action_stopped(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    person_only(caller, "answer a stopped edit")?;
+    let id = require_id(input, "stopped")?.to_ascii_uppercase();
+    let answer = input.get("answer").and_then(Value::as_str).unwrap_or("");
+    let keep = match answer {
+        "keep" => true,
+        "let" => false,
+        _ => {
+            return Err(AgentError::InvalidInput(
+                "answer is \"keep\" or \"let\".".to_string(),
+            ));
+        }
+    };
+    let outcome = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let pos = state.stopped.iter().position(|e| {
+                e.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|sid| sid.eq_ignore_ascii_case(&id))
+            })?;
+            let item = state.stopped.remove(pos);
+            let layers: Vec<String> = item
+                .get("layers")
+                .and_then(Value::as_array)
+                .map(|l| {
+                    l.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let names = if layers.is_empty() {
+                "it".to_string()
+            } else {
+                layers.join(", ")
+            };
+            if !keep
+                && let Some(note_id) = item.get("noteId").and_then(Value::as_str)
+                && let Some(note) = find_note(&mut state.notes, note_id)
+                && let Some(kept) = note.get_mut("keep").and_then(Value::as_array_mut)
+            {
+                kept.retain(|l| l.as_str().is_none_or(|l| !layers.iter().any(|g| g == l)));
+            }
+            let said = if keep {
+                format!("you asked to keep {names}: leave them")
+            } else {
+                format!("the person let you remove {names}: send the edit again")
+            };
+            state.inbox.push(inbox_entry("stopped", said));
+            state.turn_break = Some(true);
+            Some((item, state.stopped.clone()))
+        })
+        .await?;
+    let Some((item, left)) = outcome else {
+        return Err(AgentError::NotFound(format!("No stopped edit {id}.")));
+    };
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "stopped", "projectId": project_id, "stopped": left }),
+    )
+    .await;
+    let sid = item.get("id").and_then(Value::as_str).unwrap_or(&id);
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "stopped": left }),
+        format!("{sid} {}", if keep { "kept" } else { "let go" }),
+    )
+    .with_events(vec![event]))
+}
+
+/// `needs {items}` (agent): what the material cannot give, as questions with ready answers.
+/// `needs {id, answer}` (you): "have", "option N", "drop" or "your call".
+async fn action_needs(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let now = Utc::now().to_rfc3339();
+    if let Some(answer) = input.get("answer").and_then(Value::as_str) {
+        person_only(caller, "answer a material need")?;
+        let id = require_id(input, "needs")?;
+        let answered = svc
+            .agent_state()
+            .update(project_id, |state| {
+                let need = crate::needs::answer_need(state, id, answer, &now)?;
+                let mut entry = inbox_entry("needs", crate::needs::answer_words(&need));
+                entry["needId"] = need.get("id").cloned().unwrap_or(Value::Null);
+                state.inbox.push(entry);
+                state.turn_break = Some(true);
+                Ok::<Value, String>(need)
+            })
+            .await?
+            .map_err(AgentError::InvalidInput)?;
+        let event = emit_project_event(
+            svc,
+            project_id,
+            json!({ "type": "need_answered", "projectId": project_id, "need": answered }),
+        )
+        .await;
+        let text = crate::needs::answer_words(&answered);
+        return Ok(
+            ToolResponse::ok(json!({ "projectId": project_id, "need": answered }), text)
+                .with_events(vec![event]),
+        );
+    }
+    let Some(items) = input.get("items") else {
+        let state = svc.agent_state().read(project_id).await?;
+        let open = crate::needs::open_needs(&state);
+        let lines: Vec<String> = open
+            .iter()
+            .map(|n| {
+                format!(
+                    "{} {} \"{}\"",
+                    n.get("id").and_then(Value::as_str).unwrap_or("M?"),
+                    n.get("status").and_then(Value::as_str).unwrap_or("open"),
+                    n.get("ask").and_then(Value::as_str).unwrap_or("")
+                )
+            })
+            .collect();
+        let text = if lines.is_empty() {
+            "No open needs.".to_string()
+        } else {
+            lines.join("\n")
+        };
+        return Ok(ToolResponse::ok(
+            json!({ "projectId": project_id, "needs": open }),
+            text,
+        ));
+    };
+    let parsed = crate::needs::parse_need_items(items).map_err(AgentError::InvalidInput)?;
+    let rev = svc
+        .store()
+        .get_project(project_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|p| p.revision)
+        .unwrap_or(0);
+    let added = svc
+        .agent_state()
+        .update(project_id, |state| {
+            crate::needs::add_needs(state, parsed, rev, &now)
+        })
+        .await?
+        .map_err(AgentError::InvalidInput)?;
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "needs", "projectId": project_id, "needs": added }),
+    )
+    .await;
+    let text = if added.is_empty() {
+        "The material is enough.".to_string()
+    } else {
+        let ids: Vec<&str> = added
+            .iter()
+            .filter_map(|n| n.get("id").and_then(Value::as_str))
+            .collect();
+        format!(
+            "{} asked in the kino app; the answer arrives in your inbox.",
+            ids.join(", ")
+        )
+    };
+    Ok(
+        ToolResponse::ok(json!({ "projectId": project_id, "needs": added }), text)
+            .with_events(vec![event]),
+    )
 }
 
 async fn action_hold(

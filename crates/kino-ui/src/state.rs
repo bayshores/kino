@@ -212,6 +212,99 @@ pub struct NeedsItem {
     pub elsewhere: bool,
 }
 
+/// Where a frame note stands: queued until the agent's next call takes it (sent when it was
+/// handed to an agent channel), working once it read it, fixed when it replied, done when the
+/// person said it looks good.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoteStatus {
+    Queued,
+    Sent,
+    Working,
+    Fixed,
+    Done,
+}
+
+impl NoteStatus {
+    /// The note's stored status as the person sees it.
+    pub fn of(status: Option<&str>, handed_over: bool) -> Self {
+        match status {
+            Some("resolved") => Self::Done,
+            Some("addressed") => Self::Fixed,
+            Some("seen") => Self::Working,
+            _ if handed_over => Self::Sent,
+            _ => Self::Queued,
+        }
+    }
+
+    /// One plain word for the note's line.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Sent => "sent",
+            Self::Working => "working",
+            Self::Fixed => "fixed",
+            Self::Done => "done",
+        }
+    }
+}
+
+/// A frame note's lifecycle, shown on its chat message (`message_id`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NoteRow {
+    pub id: String,
+    pub message_id: String,
+    pub status: NoteStatus,
+    /// The note holds for every later edit.
+    pub always: bool,
+}
+
+/// An agent edit stopped because it would remove what an always note keeps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoppedEdit {
+    pub id: String,
+    /// What the agent tried, such as "delete Logo".
+    pub summary: String,
+    /// The agent's name for the "Let ..." answer.
+    pub agent: String,
+    /// The always note that stopped it.
+    pub note_text: Option<String>,
+}
+
+/// One ready answer to a material need.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NeedOption {
+    /// 1-based, as the agent numbered it.
+    pub number: usize,
+    pub label: String,
+    pub cost: String,
+    pub recommended: bool,
+}
+
+/// What the material cannot give the video: a question with ready answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterialNeed {
+    pub id: String,
+    pub ask: String,
+    /// The recommended option first.
+    pub options: Vec<NeedOption>,
+    /// `None` while open; otherwise the chip for the answer ("you have it", the picked option).
+    pub answered: Option<String>,
+}
+
+/// The notes lifecycle shown in the chat view: note states, stopped edits and material needs.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NotesView {
+    pub notes: Vec<NoteRow>,
+    pub stopped: Vec<StoppedEdit>,
+    pub needs: Vec<MaterialNeed>,
+}
+
+impl NotesView {
+    pub fn note_for(&self, message_id: &str) -> Option<&NoteRow> {
+        self.notes.iter().find(|n| n.message_id == message_id)
+    }
+}
+
 /// Multi-scene summary entry for the Stage scene switcher (`{` / `}`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SceneSummary {
@@ -1074,6 +1167,9 @@ pub struct AppState {
     #[serde(default)]
     pub home_vault_open: bool,
     pub needs_items: Vec<NeedsItem>,
+    /// Note states, stopped edits and material needs in the chat view.
+    #[serde(default)]
+    pub notes_view: NotesView,
     pub viewer_comments: Vec<ViewerComment>,
     pub unread_changes_count: usize,
 
@@ -1231,6 +1327,7 @@ impl AppState {
             redo_popover_open: false,
             home_vault_open: false,
             needs_items: Vec::new(),
+            notes_view: NotesView::default(),
             viewer_comments: Vec::new(),
             unread_changes_count: 0,
             projects: vec![project],

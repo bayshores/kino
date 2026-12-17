@@ -45,11 +45,11 @@ use tokio::sync::{broadcast, mpsc};
 use crate::state::{
     ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckSeverity, CrewMember,
     DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab, InstalledStagePack,
-    LayerKind, MediaItem, NeedsItem, NewVideoPopover, OverlayState, ProjectMeta, ProjectsFilter,
-    QualityCheck, ReactionKind, RenderRecord, SceneSummary, SettingsState, ShareLinkItem,
-    StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint, StoryboardShot,
-    StudioReferenceItem, TimelineLayer, ToolCallItem, ViewerComment, VoiceState, WorkStep,
-    format_short_time,
+    LayerKind, MaterialNeed, MediaItem, NeedOption, NeedsItem, NewVideoPopover, NoteRow,
+    NoteStatus, NotesView, OverlayState, ProjectMeta, ProjectsFilter, QualityCheck, ReactionKind,
+    RenderRecord, SceneSummary, SettingsState, ShareLinkItem, StageBackgroundMode, StageMode,
+    StageMotionMode, StopCheckpoint, StoppedEdit, StoryboardShot, StudioReferenceItem,
+    TimelineLayer, ToolCallItem, ViewerComment, VoiceState, WorkStep, format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
 
@@ -100,6 +100,15 @@ pub enum UiCommand {
     RedoLastEdit,
     ToggleHold {
         held: bool,
+    },
+    /// Hold agent writes with the person's note for them ("hold keep the logo").
+    HoldWithNote {
+        note: String,
+    },
+    /// The person's answer on a note, a stopped edit or a material need (`notes` actions
+    /// `resolve`, `reopen`, `always`, `stopped`, `needs`).
+    NoteAction {
+        action: NoteActionKind,
     },
     StartRender {
         format: String,
@@ -173,6 +182,53 @@ pub enum UiCommand {
     RefreshAll,
 }
 
+/// The person's answers in the notes lifecycle, each one `notes` call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteActionKind {
+    /// "Looks good" (or done): the note is closed.
+    Resolve { id: String },
+    /// "Not yet": the note goes back to the agent.
+    Reopen { id: String },
+    /// The note holds for every later edit, or not.
+    Always { id: String, on: bool },
+    /// A stopped edit: keep what it would remove, or let the agent remove it.
+    Stopped { id: String, keep: bool },
+    /// A material need: "have", "drop" or "option N".
+    Need { id: String, answer: String },
+}
+
+impl NoteActionKind {
+    /// The `notes` call input for this answer.
+    pub fn input(&self, project_id: &str) -> Value {
+        match self {
+            Self::Resolve { id } => json!({ "action": "resolve", "id": id, "project": project_id }),
+            Self::Reopen { id } => json!({ "action": "reopen", "id": id, "project": project_id }),
+            Self::Always { id, on } => {
+                json!({ "action": "always", "id": id, "on": on, "project": project_id })
+            }
+            Self::Stopped { id, keep } => json!({
+                "action": "stopped", "id": id, "project": project_id,
+                "answer": if *keep { "keep" } else { "let" },
+            }),
+            Self::Need { id, answer } => {
+                json!({ "action": "needs", "id": id, "answer": answer, "project": project_id })
+            }
+        }
+    }
+
+    /// The short line flashed after it is saved.
+    fn done_words(&self) -> String {
+        match self {
+            Self::Resolve { id } => format!("{id} done."),
+            Self::Reopen { id } => format!("{id} sent back."),
+            Self::Always { id, on } => format!("{id} always {}.", if *on { "on" } else { "off" }),
+            Self::Stopped { keep: true, .. } => "Kept it.".to_string(),
+            Self::Stopped { keep: false, .. } => "The agent may remove it.".to_string(),
+            Self::Need { id, .. } => format!("{id} answered."),
+        }
+    }
+}
+
 /// Complete live workspace projection applied to `AppState` on startup and on every sync.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceSyncPayload {
@@ -188,6 +244,7 @@ pub struct WorkspaceSyncPayload {
     pub checks: Vec<QualityCheck>,
     pub stops: Vec<StopCheckpoint>,
     pub needs_items: Vec<NeedsItem>,
+    pub notes_view: NotesView,
     pub viewer_comments: Vec<ViewerComment>,
     pub media: Vec<MediaItem>,
     pub studio_references: Vec<StudioReferenceItem>,
@@ -322,6 +379,7 @@ impl WorkspaceSyncPayload {
             state.checks = self.checks.clone();
             state.stops = self.stops.clone();
             state.needs_items = self.needs_items.clone();
+            state.notes_view = self.notes_view.clone();
             state.viewer_comments = self.viewer_comments.clone();
             state.media = self.media.clone();
             state.renders = self.renders.clone();
@@ -384,7 +442,9 @@ impl WorkspaceSyncPayload {
             state.crew = self.crew.clone();
             state.checks.clear();
             state.stops.clear();
-            state.needs_items.clear();
+            // Stops waiting in other projects still need the person.
+            state.needs_items = self.needs_items.clone();
+            state.notes_view = NotesView::default();
             state.viewer_comments.clear();
             state.media.clear();
             state.renders.clear();
@@ -498,11 +558,66 @@ struct BridgeRuntimeState {
     updater: Option<Arc<AppUpdater>>,
     /// The agents and the `kino` command; `None` for a one-off snapshot.
     links: Option<ConnectionWork>,
+    /// Each other project's waiting stop, keyed by its agent-state file's size and modified time.
+    elsewhere_stops: HashMap<String, CachedElsewhereStop>,
+}
+
+/// Maximum other projects whose waiting stop is remembered (cleared when full).
+const MAX_ELSEWHERE_STOP_ENTRIES: usize = 256;
+
+/// A project's waiting stop as read from its agent-state file of this size and modified time.
+#[derive(Clone, Debug)]
+struct CachedElsewhereStop {
+    len: u64,
+    modified: Option<SystemTime>,
+    stop: Option<(String, String)>,
+}
+
+/// The waiting stop (id, question) in an agent-state file, reading only its `stops`.
+fn waiting_stop_in_file(path: &Path) -> Option<(String, String)> {
+    #[derive(Deserialize)]
+    struct StopsOnly {
+        #[serde(default)]
+        stops: Vec<Value>,
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let parsed: StopsOnly = serde_json::from_slice(&bytes).ok()?;
+    let state = AgentState {
+        stops: parsed.stops,
+        ..AgentState::default()
+    };
+    waiting_stop(&state).map(|s| (s.id, s.question))
 }
 
 impl BridgeRuntimeState {
+    /// The waiting stop in another project, read again only when its agent-state file changed.
+    fn elsewhere_stop(&mut self, path: &Path, project_id: &str) -> Option<(String, String)> {
+        let meta = std::fs::metadata(path).ok()?;
+        let (len, modified) = (meta.len(), meta.modified().ok());
+        if let Some(hit) = self.elsewhere_stops.get(project_id)
+            && hit.len == len
+            && hit.modified == modified
+        {
+            return hit.stop.clone();
+        }
+        let stop = waiting_stop_in_file(path);
+        if self.elsewhere_stops.len() >= MAX_ELSEWHERE_STOP_ENTRIES {
+            self.elsewhere_stops.clear();
+        }
+        self.elsewhere_stops.insert(
+            project_id.to_string(),
+            CachedElsewhereStop {
+                len,
+                modified,
+                stop: stop.clone(),
+            },
+        );
+        stop
+    }
+
     fn new() -> Self {
         Self {
+            elsewhere_stops: HashMap::new(),
             settings_rev: 0,
             check_cache: VecDeque::new(),
             project_meta_cache: HashMap::new(),
@@ -870,6 +985,7 @@ pub fn build_clean_empty_state(
         redo_popover_open: false,
         home_vault_open: false,
         needs_items: Vec::new(),
+        notes_view: NotesView::default(),
         viewer_comments: Vec::new(),
         unread_changes_count: 0,
         projects: Vec::new(),
@@ -1801,6 +1917,60 @@ async fn handle_ui_command(
             }
         }
 
+        UiCommand::HoldWithNote { note } => {
+            match service
+                .call(
+                    ToolVerb::Notes,
+                    json!({ "action": "hold", "note": note }),
+                    desktop_caller(service.current_project().read()),
+                )
+                .await
+            {
+                Ok(_) => {
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::StatusFlash(format!("On hold: {note}")),
+                    );
+                }
+                Err(err) => push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash(format!("Could not update hold state: {err}")),
+                ),
+            }
+        }
+
+        UiCommand::NoteAction { action } => {
+            let Some(pid) = service.current_project().read() else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash("No open project.".to_string()),
+                );
+                return;
+            };
+            match service
+                .call(
+                    ToolVerb::Notes,
+                    action.input(&pid),
+                    desktop_caller(Some(pid.clone())),
+                )
+                .await
+            {
+                Ok(_) => {
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(queue, notify, LiveEvent::StatusFlash(action.done_words()));
+                }
+                Err(err) => push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash(format!("Could not save that: {err}")),
+                ),
+            }
+        }
+
         UiCommand::StartRender { format, quality } => {
             let Some(pid) = service.current_project().read() else {
                 push_event(
@@ -2456,8 +2626,9 @@ async fn send_chat_message_live(
     frame_time: Option<f64>,
 ) -> Result<String, String> {
     // 1. If pinned to a frame timestamp, persist as a real frame-pinned note + store comment.
+    let mut note_id: Option<String> = None;
     if let Some(t) = frame_time {
-        service
+        let added = service
             .call(
                 ToolVerb::Notes,
                 json!({
@@ -2472,6 +2643,12 @@ async fn send_chat_message_live(
             )
             .await
             .map_err(|e| format!("Could not save frame note: {e}"))?;
+        note_id = added
+            .data
+            .get("note")
+            .and_then(|n| n.get("id"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
     }
 
     // 2. Ensure a persisted ChatThread exists for this project and append the user message.
@@ -2502,11 +2679,13 @@ async fn send_chat_message_live(
         .agent_state()
         .update(project_id, |st| {
             let id = format!("M{}", st.inbox.len() + 1);
+            // noteId lets the agent's next call mark the note as being worked on.
             st.inbox.push(json!({
                 "id": id,
                 "from": "You",
                 "text": display_text,
                 "time": frame_time,
+                "noteId": note_id,
             }));
         })
         .await;
@@ -2891,6 +3070,7 @@ async fn build_workspace_snapshot_inner(
     let mut checks = Vec::new();
     let mut stops = Vec::new();
     let mut needs_items = Vec::new();
+    let mut notes_view = NotesView::default();
     let mut viewer_comments = Vec::new();
     let mut media = Vec::new();
     let mut studio_references = Vec::new();
@@ -2950,6 +3130,28 @@ async fn build_workspace_snapshot_inner(
                 .or_else(|| Some("Agent is working...".to_string()));
         }
         chat_messages = project_chat_messages(thread.as_ref(), &agent_state);
+        notes_view = project_notes_view(&agent_state, &chat_messages);
+        // What waits for the person here leads the needs list.
+        for need in notes_view.needs.iter().filter(|n| n.answered.is_none()) {
+            needs_items.push(NeedsItem {
+                id: need.id.clone(),
+                label: need.ask.clone(),
+                detail: "Material".to_string(),
+                kind: "material".to_string(),
+                project_id: pid.clone(),
+                elsewhere: false,
+            });
+        }
+        for item in &notes_view.stopped {
+            needs_items.push(NeedsItem {
+                id: item.id.clone(),
+                label: item.summary.clone(),
+                detail: "Stopped".to_string(),
+                kind: "stopped".to_string(),
+                project_id: pid.clone(),
+                elsewhere: false,
+            });
+        }
 
         // Cached read-only data quality checks (zero writes to store/agent_state).
         if let Some(cached) = bridge_state.get_cached_checks(&pid, rev) {
@@ -2986,6 +3188,25 @@ async fn build_workspace_snapshot_inner(
 
         active_project = Some(meta);
         active_doc = Some(doc);
+    }
+
+    // Stops waiting in the other projects: one stat each, a read only when a file changed.
+    let open_id = active_project.as_ref().map(|p| p.id.as_str());
+    for summary in active_summaries
+        .iter()
+        .filter(|p| Some(p.id.as_str()) != open_id)
+    {
+        let path = service.agent_state().state_file_path(&summary.id);
+        if let Some((stop_id, question)) = bridge_state.elsewhere_stop(&path, &summary.id) {
+            needs_items.push(NeedsItem {
+                id: stop_id,
+                label: question,
+                detail: summary.name.clone(),
+                kind: "stop".to_string(),
+                project_id: summary.id.clone(),
+                elsewhere: true,
+            });
+        }
     }
 
     // Active crew presence across the workspace.
@@ -3109,6 +3330,7 @@ async fn build_workspace_snapshot_inner(
         checks,
         stops,
         needs_items,
+        notes_view,
         viewer_comments,
         media,
         studio_references,
@@ -3430,6 +3652,113 @@ fn project_chat_messages(
     }
 
     out
+}
+
+/// The notes lifecycle for the chat view: each frame note's state (linked to its chat message),
+/// the stopped edits and the material needs not finished yet.
+fn project_notes_view(agent_state: &AgentState, messages: &[ChatMessage]) -> NotesView {
+    let str_of = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
+    let mut notes = Vec::new();
+    for note in &agent_state.notes {
+        let (Some(id), Some(time)) = (str_of(note, "id"), note.get("time").and_then(Value::as_f64))
+        else {
+            continue;
+        };
+        let text = str_of(note, "text").unwrap_or_default();
+        let own = format!("note-{id}");
+        let Some(message) = messages.iter().find(|m| {
+            m.id == own || (m.is_frame_note && m.frame_time_secs == Some(time) && m.text == text)
+        }) else {
+            continue;
+        };
+        notes.push(NoteRow {
+            id,
+            message_id: message.id.clone(),
+            status: NoteStatus::of(
+                note.get("status").and_then(Value::as_str),
+                note.get("channelAt").is_some_and(|v| !v.is_null()),
+            ),
+            always: note.get("always").and_then(Value::as_bool) == Some(true),
+        });
+    }
+
+    let stopped = agent_state
+        .stopped
+        .iter()
+        .filter_map(|item| {
+            let id = str_of(item, "id")?;
+            let note_text = str_of(item, "noteId").and_then(|nid| {
+                agent_state
+                    .notes
+                    .iter()
+                    .find(|n| n.get("id").and_then(Value::as_str) == Some(nid.as_str()))
+                    .and_then(|n| str_of(n, "text"))
+            });
+            Some(StoppedEdit {
+                id,
+                summary: str_of(item, "summary").unwrap_or_else(|| "an edit".to_string()),
+                agent: str_of(item, "agent")
+                    .filter(|a| !a.trim().is_empty())
+                    .unwrap_or_else(|| "the agent".to_string()),
+                note_text,
+            })
+        })
+        .collect();
+
+    let needs = kino_agent::needs::open_needs(agent_state)
+        .iter()
+        .filter_map(|need| {
+            let id = str_of(need, "id")?;
+            let mut options: Vec<NeedOption> = need
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .enumerate()
+                        .map(|(i, o)| NeedOption {
+                            number: i + 1,
+                            label: str_of(o, "do").unwrap_or_default(),
+                            cost: str_of(o, "cost").unwrap_or_default(),
+                            recommended: o.get("recommended").and_then(Value::as_bool)
+                                == Some(true),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            options.sort_by_key(|o| !o.recommended);
+            let answer = need.get("answer");
+            let answered = match answer.and_then(|a| a.get("kind")).and_then(Value::as_str) {
+                None => None,
+                Some("have") => Some("You have it".to_string()),
+                Some("drop") => Some("Without it".to_string()),
+                Some(_) => {
+                    let n = answer
+                        .and_then(|a| a.get("option"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(1) as usize;
+                    Some(
+                        options
+                            .iter()
+                            .find(|o| o.number == n)
+                            .map(|o| o.label.clone())
+                            .unwrap_or_else(|| format!("Option {n}")),
+                    )
+                }
+            };
+            Some(MaterialNeed {
+                id,
+                ask: str_of(need, "ask").unwrap_or_default(),
+                options,
+                answered,
+            })
+        })
+        .collect();
+
+    NotesView {
+        notes,
+        stopped,
+        needs,
+    }
 }
 
 /// One plain line for a turn: how much it changed, or that it only looked.
@@ -4819,6 +5148,87 @@ mod tests {
         }
     }
 
+    #[test]
+    fn notes_view_links_note_states_and_lists_stopped_edits_and_needs() {
+        let option =
+            |what: &str, best: bool| json!({ "do": what, "cost": "a minute", "recommended": best });
+        let mut state = AgentState {
+            notes: vec![
+                json!({ "id": "N1", "text": "tighten", "time": 1.0, "status": "addressed", "always": true }),
+            ],
+            stopped: vec![
+                json!({ "id": "S1", "noteId": "N1", "summary": "delete Logo", "agent": "Claude" }),
+            ],
+            ..AgentState::default()
+        };
+        state.extra.insert(
+            "needs".into(),
+            json!({ "items": [
+                { "id": "M1", "ask": "No product shot", "status": "open",
+                  "options": [option("Use the logo", false), option("Draw it", true)] },
+                { "id": "M2", "ask": "No music", "status": "planned",
+                  "answer": { "kind": "option", "option": 1 }, "options": [option("Quiet pad", true)] },
+                { "id": "M3", "ask": "Gone", "status": "dropped", "options": [] },
+            ]}),
+        );
+        let messages = project_chat_messages(None, &state);
+        let view = project_notes_view(&state, &messages);
+        assert_eq!(
+            view.notes,
+            vec![NoteRow {
+                id: "N1".into(),
+                message_id: "note-N1".into(),
+                status: NoteStatus::Fixed,
+                always: true,
+            }]
+        );
+        assert_eq!(view.stopped[0].note_text.as_deref(), Some("tighten"));
+        assert_eq!(view.stopped[0].agent, "Claude");
+        // The recommended option comes first and keeps its number; dropped needs are gone.
+        assert_eq!(view.needs.len(), 2);
+        assert_eq!(
+            (
+                view.needs[0].options[0].number,
+                view.needs[0].answered.as_deref()
+            ),
+            (2, None)
+        );
+        assert_eq!(view.needs[1].answered.as_deref(), Some("Quiet pad"));
+    }
+
+    #[test]
+    fn another_projects_waiting_stop_is_read_again_only_when_its_file_changes() {
+        let temp = TempDir::new("elsewhere");
+        let path = temp.path.join("p2.json");
+        let stop = |status: &str| {
+            json!({ "stops": [{ "id": "S1", "kind": "rough", "status": status,
+                "question": "Approve the rough cut?", "askedAt": "2026-12-16T00:00:00Z", "rev": 3 }] })
+            .to_string()
+        };
+        fs::write(&path, stop("waiting")).expect("write state");
+        let mut bridge = BridgeRuntimeState::new();
+        let first = bridge.elsewhere_stop(&path, "p2");
+        assert_eq!(first, Some(("S1".into(), "Approve the rough cut?".into())));
+        // Same size and modified time: the remembered answer, no read.
+        let when = fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .expect("mtime");
+        fs::write(&path, stop("waiting").replace("cut?", "cut!")).expect("same size");
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.set_modified(when))
+            .expect("keep mtime");
+        assert_eq!(bridge.elsewhere_stop(&path, "p2"), first);
+        // The answered stop is longer on disk, so the file reads as changed.
+        fs::write(&path, stop("approved")).expect("answer it");
+        assert_eq!(bridge.elsewhere_stop(&path, "p2"), None);
+        assert_eq!(
+            bridge.elsewhere_stop(&temp.path.join("missing.json"), "p3"),
+            None
+        );
+    }
+
     async fn wait_for_sync_until<F>(
         bridge: &LiveDesktopBridge,
         wake: &mut broadcast::Receiver<()>,
@@ -5156,6 +5566,7 @@ mod tests {
             checks: state.checks.clone(),
             stops: state.stops.clone(),
             needs_items: state.needs_items.clone(),
+            notes_view: state.notes_view.clone(),
             viewer_comments: state.viewer_comments.clone(),
             media: state.media.clone(),
             studio_references: state.studio_references.clone(),

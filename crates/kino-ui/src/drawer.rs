@@ -14,10 +14,12 @@ use crate::components::{
     optical_surface_backdrop, start_shutter_mark,
 };
 use crate::input::render_editable_multiline;
+use crate::live_bridge::NoteActionKind;
 use crate::state::{
     ActivityTurn, AppState, ChatMessage, CheckSeverity, CrewMember, DrawerTab, InspectedFrame,
-    MediaItem, NeedsItem, QualityCheck, RenderRecord, StopCheckpoint, ToggleDrawer, ToolCallItem,
-    UndoTurn, ViewerComment, format_agent_label, format_short_time,
+    MaterialNeed, MediaItem, NeedsItem, NoteRow, NoteStatus, QualityCheck, RenderRecord,
+    StopCheckpoint, StoppedEdit, ToggleDrawer, ToolCallItem, UndoTurn, ViewerComment,
+    format_agent_label, format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 use crate::tool_browser::{BrowserView, render_tool_browser, render_tool_chips};
@@ -56,6 +58,8 @@ pub enum DrawerEvent {
     /// The pointer came over a tool's card (true) or left it.
     HoverTool(&'static str, bool),
     OpenNeedsItem(String),
+    /// The person's answer on a note, a stopped edit or a material need.
+    NoteAnswer(crate::live_bridge::NoteActionKind),
     AskToFixCheck(String),
     ReopenStop(String),
     SendCommentToAgent(String),
@@ -663,6 +667,28 @@ where
         .flex_col()
         .gap(px(10.0));
 
+    // Stopped edits and material needs wait for an answer above the conversation.
+    for item in &state.notes_view.stopped {
+        list = list.child(
+            crate::motion::entrance(
+                SharedString::from(format!("stopped-{}", item.id)),
+                render_stopped_card(item, theme, fonts, on_event.clone()),
+            )
+            .duration(crate::motion::MotionSpec::ITEM_ENTER)
+            .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
+        );
+    }
+    for need in &state.notes_view.needs {
+        list = list.child(
+            crate::motion::entrance(
+                SharedString::from(format!("need-{}", need.id)),
+                render_need_card(need, theme, fonts, on_event.clone()),
+            )
+            .duration(crate::motion::MotionSpec::ITEM_ENTER)
+            .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
+        );
+    }
+
     if visible.is_empty() {
         let empty_copy = if state.chat_notes_only {
             "No frame notes on this cut yet."
@@ -682,7 +708,13 @@ where
             list = list.child(
                 crate::motion::entrance(
                     SharedString::from(format!("chat-msg-{}", msg.id)),
-                    render_chat_message(msg, state.crew.len(), theme, fonts, on_event.clone()),
+                    render_chat_message(
+                        msg,
+                        state.notes_view.note_for(&msg.id),
+                        theme,
+                        fonts,
+                        on_event.clone(),
+                    ),
                 )
                 .duration(crate::motion::MotionSpec::ITEM_ENTER)
                 .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
@@ -751,7 +783,7 @@ fn text_key(text: &str) -> u64 {
 
 fn render_chat_message<F>(
     msg: &ChatMessage,
-    crew_total: usize,
+    note: Option<&NoteRow>,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: F,
@@ -759,7 +791,7 @@ fn render_chat_message<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let _ = crew_total;
+    let note_line = note.map(|n| render_note_line(n, theme, fonts, on_event.clone()));
     let sender = if msg.is_user { "You" } else { "kino" };
     let sender_color = if !msg.is_user {
         quiet_ink(theme)
@@ -952,7 +984,25 @@ where
         inner = inner.child(steps_box);
     }
 
+    if let Some(line) = note_line {
+        inner = inner.child(line);
+    }
+
     if msg.is_user {
+        // A note's bar eases from blue to green once the person says it is done.
+        let done = note.is_some_and(|n| n.status == NoteStatus::Done);
+        let (open_col, done_col) = (theme.accent, theme.ok);
+        let bar = crate::motion::tween_on(
+            SharedString::from(format!("chat-bar-{}", msg.id)),
+            done,
+            move |t| {
+                div()
+                    .w(px(2.5))
+                    .h_full()
+                    .rounded(px(999.0))
+                    .bg(crate::motion::mix(open_col, done_col, t))
+            },
+        );
         div()
             .w_full()
             .py(px(6.0))
@@ -960,17 +1010,323 @@ where
             .flex_row()
             .items_stretch()
             .gap(px(10.0))
-            .child(
-                div()
-                    .w(px(2.5))
-                    .rounded(px(999.0))
-                    .bg(theme.accent)
-                    .flex_shrink_0(),
-            )
+            .child(div().flex().flex_shrink_0().child(bar))
             .child(inner)
     } else {
         div().w_full().py(px(6.0)).flex().flex_col().child(inner)
     }
+}
+
+/// A frame note's state under its words: one word that cross-fades as it changes, the always
+/// switch, and the answers the state allows ("Looks good" / "Not yet" once fixed, else "Done").
+fn render_note_line<F>(note: &NoteRow, theme: &KinoTheme, fonts: &BundledFonts, on_event: F) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let id = note.id.clone();
+    let word_ink = match note.status {
+        NoteStatus::Fixed => theme.accent,
+        NoteStatus::Done => theme.ok,
+        _ => quiet_ink(theme),
+    };
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .id(SharedString::from(format!("note-status-{id}")))
+                .role(gpui::Role::Status)
+                .aria_label(format!("Note {}", note.status.word()))
+                .font_family(fonts.display.clone())
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(word_ink)
+                .mr(px(4.0))
+                .child(crate::motion::text_swap(
+                    SharedString::from(format!("note-word-{id}")),
+                    note.status.word(),
+                )),
+        );
+
+    let on_always = on_event.clone();
+    let (always_id, always) = (id.clone(), note.always);
+    row = row.child(
+        note_chip(if always { 1 } else { 0 }, theme, fonts)
+            .id(SharedString::from(format!("note-always-{id}")))
+            .role(gpui::Role::Switch)
+            .aria_label("Always")
+            .aria_description("Keep this note for every later edit")
+            .aria_toggled(if always {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .cursor_pointer()
+            .child(crate::components::control_wash(6.0, false, theme))
+            .on_click(move |_, window, cx| {
+                on_always(
+                    DrawerEvent::NoteAnswer(NoteActionKind::Always {
+                        id: always_id.clone(),
+                        on: !always,
+                    }),
+                    window,
+                    cx,
+                );
+            })
+            .child("Always"),
+    );
+
+    let answer = |key: &str, label: &'static str, primary: bool, action: NoteActionKind| {
+        let on_answer = on_event.clone();
+        compact_button(
+            SharedString::from(format!("note-{key}-{id}")),
+            label,
+            primary,
+            theme,
+        )
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .on_click(move |_, window, cx| {
+            on_answer(DrawerEvent::NoteAnswer(action.clone()), window, cx);
+        })
+    };
+    match note.status {
+        NoteStatus::Fixed => {
+            row = row
+                .child(answer(
+                    "good",
+                    "Looks good",
+                    true,
+                    NoteActionKind::Resolve { id: id.clone() },
+                ))
+                .child(answer(
+                    "notyet",
+                    "Not yet",
+                    false,
+                    NoteActionKind::Reopen { id: id.clone() },
+                ));
+        }
+        NoteStatus::Done => {}
+        _ => {
+            row = row.child(answer(
+                "done",
+                "Done",
+                false,
+                NoteActionKind::Resolve { id: id.clone() },
+            ));
+        }
+    }
+    row
+}
+
+/// A small quiet label over a card ("Stopped", "Material").
+fn card_label(text: &'static str, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+    div()
+        .font_family(fonts.display.clone())
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(quiet_ink(theme))
+        .child(text)
+}
+
+/// The frame shared by the stopped-edit and material-need cards.
+fn answer_card(theme: &KinoTheme) -> Div {
+    div()
+        .w_full()
+        .px(px(12.0))
+        .py(px(10.0))
+        .rounded(px(14.0))
+        .border_1()
+        .border_color(theme.line_soft)
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+}
+
+/// An agent edit stopped by an always note: keep what it would remove, or let the agent.
+fn render_stopped_card<F>(
+    item: &StoppedEdit,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let let_label = SharedString::from(format!("Let {}", item.agent));
+    let button = |key: &str, label: SharedString, keep: bool| {
+        let on_answer = on_event.clone();
+        let id = item.id.clone();
+        compact_button(
+            SharedString::from(format!("stopped-{key}-{id}")),
+            label.clone(),
+            keep,
+            theme,
+        )
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .on_click(move |_, window, cx| {
+            on_answer(
+                DrawerEvent::NoteAnswer(NoteActionKind::Stopped {
+                    id: id.clone(),
+                    keep,
+                }),
+                window,
+                cx,
+            );
+        })
+    };
+    answer_card(theme)
+        .child(card_label("Stopped", theme, fonts))
+        .child(
+            div()
+                .text_size(px(13.5))
+                .text_color(theme.fg0)
+                .child(item.summary.clone()),
+        )
+        .when_some(item.note_text.clone(), |d, text| {
+            d.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(theme.fg_mid)
+                    .child(format!("\u{201c}{text}\u{201d}")),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.0))
+                .child(button("keep", "Keep it".into(), true))
+                .child(button("let", let_label, false)),
+        )
+}
+
+/// What the material cannot give the video: ready answers (the recommended one first),
+/// "I have it" and "Do without"; once answered, the answer as a chip.
+fn render_need_card<F>(
+    need: &MaterialNeed,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let mut card = answer_card(theme)
+        .child(card_label("Material", theme, fonts))
+        .child(
+            div()
+                .text_size(px(13.5))
+                .text_color(theme.fg0)
+                .child(need.ask.clone()),
+        );
+    if let Some(answer) = &need.answered {
+        return card.child(
+            div().flex().child(
+                crate::motion::entrance(
+                    SharedString::from(format!("need-answer-{}", need.id)),
+                    note_chip(2, theme, fonts).child(answer.clone()),
+                )
+                .duration(crate::motion::MotionSpec::ITEM_ENTER),
+            ),
+        );
+    }
+    let send = |answer: String| {
+        let on_answer = on_event.clone();
+        let id = need.id.clone();
+        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            on_answer(
+                DrawerEvent::NoteAnswer(NoteActionKind::Need {
+                    id: id.clone(),
+                    answer: answer.clone(),
+                }),
+                window,
+                cx,
+            );
+        }
+    };
+    for option in &need.options {
+        let spoken = if option.recommended {
+            format!("{}, recommended", option.label)
+        } else {
+            option.label.clone()
+        };
+        card = card.child(
+            div()
+                .id(SharedString::from(format!(
+                    "need-option-{}-{}",
+                    need.id, option.number
+                )))
+                .role(gpui::Role::Button)
+                .aria_label(spoken)
+                .aria_description(option.cost.clone())
+                .w_full()
+                .relative()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(if option.recommended {
+                    theme.accent.opacity(0.55)
+                } else {
+                    theme.line_soft
+                })
+                .cursor_pointer()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(crate::components::control_wash(10.0, false, theme))
+                .on_click(send(format!("option {}", option.number)))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(theme.fg0)
+                        .child(option.label.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .text_size(px(11.5))
+                        .text_color(quiet_ink(theme))
+                        .child(option.cost.clone())
+                        .when(option.recommended, |d| {
+                            d.child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.accent)
+                                    .child("Recommended"),
+                            )
+                        }),
+                ),
+        );
+    }
+    let plain = |key: &str, label: &'static str, answer: &str| {
+        compact_button(
+            SharedString::from(format!("need-{key}-{}", need.id)),
+            label,
+            false,
+            theme,
+        )
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .on_click(send(answer.to_string()))
+    };
+    card.child(
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(6.0))
+            .child(plain("have", "I have it", "have"))
+            .child(plain("drop", "Do without", "drop")),
+    )
 }
 
 fn render_chat_composer<F>(

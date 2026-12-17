@@ -39,26 +39,28 @@ impl Notices {
     /// The notices a new workspace state brings. Call after every sync.
     pub fn observe(&mut self, state: &AppState, now: Instant) -> Vec<Notice> {
         let mut out = Vec::new();
-        let needs: HashSet<String> = state
-            .needs_items
-            .iter()
-            .map(|item| item.id.clone())
-            .collect();
+        // Stop ids repeat across projects (each has its S1), so the project is part of the key.
+        let key = |item: &crate::state::NeedsItem| format!("{}/{}", item.project_id, item.id);
+        let needs: HashSet<String> = state.needs_items.iter().map(key).collect();
         if let Some(seen) = &self.needs {
             for item in state
                 .needs_items
                 .iter()
-                .filter(|item| !seen.contains(&item.id))
+                .filter(|item| !seen.contains(&key(item)))
             {
-                let place = if item.elsewhere {
-                    format!(" in {}", item.project_id)
+                // Another project's item carries that project's name as its detail.
+                let (place, body) = if item.elsewhere {
+                    (format!(" in {}", item.detail), String::new())
                 } else {
-                    String::new()
+                    (
+                        String::new(),
+                        item.detail.lines().next().unwrap_or_default().to_string(),
+                    )
                 };
                 out.push(Notice {
                     kind: NotifyKind::Request,
                     title: format!("{} needs you{place}", item.label),
-                    body: item.detail.lines().next().unwrap_or_default().to_string(),
+                    body,
                 });
             }
         }
@@ -201,6 +203,19 @@ mod tests {
             (NotifyKind::Error, "MP4 render failed")
         );
         assert!(notices.observe(&state, start).is_empty());
+        // Another project's S1 is its own stop, told with that project's name.
+        state.needs_items.push(NeedsItem {
+            project_id: "p2".into(),
+            detail: "Launch promo".into(),
+            elsewhere: true,
+            ..need("S1")
+        });
+        let told = notices.observe(&state, start);
+        assert_eq!(told.len(), 1);
+        assert_eq!(
+            (told[0].title.as_str(), told[0].body.as_str()),
+            ("S1 needs you in Launch promo", "")
+        );
         // The agent stops; quiet comes only after 30 s, once, and not while something needs the person.
         state.needs_items.clear();
         state.crew[0].working = false;

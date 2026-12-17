@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex};
 
 use kino_ui::{
     AppScreen, AppState, BundledFonts, DecisionKind, DecisionOption, DecisionPayload, DockLayout,
-    DrawerTab, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, KinoWorkspaceView, OverlayState,
-    SettingsSection, StageMode, ThemeMode, ThemePreference, capture_headless_png,
-    capture_workspace_png, register_workspace_keybindings,
+    DrawerTab, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, KinoWorkspaceView, MaterialNeed,
+    NeedOption, NoteRow, NoteStatus, NotesView, OverlayState, SettingsSection, StageMode,
+    StoppedEdit, ThemeMode, ThemePreference, capture_headless_png, capture_workspace_png,
+    register_workspace_keybindings,
 };
 
 fn verify_png(path: &PathBuf, min_w: u32, min_h: u32) -> (u32, u32, u64) {
@@ -130,6 +131,50 @@ fn main() {
             {
                 let mut s = AppState::demo_populated();
                 s.stage_mode = StageMode::Storyboard;
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            // A fixed frame note with its answers, a stopped edit and a material need.
+            "drawer-notes-lifecycle",
+            {
+                let mut s = AppState::demo_populated();
+                s.drawer_tab = DrawerTab::Chat;
+                s.notes_view = NotesView {
+                    notes: vec![NoteRow {
+                        id: "N1".into(),
+                        message_id: "m-3".into(),
+                        status: NoteStatus::Fixed,
+                        always: true,
+                    }],
+                    stopped: vec![StoppedEdit {
+                        id: "S1".into(),
+                        summary: "delete Logo".into(),
+                        agent: "Claude".into(),
+                        note_text: Some("keep the logo".into()),
+                    }],
+                    needs: vec![MaterialNeed {
+                        id: "M1".into(),
+                        ask: "No shot of the product in use".into(),
+                        options: vec![
+                            NeedOption {
+                                number: 2,
+                                label: "Draw the product with shapes".into(),
+                                cost: "about 2 minutes".into(),
+                                recommended: true,
+                            },
+                            NeedOption {
+                                number: 1,
+                                label: "Use the logo instead".into(),
+                                cost: "instant".into(),
+                                recommended: false,
+                            },
+                        ],
+                        answered: None,
+                    }],
+                };
                 s
             },
             1280,

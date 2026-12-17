@@ -248,6 +248,7 @@ pub async fn dispatch(
             .and_then(Value::as_str)
             .map(String::from);
         let ok_flag = resp.ok;
+        let drains_inbox = caller.channel != "desktop";
 
         if let Ok(inbox) = svc
             .agent_state()
@@ -271,6 +272,27 @@ pub async fn dispatch(
                     draft.extra.insert("focus".to_string(), json!(fid));
                 }
 
+                // The inbox is for agents: the person's own calls from the app leave it for them.
+                if !drains_inbox {
+                    return Vec::new();
+                }
+                // A note the agent now reads is being worked on (shown as "working" in the app).
+                let read_notes: Vec<String> = draft
+                    .inbox
+                    .iter()
+                    .filter_map(|item| item.get("noteId").and_then(Value::as_str))
+                    .map(ToString::to_string)
+                    .collect();
+                for note in draft.notes.iter_mut() {
+                    let id = note.get("id").and_then(Value::as_str).unwrap_or("");
+                    let open = matches!(
+                        note.get("status").and_then(Value::as_str),
+                        Some("open" | "new") | None
+                    );
+                    if open && read_notes.iter().any(|n| n.eq_ignore_ascii_case(id)) {
+                        note["status"] = json!("seen");
+                    }
+                }
                 std::mem::take(&mut draft.inbox)
             })
             .await
