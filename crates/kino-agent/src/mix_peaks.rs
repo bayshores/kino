@@ -219,7 +219,7 @@ fn measure_mix(
         (Some(integrated), Some(peak)) => {
             // The saved references lead, as a render's "auto" (`referenceLead`), else its own lead.
             let lead = crate::loudness::reference_lead(refs)
-                .unwrap_or_else(|| crate::loudness::auto_lead(library, &mixer, duration));
+                .unwrap_or_else(|| crate::loudness::auto_lead(library, &mixer, (0.0, duration)));
             let (gain_db, held) = crate::loudness::gain_toward(lead.target_lufs, integrated, peak);
             let (count, worst) = shifted_limiter_summary(&heard.windows, gain_db);
             Some(AutoGain {
@@ -243,7 +243,7 @@ fn measure_mix(
     {
         let (gain, trials, first) =
             crate::loudness::fit_gain(a.target_lufs, integrated, peak, |gain_db| {
-                crate::loudness::trial_lufs(&mut mixer, duration, gain_db)
+                crate::loudness::trial_lufs(&mut mixer, (0.0, duration), gain_db)
             });
         fitted = Some((gain.gain_db, trials, first));
         if gain.gain_db != a.gain_db {

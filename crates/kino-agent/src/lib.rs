@@ -3238,6 +3238,43 @@ mod tests {
             (drawn_at - 0.4).abs() < 0.08 && (leveled_at - 0.4).abs() < 0.08,
             "{drawn_at} {leveled_at}"
         );
+        // A stretch is leveled by its own sound (the original's levelClip over from..to): with the
+        // tone 20 dB quieter after 1 s, the stretch from 1.2 s lands on the asked level, not 20 dB
+        // under it as the whole scene's loud first second would put it.
+        let mut quiet_doc = (*doc).clone();
+        let mut quiet = quiet_doc.scenes[0].layers[0].clone();
+        (quiet.id, quiet.media_start, quiet.volume) = ("quiet".into(), 1.0, 0.1);
+        quiet_doc.scenes[0].layers.push(quiet);
+        let (svc_q, quiet_clip) = (svc.clone(), ws.dir.join("quiet.mp4"));
+        let quiet_lufs = tokio::task::spawn_blocking(move || {
+            let scene_id = quiet_doc.scenes[0].id.clone();
+            let span = (1.2, 2.0);
+            let quiet_doc = Arc::new(quiet_doc);
+            let made = crate::render::render_stretch(
+                &svc_q,
+                Arc::clone(&quiet_doc),
+                &scene_id,
+                span,
+                &quiet_clip,
+                Some(&[]),
+            );
+            made.expect("quiet stretch");
+            crate::render::level_stretch(
+                &svc_q,
+                &quiet_doc,
+                &scene_id,
+                span,
+                &quiet_clip,
+                &[],
+                -24.0,
+            )
+            .expect("level quiet stretch");
+            crate::ref_heard::file_lufs(&quiet_clip)
+        })
+        .await
+        .expect("render worker")
+        .expect("quiet lufs");
+        assert!((quiet_lufs + 24.0).abs() < 1.0, "{quiet_lufs}");
         // place_sounds reads each sound's peaks for its loudest moment.
         forget();
         let scene = svc
@@ -6916,6 +6953,30 @@ done
             .expect("answer");
         assert_eq!(again.data["error"], "answered");
 
+        // A board saved before the shape answer: one boxed crop of a 1920x1080 file.
+        let wide: kino_store::MediaRecord = serde_json::from_value(json!({ "id": "abc-1.mp4",
+            "src": "/api/media/abc-1.mp4", "name": "wide.mp4", "mime": "video/mp4",
+            "width": 1920, "height": 1080 }))
+        .expect("record");
+        svc.media()
+            .write_record("abc-1.mp4", &wide)
+            .await
+            .expect("write record");
+        let shot = json!({ "id": "S1", "cue": 0, "dur": 2, "pacing": "beat_cut",
+            "media": "/api/media/abc-1.mp4", "in": 0, "crop": [0, 0, 100, 100], "subject": "none",
+            "follow": "steady", "text": "none", "sound": "none", "why": "the hook" });
+        let mut boarded = (*doc).clone();
+        boarded.board = Some(
+            serde_json::from_value(json!({ "rev": 1, "music": "none", "shots": [shot] }))
+                .expect("board"),
+        );
+        let rev = svc
+            .store()
+            .update_project(&pid, boarded, rev, Default::default())
+            .await
+            .expect("board saved")
+            .entry
+            .revision;
         // A board redo names the shots it changes, from the shots the round showed.
         svc.agent_state()
             .update(&pid, |draft| {
@@ -6963,6 +7024,27 @@ done
             .document
             .scenes[0];
         assert_eq!((scene.width, scene.height), (720.0, 1280.0));
+        // The board's crop takes the new shape: the widest 9:16 window around its old center,
+        // inside its file (service-stops.mjs reframeBoardTo), in one more board revision.
+        assert!(
+            redo.text.contains("\nboard: 1 shot (1) re-framed to 9:16, each the widest window around its old crop's center (board r2, rev "),
+            "{}",
+            redo.text
+        );
+        let board = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .expect("read")
+            .expect("project")
+            .document
+            .board
+            .clone()
+            .expect("board");
+        assert_eq!(
+            (board.rev, &board.shots[0].crop),
+            (2, &kino_schema::BoardCrop::Box([34.2, 0.0, 31.6, 100.0]))
+        );
         let state = svc.agent_state().read(&pid).await.expect("state");
         assert_eq!(state.stops[1]["named"], json!(["S2", "S3"]));
 
@@ -8923,6 +9005,47 @@ done
             "{}",
             every.text
         );
+        // A found clip is named by its shot code (foundClipTag label: the video's code, its shot).
+        let clip_id = record.expect("clip record").id.clone();
+        let tag = |footage: Option<Value>| {
+            let svc = svc.clone();
+            let clip_id = clip_id.clone();
+            async move {
+                svc.media()
+                    .update_record(&clip_id, move |current| {
+                        let mut next = current.clone();
+                        match footage {
+                            Some(footage) => next.extra.insert("footage".into(), footage),
+                            None => next.extra.remove("footage"),
+                        };
+                        Some(next)
+                    })
+                    .await
+                    .expect("record");
+            }
+        };
+        tag(Some(json!({ "candidate": "clip:yt-found", "shot": 2 }))).await;
+        svc.agent_state()
+            .update(&pid, |state| {
+                let found = json!({ "candidates": [{ "id": "clip:yt-found", "code": "F1" }] });
+                state.extra.insert("footage".into(), found);
+            })
+            .await
+            .expect("footage");
+        let coded = look(json!({ "mode": "source" })).await.expect("source");
+        assert!(
+            coded.text.contains("\nheard (shortest first): F1.2 \"")
+                && coded.data["heard"][0]["clip"] == "F1.2",
+            "{}",
+            coded.text
+        );
+        tag(None).await;
+        svc.agent_state()
+            .update(&pid, |state| {
+                state.extra.remove("footage");
+            })
+            .await
+            .expect("no footage");
         // The board look draws document.board: none yet is refused; then one shot of the clip.
         let empty = look(json!({ "mode": "board" })).await.unwrap_err();
         assert!(

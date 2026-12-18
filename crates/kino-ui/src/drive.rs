@@ -13,9 +13,9 @@ use std::time::Duration;
 use std::time::Instant;
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, HeadlessAppContext, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, point,
-    px, size,
+    AnyWindowHandle, App, AppContext, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
+    ScrollEvent, point, px, size,
 };
 
 use crate::shell::{KinoWorkspaceView, register_workspace_keybindings};
@@ -264,10 +264,17 @@ fn press(
     keystroke: Keystroke,
 ) -> Result<(), String> {
     cx.update_window(window, |_, window, cx| {
-        window.dispatch_keystroke(keystroke, cx);
+        press_and_release(window, keystroke, cx)
     })
     .map_err(|err| format!("send key: {err}"))?;
     draw(cx, window)
+}
+
+/// One key pressed and let go, as a person types it: gpui presses a focused button on the key's
+/// release (enter or space), so a key down alone never clicks it.
+fn press_and_release(window: &mut gpui::Window, keystroke: Keystroke, cx: &mut App) {
+    window.dispatch_keystroke(keystroke.clone(), cx);
+    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
 }
 
 /// Lets `ms` go by as it does in a real window: timers fire and the window is drawn 60 times a
@@ -337,5 +344,39 @@ mod tests {
                 .unwrap_err()
                 .contains("line 1")
         );
+    }
+
+    #[gpui::test]
+    fn keys_enter_presses_the_focused_button(cx: &mut gpui::TestAppContext) {
+        use gpui::prelude::*;
+        use std::cell::Cell;
+        use std::rc::Rc;
+        struct Host(gpui::FocusHandle, Rc<Cell<u32>>);
+        impl gpui::Render for Host {
+            fn render(
+                &mut self,
+                _window: &mut gpui::Window,
+                _cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                let clicks = Rc::clone(&self.1);
+                gpui::div()
+                    .id("button")
+                    .size(px(50.0))
+                    .track_focus(&self.0)
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+            }
+        }
+        let clicks = Rc::new(Cell::new(0));
+        let held = Rc::clone(&clicks);
+        let (host, cx) = cx.add_window_view(|_, cx| Host(cx.focus_handle(), held));
+        cx.update(|window, cx| {
+            let focus = host.read(cx).0.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let enter = Keystroke::parse("enter").expect("enter");
+        cx.update(|window, cx| press_and_release(window, enter, cx));
+        assert_eq!(clicks.get(), 1);
     }
 }

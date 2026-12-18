@@ -809,6 +809,7 @@ async fn action_queue(
                     &wav_for_job,
                     &loudness_choice,
                     &reference_loudness,
+                    None,
                 )
                 .map_err(|e| RenderError::Render(e.to_string()))?
             {
@@ -1211,8 +1212,8 @@ pub(crate) fn render_stretch(
     let mut leveled = None;
     let choice = crate::loudness::Choice::Auto;
     if let Some(refs) = sound
-        && let Some(facts) =
-            mix_scene_audio(svc, &scene, &wav, &choice, refs).map_err(|e| e.to_string())?
+        && let Some(facts) = mix_scene_audio(svc, &scene, &wav, &choice, refs, Some((from, to)))
+            .map_err(|e| e.to_string())?
     {
         leveled = facts;
         options.audio = Some(AudioMuxInput {
@@ -1228,7 +1229,8 @@ pub(crate) fn render_stretch(
 }
 
 /// Brings a clip [`render_stretch`] wrote to `level` LUFS by replacing only its sound, as the
-/// original's levelClip (remuxSceneSound): the scene's sound mixed again at that level and muxed
+/// original's levelClip (remuxSceneSound): the scene's sound mixed again at that level (measured
+/// over the stretch alone, as [`render_stretch`] measures it) and muxed
 /// beside a copy of the clip's video stream (`-c:v copy`), so no frame is drawn or encoded again.
 /// The sound is laid as `render_stretch` lays it. Answers the leveling's facts, `None` when the
 /// scene is silent (the clip is left as it is). Blocking, like `render_stretch`.
@@ -1248,8 +1250,8 @@ pub(crate) fn level_stretch(
         .ok_or_else(|| format!("scene {scene_id} is not in this project"))?;
     let wav = clip.with_extension("wav");
     let choice = crate::loudness::Choice::Fixed("asked".to_string(), level);
-    let Some(leveled) =
-        mix_scene_audio(svc, scene, &wav, &choice, refs).map_err(|e| e.to_string())?
+    let Some(leveled) = mix_scene_audio(svc, scene, &wav, &choice, refs, Some((from, to)))
+        .map_err(|e| e.to_string())?
     else {
         return Ok(None);
     };
@@ -1284,13 +1286,16 @@ pub(crate) fn level_stretch(
 
 /// Mixes the scene's sound into `wav_out`, leveled for `choice`. `None` when the scene is silent;
 /// otherwise the loudness facts (`None` inside for loudness off or a silent mix). "auto" follows
-/// `refs`, the saved references' loudness, when one is measured.
+/// `refs`, the saved references' loudness, when one is measured. The level is measured over
+/// `window` (`(from, to)` seconds: a try sketch's stretch, as the original's levelClip), else over
+/// the whole scene; the file always holds the whole scene's sound.
 fn mix_scene_audio(
     svc: &AgentService,
     scene: &Scene,
     wav_out: &Path,
     choice: &crate::loudness::Choice,
     refs: &[crate::loudness::RefLoudness],
+    window: Option<(f64, f64)>,
 ) -> Result<Option<Option<Value>>, AgentError> {
     let mix = scene_sound(svc.media(), scene, &DecodedClipCache::default_budget());
     if !mix.problems.is_empty() {
@@ -1301,7 +1306,11 @@ fn mix_scene_audio(
         return Ok(None);
     }
     let duration = scene.duration.max(0.1);
-    let loudness = crate::loudness::level_mix(svc.media(), &mut mixer, duration, choice, refs);
+    let window = window.map_or((0.0, duration), |(from, to)| {
+        let from = from.clamp(0.0, duration);
+        (from, to.clamp(from, duration))
+    });
+    let loudness = crate::loudness::level_mix(svc.media(), &mut mixer, window, choice, refs);
 
     if let Some(parent) = wav_out.parent()
         && !parent.as_os_str().is_empty()

@@ -327,8 +327,14 @@ fn span_lufs(audio: &StereoAudio, from: f64, to: f64) -> Option<f64> {
     analyze_loudness(&part).ok()?.integrated_lufs
 }
 
-/// The target "auto" means for this mix: the songs that play in it and the words spoken.
-pub(crate) fn auto_lead(library: &MediaLibrary, mixer: &AudioMixer, duration: f64) -> Lead {
+/// The target "auto" means for this mix over `(start, end)` seconds of the scene: the songs that
+/// play in that window and the words spoken (the original's autoLoudness from `start`).
+pub(crate) fn auto_lead(
+    library: &MediaLibrary,
+    mixer: &AudioMixer,
+    (start, end): (f64, f64),
+) -> Lead {
+    let start = start.max(0.0);
     let mut songs: Vec<(String, Song)> = Vec::new();
     let mut voice_seconds = 0.0;
     for track in mixer.tracks() {
@@ -341,11 +347,11 @@ pub(crate) fn auto_lead(library: &MediaLibrary, mixer: &AudioMixer, duration: f6
         else {
             continue;
         };
-        let played = (track.end_seconds().min(duration) - track.start_seconds.max(0.0)).max(0.0);
+        let played = (track.end_seconds().min(end) - track.start_seconds.max(start)).max(0.0);
         if played <= 0.0 {
             continue;
         }
-        let from = track.offset_seconds + (track.start_seconds.max(0.0) - track.start_seconds);
+        let from = track.offset_seconds + (track.start_seconds.max(start) - track.start_seconds);
         let to = from + played * track.speed.abs().max(0.01);
         let key = path.display().to_string();
         if is_song(&path, &track.audio, layer.layer_type == LayerType::Audio) {
@@ -369,7 +375,7 @@ pub(crate) fn auto_lead(library: &MediaLibrary, mixer: &AudioMixer, duration: f6
         }
     }
     let songs: Vec<Song> = songs.into_iter().map(|(_, s)| s).collect();
-    mix_lead(duration, &songs, voice_seconds)
+    mix_lead((end - start).max(0.0), &songs, voice_seconds)
 }
 
 /// The one master gain (dB) toward `target_lufs` for a mix at `integrated` LUFS with a true peak of
@@ -486,24 +492,31 @@ pub(crate) fn fit_gain(
     (best, trials, first)
 }
 
-/// The integrated LUFS of `mixer` played through its limiter at `gain_db` (one fitted trial).
-pub(crate) fn trial_lufs(mixer: &mut AudioMixer, duration: f64, gain_db: f64) -> Option<f64> {
+/// The integrated LUFS of `mixer` over `(start, end)` seconds played through its limiter at
+/// `gain_db` (one fitted trial).
+pub(crate) fn trial_lufs(
+    mixer: &mut AudioMixer,
+    (start, end): (f64, f64),
+    gain_db: f64,
+) -> Option<f64> {
     mixer.set_limiter_enabled(true);
     mixer.set_master_gain_db(gain_db);
-    let report = analyze_loudness(&mixer.render_all(duration)).ok();
+    let report = analyze_loudness(&mixer.render_range(start, (end - start).max(0.0))).ok();
     mixer.set_master_gain_db(0.0);
     report?.integrated_lufs.filter(|l| l.is_finite())
 }
 
-/// Levels `mixer` for `choice`: measures the mix without the limiter, fits one master gain toward
-/// the target as a render fits it (trials through the limiter; at most +20 dB, and at most 6 dB of
-/// limiting past -1 dBTP), and leaves the limiter on at that gain. "auto" follows the saved
-/// references' measured loudness (`refs`) before its own lead. Returns the receipt's `loudness`
-/// facts, or `None` for off or a silent mix.
+/// Levels `mixer` for `choice`: measures the mix over `window` (`(start, end)` seconds of the
+/// scene: the whole scene for a render, a try sketch's own stretch as the original's levelClip
+/// and frameRange export) without the limiter, fits one master gain toward the target as a render
+/// fits it (trials through the limiter; at most +20 dB, and at most 6 dB of limiting past -1
+/// dBTP), and leaves the limiter on at that gain. "auto" follows the saved references' measured
+/// loudness (`refs`) before its own lead. Returns the receipt's `loudness` facts, or `None` for off
+/// or a silent mix.
 pub fn level_mix(
     library: &MediaLibrary,
     mixer: &mut AudioMixer,
-    duration: f64,
+    window: (f64, f64),
     choice: &Choice,
     refs: &[RefLoudness],
 ) -> Option<Value> {
@@ -515,15 +528,16 @@ pub fn level_mix(
             why: None,
         },
         Choice::Auto => reference_lead(refs)
-            .unwrap_or_else(|| without_references(auto_lead(library, mixer, duration), refs)),
+            .unwrap_or_else(|| without_references(auto_lead(library, mixer, window), refs)),
     };
+    let (start, end) = window;
     mixer.set_limiter_enabled(false);
-    let measured = analyze_loudness(&mixer.render_all(duration));
+    let measured = analyze_loudness(&mixer.render_range(start, (end - start).max(0.0)));
     mixer.set_limiter_enabled(true);
     let report = measured.ok()?;
     let (integrated, peak) = (report.integrated_lufs?, report.true_peak_dbtp?);
     let (gain, _, _) = fit_gain(lead.target_lufs, integrated, peak, |gain_db| {
-        trial_lufs(mixer, duration, gain_db)
+        trial_lufs(mixer, window, gain_db)
     });
     mixer.set_limiter_enabled(true);
     mixer.set_master_gain_db(gain.gain_db);

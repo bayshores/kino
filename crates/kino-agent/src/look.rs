@@ -529,7 +529,14 @@ pub async fn handle_look(
     };
     // Before them, the shortest lines the clips say, from saved transcripts only.
     let (heard_shown, heard_line) = if every_clip {
-        every_clip_heard(svc, &doc, state.brief.as_ref(), &records, &project_id)
+        every_clip_heard(
+            svc,
+            &doc,
+            state.brief.as_ref(),
+            &records,
+            &project_id,
+            state.extra.get("footage"),
+        )
     } else {
         (Vec::new(), None)
     };
@@ -727,6 +734,94 @@ async fn clip_sound_line(
 /// The most lines heard look source of every clip names (the original's `heardShown`).
 const HEARD_SHOWN: usize = 4;
 
+/// A found clip's shot code (`F1.3`, or `F1` without a shot number), from its record's `footage`
+/// and the project's found videos (`footage` in the agent state), as the original's foundClipTag
+/// label; `None` for a clip of the person's own.
+pub(crate) fn found_clip_label(
+    record: &kino_store::MediaRecord,
+    footage: Option<&Value>,
+) -> Option<String> {
+    let extra = record.extra.get("footage").filter(|f| f.is_object())?;
+    // JS `String(value)` for a string or a number; `??` skips only null and missing.
+    let text = |value: &Value| match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    };
+    let said = ["code", "candidate", "id"]
+        .iter()
+        .find_map(|key| {
+            extra
+                .get(*key)
+                .filter(|v| !v.is_null())
+                .map(|v| text(v).unwrap_or_default())
+        })
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let candidate = extra
+        .get("candidate")
+        .and_then(&text)
+        .filter(|c| !c.is_empty());
+    let list: &[Value] = footage
+        .and_then(|f| f["candidates"].as_array())
+        .map_or(&[], Vec::as_slice);
+    let code_of = |each: &Value| each["code"].as_str().map(str::to_string);
+    let id_of = |each: &Value| each["id"].as_str().map(str::to_string);
+    // The video's id first: a clip another project cut keeps that project's code, which may name
+    // another video here (found-shared).
+    let clash = candidate.as_ref().is_some_and(|c| {
+        list.iter().any(|each| {
+            code_of(each).as_deref() == Some(said.as_str()) && id_of(each).as_ref() != Some(c)
+        })
+    });
+    let entry = candidate
+        .as_ref()
+        .and_then(|c| list.iter().find(|each| id_of(each).as_ref() == Some(c)))
+        .or_else(|| {
+            (!said.is_empty() && !clash)
+                .then(|| {
+                    list.iter().find(|each| {
+                        code_of(each).as_deref() == Some(said.as_str())
+                            || id_of(each).as_deref() == Some(said.as_str())
+                    })
+                })
+                .flatten()
+        });
+    let found_code = |code: &str| {
+        code.strip_prefix('F')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let group = match entry.and_then(code_of) {
+        Some(code) => code,
+        None if clash => {
+            let candidate = candidate.unwrap_or_default();
+            candidate
+                .strip_prefix("clip:")
+                .unwrap_or(&candidate)
+                .to_string()
+        }
+        None if found_code(&said) => said.clone(),
+        None => match said.strip_prefix("clip:").unwrap_or(&said) {
+            "" => "found".to_string(),
+            rest => rest.to_string(),
+        },
+    };
+    let shot = match &extra["shot"] {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) if !text.trim().is_empty() => text.trim().parse::<f64>().ok(),
+        Value::Bool(flag) => Some(f64::from(u8::from(*flag))),
+        _ => None,
+    }
+    .filter(|n| n.is_finite());
+    Some(match shot {
+        Some(n) if n.fract() == 0.0 => format!("{group}.{}", n as i64),
+        Some(n) => format!("{group}.{n}"),
+        None => group,
+    })
+}
+
 /// look source of every clip: each video's shortest saved line (savedLinesOf, most 1, nothing
 /// heard anew; songs and missing files say nothing), the 4 shortest first, and their line.
 fn every_clip_heard(
@@ -735,6 +830,7 @@ fn every_clip_heard(
     brief: Option<&Value>,
     records: &[kino_store::MediaRecord],
     project_id: &str,
+    footage: Option<&Value>,
 ) -> (Vec<Value>, Option<String>) {
     let used: std::collections::HashSet<&str> = doc
         .scenes
@@ -775,7 +871,10 @@ fn every_clip_heard(
         let Some(saved) = crate::transcripts::saved(&file, doc, brief, src, true) else {
             continue;
         };
-        let name = record.name.clone().unwrap_or_else(|| record.id.clone());
+        // A found clip by its shot code, else by its file name (`clip.tag?.label ?? clip.name`).
+        let name = found_clip_label(record, footage)
+            .or_else(|| record.name.clone())
+            .unwrap_or_else(|| record.id.clone());
         for line in kino_audio_plan::speech::clip_lines(&saved, 1) {
             heard.push((name.clone(), line));
         }

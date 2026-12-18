@@ -1459,11 +1459,18 @@ impl AudioMixer {
     /// Automatically discards the master limiter's startup look-ahead latency and flushes the
     /// matching tail so sample 0 aligns accurately to `t = 0.0`.
     pub fn render_all(&mut self, duration_seconds: f64) -> StereoAudio {
+        self.render_range(0.0, duration_seconds)
+    }
+
+    /// Renders `duration_seconds` offline from `start_seconds` on, as [`Self::render_all`] renders
+    /// from 0: sample 0 of the answer is the mix at `start_seconds`.
+    pub fn render_range(&mut self, start_seconds: f64, duration_seconds: f64) -> StereoAudio {
         let sr = self.config.sample_rate.max(1);
         let total_frames = (duration_seconds.max(0.0) * sr as f64).round() as usize;
         if total_frames == 0 {
             return StereoAudio::silence(0, sr);
         }
+        let first = (start_seconds.max(0.0) * sr as f64).round() as u64;
 
         self.reset();
         let latency = self.latency_frames();
@@ -1477,7 +1484,7 @@ impl AudioMixer {
 
         while written_raw < render_frames {
             let chunk = (render_frames - written_raw).min(block_frames);
-            self.render_block(written_raw as u64, chunk, &mut block[..chunk * 2]);
+            self.render_block(first + written_raw as u64, chunk, &mut block[..chunk * 2]);
 
             for i in 0..chunk {
                 let global_idx = written_raw + i;
