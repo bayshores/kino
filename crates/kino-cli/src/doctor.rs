@@ -12,8 +12,6 @@ use serde::{Deserialize, Serialize};
 
 use kino_agent::setup::{SingleClient, is_kino_skill_dir, mcp_command};
 
-const MIN_NODE_MAJOR: u64 = 22;
-
 /// Result level for a single doctor check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -201,31 +199,18 @@ fn check_node(cfg: &DoctorConfig) -> CheckItem {
     if !res.found || !res.ok {
         return CheckItem {
             name: "Node.js".to_string(),
-            status: CheckStatus::Warn,
-            detail: "not installed (optional for Rust CLI)".to_string(),
-            fix: Some("brew install node".to_string()),
+            status: CheckStatus::Pass,
+            detail: "not installed (optional; not required by kino, only used by yt-dlp if needed)"
+                .to_string(),
+            fix: None,
         };
     }
     let ver = extract_version(&res.combined).unwrap_or_else(|| res.combined.trim().to_string());
-    let major: u64 = ver
-        .split('.')
-        .next()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    if major >= MIN_NODE_MAJOR {
-        CheckItem {
-            name: "Node.js".to_string(),
-            status: CheckStatus::Pass,
-            detail: format!("v{ver}"),
-            fix: None,
-        }
-    } else {
-        CheckItem {
-            name: "Node.js".to_string(),
-            status: CheckStatus::Warn,
-            detail: format!("v{ver} (legacy Node tooling expects {MIN_NODE_MAJOR}+)"),
-            fix: Some("brew upgrade node".to_string()),
-        }
+    CheckItem {
+        name: "Node.js".to_string(),
+        status: CheckStatus::Pass,
+        detail: format!("v{ver} (optional; not required by kino, available as yt-dlp JS runtime)"),
+        fix: None,
     }
 }
 

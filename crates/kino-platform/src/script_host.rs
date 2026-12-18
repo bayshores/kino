@@ -562,8 +562,9 @@ impl WkWebViewScriptHost {
     }
 
     /// The folder of the libraries a script may import (three.js, its model loader, rive.js):
-    /// `KINO_SCRIPT_LIBS`, the app bundle's `Resources/script-libraries`, or the repository's
-    /// built `dist/script-libraries`. A Canvas2D script needs none of them.
+    /// `KINO_SCRIPT_LIBS`, the app bundle's `Resources/script-libraries`, the repository's
+    /// fetched `.local/script-libraries`, or a legacy `dist/script-libraries`. A Canvas2D script
+    /// needs none of them.
     pub fn discover_libs(workspace_root: Option<&Path>) -> Option<PathBuf> {
         if let Ok(env_path) = std::env::var("KINO_SCRIPT_LIBS")
             && !env_path.is_empty()
@@ -573,8 +574,9 @@ impl WkWebViewScriptHost {
         let bundled = std::env::current_exe()
             .ok()
             .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/script-libraries")));
-        let built = workspace_root.map(|root| root.join("dist/script-libraries"));
-        [bundled, built]
+        let local = workspace_root.map(|root| root.join(".local/script-libraries"));
+        let legacy = workspace_root.map(|root| root.join("dist/script-libraries"));
+        [bundled, local, legacy]
             .into_iter()
             .flatten()
             .find(|dir| dir.join("three.js").is_file())
@@ -972,6 +974,33 @@ done
         assert_eq!(res.context, "2d");
 
         host.shutdown().await.expect("clean shutdown");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discover_libs_prefers_local_script_libraries_in_dev_checkouts() {
+        if std::env::var("KINO_SCRIPT_LIBS")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .is_some()
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "kino-platform-scriptlibs-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let local = dir.join(".local/script-libraries");
+        let legacy = dir.join("dist/script-libraries");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(local.join("three.js"), b"// local three").unwrap();
+        std::fs::write(legacy.join("three.js"), b"// legacy three").unwrap();
+
+        let found = WkWebViewScriptHost::discover_libs(Some(&dir));
+        assert_eq!(found.as_deref(), Some(local.as_path()));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

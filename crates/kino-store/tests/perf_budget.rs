@@ -1,6 +1,6 @@
 //! Exact port of `backend/perf-budget.test.mjs`: proves that 1-project vs 20-project
 //! store and agent-state operations have identical O(1) cost and stay strictly within
-//! `/Users/seane/Code/kino/tests/perf-budget.json`.
+//! `tests/fixtures/perf-budget.json`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -226,7 +226,7 @@ async fn run_call_costs(project_count: usize) -> BTreeMap<String, PerfSnapshot> 
 async fn perf_budget_o1_one_vs_twenty_projects() {
     let budget_path = PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/perf-budget.json"
+        "/tests/fixtures/perf-budget.json"
     ));
     let budget_text = fs::read_to_string(&budget_path).expect("read kino perf-budget.json");
     let budgets: BudgetFile = serde_json::from_str(&budget_text).expect("parse perf-budget.json");

@@ -6,7 +6,7 @@
 //! 3. `assets/sound-label-vectors.json` (`SoundLabelVectors`, 512-d CLAP)
 //! 4. `assets/sound-library.json` (`SoundLibraryCatalog`)
 //! 5. `assets/move-bank.json` (`MoveBankCatalog`)
-//! 6. `backend/music-lane-vectors.json` (or `assets/music-lane-vectors.json`) (`MusicLaneVectors`, 512-d CLAP)
+//! 6. `assets/music-lane-vectors.json` (`MusicLaneVectors`, 512-d CLAP)
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -404,37 +404,31 @@ fn read_json_file<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, MlErro
         .map_err(|err| MlError::Ml(format!("Failed to parse catalog {}: {err}", path.display())))
 }
 
-/// Resolve the path to `music-lane-vectors.json` checking `backend_dir` then `assets_dir`.
-fn resolve_music_lane_vectors_path(assets_dir: &Path, backend_dir: Option<&Path>) -> PathBuf {
-    if let Some(backend) = backend_dir {
-        let candidate = backend.join("music-lane-vectors.json");
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
+/// Resolve the path to `music-lane-vectors.json` checking `assets_dir` first, then an explicit
+/// override directory when provided.
+fn resolve_music_lane_vectors_path(assets_dir: &Path, extra_dir: Option<&Path>) -> PathBuf {
     let in_assets = assets_dir.join("music-lane-vectors.json");
     if in_assets.is_file() {
         return in_assets;
     }
-    if let Some(parent) = assets_dir.parent() {
-        let sibling_backend = parent.join("backend").join("music-lane-vectors.json");
-        if sibling_backend.is_file() {
-            return sibling_backend;
+    if let Some(dir) = extra_dir {
+        let candidate = dir.join("music-lane-vectors.json");
+        if candidate.is_file() {
+            return candidate;
         }
     }
     in_assets
 }
 
 impl AssetCatalogs {
-    /// Load all 6 bundled catalogs from a kino repository root (`<root>/assets` and `<root>/backend`).
+    /// Load all 6 bundled catalogs from a kino repository root (`<root>/assets`).
     pub fn load_from_repo_root(root: &Path) -> Result<Self, MlError> {
         let assets_dir = root.join("assets");
-        let backend_dir = root.join("backend");
-        Self::load_from_dirs(&assets_dir, Some(&backend_dir))
+        Self::load_from_dirs(&assets_dir, None)
     }
 
-    /// Load all 6 bundled catalogs from explicit `assets_dir` and optional `backend_dir`.
-    pub fn load_from_dirs(assets_dir: &Path, backend_dir: Option<&Path>) -> Result<Self, MlError> {
+    /// Load all 6 bundled catalogs from `assets_dir` (and an optional fallback directory).
+    pub fn load_from_dirs(assets_dir: &Path, extra_dir: Option<&Path>) -> Result<Self, MlError> {
         let foundry_fonts: FoundryFontsCatalog =
             read_json_file(&assets_dir.join("foundry-fonts.json"))?;
         let hero_raw: HeroPromptVectorsJson =
@@ -445,7 +439,7 @@ impl AssetCatalogs {
             read_json_file(&assets_dir.join("sound-library.json"))?;
         let move_bank: MoveBankCatalog = read_json_file(&assets_dir.join("move-bank.json"))?;
 
-        let music_lanes_path = resolve_music_lane_vectors_path(assets_dir, backend_dir);
+        let music_lanes_path = resolve_music_lane_vectors_path(assets_dir, extra_dir);
         let music_lanes_raw: MusicLaneVectorsJson = read_json_file(&music_lanes_path)?;
 
         let hero_prompt_vectors =

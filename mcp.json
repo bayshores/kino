@@ -3,8 +3,8 @@
   "mcpServers": {
     "kino": {
       "type": "stdio",
-      "command": "node",
-      "args": ["${PLUGIN_ROOT}/bin/kino.mjs", "mcp"]
+      "command": "kino",
+      "args": ["mcp"]
     }
   }
 }

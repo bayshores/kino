@@ -7,7 +7,7 @@
 - All outputs share one cleaned edge (`refine`, `fillHoles`, `openEdges`; a clip's edge drops still background near it); a frame where Vision lost the subject takes the nearest good shape.
 - Keep the `"subject"` engine for a silhouette or a dark figure: `"person"` can leave the body half see-through, and the receipt's `note` says so. `cut_out {layer, engine:"person"|"subject"}` on a layer with a cut-out of the other engine replaces it in the same call (same place, ID and name); the receipt's `cutout.replaced` says so.
 - `cut_out {layer, at?, dur?|until?}`: the copy shows only in that span (its own Show and Hide); the receipt's `cutout.shows` [from, to] always prints it. The copy uses its clip's marks in `crop_no_subject`.
-- macOS 14+ (`"person"`, people only, on 13); elsewhere refused (`CUTOUT_ENGINE_UNAVAILABLE`): mask with a shape. An old helper: `npm run desktop:cutout`.
+- macOS 14+ (`"person"`, people only, on 13); elsewhere refused (`CUTOUT_ENGINE_UNAVAILABLE`): mask with a shape. An old helper: `xcrun swiftc -O -o .local/macos-tools/helpers/kino-cutout crates/kino-platform/swift/kino-cutout.swift`.
 - About 1.5 s per second of 1080p. Over 50 s it keeps going: the edit's other ops save and the receipt's `deferred` lists the ops left out, with the `next:` that resends them (`cached:true`); a cut_out sent alone answers `CUTOUT_RUNNING`. The receipt's `subject` gives its box and the `room` beside it (scene px) to place type without a look.
 - Cut-outs get `allowOverlap`; `type_covered` warns when one hides most of a title.
 - `frame` on the layer carries its cut-outs in the camera group, with every layer stacked between them, so the subject never shows twice.

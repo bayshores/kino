@@ -557,16 +557,19 @@ final class KinoSchemeHandler: NSObject, WKURLSchemeHandler {
   }
 
   private func preloadLibraries() {
-    let mapping: [(String, String, Bool)] = [
-      ("/lib/three.js", "three.js", false),
-      ("/lib/gltf-loader.js", "gltf-loader.js", true),
-      ("/lib/rive.js", "rive.js", false)
+    let mapping: [(String, String, Bool, Bool)] = [
+      ("/lib/three.js", "three.js", false, true),
+      ("/lib/three.core.js", "three.core.js", false, false),
+      ("/lib/gltf-loader.js", "gltf-loader.js", true, true),
+      ("/utils/BufferGeometryUtils.js", "BufferGeometryUtils.js", true, false),
+      ("/utils/SkeletonUtils.js", "SkeletonUtils.js", true, false),
+      ("/lib/rive.js", "rive.js", false, true)
     ]
-    for (route, filename, rewriteThree) in mapping {
+    for (route, filename, rewriteThree, required) in mapping {
       let fileUrl = libsDir.appendingPathComponent(filename)
       if var data = try? Data(contentsOf: fileUrl) {
         if rewriteThree, let text = String(data: data, encoding: .utf8) {
-          // Rewrite bare `from "three"` or `from'three'` to custom scheme URL
+          // Rewrite bare `from "three"` or `from 'three'` to custom scheme URL
           let pattern = #"from\s*(["'])three\1"#
           if let regex = try? NSRegularExpression(pattern: pattern, options: []) {
             let range = NSRange(text.startIndex..<text.endIndex, in: text)
@@ -580,7 +583,7 @@ final class KinoSchemeHandler: NSObject, WKURLSchemeHandler {
           }
         }
         libCache[route] = data
-      } else {
+      } else if required {
         logErr("Warning: missing library \(fileUrl.path)")
       }
     }
@@ -1142,7 +1145,7 @@ final class ScriptHostController: NSObject, WKScriptMessageHandler, WKNavigation
 
 // MARK: - Entry Point
 
-var libsDirPath = "/Users/seane/Code/kino/dist/script-libraries"
+var libsDirPath = ".local/script-libraries"
 var policyName = "prohibited"
 
 let args = CommandLine.arguments
