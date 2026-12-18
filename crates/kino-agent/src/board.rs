@@ -1013,6 +1013,119 @@ pub fn settle_board(
     Some(json!({ "rev": rev, "approval": approval, "revisions": few(&settled.revisions) }))
 }
 
+/// JavaScript's `Number(value.toFixed(1))`: the nearest tenth of the exact value, the larger one
+/// on an exact tie (x.25, x.75), where Rust's own formatting picks the even one.
+pub(crate) fn to_fixed1(value: f64) -> f64 {
+    if value < 0.0 {
+        return -to_fixed1(-value);
+    }
+    let quarters = value * 4.0;
+    if quarters.fract() == 0.0 && (quarters as i64).rem_euclid(2) == 1 {
+        return (value * 10.0).ceil() / 10.0;
+    }
+    format!("{value:.1}").parse().unwrap_or(value)
+}
+
+/// The widest window of `frame`'s shape on a file of `source` pixels, centered on `crop`'s center
+/// and kept inside the file: [x, y, w, h] in % of the file, one decimal (engine/board.js
+/// reframeCrop). kino uses it when it gives a scene with a board another shape.
+pub fn reframe_crop(crop: [f64; 4], source: (f64, f64), frame: (f64, f64)) -> [f64; 4] {
+    let aspect = frame.0 / frame.1;
+    let wide = source.0 / source.1 >= aspect;
+    let w = to_fixed1(if wide {
+        (aspect * source.1 * 100.0) / source.0
+    } else {
+        100.0
+    });
+    let h = to_fixed1(if wide {
+        100.0
+    } else {
+        (source.0 * 100.0) / aspect / source.1
+    });
+    let [x, y, cw, ch] = crop;
+    let place = |center: f64, size: f64| {
+        to_fixed1(100.0 - size).min(to_fixed1(center - size / 2.0).max(0.0))
+    };
+    [place(x + cw / 2.0, w), place(y + ch / 2.0, h), w, h]
+}
+
+/// The board with each crop given in [x, y, w, h] (shots and their options) re-framed to `frame`
+/// (reframe_crop), or None when no crop changed (engine/board.js reframeBoard). `size_of(src)` is
+/// the file's (width, height) or None (a crop on a file of unknown size is kept). Returns the
+/// board and the numbers of the shots whose crop changed.
+pub fn reframe_board(
+    board: &Board,
+    frame: (f64, f64),
+    size_of: impl Fn(&str) -> Option<(f64, f64)>,
+) -> Option<(Board, Vec<usize>)> {
+    if board.shots.is_empty() || !(frame.0 > 0.0 && frame.1 > 0.0) {
+        return None;
+    }
+    let mut changed: Vec<usize> = Vec::new();
+    let mut redo = |crop: &mut BoardCrop, media: &str, n: usize| {
+        let BoardCrop::Box(old) = crop else {
+            return;
+        };
+        if media == "none" {
+            return;
+        }
+        let Some(source) = size_of(media).filter(|(w, h)| *w > 0.0 && *h > 0.0) else {
+            return;
+        };
+        let next = reframe_crop(*old, source, frame);
+        if next != *old && !changed.contains(&n) {
+            changed.push(n);
+        }
+        *old = next;
+    };
+    let mut out = board.clone();
+    for (index, shot) in out.shots.iter_mut().enumerate() {
+        redo(&mut shot.crop, &shot.media, index + 1);
+        for alt in &mut shot.alts {
+            let media = alt.media.clone().unwrap_or_else(|| shot.media.clone());
+            if let Some(crop) = alt.crop.as_mut() {
+                redo(crop, &media, index + 1);
+            }
+        }
+    }
+    (!changed.is_empty()).then_some((out, changed))
+}
+
+/// kino gave the scene another shape after the board was approved and re-framed the board's
+/// crops: the approved copy takes the same new crops, so the approval stands and the change is
+/// logged as one revision line (board.mjs reframeApproved). Returns the line logged, or "" with
+/// no approval or nothing to re-frame.
+pub fn reframe_approved(
+    state: &mut AgentState,
+    frame: (f64, f64),
+    size_of: impl Fn(&str) -> Option<(f64, f64)>,
+    label: &str,
+    rev: u64,
+) -> String {
+    let Some(index) = active_approval(state) else {
+        return String::new();
+    };
+    let Ok(mut frozen) = serde_json::from_value::<FrozenBoard>(state.boards[index].clone()) else {
+        return String::new();
+    };
+    let Some((board, shots)) = reframe_board(&frozen.copy, frame, size_of) else {
+        return String::new();
+    };
+    frozen.copy = board;
+    let numbers: Vec<String> = shots.iter().map(usize::to_string).collect();
+    let word = if shots.len() == 1 { "shot" } else { "shots" };
+    let line = format!(
+        "revision: {} {word} ({}) re-framed to {label}: kino gave the scene that shape; each crop is the widest window around its old center",
+        shots.len(),
+        numbers.join(", ")
+    );
+    log_revisions(&mut frozen, vec![line.clone()], &now_iso(), rev);
+    if let Ok(updated) = serde_json::to_value(&frozen) {
+        state.boards[index] = updated;
+    }
+    line
+}
+
 /// Paginate storyboard shots cleanly for compact agent responses.
 pub fn board_pages(board: &Board, page: usize, per_page: usize) -> Value {
     let per_page = per_page.clamp(1, 30);

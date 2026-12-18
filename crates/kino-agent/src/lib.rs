@@ -6815,6 +6815,8 @@ done
                 let round = draft.stops.last_mut().expect("C2");
                 round["shown"] = json!(["S1", "S2", "S3"]);
                 round["askedAt"] = json!("2026-01-01T00:00:00Z");
+                round["shape"] =
+                    json!({ "scene": "16:9", "footage": "landscape", "size": [1280, 720] });
             })
             .await
             .expect("ask C2");
@@ -6822,7 +6824,7 @@ done
             .call(
                 ToolVerb::Notes,
                 json!({ "project": pid, "action": "answer", "id": "C2", "rev": rev,
-                    "words": "shots 2 and 3 drag, trim them 2 s", "read_as": "redo" }),
+                    "words": "shots 2 and 3 drag, trim them 2 s. Make it for my phone.", "read_as": "redo" }),
                 caller.clone(),
             )
             .await
@@ -6833,6 +6835,26 @@ done
             "{}",
             redo.text
         );
+        // The shape they named: kino gives the scene that shape itself, in one edit.
+        let reshaped = redo
+            .text
+            .lines()
+            .find(|line| line.starts_with("shape: they named portrait: kino made"))
+            .unwrap_or_else(|| panic!("{}", redo.text));
+        assert!(
+            reshaped.starts_with("shape: they named portrait: kino made s1 9:16 (720x1280), rev ")
+                && reshaped.ends_with(". Undo: history."),
+            "{reshaped}"
+        );
+        let scene = &svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .expect("read")
+            .expect("project")
+            .document
+            .scenes[0];
+        assert_eq!((scene.width, scene.height), (720.0, 1280.0));
         let state = svc.agent_state().read(&pid).await.expect("state");
         assert_eq!(state.stops[1]["named"], json!(["S2", "S3"]));
 

@@ -696,11 +696,13 @@ pub(crate) fn unknown_keys(input: &Value) -> Option<Refusal> {
 /// Checks a save ({fields?, log?, no_playback?}) against the brief as it is now (the original's
 /// briefChanges): every problem of the call is collected, so one resend fixes them all.
 /// `subject`: an edit of a subject in footage, so the style's idea and signature help name it.
+/// `origin` (state.origin) lets a treatment pick take D, the dropped one that names its word.
 pub fn brief_changes(
     current: &Value,
     input: &Value,
     recorded: &[String],
     subject: bool,
+    origin: Option<&Value>,
 ) -> Result<Changes, Refusal> {
     let fields = &input["fields"];
     let log = &input["log"];
@@ -835,7 +837,7 @@ pub fn brief_changes(
             .as_object()
             .map(|_| &current["treatments"]);
         let asks = crate::treatments::ask_texts(current);
-        let mut problem = crate::treatments::treatments_problem(sent_t, saved, &asks)
+        let mut problem = crate::treatments::treatments_problem(sent_t, saved, origin, &asks)
             .map(|message| Refusal::new("bad_input", message));
         if problem.is_none()
             && picking
@@ -1223,8 +1225,8 @@ pub fn apply_changes(
                 .iter()
                 .all(|(name, _)| name == "idea" || name == "about");
         // The treatments save raises the revision itself and stores a pick's idea and style.
-        let raised =
-            changes.treatments.is_some() && crate::brief::save_treatments(&mut brief, fields)?;
+        let raised = changes.treatments.is_some()
+            && crate::brief::save_treatments(&mut brief, fields, state.extra.get("origin"))?;
         if !raised {
             brief["rev"] = json!(rev + 1);
         }
@@ -2017,7 +2019,7 @@ mod tests {
     fn a_save_stores_lines_in_fields_and_raises_the_revision_once() {
         let mut state = AgentState::default();
         let input = json!({ "fields": { "ask": "Make a \"Night Bus\" edit for my phone", "message": { "text": "A night bus story", "by": "you", "quote": "Night Bus" }, "plays_on": { "text": "phone", "by": "you", "quote": "for my phone" }, "never": "none said" } });
-        let mut changes = brief_changes(&normalized(None), &input, &[], false).unwrap();
+        let mut changes = brief_changes(&normalized(None), &input, &[], false, None).unwrap();
         apply_changes(&mut state, &mut changes, &input["fields"], Some("cli")).unwrap();
         let brief = state.brief.as_ref().unwrap();
         assert_eq!(brief["rev"], 1);
@@ -2031,7 +2033,7 @@ mod tests {
         assert!(brief.get("message").is_none());
         // Sent again as saved: nothing changes, the revision stays.
         let current = state.brief.clone().unwrap();
-        let again = brief_changes(&current, &input, &[], false).unwrap();
+        let again = brief_changes(&current, &input, &[], false, None).unwrap();
         assert!(!again.raises_revision() && again.ask.is_empty());
         let mut text = saved_text(&state, &changes, "x", &Video { doc: None });
         text.truncate(text.find('\n').unwrap());
@@ -2041,11 +2043,11 @@ mod tests {
         );
         // Style and controls are checked as the original checks them, and stored cleaned.
         let bad = json!({ "fields": { "style": { "wants": ["zoomy"], "by": "guessed" }, "controls": { "board": "go" } } });
-        let refused = brief_changes(&current, &bad, &[], false).unwrap_err();
+        let refused = brief_changes(&current, &bad, &[], false, None).unwrap_err();
         assert_eq!(refused.code, "quote_needed");
         assert_eq!(refused.details["lines"]["style"], "bad_input");
         let good = json!({ "fields": { "style": { "wants": ["cut", "cut"], "by": "guessed" }, "controls": { "board": "go", "quote": "Night Bus" } } });
-        let mut changes = brief_changes(&current, &good, &[], false).unwrap();
+        let mut changes = brief_changes(&current, &good, &[], false, None).unwrap();
         apply_changes(&mut state, &mut changes, &good["fields"], Some("cli")).unwrap();
         let brief = state.brief.as_ref().unwrap();
         assert_eq!(brief["style"]["wants"], json!(["cut"]));
@@ -2063,7 +2065,7 @@ mod tests {
             &json!({ "rev": 1, "fields": { "ask": [{ "text": "Cut a skate edit. Keep it raw.", "at": "" }] } }),
         ));
         let input = json!({ "fields": { "message": { "text": "skate", "by": "you", "quote": "keep it clean" }, "vibe": "x" } });
-        let refused = brief_changes(&current, &input, &[], false).unwrap_err();
+        let refused = brief_changes(&current, &input, &[], false, None).unwrap_err();
         assert_eq!(refused.code, "quote_not_said");
         assert!(
             refused.message.starts_with(
@@ -2080,13 +2082,14 @@ mod tests {
         assert_eq!(refused.details["lines"]["vibe"], "bad_input");
         // A stop answer counts as their words; no message stored refuses every quote.
         let said = vec!["keep it clean please".to_string()];
-        assert!(brief_changes(&current, &json!({ "fields": { "message": { "text": "skate", "by": "you", "quote": "keep it clean" } } }), &said, false).is_ok());
+        assert!(brief_changes(&current, &json!({ "fields": { "message": { "text": "skate", "by": "you", "quote": "keep it clean" } } }), &said, false, None).is_ok());
         let bare = normalized(None);
         let none = brief_changes(
             &bare,
             &json!({ "fields": { "never": { "text": "no", "by": "you", "quote": "no" } } }),
             &[],
             false,
+            None,
         )
         .unwrap_err();
         assert!(none.message.contains("no message of theirs is stored"));

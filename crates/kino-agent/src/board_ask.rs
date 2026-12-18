@@ -1456,12 +1456,8 @@ pub(crate) fn shape_ask(
             json!({ "scene": scene, "footage": shape, "size": [round_half_up(width), round_half_up(height)], "followed": true }),
         ));
     }
-    // The footage example's shape at the scene's long edge (shape.js sizeLikeFootage).
-    let scale = width.max(height) / majority.example.0.max(majority.example.1);
-    let size = [
-        round_half_up(majority.example.0 * scale),
-        round_half_up(majority.example.1 * scale),
-    ];
+    let (w, h) = size_like_footage(video, majority.example);
+    let size = [w, h];
     Some((
         format!(
             "Shape: {scene} ({}x{}) is my guess; your footage is {shape} ({count} of {of}). Name a shape or a place to keep {scene}; any other reply makes it {shape} like the footage.",
@@ -1472,10 +1468,63 @@ pub(crate) fn shape_ask(
     ))
 }
 
+/// The footage example's shape at the scene's long edge (shape.js sizeLikeFootage): 1080x1920
+/// over 1920x1080 footage gives 1920x1080.
+pub(crate) fn size_like_footage(own: (f64, f64), example: (f64, f64)) -> (i64, i64) {
+    let scale = own.0.max(own.1) / example.0.max(example.1);
+    (
+        round_half_up(example.0 * scale),
+        round_half_up(example.1 * scale),
+    )
+}
+
+/// A frame of `shape` at the scene's long edge (shape.js sizeOfShape): portrait 9:16, landscape
+/// 16:9, square 1:1.
+pub(crate) fn size_of_shape(own: (f64, f64), shape: &str) -> (i64, i64) {
+    let long = own.0.max(own.1);
+    let short = round_half_up(long * 9.0 / 16.0);
+    let long = round_half_up(long);
+    match shape {
+        "portrait" => (short, long),
+        "landscape" => (long, short),
+        _ => (long, long),
+    }
+}
+
+/// The ops that give the scene `size` and re-frame each of its footage shots (shape.js followOps):
+/// [update_scene, frame_shot], or [update_scene] with no video layer. `scene_id` names the scene
+/// when the project has several; `ref_of` names a layer (the service's unique code, since two
+/// clips may share a name).
+pub(crate) fn follow_ops(
+    scene: &kino_schema::Scene,
+    size: (i64, i64),
+    scene_id: Option<&str>,
+    ref_of: impl Fn(&kino_schema::Layer) -> String,
+) -> Vec<Value> {
+    let layers: Vec<String> = scene
+        .layers
+        .iter()
+        .filter(|layer| {
+            layer.layer_type == LayerType::Video && kino_audio_plan::common::layer_enabled(layer)
+        })
+        .map(ref_of)
+        .collect();
+    let mut update =
+        json!({ "op": "update_scene", "properties": { "width": size.0, "height": size.1 } });
+    if let Some(id) = scene_id {
+        update["sceneId"] = json!(id);
+    }
+    let mut ops = vec![update];
+    if !layers.is_empty() {
+        ops.push(json!({ "op": "frame_shot", "layers": layers }));
+    }
+    ops
+}
+
 /// The size of each distinct video file the video places, from its library record; with no video
 /// layer placed yet, the project's own video files (service-stops.mjs footageSizesOf). A screen
 /// recording is shaped by the screen, so it is left out.
-fn footage_sizes(svc: &AgentService, doc: &Document) -> Vec<(f64, f64)> {
+pub(crate) fn footage_sizes(svc: &AgentService, doc: &Document) -> Vec<(f64, f64)> {
     let ids: HashSet<String> = doc
         .scenes
         .iter()
@@ -1579,7 +1628,7 @@ fn board_waiting(
         .or(offer_sound.then_some("not reported"));
     let changed = (!round["changed"].is_null()).then_some(&round["changed"]);
     let bans = guessed_bans(state.brief.as_ref());
-    let pick = crate::treatments::pick_lines(state.brief.as_ref());
+    let pick = crate::treatments::pick_lines(state.brief.as_ref(), state.extra.get("origin"));
     let shape = board_shape(state, facts, given).map_or(String::new(), |(line, _)| line);
     let crops = checked_line(state, rev, "cropLine");
     let ask = checked_line(state, rev, "askLine");

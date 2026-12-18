@@ -7,9 +7,9 @@
 //! Saved as brief.treatments = {list, dropped, shown:[indexes], picked:{label, index, by, quote?,
 //! why?}|null, rev, at}. Plain functions over JSON; no file is read or written here.
 //!
-//! The dropped treatment is a 4th pick (D) when the person's message names only it (the ask
-//! words). Not ported: the origin search's word for it (this app keeps no state.origin), and the
-//! sketch round's app branches (the app is never "seen").
+//! The dropped treatment is a 4th pick (D) when it names the origin search's word (state.origin)
+//! or the person's message names only it (the ask words); the ask's pick lines start with the
+//! origin line. Not ported: the sketch round's app branches (the app is never "seen").
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -84,11 +84,13 @@ fn length(text: &str) -> usize {
 }
 
 /// The problem with a treatments save, or None. `current` is the saved brief.treatments.
-/// `asks` (the person's message texts) let a pick take KNOWN_LABEL, the dropped treatment, when
-/// their message names only it (known_dropped).
+/// `origin` (state.origin) and `asks` (the person's message texts) let a pick take KNOWN_LABEL,
+/// the dropped treatment, when it names the origin word or only it names a word of their message
+/// (known_dropped).
 pub(crate) fn treatments_problem(
     value: &Value,
     current: Option<&Value>,
+    origin: Option<&Value>,
     asks: &[String],
 ) -> Option<String> {
     if let Some(sent) = value.as_object().filter(|v| v.contains_key("pick")) {
@@ -111,7 +113,7 @@ pub(crate) fn treatments_problem(
         let Some(current) = current.filter(|c| !c["list"].is_null()) else {
             return Some("Save the 5 treatments first, then the pick.".to_string());
         };
-        let known = known_dropped(current, asks).is_some();
+        let known = known_dropped(current, origin, asks).is_some();
         if !sent["pick"]
             .as_str()
             .is_some_and(|p| LABELS.contains(&p) || (known && p == KNOWN_LABEL))
@@ -482,11 +484,164 @@ fn names_word(entry: &Value, word: &str) -> bool {
         })
 }
 
-/// The word of the person's message that the dropped (most typical) treatment names and none of
-/// the 3 shown does (treatments.mjs knownDropped, from the ask: this app keeps no origin search),
+/// The origin line's limit in characters (treatments.mjs ORIGIN_LINE_MAX).
+const ORIGIN_LINE_MAX: usize = 200;
+
+/// Text from a search result as one plain line: no control characters or double quotes, spaces
+/// collapsed, cut at `limit` characters with "..." (treatments.mjs plainText).
+fn plain_text(text: &str, limit: usize) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|c| {
+            if c <= '\u{1f}' || matches!(c, '\u{7f}' | '"' | '\u{201c}' | '\u{201d}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let clean = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let units: Vec<u16> = clean.encode_utf16().collect();
+    if units.len() <= limit {
+        return clean;
+    }
+    let cut = String::from_utf16_lossy(&units[..limit.saturating_sub(3)]);
+    format!("{}...", cut.trim_end())
+}
+
+/// The origin word kino found most often in the searched titles (state.origin, kept by the origin
+/// search): (word, count, of, query), or None (no origin, skipped, no word) (treatments.mjs
+/// originWord). The first of equal counts wins.
+fn origin_word(origin: Option<&Value>) -> Option<(String, f64, f64, Option<String>)> {
+    let mut best: Option<&Value> = None;
+    for entry in origin?["words"].as_array()? {
+        let (Some(word), Some(count), Some(of)) = (
+            entry["word"].as_str(),
+            entry["count"].as_f64(),
+            entry["of"].as_f64(),
+        ) else {
+            continue;
+        };
+        if plain_text(word, 30).is_empty() || of <= 0.0 {
+            continue;
+        }
+        if best.is_none_or(|top| count > top["count"].as_f64().unwrap_or(0.0)) {
+            best = Some(entry);
+        }
+    }
+    let best = best?;
+    Some((
+        plain_text(best["word"].as_str()?, 30),
+        best["count"].as_f64()?,
+        best["of"].as_f64()?,
+        best["query"].as_str().map(str::to_string),
+    ))
+}
+
+/// JavaScript's String(number) for the counts of an origin line.
+fn number_text(value: f64) -> String {
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        format!("{}", value as i64)
+    } else {
+        value.to_string()
+    }
+}
+
+/// `origin: "tower" in 11 of 15 titles about "keeper"; top: <title> 5.0M 188 s`, at most 200
+/// characters (the top title cut to fit), or "" when kino found no origin word
+/// (treatments.mjs originLine).
+fn origin_line(origin: Option<&Value>) -> String {
+    let Some((word, count, of, query)) = origin_word(origin) else {
+        return String::new();
+    };
+    let origin = origin.unwrap_or(&Value::Null);
+    let query = plain_text(
+        query.as_deref().or(origin["query"].as_str()).unwrap_or(""),
+        40,
+    );
+    let about = if query.is_empty() {
+        String::new()
+    } else {
+        format!(" about \"{query}\"")
+    };
+    let head = format!(
+        "origin: \"{word}\" in {} of {} titles{about}",
+        number_text(count),
+        number_text(of)
+    );
+    let top = origin["top"].as_array().and_then(|top| {
+        top.iter().find(|entry| {
+            entry["title"]
+                .as_str()
+                .is_some_and(|title| !plain_text(title, 10).is_empty())
+        })
+    });
+    let Some(top) = top else {
+        return head;
+    };
+    let views = top["views"].as_f64().filter(|v| v.is_finite() && *v > 0.0);
+    let seconds = top["seconds"]
+        .as_f64()
+        .filter(|s| s.is_finite() && *s > 0.0);
+    let views = views.map(|v| {
+        if v >= 1e6 {
+            format!("{:.1}M", crate::board::to_fixed1(v / 1e6))
+        } else if v >= 1e3 {
+            format!("{}K", (v / 1e3 + 0.5).floor())
+        } else {
+            format!("{}", (v + 0.5).floor())
+        }
+    });
+    let seconds = seconds.map(|s| format!("{} s", (s + 0.5).floor()));
+    let numbers = [views, seconds]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let used = length(&head)
+        + "; top: ".len()
+        + if numbers.is_empty() {
+            0
+        } else {
+            length(&numbers) + 1
+        };
+    let room = ORIGIN_LINE_MAX as i64 - used as i64;
+    if room < 12 {
+        return head;
+    }
+    let title = plain_text(top["title"].as_str().unwrap_or(""), room as usize);
+    let numbers = if numbers.is_empty() {
+        numbers
+    } else {
+        format!(" {numbers}")
+    };
+    format!("{head}; top: {title}{numbers}")
+}
+
+/// Where the dropped treatment's word came from (knownDropped's `from`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KnownFrom {
+    /// kino's origin search found the ask is known for it (state.origin).
+    Origin,
+    /// Only the dropped one names it of the person's own message.
+    Ask,
+}
+
+/// The word that makes the dropped (most typical) treatment a 4th pick (treatments.mjs
+/// knownDropped): the origin search's word (state.origin) when the dropped one names it, else
+/// the first word of the person's message (`asks`) that it names and none of the 3 shown does;
 /// or None.
-pub(crate) fn known_dropped(treatments: &Value, asks: &[String]) -> Option<String> {
+pub(crate) fn known_dropped(
+    treatments: &Value,
+    origin: Option<&Value>,
+    asks: &[String],
+) -> Option<(String, KnownFrom)> {
     let entry = treatments["list"].get(treatments["dropped"].as_u64()? as usize)?;
+    if let Some((word, ..)) = origin_word(origin)
+        && names_word(entry, &word)
+    {
+        return Some((word, KnownFrom::Origin));
+    }
     let shown: Vec<&Value> = treatments["shown"]
         .as_array()
         .map(|shown| {
@@ -507,7 +662,7 @@ pub(crate) fn known_dropped(treatments: &Value, asks: &[String]) -> Option<Strin
                     .iter()
                     .any(|key| shown.iter().any(|other| names_word(other, key)))
             {
-                return Some(word);
+                return Some((word, KnownFrom::Ask));
             }
         }
     }
@@ -570,10 +725,11 @@ fn entry_line(entry: &Value, label: &str) -> String {
     )
 }
 
-/// The lines a stop's ask adds while the person has not picked (treatments.mjs pickLines): the 3
-/// shown treatments and the dropped one when their message names only it. None when they said
-/// "just start" (the agent picks) or one is picked.
-pub(crate) fn pick_lines(brief: Option<&Value>) -> Vec<String> {
+/// The lines a stop's ask adds while the person has not picked (treatments.mjs pickLines): the
+/// origin line when kino's origin search found a word (`origin`, state.origin), the 3 shown
+/// treatments, and the dropped one when it names the origin word or only it names a word of
+/// their message. None when they said "just start" (the agent picks) or one is picked.
+pub(crate) fn pick_lines(brief: Option<&Value>, origin: Option<&Value>) -> Vec<String> {
     let Some(brief) = brief else {
         return Vec::new();
     };
@@ -588,6 +744,10 @@ pub(crate) fn pick_lines(brief: Option<&Value>) -> Vec<String> {
         return Vec::new();
     }
     let mut lines = vec!["Pick a direction (or say your own):".to_string()];
+    let origin_said = origin_line(origin);
+    if !origin_said.is_empty() {
+        lines.push(origin_said);
+    }
     if let Some(shown) = treatments["shown"].as_array() {
         for (position, index) in shown.iter().enumerate() {
             let entry = index
@@ -600,10 +760,14 @@ pub(crate) fn pick_lines(brief: Option<&Value>) -> Vec<String> {
             ));
         }
     }
-    if let Some(word) = known_dropped(treatments, &ask_texts(brief)) {
+    if let Some((word, from)) = known_dropped(treatments, origin, &ask_texts(brief)) {
         let dropped = treatments["dropped"].as_u64().unwrap_or(0) as usize;
+        let why = match from {
+            KnownFrom::Origin => format!("it is what this ask is known for (\"{word}\")"),
+            KnownFrom::Ask => format!("only it has \"{word}\" from their message"),
+        };
         lines.push(format!(
-            "{} \u{b7} dropped as the most typical; only it has \"{word}\" from their message",
+            "{} \u{b7} dropped as the most typical; {why}",
             entry_line(&treatments["list"][dropped], KNOWN_LABEL)
         ));
     }
@@ -721,7 +885,7 @@ mod tests {
 
     #[test]
     fn a_list_of_5_drops_the_most_typical_and_shows_3_that_differ() {
-        assert!(treatments_problem(&five(), None, &[]).is_none());
+        assert!(treatments_problem(&five(), None, None, &[]).is_none());
         let saved = clean_treatments(&five(), None);
         assert_eq!(saved["dropped"], 0);
         // The 2 dogs share who, type and move: the more typical one gives way to the crew's fall.
@@ -732,7 +896,7 @@ mod tests {
         bad[2]["who"] = json!("a crew");
         bad[3]["p"] = json!(2);
         assert_eq!(
-            treatments_problem(&bad, None, &[]).unwrap(),
+            treatments_problem(&bad, None, None, &[]).unwrap(),
             "treatments[3].p is a number 0 to 1 (it is 2): how typical this story is. treatments: 4 of 5 share who \"the crew\"; give at least 3 different whos (now 2). (2 problems) Resend all 5 with these fixed."
         );
     }
@@ -741,17 +905,17 @@ mod tests {
     fn a_pick_needs_the_list_and_a_why_without_their_words() {
         let pick = json!({ "pick": "B" });
         assert_eq!(
-            treatments_problem(&pick, None, &[]).unwrap(),
+            treatments_problem(&pick, None, None, &[]).unwrap(),
             "Save the 5 treatments first, then the pick."
         );
         let saved = clean_treatments(&five(), None);
         assert!(
-            treatments_problem(&pick, Some(&saved), &[])
+            treatments_problem(&pick, Some(&saved), None, &[])
                 .unwrap()
                 .starts_with("why is 1 to 80")
         );
         let theirs = json!({ "pick": "B", "quote": "the second one" });
-        assert!(treatments_problem(&theirs, Some(&saved), &[]).is_none());
+        assert!(treatments_problem(&theirs, Some(&saved), None, &[]).is_none());
         let picked = clean_treatments(&theirs, Some(&saved));
         assert_eq!(
             picked["picked"],
@@ -766,7 +930,7 @@ mod tests {
         let saved = clean_treatments(&five(), None);
         let mut brief =
             json!({ "treatments": saved, "fields": { "ask": [{ "text": "the skates" }] } });
-        let lines = pick_lines(Some(&brief));
+        let lines = pick_lines(Some(&brief), None);
         assert_eq!(lines[0], "Pick a direction (or say your own):");
         assert_eq!(
             lines[1],
@@ -778,14 +942,32 @@ mod tests {
         );
         let asks = ask_texts(&brief);
         let d = json!({ "pick": "D", "quote": "the skating one" });
-        assert!(treatments_problem(&d, Some(&saved), &asks).is_none());
+        assert!(treatments_problem(&d, Some(&saved), None, &asks).is_none());
         assert_eq!(clean_treatments(&d, Some(&saved))["picked"]["index"], 0);
         assert!(
-            treatments_problem(&d, Some(&saved), &[])
+            treatments_problem(&d, Some(&saved), None, &[])
                 .unwrap()
                 .starts_with("pick is A, B, C: the letter")
         );
+        // The origin search's word, when the dropped one names it, comes first (and needs no ask);
+        // its line opens the pick lines.
+        let origin = json!({ "query": "skate crew", "words": [
+            { "word": "fall", "count": 3, "of": 9 },
+            { "word": "dawn", "count": 5, "of": 9 },
+            { "word": "night", "count": 5, "of": 9 }
+        ], "top": [{ "title": "Dawn \"patrol\" skate", "views": 1_250_000, "seconds": 187.6 }] });
+        let lines = pick_lines(Some(&brief), Some(&origin));
+        assert_eq!(
+            lines[1],
+            "origin: \"dawn\" in 5 of 9 titles about \"skate crew\"; top: Dawn patrol skate 1.3M 188 s"
+        );
+        assert!(
+            lines[5].ends_with(
+                "dropped as the most typical; it is what this ask is known for (\"dawn\")"
+            )
+        );
+        assert!(treatments_problem(&d, Some(&saved), Some(&origin), &[]).is_none());
         brief["noPlayback"] = json!({ "reason": "Just start" });
-        assert!(pick_lines(Some(&brief)).is_empty());
+        assert!(pick_lines(Some(&brief), None).is_empty());
     }
 }

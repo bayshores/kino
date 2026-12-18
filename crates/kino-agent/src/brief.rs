@@ -180,7 +180,13 @@ pub fn apply_brief_patch(
     let current = crate::brief_save::normalized(state.brief.as_ref());
     let said = crate::brief_save::said_elsewhere(state);
     let subject = doc.is_some_and(|doc| crate::order::is_subject_edit(state, doc));
-    let mut changes = crate::brief_save::brief_changes(&current, input, &said, subject)?;
+    let mut changes = crate::brief_save::brief_changes(
+        &current,
+        input,
+        &said,
+        subject,
+        state.extra.get("origin"),
+    )?;
     crate::brief_save::apply_changes(state, &mut changes, &input["fields"], client).map_err(
         |error| Refusal {
             code: "bad_input".into(),
@@ -197,14 +203,18 @@ pub fn apply_brief_patch(
 /// idea line, and the style spec's idea and type (a new list drops the type the old pick saved).
 /// A change raises the brief's revision; treatments sent again as saved change nothing. Returns
 /// whether it changed. `fields` is the whole call's fields (for the idea and style it sends).
-pub fn save_treatments(brief: &mut Value, fields: &Value) -> Result<bool, AgentError> {
+pub fn save_treatments(
+    brief: &mut Value,
+    fields: &Value,
+    origin: Option<&Value>,
+) -> Result<bool, AgentError> {
     use crate::treatments::{clean_treatments, picked_idea, picked_type, treatments_problem};
     let Some(sent) = fields.get("treatments").filter(|t| !t.is_null()) else {
         return Ok(false);
     };
     let current = brief.get("treatments").filter(|t| !t.is_null()).cloned();
     let asks = crate::treatments::ask_texts(brief);
-    if let Some(problem) = treatments_problem(sent, current.as_ref(), &asks) {
+    if let Some(problem) = treatments_problem(sent, current.as_ref(), origin, &asks) {
         return Err(AgentError::InvalidInput(problem));
     }
     let picking = sent.get("pick").is_some();

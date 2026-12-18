@@ -781,7 +781,7 @@ pub(crate) struct Swap {
 /// The swap calls for what the video plays (publish-options.mjs swapCalls). `layer_of` names the
 /// first layer playing a source; `music` is the library's nearest tracks by `tempo`. A song is
 /// swapped for the nearest track (imported by its id, then set as the layer's src), and a long
-/// official clip is trimmed.
+/// official clip is trimmed or replaced by a shot of another scanned video.
 pub(crate) fn swap_calls(
     facts: &Sources,
     layer_of: impl Fn(&str) -> Option<String>,
@@ -845,12 +845,16 @@ pub(crate) fn swap_calls(
         let layer = serde_json::to_string(&layer).unwrap_or_default();
         swaps.push(Swap {
             label: format!(
-                "clip \"{}\" plays {} s: trim it to {shorter} s",
+                "clip \"{}\" plays {} s: trim it to {shorter} s, or replace it with a shot of another scanned video",
                 clip.title, clip.seconds
             ),
-            calls: vec![format!(
-                "edit {{\"ops\":[{{\"op\":\"update_layer\",\"layer\":{layer},\"properties\":{{\"mediaDuration\":{shorter}}}}}]}}"
-            )],
+            // The replacement: the found shots of every scanned video (footage_shots scan_all).
+            calls: vec![
+                format!(
+                    "edit {{\"ops\":[{{\"op\":\"update_layer\",\"layer\":{layer},\"properties\":{{\"mediaDuration\":{shorter}}}}}]}}"
+                ),
+                "library {\"topic\":\"footage\",\"scan\":\"all\"}".to_string(),
+            ],
             more: Vec::new(),
         });
     }
@@ -1228,8 +1232,9 @@ Swaps kino can make (none is applied until you send it; say so to the person fir
   project {\"action\":\"import\",\"file\":\"music:newer-wave\"}
   edit {\"ops\":[{\"op\":\"update_layer\",\"layer\":\"Song\",\"properties\":{\"src\":\"<src of the imported track>\"}}]}
   other fits: music:upbeat \"Upbeat\" 130 bpm medium
-- clip \"Trailer\" plays 25 s: trim it to 10 s
-  edit {\"ops\":[{\"op\":\"update_layer\",\"layer\":\"Trailer clip\",\"properties\":{\"mediaDuration\":10}}]}"
+- clip \"Trailer\" plays 25 s: trim it to 10 s, or replace it with a shot of another scanned video
+  edit {\"ops\":[{\"op\":\"update_layer\",\"layer\":\"Trailer clip\",\"properties\":{\"mediaDuration\":10}}]}
+  library {\"topic\":\"footage\",\"scan\":\"all\"}"
         );
         let (named, platforms) = platforms_for("");
         assert_eq!(

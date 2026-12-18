@@ -1615,7 +1615,7 @@ mod tests {
             entry("e", "rain", 0.3)
         ]);
         let brief = state.brief.as_mut().unwrap();
-        crate::brief::save_treatments(brief, &json!({ "treatments": five })).unwrap();
+        crate::brief::save_treatments(brief, &json!({ "treatments": five }), None).unwrap();
         assert_eq!(brief["rev"], 2);
         assert_eq!(
             order_steps(&state, &doc, false)[0].step,
@@ -1629,7 +1629,7 @@ mod tests {
             "pick a treatment, with why"
         );
         let pick = json!({ "treatments": { "pick": "A", "why": "everyone rode that bus" } });
-        crate::brief::save_treatments(state.brief.as_mut().unwrap(), &pick).unwrap();
+        crate::brief::save_treatments(state.brief.as_mut().unwrap(), &pick, None).unwrap();
         let brief = state.brief.as_ref().unwrap();
         assert_eq!(brief["fields"]["idea"]["text"], "d");
         assert_eq!(brief["style"]["type"], "the city serif");

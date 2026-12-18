@@ -16,8 +16,10 @@
 //! built video with no stop left open ends with the final gates line (final_gates.rs).
 //!
 //! A board round that put the footage's shape to the person saves their answer as the brief's
-//! plays_on line (save_shape, the original's saveShape). Not ported: the scene kino then reshapes
-//! itself (followShape, setting shapeFollowed, and reframeBoardTo).
+//! plays_on line (save_shape, the original's saveShape); kino then gives the scene that shape
+//! itself, update_scene plus frame_shot as one edit, and re-frames a saved board's crops, an
+//! approved board keeping its approval (follow_shape and reframe_board_to, the original's
+//! followShape and reframeBoardTo).
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use kino_store::{AgentState, ApprovalAnswer, ApprovalRecord, StoreError};
@@ -114,12 +116,43 @@ pub(crate) async fn notes_answer(
         Ok(answered) => answered,
         Err(refused) => return Ok(crate::notes::refusal_response(refused)),
     };
+    // The person's answer settled the shape: kino gives the scene that shape itself, in one
+    // revision (after the answer is saved, since the edit saves through it), then says what is left.
+    let mut reshaped = false;
+    if let Some(named) = answered.shape_follow.take() {
+        let line = match Box::pin(follow_shape(svc, project_id, named, caller)).await {
+            Ok(line) => line,
+            Err(error) => {
+                let first: String = error
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(160)
+                    .collect();
+                format!(
+                    "shape: kino could not change the scene ({first}); next: the check's shape_guess fix."
+                )
+            }
+        };
+        if !line.is_empty() {
+            answered.text = format!("{}\n{line}", answered.text);
+            reshaped = true;
+        }
+    }
     // The last stop answered on a built video: every gate left before the final render, at once.
-    if let Some(state) = after {
+    if let Some(mut state) = after {
+        // After a reshape the gates read the project and the state as they are now.
+        let now = if reshaped {
+            state = svc.agent_state().read(project_id).await?;
+            svc.store().get_project_readonly(project_id).await?
+        } else {
+            None
+        };
         let gates = crate::final_gates::final_gates_line(
             svc,
             project_id,
-            entry.as_ref(),
+            now.as_ref().or(entry.as_ref()),
             &state,
             &settings,
         );
@@ -158,6 +191,8 @@ pub(crate) struct Answered {
     pub(crate) next_call: Option<Value>,
     /// The stop round answered (none for "your call").
     stop: Option<String>,
+    /// The shape the service gives the scene after the answer (save_shape), not sent to the agent.
+    shape_follow: Follow,
 }
 
 /// An approval (Q1) the person answered in the chat counts as their answer on the dashboard: an
@@ -311,6 +346,7 @@ pub(crate) fn your_call_answer(
                 json!({ "tool": "notes", "input": crate::treatments::own_pick_input() }),
             ),
             stop: None,
+            shape_follow: None,
         });
     }
     if asked == "board" && !open.is_empty() {
@@ -340,6 +376,7 @@ pub(crate) fn your_call_answer(
                 json!({ "tool": "library", "input": { "topic": "op", "name": "board" } }),
             ),
             stop: None,
+            shape_follow: None,
         });
     }
     let which = if asked == "board" {
@@ -449,15 +486,15 @@ fn sentences(words: &str) -> Vec<&str> {
 /// The person's answer to a stop's shape question, saved as the brief's plays_on line (the
 /// original's saveShape): their words name a shape, and the line holds the sentence that names
 /// it; else they left it to kino, which follows the footage. A line already saved this way changes
-/// nothing, and a brief they confirmed stays confirmed. Returns the answer's shape line.
-/// Not ported: the original then gives the scene that shape itself (followShape and the board
-/// crops it re-frames); here the check's shape_guess fix does it.
+/// nothing, and a brief they confirmed stays confirmed. Returns the answer's shape line and the
+/// shape the service then gives the scene (follow_shape): the named one, `Some(None)` for the
+/// footage's, or None when the scene already follows the footage.
 fn save_shape(
     state: &mut AgentState,
     shape: &Value,
     words: &str,
     client: Option<&str>,
-) -> Result<String, Refusal> {
+) -> Result<(String, Follow), Refusal> {
     use crate::brief_save::named_shape_reply;
     let named = named_shape_reply(words);
     let footage = shape["footage"].as_str().unwrap_or("");
@@ -503,15 +540,203 @@ fn save_shape(
         .brief
         .as_ref()
         .map_or(0, |brief| brief["rev"].as_u64().unwrap_or(0));
+    // A reply with no shape word never leaves the frame a guess for the agent to fix.
     Ok(match named {
-        Some(named) => format!("shape: they named {named}; saved as plays_on (brief r{rev})"),
-        None if shape["followed"] == true => format!(
-            "shape: no shape named: it stays {footage} like the footage; saved as plays_on (brief r{rev})"
+        Some(named) => (
+            format!("shape: they named {named}; saved as plays_on (brief r{rev})"),
+            Some(Some(named)),
         ),
-        None => format!(
-            "shape: no shape named: saved as plays_on (brief r{rev}); kino follows the footage ({footage}): run the check's shape_guess fix."
+        None if shape["followed"] == true => (
+            format!(
+                "shape: no shape named: it stays {footage} like the footage; saved as plays_on (brief r{rev})"
+            ),
+            None,
+        ),
+        None => (
+            format!("shape: no shape named: kino follows the footage ({footage})"),
+            Some(None),
         ),
     })
+}
+
+/// The shape the scene takes after a shape answer: the named one, `Some(None)` for the footage's.
+type Follow = Option<Option<&'static str>>;
+
+/// The scene takes `named` (a shape the person named) or, with None, the shape most of its
+/// footage has, plus frame_shot on every footage layer, as one edit (service-stops.mjs
+/// followShape). Returns the receipt line, or "" when the scene already has that shape; Err holds
+/// why the edit failed.
+async fn follow_shape(
+    svc: &AgentService,
+    project_id: &str,
+    named: Option<&str>,
+    caller: &CallerContext,
+) -> Result<String, String> {
+    use crate::board_ask::{
+        aspect_label, follow_ops, majority_shape, size_like_footage, size_of_shape,
+    };
+    use kino_blocks::footage_plan::layout::shape_of;
+    let fail = |error: AgentError| error.to_string();
+    let Some(entry) = svc
+        .store()
+        .get_project_readonly(project_id)
+        .await
+        .map_err(|error| fail(error.into()))?
+    else {
+        return Ok(String::new());
+    };
+    let doc = entry.document.as_ref();
+    let Some(scene) = crate::check_facts::video_scene(doc) else {
+        return Ok(String::new());
+    };
+    let footage = majority_shape(&crate::board_ask::footage_sizes(svc, doc));
+    let Some(target) = named.or(footage.as_ref().map(|found| found.shape)) else {
+        return Ok(String::new());
+    };
+    if shape_of(scene.width, scene.height) == target {
+        return Ok(String::new());
+    }
+    let state = svc
+        .agent_state()
+        .read(project_id)
+        .await
+        .map_err(|error| fail(error.into()))?;
+    // Back to the shape kino moved away from at the import: its own size again.
+    let before = state.extra.get("shapeFollowed").and_then(|followed| {
+        let from = followed["from"].as_array()?;
+        Some((from.first()?.as_f64()?, from.get(1)?.as_f64()?))
+    });
+    let own = (scene.width, scene.height);
+    let size = match (named, &footage) {
+        (None, Some(found)) => size_like_footage(own, found.example),
+        (Some(named), Some(found)) if named == found.shape => size_like_footage(own, found.example),
+        (Some(named), _) => match before {
+            Some(from) if shape_of(from.0, from.1) == named => (from.0 as i64, from.1 as i64),
+            _ => size_of_shape(own, named),
+        },
+        (None, None) => return Ok(String::new()),
+    };
+    let codes = crate::refs::assign_codes(&state.codes, doc, &Default::default());
+    let name = crate::refs::ref_name(&scene.id, &codes);
+    let scene_ref = (doc.scenes.len() > 1).then_some(name.as_str());
+    // Layers by code: two clips may share a name, and frame_shot must reach each one.
+    let ops = follow_ops(scene, size, scene_ref, |layer| {
+        crate::refs::ref_name(&layer.id, &codes)
+    });
+    let shots = ops
+        .get(1)
+        .and_then(|op| op["layers"].as_array())
+        .map_or(0, Vec::len);
+    let receipt = Box::pin(crate::edit::handle_edit(
+        svc,
+        &json!({ "project": project_id, "ops": ops }),
+        caller,
+    ))
+    .await
+    .map_err(fail)?;
+    if !receipt.ok {
+        return Err(receipt.text);
+    }
+    let rev = receipt.data["rev"]
+        .as_u64()
+        .map_or_else(|| "?".to_string(), |rev| rev.to_string());
+    let (width, height) = size;
+    let label = aspect_label(width as f64, height as f64);
+    let like = if named.is_some() {
+        ""
+    } else {
+        " like the footage"
+    };
+    let what = format!("{name} {label} ({width}x{height}){like}");
+    let who = match named {
+        Some(named) => format!("they named {named}: kino made"),
+        None => "no shape named: kino made".to_string(),
+    };
+    let framed = if shots > 0 {
+        format!(
+            " and re-framed {shots} shot{} (frame_shot)",
+            if shots == 1 { "" } else { "s" }
+        )
+    } else {
+        String::new()
+    };
+    // A board saved before: its crops take the new shape too.
+    let board = reframe_board_to(svc, project_id, (width as f64, height as f64))
+        .await
+        .unwrap_or_default();
+    let board = if board.is_empty() {
+        board
+    } else {
+        format!("\n{board}")
+    };
+    Ok(format!(
+        "shape: {who} {what}{framed}, rev {rev}. Undo: history.{board}"
+    ))
+}
+
+/// After kino gave the scene `size` (follow_shape): each board crop becomes the widest window of
+/// the new shape around its old center, kept inside its file (board::reframe_board), in one save.
+/// An approved board keeps its approval: its copy takes the same crops and the change is logged
+/// as one revision line (board::reframe_approved). Returns the answer's line, or ""
+/// (service-stops.mjs reframeBoardTo).
+async fn reframe_board_to(
+    svc: &AgentService,
+    project_id: &str,
+    frame: (f64, f64),
+) -> Result<String, AgentError> {
+    let Some(entry) = svc.store().get_project(project_id).await? else {
+        return Ok(String::new());
+    };
+    let Some(board) = entry
+        .document
+        .board
+        .as_ref()
+        .filter(|b| !b.shots.is_empty())
+    else {
+        return Ok(String::new());
+    };
+    let records = svc.media().read_all_records().unwrap_or_default();
+    let size_of = |src: &str| {
+        let id = kino_store::parse_media_source(src)?.id;
+        let record = records.iter().find(|record| record.id == id)?;
+        let number = |key: &str| record.extra.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+        let (width, height) = (number("width"), number("height"));
+        (width > 0.0 && height > 0.0).then_some((width, height))
+    };
+    let Some((mut done, shots)) = crate::board::reframe_board(board, frame, size_of) else {
+        return Ok(String::new());
+    };
+    let board_rev = board.rev + 1;
+    done.rev = board_rev;
+    let mut after = entry.document.clone();
+    after.board = Some(done);
+    let saved = svc
+        .store()
+        .update_project(project_id, after, entry.revision, Default::default())
+        .await?;
+    let label = crate::board_ask::aspect_label(frame.0, frame.1);
+    let rev = saved.entry.revision;
+    let (before, now) = (&entry.document, &saved.entry.document);
+    let logged = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let line = crate::board::reframe_approved(state, frame, size_of, &label, rev);
+            crate::board::settle_board(state, before, now, rev);
+            line
+        })
+        .await?;
+    let numbers: Vec<String> = shots.iter().map(usize::to_string).collect();
+    let stands = if logged.is_empty() {
+        ""
+    } else {
+        "; the approval stands, logged as a revision"
+    };
+    Ok(format!(
+        "board: {} {} ({}) re-framed to {label}, each the widest window around its old crop's center (board r{board_rev}, rev {rev}){stands}. look {{mode:\"board\"}} shows it.",
+        shots.len(),
+        if shots.len() == 1 { "shot" } else { "shots" },
+        numbers.join(", ")
+    ))
 }
 
 fn answer_step(
@@ -786,10 +1011,10 @@ fn answer_step(
         }));
     }
     // The ask also put the footage's shape to the person: their answer is the plays_on line.
-    let shape_said = if round["shape"].is_object() {
+    let (shape_said, shape_follow) = if round["shape"].is_object() {
         save_shape(state, &round["shape"], words.trim(), client)?
     } else {
-        String::new()
+        (String::new(), None)
     };
     let (count, _, _, _) = reply_count(state);
     let limit = crate::brief::REPLY_LIMIT;
@@ -857,6 +1082,7 @@ fn answer_step(
         data,
         next_call,
         stop: Some(id),
+        shape_follow,
     })
 }
 
@@ -881,7 +1107,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             line,
-            "shape: they named portrait; saved as plays_on (brief r3)"
+            (
+                "shape: they named portrait; saved as plays_on (brief r3)".to_string(),
+                Some(Some("portrait"))
+            )
         );
         let brief = state.brief.as_ref().unwrap();
         assert_eq!(
@@ -904,10 +1133,106 @@ mod tests {
         let line = save_shape(&mut state, &followed, "love the story", None).unwrap();
         assert_eq!(
             line,
-            "shape: no shape named: it stays landscape like the footage; saved as plays_on (brief r4)"
+            (
+                "shape: no shape named: it stays landscape like the footage; saved as plays_on (brief r4)".to_string(),
+                None
+            )
         );
         let plays = &state.brief.as_ref().unwrap()["fields"]["plays_on"];
         assert_eq!(plays["text"], "landscape, like the footage");
         assert_eq!(plays["named"], false);
+        // Not followed yet: kino gives the scene the footage's shape itself.
+        let (line, follow) = save_shape(&mut state, &shape, "your call", None).unwrap();
+        assert_eq!(
+            (line.as_str(), follow),
+            (
+                "shape: no shape named: kino follows the footage (landscape)",
+                Some(None)
+            )
+        );
+
+        // The reshape's sizes and ops (shape.js sizeOfShape, sizeLikeFootage and followOps).
+        use crate::board_ask::{follow_ops, size_like_footage, size_of_shape};
+        assert_eq!(size_of_shape((1280.0, 720.0), "portrait"), (720, 1280));
+        assert_eq!(size_of_shape((1080.0, 1920.0), "square"), (1920, 1920));
+        assert_eq!(
+            size_like_footage((1080.0, 1920.0), (1280.0, 720.0)),
+            (1920, 1080)
+        );
+        let mut scene = kino_schema::create_document().scenes.remove(0);
+        let mut clip = kino_schema::create_layer(kino_schema::LayerType::Video);
+        clip.id = "clip-a".to_string();
+        scene.layers.push(clip);
+        assert_eq!(
+            follow_ops(&scene, (720, 1280), Some("s2"), |layer| layer.id.clone()),
+            vec![
+                json!({ "op": "update_scene", "sceneId": "s2", "properties": { "width": 720, "height": 1280 } }),
+                json!({ "op": "frame_shot", "layers": ["clip-a"] }),
+            ]
+        );
+
+        // A board re-framed to 9:16: each boxed crop becomes the widest window around its old
+        // center inside its file (board.js reframeCrop); an approved copy takes the same crops,
+        // logged as one revision line (board.mjs reframeApproved).
+        assert_eq!(
+            crate::board::reframe_crop(
+                [0.0, 0.0, 100.0, 100.0],
+                (1920.0, 1080.0),
+                (1080.0, 1920.0)
+            ),
+            [34.2, 0.0, 31.6, 100.0]
+        );
+        assert_eq!(
+            crate::board::reframe_crop(
+                [80.0, 10.0, 20.0, 20.0],
+                (1920.0, 1080.0),
+                (1080.0, 1920.0)
+            ),
+            [68.4, 0.0, 31.6, 100.0]
+        );
+        let shot: kino_schema::BoardShot = serde_json::from_value(json!({
+            "id": "S1", "cue": 0, "dur": 2, "pacing": "beat_cut", "media": "/api/media/clip-a",
+            "in": 0, "crop": [0, 0, 100, 100], "subject": "none", "follow": "steady",
+            "text": "none", "sound": "none", "why": "the hook",
+            "alts": [{ "crop": "whole", "why": "wide" }]
+        }))
+        .unwrap();
+        let mut whole = shot.clone();
+        whole.crop = kino_schema::BoardCrop::Keyword("whole".to_string());
+        let board = kino_schema::Board {
+            rev: 2,
+            music: "none".to_string(),
+            calls: Vec::new(),
+            open: Vec::new(),
+            shots: vec![whole, shot],
+            extra: Default::default(),
+        };
+        let size_of = |src: &str| (src == "/api/media/clip-a").then_some((1920.0, 1080.0));
+        let (framed, shots) =
+            crate::board::reframe_board(&board, (1080.0, 1920.0), size_of).unwrap();
+        assert_eq!(shots, vec![2]);
+        assert_eq!(
+            framed.shots[1].crop,
+            kino_schema::BoardCrop::Box([34.2, 0.0, 31.6, 100.0])
+        );
+        assert!(crate::board::reframe_board(&framed, (1080.0, 1920.0), size_of).is_none());
+        let mut approved = AgentState::default();
+        approved.stops.push(
+            json!({ "id": "C1", "kind": "board", "status": "approved", "readAs": "approve" }),
+        );
+        approved.boards.push(
+            json!({ "stop": "C1", "at": "2026-01-01T00:00:00Z", "by": "chat", "copy": board }),
+        );
+        let line =
+            crate::board::reframe_approved(&mut approved, (1080.0, 1920.0), size_of, "9:16", 7);
+        assert_eq!(
+            line,
+            "revision: 1 shot (2) re-framed to 9:16: kino gave the scene that shape; each crop is the widest window around its old center"
+        );
+        assert_eq!(
+            approved.boards[0]["copy"]["shots"][1]["crop"],
+            json!([34.2, 0.0, 31.6, 100.0])
+        );
+        assert_eq!(approved.boards[0]["revisions"][0]["rev"], 7);
     }
 }
