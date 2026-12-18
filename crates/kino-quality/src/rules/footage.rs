@@ -579,7 +579,7 @@ pub fn check_burned_in_mark(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
         }
         for mark in &bt.marks {
             let run_list = runs(view.times.len(), |i| {
-                if item.samples.opacity[i] < 0.4 {
+                if item.samples.opacity[i] < 0.4 || covered_at(view, item, i) {
                     return false;
                 }
                 let b = box_at(item, i);
@@ -639,7 +639,7 @@ pub fn check_burned_subtitles(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<F
         };
         for span in &bt.subtitle_ranges {
             let run_list = runs(view.times.len(), |i| {
-                if item.samples.opacity[i] < 0.4 {
+                if item.samples.opacity[i] < 0.4 || covered_at(view, item, i) {
                     return false;
                 }
                 let mt = media_sound_time(layer, view.times[i]);
@@ -693,8 +693,31 @@ pub fn check_burned_text(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
         if bt.subtitle_ranges.is_empty() && bt.marks.is_empty() {
             continue;
         }
+        let layer = view.layer_of(&item.id);
         let run_list = runs(view.times.len(), |i| {
-            item.samples.opacity[i] >= 0.4 && texts.iter().any(|tx| tx.samples.opacity[i] >= 0.4)
+            if item.samples.opacity[i] < 0.4
+                || covered_at(view, item, i)
+                || !texts.iter().any(|tx| tx.samples.opacity[i] >= 0.4)
+            {
+                return false;
+            }
+            let b = box_at(item, i);
+            let mark_shown = bt.marks.iter().any(|mark| {
+                let mr = Rect::new(
+                    b.x0 + mark[0] * b.width(),
+                    b.y0 + mark[1] * b.height(),
+                    b.x0 + (mark[0] + mark[2]) * b.width(),
+                    b.y0 + (mark[1] + mark[3]) * b.height(),
+                );
+                view.inside_share(mr) > 0.3
+            });
+            let sub_shown = layer.is_some_and(|l| {
+                let mt = media_sound_time(l, view.times[i]);
+                bt.subtitle_ranges
+                    .iter()
+                    .any(|span| mt >= span[0] && mt <= span[1])
+            });
+            mark_shown || sub_shown
         });
         if let Some(r) = longest_run(&run_list) {
             let (start, end, dur) = run_times(view, r);

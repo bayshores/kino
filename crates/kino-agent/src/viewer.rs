@@ -1016,10 +1016,10 @@ fn spoiler_words(
 }
 
 /// What the viewer pass still asks of a final render (refuseWithoutViewer's words), or None: a
-/// scene 15 s or longer with footage and a caption that spoils the ending, or no fresh report
-/// free of story bugs. Since run 8 this rides on the final render's receipt instead of holding
-/// it. Speech without footage is not counted. `heard` gives the voices' saved words, read only
-/// when a caption may spoil the ending.
+/// scene 15 s or longer with footage or speech and a caption that spoils the ending, or no fresh
+/// report free of story bugs. Since run 8 this rides on the final render's receipt instead of
+/// holding it. `heard` gives the voices' saved words, read only when a caption may spoil the
+/// ending; `has_speech` is checked lazily only when the scene has no footage.
 pub(crate) fn viewer_open(
     state: &AgentState,
     doc: &Document,
@@ -1027,6 +1027,7 @@ pub(crate) fn viewer_open(
     rev: u64,
     codes: &AgentCodes,
     heard: impl FnOnce() -> Vec<(f64, f64, String)>,
+    has_speech: impl FnOnce() -> bool,
 ) -> Option<String> {
     if scene.duration < VIEWER_UNDER {
         return None;
@@ -1036,11 +1037,7 @@ pub(crate) fn viewer_open(
         .iter()
         .flatten()
         .any(|w| w.code == VIEWER_WAIVER && (w.target == "*" || w.target == scene.id));
-    let footage = scene
-        .layers
-        .iter()
-        .any(|l| l.visible && !l.src.is_empty() && l.layer_type == LayerType::Video);
-    if waived || !footage {
+    if waived || !(crate::needs::has_footage(scene) || has_speech()) {
         return None;
     }
     if let Some(words) = spoiler_words(state, doc, scene, codes, heard) {
@@ -1910,7 +1907,7 @@ mod tests {
             ["ring", "reveals", "proposal"]
         );
         let open = |doc: &Document, heard: Vec<(f64, f64, String)>| {
-            viewer_open(&state, doc, &scene, 4, &codes, || heard).expect("open")
+            viewer_open(&state, doc, &scene, 4, &codes, || heard, || false).expect("open")
         };
         assert_eq!(
             open(&doc, Vec::new()),

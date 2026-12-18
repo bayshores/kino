@@ -2482,3 +2482,427 @@ fn variety_joins_files_cut_from_one_video_and_counts_card_styles() {
         ""
     );
 }
+
+#[test]
+fn speech_rules_trigger_and_stay_quiet_when_clean() {
+    use kino_audio_plan::speech::Transcript;
+
+    let transcript: Transcript = serde_json::from_value(json!({
+        "model": "small.en",
+        "duration": 6.0,
+        "tail": 3.5,
+        "words": [
+            { "text": "This", "start": 0.2, "end": 0.5, "p": 0.95 },
+            { "text": "ships", "start": 0.6, "end": 1.0, "p": 0.95 },
+            { "text": "today.", "start": 1.1, "end": 1.5, "p": 0.95 },
+            { "text": "Fast", "start": 2.0, "end": 2.4, "p": 0.95 },
+            { "text": "local", "start": 2.5, "end": 2.9, "p": 0.95 },
+            { "text": "video.", "start": 3.0, "end": 3.5, "p": 0.95 }
+        ]
+    }))
+    .unwrap();
+
+    // 1. speech_cut: cutting mid-word fires; clean offset/duration stays quiet.
+    let run_cut = |offset: f64, dur: f64| {
+        let (mut doc, mut scene) = make_doc_and_scene(4.0);
+        let mut voice = create_layer(LayerType::Audio);
+        voice.id = "voice".to_string();
+        voice.name = "Voice".to_string();
+        voice.src = "/api/media/voice.wav".to_string();
+        voice.media_offset = offset;
+        voice.media_duration = dur;
+        voice.media_source_duration = 6.0;
+        scene.layers.push(voice);
+        doc.scenes = vec![scene.clone()];
+        let mut ctx = CheckContext::new();
+        ctx.speech.push(crate::types::SpeechEntry {
+            layer_id: "voice".to_string(),
+            src: "/api/media/voice.wav".to_string(),
+            music: false,
+            transcript: Some(transcript.clone()),
+            missing: None,
+            loudness: None,
+            levels: None,
+            change: None,
+        });
+        let opts = CheckOptions {
+            codes: Some(vec!["speech_cut".to_string()]),
+            ..CheckOptions::default()
+        };
+        check_scene(&doc, &scene, &opts, &ctx).unwrap().findings
+    };
+    assert_eq!(run_cut(0.8, 2.0).len(), 1);
+    assert!(run_cut(0.0, 4.0).is_empty());
+
+    // 2. speech_unplayed: muted clip with saved_lines fires; unmuted or volume-animated stays quiet.
+    let run_unplayed = |volume: f64, animated: bool| {
+        let (mut doc, mut scene) = make_doc_and_scene(4.0);
+        let mut clip = create_layer(LayerType::Video);
+        clip.id = "talk".to_string();
+        clip.name = "Talk".to_string();
+        clip.src = "/api/media/talk.mp4".to_string();
+        clip.volume = volume;
+        clip.media_duration = 4.0;
+        if animated {
+            clip.animations.push(make_timed_anim(
+                "lift", "volume", 0.0, 1.0, 0.1, 0.2, "linear",
+            ));
+        }
+        scene.layers.push(clip);
+        doc.scenes = vec![scene.clone()];
+        let mut ctx = CheckContext::new();
+        ctx.saved_lines.push(crate::types::SavedLineSpec {
+            layer_id: "talk".to_string(),
+            layer: "Talk".to_string(),
+            text: "This ships today.".to_string(),
+            from: 0.2,
+            to: 1.5,
+            slowed: false,
+            partial: false,
+        });
+        let opts = CheckOptions {
+            codes: Some(vec!["speech_unplayed".to_string()]),
+            ..CheckOptions::default()
+        };
+        check_scene(&doc, &scene, &opts, &ctx).unwrap().findings
+    };
+    assert_eq!(run_unplayed(0.0, false).len(), 1);
+    assert!(run_unplayed(1.0, false).is_empty());
+    assert!(run_unplayed(0.0, true).is_empty());
+
+    // 3. speech_captions + speech_quotes + speech_fragment + mute_word.
+    let (mut doc, mut scene) = make_doc_and_scene(4.0);
+    let mut voice = create_layer(LayerType::Audio);
+    voice.id = "voice".to_string();
+    voice.name = "Voice".to_string();
+    voice.src = "/api/media/voice.wav".to_string();
+    voice.media_offset = 0.6; // starts on "ships today." (2-word tail of sentence)
+    voice.media_duration = 3.2;
+    voice.media_source_duration = 6.0;
+    voice.animations.push(make_timed_anim(
+        "duck", "volume", 1.0, 0.1, 1.4, 1.6, "linear",
+    ));
+    // Unspoken caption placed BEFORE spoken caption with identical style (order-independence test).
+    let mut unspoken =
+        make_text_layer("cap-1", "Unrelated note", 300.0, 800.0, 48.0, 0.0, 4.0, 4.0);
+    unspoken.role = Some(LayerRole::Caption);
+    unspoken.font_family = "Inter".to_string();
+    let mut spoken_cap = make_text_layer("cap-2", "ships", 300.0, 900.0, 48.0, 0.0, 4.0, 4.0);
+    spoken_cap.role = Some(LayerRole::Caption);
+    spoken_cap.font_family = "Inter".to_string();
+    scene.layers = vec![voice, unspoken, spoken_cap];
+    doc.scenes = vec![scene.clone()];
+    let mut ctx = CheckContext::new();
+    ctx.speech.push(crate::types::SpeechEntry {
+        layer_id: "voice".to_string(),
+        src: "/api/media/voice.wav".to_string(),
+        music: false,
+        transcript: Some(transcript),
+        missing: None,
+        loudness: None,
+        levels: None,
+        change: None,
+    });
+    let opts = CheckOptions {
+        codes: Some(vec![
+            "speech_captions".to_string(),
+            "speech_quotes".to_string(),
+            "speech_fragment".to_string(),
+            "mute_word".to_string(),
+        ]),
+        ..CheckOptions::default()
+    };
+    let hit: HashSet<String> = check_scene(&doc, &scene, &opts, &ctx)
+        .unwrap()
+        .findings
+        .into_iter()
+        .map(|f| f.rule)
+        .collect();
+    assert!(hit.contains("speech_captions"), "{hit:?}");
+    assert!(hit.contains("speech_quotes"), "{hit:?}");
+    assert!(hit.contains("speech_fragment"), "{hit:?}");
+    assert!(hit.contains("mute_word"), "{hit:?}");
+}
+
+#[test]
+fn music_follow_checks_band_onset_curves_and_stays_quiet_when_synced() {
+    let run = |mode: &str| {
+        let (mut doc, mut scene) = make_doc_and_scene(6.0);
+        let mut song = create_layer(LayerType::Audio);
+        song.id = "song".to_string();
+        song.name = "Music".to_string();
+        song.src = "/api/media/song.mp3".to_string();
+        song.media_duration = 6.0;
+        let mut box_layer = create_layer(LayerType::Rectangle);
+        box_layer.id = "hero".to_string();
+        box_layer.name = "Hero".to_string();
+        (box_layer.x, box_layer.y, box_layer.width, box_layer.height) =
+            (200.0, 200.0, 600.0, 400.0);
+        box_layer.fill = Paint::solid("#4466aa");
+        // Strong low-band hits at 1.0, 2.0, 3.0, 4.0, 5.0 s (at 30 fps: frames 30, 60, 90, 120, 150).
+        let mut low = vec![0.0_f64; 181];
+        for hit_sec in 1..=5 {
+            low[hit_sec * 30] = 1.0;
+        }
+        if mode == "synced" {
+            // Sharp punch building into each hit (peaks on the hit frame, lag <= 0).
+            for hit_sec in 1..=5 {
+                let t = hit_sec as f64;
+                box_layer.animations.push(make_timed_anim(
+                    &format!("hit-{hit_sec}"),
+                    "x",
+                    200.0,
+                    380.0,
+                    t - 0.04,
+                    t + 0.01,
+                    "linear",
+                ));
+                box_layer.animations.push(make_timed_anim(
+                    &format!("back-{hit_sec}"),
+                    "x",
+                    380.0,
+                    200.0,
+                    t + 0.02,
+                    t + 0.28,
+                    "linear",
+                ));
+            }
+        } else if mode == "trails" {
+            // Punch starting 3 frames late (0.10 s after each hit).
+            for hit_sec in 1..=5 {
+                let t = hit_sec as f64 + 0.10;
+                box_layer.animations.push(make_timed_anim(
+                    &format!("late-{hit_sec}"),
+                    "x",
+                    200.0,
+                    380.0,
+                    t,
+                    t + 0.04,
+                    "linear",
+                ));
+            }
+        }
+        scene.layers = vec![song, box_layer];
+        doc.scenes = vec![scene.clone()];
+        let mut ctx = CheckContext::new();
+        ctx.song_bands.insert(
+            "song".to_string(),
+            crate::types::SongBandHits {
+                hits: Vec::new(),
+                rate: 30.0,
+                low,
+                mid: Vec::new(),
+                high: Vec::new(),
+            },
+        );
+        let opts = CheckOptions {
+            codes: Some(vec!["music_follow".to_string()]),
+            ..CheckOptions::default()
+        };
+        check_scene(&doc, &scene, &opts, &ctx).unwrap().findings
+    };
+    let still = run("still");
+    assert_eq!(still.len(), 1);
+    assert!(
+        still[0].message.contains("Motion ignores the music"),
+        "{}",
+        still[0].message
+    );
+    assert!(run("synced").is_empty(), "synced motion should stay quiet");
+    let trails = run("trails");
+    assert_eq!(trails.len(), 1);
+    assert!(
+        trails[0].message.contains("Motion trails the music"),
+        "{}",
+        trails[0].message
+    );
+}
+
+#[test]
+fn burned_in_mark_subtitles_and_text_trigger_and_stay_quiet_when_clean() {
+    let run = |x: f64, width: f64, offset: f64| {
+        let (mut doc, mut scene) = make_doc_and_scene(3.0);
+        let mut clip = create_layer(LayerType::Video);
+        clip.id = "clip".to_string();
+        clip.name = "Clip".to_string();
+        clip.src = "/api/media/clip.mp4".to_string();
+        (clip.x, clip.y, clip.width, clip.height) = (x, 0.0, width, 1080.0);
+        clip.media_offset = offset;
+        clip.media_duration = 3.0;
+        clip.media_source_duration = 10.0;
+        let text = make_text_layer("title", "Our headline", 400.0, 200.0, 64.0, 0.0, 3.0, 3.0);
+        scene.layers = vec![clip, text];
+        doc.scenes = vec![scene.clone()];
+        let mut ctx = CheckContext::new();
+        ctx.burned_text.insert(
+            "/api/media/clip.mp4".to_string(),
+            crate::types::BurnedTextData {
+                marks: vec![[0.02, 0.02, 0.12, 0.06]],
+                subtitle_ranges: vec![[1.0, 2.5]],
+                word_counts: vec![(1.5, 16)],
+                ..Default::default()
+            },
+        );
+        let opts = CheckOptions {
+            codes: Some(vec![
+                "burned_in_mark".to_string(),
+                "burned_subtitles".to_string(),
+                "burned_text".to_string(),
+                "word_load".to_string(),
+            ]),
+            ..CheckOptions::default()
+        };
+        check_scene(&doc, &scene, &opts, &ctx)
+            .unwrap()
+            .findings
+            .into_iter()
+            .map(|f| f.rule)
+            .collect::<HashSet<String>>()
+    };
+    // Full frame playing 0..3 s: mark is inside frame, subtitle 1..2.5 s plays, 16 words/frame > 12.
+    let dirty = run(0.0, 1920.0, 0.0);
+    assert!(dirty.contains("burned_in_mark"), "{dirty:?}");
+    assert!(dirty.contains("burned_subtitles"), "{dirty:?}");
+    assert!(dirty.contains("burned_text"), "{dirty:?}");
+    assert!(dirty.contains("word_load"), "{dirty:?}");
+
+    // Cropped past the left mark (x=-500, width=2500 -> mark right edge at -500+350=-150 < 0)
+    // and playing clean file seconds 5..8 s (past subtitle 1..2.5 s and word_counts at 1.5 s).
+    let clean = run(-500.0, 2500.0, 5.0);
+    assert!(!clean.contains("burned_in_mark"), "{clean:?}");
+    assert!(!clean.contains("burned_subtitles"), "{clean:?}");
+    assert!(!clean.contains("burned_text"), "{clean:?}");
+    assert!(!clean.contains("word_load"), "{clean:?}");
+}
+
+#[test]
+fn word_load_burned_lines_filter_cropped_and_tiny_dedup_ticks_and_count_distinct_lines() {
+    use crate::types::{BurnedTextData, BurnedWordFrame, BurnedWordLine};
+    let check_frames = |x: f64, width: f64, frames: Vec<BurnedWordFrame>| {
+        let (mut doc, mut scene) = make_doc_and_scene(5.0);
+        let mut clip = create_layer(LayerType::Video);
+        clip.id = "clip".to_string();
+        clip.name = "Clip".to_string();
+        clip.src = "/api/media/clip.mp4".to_string();
+        (clip.x, clip.y, clip.width, clip.height) = (x, 0.0, width, 1080.0);
+        clip.media_duration = 5.0;
+        clip.media_source_duration = 10.0;
+        scene.layers = vec![clip];
+        doc.scenes = vec![scene.clone()];
+        let mut ctx = CheckContext::new();
+        ctx.burned_text.insert(
+            "/api/media/clip.mp4".to_string(),
+            BurnedTextData {
+                step: 0.25,
+                word_frames: frames,
+                ..Default::default()
+            },
+        );
+        let opts = CheckOptions {
+            codes: Some(vec!["word_load".to_string()]),
+            ..CheckOptions::default()
+        };
+        check_scene(&doc, &scene, &opts, &ctx).unwrap().findings
+    };
+
+    // 1. Cropped-off line (x = -500 + 0.05 * 2500 = -375 < 0) and tiny line
+    //    (tall = 0.01 * 1080 = 10.8 < 0.025 * 1080 = 27.0) are ignored.
+    let ignored = check_frames(
+        -500.0,
+        2500.0,
+        vec![BurnedWordFrame {
+            t: 1.0,
+            lines: vec![
+                BurnedWordLine {
+                    across: 0.05,
+                    down: 0.5,
+                    tall: 0.05,
+                    words: 20,
+                    key: "offscreen".to_string(),
+                    tick: None,
+                },
+                BurnedWordLine {
+                    across: 0.5,
+                    down: 0.5,
+                    tall: 0.01,
+                    words: 20,
+                    key: "tiny".to_string(),
+                    tick: None,
+                },
+            ],
+        }],
+    );
+    assert!(
+        ignored.is_empty(),
+        "cropped-off and tiny lines must not trigger word_load: {ignored:?}"
+    );
+
+    // 2. Ticking counter at the same place whose word count flips 5 -> 6 -> 5 with a shared tick
+    //    key is deduplicated across consecutive frames (counts once = 5 words / 5 s = 1.0 w/s).
+    let tick_frames: Vec<BurnedWordFrame> = (0..20)
+        .map(|i| BurnedWordFrame {
+            t: i as f64 * 0.25,
+            lines: vec![BurnedWordLine {
+                across: 0.5,
+                down: 0.5,
+                tall: 0.05,
+                words: if i % 2 == 0 { 5 } else { 6 },
+                key: format!("frame-{i}"),
+                tick: Some("counter".to_string()),
+            }],
+        })
+        .collect();
+    let ticked = check_frames(0.0, 1920.0, tick_frames);
+    assert!(
+        ticked.is_empty(),
+        "ticking counter must count once: {ticked:?}"
+    );
+
+    // 3. Consecutive different 6-word lines (distinct keys and positions, no shared tick) all
+    //    count as new words: 18 new words in 5 s = 3.6 w/s > 2.0 budget.
+    let distinct = check_frames(
+        0.0,
+        1920.0,
+        vec![
+            BurnedWordFrame {
+                t: 0.5,
+                lines: vec![BurnedWordLine {
+                    across: 0.2,
+                    down: 0.2,
+                    tall: 0.05,
+                    words: 6,
+                    key: "line-a".to_string(),
+                    tick: None,
+                }],
+            },
+            BurnedWordFrame {
+                t: 1.0,
+                lines: vec![BurnedWordLine {
+                    across: 0.7,
+                    down: 0.7,
+                    tall: 0.05,
+                    words: 6,
+                    key: "line-b".to_string(),
+                    tick: None,
+                }],
+            },
+            BurnedWordFrame {
+                t: 1.5,
+                lines: vec![BurnedWordLine {
+                    across: 0.2,
+                    down: 0.7,
+                    tall: 0.05,
+                    words: 6,
+                    key: "line-c".to_string(),
+                    tick: None,
+                }],
+            },
+        ],
+    );
+    assert_eq!(
+        distinct.len(),
+        1,
+        "distinct consecutive same-length lines must trigger word_load: {distinct:?}"
+    );
+    assert_eq!(distinct[0].rule, "word_load");
+}

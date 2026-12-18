@@ -174,7 +174,7 @@ fn gates_of(
             && crate::viewer::has_brief(state)
             && whole.iter().any(|scene| {
                 scene.duration >= crate::needs::NEEDS_UNCHECKED_UNDER
-                    && crate::needs::has_footage(scene)
+                    && crate::needs::has_footage_or_speech(svc, doc, state.brief.as_ref(), scene)
             })
         {
             let subject = crate::order::is_subject_edit(state, doc);

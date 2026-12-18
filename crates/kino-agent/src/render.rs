@@ -530,6 +530,7 @@ async fn action_queue(
             &scene,
             format.is_still(),
             input.get("duration").and_then(Value::as_f64),
+            || crate::needs::has_speech(svc, &doc, state.brief.as_ref(), &scene),
         ) {
             let still = format.is_still();
             return open_gates(svc, &project_id, rev, &doc, caller, still, refusal).await;
@@ -1035,7 +1036,11 @@ pub(crate) async fn final_open_notes(
     let cut_short = duration.is_some_and(|d| d < scene.duration - 0.01);
     if !still && !cut_short {
         let heard = || crate::transcripts::saved_scene_words(svc, doc, state.brief.as_ref(), scene);
-        if let Some(words) = crate::viewer::viewer_open(&state, doc, scene, rev, &codes, heard) {
+        if let Some(words) =
+            crate::viewer::viewer_open(&state, doc, scene, rev, &codes, heard, || {
+                crate::needs::has_speech(svc, doc, state.brief.as_ref(), scene)
+            })
+        {
             notes.push(format!("viewer: {}", first_sentence(&words)));
         }
         if let Some((kind, words)) = crate::critique::critique_open(&state, doc, scene, rev, &codes)
