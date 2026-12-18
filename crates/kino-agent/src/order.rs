@@ -1698,6 +1698,7 @@ mod tests {
             waived: "",
             heard: "",
             names: &Default::default(),
+            footage: &[],
         };
         let step =
             crate::board_ask::checkpoint_step(&mut asked, &settings, &boarded, 2, "w", &given);

@@ -7129,6 +7129,44 @@ done
             .await
             .expect_err("not a platform");
         assert_eq!(wrong.code(), "bad_input");
+        // A found song with saved beats gets the library's nearest track as a ready swap.
+        let song_id = "61-0001.wav";
+        let song_record: kino_store::MediaRecord = serde_json::from_value(json!({
+            "id": song_id, "src": format!("/api/media/{song_id}"), "name": "Song.wav",
+            "mime": "audio/wav", "projectId": pid, "duration": 30.0,
+            "credit": { "source": "youtube", "title": "Night Drive", "channel": "Some Band - Topic",
+                "topic": true, "page": "https://example.com/v" },
+        }))
+        .expect("record");
+        svc.media()
+            .write_record(song_id, &song_record)
+            .await
+            .expect("record");
+        let song_file = svc.media().media_path(song_id);
+        std::fs::write(&song_file, b"RIFF").expect("song");
+        let beats = json!({ "version": kino_audio_plan::beats::BEAT_ANALYSIS_VERSION,
+            "beats": [0.5, 1.0], "bpm": 120.2 });
+        std::fs::write(format!("{}.beats", song_file.display()), beats.to_string()).expect("beats");
+        svc.call(
+            ToolVerb::Edit,
+            json!({ "project": pid, "ops": [{ "op": "add_layer", "layerType": "audio",
+                "name": "Song", "properties": { "src": format!("/api/media/{song_id}") } }] }),
+            caller.clone(),
+        )
+        .await
+        .expect("song layer");
+        let swapped = notes(json!({ "project": pid, "action": "publish", "where": "youtube" }))
+            .await
+            .expect("publish");
+        assert!(
+            swapped.text.contains("- song \"Night Drive\" -> ")
+                && swapped.text.contains("(the song is about 120 bpm), CC BY")
+                && swapped
+                    .text
+                    .contains("\n  project {\"action\":\"import\",\"file\":\"music:"),
+            "{}",
+            swapped.text
+        );
     }
 
     #[tokio::test]
@@ -7345,6 +7383,8 @@ done
             waived: "3 waived (crop_no_subject 2, held_static all)",
             heard: "Lines: your clips say 1 line; none is heard (L2.3 \"hi\").",
             names: &Default::default(),
+            // 2 of 3 footage files are portrait: the 16:9 frame is asked about.
+            footage: &[(1080.0, 1920.0), (720.0, 1280.0), (1920.0, 1080.0)],
         };
         let step = |state: &mut kino_store::AgentState, doc: &Document, rev: u64| {
             board_ask::checkpoint_step(state, &settings, doc, rev, "w", &given)
@@ -7382,8 +7422,12 @@ done
             "The storyboard is ready (C1): 3 shots, 20 s, {width}\u{d7}"
         )));
         assert!(ask.contains(
-            "\n3 waived (crop_no_subject 2, held_static all)\nLines: your clips say 1 line; none is heard (L2.3 \"hi\").\nBrief: Fast local motion engine\n"
+            "\nShape: 16:9 (1280x720) is my guess; your footage is 9:16 (2 of 3). Name a shape or a place to keep 16:9; any other reply makes it 9:16 like the footage.\n3 waived (crop_no_subject 2, held_static all)\nLines: your clips say 1 line; none is heard (L2.3 \"hi\").\nBrief: Fast local motion engine\n"
         ));
+        assert_eq!(
+            state.stops[0]["shape"],
+            json!({ "scene": "16:9", "footage": "9:16", "size": [720, 1280] })
+        );
         assert!(ask.contains("\nBans I guessed (which are yours?): never: no glow\n"));
         assert!(ask.contains("\nShot 2, 5\u{2013}12 s: no subject marked; no text.\n"));
         assert!(ask.ends_with(

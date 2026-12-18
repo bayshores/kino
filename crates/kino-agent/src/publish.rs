@@ -771,17 +771,68 @@ pub(crate) fn source_words(facts: &Sources) -> String {
     parts.join(", ")
 }
 
-/// A swap kino can make: what it does and its ready calls ("tool {json}").
+/// A swap kino can make: what it does, its ready calls ("tool {json}") and other fits.
 pub(crate) struct Swap {
     pub label: String,
     pub calls: Vec<String>,
+    pub more: Vec<String>,
 }
 
 /// The swap calls for what the video plays (publish-options.mjs swapCalls). `layer_of` names the
-/// first layer playing a source. A long official clip is trimmed. A song swap needs a library
-/// track imported by its id, which this app cannot do: it is never offered (publish_text says so).
-pub(crate) fn swap_calls(facts: &Sources, layer_of: impl Fn(&str) -> Option<String>) -> Vec<Swap> {
+/// first layer playing a source; `music` is the library's nearest tracks by `tempo`. A song is
+/// swapped for the nearest track (imported by its id, then set as the layer's src), and a long
+/// official clip is trimmed.
+pub(crate) fn swap_calls(
+    facts: &Sources,
+    layer_of: impl Fn(&str) -> Option<String>,
+    music: &[&kino_ml::catalogs::MusicTrackEntry],
+    tempo: Option<i64>,
+) -> Vec<Swap> {
     let mut swaps = Vec::new();
+    for (song, src) in facts
+        .sources
+        .iter()
+        .zip(&facts.srcs)
+        .filter(|(e, _)| e.kind == "song")
+    {
+        let (Some(layer), Some(track)) = (layer_of(src), music.first()) else {
+            continue;
+        };
+        let about = tempo
+            .map(|tempo| format!(" (the song is about {tempo} bpm)"))
+            .unwrap_or_default();
+        let layer = serde_json::to_string(&layer).unwrap_or_default();
+        let file = serde_json::to_string(&format!("music:{}", track.id)).unwrap_or_default();
+        swaps.push(Swap {
+            label: format!(
+                "song \"{}\" -> {}, {} bpm {}{about}, CC BY (its credit goes in the credits file)",
+                song.title,
+                track.title,
+                track_bpm(track),
+                track.energy
+            ),
+            calls: vec![
+                format!("project {{\"action\":\"import\",\"file\":{file}}}"),
+                format!(
+                    "edit {{\"ops\":[{{\"op\":\"update_layer\",\"layer\":{layer},\"properties\":{{\"src\":\"<src of the imported track>\"}}}}]}}"
+                ),
+            ],
+            more: music
+                .iter()
+                .skip(1)
+                .take(2)
+                .map(|entry| {
+                    format!(
+                        "music:{} \"{}\" {} bpm {}",
+                        entry.id,
+                        entry.title,
+                        track_bpm(entry),
+                        entry.energy
+                    )
+                })
+                .collect(),
+        });
+    }
     for (clip, src) in
         facts.sources.iter().zip(&facts.srcs).filter(|(e, _)| {
             matches!(e.kind.as_str(), "studio" | "fan") && e.seconds >= LONG_STRETCH
@@ -800,9 +851,76 @@ pub(crate) fn swap_calls(facts: &Sources, layer_of: impl Fn(&str) -> Option<Stri
             calls: vec![format!(
                 "edit {{\"ops\":[{{\"op\":\"update_layer\",\"layer\":{layer},\"properties\":{{\"mediaDuration\":{shorter}}}}}]}}"
             )],
+            more: Vec::new(),
         });
     }
     swaps
+}
+
+/// A track's tempo as the original prints it (`bpm ?? "?"`): a catalog track without one says "?".
+fn track_bpm(track: &kino_ml::catalogs::MusicTrackEntry) -> String {
+    if track.bpm > 0.0 {
+        track.bpm.to_string()
+    } else {
+        "?".to_string()
+    }
+}
+
+/// The library's tracks nearest a song's tempo (sound-library.mjs listMusic with bpm
+/// "tempo-12 tempo+12" and the project as seed, then sorted by the distance to the tempo): those
+/// within the range, nearest first, ties in the project's own order.
+pub(crate) fn nearest_music<'a>(
+    music: &'a [kino_ml::catalogs::MusicTrackEntry],
+    tempo: i64,
+    seed: &str,
+) -> Vec<&'a kino_ml::catalogs::MusicTrackEntry> {
+    use sha2::Digest;
+    static NUMBERS: std::sync::LazyLock<regex_lite::Regex> =
+        std::sync::LazyLock::new(|| regex_lite::Regex::new(r"\d{2,3}").expect("a fixed pattern"));
+    // musicQuery's range from the bpm words "<low> <high>".
+    let words = format!("{} {}", tempo - 12, tempo + 12);
+    let numbers: Vec<f64> = NUMBERS
+        .find_iter(&words)
+        .filter_map(|m| m.as_str().parse().ok())
+        .collect();
+    let range = match numbers.as_slice() {
+        [a, b, ..] => Some((a.min(*b), a.max(*b))),
+        [a] => Some((a - 10.0, a + 10.0)),
+        [] => None,
+    };
+    let hash = |id: &str| -> u32 {
+        let digest = sha2::Sha256::digest(format!("{seed}:{id}").as_bytes());
+        u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]])
+    };
+    let mut fits: Vec<(&kino_ml::catalogs::MusicTrackEntry, u32)> = music
+        .iter()
+        .filter(|track| {
+            range.is_none_or(|(low, high)| track.bpm > 0.0 && track.bpm >= low && track.bpm <= high)
+        })
+        .map(|track| (track, hash(&track.id)))
+        .collect();
+    let tempo = tempo as f64;
+    fits.sort_by(|(a, ha), (b, hb)| {
+        (a.bpm - tempo)
+            .abs()
+            .total_cmp(&(b.bpm - tempo).abs())
+            .then(ha.cmp(hb))
+    });
+    fits.into_iter().map(|(track, _)| track).collect()
+}
+
+/// A song layer's tempo from its saved beats (audio-analysis.mjs saved: the kept `.beats` at this
+/// analysis version), rounded; never a decode here.
+fn saved_tempo(file: &std::path::Path) -> Option<i64> {
+    let kept: Value =
+        serde_json::from_slice(&std::fs::read(crate::audio_measure::sidecar(file, ".beats")).ok()?)
+            .ok()?;
+    let current = kept["version"].as_u64()
+        == Some(u64::from(kino_audio_plan::beats::BEAT_ANALYSIS_VERSION))
+        && kept["beats"].is_array();
+    let bpm = kept["bpm"].as_f64().filter(|_| current)?;
+    let tempo = (bpm + 0.5).floor() as i64;
+    (tempo != 0).then_some(tempo)
 }
 
 /// The answer of notes publish: sources, each platform's facts, the swaps as ready calls.
@@ -850,10 +968,10 @@ pub(crate) fn publish_text(
         for swap in swaps {
             lines.push(format!("- {}", swap.label));
             lines.extend(swap.calls.iter().map(|call| format!("  {call}")));
+            if !swap.more.is_empty() {
+                lines.push(format!("  other fits: {}", swap.more.join("; ")));
+            }
         }
-    }
-    if has_kind(facts, &["song"]) {
-        lines.push("No song swap here: this kino cannot import a library track by its id yet, so swap the song by importing a file you have the rights to.".to_string());
     }
     lines.join("\n")
 }
@@ -928,7 +1046,28 @@ pub(crate) async fn notes_publish(
             .find(|layer| layer.src == src)
             .map(|layer| crate::refs::ref_name(&layer.id, &codes))
     };
-    let swaps = swap_calls(&facts, layer_of);
+    // A song's tempo from its saved beats (never a decode here); the library's nearest tracks by
+    // tempo, read only then.
+    let song_layer = facts
+        .sources
+        .iter()
+        .zip(&facts.srcs)
+        .find(|(e, _)| e.kind == "song")
+        .and_then(|(_, src)| {
+            doc.scenes
+                .iter()
+                .flat_map(|s| &s.layers)
+                .find(|layer| &layer.src == src)
+        });
+    let tempo = song_layer
+        .and_then(|layer| crate::audio_measure::library_file(svc, layer))
+        .and_then(|file| saved_tempo(&file));
+    let catalog = tempo.and_then(|_| crate::sound_library::load_catalog(svc));
+    let music = match (&catalog, tempo) {
+        (Some(catalog), Some(tempo)) => nearest_music(&catalog.music, tempo, project_id),
+        _ => Vec::new(),
+    };
+    let swaps = swap_calls(&facts, layer_of, &music, tempo);
     let text = publish_text(&facts, named, &platforms, &swaps);
     let sources: Vec<Value> = facts
         .sources
@@ -1043,12 +1182,35 @@ mod tests {
             fonts: vec!["Inter".into()],
             srcs: vec!["/api/media/song".into(), "/api/media/trailer".into()],
         };
-        let layer_of =
-            |src: &str| (src == "/api/media/trailer").then(|| "Trailer clip".to_string());
-        let swaps = swap_calls(&facts, layer_of);
+        let layer_of = |src: &str| match src {
+            "/api/media/trailer" => Some("Trailer clip".to_string()),
+            "/api/media/song" => Some("Song".to_string()),
+            _ => None,
+        };
+        // The library's tracks within 12 bpm of the song's 120, nearest first (listMusic).
+        let track = |id: &str,
+                     title: &str,
+                     bpm: f64,
+                     energy: &str|
+         -> kino_ml::catalogs::MusicTrackEntry {
+            serde_json::from_value(json!({ "id": id, "title": title, "bpm": bpm, "energy": energy,
+                "genre": "pop", "seconds": 90.0, "lufs": -14.0, "peak": -1.0, "url": "u", "sha256": "s",
+                "bytes": 1, "page": "p", "license": "CC BY 4.0", "credit": "c" }))
+            .unwrap()
+        };
+        let catalog = [
+            track("far-off", "Far Off", 140.0, "high"),
+            track("upbeat", "Upbeat", 130.0, "medium"),
+            track("newer-wave", "Newer Wave", 118.0, "high"),
+            track("slow", "Slow", 100.0, "low"),
+        ];
+        let music = nearest_music(&catalog, 120, "p1");
+        let ids: Vec<&str> = music.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["newer-wave", "upbeat"]);
+        let swaps = swap_calls(&facts, layer_of, &music, Some(120));
         let (named, platforms) = platforms_for("youtube");
         // The texts engine/platforms.js and publish-options.mjs answer (scratch run of the
-        // original); the song swap is left out with the reason.
+        // original).
         assert_eq!(
             publish_text(&facts, named, &platforms, &swaps),
             "Third-party in this video: 1 song (label's Topic channel), 1 clip from verified channels (25 s, a long stretch).
@@ -1062,9 +1224,12 @@ YouTube (16:9):
   from the platform's pages: https://support.google.com/youtube/answer/6013276 (not confirmed there: library, limits)
 The credits file beside each final video is ready to paste into the description.
 Swaps kino can make (none is applied until you send it; say so to the person first):
+- song \"Night Drive\" -> Newer Wave, 118 bpm high (the song is about 120 bpm), CC BY (its credit goes in the credits file)
+  project {\"action\":\"import\",\"file\":\"music:newer-wave\"}
+  edit {\"ops\":[{\"op\":\"update_layer\",\"layer\":\"Song\",\"properties\":{\"src\":\"<src of the imported track>\"}}]}
+  other fits: music:upbeat \"Upbeat\" 130 bpm medium
 - clip \"Trailer\" plays 25 s: trim it to 10 s
-  edit {\"ops\":[{\"op\":\"update_layer\",\"layer\":\"Trailer clip\",\"properties\":{\"mediaDuration\":10}}]}
-No song swap here: this kino cannot import a library track by its id yet, so swap the song by importing a file you have the rights to."
+  edit {\"ops\":[{\"op\":\"update_layer\",\"layer\":\"Trailer clip\",\"properties\":{\"mediaDuration\":10}}]}"
         );
         let (named, platforms) = platforms_for("");
         assert_eq!(

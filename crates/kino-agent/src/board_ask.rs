@@ -7,12 +7,13 @@
 //! which shots changed as asked, which changed without being asked and which were named but not
 //! changed; after a lapse, only the changed shots are listed.
 //!
-//! The waived and unheard-lines lines follow the headline, the treatment pick lines follow the
-//! idea, and the guessed bans line follows the calls. A board whose hook, reveal and payoff all
-//! lack a designed move is refused with move_needed (move_picks.rs).
+//! The shape, waived and unheard-lines lines follow the headline (the shape line and the round's
+//! shape facts from the footage files' majority shape, as shapeAsk), the treatment pick lines
+//! follow the idea, and the guessed bans line follows the calls. A board whose hook, reveal and
+//! payoff all lack a designed move is refused with move_needed (move_picks.rs).
 //!
-//! Not ported: the shape, crop and ask lines after the headline, and the style frame: this app
-//! keeps none of their facts yet (the check keeps no crop or ask line, and no majority shape).
+//! Not ported: the crop and ask lines after the headline, and the style frame: the check keeps
+//! no crop counts or ask line yet, and no style frame picture is drawn.
 
 use std::collections::HashSet;
 
@@ -962,6 +963,8 @@ struct AskInput<'a> {
     fresh: Option<&'a str>,
     redone: Option<&'a Redone>,
     bans: &'a [String],
+    /// The shape the video guessed against its footage's (shape_ask), or "".
+    shape: &'a str,
     waived: &'a str,
     /// The clips' spoken lines when none is heard (unheard_lines_line), or "".
     heard: &'a str,
@@ -1056,8 +1059,9 @@ fn board_ask(board: &Board, input: &AskInput) -> Asked {
             audio_words(facts.music.as_deref(), &facts.audio)
         ));
     }
-    // Right after the headline: the findings called fine, then the clips' lines none hears.
-    for line in [input.waived, input.heard] {
+    // Right after the headline: the shape kino guessed against the footage's, the findings
+    // called fine, then the clips' lines none hears.
+    for line in [input.shape, input.waived, input.heard] {
         if !line.is_empty() {
             lines.push(line.to_string());
         }
@@ -1262,6 +1266,19 @@ pub(crate) struct Given<'a> {
     pub heard: &'a str,
     /// The board's media files by src, for the move_needed refusal (shotFileNames).
     pub names: &'a std::collections::HashMap<String, String>,
+    /// The size of each distinct video file the video places (footage_sizes), for the shape line.
+    pub footage: &'a [(f64, f64)],
+}
+
+/// The board stop's shape question for this state and board (stops-board.mjs boardVideo with
+/// shapeAsk): the frame is the board's, and shapeFollowed is kept on the state when kino gave the
+/// scene its footage's shape at the first import.
+fn board_shape(state: &AgentState, facts: &Facts, given: &Given) -> Option<(String, Value)> {
+    let followed = state
+        .extra
+        .get("shapeFollowed")
+        .is_some_and(|value| !value.is_null() && *value != Value::Bool(false));
+    shape_ask(state.brief.as_ref(), facts.frame, given.footage, followed)
 }
 
 /// The bans the agent guessed, as the board stop asks about them (brief-direction.mjs
@@ -1286,6 +1303,213 @@ pub(crate) fn guessed_bans(brief: Option<&Value>) -> Vec<String> {
         bans.push(format!("avoids: {}", style.avoids.join(", ")));
     }
     bans
+}
+
+// ---- the shape the video guessed against its footage's (brief-direction.mjs shapeAsk) -------
+
+const ASPECTS: [(&str, f64); 10] = [
+    ("16:9", 16.0 / 9.0),
+    ("9:16", 9.0 / 16.0),
+    ("1:1", 1.0),
+    ("4:5", 4.0 / 5.0),
+    ("5:4", 5.0 / 4.0),
+    ("4:3", 4.0 / 3.0),
+    ("3:4", 3.0 / 4.0),
+    ("3:2", 3.0 / 2.0),
+    ("2:3", 2.0 / 3.0),
+    ("21:9", 21.0 / 9.0),
+];
+
+// Math.round: halves round up.
+fn round_half_up(value: f64) -> i64 {
+    (value + 0.5).floor() as i64
+}
+
+/// The nearest common aspect ("16:9"), or the ratio itself ("2.10:1") when none is within 4%
+/// (brief-direction.mjs aspectLabel).
+pub(crate) fn aspect_label(width: f64, height: f64) -> String {
+    let ratio = width / height;
+    let off = |value: f64| (ratio / value).ln().abs();
+    let (name, value) = ASPECTS
+        .iter()
+        .copied()
+        .reduce(|best, entry| {
+            if off(entry.1) < off(best.1) {
+                entry
+            } else {
+                best
+            }
+        })
+        .unwrap_or(ASPECTS[0]);
+    if off(value) <= 0.04 {
+        name.to_string()
+    } else {
+        format!("{ratio:.2}:1")
+    }
+}
+
+/// The shape more than half of the footage files share (shape.js majorityShape): its name, how
+/// many files have it, of how many, and a size of the most common aspect among them.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Majority {
+    pub shape: &'static str,
+    pub count: usize,
+    pub of: usize,
+    pub example: (f64, f64),
+}
+
+/// None for no footage, a tie or a three-way split. Ties between counts go to the first seen.
+pub(crate) fn majority_shape(sizes: &[(f64, f64)]) -> Option<Majority> {
+    let list: Vec<(&'static str, f64, f64)> = sizes
+        .iter()
+        .filter(|(width, height)| *width > 0.0 && *height > 0.0)
+        .map(|&(width, height)| {
+            (
+                kino_blocks::footage_plan::layout::shape_of(width, height),
+                width,
+                height,
+            )
+        })
+        .collect();
+    // Counts in first-seen order; the first of the largest wins, as a stable sort does.
+    fn most<K: PartialEq + Clone>(keys: impl Iterator<Item = K>) -> Option<(K, usize)> {
+        let mut counts: Vec<(K, usize)> = Vec::new();
+        for key in keys {
+            match counts.iter_mut().find(|(seen, _)| *seen == key) {
+                Some(entry) => entry.1 += 1,
+                None => counts.push((key, 1)),
+            }
+        }
+        counts
+            .into_iter()
+            .reduce(|best, entry| if entry.1 > best.1 { entry } else { best })
+    }
+    let (shape, count) = most(list.iter().map(|entry| entry.0))?;
+    if count * 2 <= list.len() {
+        return None;
+    }
+    let same: Vec<&(&str, f64, f64)> = list.iter().filter(|entry| entry.0 == shape).collect();
+    let key = |entry: &&(&str, f64, f64)| format!("{:.2}", entry.1 / entry.2);
+    let (ratio, _) = most(same.iter().map(key))?;
+    let example = same.iter().find(|entry| key(entry) == ratio)?;
+    Some(Majority {
+        shape,
+        count,
+        of: list.len(),
+        example: (example.1, example.2),
+    })
+}
+
+/// The shape question the board stop asks (brief-direction.mjs shapeAsk): the line for the ask
+/// and what the round keeps ({scene, footage, size}), or None. Asked when most footage files have
+/// another shape than the video and the person has not named one; when kino gave the scene the
+/// footage's shape at the first import (`followed`), the ask says so until the person answers.
+pub(crate) fn shape_ask(
+    brief: Option<&Value>,
+    video: (f64, f64),
+    footage: &[(f64, f64)],
+    followed: bool,
+) -> Option<(String, Value)> {
+    let (width, height) = video;
+    if !(width > 0.0 && height > 0.0) {
+        return None;
+    }
+    let plays = brief.map(|brief| &brief["fields"]["plays_on"]);
+    let by_you = plays.is_some_and(|plays| plays["by"] == "you");
+    // A line saved before kino stored `named` is read from its quote.
+    if let Some(plays) = plays.filter(|_| by_you) {
+        let named = match &plays["named"] {
+            Value::Null => {
+                crate::brief_save::named_shape(plays["quote"].as_str().unwrap_or("")).is_some()
+            }
+            Value::String(shape) => !shape.is_empty(),
+            Value::Bool(named) => *named,
+            _ => true,
+        };
+        if named {
+            return None;
+        }
+    }
+    let majority = majority_shape(footage)?;
+    let own = kino_blocks::footage_plan::layout::shape_of(width, height);
+    let scene = aspect_label(width, height);
+    let shape = aspect_label(majority.example.0, majority.example.1);
+    let (count, of) = (majority.count, majority.of);
+    if majority.shape == own {
+        if !followed || by_you {
+            return None;
+        }
+        return Some((
+            format!(
+                "Shape: {shape} like your footage ({count} of {of}). Name a shape or a place if it plays somewhere else."
+            ),
+            json!({ "scene": scene, "footage": shape, "size": [round_half_up(width), round_half_up(height)], "followed": true }),
+        ));
+    }
+    // The footage example's shape at the scene's long edge (shape.js sizeLikeFootage).
+    let scale = width.max(height) / majority.example.0.max(majority.example.1);
+    let size = [
+        round_half_up(majority.example.0 * scale),
+        round_half_up(majority.example.1 * scale),
+    ];
+    Some((
+        format!(
+            "Shape: {scene} ({}x{}) is my guess; your footage is {shape} ({count} of {of}). Name a shape or a place to keep {scene}; any other reply makes it {shape} like the footage.",
+            round_half_up(width),
+            round_half_up(height)
+        ),
+        json!({ "scene": scene, "footage": shape, "size": size }),
+    ))
+}
+
+/// The size of each distinct video file the video places, from its library record; with no video
+/// layer placed yet, the project's own video files (service-stops.mjs footageSizesOf). A screen
+/// recording is shaped by the screen, so it is left out.
+fn footage_sizes(svc: &AgentService, doc: &Document) -> Vec<(f64, f64)> {
+    let ids: HashSet<String> = doc
+        .scenes
+        .iter()
+        .filter(|scene| !scene.is_component)
+        .flat_map(|scene| &scene.layers)
+        .filter(|layer| {
+            layer.layer_type == LayerType::Video
+                && !layer.src.is_empty()
+                && kino_audio_plan::common::layer_enabled(layer)
+        })
+        .filter_map(|layer| kino_store::parse_media_source(&layer.src).map(|src| src.id))
+        .collect();
+    let Ok(records) = svc.media().read_all_records() else {
+        return Vec::new();
+    };
+    let number = |record: &kino_store::MediaRecord, key: &str| {
+        record.extra.get(key).and_then(Value::as_f64).unwrap_or(0.0)
+    };
+    records
+        .iter()
+        .filter(|record| {
+            let wanted = if ids.is_empty() {
+                kino_store::media_allowed_in(record, &doc.id)
+                    && record
+                        .mime
+                        .as_deref()
+                        .is_some_and(|mime| mime.starts_with("video/"))
+            } else {
+                ids.contains(&record.id)
+            };
+            // JavaScript truthiness: a flag, a name or a nonzero number marks a recording.
+            let recording = record
+                .extra
+                .get("recording")
+                .is_some_and(|value| match value {
+                    Value::Null | Value::Bool(false) => false,
+                    Value::String(text) => !text.is_empty(),
+                    Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
+                    _ => true,
+                });
+            wanted && !recording && number(record, "width") > 0.0 && number(record, "height") > 0.0
+        })
+        .map(|record| (number(record, "width"), number(record, "height")))
+        .collect()
 }
 
 // "none" or "none said", any case, with trailing punctuation (/^\s*none( said)?\W*$/i).
@@ -1334,8 +1558,10 @@ fn board_waiting(
     let changed = (!round["changed"].is_null()).then_some(&round["changed"]);
     let bans = guessed_bans(state.brief.as_ref());
     let pick = crate::treatments::pick_lines(state.brief.as_ref());
+    let shape = board_shape(state, facts, given).map_or(String::new(), |(line, _)| line);
     let input = AskInput {
         bans: &bans,
+        shape: &shape,
         waived: given.waived,
         heard: given.heard,
         pick: &pick,
@@ -1651,6 +1877,10 @@ fn board_checkpoint(
         "id": id, "kind": "board", "status": "waiting", "question": "", "askedAt": at, "rev": rev,
         "workPrint": work, "client": client, "offer": [],
     });
+    // The shape question's facts, so the person's answer can be saved as plays_on.
+    if let Some((_, shape)) = board_shape(state, facts, given) {
+        round["shape"] = shape;
+    }
     if allowed {
         round["held"] = json!(true);
     }
@@ -1776,6 +2006,7 @@ pub(crate) async fn notes_checkpoint(
             unheard_lines_line(&lines)
         })
         .unwrap_or_default();
+    let footage = footage_sizes(svc, doc);
     let given = Given {
         all: input["all"] == true,
         fresh,
@@ -1785,6 +2016,7 @@ pub(crate) async fn notes_checkpoint(
         waived: &waived,
         heard: &heard,
         names: &names,
+        footage: &footage,
     };
     let (stepped, created) = svc
         .agent_state()
@@ -1863,6 +2095,25 @@ mod tests {
             "Lines: your clips say 3 lines; none is heard (L2.3 \"say 'hi'\", L3.4 \"b\", ...)."
         );
         assert_eq!(unheard_lines_line(&[line("L2", "a", 0.0, true)]), "");
+        // The shape line (shapeAsk): a split is no majority, an odd frame names its ratio, and a
+        // scene kino gave the footage's shape says so until the person names one.
+        assert_eq!(majority_shape(&[(1920.0, 1080.0), (1080.0, 1920.0)]), None);
+        assert_eq!(aspect_label(2100.0, 1000.0), "2.10:1");
+        let footage = [(1920.0, 1080.0), (1440.0, 1080.0), (1920.0, 1080.0)];
+        assert_eq!(
+            majority_shape(&footage).map(|m| (m.count, m.of, m.example)),
+            Some((3, 3, (1920.0, 1080.0)))
+        );
+        assert_eq!(
+            shape_ask(None, (1920.0, 1080.0), &footage, true).map(|(line, _)| line),
+            Some("Shape: 16:9 like your footage (3 of 3). Name a shape or a place if it plays somewhere else.".to_string())
+        );
+        assert_eq!(shape_ask(None, (1920.0, 1080.0), &footage, false), None);
+        let said = json!({ "fields": { "plays_on": { "text": "phone", "by": "you", "quote": "for my phone" } } });
+        assert_eq!(
+            shape_ask(Some(&said), (1080.0, 1920.0), &footage, false),
+            None
+        );
     }
 
     #[test]

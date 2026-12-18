@@ -1072,7 +1072,7 @@ pub fn brief_changes(
 
 /// The shape the person's words name for where it plays (the original's namedShape for a line):
 /// "portrait", "landscape" or "square"; None for none or two.
-fn named_shape(words: &str) -> Option<&'static str> {
+pub(crate) fn named_shape(words: &str) -> Option<&'static str> {
     const SHAPES: [(&str, &[&str]); 3] = [
         (
             "portrait",

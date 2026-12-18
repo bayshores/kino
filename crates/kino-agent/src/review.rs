@@ -477,8 +477,14 @@ pub(crate) fn missing_fonts(scene: &Scene, fonts: &FontRegistry) -> String {
 
 /// What is on screen at `time`, as a short hash: the scene's background and the fonts it cannot
 /// draw (`missing`), then each visible layer as it is evaluated then, the animations running then
-/// and, for a text layer that changes its words, the words it shows then.
-pub(crate) fn frame_signature(scene: &Scene, time: f64, missing: &str) -> String {
+/// and, for a text layer that changes its words, the words it shows then (its effects' stagger
+/// counted on the text laid out with `fonts`, as review.mjs shownTextAt).
+pub(crate) fn frame_signature(
+    scene: &Scene,
+    time: f64,
+    missing: &str,
+    fonts: Option<&FontRegistry>,
+) -> String {
     let background = json!([
         scene.width,
         scene.height,
@@ -509,7 +515,7 @@ pub(crate) fn frame_signature(scene: &Scene, time: f64, missing: &str) -> String
             .map(|(a, _, _)| a)
             .collect();
         let text = (layer.layer_type == LayerType::Text && has_text_changes(layer))
-            .then(|| shown_text_at(layer, time));
+            .then(|| shown_text_at(layer, time, fonts));
         parts.push(json!([layer.id, state, running, text]).to_string());
     }
     let digest = Sha256::digest(format!("{time}\n{}", parts.join("\n")).as_bytes());
@@ -592,7 +598,10 @@ pub(crate) fn scene_moments(
     let mut moments = review_events(&drawn, &shots, fps, range, |id| ref_name(id, codes));
     let missing = missing_fonts(&drawn, fonts);
     for moment in &mut moments {
-        moment.key = review_key(moment.time, &frame_signature(&drawn, moment.time, &missing));
+        moment.key = review_key(
+            moment.time,
+            &frame_signature(&drawn, moment.time, &missing, Some(fonts)),
+        );
     }
     (drawn, moments)
 }
@@ -1309,11 +1318,11 @@ mod tests {
         );
         assert_eq!(moments[1].kinds, ["text"]);
         // The key holds what is on screen: the same each time, new when the title changes.
-        let before = frame_signature(&scene, 4.69, "");
-        assert_eq!(before, frame_signature(&scene, 4.69, ""));
+        let before = frame_signature(&scene, 4.69, "", None);
+        assert_eq!(before, frame_signature(&scene, 4.69, "", None));
         let mut changed = scene.clone();
         changed.layers[0].text = "Goodbye".into();
-        assert_ne!(frame_signature(&changed, 4.69, ""), before);
+        assert_ne!(frame_signature(&changed, 4.69, "", None), before);
         // A text change counts by the words shown: not before it shows, new words after.
         let change = |words: &str| {
             let mut with = scene.clone();
@@ -1326,22 +1335,41 @@ mod tests {
         };
         let (bye, ciao) = (change("Bye"), change("Ciao"));
         assert_eq!(
-            frame_signature(&bye, 4.69, ""),
-            frame_signature(&ciao, 4.69, "")
+            frame_signature(&bye, 4.69, "", None),
+            frame_signature(&ciao, 4.69, "", None)
         );
         assert_ne!(
-            frame_signature(&bye, 10.0, ""),
-            frame_signature(&ciao, 10.0, "")
+            frame_signature(&bye, 10.0, "", None),
+            frame_signature(&ciao, 10.0, "", None)
         );
-        // A font the text cannot be drawn in is part of the key.
         let fonts = FontRegistry::with_bundled();
+        // An Out effect staggered by lines waits for every line the fonts wrap the text into
+        // (counterSchedule.js textScheduleAt with textUnitCount): 2 lines here, so the new words
+        // show at 9.5 s, not 8.5 s as one unwrapped line would.
+        let mut wrapped = change("Bye");
+        let title = &mut wrapped.layers[0];
+        title.width = 150.0;
+        title.font_size = 48.0;
+        title.text_resize = kino_schema::TextResize::Height;
+        if let Some(Animation::ChangeText(swap)) = title.animations.last_mut() {
+            swap.out = Some(
+                serde_json::from_value(json!({ "preset": "fade-out", "duration": 0.5,
+                    "easing": "linear", "unit": "lines", "stagger": 1.0 }))
+                .expect("an out effect"),
+            );
+        }
+        let title = &wrapped.layers[0];
+        assert_eq!(shown_text_at(title, 9.0, Some(&fonts)), "Hello there");
+        assert_eq!(shown_text_at(title, 9.6, Some(&fonts)), "Bye");
+        assert_eq!(shown_text_at(title, 9.0, None), "Bye");
+        // A font the text cannot be drawn in is part of the key.
         assert_eq!(missing_fonts(&scene, &fonts), "");
         let mut lost = scene.clone();
         lost.layers[0].font_family = "No Such Face".into();
         lost.layers[0].font_weight = 700.0;
         assert_eq!(missing_fonts(&lost, &fonts), "No Such Face/700/normal");
         assert_ne!(
-            frame_signature(&scene, 4.69, "No Such Face/700/normal"),
+            frame_signature(&scene, 4.69, "No Such Face/700/normal", None),
             before
         );
         let kept = remember_reviewed(&[json!("a"), json!("b")], &["a".into()]);
