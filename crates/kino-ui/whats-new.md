@@ -5,6 +5,10 @@ changes reached main (YYYY-MM-DD). The app shows the newest day once on Home aft
 and every day in Settings > Updates. One line per change, under 54 characters (one line on the card), about something
 people can see or do. Programmers' notes go in CHANGELOG.md.
 
+## 2026-12-18
+- Your agent starts even when kino opens from Finder.
+- Notes say No agent, with Try again and Set up.
+
 ## 2026-12-17
 - Start lights up and glows once you type a prompt.
 - Clearer icons for Follow edits, Lock and Redo beat.

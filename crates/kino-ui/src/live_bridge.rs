@@ -106,6 +106,8 @@ pub enum UiCommand {
         end: f64,
     },
     StopAgent,
+    /// Start the agent app again on the open video's last note (after it was not found).
+    RetryAgent,
     UndoLastEdit,
     /// Take back one turn the person reviewed, newest or older (`history` undo of that turn).
     RevertTurn {
@@ -301,6 +303,8 @@ pub struct WorkspaceSyncPayload {
     pub storyboard: Vec<StoryboardShot>,
     pub decision: Option<DecisionPayload>,
     pub voice: VoiceState,
+    /// The agent app (its name) that was not found for the open video's last note.
+    pub agent_missing: Option<String>,
     pub held: bool,
     /// Seconds the screen recording has run, while one runs (`project {action:"record"}`).
     pub recording_secs: Option<u64>,
@@ -343,6 +347,7 @@ impl WorkspaceSyncPayload {
         state.projects = self.projects.clone();
         state.folders = self.folders.clone();
         state.held = self.held;
+        state.agent_missing = self.agent_missing.clone();
         state.recording = self.recording_secs.is_some();
         state.recording_elapsed_secs = self.recording_secs.unwrap_or(0);
 
@@ -648,6 +653,9 @@ struct BridgeRuntimeState {
     links: Option<ConnectionWork>,
     /// Each other project's waiting stop, keyed by its agent-state file's size and modified time.
     elsewhere_stops: HashMap<String, CachedElsewhereStop>,
+    /// Projects whose last note found no agent app to run it, with that app's name (at most
+    /// `MAX_ELSEWHERE_STOP_ENTRIES`, cleared when full; one leaves when a turn starts there).
+    agent_missing: HashMap<String, String>,
 }
 
 /// Maximum other projects whose waiting stop is remembered (cleared when full).
@@ -703,9 +711,26 @@ impl BridgeRuntimeState {
         stop
     }
 
+    /// Remembers whether `project_id`'s note found its agent app, for the Notes panel's row.
+    fn note_agent_start(&mut self, project_id: &str, start: &AgentStart) {
+        match start {
+            AgentStart::Missing(label) => {
+                if self.agent_missing.len() >= MAX_ELSEWHERE_STOP_ENTRIES {
+                    self.agent_missing.clear();
+                }
+                self.agent_missing
+                    .insert(project_id.to_string(), label.clone());
+            }
+            AgentStart::Started(_) | AgentStart::Off => {
+                self.agent_missing.remove(project_id);
+            }
+        }
+    }
+
     fn new() -> Self {
         Self {
             elsewhere_stops: HashMap::new(),
+            agent_missing: HashMap::new(),
             settings_rev: 0,
             check_cache: VecDeque::new(),
             spoken_cache: VecDeque::new(),
@@ -1063,6 +1088,7 @@ pub fn build_clean_empty_state(
         playing: false,
         playhead_secs: 0.0,
         held: false,
+        agent_missing: None,
         recording: false,
         chat_notes_only: false,
         activity_raw_calls: false,
@@ -1830,7 +1856,8 @@ async fn handle_ui_command(
                         )
                         .await
                         {
-                            Ok(note) => {
+                            Ok((note, start)) => {
+                                bridge_state.note_agent_start(&pid, &start);
                                 flash = format!("Created \"{title}\". {note}");
                             }
                             Err(err) => {
@@ -2036,7 +2063,8 @@ async fn handle_ui_command(
             };
             match send_chat_message_live(service, rt, &pid, trimmed, frame_time, range, spot).await
             {
-                Ok(flash) => {
+                Ok((flash, start)) => {
+                    bridge_state.note_agent_start(&pid, &start);
                     bridge_state.mark_storage_dirty();
                     emit_full_sync(service, bridge_state, queue, notify).await;
                     push_event(queue, notify, LiveEvent::StatusFlash(flash));
@@ -2045,6 +2073,11 @@ async fn handle_ui_command(
                     push_event(queue, notify, LiveEvent::ErrorFlash(err));
                 }
             }
+        }
+
+        UiCommand::RetryAgent => {
+            // Boxed: its awaits would otherwise grow every command's future.
+            Box::pin(retry_agent(service, rt, bridge_state, queue, notify)).await;
         }
 
         UiCommand::StopAgent => {
@@ -2931,6 +2964,50 @@ async fn handle_ui_command(
     }
 }
 
+/// Starts the agent app again on the open video's last note, after it was not found.
+async fn retry_agent(
+    service: &AgentService,
+    rt: &tokio::runtime::Handle,
+    bridge_state: &mut BridgeRuntimeState,
+    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &broadcast::Sender<()>,
+) {
+    let Some(pid) = service.current_project().read() else {
+        return;
+    };
+    let thread = service
+        .chat()
+        .thread_for_project(service, &pid)
+        .await
+        .ok()
+        .flatten();
+    let last_note = thread.as_ref().and_then(|t| {
+        t.messages
+            .iter()
+            .rev()
+            .find(|m| m.role == ChatRole::User)
+            .map(|m| m.text.clone())
+    });
+    let (Some(thread), Some(note)) = (thread, last_note) else {
+        bridge_state.agent_missing.remove(&pid);
+        emit_full_sync(service, bridge_state, queue, notify).await;
+        return;
+    };
+    match Box::pin(start_agent_run(service, rt, &thread, &note)).await {
+        Ok(start) => {
+            bridge_state.note_agent_start(&pid, &start);
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            let flash = match start {
+                AgentStart::Started(label) => format!("Sent to {label}."),
+                AgentStart::Missing(label) => format!("{label} is still not found."),
+                AgentStart::Off => "Outside agents are off.".to_string(),
+            };
+            push_event(queue, notify, LiveEvent::StatusFlash(flash));
+        }
+        Err(err) => push_event(queue, notify, LiveEvent::ErrorFlash(err)),
+    }
+}
+
 async fn send_chat_message_live(
     service: &AgentService,
     rt: &tokio::runtime::Handle,
@@ -2939,7 +3016,7 @@ async fn send_chat_message_live(
     frame_time: Option<f64>,
     range: Option<(f64, f64)>,
     spot: Option<(i64, i64)>,
-) -> Result<String, String> {
+) -> Result<(String, AgentStart), String> {
     // A pointed range starts where the note's time is.
     let frame_time = range.map(|(start, _)| start).or(frame_time);
     // A spot clicked on the frame: the note points at that 1×1 area of the scene.
@@ -3023,81 +3100,109 @@ async fn send_chat_message_live(
         })
         .await;
 
-    // 4. If outside execution is allowed and the configured provider binary is installed,
-    //    spawn a real background provider turn streaming directly into `ChatManager`.
-    if !service.config().no_outside && !kino_platform::is_outside_blocked() {
-        let target_provider = thread.routing.target_provider.unwrap_or(provider);
-        if let Some(program) = find_provider_binary(target_provider) {
-            let cancel_rx = service
-                .chat()
-                .start_run(service, &thread.id)
-                .map_err(|e| format!("Could not start agent turn: {e}"))?;
+    // 4. Start the agent app's turn on this note, when it can run here.
+    let start = Box::pin(start_agent_run(service, rt, &thread, &display_text)).await?;
+    let flash = match (&start, frame_time) {
+        (AgentStart::Started(label), _) => format!("Sent to {label}."),
+        (AgentStart::Missing(label), _) => format!("{label} is not set up on this Mac."),
+        (AgentStart::Off, Some(t)) => format!("Pinned note at {}.", format_short_time(t)),
+        (AgentStart::Off, None) => "Message saved for Agent.".to_string(),
+    };
+    Ok((flash, start))
+}
 
-            let chat_dir = service
-                .config()
-                .data_dir
-                .join("agent")
-                .join("chat")
-                .join(&thread.id);
-            let work_dir = chat_dir.join("work");
-            let kino_bin = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.to_str().map(ToString::to_string))
-                .unwrap_or_else(|| "kino".to_string());
+/// What happened to the agent app when a note was sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AgentStart {
+    /// A turn runs in the agent app (its name).
+    Started(String),
+    /// The agent app (its name) was not found on this Mac, so nothing works on the note yet.
+    Missing(String),
+    /// Outside agents are switched off: an agent connected to kino reads the note itself.
+    Off,
+}
 
-            let config = ProviderConfig {
-                kind: target_provider,
-                program,
-                cwd: work_dir,
-                folder: chat_dir,
-                mcp: McpServerSpec {
-                    command: kino_bin,
-                    args: vec!["mcp".to_string()],
-                    env: std::collections::BTreeMap::new(),
-                },
-                session: thread.session.clone(),
-                model: None,
-                tools: match settings.agents.tools {
-                    kino_schema::AgentTools::Read => ProviderToolsMode::Read,
-                    kino_schema::AgentTools::Kino => ProviderToolsMode::KinoOnly,
-                },
-                stream: true,
-                env_overrides: std::collections::BTreeMap::new(),
-            };
+/// Starts a background turn of the chosen agent app on `prompt`, streaming into `ChatManager`.
+/// The app is looked up across the login shell's PATH and common tool folders, because an app
+/// opened from Finder gets only `/usr/bin:/bin:/usr/sbin:/sbin`.
+async fn start_agent_run(
+    service: &AgentService,
+    rt: &tokio::runtime::Handle,
+    thread: &kino_agent::chat::ChatThread,
+    prompt: &str,
+) -> Result<AgentStart, String> {
+    if service.config().no_outside || kino_platform::is_outside_blocked() {
+        return Ok(AgentStart::Off);
+    }
+    let settings = service.dashboard_state().settings();
+    let provider = ProviderKind::parse(&settings.agents.app).unwrap_or(ProviderKind::ClaudeCode);
+    let target_provider = thread.routing.target_provider.unwrap_or(provider);
+    let agent_env = service.ready_probe().effective_env().await;
+    let Some(program) = find_provider_binary(target_provider, &agent_env) else {
+        return Ok(AgentStart::Missing(target_provider.label().to_string()));
+    };
+    let cancel_rx = service
+        .chat()
+        .start_run(service, &thread.id)
+        .map_err(|e| format!("Could not start agent turn: {e}"))?;
 
-            let svc_bg = service.clone();
-            let thread_id = thread.id.clone();
-            let prompt_owned = display_text.clone();
-            rt.spawn(async move {
-                let outcome = run_provider_turn(
-                    &config,
-                    &prompt_owned,
-                    |ev| {
-                        let _ = svc_bg.chat().apply_provider_event(&svc_bg, &thread_id, &ev);
-                    },
-                    cancel_rx,
-                )
-                .await;
-                if let Err(err) = outcome {
-                    let _ = svc_bg.chat().finish_run(
-                        &svc_bg,
-                        &thread_id,
-                        false,
-                        None,
-                        Some(&err.to_string()),
-                    );
-                }
-            });
+    let chat_dir = service
+        .config()
+        .data_dir
+        .join("agent")
+        .join("chat")
+        .join(&thread.id);
+    let work_dir = chat_dir.join("work");
+    let kino_bin = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.to_str().map(ToString::to_string))
+        .unwrap_or_else(|| "kino".to_string());
 
-            return Ok(format!("Sent to {}.", target_provider.label()));
+    let config = ProviderConfig {
+        kind: target_provider,
+        program,
+        cwd: work_dir,
+        folder: chat_dir,
+        mcp: McpServerSpec {
+            command: kino_bin,
+            args: agent_mcp_args(&service.config().data_dir, agent_env.get("HOME")),
+            env: std::collections::BTreeMap::new(),
+        },
+        session: thread.session.clone(),
+        model: None,
+        tools: match settings.agents.tools {
+            kino_schema::AgentTools::Read => ProviderToolsMode::Read,
+            kino_schema::AgentTools::Kino => ProviderToolsMode::KinoOnly,
+        },
+        stream: true,
+        // The agent gets the same wide PATH, so its own node, ffmpeg and tools resolve.
+        env_overrides: agent_env
+            .get("PATH")
+            .map(|p| std::collections::BTreeMap::from([("PATH".to_string(), p.clone())]))
+            .unwrap_or_default(),
+    };
+
+    let svc_bg = service.clone();
+    let thread_id = thread.id.clone();
+    let prompt_owned = prompt.to_string();
+    rt.spawn(async move {
+        let outcome = run_provider_turn(
+            &config,
+            &prompt_owned,
+            |ev| {
+                let _ = svc_bg.chat().apply_provider_event(&svc_bg, &thread_id, &ev);
+            },
+            cancel_rx,
+        )
+        .await;
+        if let Err(err) = outcome {
+            let _ =
+                svc_bg
+                    .chat()
+                    .finish_run(&svc_bg, &thread_id, false, None, Some(&err.to_string()));
         }
-    }
-
-    if let Some(t) = frame_time {
-        Ok(format!("Pinned note at {}.", format_short_time(t)))
-    } else {
-        Ok("Message saved for Agent.".to_string())
-    }
+    });
+    Ok(AgentStart::Started(target_provider.label().to_string()))
 }
 
 async fn answer_decision_live(
@@ -3414,6 +3519,10 @@ async fn build_workspace_snapshot_inner(
         .read()
         .filter(|id| active_summaries.iter().any(|p| p.id == *id))
         .or_else(|| active_summaries.first().map(|p| p.id.clone()));
+    // The agent app the open video's last note did not find (shown until a turn starts).
+    let missing_agent = current_id
+        .as_ref()
+        .and_then(|pid| bridge_state.agent_missing.get(pid).cloned());
 
     let mut active_doc: Option<Document> = None;
     let mut active_project: Option<ProjectMeta> = None;
@@ -3494,7 +3603,7 @@ async fn build_workspace_snapshot_inner(
             chat_headline = t
                 .active_tool
                 .as_deref()
-                .map(|tool| format!("Running {tool}..."))
+                .map(|tool| format!("{}...", tool_words(tool)))
                 .or_else(|| {
                     (!t.streaming_words.trim().is_empty())
                         .then(|| truncate_line(&t.streaming_words, 96))
@@ -3743,6 +3852,7 @@ async fn build_workspace_snapshot_inner(
         renders,
         storyboard,
         decision,
+        agent_missing: missing_agent.filter(|_| !voice.working),
         voice,
         held: hold_state.on,
         recording_secs: service.recorder().active_seconds(),
@@ -3959,6 +4069,39 @@ fn project_open_decision(
     None
 }
 
+/// Plain words for a tool the agent runs (`mcp__kino__look` is "Looking at frames").
+fn tool_words(name: &str) -> String {
+    let verb = name
+        .strip_prefix("mcp__plugin_kino_kino__")
+        .or_else(|| name.strip_prefix("mcp__kino__"))
+        .unwrap_or(name);
+    let words = match verb {
+        "status" => "Reading the video",
+        "edit" => "Editing",
+        "check" => "Checking the video",
+        "look" => "Looking at frames",
+        "render" => "Rendering",
+        "project" => "Setting up the project",
+        "library" => "Looking up moves",
+        "inspect" => "Inspecting layers",
+        "history" => "Going back a step",
+        "notes" => "Writing the plan",
+        "Bash" => "Running a command",
+        "Read" => "Reading a file",
+        "Write" | "Edit" => "Writing a file",
+        "Grep" | "Glob" => "Searching files",
+        "WebSearch" | "WebFetch" => "Searching the web",
+        "ToolSearch" => "Loading tools",
+        other => return other.replace("__", " ").replace('_', " "),
+    };
+    words.to_string()
+}
+
+/// An agent's reply without Markdown marks the notes panel would show as-is (`**`, backticks).
+fn plain_markdown(text: &str) -> String {
+    text.replace("**", "").replace("__", "").replace('`', "")
+}
+
 fn project_chat_messages(
     thread: Option<&kino_agent::chat::ChatThread>,
     agent_state: &AgentState,
@@ -3979,7 +4122,7 @@ fn project_chat_messages(
                 .tool_calls
                 .iter()
                 .map(|tc| WorkStep {
-                    summary: tc.summary.clone().unwrap_or_else(|| tc.name.clone()),
+                    summary: tc.summary.clone().unwrap_or_else(|| tool_words(&tc.name)),
                     done: tc.finished_at.is_some() || tc.status != "running",
                 })
                 .collect();
@@ -3987,7 +4130,11 @@ fn project_chat_messages(
                 id: m.id.clone(),
                 sender,
                 is_user,
-                text: m.text.clone(),
+                text: if is_user {
+                    m.text.clone()
+                } else {
+                    plain_markdown(&m.text)
+                },
                 timestamp_label: format_iso_hhmm(&m.at),
                 frame_time_secs: None,
                 is_frame_note: false,
@@ -3999,7 +4146,7 @@ fn project_chat_messages(
                 id: "streaming".to_string(),
                 sender: "Agent".to_string(),
                 is_user: false,
-                text: t.streaming_words.clone(),
+                text: plain_markdown(&t.streaming_words),
                 timestamp_label: "Now".to_string(),
                 frame_time_secs: None,
                 is_frame_note: false,
@@ -4008,7 +4155,7 @@ fn project_chat_messages(
                     .as_ref()
                     .map(|tool| {
                         vec![WorkStep {
-                            summary: format!("Running {tool}"),
+                            summary: tool_words(tool),
                             done: false,
                         }]
                     })
@@ -5614,21 +5761,33 @@ fn resolve_user_path(raw: &str, data_dir: &Path) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
-fn find_provider_binary(kind: ProviderKind) -> Option<PathBuf> {
-    if let Ok(override_path) = std::env::var(kind.env_var()) {
-        let p = PathBuf::from(override_path.trim());
-        if p.is_file() {
-            return Some(p);
-        }
+/// The agent's `kino mcp` arguments. An app on its own data folder (`--data-dir`) names it, so
+/// the agent edits that folder's videos, not the ones of the kino the person has open.
+fn agent_mcp_args(data_dir: &Path, home: Option<&String>) -> Vec<String> {
+    let default_dir = home.map(|h| home_data_dir(Path::new(h)));
+    if default_dir.as_deref() == Some(data_dir) {
+        return vec!["mcp".to_string()];
     }
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(kind.program());
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    vec![
+        "--data-dir".to_string(),
+        data_dir.display().to_string(),
+        "mcp".to_string(),
+    ]
+}
+
+/// The agent app's program: its override variable first (`none` turns it off), then every folder
+/// in `env`'s PATH, which `ReadyProbe::effective_env` widens to the login shell's PATH and common
+/// tool homes. A Finder-opened app's own PATH is only `/usr/bin:/bin:...`.
+fn find_provider_binary(
+    kind: ProviderKind,
+    env: &std::collections::HashMap<String, String>,
+) -> Option<PathBuf> {
+    let folders = kino_agent::ready::search_folders(env);
+    kino_agent::ready::find_executable(
+        kind.program(),
+        env.get(kind.env_var()).map(String::as_str),
+        &folders,
+    )
 }
 
 fn format_iso_hhmm(iso: &str) -> String {
@@ -5828,6 +5987,55 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.path);
         }
+    }
+
+    #[test]
+    fn agent_app_is_found_in_home_tool_folders_when_opened_from_finder() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = TempDir::new("agent-finder");
+        let bin = home.path.join(".local/bin");
+        fs::create_dir_all(&bin).expect("bin folder");
+        let claude = bin.join("claude");
+        fs::write(&claude, "#!/bin/sh\n").expect("stub");
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("chmod");
+        // The PATH a Finder-opened app gets: no ~/.local/bin in it.
+        let mut env = HashMap::from([
+            ("HOME".to_string(), home.path.display().to_string()),
+            (
+                "PATH".to_string(),
+                "/usr/bin:/bin:/usr/sbin:/sbin".to_string(),
+            ),
+        ]);
+        assert_eq!(
+            find_provider_binary(ProviderKind::ClaudeCode, &env),
+            Some(claude)
+        );
+        // Its override turns the app off, and the Notes panel then says No agent.
+        env.insert("KINO_CLAUDE".to_string(), "none".to_string());
+        assert_eq!(find_provider_binary(ProviderKind::ClaudeCode, &env), None);
+        let mut bridge = BridgeRuntimeState::new();
+        bridge.note_agent_start("p1", &AgentStart::Missing("Claude Code".into()));
+        assert_eq!(
+            bridge.agent_missing.get("p1").map(String::as_str),
+            Some("Claude Code")
+        );
+        bridge.note_agent_start("p1", &AgentStart::Started("Claude Code".into()));
+        assert!(bridge.agent_missing.is_empty());
+        assert_eq!(tool_words("mcp__kino__look"), "Looking at frames");
+        assert_eq!(plain_markdown("**Look:** `hello`"), "Look: hello");
+        // A test app's agent stays in its own data folder; the person's app passes none.
+        let home_s = home.path.display().to_string();
+        let own = home_data_dir(&home.path);
+        assert_eq!(agent_mcp_args(&own, Some(&home_s)), vec!["mcp"]);
+        let other = home.path.join("tmp-data");
+        assert_eq!(
+            agent_mcp_args(&other, Some(&home_s)),
+            vec![
+                "--data-dir".to_string(),
+                other.display().to_string(),
+                "mcp".to_string()
+            ]
+        );
     }
 
     #[test]
@@ -6553,6 +6761,7 @@ mod tests {
             storyboard: fresh_shots,
             decision: None,
             voice: state.voice.clone(),
+            agent_missing: None,
             held: false,
             recording_secs: Some(65),
             share_links: Vec::new(),

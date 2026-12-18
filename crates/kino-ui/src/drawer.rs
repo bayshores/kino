@@ -68,6 +68,10 @@ pub enum DrawerEvent {
     ReopenStop(String),
     SendCommentToAgent(String),
     StopAgent,
+    /// Start the agent app again on the last note (it was not found before).
+    RetryAgent,
+    /// Open Settings > Agents to set up the agent app.
+    OpenAgentSettings,
     ToggleRawCalls,
     UndoTurn,
     /// Opens a turn for review (marks what it changed), or closes the review.
@@ -570,11 +574,15 @@ where
     let _ = width;
     let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
 
+    // Nothing can work on the note: the agent app was not found on this Mac.
+    let no_agent = !state.held && !any_working && state.agent_missing.is_some();
     // State of the work, and how many beats are locked.
     let (status_text, dot) = if state.held {
         ("Paused", theme.auro_tungsten_rim)
     } else if any_working {
         ("Working", theme.ok)
+    } else if no_agent {
+        ("No agent", theme.needs_orange)
     } else {
         ("Ready", quiet_ink(theme))
     };
@@ -592,8 +600,8 @@ where
         div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(dot)
     };
     let row_gap = if matte { 16.0 } else { 4.0 };
-    // An idle panel says nothing: the status shows only while working or paused.
-    let show_status = state.held || any_working;
+    // An idle panel says nothing: the status shows only while working, paused or stuck.
+    let show_status = state.held || any_working || no_agent;
     // The status chip fades in and out, and its words cross-fade between Working and Paused.
     // The gap after it travels with it, so an empty slot adds no space.
     let status_gap = if state.locked_beats.is_empty() {
@@ -674,8 +682,40 @@ where
         crate::motion::presence("chat-stop", any_working, move |t| stop_chip.opacity(t)),
     ));
 
+    // No agent: try again, or set the agent app up in Settings.
+    let on_retry = on_event.clone();
+    let on_setup = on_event.clone();
+    let agent_name = state.agent_missing.clone().unwrap_or_default();
+    let retry_chip = note_chip(0, theme, fonts)
+        .id("chat-retry-agent")
+        .when(matte, |d| d.px(px(8.0)))
+        .cursor_pointer()
+        .child(crate::components::control_wash(6.0, false, theme))
+        .on_click(move |_, window, cx| on_retry(DrawerEvent::RetryAgent, window, cx))
+        .child("Try again");
+    let setup_chip = note_chip(0, theme, fonts)
+        .id("chat-setup-agent")
+        .when(matte, |d| d.px(px(8.0)))
+        .cursor_pointer()
+        .child(crate::components::control_wash(6.0, false, theme))
+        .on_click(move |_, window, cx| on_setup(DrawerEvent::OpenAgentSettings, window, cx))
+        .child(format!("Set up {agent_name}"));
+    header_right = header_right.child(crate::motion::presence(
+        "chat-no-agent",
+        no_agent,
+        move |t| {
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(4.0))
+                .opacity(t)
+                .child(retry_chip)
+                .child(setup_chip)
+        },
+    ));
+
     let header_has_content =
-        show_status || show_filter || any_working || !state.locked_beats.is_empty();
+        show_status || show_filter || any_working || no_agent || !state.locked_beats.is_empty();
     let header = div()
         .w_full()
         .flex_shrink_0()

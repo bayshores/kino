@@ -2524,6 +2524,16 @@ impl KinoWorkspaceView {
                     self.state.status_flash = Some("Sent viewer comment to Agent.".to_string());
                 }
             }
+            DrawerEvent::RetryAgent => {
+                self.state.agent_missing = None;
+                self.state.voice.working = true;
+                self.state.voice.headline = "Working on your note...".to_string();
+                self.send_bridge_cmd(UiCommand::RetryAgent);
+            }
+            DrawerEvent::OpenAgentSettings => {
+                self.state.screen = AppScreen::Settings(SettingsSection::Agents);
+                self.sync_ambient_player(cx);
+            }
             DrawerEvent::StopAgent => {
                 self.state.voice.working = false;
                 self.state.voice.headline = "Stopped.".to_string();

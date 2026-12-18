@@ -1253,6 +1253,8 @@ pub struct AppState {
     pub playing: bool,
     pub playhead_secs: f64,
     pub held: bool,
+    /// The agent app (its name) the open video's last note did not find: nothing works on it.
+    pub agent_missing: Option<String>,
     pub recording: bool,
     pub chat_notes_only: bool,
     pub activity_raw_calls: bool,
@@ -1465,6 +1467,7 @@ impl AppState {
             playing: false,
             playhead_secs: 0.0,
             held: false,
+            agent_missing: None,
             recording: false,
             chat_notes_only: false,
             activity_raw_calls: false,
