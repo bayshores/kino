@@ -153,6 +153,16 @@ impl<'a> CachedFrameProvider<'a> {
         }
         Ok(frame)
     }
+
+    /// A frame no other rule reads, drawn without keeping it (reference_drift's frame pairs).
+    pub fn render_once(
+        &self,
+        scene_id: &str,
+        time: f64,
+        req: &RenderFrameRequest,
+    ) -> Result<RgbaFrame, QualityError> {
+        self.inner.render_rgba_with_options(scene_id, time, req)
+    }
 }
 
 fn scaled_dims(view: &CheckView, max_width: u32) -> (u32, u32) {
@@ -2066,11 +2076,21 @@ pub fn check_reference_drift(
     if ctx.references.is_empty() || view.duration <= 0.0 {
         return Vec::new();
     }
-    if !ctx.references.iter().any(|r| {
-        r.fingerprint
-            .as_ref()
-            .is_some_and(|fp| fp.text_share.is_some() || fp.big_share.is_some())
-    }) {
+    let prints: Vec<&ReferenceFingerprint> = ctx
+        .references
+        .iter()
+        .filter_map(|r| r.fingerprint.as_ref())
+        .collect();
+    let moved = |fp: &&ReferenceFingerprint| {
+        fp.still_share.is_some()
+            || fp.camera_moving.is_some()
+            || fp.longest_still.is_some()
+            || fp.only_share.is_some()
+    };
+    if !prints
+        .iter()
+        .any(|fp| fp.text_share.is_some() || fp.big_share.is_some() || moved(fp))
+    {
         return Vec::new();
     }
     // Render one verification frame to confirm provider works
@@ -2087,12 +2107,12 @@ pub fn check_reference_drift(
         return Vec::new();
     }
 
-    let render = render_text_print(view);
-    let prints: Vec<&ReferenceFingerprint> = ctx
-        .references
-        .iter()
-        .filter_map(|r| r.fingerprint.as_ref())
-        .collect();
+    let mut render = render_text_print(view);
+    // The motion rows and text alone on a plain frame need flow on frames kino draws: only when a
+    // saved reference has those measures and the measure helper can read them.
+    if let Some(reader) = ctx.flow_reader.filter(|_| prints.iter().any(moved)) {
+        measure_render_motion(view, provider, reader, &mut render);
+    }
     let rows = drift_rows(&render, &prints);
     // referenceDrift's drifted: a text row off, or two advice rows off.
     let off: Vec<&DriftRow> = rows.iter().filter(|row| row.off).collect();
@@ -2194,6 +2214,106 @@ fn render_text_print(view: &CheckView) -> ReferenceFingerprint {
     }
 }
 
+/// reference_drift's frame pairs (reference.js `PAIR_SPACING`, `MAX_PAIRS`, `MEASURE_WIDTH`, the
+/// pair gap 1/12 s) and fingerprint.mjs `READABLE_TEXT` (a line at least 2% of the height reads).
+const PAIR_SPACING: f64 = 0.5;
+const MAX_PAIRS: f64 = 120.0;
+const MEASURE_WIDTH: u32 = 640;
+const PAIR_GAP: f64 = 1.0 / 12.0;
+const READABLE_TEXT: f64 = 0.02;
+
+/// The `[a, b]` frame times reference_drift measures in a scene `duration` seconds long
+/// (`pairTimes`).
+fn pair_times(duration: f64) -> Vec<(f64, f64)> {
+    let spacing = PAIR_SPACING.max(duration / MAX_PAIRS);
+    let ms = |t: f64| (t * 1000.0).round() / 1000.0;
+    let mut pairs = Vec::new();
+    let mut time = 0.25;
+    while time + PAIR_GAP < duration {
+        pairs.push((ms(time), ms(time + PAIR_GAP)));
+        time += spacing;
+    }
+    pairs
+}
+
+/// The render's motion, as the original's measureRendered: pairs of frames 1/12 s apart every
+/// half second (at most 120, at most 640 px wide), flow within each pair from the measure helper
+/// (no cuts: a render check knows none), and text alone on a plain frame on each pair's first
+/// frame (a reading text shown there, the frame a plain background). Leaves `render` as it is
+/// when the frames or the helper fail.
+fn measure_render_motion(
+    view: &CheckView,
+    provider: &CachedFrameProvider<'_>,
+    reader: &dyn crate::flow::FlowReader,
+    render: &mut ReferenceFingerprint,
+) {
+    let pairs = pair_times(view.duration);
+    let (w, h) = scaled_dims(view, MEASURE_WIDTH);
+    let Some(mut session) = (!pairs.is_empty()).then(|| reader.session(w, h)).flatten() else {
+        return;
+    };
+    let req = RenderFrameRequest {
+        width: w,
+        height: h,
+        ..RenderFrameRequest::default()
+    };
+    let texts = view.reading_texts();
+    let readable_min = READABLE_TEXT * view.height;
+    let text_at = |t: f64| {
+        let Some(index) = (0..view.times.len()).min_by(|&a, &b| {
+            (view.times[a] - t)
+                .abs()
+                .total_cmp(&(view.times[b] - t).abs())
+        }) else {
+            return false;
+        };
+        texts.iter().any(|item| {
+            let letters = item.text.as_deref().unwrap_or("");
+            let scale = item.samples.scale.get(index).copied().unwrap_or(1.0) as f64;
+            item.samples.opacity.get(index).is_some_and(|o| *o >= 0.5)
+                && letters.chars().filter(|c| c.is_alphanumeric()).count() >= 2
+                && item.font_size.unwrap_or(0.0) * scale >= readable_min
+        })
+    };
+    let mut text_only = 0usize;
+    for &(a, b) in &pairs {
+        let (Ok(first), Ok(second)) = (
+            provider.render_once(&view.scene_id, a, &req),
+            provider.render_once(&view.scene_id, b, &req),
+        ) else {
+            return;
+        };
+        if text_at(a) && crate::flow::plain_frame(&first.pixels, w as usize, h as usize, false) {
+            text_only += 1;
+        }
+        if !session.pair(&first.pixels, &second.pixels) {
+            break;
+        }
+    }
+    let Some(flows) = session.finish() else {
+        return;
+    };
+    let measured: Vec<crate::flow::FlowPair> = pairs
+        .iter()
+        .zip(&flows)
+        .filter_map(|(&(a, b), flow)| {
+            let grid = flow.as_ref()?;
+            Some(crate::flow::pair_motion(
+                grid,
+                (f64::from(w), f64::from(h)),
+                b,
+                b - a,
+            ))
+        })
+        .collect();
+    let (motion, camera, _) = crate::flow::flow_facts(&measured, &[]);
+    let share = text_only as f64 / pairs.len() as f64;
+    render.only_share = Some((share * 100.0 + 0.5).floor() / 100.0);
+    render.still_share = motion.map(|m| m.still_share);
+    render.longest_still = motion.map(|m| m.longest_still.seconds);
+    render.camera_moving = camera.map(|c| c.moving);
+}
+
 /// One row of the render against its references (referenceCompare.js compareFingerprints).
 struct DriftRow {
     line: String,
@@ -2202,9 +2322,11 @@ struct DriftRow {
     drives: bool,
 }
 
-/// compareFingerprints' rows a side measured: text on screen and big type (they drive), text
-/// entrances word by word (advice; with 3 or more entrances on a side). A share is off past the
-/// references' range by SHARE_MARGIN.
+/// compareFingerprints' rows a side measured, in its order: text on screen, big type and text
+/// alone on a plain frame (they drive), then advice: camera still, camera moving, text entrances
+/// word by word (with 3 or more entrances on a side), cuts in motion and the longest still hold.
+/// A share is off past the references' range by SHARE_MARGIN. (Its nearest reference shot needs
+/// Vision feature prints, which kino does not measure natively.)
 fn drift_rows(render: &ReferenceFingerprint, refs: &[&ReferenceFingerprint]) -> Vec<DriftRow> {
     let percent = |value: f64| format!("{}%", (value * 100.0).round() as i64);
     let words = |fp: &ReferenceFingerprint| {
@@ -2212,37 +2334,87 @@ fn drift_rows(render: &ReferenceFingerprint, refs: &[&ReferenceFingerprint]) -> 
             .filter(|e| e.total >= 3)
             .map(|e| e.words as f64 / e.total as f64)
     };
+    let range = |pick: &dyn Fn(&ReferenceFingerprint) -> Option<f64>| {
+        let values: Vec<f64> = refs
+            .iter()
+            .filter_map(|fp| pick(fp))
+            .filter(|v| v.is_finite())
+            .collect();
+        (!values.is_empty()).then(|| {
+            (
+                values.iter().copied().fold(f64::INFINITY, f64::min),
+                values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            )
+        })
+    };
+    // Text alone on a plain frame (no picture): off at over twice the references' highest share,
+    // and more than SHARE_MARGIN over it (an end card is text alone too).
+    let text_only = render
+        .only_share
+        .filter(|v| v.is_finite())
+        .zip(range(&|fp| fp.only_share));
     let mut rows = Vec::new();
-    let mut share_row =
-        |label: &str, pick: &dyn Fn(&ReferenceFingerprint) -> Option<f64>, drives| {
-            let values: Vec<f64> = refs
-                .iter()
-                .filter_map(|fp| pick(fp))
-                .filter(|v| v.is_finite())
-                .collect();
-            let Some(value) = pick(render).filter(|v| v.is_finite()) else {
-                return;
-            };
-            if values.is_empty() {
-                return;
-            }
-            let low = values.iter().copied().fold(f64::INFINITY, f64::min);
-            let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            let off = value > high + SHARE_MARGIN || value < low - SHARE_MARGIN;
-            let span = if low == high {
-                format!("reference {}", percent(low))
-            } else {
-                format!("references {} to {}", percent(low), percent(high))
-            };
-            rows.push(DriftRow {
-                line: format!("{label} {} ({span})", percent(value)),
-                off,
-                drives,
-            });
+    let share_row = |rows: &mut Vec<DriftRow>,
+                     label: &str,
+                     pick: &dyn Fn(&ReferenceFingerprint) -> Option<f64>,
+                     drives| {
+        let (Some(value), Some((low, high))) =
+            (pick(render).filter(|v| v.is_finite()), range(pick))
+        else {
+            return;
         };
-    share_row("text on screen", &|fp| fp.text_share, true);
-    share_row("big type on screen", &|fp| fp.big_share, true);
-    share_row("text entrances word by word", &words, false);
+        let off = value > high + SHARE_MARGIN || value < low - SHARE_MARGIN;
+        let span = if low == high {
+            format!("reference {}", percent(low))
+        } else {
+            format!("references {} to {}", percent(low), percent(high))
+        };
+        rows.push(DriftRow {
+            line: format!("{label} {} ({span})", percent(value)),
+            off,
+            drives,
+        });
+    };
+    share_row(&mut rows, "text on screen", &|fp| fp.text_share, true);
+    share_row(&mut rows, "big type on screen", &|fp| fp.big_share, true);
+    if let Some((only, (low, high))) = text_only {
+        let span = if low == high {
+            format!("reference {}", percent(low))
+        } else {
+            format!("references {} to {}", percent(low), percent(high))
+        };
+        rows.push(DriftRow {
+            line: format!(
+                "text alone on a plain frame {} ({span}; twice is off)",
+                percent(only)
+            ),
+            off: only > 2.0 * high && only - high > SHARE_MARGIN,
+            drives: true,
+        });
+    }
+    share_row(&mut rows, "camera still", &|fp| fp.still_share, false);
+    share_row(&mut rows, "camera moving", &|fp| fp.camera_moving, false);
+    share_row(&mut rows, "text entrances word by word", &words, false);
+    // How shots hand off: cuts that land while the picture moves (a render check knows no cuts,
+    // so it shows when the render's own measure has them).
+    share_row(&mut rows, "cuts in motion", &|fp| fp.cuts_in_motion, false);
+    // The longest stretch the picture holds still: off only when it is much longer than the
+    // references' longest (half again, plus half a second).
+    if let (Some(hold), Some((low, high))) = (
+        render.longest_still.filter(|v| v.is_finite()),
+        range(&|fp| fp.longest_still),
+    ) {
+        let span = if low == high {
+            format!("reference {low} s")
+        } else {
+            format!("references {low} to {high} s")
+        };
+        rows.push(DriftRow {
+            line: format!("longest still hold {hold} s ({span})"),
+            off: hold > high * 1.5 + 0.5,
+            drives: false,
+        });
+    }
     rows
 }
 

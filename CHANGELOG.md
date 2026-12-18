@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native reference_drift also compares text alone on a plain frame, camera still and moving, cuts in motion and the longest still hold (optical flow read on the saved references and the render), and a rendered or leveled stretch that starts late plays the scene's sound from its own start.
 - Native reference_drift compares big type and word-by-word text entrances with the saved references, look versus reads the kept check without building fonts or gathering facts, and a quieter try sketch gets the loudest one's level by its sound alone, its video copied.
 - Native look versus says the reference_drift, reference_range and skeleton gap lines above its rows, look source of every clip names the shortest lines its videos say, and a try round without a measured reference levels its sketches to the loudest one.
 - Native try rounds record the loudness they asked of their clips, look source of one clip says what it heard (level, voice and lines, muted here), and look versus reads the whole video across its scenes.

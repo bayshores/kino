@@ -532,6 +532,7 @@ impl AgentService {
             deck.moves_used = crate::board_pace::edit_uses(Some(scene), None);
         }
         ctx.script_pictures = facts.script_pictures();
+        ctx.flow_reader = facts.flow_reader();
         let opts = CheckOptions {
             codes: None,
             pixels: false,
@@ -3195,6 +3196,47 @@ mod tests {
         assert!(
             (led + 20.0).abs() < 1.0 && (own - led).abs() > 3.0 && (quieter + 24.0).abs() < 1.0,
             "{led} {own} {quieter}"
+        );
+        // A stretch from 0.6 s plays the scene's sound from 0.6 s (the original's audioStart): the
+        // tone that stops at 1 s goes quiet 0.4 s into the clip, drawn and leveled alike.
+        let quiet_at = |file: &std::path::Path| {
+            let out = std::process::Command::new("ffmpeg")
+                .args(["-hide_banner", "-nostats", "-i"])
+                .arg(file)
+                .args(["-af", "silencedetect=n=-40dB:d=0.1", "-f", "null", "-"])
+                .output()
+                .expect("ffmpeg");
+            let said = String::from_utf8_lossy(&out.stderr).to_string();
+            let at = said.find("silence_start: ").expect("silence");
+            said[at + 15..]
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<f64>().ok())
+                .expect("seconds")
+        };
+        let (svc_s, doc_s, late) = (svc.clone(), doc.clone(), ws.dir.join("late.mp4"));
+        let (drawn_at, leveled_at) = tokio::task::spawn_blocking(move || {
+            let scene_id = doc_s.scenes[0].id.clone();
+            let span = (0.6, 2.0);
+            crate::render::render_stretch(
+                &svc_s,
+                Arc::clone(&doc_s),
+                &scene_id,
+                span,
+                &late,
+                Some(&[]),
+            )
+            .expect("late stretch");
+            let drawn_at = quiet_at(&late);
+            crate::render::level_stretch(&svc_s, &doc_s, &scene_id, span, &late, &[], -24.0)
+                .expect("level late stretch");
+            (drawn_at, quiet_at(&late))
+        })
+        .await
+        .expect("render worker");
+        assert!(
+            (drawn_at - 0.4).abs() < 0.08 && (leveled_at - 0.4).abs() < 0.08,
+            "{drawn_at} {leveled_at}"
         );
         // place_sounds reads each sound's peaks for its loudest moment.
         forget();

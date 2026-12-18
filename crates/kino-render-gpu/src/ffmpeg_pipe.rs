@@ -297,6 +297,25 @@ pub fn ffmpeg_rate_string(fps: f64) -> String {
 pub struct AudioMuxInput {
     pub path: PathBuf,
     pub bitrate_kbps: u32,
+    /// Where in the file the output's first frame plays: the file holds the scene's sound from
+    /// 0 s, and a stretch from 2 s starts its sound at 2 s (the original's audioStart). The export
+    /// sets it from its first frame time.
+    pub start_secs: f64,
+}
+
+impl AudioMuxInput {
+    /// ffmpeg's input arguments for the file, seeking to `start_secs` (an input seek: nothing
+    /// decoded before it, nothing encoded again).
+    fn input_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if self.start_secs > 0.0 {
+            args.push("-ss".to_string());
+            args.push(format!("{:.6}", self.start_secs));
+        }
+        args.push("-i".to_string());
+        args.push(self.path.to_string_lossy().into_owned());
+        args
+    }
 }
 
 /// Full specification for a streaming raw-RGBA `ffmpeg` encode.
@@ -492,8 +511,7 @@ pub fn build_pipe_encode_args(
     if let Some(audio) = &spec.audio
         && spec.format != PipeVideoFormat::Apng
     {
-        args.push("-i".to_string());
-        args.push(audio.path.to_string_lossy().into_owned());
+        args.extend(audio.input_args());
     }
 
     if let Some(frames) = spec.frame_count {
@@ -2564,8 +2582,7 @@ pub fn concat_segments(
         list_path.to_string_lossy().into_owned(),
     ];
     if let Some(audio_in) = audio {
-        args.push("-i".to_string());
-        args.push(audio_in.path.to_string_lossy().into_owned());
+        args.extend(audio_in.input_args());
         args.extend([
             "-map".to_string(),
             "0:v:0".to_string(),

@@ -604,6 +604,7 @@ pub(crate) fn run_reports(
         ctx.frame_provider = Some(provider);
     }
     ctx.script_pictures = facts.script_pictures();
+    ctx.flow_reader = facts.flow_reader();
 
     let scenes: Vec<&Scene> = match scene_id {
         Some(sid) => vec![

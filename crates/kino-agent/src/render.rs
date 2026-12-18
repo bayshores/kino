@@ -816,6 +816,7 @@ async fn action_queue(
                 job.options.audio = Some(AudioMuxInput {
                     path: wav_for_job,
                     bitrate_kbps: 192,
+                    start_secs: 0.0,
                 });
             }
             let has_audio = job.options.audio.is_some();
@@ -1217,6 +1218,7 @@ pub(crate) fn render_stretch(
         options.audio = Some(AudioMuxInput {
             path: wav.clone(),
             bitrate_kbps: 192,
+            start_secs: 0.0,
         });
     }
     let job = ExportJob::new(format!("try-{}", Uuid::new_v4()), doc, scene.id, options);
@@ -1256,7 +1258,8 @@ pub(crate) fn level_stretch(
     let ran = std::process::Command::new(FfmpegPipeConfig::default().ffmpeg_path)
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
         .arg(clip)
-        .arg("-i")
+        // The mix holds the scene's sound from 0 s: it starts at the stretch's start.
+        .args(["-ss", &format!("{:.6}", from.max(0.0)), "-i"])
         .arg(&wav)
         .args(["-t", &format!("{seconds:.6}")])
         .args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"])

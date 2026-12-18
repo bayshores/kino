@@ -795,7 +795,7 @@ pub(crate) fn measure_file(
         path,
         scan.size,
         scan.duration.min(crate::ref_text::MEASURE_SECONDS),
-        scan.frames,
+        (scan.frames, &scan.cuts),
         helper,
     ));
     record

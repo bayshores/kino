@@ -28,8 +28,6 @@ use crate::footage_events::js_round;
 const BIG_TEXT: f64 = 0.035;
 /// How text appears is read from every line at least this tall (`READABLE_TEXT`).
 const READABLE_TEXT: f64 = 0.02;
-/// A frame is a plain background when at least this share of its patches is flat (`PLAIN_SHARE`).
-const PLAIN_SHARE: f64 = 0.7;
 /// Frames a second sampled, how often text is read, the longest side measured at and the part of
 /// a reference measured (`SAMPLE_FPS`, `TEXT_EVERY`, `MEASURE_SIDE`, `MEASURE_SECONDS`).
 const SAMPLE_FPS: f64 = 12.0;
@@ -38,10 +36,6 @@ const MEASURE_SIDE: f64 = 640.0;
 pub(crate) const MEASURE_SECONDS: f64 = 90.0;
 /// The helper and its decode are stopped after this long.
 const READ_LIMIT: Duration = Duration::from_secs(180);
-const SHARP_W: usize = 160;
-const SHARP_H: usize = 90;
-const CELL_COLS: usize = 16;
-const CELL_ROWS: usize = 9;
 
 fn round(value: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
@@ -114,6 +108,15 @@ pub(crate) struct RefFingerprint {
     pub seconds: f64,
     pub vision: serde_json::Map<String, Value>,
     pub text: Option<RefText>,
+    /// How much of it is still and its longest still stretch (optical flow, `motion`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motion: Option<kino_quality::flow::MotionFacts>,
+    /// How much of it has the camera moving (`camera`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera: Option<kino_quality::flow::CameraFacts>,
+    /// How its cuts hand off (`handoff`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<kino_quality::flow::Handoff>,
 }
 
 impl RefFingerprint {
@@ -557,56 +560,6 @@ pub(crate) fn text_of(samples: &[Sample], seconds: f64, (width, height): (f64, f
     }
 }
 
-// ---- pixels -------------------------------------------------------------------------------
-
-/// Whether a BGRA frame is mostly one flat color (`pixelStats` cells, then `plainFrame`): at least
-/// 70% of its 16 x 9 patches spread under 0.02 on a 160 x 90 gray copy.
-fn plain_frame(bgra: &[u8], width: usize, height: usize) -> bool {
-    let mut gray = vec![0f32; SHARP_W * SHARP_H];
-    let mut count = vec![0u16; SHARP_W * SHARP_H];
-    let step = (width.min(height) / 180).max(1);
-    for y in (0..height).step_by(step) {
-        let sy = (y * SHARP_H / height).min(SHARP_H - 1);
-        for x in (0..width).step_by(step) {
-            let at = (y * width + x) * 4;
-            let (b, g, r) = (
-                f64::from(bgra[at]),
-                f64::from(bgra[at + 1]),
-                f64::from(bgra[at + 2]),
-            );
-            let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
-            let sc = sy * SHARP_W + (x * SHARP_W / width).min(SHARP_W - 1);
-            // Float32 cells added and divided in double, as the original's Float32Array.
-            gray[sc] = (f64::from(gray[sc]) + luma) as f32;
-            count[sc] += 1;
-        }
-    }
-    for (value, n) in gray.iter_mut().zip(&count) {
-        *value = (f64::from(*value) / f64::from((*n).max(1))) as f32;
-    }
-    let (cell_w, cell_h) = (SHARP_W / CELL_COLS, SHARP_H / CELL_ROWS);
-    let mut flat = 0usize;
-    for row in 0..CELL_ROWS {
-        for col in 0..CELL_COLS {
-            let (mut sum, mut squares) = (0f64, 0f64);
-            for y in row * cell_h..(row + 1) * cell_h {
-                for x in col * cell_w..(col + 1) * cell_w {
-                    let value = f64::from(gray[y * SHARP_W + x]);
-                    sum += value;
-                    squares += value * value;
-                }
-            }
-            let n = (cell_w * cell_h) as f64;
-            let average = sum / n;
-            let spread = (squares / n - average * average).max(0.0).sqrt() as f32;
-            if f64::from(spread) < 0.02 {
-                flat += 1;
-            }
-        }
-    }
-    flat as f64 / (CELL_COLS * CELL_ROWS) as f64 >= PLAIN_SHARE
-}
-
 /// The size a picture is measured at: the long side at most 640, even (`measureSize`).
 fn measure_size(width: f64, height: f64) -> (usize, usize) {
     let scale = (MEASURE_SIDE / width.max(height)).min(1.0);
@@ -656,6 +609,109 @@ pub(crate) fn text_helper(repo_root: Option<PathBuf>) -> Result<PathBuf, String>
         Ok(true) => Ok(helper),
         Ok(false) => Err("text recognition is missing".into()),
         Err(why) => Err(format!("the kino-measure helper could not start: {why}")),
+    }
+}
+
+/// reference_drift's flow on frames kino draws (the original's measureRendered flow): the same
+/// kino-measure helper a reference's study runs.
+pub(crate) struct HelperFlow {
+    pub helper: PathBuf,
+}
+
+impl kino_quality::flow::FlowReader for HelperFlow {
+    fn session(&self, width: u32, height: u32) -> Option<Box<dyn kino_quality::flow::FlowSession>> {
+        let mut read = Command::new(&self.helper);
+        read.args([
+            "--width",
+            &width.to_string(),
+            "--height",
+            &height.to_string(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        crate::audio_peaks::lower_priority(&mut read);
+        let mut child = read.spawn().ok()?;
+        let (done, watch) = watchdog(vec![child.id()], READ_LIMIT);
+        let stdout = child.stdout.take()?;
+        let input = child.stdin.take()?;
+        // Answers are read as they come, so the helper never waits on a full pipe.
+        let answers = std::thread::spawn(move || {
+            let mut found: Vec<Option<kino_quality::flow::FlowGrid>> = Vec::new();
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                let Ok(answer) = serde_json::from_str::<MeasureFrameAnswer>(line.trim()) else {
+                    continue;
+                };
+                let at = answer.i;
+                if found.len() <= at {
+                    found.resize_with(at + 1, || None);
+                }
+                found[at] = answer
+                    .flow
+                    .as_ref()
+                    .and_then(kino_quality::flow::FlowGrid::from_json);
+            }
+            found
+        });
+        Some(Box::new(HelperFlowSession {
+            child,
+            input: Some(input),
+            answers,
+            done,
+            watch,
+            frame: Vec::new(),
+            pairs: 0,
+        }))
+    }
+}
+
+struct HelperFlowSession {
+    child: std::process::Child,
+    input: Option<std::process::ChildStdin>,
+    answers: std::thread::JoinHandle<Vec<Option<kino_quality::flow::FlowGrid>>>,
+    done: mpsc::Sender<()>,
+    watch: std::thread::JoinHandle<bool>,
+    frame: Vec<u8>,
+    pairs: usize,
+}
+
+impl kino_quality::flow::FlowSession for HelperFlowSession {
+    fn pair(&mut self, first: &[u8], second: &[u8]) -> bool {
+        let Some(input) = self.input.as_mut() else {
+            return false;
+        };
+        // The helper reads BGRA: the first frame with no job, the second with the flow from it.
+        for (jobs, rgba) in [(0u8, first), (MeasureJobs::FLOW, second)] {
+            self.frame.clear();
+            self.frame.extend(
+                rgba.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|&[r, g, b, a]| [b, g, r, a]),
+            );
+            if input.write_all(&[jobs]).is_err() || input.write_all(&self.frame).is_err() {
+                self.input = None;
+                return false;
+            }
+        }
+        self.pairs += 1;
+        true
+    }
+
+    fn finish(mut self: Box<Self>) -> Option<Vec<Option<kino_quality::flow::FlowGrid>>> {
+        drop(self.input.take());
+        let status = self.child.wait();
+        let _ = self.done.send(());
+        let stopped = self.watch.join().unwrap_or(true);
+        let found = self.answers.join().ok()?;
+        if stopped || !status.is_ok_and(|s| s.success()) {
+            return None;
+        }
+        let flows: Vec<_> = (0..self.pairs)
+            .map(|pair| found.get(pair * 2 + 1).cloned().flatten())
+            .collect();
+        flows.iter().any(Option::is_some).then_some(flows)
     }
 }
 
@@ -709,7 +765,7 @@ pub(crate) fn measure_text(
     file: &Path,
     (width, height): (f64, f64),
     seconds: f64,
-    frames: usize,
+    (frames, cuts): (usize, &[f64]),
     helper: Result<PathBuf, String>,
 ) -> RefFingerprint {
     let measured = seconds.min(frames as f64 / SAMPLE_FPS);
@@ -717,16 +773,52 @@ pub(crate) fn measure_text(
         version: 1,
         seconds: round(measured, 1),
         vision: serde_json::Map::new(),
-        text: None,
+        ..RefFingerprint::default()
     };
     let read = helper.and_then(|helper| read_samples(file, (width, height), seconds, &helper));
     match read {
-        Ok(samples) => {
+        Ok((samples, flows)) => {
             print.vision.insert("text".into(), json!(true));
             let size = measure_size(width, height);
             // No frame read stays null text, as the original (`if (samples.length)`).
             print.text = (!samples.is_empty())
                 .then(|| text_of(&samples, measured, (size.0 as f64, size.1 as f64)));
+            // The motion of every frame against the one before (`fingerprint` motion, camera,
+            // handoff): pairs across a hard cut measure the cut and are left out.
+            let cuts: Vec<f64> = cuts.iter().copied().filter(|c| *c < measured).collect();
+            let dt = 1.0 / SAMPLE_FPS;
+            let pairs: Vec<kino_quality::flow::FlowPair> = flows
+                .iter()
+                .enumerate()
+                .skip(1)
+                .filter_map(|(index, flow)| {
+                    let t = index as f64 / SAMPLE_FPS;
+                    if kino_quality::flow::spans_cut(t, dt, &cuts) {
+                        return Some(kino_quality::flow::FlowPair {
+                            t,
+                            dt: None,
+                            speed: 0.0,
+                            kind: kino_quality::flow::PairKind::Cut,
+                        });
+                    }
+                    let size = (size.0 as f64, size.1 as f64);
+                    flow.as_ref()
+                        .map(|grid| kino_quality::flow::pair_motion(grid, size, t, dt))
+                })
+                .collect();
+            let flowed = flows.iter().any(Option::is_some);
+            print.vision.insert(
+                "flow".into(),
+                if flowed {
+                    json!(true)
+                } else {
+                    json!("optical flow is missing")
+                },
+            );
+            if flowed {
+                (print.motion, print.camera, print.handoff) =
+                    kino_quality::flow::flow_facts(&pairs, &cuts);
+            }
         }
         Err(why) => {
             print.vision.insert("text".into(), json!(why));
@@ -735,12 +827,16 @@ pub(crate) fn measure_text(
     print
 }
 
+/// The text samples (every 3rd frame of 12 a second) and each frame's flow from the frame before
+/// (the first frame has none), as the original's measureVideo asks the helper.
+type Measured = (Vec<Sample>, Vec<Option<kino_quality::flow::FlowGrid>>);
+
 fn read_samples(
     file: &Path,
     (width, height): (f64, f64),
     seconds: f64,
     helper: &Path,
-) -> Result<Vec<Sample>, String> {
+) -> Result<Measured, String> {
     let (w, h) = measure_size(width, height);
     let mut decode = Command::new(kino_render_gpu::FfmpegPipeConfig::default().ffmpeg_path);
     decode
@@ -750,9 +846,9 @@ fn read_samples(
         .arg(file)
         .args(["-map", "0:V:0", "-an", "-sn", "-dn", "-vf"])
         .arg(format!(
-            "fps={SAMPLE_FPS},select='not(mod(n\\,{TEXT_EVERY}))',scale={w}:{h}:flags=area,format=bgra"
+            "fps={SAMPLE_FPS},scale={w}:{h}:flags=area,format=bgra"
         ))
-        .args(["-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"])
+        .args(["-f", "rawvideo", "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -807,12 +903,20 @@ fn read_samples(
         }
         text.trim().lines().last().unwrap_or_default().to_string()
     });
+    // Flow on every frame after the first, text on every 3rd (whether it is a plain background
+    // read there too).
     let mut plain = Vec::new();
+    let mut frames = 0usize;
     let mut frame = vec![0u8; w * h * 4];
     if let (Some(mut picture), Some(mut input)) = (decode.stdout.take(), reader.stdin.take()) {
         while picture.read_exact(&mut frame).is_ok() {
-            plain.push(plain_frame(&frame, w, h));
-            if input.write_all(&[MeasureJobs::TEXT]).is_err() || input.write_all(&frame).is_err() {
+            let mut jobs = if frames > 0 { MeasureJobs::FLOW } else { 0 };
+            if frames.is_multiple_of(TEXT_EVERY) {
+                plain.push(kino_quality::flow::plain_frame(&frame, w, h, true));
+                jobs |= MeasureJobs::TEXT;
+            }
+            frames += 1;
+            if input.write_all(&[jobs]).is_err() || input.write_all(&frame).is_err() {
                 break;
             }
         }
@@ -849,7 +953,8 @@ fn read_samples(
     }
     let mut failure = None;
     let mut samples = Vec::new();
-    for (index, is_plain) in plain.into_iter().enumerate() {
+    for (sample, is_plain) in plain.into_iter().enumerate() {
+        let index = sample * TEXT_EVERY;
         let answer = found.get(index).and_then(Option::as_ref);
         if let Some(why) = answer.and_then(|a| a.errors.get("text")) {
             failure.get_or_insert_with(|| {
@@ -858,15 +963,21 @@ fn read_samples(
         }
         if let Some(lines) = answer.and_then(|a| a.text.as_ref()).and_then(lines_of) {
             samples.push(Sample {
-                t: (index * TEXT_EVERY) as f64 / SAMPLE_FPS,
+                t: index as f64 / SAMPLE_FPS,
                 lines,
                 plain: is_plain,
             });
         }
     }
+    let flows = (0..frames)
+        .map(|index| {
+            let answer = found.get(index).and_then(Option::as_ref)?;
+            kino_quality::flow::FlowGrid::from_json(answer.flow.as_ref()?)
+        })
+        .collect();
     match failure {
         Some(why) if samples.is_empty() => Err(format!("Vision could not: {why}")),
-        _ => Ok(samples),
+        _ => Ok((samples, flows)),
     }
 }
 
@@ -943,9 +1054,52 @@ mod tests {
             ..RefFingerprint::default()
         };
         assert_eq!(print.entrances_per_10s(), Some(5.0));
-        let flat = vec![40u8; 320 * 180 * 4];
-        assert!(plain_frame(&flat, 320, 180));
+        let plain_frame = |bytes: &[u8]| kino_quality::flow::plain_frame(bytes, 320, 180, true);
+        assert!(plain_frame(&vec![40u8; 320 * 180 * 4]));
         let noisy: Vec<u8> = (0..320 * 180 * 4).map(|i| ((i * 37) % 251) as u8).collect();
-        assert!(!plain_frame(&noisy, 320, 180));
+        assert!(!plain_frame(&noisy));
+        // The motion part (fingerprint.mjs pairMotion, then motion, camera and handoff), from
+        // flow grids at 12 a second: a still second, then a pan of 4 px a frame, a cut at 1.5 s.
+        use kino_quality::flow::{FlowGrid, PairKind, flow_facts, pair_motion, spans_cut};
+        let grid = |u: f64| FlowGrid {
+            cols: 16,
+            rows: 9,
+            u: vec![u; 144],
+            v: vec![0.0; 144],
+        };
+        let (dt, cuts) = (1.0 / 12.0, [1.5]);
+        let pairs: Vec<_> = (1..24)
+            .map(|i| {
+                let t = f64::from(i) / 12.0;
+                if spans_cut(t, dt, &cuts) {
+                    return kino_quality::flow::FlowPair {
+                        t,
+                        dt: None,
+                        speed: 0.0,
+                        kind: PairKind::Cut,
+                    };
+                }
+                pair_motion(
+                    &grid(if t <= 1.0 { 0.0 } else { 4.0 }),
+                    (640.0, 360.0),
+                    t,
+                    dt,
+                )
+            })
+            .collect();
+        assert_eq!(pairs[11].kind, PairKind::Still);
+        assert_eq!(pairs[12].kind, PairKind::Camera);
+        let (motion, camera, handoff) = flow_facts(&pairs, &cuts);
+        let motion = motion.expect("motion");
+        // 12 still pairs of 21 (the two pairs touching the cut frame at 1.5 s are left out); the
+        // still run from 0 to 1 s.
+        assert_eq!(
+            (motion.still_share, motion.longest_still.seconds),
+            (0.57, 1.0)
+        );
+        assert_eq!(camera.expect("camera").moving, 0.43);
+        // 4 px a frame over a 734 px diagonal is 0.065 a second: the cut lands in motion.
+        let handoff = handoff.expect("handoff");
+        assert_eq!((handoff.cuts, handoff.in_motion), (1, 1));
     }
 }

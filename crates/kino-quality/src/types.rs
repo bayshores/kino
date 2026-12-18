@@ -1216,6 +1216,21 @@ pub struct ReferenceFingerprint {
     /// Its text entrances (`text.counts`): how many in all and how many came in word by word.
     #[serde(default)]
     pub entrances: Option<TextEntrances>,
+    /// The share of samples with text alone on a plain frame (`text.onlyShare`).
+    #[serde(default)]
+    pub only_share: Option<f64>,
+    /// The share of frame pairs that are still (`motion.stillShare`, optical flow).
+    #[serde(default)]
+    pub still_share: Option<f64>,
+    /// The longest still stretch, seconds (`motion.longestStill.seconds`).
+    #[serde(default)]
+    pub longest_still: Option<f64>,
+    /// The share of frame pairs with the camera moving (`camera.moving`).
+    #[serde(default)]
+    pub camera_moving: Option<f64>,
+    /// The share of cuts that land in motion, with 3 or more cuts (`handoff`).
+    #[serde(default)]
+    pub cuts_in_motion: Option<f64>,
     #[serde(default)]
     pub shot_lengths: Vec<f64>,
     #[serde(default)]
@@ -1337,6 +1352,9 @@ pub struct CheckContext<'a> {
     /// Draws script layers where nothing else moves, so `held_static` sees their pictures change
     /// (`script_motion.rs`). Without it a script layer counts as still.
     pub script_pictures: Option<&'a dyn crate::script_motion::ScriptPictures>,
+    /// Reads optical flow between rendered frames for reference_drift's motion rows (the
+    /// measure helper). Given only when a saved reference has motion measures.
+    pub flow_reader: Option<&'a dyn crate::flow::FlowReader>,
 }
 
 impl<'a> CheckContext<'a> {

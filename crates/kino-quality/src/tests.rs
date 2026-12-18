@@ -628,6 +628,45 @@ fn pixel_script_layer_and_reference_range() {
         drift.measured.as_deref(),
         Some("text on screen 0% (reference 60%); big type on screen 0% (reference 50%)")
     );
+    // Its motion rows (textOnly, still, camera, hold), from flow on pairs of frames 1/12 s apart
+    // every half second: a reader that sees no motion makes the 2 s scene's 4 pairs all still.
+    struct NoFlow;
+    struct NoFlowRun(usize);
+    impl crate::flow::FlowReader for NoFlow {
+        fn session(&self, _: u32, _: u32) -> Option<Box<dyn crate::flow::FlowSession>> {
+            Some(Box::new(NoFlowRun(0)))
+        }
+    }
+    impl crate::flow::FlowSession for NoFlowRun {
+        fn pair(&mut self, _: &[u8], _: &[u8]) -> bool {
+            self.0 += 1;
+            true
+        }
+        fn finish(self: Box<Self>) -> Option<Vec<Option<crate::flow::FlowGrid>>> {
+            let grid = crate::flow::FlowGrid {
+                cols: 16,
+                rows: 9,
+                u: vec![0.0; 144],
+                v: vec![0.0; 144],
+            };
+            Some(vec![Some(grid); self.0])
+        }
+    }
+    static NO_FLOW: NoFlow = NoFlow;
+    ctx.flow_reader = Some(&NO_FLOW);
+    if let Some(fp) = ctx.references[0].fingerprint.as_mut() {
+        fp.only_share = Some(0.2);
+        fp.still_share = Some(0.3);
+        fp.camera_moving = Some(0.6);
+        fp.longest_still = Some(0.5);
+    }
+    let rep = check_scene(&doc, &scene, &drift_opts, &ctx).unwrap();
+    let drift = rep.findings.iter().find(|f| f.rule == "reference_drift");
+    assert_eq!(
+        drift.expect("drift").message,
+        "Main is far from its references (ref1): OFF text on screen 0% (reference 60%); OFF big type on screen 0% (reference 50%); text alone on a plain frame 0% (reference 20%; twice is off); OFF camera still 100% (reference 30%) (advice); OFF camera moving 0% (reference 60%) (advice); OFF longest still hold 1.6 s (reference 0.5 s) (advice)."
+    );
+    ctx.flow_reader = None;
     ctx.references.clear();
 
     // The voice row, as the original: both references have a voice before their loudest change,

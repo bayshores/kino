@@ -245,7 +245,7 @@ fn read_text(
         file,
         (f64::from(width), f64::from(height)),
         seconds,
-        frames,
+        (frames, &[]),
         crate::ref_text::text_helper(repo_root),
     ))
 }

@@ -80,6 +80,10 @@ pub struct CheckFacts {
     /// Draws script layers where nothing else moves (script_frames.rs), for `held_static`.
     #[serde(skip)]
     pub(crate) script_pictures: Option<std::sync::Arc<crate::script_frames::CheckScriptPictures>>,
+    /// Reads flow on frames kino draws for reference_drift's motion rows: only when a saved
+    /// reference has its motion measured.
+    #[serde(skip)]
+    pub(crate) flow_reader: Option<std::sync::Arc<crate::ref_text::HelperFlow>>,
 }
 
 impl CheckFacts {
@@ -170,6 +174,13 @@ impl CheckFacts {
             .as_deref()
             .map(|pictures| pictures as &dyn kino_quality::script_motion::ScriptPictures)
     }
+
+    /// The flow reader for a context that lives as long as these facts.
+    pub fn flow_reader(&self) -> Option<&dyn kino_quality::flow::FlowReader> {
+        self.flow_reader
+            .as_deref()
+            .map(|reader| reader as &dyn kino_quality::flow::FlowReader)
+    }
 }
 
 /// The saved deck as deck_unused reads it; a made card carries its line, so the fix says what it
@@ -238,6 +249,17 @@ pub fn gather(
         };
         facts.range_refs.push(range_ref(&id, record));
         facts.saved_ref_ids.push(id);
+    }
+    // Measures on the render run only when a saved reference has its motion measured.
+    let moved = facts.range_refs.iter().any(|r| {
+        r.fingerprint
+            .as_ref()
+            .is_some_and(|f| f.still_share.is_some() || f.camera_moving.is_some())
+    });
+    if moved {
+        facts.flow_reader = crate::ref_text::text_helper(svc.config().repo_root.clone())
+            .ok()
+            .map(|helper| std::sync::Arc::new(crate::ref_text::HelperFlow { helper }));
     }
     let looked = facts
         .range_refs
@@ -330,6 +352,16 @@ fn range_ref(id: &str, record: crate::references::RefRecord) -> ReferenceSpec {
                     words: counts.words,
                 }
             }),
+            // The motion rows (compareFingerprints textOnly, still, camera, cutsInMotion, hold):
+            // text alone on a plain frame, then the flow measures; cuts in motion from 3 cuts.
+            only_share: text.map(|text| text.only_share),
+            still_share: print.and_then(|p| p.motion.map(|m| m.still_share)),
+            longest_still: print.and_then(|p| p.motion.map(|m| m.longest_still.seconds)),
+            camera_moving: print.and_then(|p| p.camera.map(|c| c.moving)),
+            cuts_in_motion: print
+                .and_then(|p| p.handoff)
+                .filter(|h| h.cuts >= 3)
+                .map(|h| h.in_motion as f64 / h.cuts as f64),
             ..ReferenceFingerprint::default()
         }),
         heard_pending: heard.is_none() && crate::ref_heard::is_pending(id),

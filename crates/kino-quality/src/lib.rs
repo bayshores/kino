@@ -6,6 +6,7 @@
 pub mod auto_fix;
 pub mod catalog;
 pub mod check_view;
+pub mod flow;
 pub mod made_share;
 pub mod pixels;
 pub mod rules;

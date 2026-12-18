@@ -871,7 +871,12 @@ where
                         &job.options.output_path,
                     ),
                 };
-                spec.audio = job.options.audio.clone();
+                // The sound starts where the first frame does (a stretch from 2 s plays the
+                // scene's sound from 2 s).
+                spec.audio = job.options.audio.clone().map(|audio| AudioMuxInput {
+                    start_secs: job.options.from_secs.unwrap_or(0.0).max(0.0),
+                    ..audio
+                });
                 spec.frame_count = Some(total_frames);
                 spec.duration_secs = Some(duration_secs);
 
