@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui::{
     AnyElement, Div, ElementId, FontWeight, Hsla, Image, ImageFormat, MouseButton, ObjectFit,
-    PathBuilder, RenderImage, SharedString, Stateful, SvgRenderer, div, img, linear_color_stop,
-    linear_gradient, point, prelude::*, px,
+    RenderImage, SharedString, Stateful, SvgRenderer, div, img, linear_color_stop, linear_gradient,
+    prelude::*, px,
 };
 use kino_schema::strip_banned_cta_glyphs;
 use serde::Deserialize;
@@ -23,9 +23,7 @@ use crate::components::{
     chevron_up_mark, optical_surface_backdrop,
 };
 use crate::input::render_editable_multiline;
-use crate::motion::{
-    MotionSpec, entrance, mix, pointer_canvas, presence, text_swap, tween, tween_on, wipe,
-};
+use crate::motion::{MotionSpec, entrance, mix, presence, text_swap, tween, tween_on, wipe};
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
     AppState, NewVideoPopover, StageBackgroundMode, StageMotionMode, stage_theme_by_id,
@@ -80,12 +78,8 @@ const DOCK_CTRL_H: f32 = 32.0;
 /// Prompt card size at full width.
 const CARD_MAX_W: f32 = 760.0;
 const CARD_H: f32 = 126.0;
-/// The Start button in the card's control row: with its word, and the arrow alone.
-const START_W: f32 = 84.0;
-const START_ICON_W: f32 = DOCK_CTRL_H;
-const START_PAD_L: f32 = 13.0;
-const START_PAD_R: f32 = 11.0;
-const START_ARROW: f32 = 14.0;
+/// The Start button's width in the card's control row: the word alone, no icon.
+const START_W: f32 = 62.0;
 
 /// Adaptive ink & pill palette for Home floating surfaces:
 /// Over dark Blender stage footage (`over_stage = true`), surfaces stay smoked translucent
@@ -1437,26 +1431,17 @@ fn render_prompt_card(
                     .items_center()
                     .gap(px(8.0))
                     .child(agent_pill(state, popover_t, palette, theme, on_event))
-                    .child(start_video_button(
-                        state,
-                        card_w < 440.0,
-                        palette,
-                        theme,
-                        fonts,
-                        on_event,
-                    )),
+                    .child(start_video_button(state, palette, theme, fonts, on_event)),
             ),
     );
     tween("nv-card-h", card_h, move |h| card.h(px(h)))
 }
 
-/// The Start button at the end of the prompt card's control row: "Start" and an arrow, or the
-/// arrow alone on a narrow card. It does nothing until there is a prompt or footage. When it
-/// can start, the filled look wipes in from the left; the arrow leans forward on hover and
-/// further on press.
+/// The Start button at the end of the prompt card's control row: the word "Start" alone (no
+/// arrow or icon inside). It does nothing until there is a prompt or footage. When it can
+/// start, the filled look wipes in from the left.
 fn start_video_button(
     state: &AppState,
-    compact: bool,
     palette: DockPalette,
     theme: &KinoTheme,
     fonts: &BundledFonts,
@@ -1466,7 +1451,6 @@ fn start_video_button(
     let enabled = start_ready(state);
     let matte = crate::theme::matte_look();
     let radius = if matte { 7.0 } else { 999.0 };
-    let w = if compact { START_ICON_W } else { START_W };
     let theme = *theme;
 
     // One look of the button: `ready` is the filled one, the other the quiet one.
@@ -1484,6 +1468,7 @@ fn start_video_button(
             .flex()
             .flex_row()
             .items_center()
+            .justify_center()
             .text_color(ink);
         layer = match (ready, matte) {
             (false, _) => layer
@@ -1497,39 +1482,15 @@ fn start_video_button(
                 &theme,
             )),
         };
-        if !compact {
-            layer = layer.pl(px(START_PAD_L)).child("Start");
-        }
-        let arrow_id = if ready {
-            "nv-start-arrow-lit"
-        } else {
-            "nv-start-arrow"
-        };
-        layer.child(pointer_canvas(
-            arrow_id,
-            move |bounds, hover, press, window| {
-                let lean = if enabled {
-                    2.5 * hover + 2.0 * press
-                } else {
-                    0.0
-                };
-                let right = f32::from(bounds.origin.x + bounds.size.width);
-                let x = if compact {
-                    f32::from(bounds.origin.x) + (f32::from(bounds.size.width) - START_ARROW) * 0.5
-                } else {
-                    right - START_PAD_R - START_ARROW
-                };
-                let y = f32::from(bounds.origin.y + bounds.size.height * 0.5);
-                paint_start_arrow(window, x, y, lean, ink);
-            },
-        ))
+        // The word sits above the glass backdrop, so it goes in last.
+        layer.child(div().relative().child("Start"))
     };
 
     let mut btn = div()
         .id("nv-submit")
         .relative()
         .flex_none()
-        .w(px(w))
+        .w(px(START_W))
         .h(px(DOCK_CTRL_H))
         .rounded(px(radius))
         .font_family(fonts.ui_sans.clone())
@@ -1550,26 +1511,6 @@ fn start_video_button(
             handler(StageEvent::SubmitNewVideo);
         }
     })
-}
-
-/// A right arrow `START_ARROW` wide, its left end at `x` and its middle at `y`. `lean` moves the
-/// head forward and the tail a little less, so the arrow stretches as it goes.
-fn paint_start_arrow(window: &mut gpui::Window, x: f32, y: f32, lean: f32, color: Hsla) {
-    let tip = x + START_ARROW - 0.8 + lean;
-    let tail = x + 0.8 + lean * 0.4;
-    let mut shaft = PathBuilder::stroke(px(1.6));
-    shaft.move_to(point(px(tail), px(y)));
-    shaft.line_to(point(px(tip), px(y)));
-    if let Ok(path) = shaft.build() {
-        window.paint_path(path, color);
-    }
-    let mut head = PathBuilder::stroke(px(1.6));
-    head.move_to(point(px(tip - 4.6), px(y - 4.6)));
-    head.line_to(point(px(tip), px(y)));
-    head.line_to(point(px(tip - 4.6), px(y + 4.6)));
-    if let Ok(path) = head.build() {
-        window.paint_path(path, color);
-    }
 }
 
 /// A new video can start once there is a prompt or footage.

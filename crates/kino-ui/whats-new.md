@@ -6,7 +6,7 @@ and every day in Settings > Updates. One line per change, under 54 characters (o
 people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-17
-- A smaller Start button, inside the prompt box.
+- A smaller, plain Start button in the prompt box.
 - Clearer icons for Follow edits, Lock and Redo beat.
 - The Videos page shows each video's real frames.
 - Timeline rows for voice, captions, music and sounds.
