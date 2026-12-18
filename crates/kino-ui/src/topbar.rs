@@ -8,6 +8,8 @@
 //! - Right (pixel-locked): `[Studio] [Stage Edition]` on Home or `[Export]` on Your Video +
 //!   pixel-locked `[Theme | Settings]` glass pod on every screen.
 
+use std::time::Duration;
+
 use gpui::{
     AnyElement, App, Div, FontWeight, Hsla, MouseButton, Stateful, Window, div, hsla, prelude::*,
     px, relative,
@@ -700,6 +702,7 @@ where
     // button is left out there: a button that changes nothing on screen reads as broken.
     // It fades while the pod eases to its new width.
     let show_theme = !palette.over_stage;
+    let theme_ink = palette.fg0;
     let theme_btn = div()
         .id("topbar-theme")
         .w(px(28.0))
@@ -711,7 +714,12 @@ where
         .cursor_pointer()
         .child(palette.wash(999.0))
         .on_click(move |_, window, cx| on_theme(TopbarEvent::ToggleTheme, window, cx))
-        .child(theme_half_mark(palette.fg0));
+        .child(
+            tween_on("theme-mark-turn", theme.mode.is_light(), move |t| {
+                theme_half_mark(theme_ink, t)
+            })
+            .duration(Duration::from_millis(320)),
+        );
     let pod = palette
         .pod(theme, "pod-utility")
         .px(px(5.0))

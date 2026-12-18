@@ -1624,6 +1624,21 @@ mod tests {
         assert!(first.size.width < menu.size.width);
         assert_eq!(unfold_window(menu, MenuCorner::TopLeft, 1.0), menu);
 
+        // The theme circle: the old theme stays outside it, and it ends covering the window.
+        let window = gpui::size(gpui::px(1400.0), gpui::px(900.0));
+        let button = gpui::point(gpui::px(1340.0), gpui::px(24.0));
+        let covers = |bands: &[Bounds<Pixels>], x: f32, y: f32| {
+            bands
+                .iter()
+                .any(|b| b.contains(&gpui::point(gpui::px(x), gpui::px(y))))
+        };
+        let bands = theme_wipe_bands(window, button, 300.0, 1.0);
+        assert!(!covers(&bands, 1300.0, 100.0));
+        assert!(covers(&bands, 10.0, 890.0));
+        assert!(bands.len() <= 2 + 2 * 600);
+        let reach = theme_wipe_reach(window, button);
+        assert!(theme_wipe_bands(window, button, reach + 1.0, 1.0).is_empty());
+
         // The editor's panels slide in one after another and land as the growth ends.
         let first = MotionSpec::PANEL_STAGGER;
         let second = MotionSpec::PANEL_STAGGER * 2;
@@ -3014,6 +3029,59 @@ pub fn panel_settle_left(elapsed: Duration, wait: Duration) -> f32 {
 /// The visible window of a growing page at `t` (0 = the opener's rectangle, 1 = the page).
 pub fn grow_window(from: Bounds<Pixels>, to: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
     lerp_bounds(from, to, t.clamp(0.0, 1.0))
+}
+
+/// The theme switch's curve: the new theme opens as a circle from the pressed button.
+pub const THEME_WIPE_EASE: CubicBezier = CubicBezier::new(0.4, 0.2, 0.4, 1.0);
+
+/// How far the theme circle must grow from `origin` to cover a `size` window.
+pub fn theme_wipe_reach(size: Size<Pixels>, origin: Point<Pixels>) -> f32 {
+    let (w, h) = (f32::from(size.width), f32::from(size.height));
+    let (x, y) = (f32::from(origin.x), f32::from(origin.y));
+    x.max(w - x).hypot(y.max(h - y))
+}
+
+/// The parts of a `size` window outside a circle of `radius` around `origin`, as rectangles:
+/// one above the circle, one below, and a left and a right piece for every `band` tall row
+/// the circle crosses. The old theme's picture is drawn only there while the new one opens.
+pub fn theme_wipe_bands(
+    size: Size<Pixels>,
+    origin: Point<Pixels>,
+    radius: f32,
+    band: f32,
+) -> Vec<Bounds<Pixels>> {
+    let (w, h) = (f32::from(size.width), f32::from(size.height));
+    let (cx, cy) = (f32::from(origin.x), f32::from(origin.y));
+    let band = band.max(0.25);
+    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Bounds {
+        origin: gpui::point(gpui::px(x0), gpui::px(y0)),
+        size: gpui::size(gpui::px(x1 - x0), gpui::px(y1 - y0)),
+    };
+    let top = (cy - radius).clamp(0.0, h);
+    let bottom = (cy + radius).clamp(0.0, h);
+    let mut out = Vec::new();
+    if top > 0.0 {
+        out.push(rect(0.0, 0.0, w, top));
+    }
+    let mut y0 = top;
+    while y0 < bottom {
+        let y1 = (y0 + band).min(bottom);
+        // The circle's narrowest width in this row, so no row shows the new theme too early.
+        let dy = (y0 - cy).abs().max((y1 - cy).abs());
+        let half = (radius * radius - dy * dy).max(0.0).sqrt();
+        let (left, right) = ((cx - half).clamp(0.0, w), (cx + half).clamp(0.0, w));
+        if left > 0.0 {
+            out.push(rect(0.0, y0, left, y1));
+        }
+        if right < w {
+            out.push(rect(right, y0, w, y1));
+        }
+        y0 = y1;
+    }
+    if bottom < h {
+        out.push(rect(0.0, bottom, w, h));
+    }
+    out
 }
 
 /// `bounds` grown by `by` on every side.

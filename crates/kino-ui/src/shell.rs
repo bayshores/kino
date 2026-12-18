@@ -241,9 +241,8 @@ pub struct KinoWorkspaceView {
     last_timeline_open: bool,
     last_overlay: OverlayState,
     page_reveal: SurfaceReveal,
-    /// Fades the page in again when the theme flips, so dark to light is not a hard cut.
-    theme_reveal: SurfaceReveal,
-    last_theme_mode: Option<ThemeMode>,
+    /// The old theme's last frame while the new theme opens as a circle over it.
+    theme_wipe: Option<ThemeWipe>,
     drawer_reveal: SurfaceReveal,
     drawer_width_anim: AnimatedFloat,
     timeline_height_anim: AnimatedFloat,
@@ -430,8 +429,7 @@ impl KinoWorkspaceView {
             last_timeline_open: initial_timeline_open,
             last_overlay: initial_overlay,
             page_reveal: SurfaceReveal::screen_fade(),
-            theme_reveal: SurfaceReveal::settled(MotionSpec::PAGE_ENTER, 0.0),
-            last_theme_mode: None,
+            theme_wipe: None,
             drawer_reveal: SurfaceReveal::tab_switch(),
             drawer_width_anim: AnimatedFloat::settled(0.0, MotionSpec::PANEL_GLIDE),
             timeline_height_anim: AnimatedFloat::settled(
@@ -2371,11 +2369,7 @@ impl KinoWorkspaceView {
                 self.sync_ambient_player(cx);
             }
             TopbarEvent::ToggleTheme => {
-                self.state.settings.theme_mode = self.state.settings.theme_mode.toggle();
-                self.state.settings.theme_preference = match self.state.settings.theme_mode {
-                    ThemeMode::Dark => ThemePreference::Dark,
-                    ThemeMode::Light => ThemePreference::Light,
-                };
+                self.flip_theme(window, cx);
                 self.send_settings_sync();
             }
             TopbarEvent::ToggleRenderMenu => {
@@ -4122,14 +4116,88 @@ impl KinoWorkspaceView {
 
     // --- GPUI action handlers ---
 
-    fn on_toggle_theme(&mut self, _: &ToggleTheme, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_toggle_theme(&mut self, _: &ToggleTheme, window: &mut Window, cx: &mut Context<Self>) {
+        self.flip_theme(window, cx);
+        self.send_appearance_sync();
+        cx.notify();
+    }
+
+    /// Switches dark and light. The new theme opens as a circle from the pointer (the button
+    /// just pressed) over the old theme's last frame, as the web dashboard did; with Reduce
+    /// Motion, or if that frame cannot be read, it changes at once.
+    fn flip_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(old) = self.theme_wipe.take() {
+            cx.drop_image(old.picture, Some(window));
+        }
+        if !self.state.settings.reduce_motion {
+            let picture = window.render_to_image().ok().and_then(|frame| {
+                rgba_to_render_image(frame.width(), frame.height(), frame.as_raw())
+            });
+            if let Some(picture) = picture {
+                self.theme_wipe = Some(ThemeWipe {
+                    picture,
+                    origin: window.mouse_position(),
+                    started: Instant::now(),
+                });
+            }
+        }
         self.state.settings.theme_mode = self.state.settings.theme_mode.toggle();
         self.state.settings.theme_preference = match self.state.settings.theme_mode {
             ThemeMode::Dark => ThemePreference::Dark,
             ThemeMode::Light => ThemePreference::Light,
         };
-        self.send_appearance_sync();
-        cx.notify();
+    }
+
+    /// While the theme circle opens: the old frame, drawn only outside the circle.
+    fn theme_wipe_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let wipe = self.theme_wipe.as_ref()?;
+        let duration = Duration::from_millis(Geometry::THEME_REVEAL_MS);
+        let t = wipe.started.elapsed().as_secs_f32() / duration.as_secs_f32();
+        if t >= 1.0 {
+            let done = self.theme_wipe.take()?;
+            cx.drop_image(done.picture, Some(window));
+            return None;
+        }
+        window.request_animation_frame();
+        let picture = wipe.picture.clone();
+        let size = window.viewport_size();
+        let origin = gpui::point(
+            wipe.origin.x.clamp(px(0.0), size.width),
+            wipe.origin.y.clamp(px(0.0), size.height),
+        );
+        let radius = crate::motion::THEME_WIPE_EASE.sample(t)
+            * crate::motion::theme_wipe_reach(size, origin);
+        let band = 1.0 / window.scale_factor().max(1.0);
+        let whole = gpui::Bounds {
+            origin: gpui::point(px(0.0), px(0.0)),
+            size,
+        };
+        Some(
+            gpui::canvas(
+                |_, _, _| (),
+                move |_, (), window, _| {
+                    for part in crate::motion::theme_wipe_bands(size, origin, radius, band) {
+                        let _ = window.paint_image(
+                            part,
+                            whole,
+                            gpui::Corners::default(),
+                            picture.clone(),
+                            0,
+                            false,
+                        );
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .into_any_element(),
+        )
     }
 
     fn on_toggle_timeline(&mut self, _: &ToggleTimeline, _: &mut Window, cx: &mut Context<Self>) {
@@ -6141,13 +6209,6 @@ impl Render for KinoWorkspaceView {
             .animate_to(stage_max, Instant::now(), reduce_motion);
 
         let (page_alpha, page_offset_y) = self.page_reveal.sample(window, reduce_motion);
-        let theme_mode = self.state.settings.theme_mode;
-        if self.last_theme_mode.is_some_and(|last| last != theme_mode) {
-            self.theme_reveal.trigger();
-        }
-        self.last_theme_mode = Some(theme_mode);
-        let (theme_alpha, _) = self.theme_reveal.sample(window, reduce_motion);
-        let page_alpha = page_alpha * theme_alpha;
 
         let theme = self.theme();
         let is_new_video = self.state.screen == AppScreen::YourVideo
@@ -6464,9 +6525,19 @@ impl Render for KinoWorkspaceView {
         if let Some(overlay_el) = overlay {
             root = root.child(overlay_el);
         }
+        if let Some(wipe) = self.theme_wipe_overlay(window, cx) {
+            root = root.child(wipe);
+        }
 
         root
     }
+}
+
+/// The old theme's last frame, drawn outside a growing circle while the new theme opens.
+struct ThemeWipe {
+    picture: Arc<RenderImage>,
+    origin: gpui::Point<gpui::Pixels>,
+    started: Instant,
 }
 
 /// Converts tightly-packed RGBA8 pixel bytes into a GPUI BGRA `RenderImage`.

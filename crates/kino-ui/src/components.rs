@@ -2901,18 +2901,44 @@ pub fn export_gate_mark(color: Hsla) -> Div {
     })
 }
 
-/// Custom optical half-moon theme mark (no nested square blocks).
-pub fn theme_half_mark(color: Hsla) -> Div {
-    div()
-        .w(px(13.0))
-        .h(px(13.0))
-        .rounded(px(999.0))
-        .border_1()
-        .border_color(color)
-        .overflow_hidden()
-        .flex()
-        .flex_row()
-        .child(div().w(px(6.0)).h_full().bg(color))
+/// The theme mark: a ring with one half filled. Drawn as paths so the filled half stays round
+/// (a clipped `div` keeps square corners). `turn` goes 0 to 1 and turns the filled half from
+/// the left (dark) to the right (light) through half a circle.
+pub fn theme_half_mark(color: Hsla, turn: f32) -> Div {
+    const C: f32 = 7.0;
+    const R: f32 = 5.25;
+    const STEPS: usize = 16;
+    vector_mark(14.0, 14.0, move |origin, window| {
+        let at = |angle: f32, radius: f32| {
+            point(
+                origin.x + px(C + radius * angle.cos()),
+                origin.y + px(C + radius * angle.sin()),
+            )
+        };
+        let mut ring = PathBuilder::stroke(px(1.35));
+        ring.move_to(at(0.0, R));
+        for step in 1..=32 {
+            ring.line_to(at(step as f32 / 32.0 * std::f32::consts::TAU, R));
+        }
+        ring.close();
+        if let Ok(path) = ring.build() {
+            window.paint_path(path, color);
+        }
+        // The filled half starts as the left half (from the top, through the left, to the bottom).
+        let start = -std::f32::consts::FRAC_PI_2 - turn.clamp(0.0, 1.0) * std::f32::consts::PI;
+        let mut half = PathBuilder::fill();
+        half.move_to(at(start, R));
+        for step in 1..=STEPS {
+            half.line_to(at(
+                start - step as f32 / STEPS as f32 * std::f32::consts::PI,
+                R,
+            ));
+        }
+        half.close();
+        if let Ok(path) = half.build() {
+            window.paint_path(path, color);
+        }
+    })
 }
 
 /// Custom two-track settings sliders mark with vertically centered `3.5px` thumb dots.
