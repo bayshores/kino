@@ -1911,7 +1911,6 @@ fn render_redo_popover(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TrailingKind {
     CancelRender,
-    Resume,
     ConfirmUndo,
     Undo,
 }
@@ -1919,8 +1918,6 @@ enum TrailingKind {
 fn trailing_kind(state: &AppState) -> TrailingKind {
     if state.voice.active_render.is_some() {
         TrailingKind::CancelRender
-    } else if state.held {
-        TrailingKind::Resume
     } else if state.voice.inline_confirm_prompt.is_some() {
         TrailingKind::ConfirmUndo
     } else {
@@ -1934,10 +1931,6 @@ fn trailing_ghost(kind: TrailingKind, theme: &KinoTheme) -> AnyElement {
     match kind {
         TrailingKind::CancelRender => {
             compact_button("voice-ghost", "Cancel", false, theme).into_any_element()
-        }
-        TrailingKind::Resume => {
-            crystal_button("voice-ghost", "Resume agent", CrystalTone::Amber, h, theme)
-                .into_any_element()
         }
         TrailingKind::ConfirmUndo => div()
             .flex()
@@ -1960,7 +1953,8 @@ fn trailing_ghost(kind: TrailingKind, theme: &KinoTheme) -> AnyElement {
 }
 
 /// Builds the inline right-edge button(s) inside `voice_banner` (`Cancel` during render,
-/// `Resume` during pause, `Undo` / `Cancel` during inline confirm, or quiet `Undo`).
+/// `Undo` / `Cancel` during inline confirm, or quiet `Undo`). Resume lives in the top bar
+/// so pausing never duplicates the button or hides Undo.
 pub fn build_voice_trailing(
     state: &AppState,
     theme: &KinoTheme,
@@ -1975,23 +1969,6 @@ pub fn build_voice_trailing(
                 }
             },
         );
-        return Some(btn.into_any_element());
-    }
-
-    if state.held {
-        let cb = on_event.cloned();
-        let btn = crystal_button(
-            "voice-release-hold",
-            "Resume agent",
-            CrystalTone::Amber,
-            Geometry::BTN_COMPACT_H,
-            theme,
-        )
-        .on_click(move |_ev, _window, _cx| {
-            if let Some(handler) = &cb {
-                handler(StageEvent::ReleaseHold);
-            }
-        });
         return Some(btn.into_any_element());
     }
 

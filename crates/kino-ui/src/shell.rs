@@ -63,7 +63,7 @@ use crate::state::{
     TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn, VoiceState,
     format_short_time,
 };
-use crate::statusbar::{render_crash_notice, render_status_toast};
+use crate::statusbar::{render_crash_notice, render_status_toast_in};
 use crate::studio::{StudioEvent, render_studio_with_focus};
 use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode, ThemePreference};
 use crate::timeline::{TimelineEvent, render_timeline_with};
@@ -235,6 +235,9 @@ pub struct KinoWorkspaceView {
     last_drawer_state: (bool, bool),
     /// Text and first-shown time of the status toast on screen, if any.
     toast_shown: Option<(String, Instant)>,
+    /// Stage bounds `(left, right, bottom)` for the status toast so it floats above the timeline
+    /// and centers over the stage column instead of covering timeline tracks.
+    toast_stage_box: Option<(f32, f32, f32)>,
     last_timeline_open: bool,
     last_overlay: OverlayState,
     page_reveal: SurfaceReveal,
@@ -410,6 +413,7 @@ impl KinoWorkspaceView {
             last_subview_key: initial_subview_key,
             last_drawer_state: initial_drawer_state,
             toast_shown: None,
+            toast_stage_box: None,
             last_timeline_open: initial_timeline_open,
             last_overlay: initial_overlay,
             page_reveal: SurfaceReveal::screen_fade(),
@@ -4802,6 +4806,9 @@ impl KinoWorkspaceView {
             0.0
         };
         let left_col_w = (inner_w - side_gap - drawer_w).max(320.0);
+        let toast_right = (viewport_w - (margin + left_col_w)).max(margin);
+        let toast_bottom = margin + timeline_h + timeline_gap + TRANSPORT_BELOW_H + 14.0;
+        self.toast_stage_box = Some((margin, toast_right, toast_bottom));
 
         self.redo_popover_anim.animate_popover(
             self.state.redo_popover_open,
@@ -4943,10 +4950,7 @@ impl KinoWorkspaceView {
         let timeline_h = self
             .timeline_height_anim
             .sample(window, reduce_motion)
-            .clamp(
-                SHOT_STRIP_TOTAL_H,
-                target_timeline_h.max(SHOT_STRIP_TOTAL_H),
-            );
+            .clamp(SHOT_STRIP_TOTAL_H, open_timeline_h.max(SHOT_STRIP_TOTAL_H));
 
         let show_drawer = self.state.drawer_open;
         let idle_rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
@@ -5008,6 +5012,9 @@ impl KinoWorkspaceView {
             let max_left_w = (inner_w - drawer_reserve).max(360.0);
 
             let (left_col_w, stage_h) = (max_left_w, max_stage_h);
+            let toast_right = (viewport_w - (gutter + left_col_w)).max(gutter);
+            let toast_bottom = gutter + timeline_h + timeline_gap + TRANSPORT_BELOW_H + 12.0;
+            self.toast_stage_box = Some((gutter, toast_right, toast_bottom));
             let aligned_row_h = (stage_h + timeline_gap + timeline_h).min(inner_h);
 
             let stage_el = render_stage_with_options(
@@ -5123,6 +5130,7 @@ impl KinoWorkspaceView {
             (inner_h - timeline_h - drawer_h - gaps_total).max(180.0),
         );
 
+        self.toast_stage_box = Some((0.0, 0.0, 84.0));
         let stage_el = render_stage_with_options(
             &self.state,
             theme,
@@ -5262,10 +5270,7 @@ impl KinoWorkspaceView {
         let timeline_h = self
             .timeline_height_anim
             .sample(window, reduce_motion)
-            .clamp(
-                SHOT_STRIP_TOTAL_H,
-                target_timeline_h.max(SHOT_STRIP_TOTAL_H),
-            );
+            .clamp(SHOT_STRIP_TOTAL_H, open_timeline_h.max(SHOT_STRIP_TOTAL_H));
 
         self.redo_popover_anim.animate_popover(
             self.state.redo_popover_open,
@@ -5274,6 +5279,7 @@ impl KinoWorkspaceView {
         );
         let redo_popover_t = self.redo_popover_anim.sample(window, reduce_motion);
 
+        self.toast_stage_box = Some((0.0, 0.0, 84.0));
         let stage_el = render_stage_with_options(
             &self.state,
             theme,
@@ -5795,6 +5801,7 @@ impl Render for KinoWorkspaceView {
                 });
             },
         );
+        self.toast_stage_box = None;
         let raw_body = self.render_body(&theme, viewport_w, viewport_h, body_h, window, cx);
         // The body just laid the picture out, so its size is known here.
         self.stage_scale = window.scale_factor();
@@ -6012,10 +6019,10 @@ impl Render for KinoWorkspaceView {
 
         let on_home = self.state.screen == AppScreen::YourVideo
             && self.state.stage_mode == StageMode::NewVideo;
-        let mut bottom = if on_home { 96.0 } else { 28.0 };
+        let mut crash_bottom = if on_home { 96.0 } else { 28.0 };
         if self.state.crash_log.is_some() {
             root = root.child(render_crash_notice(
-                bottom,
+                crash_bottom,
                 &theme,
                 cx.listener(|view, _, _, cx| {
                     if let Some(log) = view.state.crash_log.take()
@@ -6031,10 +6038,16 @@ impl Render for KinoWorkspaceView {
                 }),
             ));
             // A toast shown meanwhile sits just above the notice.
-            bottom += 46.0;
+            crash_bottom += 46.0;
         }
         if let Some((text, alpha)) = toast {
-            root = root.child(render_status_toast(&text, alpha, bottom, &theme));
+            let (left, right, bottom) = match self.toast_stage_box {
+                Some((l, r, b)) => (l, r, b.max(crash_bottom)),
+                None => (0.0, 0.0, crash_bottom),
+            };
+            root = root.child(render_status_toast_in(
+                &text, alpha, left, right, bottom, &theme,
+            ));
         }
 
         if let Some(overlay_el) = overlay {

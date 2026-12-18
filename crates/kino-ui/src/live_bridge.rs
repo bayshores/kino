@@ -2126,9 +2126,9 @@ async fn handle_ui_command(
                 Ok(_) => {
                     emit_full_sync(service, bridge_state, queue, notify).await;
                     let msg = if held {
-                        "Agent writes are now on hold.".to_string()
+                        "Agent edits paused.".to_string()
                     } else {
-                        "Released agent write hold.".to_string()
+                        "Agent edits resumed.".to_string()
                     };
                     push_event(queue, notify, LiveEvent::StatusFlash(msg));
                 }

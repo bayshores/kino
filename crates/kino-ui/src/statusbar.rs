@@ -12,6 +12,19 @@ use crate::theme::KinoTheme;
 /// the glass look. It rises a few pixels as it fades in.
 /// `bottom` is the gap under the toast: more on Home, where the "Your video" button sits there.
 pub fn render_status_toast(text: &str, alpha: f32, bottom: f32, theme: &KinoTheme) -> AnyElement {
+    render_status_toast_in(text, alpha, 0.0, 0.0, bottom, theme)
+}
+
+/// Same as `render_status_toast`, centered between `left` and `right` window insets so the toast
+/// centers over the stage column instead of drifting toward the side drawer.
+pub fn render_status_toast_in(
+    text: &str,
+    alpha: f32,
+    left: f32,
+    right: f32,
+    bottom: f32,
+    theme: &KinoTheme,
+) -> AnyElement {
     let mat = OpticalMaterial::LiquidGlass {
         sheet: true,
         over_stage: false,
@@ -22,8 +35,8 @@ pub fn render_status_toast(text: &str, alpha: f32, bottom: f32, theme: &KinoThem
     if crate::theme::matte_look() {
         return div()
             .absolute()
-            .left_0()
-            .right_0()
+            .left(px(left))
+            .right(px(right))
             .bottom(px(bottom - rise))
             .flex()
             .flex_row()
@@ -54,8 +67,8 @@ pub fn render_status_toast(text: &str, alpha: f32, bottom: f32, theme: &KinoThem
     }
     div()
         .absolute()
-        .left_0()
-        .right_0()
+        .left(px(left))
+        .right(px(right))
         .bottom(px(bottom - rise))
         .flex()
         .flex_row()

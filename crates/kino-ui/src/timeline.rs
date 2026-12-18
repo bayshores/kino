@@ -417,7 +417,8 @@ where
     };
     let avail_h = (room - pinned_h).max(40.0);
     let content_h = plan.total(&groups);
-    let rows_overflow = content_h > avail_h + ROWS_BOTTOM_PAD;
+    // Rows spill into the bottom padding or past the fold as soon as content exceeds avail_h.
+    let rows_overflow = content_h > avail_h + 1.0;
     let track = Track {
         left: track_left,
         width: track_w,
@@ -476,8 +477,8 @@ where
         y += plan.film_h + plan.group_gap;
     }
 
-    let layers_h = n_visual as f32 * plan.lane_h + (n_visual - 1) as f32 * plan.lane_gap;
-    content = content.child(row_label("Layers", y, layers_h, pad, theme, fonts));
+    // Anchor the group label to its first lane so it stays visible even when many lanes scroll.
+    content = content.child(row_label("Layers", y, plan.lane_h, pad, theme, fonts));
     for lane_idx in 0..n_visual {
         let members: Vec<&TimelineLayer> = visual_lanes
             .get(lane_idx)
@@ -552,8 +553,7 @@ where
         if packed.is_empty() {
             continue;
         }
-        let group_h = plan.group_h(RowGroup::Sounds(packed.len()));
-        content = content.child(row_label(label, y, group_h, pad, theme, fonts));
+        content = content.child(row_label(label, y, plan.sound_h, pad, theme, fonts));
         for (lane_idx, lane_members) in packed.iter().enumerate() {
             let members: Vec<&TimelineLayer> = lane_members.iter().map(|&i| layers[i]).collect();
             let hits = members
@@ -713,7 +713,7 @@ where
                     .left_0()
                     .right_0()
                     .bottom_0()
-                    .h(px(ROWS_BOTTOM_PAD + 6.0))
+                    .h(px(ROWS_BOTTOM_PAD + 12.0))
                     .bg(linear_gradient(
                         180.0,
                         linear_color_stop(fill.opacity(0.0), 0.0),
@@ -1901,14 +1901,16 @@ where
                 x
             };
             let label_right = label_left + label_w_est;
-            let under_pill = label_left < pill_right + 6.0 && label_right > pill_left - 6.0;
+            // In the matte look the playhead head sits below the tick numbers, so no label hides.
+            let under_pill =
+                !matte && label_left < pill_right + 6.0 && label_right > pill_left - 6.0;
             let under_chip = new_chip_w > 0.0 && label_right > track_w - new_chip_w - 8.0;
             if !under_pill && !under_chip {
                 lane = lane.child(
                     div()
                         .absolute()
                         .left(px(label_left))
-                        .top(px(9.0))
+                        .top(px(if matte { 6.0 } else { 9.0 }))
                         .font_family(fonts.display.clone())
                         .text_size(px(10.5))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -2104,9 +2106,9 @@ where
             div()
                 .absolute()
                 .left(px(playhead_x + 0.75 - pill_w * 0.5))
-                .top(px(19.0))
+                .top(px(21.0))
                 .w(px(pill_w))
-                .h(px(13.0))
+                .h(px(10.0))
                 .rounded(px(3.0))
                 .bg(theme.fg0),
         )
@@ -2408,8 +2410,9 @@ where
                     let w = f32::from(bounds.size.width).max(16.0);
                     let h = f32::from(bounds.size.height).max(8.0);
                     let mid_y = bounds.origin.y + px(h * 0.5);
-                    let step = 3.0_f32;
-                    let count = ((w - 8.0) / step).clamp(10.0, 240.0) as usize;
+                    let span = (w - 8.0).max(8.0);
+                    let count = (span / 3.0).clamp(10.0, 640.0) as usize;
+                    let step = span / (count.max(1) as f32);
                     let mut pb_played = PathBuilder::stroke(px(1.5));
                     let mut pb_unplayed = PathBuilder::stroke(px(1.5));
                     let mut has_p = false;
