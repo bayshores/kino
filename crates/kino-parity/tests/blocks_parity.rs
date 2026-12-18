@@ -1,22 +1,18 @@
-//! Differential parity tests comparing Node JS `engine/blocks/` and `engine/deck.js`
-//! against the Rust `kino-blocks` crate.
+//! Frozen-fixture parity tests for `kino-blocks` (moves catalog, recipes catalog, looks, deck).
 
 use kino_blocks::{
     DealOptions, LOOK_NAMES, deal_deck, deal_seed, look_of, project_seed,
     scene::moves::{behavior_of, fields::SHEETS, sheet_named},
     scene::recipes::{RECIPES, describe, recipe_names},
 };
-use kino_parity::{assert_json_approx_eq, eval_node_json};
+use kino_parity::{assert_json_approx_eq, read_fixture_json};
 use serde_json::{Value, json};
 
 #[test]
 fn every_move_of_the_original_has_a_sheet_and_a_behavior() {
-    let script = r#"
-import { MOVE_NAMES, RENAMED_MOVES } from "./engine/blocks/moves/index.js";
-console.log(JSON.stringify({ canonical: [...MOVE_NAMES].sort(), renamed: RENAMED_MOVES }));
-"#;
-    let node_out = eval_node_json(script).expect("Node moves catalog");
-    let node_canonical: Vec<String> = node_out["canonical"]
+    let fixture = read_fixture_json("blocks_parity.json");
+    let expected = &fixture["moves_catalog"];
+    let expected_canonical: Vec<String> = expected["canonical"]
         .as_array()
         .unwrap()
         .iter()
@@ -24,11 +20,11 @@ console.log(JSON.stringify({ canonical: [...MOVE_NAMES].sort(), renamed: RENAMED
         .collect();
     let mut rust_canonical: Vec<String> = SHEETS.iter().map(|m| m.name.clone()).collect();
     rust_canonical.sort();
-    assert_eq!(node_canonical, rust_canonical);
+    assert_eq!(expected_canonical, rust_canonical);
     for name in &rust_canonical {
         assert!(behavior_of(name).is_some(), "move {name} has no behavior");
     }
-    for (alias, target) in node_out["renamed"].as_object().unwrap() {
+    for (alias, target) in expected["renamed"].as_object().unwrap() {
         let resolved = sheet_named(alias).map(|sheet| sheet.name.as_str());
         assert_eq!(resolved, target.as_str(), "renamed move {alias}");
     }
@@ -36,14 +32,8 @@ console.log(JSON.stringify({ canonical: [...MOVE_NAMES].sort(), renamed: RENAMED
 
 #[test]
 fn blocks_recipes_catalog_parity() {
-    let script = r#"
-import { ALL_RECIPE_NAMES, describeRecipes } from "./engine/blocks/recipes/index.js";
-const recipes = describeRecipes().filter((recipe) => recipe.group !== "transition");
-const byName = (list) => Object.fromEntries(list.map(({ name, about, copy, media = null }) => [name, { about, copy, media }]));
-// kino writes American English; the original does not everywhere.
-console.log(JSON.stringify({ all: [...ALL_RECIPE_NAMES].sort(), recipes: byName(recipes) }).replaceAll("colour", "color").replaceAll("labelled", "labeled"));
-"#;
-    let node = eval_node_json(script).expect("Node recipes catalog");
+    let fixture = read_fixture_json("blocks_parity.json");
+    let expected = &fixture["recipes_catalog"];
     let mut all = recipe_names();
     all.sort_unstable();
     let recipes: serde_json::Map<String, Value> = RECIPES
@@ -57,41 +47,13 @@ console.log(JSON.stringify({ all: [...ALL_RECIPE_NAMES].sort(), recipes: byName(
         })
         .collect();
     let rust = json!({ "all": all, "recipes": recipes });
-    assert_json_approx_eq(&node, &rust, 0.0, "recipes_catalog").expect("recipes catalog parity");
+    assert_json_approx_eq(expected, &rust, 0.0, "recipes_catalog").expect("recipes catalog parity");
 }
 
 #[test]
 fn blocks_looks_all_5_parity() {
-    let script = r#"
-import { LOOK_NAMES, lookOf } from "./engine/blocks/looks.js";
-const looks = LOOK_NAMES.map((name) => {
-  const l = lookOf(name);
-  return {
-    name: l.name,
-    feel: l.feel,
-    tracking: l.tracking,
-    bg: l.colors.bg.toLowerCase(),
-    surface: l.colors.surface.toLowerCase(),
-    text: l.colors.text.toLowerCase(),
-    accent: l.colors.accent.toLowerCase(),
-    accent2: l.colors.accent2.toLowerCase(),
-    displayFamily: l.fonts.display.family,
-    displayWeight: l.fonts.display.weight,
-    bodyFamily: l.fonts.body.family,
-    bodyWeight: l.fonts.body.weight,
-    displaySize: l.type.display,
-    h1Size: l.type.h1,
-    bodySize: l.type.body,
-    captionSize: l.type.caption,
-  };
-});
-console.log(JSON.stringify({
-  names: LOOK_NAMES,
-  looks,
-}));
-"#;
-
-    let node_out = eval_node_json(script).expect("Node looks parity");
+    let fixture = read_fixture_json("blocks_parity.json");
+    let expected = &fixture["looks"];
 
     let rust_looks: Vec<Value> = LOOK_NAMES
         .iter()
@@ -127,37 +89,28 @@ console.log(JSON.stringify({
         "looks": rust_looks,
     });
 
-    assert_json_approx_eq(&node_out, &rust_out, 1e-6, "looks")
-        .expect("looks.js vs kino_blocks::looks parity");
+    assert_json_approx_eq(expected, &rust_out, 1e-6, "looks")
+        .expect("looks parity against frozen fixture");
 }
 
 #[test]
 fn blocks_deal_deck_parity() {
-    let script = r#"
-import { dealDeck, projectSeed, dealSeed } from "./engine/deck.js";
-console.log(JSON.stringify({
-  projectSeedDemo: projectSeed("demo-proj"),
-  dealSeedDemo0: dealSeed("demo-proj", 0),
-  dealSeedDemo1: dealSeed("demo-proj", 1),
-  deck42: dealDeck({ seed: 42 }),
-}));
-"#;
-    let node_out = eval_node_json(script).expect("Node dealDeck script should succeed");
+    let fixture = read_fixture_json("blocks_parity.json");
+    let expected = &fixture["deal_deck"];
 
-    // Cross-check deterministic deck seeds and dealing parity.
     assert_eq!(
         project_seed("demo-proj"),
-        node_out["projectSeedDemo"].as_u64().unwrap() as u32,
-        "project_seed parity with Node engine/deck.js"
+        expected["projectSeedDemo"].as_u64().unwrap() as u32,
+        "project_seed parity with frozen fixture"
     );
     assert_eq!(
         deal_seed("demo-proj", 0),
-        node_out["dealSeedDemo0"].as_u64().unwrap() as u32,
+        expected["dealSeedDemo0"].as_u64().unwrap() as u32,
         "deal_seed round 0 parity"
     );
     assert_eq!(
         deal_seed("demo-proj", 1),
-        node_out["dealSeedDemo1"].as_u64().unwrap() as u32,
+        expected["dealSeedDemo1"].as_u64().unwrap() as u32,
         "deal_seed round 1 parity"
     );
 
@@ -177,7 +130,7 @@ console.log(JSON.stringify({
     );
     assert_eq!(
         deck_a.cards.len(),
-        node_out["deck42"]["cards"].as_array().unwrap().len(),
+        expected["deck42"]["cards"].as_array().unwrap().len(),
         "deal_deck card count parity"
     );
 }

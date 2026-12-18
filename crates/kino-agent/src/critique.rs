@@ -1663,7 +1663,8 @@ mod tests {
         let codes = assign_codes(&state.codes, &doc, &Default::default());
         let name = crate::refs::ref_name(&scene.id, &codes);
         let viewer =
-            crate::viewer::viewer_open(&state, &doc, &scene, 4, &codes, Vec::new).expect("viewer");
+            crate::viewer::viewer_open(&state, &doc, &scene, 4, &codes, Vec::new, || false)
+                .expect("viewer");
         assert!(
             viewer.starts_with(&format!(
                 "{name}: no viewer report yet. A final render needs"

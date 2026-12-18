@@ -56,15 +56,13 @@ use crate::state::{
 };
 use crate::state::{
     ActiveRender, AppScreen, AppState, ChatMessage, CheckForUpdates, CloseOverlay, CopyText,
-    CutText, DecisionKind, DrawerTab, GoProjects, GoSettings, GoStudioReferences, GoYourVideo,
-    NewVideoPopover, OpenLicenses, OpenPalette, OpenTools, OverlayState, PasteText, ReactionKind,
-    ReactionMark, ReferencePayload, SettingsSection, StageBackgroundMode, StageMode,
-    StageMotionMode, StartRender, StepBack, StepForward, ToggleDrawer, ToggleFollowAgent,
-    TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn, VoiceState,
-    format_short_time,
+    CutText, DecisionKind, DrawerTab, GoProjects, GoSettings, GoYourVideo, NewVideoPopover,
+    OpenLicenses, OpenPalette, OpenTools, OverlayState, PasteText, ReactionKind, ReactionMark,
+    SettingsSection, StageBackgroundMode, StageMode, StageMotionMode, StartRender, StepBack,
+    StepForward, ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme,
+    ToggleTimeline, UndoTurn, VoiceState, format_short_time,
 };
 use crate::statusbar::{render_crash_notice, render_status_toast_in};
-use crate::studio::{StudioEvent, render_studio_with_focus};
 use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode, ThemePreference};
 use crate::timeline::{TimelineEvent, render_timeline_with};
 use crate::tool_browser::{
@@ -105,7 +103,6 @@ pub fn register_workspace_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-,", GoSettings, None),
         KeyBinding::new("f1", GoYourVideo, None),
         KeyBinding::new("f2", GoCrewOrAgents, None),
-        KeyBinding::new("f3", GoStudioReferences, None),
         KeyBinding::new("f4", OpenTools, None),
         KeyBinding::new("escape", CloseOverlay, None),
         KeyBinding::new("3", ToggleTimeline, Some("KinoWorkspace")),
@@ -241,9 +238,8 @@ pub struct KinoWorkspaceView {
     last_timeline_open: bool,
     last_overlay: OverlayState,
     page_reveal: SurfaceReveal,
-    /// Fades the page in again when the theme flips, so dark to light is not a hard cut.
-    theme_reveal: SurfaceReveal,
-    last_theme_mode: Option<ThemeMode>,
+    /// The old theme's last frame while the new theme opens as a circle over it.
+    theme_wipe: Option<ThemeWipe>,
     drawer_reveal: SurfaceReveal,
     drawer_width_anim: AnimatedFloat,
     timeline_height_anim: AnimatedFloat,
@@ -430,8 +426,7 @@ impl KinoWorkspaceView {
             last_timeline_open: initial_timeline_open,
             last_overlay: initial_overlay,
             page_reveal: SurfaceReveal::screen_fade(),
-            theme_reveal: SurfaceReveal::settled(MotionSpec::PAGE_ENTER, 0.0),
-            last_theme_mode: None,
+            theme_wipe: None,
             drawer_reveal: SurfaceReveal::tab_switch(),
             drawer_width_anim: AnimatedFloat::settled(0.0, MotionSpec::PANEL_GLIDE),
             timeline_height_anim: AnimatedFloat::settled(
@@ -850,22 +845,6 @@ impl KinoWorkspaceView {
                 }
                 LiveEvent::StatusFlash(msg) => {
                     self.state.status_flash = Some(msg);
-                }
-                LiveEvent::ReferenceHeard { media_id, heard } => {
-                    if let Some(reference) = self.state.reference.as_mut()
-                        && reference.media_id == media_id
-                    {
-                        reference.measured = true;
-                        if let Some(heard) = heard {
-                            reference.duration_secs = heard.duration;
-                            reference.waveform_peaks = heard.peaks;
-                            reference.beat_markers = heard.beats;
-                            reference.tempo_label = heard
-                                .bpm
-                                .map(|bpm| format!("{} BPM", bpm.round()))
-                                .unwrap_or_default();
-                        }
-                    }
                 }
                 LiveEvent::SoundPeaks { src, peaks } => {
                     self.sound_peaks_job = false;
@@ -1530,7 +1509,7 @@ impl KinoWorkspaceView {
                 let video = self.video_on_screen();
                 let handled = match (k, mods.shift) {
                     // Every key but "1" (back to the video) acts on the video, so it does
-                    // nothing on Home, Studio, Settings or the videos screen.
+                    // nothing on Home, Settings or the videos screen.
                     (key, _) if !video && key != "1" => false,
                     ("0", false) => {
                         self.state.playing = false;
@@ -1762,12 +1741,6 @@ impl KinoWorkspaceView {
                     TextKeyOutcome::Blur
                 }
             }
-            ActiveTextField::StudioSearch => apply_key_down(
-                field,
-                &mut self.state.studio_query,
-                event,
-                clipboard.as_deref(),
-            ),
             ActiveTextField::ToolSearch => {
                 let mods = &event.keystroke.modifiers;
                 if !mods.modified() {
@@ -1940,9 +1913,7 @@ impl KinoWorkspaceView {
                     None => self.close_tools(true),
                 }
             }
-            ActiveTextField::StudioSearch
-            | ActiveTextField::ProjectsSearch
-            | ActiveTextField::ActivityFilter => {
+            ActiveTextField::ProjectsSearch | ActiveTextField::ActivityFilter => {
                 self.active_field = ActiveTextField::None;
             }
             ActiveTextField::ShareLabel => {
@@ -2250,11 +2221,6 @@ impl KinoWorkspaceView {
                 }
                 self.sync_ambient_player(cx);
             }
-            TopbarEvent::OpenStudio => {
-                self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::Studio;
-                self.sync_ambient_player(cx);
-            }
             TopbarEvent::HoverControl(key, hovered) => {
                 self.hover_morphs.set_target(
                     key,
@@ -2371,11 +2337,7 @@ impl KinoWorkspaceView {
                 self.sync_ambient_player(cx);
             }
             TopbarEvent::ToggleTheme => {
-                self.state.settings.theme_mode = self.state.settings.theme_mode.toggle();
-                self.state.settings.theme_preference = match self.state.settings.theme_mode {
-                    ThemeMode::Dark => ThemePreference::Dark,
-                    ThemeMode::Light => ThemePreference::Light,
-                };
+                self.flip_theme(window, cx);
                 self.send_settings_sync();
             }
             TopbarEvent::ToggleRenderMenu => {
@@ -2985,6 +2947,24 @@ impl KinoWorkspaceView {
                         .insert(kind.to_string(), model),
                     None => self.state.settings.agent_models.remove(kind),
                 };
+                // A model with effort levels keeps the menu open, so its level is one click on.
+                let has_levels = crate::new_video::effort_levels(&self.state, &app).is_some();
+                self.state.settings.selected_agent_app = app;
+                if !has_levels {
+                    self.set_new_video_popover(NewVideoPopover::None);
+                }
+                self.send_settings_sync();
+            }
+            StageEvent::SelectAgentEffort { app, effort } => {
+                let kind = crate::new_video::agent_kind_key(&app);
+                match effort {
+                    Some(effort) => self
+                        .state
+                        .settings
+                        .agent_efforts
+                        .insert(kind.to_string(), effort),
+                    None => self.state.settings.agent_efforts.remove(kind),
+                };
                 self.state.settings.selected_agent_app = app;
                 self.set_new_video_popover(NewVideoPopover::None);
                 self.send_settings_sync();
@@ -3392,76 +3372,6 @@ impl KinoWorkspaceView {
         }
     }
 
-    fn handle_studio_event(&mut self, event: StudioEvent, cx: &mut Context<Self>) {
-        match event {
-            StudioEvent::FocusSearch => {
-                self.active_field = ActiveTextField::StudioSearch;
-                self.pending_focus_window = true;
-            }
-            StudioEvent::ClearQuery => {
-                self.state.studio_query.clear();
-                if self.active_field == ActiveTextField::StudioSearch {
-                    self.active_field = ActiveTextField::None;
-                }
-            }
-            StudioEvent::PreviewReference(id) => {
-                if let Some(item) = self
-                    .state
-                    .studio_references
-                    .iter()
-                    .find(|r| r.id == id)
-                    .cloned()
-                {
-                    let duration_secs = parse_duration_label_secs(&item.duration_label);
-                    let title = item.title.clone();
-                    self.state.reference = Some(ReferencePayload {
-                        title: item.title,
-                        source_label: item.kind_label,
-                        duration_secs,
-                        tempo_label: String::new(),
-                        mood_label: "Saved Studio reference".to_string(),
-                        reason: item.note,
-                        playing: true,
-                        playhead_secs: 0.0,
-                        waveform_peaks: Vec::new(),
-                        beat_markers: Vec::new(),
-                        media_id: item.id.clone(),
-                        measured: false,
-                    });
-                    if let Some(bridge) = self.live_bridge.as_ref() {
-                        bridge.hear_reference(item.id);
-                    }
-                    self.state.screen = AppScreen::YourVideo;
-                    self.state.stage_mode = StageMode::Reference;
-                    self.state.home_vault_open = false;
-                    self.state.playing = false;
-                    self.state.status_flash = Some(format!("Previewing {title}."));
-                    self.active_field = ActiveTextField::None;
-                    self.sync_ambient_player(cx);
-                    self.sync_playback_loop(cx);
-                }
-            }
-            StudioEvent::UseReference(id) => {
-                if let Some(item) = self.state.studio_references.iter().find(|r| r.id == id) {
-                    let title = item.title.clone();
-                    self.state.status_flash = Some(format!("Attached {title} to project."));
-                    self.state.screen = AppScreen::YourVideo;
-                    self.state.stage_mode = StageMode::Live;
-                    self.state.home_vault_open = false;
-                    self.state.drawer_open = true;
-                    self.state.drawer_idle_rail = false;
-                    self.state.drawer_tab = DrawerTab::Chat;
-                    self.active_field = ActiveTextField::None;
-                    self.sync_ambient_player(cx);
-                    self.send_bridge_cmd(UiCommand::SendChat {
-                        text: format!("Use reference {title} in this video."),
-                        frame_time: None,
-                    });
-                }
-            }
-        }
-    }
-
     fn handle_settings_event(&mut self, event: SettingsEvent, cx: &mut Context<Self>) {
         match event {
             SettingsEvent::SelectSection(sec) => {
@@ -3796,10 +3706,6 @@ impl KinoWorkspaceView {
                 *field = (*field as i32 + delta).clamp(64, 65536) as u32;
                 self.send_settings_sync();
             }
-            SettingsEvent::OpenReferences => {
-                self.state.screen = AppScreen::Studio;
-                self.sync_ambient_player(cx);
-            }
             SettingsEvent::OpenProjects => {
                 self.state.screen = AppScreen::Projects;
                 self.sync_ambient_player(cx);
@@ -3887,11 +3793,6 @@ impl KinoWorkspaceView {
                 self.state.screen = AppScreen::Projects;
                 self.sync_ambient_player(cx);
             }
-            OverlayEvent::OpenStudio => {
-                self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::Studio;
-                self.sync_ambient_player(cx);
-            }
             OverlayEvent::OpenProjectBrief => {
                 self.state.overlay = OverlayState::None;
                 self.state.screen = AppScreen::YourVideo;
@@ -3968,7 +3869,8 @@ impl KinoWorkspaceView {
                 self.state.chat_notes_only = true;
                 self.sync_ambient_player(cx);
             }
-            "activity" | "agent" | "log" | "seen" => {
+            // A video's saved references show in its Activity panel.
+            "activity" | "agent" | "log" | "seen" | "inspire" | "references" => {
                 self.state.screen = AppScreen::YourVideo;
                 self.state.drawer_open = true;
                 self.state.drawer_idle_rail = false;
@@ -4000,10 +3902,6 @@ impl KinoWorkspaceView {
             }
             "tools" => {
                 self.open_tools();
-                self.sync_ambient_player(cx);
-            }
-            "inspire" | "references" => {
-                self.state.screen = AppScreen::Studio;
                 self.sync_ambient_player(cx);
             }
             "crew" | "agents" => {
@@ -4122,14 +4020,88 @@ impl KinoWorkspaceView {
 
     // --- GPUI action handlers ---
 
-    fn on_toggle_theme(&mut self, _: &ToggleTheme, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_toggle_theme(&mut self, _: &ToggleTheme, window: &mut Window, cx: &mut Context<Self>) {
+        self.flip_theme(window, cx);
+        self.send_appearance_sync();
+        cx.notify();
+    }
+
+    /// Switches dark and light. The new theme opens as a circle from the pointer (the button
+    /// just pressed) over the old theme's last frame, as the web dashboard did; with Reduce
+    /// Motion, or if that frame cannot be read, it changes at once.
+    fn flip_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(old) = self.theme_wipe.take() {
+            cx.drop_image(old.picture, Some(window));
+        }
+        if !self.state.settings.reduce_motion {
+            let picture = window.render_to_image().ok().and_then(|frame| {
+                rgba_to_render_image(frame.width(), frame.height(), frame.as_raw())
+            });
+            if let Some(picture) = picture {
+                self.theme_wipe = Some(ThemeWipe {
+                    picture,
+                    origin: window.mouse_position(),
+                    started: Instant::now(),
+                });
+            }
+        }
         self.state.settings.theme_mode = self.state.settings.theme_mode.toggle();
         self.state.settings.theme_preference = match self.state.settings.theme_mode {
             ThemeMode::Dark => ThemePreference::Dark,
             ThemeMode::Light => ThemePreference::Light,
         };
-        self.send_appearance_sync();
-        cx.notify();
+    }
+
+    /// While the theme circle opens: the old frame, drawn only outside the circle.
+    fn theme_wipe_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let wipe = self.theme_wipe.as_ref()?;
+        let duration = Duration::from_millis(Geometry::THEME_REVEAL_MS);
+        let t = wipe.started.elapsed().as_secs_f32() / duration.as_secs_f32();
+        if t >= 1.0 {
+            let done = self.theme_wipe.take()?;
+            cx.drop_image(done.picture, Some(window));
+            return None;
+        }
+        window.request_animation_frame();
+        let picture = wipe.picture.clone();
+        let size = window.viewport_size();
+        let origin = gpui::point(
+            wipe.origin.x.clamp(px(0.0), size.width),
+            wipe.origin.y.clamp(px(0.0), size.height),
+        );
+        let radius = crate::motion::THEME_WIPE_EASE.sample(t)
+            * crate::motion::theme_wipe_reach(size, origin);
+        let band = 1.0 / window.scale_factor().max(1.0);
+        let whole = gpui::Bounds {
+            origin: gpui::point(px(0.0), px(0.0)),
+            size,
+        };
+        Some(
+            gpui::canvas(
+                |_, _, _| (),
+                move |_, (), window, _| {
+                    for part in crate::motion::theme_wipe_bands(size, origin, radius, band) {
+                        let _ = window.paint_image(
+                            part,
+                            whole,
+                            gpui::Corners::default(),
+                            picture.clone(),
+                            0,
+                            false,
+                        );
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .into_any_element(),
+        )
     }
 
     fn on_toggle_timeline(&mut self, _: &ToggleTimeline, _: &mut Window, cx: &mut Context<Self>) {
@@ -4228,7 +4200,6 @@ impl KinoWorkspaceView {
                 OverlayState::Palette { query } => query,
                 _ => return None,
             },
-            ActiveTextField::StudioSearch => &mut self.state.studio_query,
             ActiveTextField::ToolSearch => &mut self.state.tool_query,
             ActiveTextField::ShareLabel => &mut self.share_label_draft,
             ActiveTextField::ShotNote => &mut self.shot_note_draft,
@@ -4385,18 +4356,6 @@ impl KinoWorkspaceView {
         cx.notify();
     }
 
-    fn on_go_studio_refs(
-        &mut self,
-        _: &GoStudioReferences,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.state.overlay = OverlayState::None;
-        self.state.screen = AppScreen::Studio;
-        self.sync_ambient_player(cx);
-        self.focus_text_field(ActiveTextField::StudioSearch, window, cx);
-    }
-
     fn on_go_settings(&mut self, _: &GoSettings, _: &mut Window, cx: &mut Context<Self>) {
         self.state.overlay = OverlayState::None;
         self.state.screen = AppScreen::Settings(SettingsSection::Appearance);
@@ -4540,7 +4499,7 @@ impl KinoWorkspaceView {
             self.state.voice.inline_confirm_prompt = None;
             cx.notify();
         } else if !matches!(self.state.screen, AppScreen::YourVideo) {
-            // Nothing is open on top: Escape leaves Settings, Studio or the videos screen.
+            // Nothing is open on top: Escape leaves Settings or the videos screen.
             self.state.screen = AppScreen::YourVideo;
             self.sync_ambient_player(cx);
             cx.notify();
@@ -4681,23 +4640,6 @@ impl KinoWorkspaceView {
                     move |event, _window, cx| {
                         entity.update(cx, |view, cx| {
                             view.handle_projects_event(event, cx);
-                            cx.notify();
-                        });
-                    },
-                )
-                .into_any_element()
-            }
-            AppScreen::Studio => {
-                let entity = cx.entity().clone();
-                render_studio_with_focus(
-                    &self.state,
-                    theme,
-                    &self.fonts,
-                    viewport_w,
-                    self.active_field == ActiveTextField::StudioSearch,
-                    move |event, _window, cx| {
-                        entity.update(cx, |view, cx| {
-                            view.handle_studio_event(event, cx);
                             cx.notify();
                         });
                     },
@@ -6141,13 +6083,6 @@ impl Render for KinoWorkspaceView {
             .animate_to(stage_max, Instant::now(), reduce_motion);
 
         let (page_alpha, page_offset_y) = self.page_reveal.sample(window, reduce_motion);
-        let theme_mode = self.state.settings.theme_mode;
-        if self.last_theme_mode.is_some_and(|last| last != theme_mode) {
-            self.theme_reveal.trigger();
-        }
-        self.last_theme_mode = Some(theme_mode);
-        let (theme_alpha, _) = self.theme_reveal.sample(window, reduce_motion);
-        let page_alpha = page_alpha * theme_alpha;
 
         let theme = self.theme();
         let is_new_video = self.state.screen == AppScreen::YourVideo
@@ -6379,7 +6314,6 @@ impl Render for KinoWorkspaceView {
             .on_action(cx.listener(Self::on_go_crew_or_agents))
             .on_action(cx.listener(Self::on_go_projects))
             .on_action(cx.listener(Self::on_open_tools))
-            .on_action(cx.listener(Self::on_go_studio_refs))
             .on_action(cx.listener(Self::on_go_settings))
             .on_action(cx.listener(Self::on_check_for_updates))
             .on_action(cx.listener(Self::on_close_overlay))
@@ -6464,9 +6398,19 @@ impl Render for KinoWorkspaceView {
         if let Some(overlay_el) = overlay {
             root = root.child(overlay_el);
         }
+        if let Some(wipe) = self.theme_wipe_overlay(window, cx) {
+            root = root.child(wipe);
+        }
 
         root
     }
+}
+
+/// The old theme's last frame, drawn outside a growing circle while the new theme opens.
+struct ThemeWipe {
+    picture: Arc<RenderImage>,
+    origin: gpui::Point<gpui::Pixels>,
+    started: Instant,
 }
 
 /// Converts tightly-packed RGBA8 pixel bytes into a GPUI BGRA `RenderImage`.
@@ -6483,19 +6427,6 @@ pub fn rgba_to_render_image(width: u32, height: u32, rgba: &[u8]) -> Option<Arc<
     }
     let buffer = RgbaImage::from_raw(width, height, bgra)?;
     Some(Arc::new(RenderImage::new(smallvec![Frame::new(buffer)])))
-}
-
-fn parse_duration_label_secs(label: &str) -> f64 {
-    let trimmed = label.trim();
-    if let Some((min_s, sec_s)) = trimmed.split_once(':')
-        && let (Ok(m), Ok(s)) = (min_s.trim().parse::<f64>(), sec_s.trim().parse::<f64>())
-    {
-        return (m * 60.0 + s).clamp(1.0, 3600.0);
-    }
-    if let Ok(secs) = trimmed.trim_end_matches('s').trim().parse::<f64>() {
-        return secs.clamp(1.0, 3600.0);
-    }
-    24.0
 }
 
 /// The third-party notices: in the app's `Contents/Resources/licenses`, or, run from the source

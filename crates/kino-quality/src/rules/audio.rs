@@ -4,13 +4,18 @@
 
 use std::collections::HashMap;
 
-use kino_anim::{media_playback_range, media_sound_time};
-use kino_audio_plan::common::{audible_ranges, churn_run, is_music_layer, volume_turns};
+use kino_anim::{media_playback_range, media_sound_time, volume_at};
+use kino_audio_plan::common::{
+    audible_ranges, churn_run, is_music_layer, layer_enabled, volume_turns,
+};
 use kino_audio_plan::speech::{plain_word, speech_words};
 use kino_schema::{Animation, CueKind, Layer, LayerType};
 
 use crate::check_view::{CheckView, box_at, longest_run, runs};
-use crate::types::{CheckContext, FadeChange, Finding, FixSpec, SampleRun, Severity, SpeechEntry};
+use crate::types::{
+    CheckContext, FadeChange, Finding, FixSpec, SampleRun, SavedLineSpec, Severity, SongBandHits,
+    SpeechEntry,
+};
 
 fn layer_by_id<'a>(view: &'a CheckView, id: &str) -> Option<&'a Layer> {
     view.scene.layers.iter().find(|l| l.id == id)
@@ -42,7 +47,56 @@ fn run_times(view: &CheckView, r: SampleRun) -> (f64, f64, f64) {
 }
 
 fn is_layer_muted(layer: &Layer) -> bool {
-    !layer.visible || layer.volume <= 0.01
+    if !layer_enabled(layer) {
+        return true;
+    }
+    if layer.layer_type == LayerType::Video && !layer.visible {
+        return true;
+    }
+    if layer.volume > 0.01 {
+        return false;
+    }
+    !layer
+        .animations
+        .iter()
+        .any(|anim| kino_audio_plan::common::anim_to_volume(anim).is_some_and(|v| v > 0.01))
+}
+
+/// True when `layer` is audible (volume > 0.05) at any moment in `[from, to]` (`mutedBetween`).
+fn layer_heard_between(layer: &Layer, from: f64, to: f64) -> bool {
+    if !layer_enabled(layer) {
+        return false;
+    }
+    if layer.layer_type == LayerType::Video && !layer.visible {
+        return false;
+    }
+    let start = from.max(0.0);
+    let end = to.max(start);
+    let step = ((end - start) / 64.0).max(0.1);
+    let mut t = start;
+    while t <= end + 1e-6 {
+        if volume_at(layer, t.min(end)) > 0.05 {
+            return true;
+        }
+        t += step;
+    }
+    if volume_at(layer, end) > 0.05 {
+        return true;
+    }
+    for anim in &layer.animations {
+        let a_start = anim.start();
+        let a_end = match anim {
+            Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => t.start + t.duration,
+            Animation::Effect(e) => e.start + e.duration,
+            _ => a_start,
+        };
+        for probe in [a_start, a_end] {
+            if probe >= start && probe <= end && volume_at(layer, probe) > 0.05 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn find_speech_entry<'a>(ctx: &'a CheckContext<'_>, layer_id: &str) -> Option<&'a SpeechEntry> {
@@ -253,6 +307,67 @@ pub fn check_speech_captions(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
 
 /// `speech_unplayed`: when clips have transcripts with lines, at least one line should be heard.
 pub fn check_speech_unplayed(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    // Primary path: saved lines of every enabled clip in the scene (heard or muted, `ctx.savedLines`).
+    if !ctx.saved_lines.is_empty() {
+        let playing: Vec<(&SavedLineSpec, &Layer)> = ctx
+            .saved_lines
+            .iter()
+            .filter(|line| {
+                !line.layer_id.is_empty()
+                    && !line.text.trim().is_empty()
+                    && line.from.is_finite()
+                    && line.to.is_finite()
+            })
+            .filter_map(|line| {
+                let layer = layer_by_id(view, &line.layer_id)?;
+                layer_enabled(layer).then_some((line, layer))
+            })
+            .collect();
+        if playing.is_empty()
+            || playing
+                .iter()
+                .any(|(line, layer)| layer_heard_between(layer, line.from, line.to))
+        {
+            return Vec::new();
+        }
+        let word_count = |text: &str| text.split_whitespace().count().min(12);
+        let best = playing.iter().copied().min_by(|(a, _), (b, _)| {
+            a.partial
+                .cmp(&b.partial)
+                .then_with(|| a.slowed.cmp(&b.slowed))
+                .then_with(|| word_count(&b.text).cmp(&word_count(&a.text)))
+                .then_with(|| a.from.total_cmp(&b.from))
+        });
+        if let Some((best_line, best_layer)) = best {
+            let name = if best_line.layer.is_empty() {
+                layer_name(best_layer)
+            } else {
+                best_line.layer.clone()
+            };
+            let count = playing.len();
+            return vec![
+                Finding::new(
+                    "speech_unplayed",
+                    Severity::Warn,
+                    format!(
+                        "The clips say {count} line{} and the edit plays none: {} says \"{}\", muted.",
+                        if count == 1 { "" } else { "s" },
+                        name,
+                        best_line.text.replace('"', "'").chars().take(60).collect::<String>()
+                    ),
+                )
+                .with_item(best_layer.id.clone())
+                .with_layer(best_layer.id.clone())
+                .with_time((best_line.from * 100.0).round() / 100.0)
+                .with_fix(FixSpec::hint(
+                    "Unmute a strong line with keep_line, or waive_check for a silent/music-only edit.",
+                )),
+            ];
+        }
+        return Vec::new();
+    }
+
+    // Fallback when only `ctx.speech` is populated (direct unit tests).
     if ctx.speech.is_empty() {
         return Vec::new();
     }
@@ -337,8 +452,15 @@ pub fn check_speech_quotes(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
     if heard_words.is_empty() {
         return Vec::new();
     }
-    let mut spoken_style = None;
-    let mut unspoken_same = None;
+    let style_key = |cap: &&crate::check_view::ViewItem| {
+        (
+            cap.font_family.clone(),
+            cap.font_size.map(|s| s.round() as i32),
+            cap.fill.as_ref().map(|p| format!("{p:?}")),
+        )
+    };
+    let mut spoken_styles = Vec::new();
+    let mut unspoken = Vec::new();
     for cap in &caps {
         let Some(txt) = cap.text.as_deref() else {
             continue;
@@ -347,17 +469,17 @@ pub fn check_speech_quotes(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
         let is_spoken = words
             .iter()
             .any(|w| !w.is_empty() && heard_words.contains(w));
-        let key = (
-            cap.font_family.clone(),
-            cap.font_size.map(|s| s.round() as i32),
-            cap.fill.as_ref().map(|p| format!("{p:?}")),
-        );
+        let key = style_key(cap);
         if is_spoken {
-            spoken_style = Some(key);
-        } else if spoken_style.as_ref() == Some(&key) {
-            unspoken_same = Some(cap);
+            spoken_styles.push(key);
+        } else {
+            unspoken.push((*cap, key));
         }
     }
+    let unspoken_same = unspoken
+        .into_iter()
+        .find(|(_, key)| spoken_styles.contains(key))
+        .map(|(cap, _)| cap);
     if let Some(cap) = unspoken_same {
         return vec![
             Finding::new(
@@ -545,11 +667,340 @@ pub fn check_music_stall(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
     Vec::new()
 }
 
+fn finite_or_zero(value: f64) -> f64 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
+/// Picture change per frame from the sampled model (`engine/quality/rules/musicFollow.js modelMotion`).
+fn model_motion(view: &CheckView) -> Vec<f64> {
+    let frame_area = (view.width * view.height).max(1.0);
+    let mut motion = vec![0.0_f64; view.times.len()];
+    for item in &view.items {
+        if item.is_mask || item.kind == "group" || item.kind == "component" {
+            continue;
+        }
+        let s = &item.samples;
+        for i in 1..view.times.len() {
+            let alpha = f64::from(s.opacity[i]).max(f64::from(s.opacity[i - 1]));
+            if alpha < 0.02 {
+                continue;
+            }
+            let seen_w =
+                (view.width.min(f64::from(s.x1[i])) - 0.0_f64.max(f64::from(s.x0[i]))).max(0.0);
+            let seen_h =
+                (view.height.min(f64::from(s.y1[i])) - 0.0_f64.max(f64::from(s.y0[i]))).max(0.0);
+            let share = ((seen_w * seen_h) / frame_area).min(1.0);
+            if share <= 0.0 {
+                continue;
+            }
+            let cx0 = f64::from(s.x0[i - 1] + s.x1[i - 1]) * 0.5;
+            let cy0 = f64::from(s.y0[i - 1] + s.y1[i - 1]) * 0.5;
+            let cx1 = f64::from(s.x0[i] + s.x1[i]) * 0.5;
+            let cy1 = f64::from(s.y0[i] + s.y1[i]) * 0.5;
+            let move_dist = (cx1 - cx0).hypot(cy1 - cy0) / view.width.max(1.0);
+            let s0 = finite_or_zero(f64::from(s.scale[i - 1])).max(1e-3);
+            let s1 = finite_or_zero(f64::from(s.scale[i])).max(1e-3);
+            let grow = (s1 / s0).ln().abs();
+            let mut turn = (finite_or_zero(f64::from(s.turn[i]))
+                - finite_or_zero(f64::from(s.turn[i - 1])))
+            .abs();
+            if turn > std::f64::consts::PI {
+                turn = 2.0 * std::f64::consts::PI - turn;
+            }
+            let blur = (finite_or_zero(f64::from(s.blur[i]))
+                - finite_or_zero(f64::from(s.blur[i - 1])))
+            .abs()
+                / 50.0;
+            let fade = (f64::from(s.opacity[i]) - f64::from(s.opacity[i - 1])).abs();
+            motion[i] += share * (alpha * (move_dist + grow + turn + blur) + fade);
+        }
+    }
+    motion
+}
+
+/// Replace cut spikes (>4x local 17-frame median and >cut_floor) with the median (`withoutCuts`).
+fn without_cuts(motion: &[f64], cut_floor: f64) -> Vec<f64> {
+    motion
+        .iter()
+        .enumerate()
+        .map(|(index, &value)| {
+            let from = index.saturating_sub(8);
+            let to = (index + 9).min(motion.len());
+            let mut near: Vec<f64> = motion[from..to].to_vec();
+            near.sort_by(f64::total_cmp);
+            let median = near.get(near.len() / 2).copied().unwrap_or(0.0);
+            if value > 4.0 * median + 1e-9 && value > cut_floor {
+                median
+            } else {
+                value
+            }
+        })
+        .collect()
+}
+
+fn z_scores(list: &[f64]) -> Vec<f64> {
+    if list.is_empty() {
+        return Vec::new();
+    }
+    let avg = list.iter().sum::<f64>() / list.len() as f64;
+    let var = list.iter().map(|v| (v - avg).powi(2)).sum::<f64>() / list.len() as f64;
+    let spread = var.sqrt();
+    if spread > 0.0 {
+        list.iter().map(|v| (v - avg) / spread).collect()
+    } else {
+        vec![0.0; list.len()]
+    }
+}
+
+/// Best lag in `-lags..=lags` frames between motion and band onsets (`engine/musicDrive.js bestLag`).
+fn best_lag(motion: &[f64], hits: &[f64], lags: i32) -> (i32, f64) {
+    let mut best_corr = f64::NEG_INFINITY;
+    let mut best = 0_i32;
+    let len = motion.len().min(hits.len());
+    for lag in -lags..=lags {
+        let abs = lag.unsigned_abs() as usize;
+        if len < abs + 8 {
+            continue;
+        }
+        let count = len - abs;
+        let m_off = lag.max(0) as usize;
+        let h_off = (-lag).max(0) as usize;
+        let a = z_scores(&motion[m_off..m_off + count]);
+        let b = z_scores(&hits[h_off..h_off + count]);
+        let corr = a.iter().zip(&b).map(|(x, y)| x * y).sum::<f64>() / count as f64;
+        if corr > best_corr + 1e-9 || ((corr - best_corr).abs() <= 1e-9 && lag.abs() < best.abs()) {
+            best_corr = corr;
+            best = lag;
+        }
+    }
+    if best_corr.is_finite() {
+        (best, (best_corr * 1000.0).round() / 1000.0)
+    } else {
+        (0, 0.0)
+    }
+}
+
+struct BandFollow {
+    band: &'static str,
+    lift: f64,
+    lag: i32,
+}
+
+fn music_follow_band(band: &'static str, motion: &[f64], hits: &[f64]) -> Option<BandFollow> {
+    const STRONG_SHARE: f64 = 0.85;
+    const STRONG_FLOOR: f64 = 0.25;
+    const AFTER: usize = 4;
+    const FOLLOW_LAGS: i32 = 4;
+
+    let count = motion.len().min(hits.len());
+    if count < 16 {
+        return None;
+    }
+    let values = &hits[..count];
+    let moving = &motion[..count];
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let idx = (STRONG_SHARE * (count - 1) as f64).floor() as usize;
+    let bar = STRONG_FLOOR.max(sorted[idx.min(sorted.len() - 1)]);
+    let mut after = vec![false; count];
+    let mut strong = 0usize;
+    for i in 0..count {
+        if values[i] < bar {
+            continue;
+        }
+        strong += 1;
+        for flag in &mut after[i..(i + AFTER).min(count)] {
+            *flag = true;
+        }
+    }
+    if strong < 3 || after.iter().all(|&b| b) {
+        return None;
+    }
+    let mut inside_sum = 0.0;
+    let mut inside_n = 0usize;
+    let mut outside_sum = 0.0;
+    let mut outside_n = 0usize;
+    for i in 0..count {
+        if after[i] {
+            inside_sum += moving[i];
+            inside_n += 1;
+        } else {
+            outside_sum += moving[i];
+            outside_n += 1;
+        }
+    }
+    let inside = if inside_n > 0 {
+        inside_sum / inside_n as f64
+    } else {
+        0.0
+    };
+    let outside = if outside_n > 0 {
+        outside_sum / outside_n as f64
+    } else {
+        0.0
+    };
+    let lift = if outside > 0.0 {
+        inside / outside
+    } else if inside > 0.0 {
+        99.0
+    } else {
+        1.0
+    };
+    let (lag, _) = best_lag(moving, values, FOLLOW_LAGS);
+    Some(BandFollow {
+        band,
+        lift: (lift.min(99.0) * 100.0).round() / 100.0,
+        lag,
+    })
+}
+
+fn has_band_curves(bands: &SongBandHits) -> bool {
+    bands.rate > 0.0 && (!bands.low.is_empty() || !bands.mid.is_empty() || !bands.high.is_empty())
+}
+
 /// `music_follow`: advice checking whether motion lifts >=1.15x on strong song band hits.
 pub fn check_music_follow(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    const FOLLOW_LIFT: f64 = 1.15;
+    const CUT_FLOOR: f64 = 0.5;
+    const MIN_SECONDS: f64 = 4.0;
+
     if ctx.song_bands.is_empty() || view.times.len() < 10 {
         return Vec::new();
     }
+
+    // Per-band onset curve path (matches `engine/quality/rules/musicFollow.js` + `musicDrive.js`).
+    let mut totals: HashMap<&str, f64> = HashMap::new();
+    let mut best: Option<(&Layer, &SongBandHits, f64)> = None;
+    for layer in &view.scene.layers {
+        let Some(bands) = ctx.song_bands.get(&layer.id).filter(|b| has_band_curves(b)) else {
+            continue;
+        };
+        let Some(range) = media_playback_range(layer, view.duration) else {
+            continue;
+        };
+        let dur = (range.end - range.start).max(0.0);
+        *totals.entry(layer.src.as_str()).or_default() += dur;
+        if best.is_none_or(|(_, _, best_dur)| dur > best_dur) {
+            best = Some((layer, bands, dur));
+        }
+    }
+
+    if let Some((best_layer, _, _)) = best {
+        if totals.get(best_layer.src.as_str()).copied().unwrap_or(0.0) < MIN_SECONDS {
+            return Vec::new();
+        }
+        let mut pieces: Vec<(&Layer, &SongBandHits, f64, f64)> = Vec::new();
+        for layer in &view.scene.layers {
+            if layer.src != best_layer.src || !layer_enabled(layer) {
+                continue;
+            }
+            let Some(bands) = ctx.song_bands.get(&layer.id).filter(|b| has_band_curves(b)) else {
+                continue;
+            };
+            if let Some(range) = media_playback_range(layer, view.duration) {
+                pieces.push((layer, bands, range.start, range.end));
+            }
+        }
+        if pieces.is_empty() {
+            return Vec::new();
+        }
+        let motion = without_cuts(&model_motion(view), CUT_FLOOR);
+        let mut sample_motion = Vec::new();
+        let mut low_hits = Vec::new();
+        let mut mid_hits = Vec::new();
+        let mut high_hits = Vec::new();
+        let mut has_low = false;
+        let mut has_mid = false;
+        let mut has_high = false;
+        for (index, &t) in view.times.iter().enumerate() {
+            let Some(&(piece, bands, _, _)) = pieces
+                .iter()
+                .find(|&&(_, _, start, end)| t >= start && t <= end)
+            else {
+                continue;
+            };
+            let at = (media_sound_time(piece, t).max(0.0) * bands.rate).round() as usize;
+            sample_motion.push(motion[index]);
+            if !bands.low.is_empty() {
+                has_low = true;
+            }
+            if !bands.mid.is_empty() {
+                has_mid = true;
+            }
+            if !bands.high.is_empty() {
+                has_high = true;
+            }
+            low_hits.push(finite_or_zero(bands.low.get(at).copied().unwrap_or(0.0)));
+            mid_hits.push(finite_or_zero(bands.mid.get(at).copied().unwrap_or(0.0)));
+            high_hits.push(finite_or_zero(bands.high.get(at).copied().unwrap_or(0.0)));
+        }
+        let mut results = Vec::new();
+        if has_low && let Some(r) = music_follow_band("low", &sample_motion, &low_hits) {
+            results.push(r);
+        }
+        if has_mid && let Some(r) = music_follow_band("mid", &sample_motion, &mid_hits) {
+            results.push(r);
+        }
+        if has_high && let Some(r) = music_follow_band("high", &sample_motion, &high_hits) {
+            results.push(r);
+        }
+        if results.is_empty() {
+            return Vec::new();
+        }
+        let driver = results
+            .iter()
+            .max_by(|a, b| a.lift.total_cmp(&b.lift))
+            .expect("non-empty results");
+        let ignores = driver.lift < FOLLOW_LIFT;
+        let trails = !ignores && driver.lag > 1;
+        if !ignores && !trails {
+            return Vec::new();
+        }
+        let from = pieces.iter().map(|p| p.2).fold(f64::INFINITY, f64::min);
+        let to = pieces.iter().map(|p| p.3).fold(f64::NEG_INFINITY, f64::max);
+        let words = results
+            .iter()
+            .map(|b| {
+                format!(
+                    "{} lift {:.2} lag {}{}",
+                    b.band,
+                    b.lift,
+                    if b.lag > 0 { "+" } else { "" },
+                    b.lag
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let message = if ignores {
+            format!(
+                "Motion ignores the music (best lift {:.2}, {}): the layers move on their own clock while {} hits.",
+                driver.lift,
+                driver.band,
+                layer_name(best_layer)
+            )
+        } else {
+            format!(
+                "Motion trails the music by {} frames ({} lift {:.2}): it lands after the hits instead of building into them.",
+                driver.lag, driver.band, driver.lift
+            )
+        };
+        let fix = if trails {
+            "put each move on its hit at \"cue:<hit>\" with align:\"land\" (the default at a cue: its peak or cut on the hit, not its start)"
+        } else {
+            "land a few designed moves on the strongest hits: a push, whip or punch at \"cue:<hit>\" (its peak lands on the hit: library moves), or cut on them; a pulse on every hit repeats one motion and reads mechanical"
+        };
+        return vec![
+            Finding::new("music_follow", Severity::Info, message)
+                .with_span((from * 100.0).round() / 100.0, (to * 100.0).round() / 100.0)
+                .with_measured(
+                    format!("{words} (motion of the layers, from the model; lift: motion in the 4 frames after a strong hit over the rest; lag: frames the motion trails the hit)"),
+                    format!("one band lifts the motion {FOLLOW_LIFT}x or more and it lands on or before the hit (bar edits: lift 1.2 to 1.9, lag -4 to -1)"),
+                )
+                .with_fix(FixSpec::hint(fix)),
+        ];
+    }
+
+    // Legacy timestamp-list path (direct unit tests passing `SongBandHits { hits: vec![...] }`).
     let hits: Vec<f64> = ctx
         .song_bands
         .values()
@@ -586,17 +1037,24 @@ pub fn check_music_follow(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
     }
     let hit_avg = hit_sum / hit_n as f64;
     let rest_avg = rest_sum / rest_n as f64;
-    if rest_avg > 0.0 && hit_avg < rest_avg * 1.15 {
+    let lift = if rest_avg > 0.0 {
+        hit_avg / rest_avg
+    } else if hit_avg > 0.0 {
+        99.0
+    } else {
+        1.0
+    };
+    if lift < FOLLOW_LIFT {
         return vec![
             Finding::new(
                 "music_follow",
                 Severity::Info,
                 format!(
                     "Motion on strong song hits is {:.2}x the baseline (target 1.15x).",
-                    hit_avg / rest_avg
+                    lift
                 ),
             )
-            .with_measured(format!("{:.2}x", hit_avg / rest_avg), ">= 1.15x")
+            .with_measured(format!("{:.2}x", lift), ">= 1.15x")
             .with_fix(FixSpec::hint(
                 "Land designed moves on the strongest song hits.",
             )),

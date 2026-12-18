@@ -28,7 +28,8 @@ use crate::motion::{
 };
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
-    AppState, NewVideoPopover, StageBackgroundMode, StageMotionMode, stage_theme_by_id,
+    AgentModelChoice, AppState, NewVideoPopover, StageBackgroundMode, StageMotionMode,
+    stage_theme_by_id,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
 
@@ -1347,8 +1348,14 @@ fn agent_pill(
         state.settings.selected_agent_app.clone()
     };
     let (quiet_fg, lit_fg) = (palette.ink_muted, theme.sapphire_ink.opacity(0.85));
-    // The chosen model, muted after the app's name; nothing when the app uses its default.
-    let model = chosen_model(state, &state.settings.selected_agent_app).map(|(_, name)| name);
+    // The chosen model and level, muted after the app's name; nothing when the app uses its own.
+    let app = &state.settings.selected_agent_app;
+    let model = chosen_model(state, app).map(|m| m.name);
+    let effort = chosen_effort(state, app).map(|e| effort_label(&e));
+    let model = match (model, effort) {
+        (Some(name), Some(level)) => Some(format!("{name} {level}")),
+        (name, level) => name.or(level),
+    };
     card_chip(
         "nv-agent-pill",
         active,
@@ -1380,16 +1387,127 @@ pub(crate) fn agent_kind_key(app: &str) -> &'static str {
     }
 }
 
-/// The model chosen for `app` as (id, name), while the app still lists it; `None` is Default.
-fn chosen_model(state: &AppState, app: &str) -> Option<(String, String)> {
+/// The model chosen for `app`, while the app still lists it; `None` is Default.
+fn chosen_model(state: &AppState, app: &str) -> Option<AgentModelChoice> {
     let kind = agent_kind_key(app);
     let saved = state.settings.agent_models.get(kind)?;
     state
         .agent_model_lists
         .get(kind)?
+        .models
         .iter()
-        .find(|(id, _)| id == saved)
+        .find(|m| &m.id == saved)
         .cloned()
+}
+
+/// The effort levels `app` takes with its chosen model (or its own default model), lowest
+/// first; `None` when there is no choice of effort.
+pub(crate) fn effort_levels(state: &AppState, app: &str) -> Option<Vec<String>> {
+    let levels = match chosen_model(state, app) {
+        Some(model) => model.efforts,
+        None if state
+            .settings
+            .agent_models
+            .contains_key(agent_kind_key(app)) =>
+        {
+            Vec::new()
+        }
+        None => state
+            .agent_model_lists
+            .get(agent_kind_key(app))?
+            .default_efforts
+            .clone(),
+    };
+    (!levels.is_empty()).then_some(levels)
+}
+
+/// The level chosen for `app`, while its chosen model takes it; `None` is Default.
+fn chosen_effort(state: &AppState, app: &str) -> Option<String> {
+    let saved = state.settings.agent_efforts.get(agent_kind_key(app))?;
+    effort_levels(state, app)?
+        .into_iter()
+        .find(|level| level == saved)
+}
+
+/// A level as the menu shows it: `xhigh` is XHigh, others start with a capital.
+fn effort_label(level: &str) -> String {
+    if level == "xhigh" {
+        return "XHigh".to_string();
+    }
+    let mut chars = level.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// The effort row under the agent menu, one line across both columns: Default, then each level
+/// the chosen model (or the app's own default model) takes.
+fn agent_effort_row(
+    state: &AppState,
+    app: &str,
+    palette: DockPalette,
+    theme: &KinoTheme,
+    on_event: Option<&StageEventHandler>,
+) -> Option<Div> {
+    let levels = effort_levels(state, app)?;
+    let chosen = chosen_effort(state, app);
+    let ring = theme.sapphire_ink.opacity(0.14);
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .mt(px(8.0))
+        .pt(px(8.0))
+        .border_t_1()
+        .border_color(palette.pill_border)
+        .child(
+            div()
+                .px(px(6.0))
+                .text_size(px(11.0))
+                .text_color(palette.ink_muted)
+                .child("Effort"),
+        );
+    let choices = std::iter::once(None).chain(levels.into_iter().map(Some));
+    for (index, effort) in choices.enumerate() {
+        let active = effort == chosen;
+        let label = effort
+            .as_deref()
+            .map_or("Default".to_string(), effort_label);
+        let cb = on_event.cloned();
+        let app = app.to_string();
+        let mut item = div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "nv-age-{index}"
+            ))))
+            .relative()
+            .h(px(26.0))
+            .px(px(8.0))
+            .rounded(px(9.0))
+            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .tab_index(0)
+            .focus_visible(move |s| s.bg(ring))
+            .child(crate::components::control_wash(9.0, false, theme))
+            .on_click(move |_, _, _| {
+                if let Some(h) = &cb {
+                    h(StageEvent::SelectAgentEffort {
+                        app: app.clone(),
+                        effort: effort.clone(),
+                    });
+                }
+            });
+        item = picked_option(item, active, true, palette, theme);
+        row = row.child(
+            item.child(option_words(active, 0.0, palette, theme, move |_| {
+                vec![label.into_any_element()]
+            })),
+        );
+    }
+    Some(row)
 }
 
 /// The models beside the agent menu for `app`: Default first, then the app's own list by its
@@ -1402,14 +1520,14 @@ fn agent_model_column(
     on_event: Option<&StageEventHandler>,
 ) -> Stateful<Div> {
     let kind = agent_kind_key(app);
-    let chosen = chosen_model(state, app).map(|(id, _)| id);
+    let chosen = chosen_model(state, app).map(|m| m.id);
     let listed = state
         .agent_model_lists
         .get(kind)
-        .cloned()
+        .map(|list| list.models.clone())
         .unwrap_or_default();
     let choices = std::iter::once((None, "Default".to_string()))
-        .chain(listed.into_iter().map(|(id, name)| (Some(id), name)));
+        .chain(listed.into_iter().map(|m| (Some(m.id), m.name)));
     let ring = theme.sapphire_ink.opacity(0.14);
     let mut column = div()
         .id("nv-ag-models")
@@ -2349,14 +2467,17 @@ fn render_active_popover(
 
             // The pointed-at app's models sit on the left, so the app list never moves under
             // the pointer (the menu is held to the card's right edge).
-            let models = state
-                .new_video_model_app
-                .as_deref()
-                .map(|app| agent_model_column(state, app, palette, theme, on_event));
+            let shown = state.new_video_model_app.as_deref();
+            let models = shown.map(|app| agent_model_column(state, app, palette, theme, on_event));
+            let efforts =
+                shown.and_then(|app| agent_effort_row(state, app, palette, theme, on_event));
             Some(
                 menu_shell(theme, palette, 18.0)
                     .p(px(10.0))
-                    .child(div().flex().flex_row().children(models).child(list)),
+                    .flex()
+                    .flex_col()
+                    .child(div().flex().flex_row().children(models).child(list))
+                    .children(efforts),
             )
         }
     }

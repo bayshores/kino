@@ -17,9 +17,9 @@ use crate::components::{
 use crate::input::{FOCUS_RING, input_border_color, render_editable_line};
 use crate::motion::{MotionSpec, mix, tween_on};
 use crate::state::{
-    AppState, CloseOverlay, GoProjects, GoSettings, GoStudioReferences, GoYourVideo, OpenTools,
-    OverlayState, ProjectMeta, ShareLinkItem, StartRender, ToggleFollowAgent, ToggleShortcuts,
-    ToggleTheme, format_short_time,
+    AppState, CloseOverlay, GoProjects, GoSettings, GoYourVideo, OpenTools, OverlayState,
+    ProjectMeta, ShareLinkItem, StartRender, ToggleFollowAgent, ToggleShortcuts, ToggleTheme,
+    format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hexa};
 
@@ -86,8 +86,8 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
         PaletteCommand {
             id: "references",
             words: "references",
-            hint: "Saved references, music, and sounds",
-            keys: Some("F3"),
+            hint: "This video's saved references",
+            keys: None,
         },
         PaletteCommand {
             id: "tools",
@@ -237,7 +237,6 @@ pub enum OverlayEvent {
     SwitchProject(String),
     NewVideo,
     AllProjects,
-    OpenStudio,
     OpenProjectBrief,
     StartExport(String),
     ConfirmAction(String),
@@ -320,15 +319,11 @@ pub fn render_overlay(
                 window.dispatch_action(Box::new(GoYourVideo), cx);
             }
             OverlayEvent::AllProjects => window.dispatch_action(Box::new(GoProjects), cx),
-            OverlayEvent::OpenStudio => {
-                window.dispatch_action(Box::new(GoStudioReferences), cx);
-            }
             OverlayEvent::StartExport(_) => window.dispatch_action(Box::new(StartRender), cx),
             OverlayEvent::RunCommand(cmd) => match cmd.as_str() {
                 "theme" => window.dispatch_action(Box::new(ToggleTheme), cx),
                 "projects" => window.dispatch_action(Box::new(GoProjects), cx),
                 "tools" => window.dispatch_action(Box::new(OpenTools), cx),
-                "references" => window.dispatch_action(Box::new(GoStudioReferences), cx),
                 "settings" | "agents" => window.dispatch_action(Box::new(GoSettings), cx),
                 "shortcuts" => window.dispatch_action(Box::new(ToggleShortcuts), cx),
                 "render" | "draft" => window.dispatch_action(Box::new(StartRender), cx),
@@ -781,7 +776,6 @@ where
             &[
                 ("Return to your video", "F1"),
                 ("Agents", "F2"),
-                ("Studio references", "F3"),
                 ("Add a tool", "F4"),
                 ("Command palette", "Cmd+K / :"),
             ],
@@ -1382,8 +1376,7 @@ where
     let on_backdrop = on_event.clone();
     let on_new = on_event.clone();
     let on_all = on_event.clone();
-    let on_brief = on_event.clone();
-    let on_studio = on_event;
+    let on_brief = on_event;
     let footer = div()
         .w_full()
         .px(px(6.0))
@@ -1415,14 +1408,6 @@ where
             theme,
             fonts,
             move |w, cx| on_all(OverlayEvent::AllProjects, w, cx),
-        ))
-        .child(switcher_action_row(
-            "switcher-studio",
-            "Studio",
-            Some("F3"),
-            theme,
-            fonts,
-            move |w, cx| on_studio(OverlayEvent::OpenStudio, w, cx),
         ));
 
     div()

@@ -1,6 +1,6 @@
-//! The moves against the original in `engine/blocks/moves`: each move's library example and a few
-//! variations, in several frames, must make the same layers, animations, notes and scene, or
-//! refuse the same way. Removing the move must give back the scene it started from.
+//! Frozen-fixture parity tests for all 63 moves and variations across 3 frames:
+//! each move must make the same layers, animations, notes and scene, or refuse the same way.
+//! Removing the move must give back the scene it started from.
 #![recursion_limit = "512"]
 use kino_blocks::scene::build::{Logo, Media};
 use kino_blocks::scene::moves::fields::{SHEETS, read_input};
@@ -12,7 +12,7 @@ use kino_blocks::scene::moves::text::typed_layer;
 use kino_blocks::scene::moves::{behavior_of, run_named, sheet_named};
 use kino_blocks::scene::style::{Frame, style_with};
 use kino_blocks::scene::values::{Object, create_layer, object};
-use kino_parity::{assert_json_approx_eq, eval_node_json_with_stdin};
+use kino_parity::{assert_json_approx_eq, read_fixture_json_gz};
 use kino_schema::LayerType;
 use kino_text::FontRegistry;
 use serde_json::{Value, json};
@@ -191,42 +191,6 @@ fn filled(mut answer: Value) -> Value {
     answer
 }
 
-const RUN_MOVES: &str = r#"
-import fs from "node:fs";
-import { loadBundledFonts } from "./backend/fonts.mjs";
-import { moveOf } from "./engine/blocks/moves/index.js";
-import { placeMove, readMoveInput, removeMove, runMove } from "./engine/blocks/move.js";
-import { styleFor } from "./engine/blocks/looks.js";
-const { asks, places, scenes, files } = JSON.parse(fs.readFileSync(0, "utf8"));
-const fonts = await loadBundledFonts();
-const made = [];
-places.forEach(([look, width, height, seed, reduced], index) => {
-  const style = styleFor({ look, frame: { width, height } });
-  for (const [name, raw, how = {}] of asks) {
-    try {
-      const definition = moveOf(name);
-      const scene = structuredClone(scenes[index]);
-      scene.layers.push(...structuredClone(how.add ?? []));
-      scene.moves = [...(scene.moves ?? []), ...structuredClone(how.moves ?? [])];
-      const input = readMoveInput(definition, raw);
-      const facts = how.facts ?? {};
-      const result = runMove(definition, { id: "it", input, scene, style, fonts, start: how.at ?? 1, align: how.align ?? "start", dur: how.dur ?? null,
-        media: (ref) => { if (!files[ref]) throw new Error(`no picture named ${ref}`); return files[ref]; }, logo: { media: files.logo, text: "acme" }, reduced, seed, fps: 30, bpm: facts.bpm ?? null, cueFacts: facts.cue ?? null,
-        fileSize: (src) => facts.sizes?.[src] ?? null, samples: (id) => facts.subjects?.[id] ?? [], shotColor: (id) => facts.colors?.[id] ?? null,
-        holds: (src) => facts.holds?.[src] ?? null });
-      const added = result.added.map(({ layer, place }) => [layer.id, place]);
-      placeMove(scene, { id: "it", name: definition.name, settings: raw }, result);
-      const placed = structuredClone(scene);
-      removeMove(scene, "it");
-      made.push({ added, landing: result.landing, notes: result.notes, cues: result.cues, scene: placed, after: scene.layers });
-    } catch (error) {
-      made.push({ error: error.message });
-    }
-  }
-});
-console.log(JSON.stringify(made));
-"#;
-
 fn facts_of(how: &Value) -> Facts {
     let facts = &how["facts"];
     let entries = |key: &str| object(facts[key].clone()).into_iter();
@@ -339,9 +303,8 @@ const EXAMPLE_REFUSES: [&str; 5] = [
 /// Moves whose library example covers the base scene's prompt text in a tall frame.
 const EXAMPLE_REFUSES_TALL: [&str; 1] = ["status-line"];
 
-/// Every ported move's example, then the variations. KINO_MOVE=name runs one move alone.
+/// Every ported move's example, then the variations.
 fn asks() -> Vec<Value> {
-    let only = std::env::var("KINO_MOVE").ok();
     let examples = SHEETS.iter().map(|sheet| {
         let mut fields = object(sheet.example.clone());
         let mut how = Object::new();
@@ -373,13 +336,14 @@ fn asks() -> Vec<Value> {
         })
         .filter(|ask| {
             let name = ask[0].as_str().unwrap();
-            behavior_of(name).is_some() && only.as_deref().is_none_or(|only| only == name)
+            behavior_of(name).is_some()
         })
         .collect()
 }
 
 #[test]
 fn every_move_makes_what_the_original_makes() {
+    let only = std::env::var("KINO_MOVE").ok();
     let (asks, places, files) = (asks(), places(), pictures());
     let scenes: Vec<MoveScene> = places
         .as_array()
@@ -392,23 +356,26 @@ fn every_move_makes_what_the_original_makes() {
             })
         })
         .collect();
-    let scenes_json: Vec<Value> = scenes
-        .iter()
-        .map(|scene| {
-            json!({ "width": scene.width, "height": scene.height, "duration": scene.duration,
-                "layers": scene.layers, "moves": [] })
-        })
-        .collect();
-    let input = json!({ "asks": asks, "places": places, "scenes": scenes_json, "files": files });
-    let expected = eval_node_json_with_stdin(RUN_MOVES, &input).expect("the original runs");
+    let fixture = read_fixture_json_gz("moves_parity.json.gz");
+    let expected_all = fixture["moves"].as_array().expect("moves array");
+    assert_eq!(
+        expected_all.len(),
+        places.as_array().unwrap().len() * asks.len(),
+        "frozen moves_parity.json.gz count must match places * asks"
+    );
     let fonts = FontRegistry::with_bundled();
-    let mut expected = expected.as_array().unwrap().iter();
+    let mut expected = expected_all.iter();
     let mut wrong = Vec::new();
     for (place, scene) in places.as_array().unwrap().iter().zip(&scenes) {
         for ask in &asks {
+            let expected_entry = expected.next().unwrap();
+            let name = ask[0].as_str().unwrap();
+            if only.as_deref().is_some_and(|want| want != name) {
+                continue;
+            }
             let made = run_ours(ask, place, scene, &files, &fonts)
                 .unwrap_or_else(|error| json!({ "error": error.to_string() }));
-            let original = plain(filled(expected.next().unwrap().clone()));
+            let original = plain(filled(expected_entry.clone()));
             let mut how = object(ask[2].clone());
             how.remove("add");
             let path = format!("{} {} {} {}", place[1], ask[0], ask[1], json!(how));
@@ -498,22 +465,6 @@ fn ink_layers() -> Vec<Value> {
     ]
 }
 
-const RUN_INK: &str = r#"
-import fs from "node:fs";
-import { loadBundledFonts } from "./backend/fonts.mjs";
-import { subjectInk } from "./engine/blocks/moves/subjectInk.js";
-const { layers, frame, grids, probes } = JSON.parse(fs.readFileSync(0, "utf8"));
-const fonts = await loadBundledFonts();
-const alpha = (src) => grids[src] ?? null;
-const point = (found) => (found ? [found.x, found.y, found.need] : null);
-console.log(JSON.stringify(layers.map((layer) => {
-  const ink = subjectInk(layer, { layers, time: 0.5, fonts, frame, alpha });
-  const { x, y, width, height } = ink.state;
-  return { id: layer.id, state: [x, y, width, height], best: point(ink.best), letters: (ink.letters ?? []).map(point),
-    measured: ink.measured, inside: probes.map(([px, py]) => ink.inside(px, py)) };
-})));
-"#;
-
 #[test]
 fn subject_ink_finds_what_the_original_finds() {
     let layers = ink_layers();
@@ -530,7 +481,6 @@ fn subject_ink_finds_what_the_original_finds() {
             solid: solid.iter().map(|cell| *cell == 1).collect(),
         },
     )]);
-    let grids = json!({ "grid-pic": { "columns": 4, "rows": 3, "solid": solid } });
     let probes: Vec<[f64; 2]> = (0..30)
         .flat_map(|across| {
             (0..24).map(move |down| {
@@ -541,8 +491,8 @@ fn subject_ink_finds_what_the_original_finds() {
             })
         })
         .collect();
-    let input = json!({ "layers": layers, "frame": { "width": 200, "height": 120 }, "grids": grids, "probes": probes });
-    let expected = eval_node_json_with_stdin(RUN_INK, &input).expect("the original runs");
+    let fixture = read_fixture_json_gz("moves_parity.json.gz");
+    let expected = &fixture["subject_ink"];
 
     let fonts = FontRegistry::with_bundled();
     let typed: Vec<_> = layers
@@ -570,6 +520,6 @@ fn subject_ink_finds_what_the_original_finds() {
                 "measured": ink.measured, "inside": probes.iter().map(|spot| ink.inside(spot[0], spot[1])).collect::<Vec<_>>() })
         })
         .collect();
-    let wrong = assert_json_approx_eq(&expected, &json!(ours), 0.0011, "subject ink");
+    let wrong = assert_json_approx_eq(expected, &json!(ours), 0.0011, "subject ink");
     assert!(wrong.is_ok(), "{}", wrong.err().unwrap_or_default());
 }

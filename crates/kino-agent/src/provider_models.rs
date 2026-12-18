@@ -4,6 +4,10 @@
 //! - Codex: `model/list` over `codex app-server` (JSON-RPC on stdin and stdout).
 //! - Antigravity: `agy models` (one `id<TAB>name` line per model).
 //!
+//! Effort levels come from the same answers: Claude Code's `supportedEffortLevels` and Codex's
+//! `supportedReasoningEfforts` per model. Antigravity lists one model per level (`neon-high`
+//! named `Neon (High)`); kino folds those into one model whose levels pick the listed id.
+//!
 //! kino never reads an app's credentials and never calls a provider's web API: the app answers
 //! with its own sign-in. Lists are kept in `<data_dir>/agent/provider-models.json`, one entry per
 //! app (at most `ProviderKind::ALL.len()` entries, `MODEL_LIST_LIMIT` models each), keyed by the
@@ -35,12 +39,49 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(20);
 const MODEL_ID_MAX: usize = 128;
 /// The control request id kino sends to Claude Code.
 const CLAUDE_REQUEST_ID: &str = "kino-models";
+/// Longest effort level kino passes on.
+const EFFORT_MAX: usize = 16;
+/// Kept lists of an older shape (before effort levels) are asked again.
+const LIST_VERSION: u32 = 2;
+/// Effort words in rising order, only to sort levels an app lists out of order (Antigravity);
+/// a word not here keeps its listed place after these.
+const EFFORT_ORDER: [&str; 8] = [
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
 
-/// One model an app offers: the id the app takes and the name it shows for it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One model an app offers: the id the app takes, the name it shows for it, and the effort
+/// levels it takes, lowest first (empty: the app offers no effort choice for it).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderModel {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+    /// For an app that lists one model per level: the listed id for each level, in the app's
+    /// order (the first is used when no level is chosen).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<EffortVariant>,
+}
+
+/// One listed model that is another model at one effort level.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffortVariant {
+    pub effort: String,
+    pub id: String,
+}
+
+/// An app's answer: its models, and the effort levels it takes when no model is chosen.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelList {
+    pub models: Vec<ProviderModel>,
+    pub default_efforts: Vec<String>,
+}
+
+/// What kino starts an app with: the model and the effort level (`None`: the app decides).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 /// What a kept list was asked from: the app binary's real path, size and modified time.
@@ -78,6 +119,12 @@ pub struct ModelListEntry {
     /// Seconds since 1970 when the app answered.
     pub fetched_at: u64,
     pub models: Vec<ProviderModel>,
+    /// Effort levels the app takes with its own default model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_efforts: Vec<String>,
+    /// The list's shape; an entry older than `LIST_VERSION` is asked again.
+    #[serde(default)]
+    pub version: u32,
 }
 
 /// Every app's kept list, by `ProviderKind::as_str`.
@@ -122,21 +169,33 @@ impl ModelCache {
             .map_or(&[], |entry| entry.models.as_slice())
     }
 
-    /// True when the app has no list asked from this binary, or the list is a day old.
+    /// The app's last known list with its default effort levels.
+    pub fn list(&self, kind: ProviderKind) -> ModelList {
+        self.entries
+            .get(kind.as_str())
+            .map(|entry| ModelList {
+                models: entry.models.clone(),
+                default_efforts: entry.default_efforts.clone(),
+            })
+            .unwrap_or_default()
+    }
+
+    /// True when the app has no list asked from this binary, the list is a day old, or it was
+    /// kept in an older shape.
     pub fn needs_refresh(&self, kind: ProviderKind, key: &BinaryKey, now_secs: u64) -> bool {
         self.entries.get(kind.as_str()).is_none_or(|entry| {
-            entry.key != *key || now_secs.saturating_sub(entry.fetched_at) >= REFRESH_AFTER_SECS
+            entry.key != *key
+                || entry.version < LIST_VERSION
+                || now_secs.saturating_sub(entry.fetched_at) >= REFRESH_AFTER_SECS
         })
     }
 
     /// Keeps a fresh answer (at most `MODEL_LIST_LIMIT` models).
-    pub fn put(
-        &mut self,
-        kind: ProviderKind,
-        key: BinaryKey,
-        now_secs: u64,
-        mut models: Vec<ProviderModel>,
-    ) {
+    pub fn put(&mut self, kind: ProviderKind, key: BinaryKey, now_secs: u64, list: ModelList) {
+        let ModelList {
+            mut models,
+            default_efforts,
+        } = list;
         models.truncate(MODEL_LIST_LIMIT);
         self.entries.insert(
             kind.as_str().to_string(),
@@ -144,9 +203,91 @@ impl ModelCache {
                 key,
                 fetched_at: now_secs,
                 models,
+                default_efforts,
+                version: LIST_VERSION,
             },
         );
     }
+
+    /// The model and effort to start the app with, from the saved choices: each is used only
+    /// while the app still lists it (a level only for the model it was listed with).
+    pub fn launch(
+        &self,
+        kind: ProviderKind,
+        saved_model: Option<&str>,
+        saved_effort: Option<&str>,
+    ) -> Launch {
+        let list = self.list(kind);
+        resolve_launch(saved_model, saved_effort, &list)
+    }
+}
+
+/// See `ModelCache::launch`. A model listed once per level starts as the listed id of the
+/// chosen level (or the app's first listed one), with no separate effort.
+pub fn resolve_launch(
+    saved_model: Option<&str>,
+    saved_effort: Option<&str>,
+    list: &ModelList,
+) -> Launch {
+    let model = resolve_model(saved_model, &list.models)
+        .and_then(|id| list.models.iter().find(|m| m.id == id));
+    let effort = saved_effort.map(str::trim).filter(|e| !e.is_empty());
+    match model {
+        Some(m) if !m.variants.is_empty() => {
+            let variant = effort
+                .and_then(|e| m.variants.iter().find(|v| v.effort == e))
+                .unwrap_or(&m.variants[0]);
+            Launch {
+                model: Some(variant.id.clone()),
+                effort: None,
+            }
+        }
+        Some(m) => Launch {
+            model: Some(m.id.clone()),
+            effort: effort
+                .filter(|e| m.efforts.iter().any(|l| l == e))
+                .map(str::to_string),
+        },
+        None => Launch {
+            model: None,
+            effort: effort
+                .filter(|e| list.default_efforts.iter().any(|l| l == e))
+                .map(str::to_string),
+        },
+    }
+}
+
+/// An effort word an app may take on its command line.
+pub fn usable_effort(effort: &str) -> bool {
+    !effort.is_empty()
+        && effort.len() <= EFFORT_MAX
+        && effort
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// The usable effort words in a JSON list, as listed (each once).
+fn efforts_in(list: Option<&Value>, word: impl Fn(&Value) -> Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in list.and_then(Value::as_array).into_iter().flatten() {
+        if let Some(e) = word(item).filter(|e| usable_effort(e))
+            && !out.iter().any(|o| o == e)
+        {
+            out.push(e.to_string());
+        }
+    }
+    out
+}
+
+/// Levels lowest first by `EFFORT_ORDER`; unknown words keep their order after the known ones.
+fn rank_efforts(mut efforts: Vec<String>) -> Vec<String> {
+    efforts.sort_by_key(|e| {
+        EFFORT_ORDER
+            .iter()
+            .position(|k| k == e)
+            .unwrap_or(EFFORT_ORDER.len())
+    });
+    efforts
 }
 
 /// Seconds since 1970 now.
@@ -173,7 +314,7 @@ fn usable_id(id: &str) -> bool {
 }
 
 /// Adds a model unless its id is unusable or already listed.
-fn push_model(out: &mut Vec<ProviderModel>, id: &str, name: &str) {
+fn push_model(out: &mut Vec<ProviderModel>, id: &str, name: &str, efforts: Vec<String>) {
     if usable_id(id) && !out.iter().any(|m| m.id == id) && out.len() < MODEL_LIST_LIMIT {
         let name = name.trim();
         out.push(ProviderModel {
@@ -182,13 +323,24 @@ fn push_model(out: &mut Vec<ProviderModel>, id: &str, name: &str) {
                 .chars()
                 .take(60)
                 .collect(),
+            efforts,
+            variants: Vec::new(),
         });
     }
 }
 
+/// Claude Code's effort levels for one model entry (none when it says it takes no effort).
+fn claude_efforts(model: &Value) -> Vec<String> {
+    if model.get("supportsEffort").and_then(Value::as_bool) == Some(false) {
+        return Vec::new();
+    }
+    efforts_in(model.get("supportedEffortLevels"), Value::as_str)
+}
+
 /// The models in Claude Code's answer to kino's `initialize` control request (one stdout line),
-/// as its own picker lists them: not its "default" entry and not the ones it tucks away.
-pub fn parse_claude_models(line: &str) -> Option<Vec<ProviderModel>> {
+/// as its own picker lists them: not its "default" entry (whose levels are the default ones)
+/// and not the ones it tucks away.
+pub fn parse_claude_models(line: &str) -> Option<ModelList> {
     let parsed: Value = serde_json::from_str(line.trim()).ok()?;
     if parsed.get("type").and_then(Value::as_str) != Some("control_response") {
         return None;
@@ -198,31 +350,41 @@ pub fn parse_claude_models(line: &str) -> Option<Vec<ProviderModel>> {
         return None;
     }
     let listed = response.get("response")?.get("models")?.as_array()?;
-    let mut out = Vec::new();
+    let mut out = ModelList::default();
     for model in listed {
         let id = model.get("value").and_then(Value::as_str).unwrap_or("");
-        let tucked = model.get("overflow").and_then(Value::as_bool) == Some(true);
-        if id == "default" || tucked {
+        if id == "default" {
+            out.default_efforts = claude_efforts(model);
+            continue;
+        }
+        if model.get("overflow").and_then(Value::as_bool) == Some(true) {
             continue;
         }
         let name = model
             .get("displayName")
             .and_then(Value::as_str)
             .unwrap_or(id);
-        push_model(&mut out, id, name);
+        push_model(&mut out.models, id, name, claude_efforts(model));
     }
     Some(out)
 }
 
-/// The models in Codex's `model/list` result, without the ones it hides from its picker.
-pub fn parse_codex_models(result: &Value) -> Vec<ProviderModel> {
-    let mut out = Vec::new();
+/// The models in Codex's `model/list` result, without the ones it hides from its picker; the
+/// default levels are those of the model it marks as its default.
+pub fn parse_codex_models(result: &Value) -> ModelList {
+    let mut out = ModelList::default();
     for model in result
         .get("data")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
     {
+        let efforts = efforts_in(model.get("supportedReasoningEfforts"), |e| {
+            e.get("reasoningEffort").and_then(Value::as_str)
+        });
+        if model.get("isDefault").and_then(Value::as_bool) == Some(true) {
+            out.default_efforts = efforts.clone();
+        }
         if model.get("hidden").and_then(Value::as_bool) == Some(true) {
             continue;
         }
@@ -235,19 +397,72 @@ pub fn parse_codex_models(result: &Value) -> Vec<ProviderModel> {
             .get("displayName")
             .and_then(Value::as_str)
             .unwrap_or(id);
-        push_model(&mut out, id, name);
+        push_model(&mut out.models, id, name, efforts);
     }
     out
 }
 
+/// A listed model that names a level: `neon-high` named `Neon (High)` is `neon` / `Neon` at
+/// `high` (the id must end in the level the name gives in brackets).
+fn level_of<'a>(id: &'a str, name: &'a str) -> Option<(&'a str, &'a str, String)> {
+    let (base_name, rest) = name.trim().rsplit_once(" (")?;
+    let level = rest.strip_suffix(')')?.to_ascii_lowercase();
+    let base_id = id.strip_suffix(level.as_str())?.strip_suffix('-')?;
+    (usable_effort(&level) && !base_id.is_empty() && !base_name.trim().is_empty())
+        .then(|| (base_id, base_name.trim(), level))
+}
+
 /// The models `agy models` prints, one `id<TAB>name` line each (other lines are not models).
-pub fn parse_agy_models(stdout: &str) -> Vec<ProviderModel> {
-    let mut out = Vec::new();
-    for line in stdout.lines() {
-        if let Some((id, name)) = line.split_once('\t') {
-            push_model(&mut out, id.trim(), name);
+/// Two or more lines that are one model at different levels become that model with those
+/// levels, at the place of its first line; any other line stays a model of its own.
+pub fn parse_agy_models(stdout: &str) -> ModelList {
+    let lines: Vec<(&str, &str)> = stdout
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(id, name)| (id.trim(), name.trim()))
+        .filter(|(id, _)| usable_id(id))
+        .collect();
+    let base_of = |id: &str, name: &str| -> Option<String> {
+        let (base_id, base_name, _) = level_of(id, name)?;
+        let siblings = lines
+            .iter()
+            .filter(|(i, n)| {
+                level_of(i, n).is_some_and(|(b, bn, _)| b == base_id && bn == base_name)
+            })
+            .count();
+        (siblings >= 2).then(|| base_id.to_string())
+    };
+    let mut out = ModelList::default();
+    for &(id, name) in &lines {
+        let Some(base_id) = base_of(id, name) else {
+            push_model(&mut out.models, id, name, Vec::new());
+            continue;
+        };
+        let Some((_, base_name, level)) = level_of(id, name) else {
+            continue;
+        };
+        if !out.models.iter().any(|m| m.id == base_id) {
+            push_model(&mut out.models, &base_id, base_name, Vec::new());
+        }
+        if let Some(model) = out.models.iter_mut().find(|m| m.id == base_id)
+            && !model.variants.iter().any(|v| v.effort == level)
+        {
+            model.variants.push(EffortVariant {
+                effort: level.clone(),
+                id: id.to_string(),
+            });
+            model.efforts = rank_efforts(model.variants.iter().map(|v| v.effort.clone()).collect());
         }
     }
+    // With no model chosen, a level goes to the app's own default model as its thinking level
+    // (`run_acp_turn` checks the session lists it): any level the app lists a model at.
+    let mut all = Vec::new();
+    for effort in out.models.iter().flat_map(|m| &m.efforts) {
+        if !all.contains(effort) {
+            all.push(effort.clone());
+        }
+    }
+    out.default_efforts = rank_efforts(all);
     out
 }
 
@@ -291,7 +506,7 @@ fn ask_command(kind: ProviderKind) -> (Vec<&'static str>, Vec<Value>) {
 }
 
 /// The list in one stdout line, when this line is the app's answer.
-fn answer_in_line(kind: ProviderKind, line: &str) -> Option<Vec<ProviderModel>> {
+fn answer_in_line(kind: ProviderKind, line: &str) -> Option<ModelList> {
     match kind {
         ProviderKind::ClaudeCode => parse_claude_models(line),
         ProviderKind::Codex => {
@@ -312,7 +527,7 @@ pub async fn ask_models(
     program: &Path,
     cwd: &Path,
     env_overrides: &BTreeMap<String, String>,
-) -> Result<Vec<ProviderModel>, AgentError> {
+) -> Result<ModelList, AgentError> {
     ensure_private_dir(cwd)?;
     let (args, input) = ask_command(kind);
     let env: std::collections::HashMap<String, String> = std::env::vars().collect();

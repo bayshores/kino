@@ -1,11 +1,11 @@
 //! Phase 8 Full Golden-Scene Metal GPU Parity Suite.
 //!
-//! Loads all golden fixtures from `tests/golden/scenes.mjs` via an inline
-//! Node ESM dump, parses every document into `kino_schema::Document`, renders every sampled frame
-//! through a single reused `kino_render_gpu::GpuCompositor` on Metal, validates buffer integrity
-//! and visible contrast, computes exact pixel diff stats against reference PNGs under
-//! `tests/golden/frames/`, and runs `kino_quality::check_scene` with `GpuFrameProvider` on a
-//! representative set of golden scenes so all 13 pixel rules execute end-to-end on real fixtures.
+//! Loads all frozen golden fixtures from `fixtures/golden_all.json.gz`, parses every document
+//! into `kino_schema::Document`, renders every sampled frame through a single reused
+//! `kino_render_gpu::GpuCompositor` on Metal, validates buffer integrity and visible contrast,
+//! computes exact pixel diff stats against reference PNGs under `fixtures/golden-frames/`,
+//! and runs `kino_quality::check_scene` with `GpuFrameProvider` on a representative set of
+//! golden scenes so all 13 pixel rules execute end-to-end on real fixtures.
 
 #![cfg(target_os = "macos")]
 
@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use kino_parity::{eval_node_json, js_reference_root, repo_root};
+use kino_parity::{fixtures_dir, read_fixture_json_gz, repo_root};
 use kino_quality::{CheckContext, CheckOptions, check_scene};
 use kino_render_gpu::raster_cache::decode_image_to_rgba;
 use kino_render_gpu::{
@@ -205,11 +205,7 @@ fn build_golden_lut() -> CubeLut {
 /// Registers bundled `.ttf` fonts into a `FontRegistry`, with aliases for bundled `.woff2`-only
 /// families (`Montserrat`, `Noto Serif`) and italic fallback so every golden text layer resolves.
 fn register_golden_fonts(reg: &mut FontRegistry) {
-    let fonts_dir = if repo_root().join("assets").join("fonts").is_dir() {
-        repo_root().join("assets").join("fonts")
-    } else {
-        js_reference_root().join("assets").join("fonts")
-    };
+    let fonts_dir = repo_root().join("assets").join("fonts");
 
     let aliases = vec![
         "Montserrat".to_string(),
@@ -407,48 +403,14 @@ fn compare_with_reference_png(ref_path: &Path, actual_rgba: &[u8], w: u32, h: u3
     }
 }
 
-fn dump_all_golden_scenes() -> Value {
-    let script = r#"
-import { scenes } from "./tests/golden/scenes.mjs";
-
-const out = scenes.map((s) => {
-  if (s.sheet) {
-    return {
-      kind: "sheet",
-      name: s.name,
-      columns: s.columns ?? s.sheet.length,
-      timeLabel: String(s.times[0]),
-      parts: s.sheet.map((p) => ({
-        name: p.name,
-        sceneId: p.sceneId ?? p.document.scenes[0].id,
-        width: p.width ?? 480,
-        time: p.time,
-        media: Boolean(p.media),
-        document: p.document,
-      })),
-    };
-  }
-  return {
-    kind: "scene",
-    name: s.name,
-    sceneId: s.sceneId ?? s.document.scenes[0].id,
-    width: s.width ?? 480,
-    times: s.times,
-    timeLabels: s.times.map(String),
-    media: Boolean(s.media),
-    document: s.document,
-  };
-});
-
-console.log(JSON.stringify(out));
-"#;
-    eval_node_json(script).expect("dump all golden scenes via Node ESM")
+fn load_all_golden_scenes() -> Value {
+    read_fixture_json_gz("golden_all.json.gz")
 }
 
 #[test]
 fn golden_scenes_full_metal_gpu_parity() {
     let total_start = Instant::now();
-    let dumped = dump_all_golden_scenes();
+    let dumped = load_all_golden_scenes();
     let fixtures = dumped.as_array().expect("golden fixtures array");
     assert!(
         fixtures.len() >= 38,
@@ -456,10 +418,7 @@ fn golden_scenes_full_metal_gpu_parity() {
         fixtures.len()
     );
 
-    let frames_dir = js_reference_root()
-        .join("tests")
-        .join("golden")
-        .join("frames");
+    let frames_dir = fixtures_dir().join("golden-frames");
     let media = Arc::new(GoldenMediaSource::new());
 
     // Single reused GpuCompositor on Metal across all golden scenes + quality checks.
@@ -725,6 +684,10 @@ fn golden_scenes_full_metal_gpu_parity() {
     assert!(
         total_frames_rendered >= 80,
         "expected >= 80 rendered golden frames, got {total_frames_rendered}"
+    );
+    assert!(
+        total_pngs_compared >= 80,
+        "expected >= 80 reference PNG comparisons in fixtures/golden-frames, got {total_pngs_compared}"
     );
     assert!(
         total_elapsed_s < 15.0,

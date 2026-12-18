@@ -1,7 +1,7 @@
 //! Interactive keyboard text input state, `KeyDownEvent` handling, and focused caret rendering.
 //!
 //! Used by `KinoWorkspaceView` across every editable surface (`NewVideoPrompt`, `ChatComposer`,
-//! `PaletteQuery`, `StudioSearch`, `ToolSearch`, `ShareLabel`, `ShotNote`). When any field is active, the root
+//! `PaletteQuery`, `ToolSearch`, `ShareLabel`, `ShotNote`). When any field is active, the root
 //! workspace switches its GPUI key context away from single-letter transport shortcuts so typing
 //! characters such as `space`, `r`, `f`, `u`, `2`, `3`, `:`, or `?` enters text cleanly.
 
@@ -26,7 +26,6 @@ pub enum ActiveTextField {
     NewVideoPrompt,
     ChatComposer,
     PaletteQuery,
-    StudioSearch,
     ToolSearch,
     ShareLabel,
     ShotNote,
@@ -51,7 +50,6 @@ impl ActiveTextField {
         matches!(
             self,
             Self::PaletteQuery
-                | Self::StudioSearch
                 | Self::ToolSearch
                 | Self::ShareLabel
                 | Self::ShotNote

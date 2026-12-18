@@ -728,7 +728,7 @@ async fn media_upload_and_range_serving() {
     );
     let truck = fs::read(
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/rive/truck.riv"),
+            .join("../../assets/test-fixtures/rive/truck.riv"),
     )
     .unwrap();
     let (status, rive) = upload(truck, "", "truck.riv").await;

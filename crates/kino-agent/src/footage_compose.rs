@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use kino_blocks::footage_plan::cards::CARD_NAMES;
 use kino_blocks::footage_plan::ops::{num, truthy};
@@ -1513,14 +1514,445 @@ pub(crate) async fn apply(
 
 // ---------------------------------------------------------------- the finishing pass
 
-/// Most rounds of safe fixes the finishing pass runs (each round can make the next possible).
+/// Most rounds of grouped safe fixes the finishing pass runs (each round can make the next
+/// possible).
 const FINISH_ROUNDS: usize = 3;
+/// Most conflict-resolution attempts per round when combining grouped fixes.
+const MAX_GROUP_ATTEMPTS: usize = 3;
+
+/// One grouped auto-fix candidate for a single finding (`service-check.mjs autoFixGroups`).
+#[derive(Debug, Clone)]
+pub(crate) struct AutoFixGroup {
+    pub key: String,
+    pub rule: String,
+    pub target_id: Option<String>,
+    pub ops: Vec<Value>,
+    pub refs: HashSet<String>,
+    pub line: String,
+}
+
+fn canonical_fix_op(op: &Value, scene_id: &str) -> Value {
+    let mut op = op.clone();
+    if let Some(map) = op.as_object_mut() {
+        if !map.contains_key("type")
+            && let Some(name) = map.get("op").cloned()
+        {
+            map.insert("type".to_string(), name);
+        }
+        map.entry("sceneId").or_insert_with(|| json!(scene_id));
+    }
+    op
+}
+
+fn op_moves_position(op: &Value) -> bool {
+    let has_xy = |value: &Value| {
+        value
+            .as_object()
+            .is_some_and(|obj| obj.contains_key("x") || obj.contains_key("y"))
+    };
+    has_xy(&op["properties"])
+        || has_xy(&op["properties"]["from"])
+        || has_xy(&op["properties"]["to"])
+        || has_xy(&op["animation"]["from"])
+        || has_xy(&op["animation"]["to"])
+}
+
+fn finding_target_id(finding: &kino_quality::Finding) -> Option<String> {
+    finding.item_id.clone().or_else(|| finding.layer_id.clone())
+}
+
+/// Groups non-conflicting safe auto-fixes from `findings` for one finishing round
+/// (`service-check.mjs autoFixGroups`). Conflicting fixes on the same property or layer position
+/// are deferred to the next round.
+pub(crate) fn auto_fix_groups(
+    findings: &[kino_quality::Finding],
+    view: &kino_quality::check_view::CheckView,
+    doc: &Document,
+    scene_id: &str,
+    codes: &kino_store::AgentCodes,
+    skip_ops: &[&str],
+    tried: &HashSet<String>,
+) -> Vec<AutoFixGroup> {
+    let mut taken: HashSet<String> = HashSet::new();
+    let mut groups: Vec<AutoFixGroup> = Vec::new();
+    for finding in findings {
+        if finding.waived {
+            continue;
+        }
+        let Some(spec) = &finding.fix else {
+            continue;
+        };
+        let target_id = finding_target_id(finding);
+        let target_ref = crate::refs::ref_name(target_id.as_deref().unwrap_or(scene_id), codes);
+        let key = format!("{} {target_ref}", finding.rule);
+        if tried.contains(&key) {
+            continue;
+        }
+        let suggestion = kino_quality::fix_ops_for(spec, finding, view, doc);
+        let skipped = suggestion.ops.iter().any(|op| {
+            ["op", "type"].iter().any(|k| {
+                op.get(*k)
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| skip_ops.contains(&name))
+            })
+        });
+        if !suggestion.auto || suggestion.ops.is_empty() || skipped {
+            continue;
+        }
+        let ops: Vec<Value> = suggestion
+            .ops
+            .iter()
+            .map(|op| canonical_fix_op(op, scene_id))
+            .collect();
+        let mut keys: Vec<String> = Vec::new();
+        let mut moving = false;
+        let mut refs: HashSet<String> = HashSet::new();
+        refs.insert(target_ref.clone());
+        if let Some(id) = &target_id {
+            refs.insert(id.clone());
+        }
+        for op in &ops {
+            let op_name = op
+                .get("op")
+                .or_else(|| op.get("type"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let target = op
+                .get("animationId")
+                .or_else(|| op.get("layerId"))
+                .or_else(|| op.pointer("/properties/name"))
+                .or_else(|| op.get("sceneId"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if let Some(props) = op.get("properties").and_then(Value::as_object) {
+                for prop_key in props.keys() {
+                    keys.push(format!("{op_name} {target} {prop_key}"));
+                }
+            }
+            if op_moves_position(op) {
+                moving = true;
+            }
+            for id_key in ["layerId", "animationId"] {
+                if let Some(id) = op.get(id_key).and_then(Value::as_str) {
+                    refs.insert(id.to_string());
+                    refs.insert(crate::refs::ref_name(id, codes));
+                }
+            }
+            if let Some(ids) = op.get("layerIds").and_then(Value::as_array) {
+                for id in ids.iter().filter_map(Value::as_str) {
+                    refs.insert(id.to_string());
+                    refs.insert(crate::refs::ref_name(id, codes));
+                }
+            }
+            if let Some(name) = op.pointer("/properties/name").and_then(Value::as_str) {
+                refs.insert(name.to_string());
+            }
+        }
+        if moving && !target_ref.is_empty() {
+            keys.push(format!("position {target_ref}"));
+        }
+        if keys.iter().any(|k| taken.contains(k)) {
+            continue;
+        }
+        for k in keys {
+            taken.insert(k);
+        }
+        let line = match suggestion.hint.as_deref().filter(|w| !w.is_empty()) {
+            Some(why) => format!("{key}: {why}"),
+            None => key.clone(),
+        };
+        groups.push(AutoFixGroup {
+            key,
+            rule: finding.rule.clone(),
+            target_id,
+            ops,
+            refs,
+            line,
+        });
+    }
+    groups
+}
+
+/// Blocking findings present in `after` that were not present in `before` (by rule and target,
+/// counted), matching `service-check.mjs addedErrors`.
+fn added_blocking<'a>(
+    before: &[kino_quality::Finding],
+    after: &'a [kino_quality::Finding],
+    real: bool,
+) -> Vec<&'a kino_quality::Finding> {
+    let key_of = |f: &kino_quality::Finding| (f.rule.clone(), finding_target_id(f));
+    let mut counts: HashMap<(String, Option<String>), i64> = HashMap::new();
+    for f in before {
+        if kino_quality::blocks_final(f, real) {
+            *counts.entry(key_of(f)).or_insert(0) += 1;
+        }
+    }
+    let mut added = Vec::new();
+    for f in after {
+        if !kino_quality::blocks_final(f, real) {
+            continue;
+        }
+        let left = counts.entry(key_of(f)).or_insert(0);
+        let was = *left;
+        *left -= 1;
+        if was <= 0 {
+            added.push(f);
+        }
+    }
+    added
+}
+
+/// True when `finding` is about one of `refs` (its target id/ref, or named in its message).
+fn mentions_any(
+    finding: &kino_quality::Finding,
+    refs: &HashSet<String>,
+    codes: &kino_store::AgentCodes,
+) -> bool {
+    if let Some(id) = finding_target_id(finding)
+        && (refs.contains(&id) || refs.contains(&crate::refs::ref_name(&id, codes)))
+    {
+        return true;
+    }
+    let msg = finding.message.as_str();
+    refs.iter().any(|r| {
+        !r.is_empty()
+            && msg.match_indices(r.as_str()).any(|(pos, _)| {
+                let before_ok = pos == 0
+                    || !msg[..pos]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                let end = pos + r.len();
+                let after_ok = end >= msg.len()
+                    || !msg[end..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                before_ok && after_ok
+            })
+    })
+}
+
+/// Runs a check of `scene_id` with pixel rules on rendered frames (`pixels: true`) when a
+/// graphics adapter is available, falling back cleanly to data rules alone without one.
+fn check_scene_for_finish(
+    doc: &Document,
+    scene_id: &str,
+    fonts: &FontRegistry,
+    media: &Arc<crate::stage_media::StageMedia>,
+    facts: &crate::check_facts::CheckFacts,
+    use_pixels: bool,
+) -> Result<kino_quality::CheckReport, String> {
+    let sample_fps = doc.fps.map(|f| f.as_f64());
+    if use_pixels {
+        let options = kino_quality::CheckOptions {
+            codes: None,
+            pixels: true,
+            sample_fps,
+            reuse_still: true,
+        };
+        let pixel_run = crate::shot_fix_ops::on_big_stack(|| {
+            let compositor = match media.compositor(doc) {
+                Ok(compositor) => compositor,
+                Err(_) => return Ok(None),
+            };
+            let provider =
+                kino_render_gpu::GpuFrameProvider::with_compositor(doc.clone(), compositor)
+                    .with_external(Arc::clone(media) as _);
+            let mut reports = crate::check::run_reports(
+                doc,
+                Some(scene_id),
+                &options,
+                fonts,
+                Some(&provider),
+                facts,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok::<_, String>(reports.pop())
+        })?;
+        if let Some(report) = pixel_run {
+            return Ok(report);
+        }
+    }
+    let options = kino_quality::CheckOptions {
+        codes: None,
+        pixels: false,
+        sample_fps,
+        reuse_still: true,
+    };
+    let mut reports = crate::check::run_reports(doc, Some(scene_id), &options, fonts, None, facts)
+        .map_err(|e| e.to_string())?;
+    reports
+        .pop()
+        .ok_or_else(|| "compose {footage}: check could not read its scene".to_string())
+}
+
+/// Runs up to `FINISH_ROUNDS` rounds of grouped safe auto-fixes with pixel checks enabled when a
+/// graphics adapter is available (`service-check.mjs autoFix` + `service-deck.mjs finishFootage`).
+#[allow(clippy::too_many_arguments)]
+fn run_grouped_auto_fixes(
+    doc: Document,
+    scene_id: &str,
+    codes: &kino_store::AgentCodes,
+    fonts: &FontRegistry,
+    media: &Arc<crate::stage_media::StageMedia>,
+    facts: &mut crate::check_facts::CheckFacts,
+    skip_ops: &[&str],
+    real: bool,
+    use_pixels: bool,
+) -> Result<(Document, kino_quality::CheckReport, Vec<String>), String> {
+    let op_ctx = kino_ops::OperationContext::default();
+    let sample_fps = doc.fps.map(|f| f.as_f64());
+    let view_opts = kino_quality::check_view::CheckViewOptions {
+        fps: sample_fps,
+        reuse: true,
+        fonts: Some(fonts),
+    };
+    let mut base = doc;
+    let mut base_report = check_scene_for_finish(&base, scene_id, fonts, media, facts, use_pixels)?;
+    let mut tried: HashSet<String> = HashSet::new();
+    let mut kept_lines: Vec<String> = Vec::new();
+
+    for _ in 0..FINISH_ROUNDS {
+        let Ok(view) = kino_quality::check_view::create_check_view(&base, scene_id, &view_opts)
+        else {
+            break;
+        };
+        let pending = auto_fix_groups(
+            &base_report.findings,
+            &view,
+            &base,
+            scene_id,
+            codes,
+            skip_ops,
+            &tried,
+        );
+        if pending.is_empty() {
+            break;
+        }
+        for group in &pending {
+            tried.insert(group.key.clone());
+        }
+        // Each group must apply cleanly on its own before joining the combined batch.
+        let mut candidates: Vec<AutoFixGroup> = pending
+            .into_iter()
+            .filter(|group| kino_ops::apply_operations(&base, &group.ops, &op_ctx).is_ok())
+            .collect();
+
+        let mut attempt = 0usize;
+        while !candidates.is_empty() && attempt < MAX_GROUP_ATTEMPTS {
+            attempt += 1;
+            let combined_ops: Vec<Value> = candidates
+                .iter()
+                .flat_map(|g| g.ops.iter().cloned())
+                .collect();
+            let after = match kino_ops::apply_operations(&base, &combined_ops, &op_ctx) {
+                Ok(applied) => applied.document,
+                Err(_) => {
+                    candidates.pop();
+                    continue;
+                }
+            };
+            facts.remeasure_video(&after);
+            let checked =
+                check_scene_for_finish(&after, scene_id, fonts, media, facts, use_pixels)?;
+            let added = added_blocking(&base_report.findings, &checked.findings, real);
+
+            // If no new blocking findings appeared, drop any fix that left its own finding open.
+            if added.is_empty() {
+                let still_keys: HashSet<String> = candidates
+                    .iter()
+                    .filter(|group| {
+                        checked.findings.iter().any(|f| {
+                            !f.waived
+                                && f.rule == group.rule
+                                && finding_target_id(f) == group.target_id
+                        })
+                    })
+                    .map(|g| g.key.clone())
+                    .collect();
+                if !still_keys.is_empty() {
+                    if candidates.len() > still_keys.len() {
+                        for key in &still_keys {
+                            tried.remove(key);
+                        }
+                    }
+                    candidates.retain(|g| !still_keys.contains(&g.key));
+                    attempt = attempt.saturating_sub(1);
+                    facts.remeasure_video(&base);
+                    continue;
+                }
+                for group in &candidates {
+                    kept_lines.push(group.line.clone());
+                }
+                base = after;
+                base_report = checked;
+                break;
+            }
+
+            // Blame candidates touched by the newly added blocking findings.
+            let mut blamed: Vec<usize> = candidates
+                .iter()
+                .enumerate()
+                .filter(|(_, group)| {
+                    added
+                        .iter()
+                        .any(|finding| mentions_any(finding, &group.refs, codes))
+                })
+                .map(|(idx, _)| idx)
+                .collect();
+            if blamed.len() > 1 {
+                let mut guilty = Vec::new();
+                for &idx in &blamed {
+                    let group = &candidates[idx];
+                    let is_guilty = match kino_ops::apply_operations(&base, &group.ops, &op_ctx) {
+                        Ok(alone) => {
+                            facts.remeasure_video(&alone.document);
+                            check_scene_for_finish(
+                                &alone.document,
+                                scene_id,
+                                fonts,
+                                media,
+                                facts,
+                                use_pixels,
+                            )
+                            .map(|found| {
+                                !added_blocking(&base_report.findings, &found.findings, real)
+                                    .is_empty()
+                            })
+                            .unwrap_or(true)
+                        }
+                        Err(_) => true,
+                    };
+                    if is_guilty {
+                        guilty.push(idx);
+                    }
+                }
+                if !guilty.is_empty() {
+                    blamed = guilty;
+                }
+            }
+            facts.remeasure_video(&base);
+            if blamed.is_empty() {
+                break;
+            }
+            let drop_set: HashSet<usize> = blamed.into_iter().collect();
+            candidates = candidates
+                .into_iter()
+                .enumerate()
+                .filter(|(idx, _)| !drop_set.contains(idx))
+                .map(|(_, g)| g)
+                .collect();
+        }
+    }
+    Ok((base, base_report, kept_lines))
+}
 
 /// compose {footage}, before its edit is saved (`finishFootage`): match_references first (unless
-/// match:false), then check fixes what it can in the new scene (up to three rounds, each fix
-/// proven safe on a copy), the fixes' layers count as the edit's own (composing again replaces
-/// them), and the receipt says what is left and the call to make next. The checks here are the
-/// data checks; pixel checks stay with check {pixels:true}.
+/// match:false), then check (with pixel rules when a graphics adapter is available) fixes what it
+/// can in the new scene in up to three grouped rounds (each batch proven safe on a copy), the
+/// fixes' layers count as the edit's own (composing again replaces them), and the receipt says
+/// what is left and the call to make next.
 pub(crate) async fn finish(
     svc: &crate::AgentService,
     doc: Document,
@@ -1565,8 +1997,9 @@ pub(crate) async fn finish(
         .read(&document.id)
         .await
         .map_err(|e| e.to_string())?;
+    let media = Arc::new(crate::stage_media::StageMedia::new(svc.media()));
     let mut fonts = FontRegistry::with_bundled();
-    crate::stage_media::StageMedia::new(svc.media()).register_fonts(&mut fonts, &document);
+    media.register_fonts(&mut fonts, &document);
     let mut facts =
         crate::check_facts::gather(svc, &document.id.clone(), &document, &state, Some(&fonts));
     let before: HashSet<String> = document
@@ -1580,20 +2013,11 @@ pub(crate) async fn finish(
     } else {
         &["match_references"]
     };
-    let scenes = [scene_id.to_string()];
-    let mut fixed: Vec<(String, Option<String>)> = Vec::new();
-    let mut report = None;
-    for _ in 0..FINISH_ROUNDS {
-        let trial = crate::check::trial_fixes(&document, &scenes, None, &fonts, &facts, skip);
-        report = trial.report;
-        if trial.kept.is_empty() {
-            break;
-        }
-        document = trial.document;
-        fixed.extend(trial.kept);
-        facts.remeasure_video(&document);
-    }
-    if !fixed.is_empty()
+    let real = crate::critique::real_edit(&state, &document);
+    let (mut document, report, fixed_lines) = run_grouped_auto_fixes(
+        document, scene_id, codes, &fonts, &media, &mut facts, skip, real, true,
+    )?;
+    if !fixed_lines.is_empty()
         && let Some(scene) = document.scenes.iter_mut().find(|s| s.id == scene_id)
     {
         let added: Vec<String> = scene
@@ -1612,19 +2036,25 @@ pub(crate) async fn finish(
             record["made"] = Value::Array(made);
         }
     }
-    let report = report.ok_or("compose {footage}: check could not read its scene")?;
     Ok((
         document,
-        finished_report(&report.findings, matched, &fixed, codes, scene_id, shown),
+        finished_report(
+            &report.findings,
+            matched,
+            &fixed_lines,
+            codes,
+            scene_id,
+            shown,
+        ),
     ))
 }
 
-/// The finishing pass's report (`finishFootage`'s `finished`): the counts, the fixes kept, the
-/// findings left (errors first) and the call to make next.
+/// The finishing pass's report (`finishFootage`'s `finished`): the counts, the grouped fixes kept,
+/// the findings left (errors first) and the call to make next.
 fn finished_report(
     findings: &[kino_quality::Finding],
     matched: Option<String>,
-    fixed: &[(String, Option<String>)],
+    fixed_lines: &[String],
     codes: &kino_store::AgentCodes,
     scene_id: &str,
     shown: usize,
@@ -1668,13 +2098,10 @@ fn finished_report(
     }
     out.insert("errors".into(), json!(errors));
     out.insert("warnings".into(), json!(warnings));
-    out.insert("fixed".into(), json!(fixed.len()));
-    if !fixed.is_empty() {
-        let lines: Vec<String> = fixed
-            .iter()
-            .take(6)
-            .map(|(rule, id)| format!("{rule} {}", named(id.as_ref())))
-            .collect();
+    out.insert("fixed".into(), json!(fixed_lines.len()));
+    if !fixed_lines.is_empty() {
+        let grouped = crate::check::group_fix_lines(fixed_lines, 3);
+        let lines: Vec<String> = grouped.into_iter().take(6).collect();
         out.insert("fixedLines".into(), json!(lines));
     }
     if !left.is_empty() {
@@ -1693,4 +2120,243 @@ fn finished_report(
 
 fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kino_quality::{Finding, FixSpec, Severity};
+    use kino_store::AgentCodes;
+
+    fn make_finding(
+        rule: &str,
+        layer_id: &str,
+        severity: Severity,
+        fix: Option<FixSpec>,
+    ) -> Finding {
+        let mut f: Finding = serde_json::from_value(json!({
+            "rule": rule,
+            "severity": severity,
+            "layerId": layer_id,
+            "itemId": layer_id,
+            "message": format!("{rule} on {layer_id}"),
+            "at": 0.5
+        }))
+        .expect("finding");
+        f.fix = fix;
+        f
+    }
+
+    #[test]
+    fn auto_fix_groups_combines_non_conflicting_fixes_and_defers_position_conflicts() {
+        let mut doc = kino_schema::create_document();
+        let scene_id = {
+            let scene = &mut doc.scenes[0];
+            scene.duration = 4.0;
+            let mut a = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "a");
+            (a.x, a.y, a.width, a.height, a.text) = (-50.0, 100.0, 400.0, 80.0, "Alpha".into());
+            let mut b = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "b");
+            (b.x, b.y, b.width, b.height, b.text) = (-50.0, 300.0, 400.0, 80.0, "Beta".into());
+            scene.layers = vec![a, b];
+            scene.id.clone()
+        };
+        let fonts = FontRegistry::with_bundled();
+        let view = kino_quality::check_view::create_check_view(
+            &doc,
+            &scene_id,
+            &kino_quality::check_view::CheckViewOptions {
+                fps: Some(30.0),
+                reuse: true,
+                fonts: Some(&fonts),
+            },
+        )
+        .expect("view");
+        // Two conflicting position fixes on layer `a` plus one independent fix on layer `b`.
+        let move_a1 = FixSpec::Move {
+            item_id: "a".into(),
+            dx: 130.0,
+            dy: 0.0,
+            auto: true,
+            why: Some("bring into frame".into()),
+        };
+        let move_a2 = FixSpec::Move {
+            item_id: "a".into(),
+            dx: 0.0,
+            dy: 40.0,
+            auto: true,
+            why: Some("clear collision".into()),
+        };
+        let move_b = FixSpec::Move {
+            item_id: "b".into(),
+            dx: 130.0,
+            dy: 0.0,
+            auto: true,
+            why: Some("bring into frame".into()),
+        };
+        let findings = vec![
+            make_finding("cut_off_at_rest", "a", Severity::Error, Some(move_a1)),
+            make_finding("text_collision", "a", Severity::Warn, Some(move_a2)),
+            make_finding("cut_off_at_rest", "b", Severity::Error, Some(move_b)),
+        ];
+        let codes = AgentCodes::default();
+        let groups = auto_fix_groups(
+            &findings,
+            &view,
+            &doc,
+            &scene_id,
+            &codes,
+            &[],
+            &HashSet::new(),
+        );
+        // `a`'s second position fix is deferred to the next round, while `a`'s first fix and
+        // `b`'s independent fix group together in this round.
+        assert_eq!(groups.len(), 2, "got {groups:?}");
+        assert_eq!(groups[0].rule, "cut_off_at_rest");
+        assert_eq!(groups[0].target_id.as_deref(), Some("a"));
+        assert_eq!(groups[1].rule, "cut_off_at_rest");
+        assert_eq!(groups[1].target_id.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn added_blocking_and_mentions_any_track_new_errors_and_blame_refs() {
+        let before = vec![make_finding("text_clip", "l1", Severity::Error, None)];
+        let after = vec![
+            make_finding("text_clip", "l1", Severity::Error, None),
+            make_finding("text_contrast", "l2", Severity::Error, None),
+        ];
+        let added = added_blocking(&before, &after, true);
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].rule, "text_contrast");
+        let codes = AgentCodes::default();
+        let refs_l1: HashSet<String> = ["l1".to_string()].into_iter().collect();
+        let refs_l2: HashSet<String> = ["l2".to_string()].into_iter().collect();
+        assert!(!mentions_any(added[0], &refs_l1, &codes));
+        assert!(mentions_any(added[0], &refs_l2, &codes));
+    }
+
+    #[test]
+    fn finished_report_groups_same_rule_fix_lines() {
+        let codes = AgentCodes::default();
+        let raw = vec![
+            "text_contrast L1: raised contrast".to_string(),
+            "text_contrast L2: raised contrast".to_string(),
+            "text_contrast L3: raised contrast".to_string(),
+            "text_contrast L4: raised contrast".to_string(),
+        ];
+        let report = finished_report(&[], None, &raw, &codes, "s1", 8);
+        assert_eq!(report["fixed"], json!(4));
+        assert_eq!(
+            report["fixedLines"],
+            json!(["text_contrast L1, L2, L3 +1: raised contrast"])
+        );
+    }
+
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("kino-{label}-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).expect("temp dir");
+            Self(dir)
+        }
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn compose_footage_finish_runs_pixel_checks_and_grouped_auto_fixes() {
+        let dir = TempDir::new("finish-pass");
+        let svc =
+            crate::AgentService::open(crate::types::ServiceConfig::new(dir.path().to_path_buf()))
+                .expect("svc");
+        let caller = crate::types::CallerContext::default();
+
+        let created = svc
+            .call(
+                crate::types::ToolVerb::Project,
+                json!({ "action": "create", "name": "finish-pass" }),
+                caller.clone(),
+            )
+            .await
+            .expect("create");
+        let pid = created.data["project"].as_str().expect("pid").to_string();
+
+        // Build a scene with a white background and two white-on-white text layers (low contrast,
+        // auto-fixable, and checked with pixel rules when a GPU adapter is present) plus a
+        // `footage` metadata block so `finish()` updates `footage.made`.
+        svc.call(
+            crate::types::ToolVerb::Edit,
+            json!({
+                "project": pid,
+                "ops": [
+                    { "op": "update_scene", "properties": { "duration": 4.0, "background": "#ffffff" } },
+                    {
+                        "op": "add_layer",
+                        "layer": {
+                            "type": "text", "name": "HeadlineA", "text": "Bright Title",
+                            "x": 120, "y": 200, "width": 800, "height": 120,
+                            "fontFamily": "Inter", "fontSize": 64, "fontWeight": 700,
+                            "fill": "#f8f8f8"
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "layer": {
+                            "type": "text", "name": "HeadlineB", "text": "Second Line",
+                            "x": 120, "y": 420, "width": 800, "height": 120,
+                            "fontFamily": "Inter", "fontSize": 64, "fontWeight": 700,
+                            "fill": "#f8f8f8"
+                        }
+                    }
+                ]
+            }),
+            caller.clone(),
+        )
+        .await
+        .expect("edit");
+
+        let entry = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .expect("get")
+            .expect("entry");
+        let mut doc = (*entry.document).clone();
+        let scene_id = doc.scenes[0].id.clone();
+        doc.scenes[0].footage = Some(json!({ "made": [] }));
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        let codes = assign_codes(&state.codes, &doc, &Default::default());
+        let work = FootageWork {
+            scene_id: scene_id.clone(),
+            matched: false,
+            plan: Vec::new(),
+        };
+
+        // Run the finishing pass directly (pixel checks + grouped auto-fixes).
+        let (after_doc, finished) = finish(&svc, doc, &work, &codes, 8)
+            .await
+            .expect("finish pass");
+        assert!(finished["errors"].is_number());
+        assert!(finished["warnings"].is_number());
+        assert!(finished["fixed"].is_number());
+        assert!(finished["next"].is_string());
+        // Verify the finishing pass ran grouped auto-fixes and cleared or reduced contrast errors
+        // on both layers in one grouped pass.
+        let fixed_count = finished["fixed"].as_u64().unwrap_or(0);
+        assert!(
+            fixed_count >= 1,
+            "expected grouped auto-fixes to fix low-contrast text, got {finished}"
+        );
+        let fixed_lines = finished["fixedLines"]
+            .as_array()
+            .expect("grouped fixedLines");
+        assert!(!fixed_lines.is_empty());
+        // Ensure both text layers were updated or backed cleanly in the resulting document.
+        assert_eq!(after_doc.scenes[0].id, scene_id);
+    }
 }

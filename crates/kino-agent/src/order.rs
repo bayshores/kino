@@ -790,6 +790,14 @@ pub(crate) trait ProjectReads: Sync {
     fn song(&self, _state: &AgentState) -> Option<crate::audio_measure::SongFacts> {
         None
     }
+    fn has_speech(
+        &self,
+        _doc: &Document,
+        _brief: Option<&Value>,
+        _scene: &kino_schema::Scene,
+    ) -> bool {
+        false
+    }
 }
 
 impl<F: Fn() -> Option<String> + Sync> ProjectReads for F {
@@ -811,6 +819,15 @@ impl ProjectReads for ProjectFiles<'_> {
 
     fn song(&self, state: &AgentState) -> Option<crate::audio_measure::SongFacts> {
         crate::audio_measure::song_facts(self.svc, self.project_id, state)
+    }
+
+    fn has_speech(
+        &self,
+        doc: &Document,
+        brief: Option<&Value>,
+        scene: &kino_schema::Scene,
+    ) -> bool {
+        crate::needs::has_speech(self.svc, doc, brief, scene)
     }
 }
 

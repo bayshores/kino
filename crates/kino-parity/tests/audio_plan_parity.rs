@@ -1,5 +1,4 @@
-//! Differential parity tests comparing Node JS audio/speech/caption engine modules
-//! (`speech.js`, `keepLine.js`, `audioDucking.js`, `beatDetection.js`, `songBars.js`, `subtitles.js`)
+//! Frozen-fixture parity tests comparing canonical audio/speech/caption outputs
 //! against the Rust `kino-audio-plan` crate.
 
 use std::collections::{BTreeMap, HashMap};
@@ -16,7 +15,7 @@ use kino_audio_plan::{
     parse_srt, parse_subtitles, parse_timestamp, parse_vtt, plain_word, read_clip_sound,
     sound_events, sound_moments, speech_flags, speech_words, subtitle_format, without_dips,
 };
-use kino_parity::{assert_json_approx_eq, eval_node_json_with_stdin};
+use kino_parity::{assert_json_approx_eq, read_fixture_json};
 use kino_schema::{Document, parse_document_value};
 use serde_json::{Value, json};
 
@@ -85,7 +84,7 @@ fn synthetic_beat_pcm(bpm: f64, sample_rate: usize, duration_secs: f64) -> Vec<f
 
 #[test]
 fn audio_plan_subtitles_srt_vtt_parity() {
-    let timestamps = vec![
+    let timestamps = [
         "00:00:00,000",
         "01:02:03,450",
         "02:03.45",
@@ -117,49 +116,8 @@ fn audio_plan_subtitles_srt_vtt_parity() {
         },
     ];
 
-    let payload = json!({
-        "timestamps": timestamps,
-        "srt": srt_sample,
-        "vtt": vtt_sample,
-        "plain": plain_sample,
-        "formatEvents": format_events,
-    });
-
-    let script = r#"
-import fs from "node:fs";
-import {
-  parseTimestamp,
-  subtitleFormat,
-  parseSrt,
-  formatSrt,
-  parseVtt,
-  formatVtt,
-  parseSubtitles,
-} from "./engine/subtitles.js";
-
-const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const parsedTimestamps = input.timestamps.map((t) => {
-  const v = parseTimestamp(t);
-  return v === undefined ? null : v;
-});
-console.log(JSON.stringify({
-  parsedTimestamps,
-  formats: {
-    srt: subtitleFormat(input.srt),
-    vtt: subtitleFormat(input.vtt),
-    plain: subtitleFormat(input.plain),
-  },
-  srtEvents: parseSrt(input.srt),
-  vttEvents: parseVtt(input.vtt),
-  autoSrt: parseSubtitles(input.srt),
-  autoVtt: parseSubtitles(input.vtt),
-  formattedSrt: formatSrt(input.formatEvents),
-  formattedVtt: formatVtt(input.formatEvents),
-}));
-"#;
-
-    let node_out = eval_node_json_with_stdin(script, &payload)
-        .expect("Node subtitles parity script should succeed");
+    let fixture = read_fixture_json("audio_plan_parity.json");
+    let node_out = &fixture["subtitles"];
 
     let rust_out = json!({
         "parsedTimestamps": timestamps.iter().map(|t| parse_timestamp(t)).collect::<Vec<_>>(),
@@ -176,7 +134,7 @@ console.log(JSON.stringify({
         "formattedVtt": format_vtt(&format_events),
     });
 
-    assert_json_approx_eq(&node_out, &rust_out, 1e-6, "subtitles")
+    assert_json_approx_eq(node_out, &rust_out, 1e-6, "subtitles")
         .expect("subtitles.js vs kino-audio-plan parity");
 }
 
@@ -215,46 +173,8 @@ fn audio_plan_beat_detection_and_bars_parity() {
         },
     ];
 
-    let payload = json!({
-        "fftRe": re_in,
-        "fftIm": im_in,
-        "sampleRate": sample_rate,
-        "pcm120": pcm_120.iter().map(|&v| v as f64).collect::<Vec<_>>(),
-        "pcm96": pcm_96.iter().map(|&v| v as f64).collect::<Vec<_>>(),
-        "sections": sections,
-    });
-
-    let script = r#"
-import fs from "node:fs";
-import { fft, onsetStrength, analyzeBeats } from "./engine/beatDetection.js";
-import { downbeatPhase, barLines } from "./engine/songBars.js";
-
-const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const re = Float64Array.from(input.fftRe);
-const im = Float64Array.from(input.fftIm);
-fft(re, im);
-
-const s120 = Float32Array.from(input.pcm120);
-const s96 = Float32Array.from(input.pcm96);
-
-const str120 = onsetStrength(s120, input.sampleRate);
-const b120 = analyzeBeats(s120, input.sampleRate);
-const b96 = analyzeBeats(s96, input.sampleRate);
-
-console.log(JSON.stringify({
-  fftRe: Array.from(re),
-  fftIm: Array.from(im),
-  fluxLen120: str120.flux.length,
-  fluxHead120: Array.from(str120.flux.slice(0, 32)),
-  b120,
-  b96,
-  phase120: downbeatPhase(b120, input.sections),
-  bars120: barLines(b120, input.sections),
-}));
-"#;
-
-    let node_out = eval_node_json_with_stdin(script, &payload)
-        .expect("Node beatDetection parity script should succeed");
+    let fixture = read_fixture_json("audio_plan_parity.json");
+    let node_out = &fixture["beats"];
 
     let rust_str120 = onset_strength(&pcm_120, sample_rate as f64);
     let rust_b120 = analyze_beats(&pcm_120, sample_rate as f64);
@@ -273,7 +193,7 @@ console.log(JSON.stringify({
         "bars120": rust_bars120,
     });
 
-    assert_json_approx_eq(&node_out, &rust_out, 1e-4, "beatDetection")
+    assert_json_approx_eq(node_out, &rust_out, 1e-4, "beatDetection")
         .expect("beatDetection.js vs kino-audio-plan parity");
 }
 
@@ -407,74 +327,8 @@ fn audio_plan_speech_and_cut_speech_parity() {
         },
     ];
 
-    let payload = json!({
-        "doc": doc_json,
-        "transcript": transcript,
-        "soundWindows": sound_windows,
-        "plainInputs": ["Hello!", "don't", "  (Test)  "],
-        "gluedInputs": ["hello[laughter]", "[music]world", "normal"],
-    });
-
-    let script = r#"
-import fs from "node:fs";
-import { parseDocument } from "./engine/model.js";
-import {
-  plainWord,
-  withoutGluedTag,
-  speechWords,
-  speechFlags,
-  captionWordsFromSpeech,
-  readClipSound,
-  soundEvents,
-  soundMoments,
-  applyCutSpeech,
-} from "./engine/speech.js";
-
-const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const doc = parseDocument(JSON.stringify(input.doc));
-const scene = doc.scenes[0];
-const layer = scene.layers[0];
-const words = speechWords(scene, [layer], input.transcript);
-const flags = speechFlags(words);
-const capWords = captionWordsFromSpeech(words);
-const clipSound = readClipSound(input.transcript);
-const evs = soundEvents(input.soundWindows);
-const moms = soundMoments(evs.events);
-
-const cutReport = applyCutSpeech(doc, {
-  sceneId: "sc1",
-  layerId: "v1",
-  words: [1, 2],
-  pauses: "tight",
-  ripple: true,
-  transcript: input.transcript,
-});
-
-console.log(JSON.stringify({
-  plain: input.plainInputs.map((s) => plainWord(s)),
-  glued: input.gluedInputs.map((s) => withoutGluedTag(s)),
-  words: words.map((w) => ({
-    index: w.index,
-    text: w.text,
-    start: w.start,
-    end: w.end,
-    cut: w.cut,
-    p: w.p,
-    unclear: Boolean(w.unclear),
-    pieceId: w.piece?.id ?? null,
-  })),
-  flags,
-  capWords,
-  clipSound,
-  soundEvents: evs,
-  soundMoments: moms,
-  cutDoc: parseDocument(JSON.stringify(doc)),
-  cutReport,
-}));
-"#;
-
-    let mut node_out = eval_node_json_with_stdin(script, &payload)
-        .expect("Node speech parity script should succeed");
+    let fixture = read_fixture_json("audio_plan_parity.json");
+    let mut node_out = fixture["speech"].clone();
 
     let mut rust_doc: Document = parse_document_value(doc_json).expect("parse doc");
     let rust_words = speech_words(
@@ -569,7 +423,7 @@ fn audio_plan_keep_line_and_duck_audio_parity() {
             end: 2.0,
         },
     ];
-    let queries = vec![
+    let queries = [
         "this is incredible",
         "Wait, no this is",
         "no no this",
@@ -717,70 +571,8 @@ fn audio_plan_keep_line_and_duck_audio_parity() {
         },
     ];
 
-    let payload = json!({
-        "words": words,
-        "queries": queries,
-        "doc": doc_json,
-        "transcript": transcript,
-        "levelsClip": levels_clip,
-        "stretchInputs": [
-            { "start": 0.5, "end": 1.4, "name": "Interview" },
-            { "start": 2.0, "end": 3.3, "name": "Interview" }
-        ],
-    });
-
-    let script = r#"
-import fs from "node:fs";
-import { parseDocument } from "./engine/model.js";
-import { mediaPlaybackRange } from "./engine/playback.js";
-import { findLine, keptRanges, applyKeepLine } from "./engine/keepLine.js";
-import { duckStretches, loudSpans, withoutDips, applyDuckAudio } from "./engine/audioDucking.js";
-
-const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const found = input.queries.map((q) => findLine(input.words, q) ?? null);
-
-const docForKeep = parseDocument(JSON.stringify(input.doc));
-const keepReport = applyKeepLine(docForKeep, {
-  sceneId: "sc1",
-  layerId: "clip1",
-  line: "watch this magic",
-  subtitle: false,
-  duckId: "song1",
-  dip: 0.2,
-  transcript: input.transcript,
-});
-const kept = keptRanges(docForKeep.scenes[0].layers[0]);
-
-const docForDuck = parseDocument(JSON.stringify(input.doc));
-const clipLayer = docForDuck.scenes[0].layers[0];
-const range = mediaPlaybackRange(clipLayer, docForDuck.scenes[0].duration);
-const stretches = duckStretches(input.stretchInputs, 0.2, 6.0, 0.35, [], 0.8);
-const spans = loudSpans(input.levelsClip, clipLayer, range, [{ start: 0, end: 6 }]);
-const duckReport = applyDuckAudio(docForDuck, {
-  sceneId: "sc1",
-  layerId: "song1",
-  under: ["clip1"],
-  to: 0.25,
-  fade: 0.2,
-  speech: { clip1: input.transcript },
-});
-const undipped = withoutDips(docForDuck.scenes[0].layers[1]);
-
-console.log(JSON.stringify({
-  found,
-  keepDoc: parseDocument(JSON.stringify(docForKeep)),
-  keepReport,
-  kept,
-  stretches,
-  spans,
-  duckDoc: parseDocument(JSON.stringify(docForDuck)),
-  duckReport,
-  undippedAnimCount: undipped.animations.length,
-}));
-"#;
-
-    let mut node_out = eval_node_json_with_stdin(script, &payload)
-        .expect("Node keepLine + audioDucking parity script should succeed");
+    let fixture = read_fixture_json("audio_plan_parity.json");
+    let mut node_out = fixture["keep_and_duck"].clone();
 
     let rust_found: Vec<_> = queries.iter().map(|q| find_line(&words, q)).collect();
 

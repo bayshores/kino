@@ -507,6 +507,30 @@ pub async fn handle_look(
     }
 
     let asked = input["scene"].is_string() || input["sceneId"].is_string();
+    let stretch = !input["from"].is_null() || !input["to"].is_null();
+    if mode == "source"
+        && let Some(mut answer) = Box::pin(try_source_inspire(
+            svc,
+            caller,
+            &project_id,
+            rev,
+            &doc,
+            &codes,
+            &state,
+            input,
+        ))
+        .await?
+    {
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
+    let (scene_shots, shot_unknown_lines) =
+        if mode == "sheet" && (asked || stretch || doc.scenes.len() <= 1) {
+            let (_, shots, unknown) = crate::review::scene_shots_for(svc, &doc, &scene).await;
+            (shots, unknown)
+        } else {
+            (Vec::new(), Vec::new())
+        };
     let older_rev = match mode {
         "compare" => input["rev"].as_u64(),
         "changed" => earlier_look(&state, &doc, &scene, asked)
@@ -552,7 +576,15 @@ pub async fn handle_look(
 
     // What a video's own sound says (clipSoundLine), read before drawing: its `sound:` line and
     // the lines heard, for one layer or one file.
-    let source_sound = match source_clip(&doc, &codes, &records, &project_id, mode, input) {
+    let source_sound = match source_clip(
+        &doc,
+        &codes,
+        &records,
+        &project_id,
+        state.extra.get("footage"),
+        mode,
+        input,
+    ) {
         Some((src, muted)) => {
             let sound = Box::pin(clip_sound_line(svc, &doc, state.brief.as_ref(), &src)).await;
             Some((sound, muted))
@@ -581,6 +613,8 @@ pub async fn handle_look(
                 older: older.as_ref(),
                 records: &records,
                 heroes: &heroes,
+                scene_shots: &scene_shots,
+                shot_unknown_lines: &shot_unknown_lines,
             }
             .run(mode)?
         } else {
@@ -631,6 +665,194 @@ pub async fn handle_look(
     Ok(answer)
 }
 
+/// If `look {mode:"source"}` asks for an inspire reference or inspire search result (via `ref`,
+/// or via `layer` when it is neither a scene layer nor a media/footage clip), shows it directly:
+/// measured references render their frame strips via `look_reference`, while unmeasured search
+/// results return their saved metadata and the call to measure or save them.
+#[allow(clippy::too_many_arguments)]
+async fn try_source_inspire(
+    svc: &AgentService,
+    caller: &CallerContext,
+    project_id: &str,
+    rev: u64,
+    doc: &Document,
+    codes: &AgentCodes,
+    state: &AgentState,
+    input: &Value,
+) -> Result<Option<ToolResponse>, AgentError> {
+    let raw_ref = input["ref"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let raw_layer = input["layer"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let candidate = match (raw_ref, raw_layer) {
+        (Some(r), None) => r,
+        (None, Some(l)) => {
+            // Never intercept an existing scene layer, an imported media record, or a footage ref.
+            if RefResolver::new(doc, codes)
+                .resolve(l, RefKind::Layer)
+                .is_ok()
+            {
+                return Ok(None);
+            }
+            let records = svc.media().read_all_records().unwrap_or_default();
+            if crate::look_frames::record_named_with_footage(
+                &records,
+                project_id,
+                l,
+                state.extra.get("footage"),
+            )
+            .is_some()
+            {
+                return Ok(None);
+            }
+            l
+        }
+        _ => return Ok(None),
+    };
+    // Footage search results (`F1`, `F1.3`, `clip:<id>`, or a candidate ID present in this
+    // project's footage finder list) belong to `footage_sheet`.
+    if crate::look_frames::parse_footage_source_ref(candidate).is_some() {
+        return Ok(None);
+    }
+    let is_footage_candidate = state
+        .extra
+        .get("footage")
+        .and_then(|f| f["candidates"].as_array())
+        .is_some_and(|list| {
+            let clip_form = format!("clip:{candidate}");
+            list.iter().any(|c| {
+                c["id"].as_str() == Some(candidate) || c["id"].as_str() == Some(clip_form.as_str())
+            })
+        });
+    if is_footage_candidate {
+        return Ok(None);
+    }
+    let saved = crate::references::saved_refs(state);
+    let key_match = saved.keys.get(candidate).cloned();
+    let extracted = crate::inspire::extract_ref_id(candidate);
+    let ref_id = key_match
+        .clone()
+        .or_else(|| extracted.clone())
+        .unwrap_or_else(|| candidate.to_string());
+    let data_dir = &svc.config().data_dir;
+    let cached = crate::inspire::list_cached_refs(data_dir);
+    let cached_match = cached
+        .iter()
+        .find(|entry| entry["id"].as_str() == Some(ref_id.as_str()))
+        .cloned();
+    let search_match = find_inspire_search_result(state, &ref_id);
+    let is_saved = saved.saved.iter().any(|id| id == &ref_id);
+    let looks_inspire = key_match.is_some()
+        || extracted.is_some()
+        || cached_match.is_some()
+        || search_match.is_some()
+        || is_saved;
+    if !looks_inspire {
+        return Ok(None);
+    }
+
+    // Try rendering the measured reference strips directly when available.
+    let mut ref_input = input.clone();
+    if let Some(obj) = ref_input.as_object_mut() {
+        obj.insert("ref".to_string(), json!(ref_id));
+    }
+    match Box::pin(crate::references::look_reference(
+        svc, caller, project_id, rev, state, &ref_input,
+    ))
+    .await
+    {
+        Ok(mut answer) => {
+            if let Some(obj) = answer.data.as_object_mut() {
+                obj.insert("mode".to_string(), json!("source"));
+                obj.insert("sourceKind".to_string(), json!("inspire"));
+            }
+            Ok(Some(answer))
+        }
+        Err(err) => {
+            // If the reference exists in cached inspire records or recent search results without
+            // strips yet, show its metadata directly instead of failing.
+            if let Some(entry) = cached_match.or(search_match) {
+                let title = entry["title"].as_str().unwrap_or(ref_id.as_str());
+                let channel = entry["channel"]
+                    .as_str()
+                    .or_else(|| entry["uploader"].as_str())
+                    .unwrap_or("");
+                let duration = entry["duration"].as_f64();
+                let url = entry["url"].as_str().unwrap_or("");
+                let mut details = Vec::new();
+                if !channel.is_empty() {
+                    details.push(format!("by {channel}"));
+                }
+                if let Some(dur) = duration.filter(|d| d.is_finite() && *d > 0.0) {
+                    details.push(format!("{}s", crate::look_plan::sec(dur)));
+                }
+                if is_saved {
+                    details.push("saved".to_string());
+                }
+                if !url.is_empty() {
+                    details.push(url.to_string());
+                }
+                let suffix = if details.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", details.join(", "))
+                };
+                let next = format!("library {{\"topic\":\"inspire\",\"name\":\"{ref_id}\"}}");
+                let text = format!(
+                    "source inspire {ref_id} \"{title}\"{suffix}: no frame strips measured yet.\nMeasure its frames: {next}"
+                );
+                let data = json!({
+                    "mode": "source",
+                    "sourceKind": "inspire",
+                    "rev": rev,
+                    "ref": ref_id,
+                    "title": title,
+                    "saved": is_saved,
+                    "entry": entry,
+                });
+                return Ok(Some(ToolResponse::ok(data, text).with_next(next)));
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Finds an inspire search result by `ref_id` in the project's recent turns (`found`) or
+/// `refSearches` list.
+fn find_inspire_search_result(state: &AgentState, ref_id: &str) -> Option<Value> {
+    for turn in state.turns.iter().rev() {
+        if let Some(found) = turn.extra.get("found").and_then(Value::as_array) {
+            for search in found.iter().rev() {
+                if let Some(items) = search["items"].as_array()
+                    && let Some(hit) = items
+                        .iter()
+                        .find(|item| item["id"].as_str() == Some(ref_id))
+                {
+                    return Some(hit.clone());
+                }
+            }
+        }
+    }
+    if let Some(searches) = state.extra.get("refSearches").and_then(Value::as_array) {
+        for search in searches.iter().rev() {
+            if let Some(ids) = search["ids"].as_array()
+                && ids.iter().any(|id| id.as_str() == Some(ref_id))
+            {
+                return Some(json!({
+                    "id": ref_id,
+                    "title": ref_id,
+                    "query": search["query"],
+                }));
+            }
+        }
+    }
+    None
+}
+
 /// The video `look source` reads the sound of, with "muted here" (its layer plays at volume 0 in
 /// the layer view): the asked layer's file, else a file named by `layer`. None for every clip, a
 /// picture or a footage sheet.
@@ -639,6 +861,7 @@ fn source_clip(
     codes: &AgentCodes,
     records: &[kino_store::MediaRecord],
     project_id: &str,
+    footage: Option<&Value>,
     mode: &str,
     input: &Value,
 ) -> Option<(String, bool)> {
@@ -652,7 +875,7 @@ fn source_clip(
         let muted = layer.volume == 0.0 && input["times"].is_null();
         return (layer.layer_type == LayerType::Video).then(|| (layer.src.clone(), muted));
     }
-    let record = crate::look_frames::record_named(records, project_id, raw)?;
+    let record = crate::look_frames::record_named_with_footage(records, project_id, raw, footage)?;
     let video = record
         .mime
         .as_deref()

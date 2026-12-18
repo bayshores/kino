@@ -25,8 +25,8 @@ use serde_json::{Value, json};
 
 use crate::look::cache_picture;
 use crate::look_plan::{
-    Crop, Span, clip_to_unit, columns_for, every_nth, grid_cells, probe_times, sec, span_picks,
-    spans_of_flags, times_edge, times_plan, times_tile,
+    Crop, SHOT_MOST_TILES, Span, clip_to_unit, columns_for, every_nth, grid_cells, probe_times,
+    sec, shot_tiles, span_picks, spans_of_flags, times_edge, times_plan, times_tile,
 };
 use crate::refs::{RefKind, RefResolver, document_objects, ref_name};
 use crate::stage_media::StageMedia;
@@ -64,6 +64,10 @@ pub(crate) struct LookAt<'a> {
     pub records: &'a [MediaRecord],
     /// The hero candidates block of `source` (kept moments only), read before drawing.
     pub heroes: &'a [String],
+    /// Cut boundaries of `scene` for cut-aware `sheet`, computed before drawing.
+    pub scene_shots: &'a [(f64, f64)],
+    /// Warnings for clips in `scene` whose internal cuts could not be read.
+    pub shot_unknown_lines: &'a [String],
 }
 
 /// What a look drew, kept so `changed` can tell what is different since.
@@ -407,6 +411,79 @@ impl<'a> LookAt<'a> {
         }
         let scene = self.scene;
         let (from, to) = self.stretch(scene)?;
+        let plan = shot_tiles(self.scene_shots, from, to, SHOT_MOST_TILES);
+        if plan.total >= 2 {
+            let shots: Vec<Shot> = plan
+                .tiles
+                .iter()
+                .map(|tile| {
+                    Shot::labeled(
+                        scene,
+                        tile.time,
+                        format!("{} \u{b7} {}s", tile.n, tile.time),
+                    )
+                })
+                .collect();
+            let page = self.page(&shots, TILE_LONG_EDGE, None)?;
+            let mut groups: Vec<(usize, f64, f64, Vec<f64>)> = Vec::new();
+            for tile in &plan.tiles {
+                if let Some(last) = groups.last_mut()
+                    && last.0 == tile.n
+                {
+                    last.3.push(tile.time);
+                } else {
+                    groups.push((tile.n, tile.start, tile.end, vec![tile.time]));
+                }
+            }
+            let spans: Vec<String> = groups
+                .iter()
+                .map(|(n, start, end, times)| {
+                    format!(
+                        "{n} ({}\u{2013}{}s) at {}s",
+                        sec(*start),
+                        sec(*end),
+                        listed(times)
+                    )
+                })
+                .collect();
+            let shown_note = if plan.total > plan.shown {
+                format!(" (the first {} here)", plan.shown)
+            } else {
+                String::new()
+            };
+            let rest = if plan.total > plan.shown {
+                let last_end = groups.last().map_or(to, |g| sec(g.2));
+                let to_part = if !self.input["to"].is_null() {
+                    format!(", to:{}", sec(to))
+                } else {
+                    String::new()
+                };
+                format!("; look {{mode:\"sheet\", from:{last_end}{to_part}}} for the rest")
+            } else {
+                String::new()
+            };
+            let mut text = format!(
+                "sheet {}: {} shots{shown_note} in {} tiles labeled shot \u{b7} time: {}{rest}",
+                self.name(&scene.id),
+                plan.total,
+                plan.tiles.len(),
+                spans.join(" \u{b7} ")
+            );
+            for line in self.shot_unknown_lines {
+                text.push('\n');
+                text.push_str(line);
+            }
+            let times: Vec<f64> = plan.tiles.iter().map(|t| t.time).collect();
+            return Ok(Looked {
+                answer: self.answer(
+                    "sheet",
+                    &[page],
+                    text,
+                    json!({ "times": times, "shots": plan.total, "shown": plan.shown }),
+                )?,
+                seen: self.seen(&scene.id, "sheet", &shots),
+            });
+        }
         let times = if stretch {
             // Never exactly at the scene's end, where nothing is on screen any more.
             let last = sheet_times(scene.duration, 2)[1];
@@ -416,13 +493,17 @@ impl<'a> LookAt<'a> {
         };
         let shots: Vec<Shot> = times.iter().map(|&t| Shot::new(scene, t)).collect();
         let page = self.page(&shots, TILE_LONG_EDGE, None)?;
-        let text = format!(
+        let mut text = format!(
             "sheet {} {}-{}s: {}",
             self.name(&scene.id),
             sec(from),
             sec(to),
             numbered(&times)
         );
+        for line in self.shot_unknown_lines {
+            text.push('\n');
+            text.push_str(line);
+        }
         Ok(Looked {
             answer: self.answer("sheet", &[page], text, json!({ "times": times }))?,
             seen: self.seen(&scene.id, "sheet", &shots),
@@ -1049,6 +1130,7 @@ impl<'a> LookAt<'a> {
                 }
                 Err(not_found) => match self.record_named(raw) {
                     Some(record) => self.one_clip(&Clip::of(record).ok_or(not_found)?)?,
+                    None if parse_footage_source_ref(raw).is_some() => self.footage_sheet(raw)?,
                     None => return Err(not_found),
                 },
             },
@@ -1068,9 +1150,15 @@ impl<'a> LookAt<'a> {
             })
     }
 
-    /// A clip by its file name (with or without the ending), id or address. This project's first.
+    /// A clip by its file name (with or without the ending), id, address or found shot code
+    /// (`F1.3`). This project's first.
     fn record_named(&self, raw: &str) -> Option<&'a MediaRecord> {
-        record_named(self.records, self.project_id, raw)
+        record_named_with_footage(
+            self.records,
+            self.project_id,
+            raw,
+            self.state.extra.get("footage"),
+        )
     }
 
     fn one_clip(&self, clip: &Clip) -> Result<ToolResponse, AgentError> {
@@ -1106,25 +1194,34 @@ impl<'a> LookAt<'a> {
         )
     }
 
-    /// source {ref:"F1"}: a scanned video's saved shot sheet (`footageSheet`), cut back into its
-    /// stills and labeled F1.<shot> and its start. No video is opened: the scan keeps the stills.
+    /// source {ref:"F1"} (or `F1.3` for one shot): a scanned video's saved shot sheet
+    /// (`footageSheet`), cut back into its stills and labeled F1.<shot> and its start. No video
+    /// is opened: the scan keeps the stills.
     fn footage_sheet(&self, asked: &str) -> Result<ToolResponse, AgentError> {
         use crate::footage_finder::{
             Ref, SHEET_COLUMNS, SHEET_ROWS, call_text, candidates_of, clean_shot, footage_of,
             parse_ref, scan_call, shot_line, stamp, text_of,
         };
+        // If `asked` is a found clip shot code already imported (e.g. `F1.3`), show that clip.
+        if let Some(record) = self.record_named(asked)
+            && let Some(clip) = Clip::of(record)
+        {
+            return self.one_clip(&clip);
+        }
         let refused = |code: &str, message: String, next: String| {
             Ok(crate::footage_finder::refuse(code, message, Some(next)))
         };
         let list_call = call_text("library", &[("topic", json!("footage"))]);
         let footage = footage_of(self.state);
-        let wanted = match parse_ref(asked) {
+        // Accept `F1.3` (video code + shot number) as well as `F1` or `clip:<id>`.
+        let (base_ref, focus_shot) = split_footage_shot_ref(asked);
+        let wanted = match parse_ref(base_ref) {
             Some(Ref::Code(code)) => Ref::Code(code),
             Some(Ref::Id(id)) => Ref::Id(id),
             _ => {
                 return refused(
                     "bad_input",
-                    "ref is a footage code such as F1 (library {topic:\"footage\"} lists them)."
+                    "ref is a footage code such as F1 (library {topic:\"footage\"} lists them), or an inspire reference id such as yt:<id>."
                         .into(),
                     list_call,
                 );
@@ -1177,12 +1274,18 @@ impl<'a> LookAt<'a> {
             .flatten()
             .and_then(|path| image::open(path).ok())
             .map(|image| image.to_rgba8());
-        let picks: Vec<Value> = shots
-            .iter()
-            .filter(|s| clean_shot(s))
-            .take(crate::footage_take::IMPORT_PICKS)
-            .map(|s| s["n"].clone())
-            .collect();
+        let picks: Vec<Value> = if let Some(shot_n) = focus_shot
+            && by_number(shot_n).is_some()
+        {
+            vec![json!(shot_n)]
+        } else {
+            shots
+                .iter()
+                .filter(|s| clean_shot(s))
+                .take(crate::footage_take::IMPORT_PICKS)
+                .map(|s| s["n"].clone())
+                .collect()
+        };
         let next = if picks.is_empty() {
             list_call
         } else {
@@ -1220,6 +1323,11 @@ impl<'a> LookAt<'a> {
         let mut lines = Vec::new();
         let mut labels = Vec::new();
         for (index, n) in order.iter().enumerate().take(SHEET_COLUMNS * SHEET_ROWS) {
+            if let Some(wanted_n) = focus_shot
+                && *n != wanted_n
+            {
+                continue;
+            }
             let Some(shot) = by_number(*n) else {
                 continue;
             };
@@ -1240,6 +1348,22 @@ impl<'a> LookAt<'a> {
             labels.push(label);
         }
         let count = tiles.len();
+        if count == 0
+            && let Some(wanted_n) = focus_shot
+        {
+            let matched = by_number(wanted_n);
+            let mut text = vec![format!(
+                "{code}.{wanted_n} \"{title}\": shot {wanted_n} is not in the saved shot sheet."
+            )];
+            if let Some(shot) = matched {
+                text.push(shot_line(&code, shot));
+            }
+            return Ok(ToolResponse::ok(
+                json!({ "mode": "source", "rev": self.rev, "ref": format!("{code}.{wanted_n}"), "id": id }),
+                text.join("\n"),
+            )
+            .with_next(next));
+        }
         let page = compose_sheet(&tiles, SHEET_COLUMNS.min(count.max(1)), tile_w, tile_h)?;
         let mut text = vec![format!(
             "{code} \"{title}\" shot sheet: the best {count} shot{}, each labeled with its code and start in the video:",
@@ -1526,11 +1650,49 @@ impl<'a> LookAt<'a> {
     }
 }
 
-/// A clip by its file name (with or without the ending), id or address. This project's first.
-pub(crate) fn record_named<'r>(
+/// Splits `F1.3` into `("F1", Some(3))`; anything else returns `(raw.trim(), None)`.
+pub(crate) fn split_footage_shot_ref(raw: &str) -> (&str, Option<u64>) {
+    let trimmed = raw.trim();
+    if let Some((head, tail)) = trimmed.split_once('.')
+        && head.len() >= 2
+        && (head.starts_with('F') || head.starts_with('f'))
+        && head[1..].bytes().all(|b| b.is_ascii_digit())
+        && !tail.is_empty()
+        && tail.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(n) = tail.parse::<u64>()
+    {
+        return (head, Some(n));
+    }
+    (trimmed, None)
+}
+
+/// True when `raw` is an explicit footage search result code (`F1`, `F1.3`) or `clip:<id>`.
+/// Bare YouTube IDs/URLs (`yt:...`) are left to inspire unless matched as a footage candidate.
+pub(crate) fn parse_footage_source_ref(raw: &str) -> Option<crate::footage_finder::Ref> {
+    let (base, _) = split_footage_shot_ref(raw);
+    let lower = base.to_ascii_lowercase();
+    let explicit_code = lower
+        .strip_prefix('f')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let explicit_clip = lower.starts_with("clip:");
+    if !explicit_code && !explicit_clip {
+        return None;
+    }
+    match crate::footage_finder::parse_ref(base) {
+        Some(r @ (crate::footage_finder::Ref::Code(_) | crate::footage_finder::Ref::Id(_))) => {
+            Some(r)
+        }
+        _ => None,
+    }
+}
+
+/// A clip by its file name (with or without the ending), id, address, or found shot code
+/// (`F1.3`). This project's first.
+pub(crate) fn record_named_with_footage<'r>(
     records: &'r [MediaRecord],
     project_id: &str,
     raw: &str,
+    footage: Option<&Value>,
 ) -> Option<&'r MediaRecord> {
     let bare = |name: &str| {
         let lower = name.to_lowercase();
@@ -1538,18 +1700,30 @@ pub(crate) fn record_named<'r>(
             .file_stem()
             .map_or(lower.clone(), |stem| stem.to_string_lossy().into_owned())
     };
-    let wanted = raw.to_lowercase();
+    let wanted = raw.trim().to_lowercase();
     let named = |record: &&MediaRecord| {
         record.id.to_lowercase() == wanted
-            || record.src.as_deref() == Some(raw)
+            || record.src.as_deref() == Some(raw.trim())
             || record
                 .name
                 .as_deref()
                 .is_some_and(|name| name.to_lowercase() == wanted || bare(name) == bare(raw))
+            || crate::look::found_clip_label(record, footage)
+                .is_some_and(|label| label.to_lowercase() == wanted)
     };
     let mut found: Vec<&MediaRecord> = records.iter().filter(named).collect();
     found.sort_by_key(|record| !media_allowed_in(record, project_id));
     found.first().copied()
+}
+
+/// A clip by its file name (with or without the ending), id or address. This project's first.
+#[allow(dead_code)]
+pub(crate) fn record_named<'r>(
+    records: &'r [MediaRecord],
+    project_id: &str,
+    raw: &str,
+) -> Option<&'r MediaRecord> {
+    record_named_with_footage(records, project_id, raw, None)
 }
 
 /// A media file as `source` draws it.
@@ -1741,4 +1915,479 @@ fn numbered(times: &[f64]) -> String {
 
 fn plural(count: usize, word: &str) -> String {
     format!("{count} {word}{}", if count == 1 { "" } else { "s" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AgentService;
+    use crate::types::{CallerContext, ServiceConfig, ToolVerb};
+
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("kino-{label}-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).expect("temp dir");
+            Self(dir)
+        }
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn split_footage_shot_ref_parses_video_and_shot_codes() {
+        assert_eq!(split_footage_shot_ref("F1.3"), ("F1", Some(3)));
+        assert_eq!(split_footage_shot_ref("f12.4"), ("f12", Some(4)));
+        assert_eq!(split_footage_shot_ref("F1"), ("F1", None));
+        assert_eq!(split_footage_shot_ref("clip:abc"), ("clip:abc", None));
+        assert!(parse_footage_source_ref("F1.3").is_some());
+        assert!(parse_footage_source_ref("yt:dQw4w9WgXcQ").is_none());
+    }
+
+    #[tokio::test]
+    async fn look_sheet_follows_cut_boundaries_and_board_and_motion_track_key_moments() {
+        let dir = TempDir::new("cut-look");
+        let svc = AgentService::open(ServiceConfig::new(dir.path().to_path_buf())).expect("svc");
+        let caller = CallerContext::default();
+
+        let created = svc
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "create", "name": "cut-look" }),
+                caller.clone(),
+            )
+            .await
+            .expect("create");
+        let pid = created.data["project"].as_str().expect("pid").to_string();
+
+        // Create a real tiny clip record with saved shots at [0..0.8, 0.8..3.0] so `look sheet`
+        // uses cut-aware shot tiles rather than evenly spaced timestamps.
+        let ffmpeg = kino_render_gpu::FfmpegPipeConfig::default();
+        let clip_src = dir.path().join("cuts.mp4");
+        let status = std::process::Command::new(&ffmpeg.ffmpeg_path)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=320x180:r=15:d=0.8",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=green:s=320x180:r=15:d=2.2",
+                "-filter_complex",
+                "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+                "-map",
+                "[v]",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&clip_src)
+            .status();
+        let media_src = if status.is_ok_and(|s| s.success()) {
+            let imported = crate::media_import::import_for_project(
+                &svc,
+                &clip_src,
+                Some("cuts.mp4"),
+                Some(pid.clone()),
+            )
+            .await
+            .expect("import");
+            // Ensure deterministic saved shots at 0..0.8 and 0.8..3.0.
+            let id = imported.record.id.clone();
+            svc.media()
+                .update_record(&id, |cur| {
+                    let mut next = cur.clone();
+                    next.extra.insert(
+                        "shots".into(),
+                        json!([
+                            { "start": 0.0, "end": 0.8 },
+                            { "start": 0.8, "end": 3.0 }
+                        ]),
+                    );
+                    Some(next)
+                })
+                .await
+                .expect("save shots");
+            imported
+                .record
+                .src
+                .unwrap_or_else(|| format!("/api/media/{id}"))
+        } else {
+            "/api/media/missing-a.mp4".to_string()
+        };
+
+        // Add the clip plus a second full-frame plate appearing at 1.5 s (so motion trace sees a
+        // cut boundary too).
+        let setup = svc
+            .call(
+                ToolVerb::Edit,
+                json!({
+                    "project": pid,
+                    "ops": [
+                        { "op": "update_scene", "properties": { "duration": 3.0 } },
+                        {
+                            "op": "add_layer",
+                            "layer": {
+                                "type": "video",
+                                "name": "CutClip",
+                                "src": media_src,
+                                "x": 0, "y": 0, "width": 1920, "height": 1080,
+                                "mediaStart": 0.0, "mediaOffset": 0.0, "mediaDuration": 3.0,
+                                "mediaSourceDuration": 3.0, "volume": 0.0
+                            }
+                        },
+                        {
+                            "op": "add_layer",
+                            "layer": {
+                                "type": "rectangle",
+                                "name": "Plate2",
+                                "x": 0, "y": 0, "width": 1920, "height": 1080,
+                                "fill": "#112244",
+                                "opacity": 0.0
+                            }
+                        },
+                        {
+                            "op": "add_animation",
+                            "layer": "Plate2",
+                            "animation": {
+                                "start": 1.5,
+                                "duration": 0.001,
+                                "from": { "opacity": 0.0 },
+                                "to": { "opacity": 1.0 }
+                            }
+                        }
+                    ]
+                }),
+                caller.clone(),
+            )
+            .await
+            .expect("edit scene");
+        assert!(setup.ok, "edit scene failed:\n{}", setup.text);
+
+        // 1. look sheet follows the 2 shot boundaries (0..0.8 and 0.8..3.0), not even timestamps.
+        let sheet = svc
+            .call(
+                ToolVerb::Look,
+                json!({ "project": pid, "mode": "sheet", "inline": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("look sheet");
+        assert!(
+            sheet.text.contains("2 shots in ") && sheet.text.contains("tiles labeled shot"),
+            "expected cut-aware sheet text, got:\n{}",
+            sheet.text
+        );
+        assert_eq!(sheet.data["shots"], json!(2));
+        assert_eq!(sheet.data["shown"], json!(2));
+        let times: Vec<f64> = sheet.data["times"]
+            .as_array()
+            .expect("times")
+            .iter()
+            .filter_map(Value::as_f64)
+            .collect();
+        assert!(times.iter().any(|t| *t > 0.0 && *t < 0.8));
+        assert!(times.iter().any(|t| *t > 0.8 && *t < 3.0));
+
+        // 2. look motion traces plate cut boundary from the model (not evenly spaced frames).
+        let motion = svc
+            .call(
+                ToolVerb::Look,
+                json!({ "project": pid, "mode": "motion", "inline": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("look motion");
+        assert!(
+            motion.text.contains("from the model (no render)")
+                && motion.text.contains("cut 1.5")
+                && motion.text.contains("L1>L2"),
+            "expected model motion trace with plate cut, got:\n{}",
+            motion.text
+        );
+
+        // 3. look board draws the storyboard's shots at their shot cues / in-points.
+        svc.call(
+            ToolVerb::Edit,
+            json!({
+                "project": pid,
+                "ops": [{
+                    "op": "board",
+                    "music": "none",
+                    "shots": [
+                        {
+                            "id": "S1", "cue": 0.0, "dur": 0.8, "pacing": "free",
+                            "media": media_src, "in": 0.3, "crop": "whole", "subject": "none",
+                            "follow": "steady", "text": { "text": "Open" },
+                            "sound": "none", "why": "first shot"
+                        },
+                        {
+                            "id": "S2", "cue": 0.8, "dur": 2.2, "pacing": "free",
+                            "media": "none", "in": "none", "crop": "none", "subject": "none",
+                            "follow": "none", "text": { "text": "Payoff" },
+                            "sound": "none", "why": "second shot"
+                        }
+                    ]
+                }]
+            }),
+            caller.clone(),
+        )
+        .await
+        .expect("set board");
+        let board = svc
+            .call(
+                ToolVerb::Look,
+                json!({ "project": pid, "mode": "board", "inline": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("look board");
+        assert!(
+            board.text.contains("board r1")
+                && board.text.contains("(S1) 0\u{2013}0.8 s")
+                && board.text.contains("(S2) 0.8\u{2013}3 s"),
+            "expected board shots at cut cues, got:\n{}",
+            board.text
+        );
+    }
+
+    #[tokio::test]
+    async fn look_source_shows_footage_and_inspire_search_results_directly() {
+        let dir = TempDir::new("source-refs");
+        let svc = AgentService::open(ServiceConfig::new(dir.path().to_path_buf())).expect("svc");
+        let caller = CallerContext::default();
+
+        let created = svc
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "create", "name": "source-refs" }),
+                caller.clone(),
+            )
+            .await
+            .expect("create");
+        let pid = created.data["project"].as_str().expect("pid").to_string();
+
+        // Seed a scanned footage candidate F1 with a real 4x3 JPEG sheet image.
+        let scans_dir = crate::footage_scans::scans_folder(dir.path());
+        std::fs::create_dir_all(&scans_dir).expect("scans dir");
+        let sheet_img =
+            image::RgbaImage::from_pixel(320 * 4, 180 * 3, image::Rgba([40, 120, 200, 255]));
+        image::DynamicImage::ImageRgba8(sheet_img)
+            .to_rgb8()
+            .save(scans_dir.join("yt-demo.jpg"))
+            .expect("save sheet jpg");
+        let scan_json = json!({
+            "version": crate::footage_scans::SCAN_VERSION,
+            "id": "yt-demo",
+            "title": "City Night Reel",
+            "sheet": [1, 2],
+            "shots": [
+                { "n": 1, "start": 0.5, "end": 2.5, "score": 0.85, "clean": true },
+                { "n": 2, "start": 4.0, "end": 6.0, "score": 0.92, "clean": true }
+            ]
+        });
+        std::fs::write(
+            scans_dir.join("yt-demo.json"),
+            serde_json::to_vec(&scan_json).expect("json"),
+        )
+        .expect("write scan");
+
+        // Seed a measured inspire reference with a real JPEG strip image AND an unmeasured search hit.
+        let records_dir = dir.path().join("inspire").join("records");
+        let strip_dir = dir
+            .path()
+            .join("inspire")
+            .join("strips")
+            .join("yt-measured1234");
+        std::fs::create_dir_all(&records_dir).expect("records dir");
+        std::fs::create_dir_all(&strip_dir).expect("strip dir");
+        let strip_file = strip_dir.join("strip-0.jpg");
+        let strip_img = image::RgbaImage::from_pixel(240 * 6, 135, image::Rgba([200, 80, 40, 255]));
+        image::DynamicImage::ImageRgba8(strip_img)
+            .to_rgb8()
+            .save(&strip_file)
+            .expect("save strip jpg");
+        let ref_record = json!({
+            "id": "yt:measured1234",
+            "title": "Kinetic Type Ref",
+            "channel": "Design Studio",
+            "duration": 12.0,
+            "shots": 4,
+            "strips": [{ "at": 2.0, "file": strip_file.to_string_lossy(), "kinds": ["cut"] }]
+        });
+        std::fs::write(
+            records_dir.join("yt-measured1234.json"),
+            serde_json::to_vec(&ref_record).expect("ref json"),
+        )
+        .expect("write ref");
+
+        svc.agent_state()
+            .update(&pid, |state| {
+                state.extra.insert(
+                    "footage".into(),
+                    json!({ "candidates": [{ "id": "clip:yt-demo", "code": "F1", "title": "City Night Reel" }] }),
+                );
+                state.extra.insert(
+                    "references".into(),
+                    json!({
+                        "saved": ["yt:measured1234"],
+                        "keys": { "kinetic-ref": "yt:measured1234" },
+                        "takes": { "yt:measured1234": "snappy type hits" }
+                    }),
+                );
+                state.extra.insert(
+                    "refSearches".into(),
+                    json!([{ "n": 1, "query": "kinetic type promo", "kind": "videos", "ids": ["yt:unmeasured99"] }]),
+                );
+            })
+            .await
+            .expect("update state");
+
+        // 1. Footage search result via ref:"F1", ref:"F1.2", and layer:"F1".
+        let f1 = svc
+            .call(
+                ToolVerb::Look,
+                json!({ "project": pid, "mode": "source", "ref": "F1", "inline": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("source F1");
+        assert!(
+            f1.text.contains("F1 \"City Night Reel\" shot sheet"),
+            "{}",
+            f1.text
+        );
+        assert!(f1.data["path"].is_string());
+
+        let f1_shot2 = svc
+            .call(
+                ToolVerb::Look,
+                json!({ "project": pid, "mode": "source", "ref": "F1.2", "inline": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("source F1.2");
+        assert!(f1_shot2.text.contains("F1.2"), "{}", f1_shot2.text);
+        assert!(
+            f1_shot2.next.as_deref().is_some_and(|n| n.contains("[2]")),
+            "expected import call for shot 2, got {:?}",
+            f1_shot2.next
+        );
+
+        let f1_via_layer = svc
+            .call(
+                ToolVerb::Look,
+                json!({ "project": pid, "mode": "source", "layer": "F1", "inline": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("source layer F1");
+        assert!(
+            f1_via_layer
+                .text
+                .contains("F1 \"City Night Reel\" shot sheet"),
+            "{}",
+            f1_via_layer.text
+        );
+
+        // 2. Imported found clip resolved directly by shot code `F1.2`.
+        let png_path = dir.path().join("found-frame.png");
+        image::RgbaImage::from_pixel(160, 90, image::Rgba([10, 200, 120, 255]))
+            .save(&png_path)
+            .expect("save png");
+        let imp = crate::media_import::import_for_project(
+            &svc,
+            &png_path,
+            Some("found-shot.png"),
+            Some(pid.clone()),
+        )
+        .await
+        .expect("import png");
+        svc.media()
+            .update_record(&imp.record.id, |cur| {
+                let mut next = cur.clone();
+                next.extra.insert(
+                    "footage".into(),
+                    json!({ "candidate": "clip:yt-demo", "shot": 2 }),
+                );
+                Some(next)
+            })
+            .await
+            .expect("tag found clip");
+        let by_code = svc
+            .call(
+                ToolVerb::Look,
+                json!({ "project": pid, "mode": "source", "layer": "F1.2", "inline": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("source imported F1.2");
+        assert!(by_code.text.contains("found-shot.png"), "{}", by_code.text);
+
+        // 3. Measured inspire reference shown directly via `look {mode:"source", ref:"yt:..."}`
+        //    and via saved reference key `ref:"kinetic-ref"`.
+        let inspire_measured = svc
+            .call(
+                ToolVerb::Look,
+                json!({ "project": pid, "mode": "source", "ref": "yt:measured1234", "inline": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("source measured inspire");
+        assert_eq!(inspire_measured.data["mode"], json!("source"));
+        assert_eq!(inspire_measured.data["sourceKind"], json!("inspire"));
+        assert!(inspire_measured.data["path"].is_string());
+
+        let inspire_by_key = svc
+            .call(
+                ToolVerb::Look,
+                json!({ "project": pid, "mode": "source", "ref": "kinetic-ref", "inline": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("source inspire key");
+        assert_eq!(inspire_by_key.data["sourceKind"], json!("inspire"));
+        assert!(
+            inspire_by_key.text.contains("yt:measured1234"),
+            "{}",
+            inspire_by_key.text
+        );
+
+        // 4. Unmeasured inspire search result returns metadata + measure call instead of erroring.
+        let inspire_unmeasured = svc
+            .call(
+                ToolVerb::Look,
+                json!({ "project": pid, "mode": "source", "ref": "yt:unmeasured99", "inline": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("source unmeasured inspire");
+        assert_eq!(inspire_unmeasured.data["sourceKind"], json!("inspire"));
+        assert!(
+            inspire_unmeasured.text.contains("yt:unmeasured99")
+                && inspire_unmeasured
+                    .text
+                    .contains("no frame strips measured yet"),
+            "{}",
+            inspire_unmeasured.text
+        );
+        assert!(
+            inspire_unmeasured
+                .next
+                .as_deref()
+                .is_some_and(|n| n.contains("yt:unmeasured99"))
+        );
+    }
 }

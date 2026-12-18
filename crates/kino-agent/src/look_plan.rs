@@ -23,6 +23,96 @@ pub(crate) fn sec(time: f64) -> f64 {
     (time * 100.0).round() / 100.0
 }
 
+fn round3(time: f64) -> f64 {
+    (time * 1000.0).round() / 1000.0
+}
+
+/// Tiles shared out among a scene's shots by length (`engine/sceneShots.js` EVEN_TILES).
+pub(crate) const SHOT_EVEN_TILES: usize = 12;
+/// Most tiles one cut-aware sheet shows (`engine/sceneShots.js` MOST_TILES).
+pub(crate) const SHOT_MOST_TILES: usize = 24;
+
+/// One tile of a cut-aware `look sheet`: its 1-based shot number in the whole scene, its clipped
+/// `[start, end]` span, and the sample time in seconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ShotTile {
+    pub n: usize,
+    pub start: f64,
+    pub end: f64,
+    pub time: f64,
+}
+
+/// The tiles a cut-aware `look sheet` draws for `shots` over `[from, to]`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ShotPlan {
+    pub tiles: Vec<ShotTile>,
+    /// How many shots overlap `[from, to]`.
+    pub total: usize,
+    /// How many of those shots fit within `limit` tiles.
+    pub shown: usize,
+}
+
+/// Distributes sheet tiles across `shots` overlapping `[from, to]` (`engine/sceneShots.js`
+/// `shotTiles`): every shot gets at least one tile, longer shots get proportional tiles as
+/// `SHOT_EVEN_TILES` even frames would give them, capped at `limit` tiles total.
+pub(crate) fn shot_tiles(shots: &[(f64, f64)], from: f64, to: f64, limit: usize) -> ShotPlan {
+    let mut parts: Vec<(usize, f64, f64)> = Vec::new();
+    for (index, &(start, end)) in shots.iter().enumerate() {
+        if !(end > from && start < to) {
+            continue;
+        }
+        parts.push((index + 1, start.max(from), end.min(to)));
+    }
+    let total = parts.len();
+    let shown_parts = &parts[..total.min(limit)];
+    let shown = shown_parts.len();
+    let length: f64 = shown_parts.iter().map(|(_, s, e)| e - s).sum();
+    if shown == 0 || length <= 0.0 {
+        return ShotPlan {
+            tiles: Vec::new(),
+            total,
+            shown: 0,
+        };
+    }
+    let mut counts: Vec<usize> = shown_parts
+        .iter()
+        .map(|(_, s, e)| {
+            (((e - s) / length * SHOT_EVEN_TILES as f64 + 0.5).floor() as usize).max(1)
+        })
+        .collect();
+    let total_tiles: usize = counts.iter().sum();
+    if total_tiles > limit {
+        for _ in 0..(total_tiles - limit) {
+            let Some((most, &val)) = counts.iter().enumerate().max_by_key(|&(_, c)| c) else {
+                break;
+            };
+            if val <= 1 {
+                break;
+            }
+            counts[most] -= 1;
+        }
+    }
+    let mut tiles = Vec::with_capacity(counts.iter().sum());
+    for (&(n, start, end), &count) in shown_parts.iter().zip(&counts) {
+        let s = round3(start);
+        let e = round3(end);
+        for at in 0..count {
+            let time = sec(start + ((at as f64 + 0.5) * (end - start)) / count as f64);
+            tiles.push(ShotTile {
+                n,
+                start: s,
+                end: e,
+                time,
+            });
+        }
+    }
+    ShotPlan {
+        tiles,
+        total,
+        shown,
+    }
+}
+
 /// A part of a scene, in scene units.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Crop {
@@ -276,5 +366,44 @@ mod tests {
         let drawn: Vec<f64> = picks.iter().map(|(_, time)| *time).collect();
         assert_eq!((drawn, left.len()), (vec![0.75, 1.25, 2.55], 0));
         assert_eq!(span_picks(&spans, 1).1, [spans[1]]);
+    }
+
+    #[test]
+    fn shot_tiles_give_every_shot_a_tile_and_share_the_rest_by_length() {
+        let shots = vec![(0.0, 0.2), (0.2, 0.5), (0.5, 4.0)];
+        let plan = shot_tiles(&shots, 0.0, 4.0, SHOT_MOST_TILES);
+        assert_eq!((plan.total, plan.shown), (3, 3));
+        // Short shots each get 1 tile at their middle; the 3.5 s shot gets 11 tiles.
+        let shot1: Vec<f64> = plan
+            .tiles
+            .iter()
+            .filter(|t| t.n == 1)
+            .map(|t| t.time)
+            .collect();
+        let shot2: Vec<f64> = plan
+            .tiles
+            .iter()
+            .filter(|t| t.n == 2)
+            .map(|t| t.time)
+            .collect();
+        let shot3: Vec<f64> = plan
+            .tiles
+            .iter()
+            .filter(|t| t.n == 3)
+            .map(|t| t.time)
+            .collect();
+        assert_eq!(shot1, [0.1]);
+        assert_eq!(shot2, [0.35]);
+        assert_eq!(shot3.len(), 11);
+        assert_eq!(shot3[0], 0.66);
+        assert_eq!(*shot3.last().expect("last"), 3.84);
+        // Stretch keeps original 1-based shot numbers and respects limit.
+        let many: Vec<(f64, f64)> = (0..30).map(|i| (i as f64, (i + 1) as f64)).collect();
+        let capped = shot_tiles(&many, 2.0, 30.0, SHOT_MOST_TILES);
+        assert_eq!(
+            (capped.total, capped.shown, capped.tiles.len()),
+            (28, 24, 24)
+        );
+        assert_eq!(capped.tiles[0].n, 3);
     }
 }

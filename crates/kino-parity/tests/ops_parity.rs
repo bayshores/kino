@@ -1,18 +1,15 @@
-//! Differential parity tests comparing Node JS `engine/operations.js` and
-//! `engine/documentMerge.js` against the Rust `kino-ops` crate.
+//! Frozen-fixture parity tests for `kino-ops` (`apply_operations` and `merge_documents`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use kino_ops::{ENGINE_OPERATION_TYPES, OperationContext, apply_operations, merge_documents};
-use kino_parity::{
-    assert_json_approx_eq, eval_node_json, eval_node_json_with_stdin, js_reference_root,
-};
+use kino_parity::{assert_json_approx_eq, read_fixture_json, repo_root};
 use kino_schema::{Document, parse_document_value};
 use kino_text::{FontRegistrationMetadata, FontRegistry, FontStyle};
 use serde_json::{Value, json};
 
 fn inter_registry() -> FontRegistry {
-    let fonts_dir = js_reference_root().join("assets").join("fonts");
+    let fonts_dir = repo_root().join("assets").join("fonts");
     let mut reg = FontRegistry::new();
     for (file, weight) in [
         ("Inter-400.ttf", 400.0),
@@ -143,27 +140,9 @@ fn canonicalize_doc_ids(val: &mut Value) {
     collect_and_replace(val, &mut map, &known_fixed);
 }
 
-fn run_ops_both(doc_json: Value, ops: Vec<Value>) -> (Value, Value) {
-    let payload = json!({
-        "doc": doc_json,
-        "ops": ops,
-    });
-
-    let script = r#"
-import fs from "node:fs";
-import { loadBundledFonts } from "./backend/fonts.mjs";
-import { parseDocument } from "./engine/model.js";
-import { applyOperations } from "./engine/operations.js";
-
-const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const fonts = await loadBundledFonts();
-const doc = parseDocument(JSON.stringify(input.doc));
-const result = applyOperations(doc, input.ops, { fonts });
-console.log(JSON.stringify(result));
-"#;
-
-    let node_doc =
-        eval_node_json_with_stdin(script, &payload).expect("Node applyOperations should succeed");
+fn run_ops_against_fixture(fixture_key: &str, doc_json: Value, ops: Vec<Value>) -> (Value, Value) {
+    let fixture = read_fixture_json("ops_parity.json");
+    let expected_doc = fixture[fixture_key].clone();
 
     let fonts = inter_registry();
     let rust_doc: Document = parse_document_value(doc_json).expect("Rust parse_document_value");
@@ -174,7 +153,7 @@ console.log(JSON.stringify(result));
     let rust_res = apply_operations(&rust_doc, &ops, &ctx).expect("Rust apply_operations");
     let rust_val = serde_json::to_value(&rust_res.document).expect("serialize Rust doc");
 
-    (node_doc, rust_val)
+    (expected_doc, rust_val)
 }
 
 fn base_doc() -> Value {
@@ -231,17 +210,14 @@ fn base_doc() -> Value {
 
 #[test]
 fn ops_catalog_all_55_types_parity() {
-    let script = r#"
-import { ENGINE_OPERATION_TYPES } from "./engine/operations.js";
-console.log(JSON.stringify(Array.from(ENGINE_OPERATION_TYPES).sort()));
-"#;
-    let node_ops = eval_node_json(script).expect("Node ENGINE_OPERATION_TYPES");
+    let fixture = read_fixture_json("ops_parity.json");
+    let expected_ops = &fixture["catalog"];
     let mut rust_ops: Vec<&str> = ENGINE_OPERATION_TYPES.to_vec();
     rust_ops.sort_unstable();
     let rust_val = json!(rust_ops);
 
     assert_eq!(rust_ops.len(), 55, "expected 55 engine operation types");
-    assert_json_approx_eq(&node_ops, &rust_val, 0.0, "ENGINE_OPERATION_TYPES")
+    assert_json_approx_eq(expected_ops, &rust_val, 0.0, "ENGINE_OPERATION_TYPES")
         .expect("ENGINE_OPERATION_TYPES catalog parity");
 }
 
@@ -341,7 +317,8 @@ fn ops_layers_animations_style_and_shape_parity() {
         }),
     ];
 
-    let (mut node_doc, mut rust_doc) = run_ops_both(base_doc(), ops);
+    let (mut node_doc, mut rust_doc) =
+        run_ops_against_fixture("layers_anims_shape", base_doc(), ops);
     canonicalize_doc_ids(&mut node_doc);
     canonicalize_doc_ids(&mut rust_doc);
 
@@ -403,7 +380,8 @@ fn ops_grouping_masking_order_and_align_parity() {
         }),
     ];
 
-    let (mut node_doc, mut rust_doc) = run_ops_both(base_doc(), ops);
+    let (mut node_doc, mut rust_doc) =
+        run_ops_against_fixture("grouping_masking_align", base_doc(), ops);
     canonicalize_doc_ids(&mut node_doc);
     canonicalize_doc_ids(&mut rust_doc);
 
@@ -449,7 +427,8 @@ fn ops_components_duplicate_and_bulk_create_parity() {
         }),
     ];
 
-    let (mut node_doc, mut rust_doc) = run_ops_both(base_doc(), ops);
+    let (mut node_doc, mut rust_doc) =
+        run_ops_against_fixture("components_dup_bulk", base_doc(), ops);
     canonicalize_doc_ids(&mut node_doc);
     canonicalize_doc_ids(&mut rust_doc);
 
@@ -553,7 +532,7 @@ fn ops_audio_and_captions_parity() {
         }),
     ];
 
-    let (mut node_doc, mut rust_doc) = run_ops_both(doc_json, ops);
+    let (mut node_doc, mut rust_doc) = run_ops_against_fixture("audio_and_captions", doc_json, ops);
     canonicalize_doc_ids(&mut node_doc);
     canonicalize_doc_ids(&mut rust_doc);
 
@@ -604,27 +583,8 @@ fn ops_merge_documents_3way_parity() {
             "height": 80
         }));
 
-    let payload = json!({
-        "base": base,
-        "ours": ours,
-        "theirs": theirs,
-    });
-
-    let script = r#"
-import fs from "node:fs";
-import { parseDocument } from "./engine/model.js";
-import { mergeDocuments } from "./engine/documentMerge.js";
-
-const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const base = parseDocument(JSON.stringify(input.base));
-const ours = parseDocument(JSON.stringify(input.ours));
-const theirs = parseDocument(JSON.stringify(input.theirs));
-const res = mergeDocuments(base, ours, theirs);
-console.log(JSON.stringify(res));
-"#;
-
-    let node_res =
-        eval_node_json_with_stdin(script, &payload).expect("Node mergeDocuments should succeed");
+    let fixture = read_fixture_json("ops_parity.json");
+    let expected_res = &fixture["merge_3way"];
 
     let base_doc: Document = parse_document_value(base).expect("parse base");
     let ours_doc: Document = parse_document_value(ours).expect("parse ours");
@@ -637,6 +597,6 @@ console.log(JSON.stringify(res));
         "conflicts": rust_res.conflicts,
     });
 
-    assert_json_approx_eq(&node_res, &rust_val, 1e-6, "mergeDocuments")
-        .expect("documentMerge.js vs kino_ops::merge_documents parity");
+    assert_json_approx_eq(expected_res, &rust_val, 1e-6, "mergeDocuments")
+        .expect("merge_documents parity against frozen fixture");
 }

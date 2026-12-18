@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use kino_audio::AudioPeaksSidecar;
 use kino_audio_plan::beats::SongSection;
-use kino_quality::{AudioLevelsData, AudioLoudnessData, SongChange, SpeechEntry};
+use kino_audio_plan::common::is_music_layer;
+use kino_quality::{AudioLevelsData, AudioLoudnessData, SongBandHits, SongChange, SpeechEntry};
 use kino_schema::{Document, LayerType, Scene};
 use serde_json::Value;
 
@@ -50,7 +51,7 @@ pub(crate) fn scene_speech(
             let transcript = if music {
                 None
             } else {
-                crate::transcripts::saved(&file, doc, brief, &layer.src, false)
+                crate::transcripts::saved(&file, doc, brief, &layer.src, true)
             };
             // Through every layer that plays the song's file, so a song cut into pieces has the
             // change it plays.
@@ -111,6 +112,230 @@ pub(crate) fn stamp(speech: &BTreeMap<String, Vec<SpeechEntry>>, hasher: &mut im
                 .hash(hasher);
         }
     }
+}
+
+/// Saved band-onset hits (`<file>.bands`) for each music layer of each scene, by scene id and
+/// layer id (the original's `songBands`). Strictly read-only from the bounded `FileFacts` cache.
+pub(crate) fn scene_song_bands(
+    svc: &AgentService,
+    scenes: &[&Scene],
+    speech: &BTreeMap<String, Vec<SpeechEntry>>,
+) -> BTreeMap<String, BTreeMap<String, SongBandHits>> {
+    let mut files: HashMap<String, Arc<FileFacts>> = HashMap::new();
+    let mut out = BTreeMap::new();
+    for scene in scenes {
+        let entries = speech.get(&scene.id);
+        let mut by_layer = BTreeMap::new();
+        for layer in &scene.layers {
+            if layer.layer_type != LayerType::Audio || layer.src.is_empty() {
+                continue;
+            }
+            let Some(file) = crate::audio_measure::library_file(svc, layer) else {
+                continue;
+            };
+            let facts = files
+                .entry(layer.src.clone())
+                .or_insert_with(|| FileFacts::of(&file));
+            let entry = entries.and_then(|list| list.iter().find(|e| e.layer_id == layer.id));
+            let is_music = entry
+                .map(|e| e.music)
+                .unwrap_or_else(|| music_name(&layer.name) || facts.music);
+            let has_words = entry
+                .and_then(|e| e.transcript.as_ref())
+                .is_some_and(|t| !t.words.is_empty());
+            if !is_music_layer(layer, scene, Some(is_music), has_words) {
+                continue;
+            }
+            if let Some(bands) = &facts.bands {
+                by_layer.insert(layer.id.clone(), bands.clone());
+            }
+        }
+        if !by_layer.is_empty() {
+            out.insert(scene.id.clone(), by_layer);
+        }
+    }
+    out
+}
+
+/// A stamp of what each music layer's band hits hold, so a `.bands` sidecar saved later changes
+/// the check's key.
+pub(crate) fn stamp_bands(
+    song_bands: &BTreeMap<String, BTreeMap<String, SongBandHits>>,
+    hasher: &mut impl Hasher,
+) {
+    for (scene, layers) in song_bands {
+        scene.hash(hasher);
+        for (layer_id, bands) in layers {
+            layer_id.hash(hasher);
+            bands.rate.to_bits().hash(hasher);
+            (
+                bands.low.len(),
+                bands.mid.len(),
+                bands.high.len(),
+                bands.hits.len(),
+            )
+                .hash(hasher);
+        }
+    }
+}
+
+/// A full listening check measures missing `<file>.bands` sidecars for music layers (one decode a
+/// file, kept beside the file so every later check reads it without decoding). A file that could
+/// not be measured waits 10 minutes before another try.
+pub(crate) async fn measure_scene_bands(
+    svc: &AgentService,
+    scenes: &[&Scene],
+    speech: &BTreeMap<String, Vec<SpeechEntry>>,
+) {
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    for scene in scenes {
+        let entries = speech.get(&scene.id);
+        for layer in &scene.layers {
+            if layer.layer_type != LayerType::Audio || layer.src.is_empty() || !heard(layer) {
+                continue;
+            }
+            let Some(file) = crate::audio_measure::library_file(svc, layer) else {
+                continue;
+            };
+            if files.contains(&file) {
+                continue;
+            }
+            let entry = entries.and_then(|list| list.iter().find(|e| e.layer_id == layer.id));
+            let is_music = entry.map(|e| e.music).unwrap_or_else(|| {
+                music_name(&layer.name) || crate::timeline_ops::music_beats(&file).is_some()
+            });
+            let has_words = entry
+                .and_then(|e| e.transcript.as_ref())
+                .is_some_and(|t| !t.words.is_empty());
+            if !is_music_layer(layer, scene, Some(is_music), has_words) {
+                continue;
+            }
+            if kept_bands(&file).is_none() && !failed_bands_lately(&file) {
+                files.push(file);
+            }
+        }
+    }
+    if files.is_empty() {
+        return;
+    }
+    let _ = tokio::task::spawn_blocking(move || {
+        for file in files {
+            if measure_bands_file(&file).is_err() {
+                note_failed_bands(file);
+            }
+        }
+    })
+    .await;
+}
+
+/// Files whose band hits could not be measured and when: at most 512, oldest out.
+static FAILED_BANDS: Mutex<Vec<(std::path::PathBuf, Instant)>> = Mutex::new(Vec::new());
+
+fn failed_bands_lately(file: &Path) -> bool {
+    FAILED_BANDS.lock().is_ok_and(|failed| {
+        failed
+            .iter()
+            .any(|(path, at)| path == file && at.elapsed() < FAILED_RETRY)
+    })
+}
+
+fn note_failed_bands(file: std::path::PathBuf) {
+    if let Ok(mut failed) = FAILED_BANDS.lock() {
+        failed.retain(|(path, _)| *path != file);
+        if failed.len() >= 512 {
+            failed.remove(0);
+        }
+        failed.push((file, Instant::now()));
+    }
+}
+
+fn file_stamp_string(file: &Path) -> Option<String> {
+    let meta = std::fs::metadata(file).ok()?;
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|dur| dur.as_millis() as u64)
+        .unwrap_or(0);
+    Some(format!("{}:{mtime_ms}", meta.len()))
+}
+
+fn stamp_matches(file: &Path, saved_stamp: &str) -> bool {
+    let Ok(meta) = std::fs::metadata(file) else {
+        return false;
+    };
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|dur| dur.as_millis() as u64)
+        .unwrap_or(0);
+    saved_stamp
+        .split_once(':')
+        .and_then(|(sz, ms)| Some((sz.parse::<u64>().ok()?, ms.parse::<u64>().ok()?)))
+        .is_some_and(|(sz, ms)| sz == meta.len() && ms.abs_diff(mtime_ms) <= 2)
+}
+
+/// Read a saved `<file>.bands` sidecar (version 3), returning `None` if missing, old, or stale.
+pub(crate) fn kept_bands(file: &Path) -> Option<SongBandHits> {
+    let path = crate::audio_measure::sidecar(file, ".bands");
+    let bytes = std::fs::read(&path).ok()?;
+    let raw: Value = serde_json::from_slice(&bytes).ok()?;
+    if raw.get("version").and_then(Value::as_u64)
+        != Some(u64::from(kino_audio::AUDIO_LEVELS_VERSION))
+    {
+        return None;
+    }
+    if let Some(saved_stamp) = raw.get("stamp").and_then(Value::as_str)
+        && !stamp_matches(file, saved_stamp)
+    {
+        return None;
+    }
+    let rate = raw
+        .get("rate")
+        .and_then(Value::as_f64)
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .unwrap_or(kino_audio::LEVELS_PER_SECOND as f64);
+    let hits = raw.get("hits")?.as_object()?;
+    let read_vec = |key: &str| -> Vec<f64> {
+        hits.get(key)
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .map(|v| v.as_f64().filter(|n| n.is_finite()).unwrap_or(0.0))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let low = read_vec("low");
+    let mid = read_vec("mid");
+    let high = read_vec("high");
+    if low.is_empty() && mid.is_empty() && high.is_empty() {
+        return None;
+    }
+    Some(SongBandHits {
+        hits: Vec::new(),
+        rate,
+        low,
+        mid,
+        high,
+    })
+}
+
+fn measure_bands_file(file: &Path) -> Result<(), String> {
+    const BANDS_SAMPLE_RATE: u32 = 22_050;
+    let samples = crate::audio_measure::decode_mono_at(file, BANDS_SAMPLE_RATE)?;
+    let bands = kino_audio::extract_audio_bands_mono(
+        &samples,
+        BANDS_SAMPLE_RATE,
+        kino_audio::LEVELS_PER_SECOND,
+    );
+    let mut value = serde_json::to_value(&bands).map_err(|e| e.to_string())?;
+    if let (Some(map), Some(stamp)) = (value.as_object_mut(), file_stamp_string(file)) {
+        map.insert("stamp".to_string(), Value::String(stamp));
+    }
+    crate::audio_measure::keep(file, ".bands", &value);
+    Ok(())
 }
 
 /// A full check measures the loudness curve (`<file>.lufs`) of each heard file of the checked
@@ -193,10 +418,12 @@ struct FileFacts {
     levels: Option<AudioLevelsData>,
     /// The saved song shape's sections (`<file>.song`, never a new measure).
     sections: Option<Vec<SongSection>>,
+    /// The saved multi-band onset hits (`<file>.bands`, never a new measure).
+    bands: Option<SongBandHits>,
 }
 
 /// The sidecars a file's facts are read from: a change to any (or to the file) reads them again.
-const SIDECARS: [&str; 5] = [".peaks", ".lufs", ".song", ".beats", ".json"];
+const SIDECARS: [&str; 6] = [".peaks", ".lufs", ".song", ".beats", ".bands", ".json"];
 /// Files whose facts are kept between calls; past it the oldest goes.
 const FACTS_KEPT: usize = 128;
 
@@ -259,6 +486,7 @@ impl FileFacts {
                 .and_then(|curve| levels_of(&curve)),
             sections: crate::timeline_ops::saved_song_shape(file)
                 .and_then(|shape| serde_json::from_value(shape["sections"].clone()).ok()),
+            bands: kept_bands(file),
         }
     }
 }

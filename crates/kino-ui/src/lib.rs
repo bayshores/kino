@@ -1,7 +1,7 @@
 //! Consolidated native GPUI desktop UI for kino (`crates/kino-ui`).
 //!
-//! Architecture: 1 Morphing Stage ("Your video") + 1 Slim 3-View Drawer + 3 Secondary Screens
-//! (`Projects`, `Studio`, `Settings`) + Lightweight Utility Overlays + `KinoWorkspaceView`.
+//! Architecture: 1 Morphing Stage ("Your video") + 1 Slim 3-View Drawer + 2 Secondary Screens
+//! (`Projects`, `Settings`) + Lightweight Utility Overlays + `KinoWorkspaceView`.
 
 pub mod components;
 pub mod decision;
@@ -25,7 +25,6 @@ pub mod stage_sound;
 pub mod state;
 pub mod statusbar;
 pub mod storyboard;
-pub mod studio;
 pub mod theme;
 pub mod timeline;
 pub mod tool_browser;
@@ -91,22 +90,21 @@ pub use stage::{
 pub use state::{
     AboutKino, ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckForUpdates,
     CheckSeverity, CloseOverlay, CloseWindow, CopyText, CrewMember, CutText, DecisionKind,
-    DecisionOption, DecisionPayload, DockLayout, DrawerTab, GoProjects, GoSettings,
-    GoStudioReferences, GoYourVideo, HideApp, HideOtherApps, InspectedFrame, InstalledStagePack,
-    LayerKind, MaterialNeed, MediaItem, MinimizeWindow, NeedOption, NeedsItem, NewVideoPopover,
-    NoteRow, NoteStatus, NotesView, OpenLicenses, OpenPalette, OpenProjectPage, OpenReleaseNotes,
-    OpenTools, OverlayState, PasteText, PinnedStageNote, ProjectMeta, ProjectsFilter, QualityCheck,
-    ReactionKind, ReactionMark, RedoTurn, ReferencePayload, RenderRecord, STAGE_THEMES,
-    SceneSummary, SettingsSection, SettingsState, ShareLinkItem, ShowAllApps, StageBackgroundMode,
-    StageMode, StageMotionMode, StageThemeMeta, StartRender, StepBack, StepForward, StopCheckpoint,
-    StoppedEdit, StoryboardShot, StudioReferenceItem, TimelineLayer, ToggleDrawer,
-    ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
-    ToolCallItem, UiSnapshot, UndoTurn, ViewerComment, VoiceState, WorkStep, ZoomWindow,
-    format_agent_label, format_short_time, format_timecode, stage_theme_by_id,
+    DecisionOption, DecisionPayload, DockLayout, DrawerTab, GoProjects, GoSettings, GoYourVideo,
+    HideApp, HideOtherApps, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed, MediaItem,
+    MinimizeWindow, NeedOption, NeedsItem, NewVideoPopover, NoteRow, NoteStatus, NotesView,
+    OpenLicenses, OpenPalette, OpenProjectPage, OpenReleaseNotes, OpenTools, OverlayState,
+    PasteText, PinnedStageNote, ProjectMeta, ProjectsFilter, QualityCheck, ReactionKind,
+    ReactionMark, RedoTurn, ReferencePayload, RenderRecord, STAGE_THEMES, SceneSummary,
+    SettingsSection, SettingsState, ShareLinkItem, ShowAllApps, StageBackgroundMode, StageMode,
+    StageMotionMode, StageThemeMeta, StartRender, StepBack, StepForward, StopCheckpoint,
+    StoppedEdit, StoryboardShot, TimelineLayer, ToggleDrawer, ToggleFollowAgent, ToggleFullScreen,
+    TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, ToolCallItem, UiSnapshot, UndoTurn,
+    ViewerComment, VoiceState, WorkStep, ZoomWindow, format_agent_label, format_short_time,
+    format_timecode, stage_theme_by_id,
 };
 pub use statusbar::render_status_toast;
 pub use storyboard::{render_storyboard, render_storyboard_with_draft};
-pub use studio::{StudioEvent, render_studio, render_studio_with, render_studio_with_focus};
 pub use theme::{
     Breakpoint, BundledFonts, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, FONT_UI_SANS, Geometry,
     KinoTheme, ThemeMode, ThemePreference, hex, hexa, register_bundled_fonts,

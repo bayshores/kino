@@ -1,0 +1,19 @@
+{
+  "folderId": "4e8c4347-cc8b-4453-9547-33f35ee781e8",
+  "projectId": "node-proj-1",
+  "revision": 2,
+  "commentId": "9b5c3471-a300-4e0c-a98f-0c8b78b48e78",
+  "easingId": "402c4e1b-7caf-47d9-a3c5-399e7553099e",
+  "textEffectId": "64782f36-35d2-4344-b4af-42c890fb8a60",
+  "mediaId": "11111111-1111-4111-8111-111111111111.png",
+  "legacyOpRequest": {
+    "id": "node-req-001",
+    "scope": "owner",
+    "fingerprint": "41c826fe4ccb55271d4556987cf795163e82ee733efff317e737506ca86c4428"
+  },
+  "rustReq42Expected": {
+    "id": "rust-req-42",
+    "scope": "owner",
+    "fingerprint": "18db0885097b3cf63bf42e615a92d7cf19e6a8038a31fd93775601e9bac17b02"
+  }
+}

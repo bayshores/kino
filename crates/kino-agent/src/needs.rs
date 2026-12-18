@@ -366,19 +366,66 @@ pub(crate) fn needs_checked(state: &AgentState) -> bool {
         .is_some_and(|needs| !needs["checked"].is_null())
 }
 
-/// A scene shows footage: a visible video layer with a file.
+/// A scene shows footage: a visible, enabled video layer with a file.
 pub(crate) fn has_footage(scene: &kino_schema::Scene) -> bool {
     scene.layers.iter().any(|layer| {
-        layer.visible && !layer.src.is_empty() && layer.layer_type == kino_schema::LayerType::Video
+        layer.visible
+            && kino_audio_plan::common::layer_enabled(layer)
+            && !layer.src.is_empty()
+            && layer.layer_type == kino_schema::LayerType::Video
     })
+}
+
+/// Minimum saved transcript words on a non-music audio layer to count as speech
+/// (`service-viewer-critique.mjs hasFootageOrSpeech`).
+const SPEECH_MIN_WORDS: usize = 3;
+
+/// A scene has a spoken voice track (without needing video footage): an enabled non-music audio
+/// layer whose saved transcript has at least 3 words. Strictly read-only, never transcribes.
+pub(crate) fn has_speech(
+    svc: &crate::AgentService,
+    doc: &kino_schema::Document,
+    brief: Option<&Value>,
+    scene: &kino_schema::Scene,
+) -> bool {
+    for layer in &scene.layers {
+        if layer.layer_type != kino_schema::LayerType::Audio
+            || layer.src.is_empty()
+            || !kino_audio_plan::common::layer_enabled(layer)
+        {
+            continue;
+        }
+        let Some(file) = crate::audio_measure::library_file(svc, layer) else {
+            continue;
+        };
+        if crate::timeline_ops::music_beats(&file).is_some() {
+            continue;
+        }
+        if let Some(transcript) = crate::transcripts::saved(&file, doc, brief, &layer.src, true)
+            && transcript.words.len() >= SPEECH_MIN_WORDS
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when `scene` has footage or a spoken audio track (`hasFootageOrSpeech`). Short-circuits on
+/// footage so no sidecars are read when footage is already present.
+pub(crate) fn has_footage_or_speech(
+    svc: &crate::AgentService,
+    doc: &kino_schema::Document,
+    brief: Option<&Value>,
+    scene: &kino_schema::Scene,
+) -> bool {
+    has_footage(scene) || has_speech(svc, doc, brief, scene)
 }
 
 /// The final render's needs gate, as the original's refuseWithoutNeeds: a need unanswered, a
 /// "have" not sent or a picked option not made refuses `needs_open`; a brief-led video of 15 s
-/// or more with footage whose material was never checked refuses `needs_unchecked`. The
-/// person's own calls, stills, cut-short renders and a `needs` waiver go ahead. Speech without
-/// footage is not counted, as at the viewer gate: the app keeps no transcripts to tell a voice
-/// from music.
+/// or more with footage or speech whose material was never checked refuses `needs_unchecked`. The
+/// person's own calls, stills, cut-short renders and a `needs` waiver go ahead. `has_speech` is
+/// evaluated lazily only when the scene has no footage.
 pub(crate) fn needs_gate(
     state: &AgentState,
     caller: &crate::CallerContext,
@@ -386,6 +433,7 @@ pub(crate) fn needs_gate(
     scene: &kino_schema::Scene,
     still: bool,
     duration: Option<f64>,
+    has_speech: impl FnOnce() -> bool,
 ) -> Option<crate::ToolResponse> {
     if caller.channel == "desktop" || caller.approved.is_some() || still {
         return None;
@@ -423,7 +471,7 @@ pub(crate) fn needs_gate(
     if needs_checked(state)
         || !crate::viewer::has_brief(state)
         || scene.duration < NEEDS_UNCHECKED_UNDER
-        || !has_footage(scene)
+        || !(has_footage(scene) || has_speech())
     {
         return None;
     }
@@ -529,12 +577,12 @@ pub(crate) fn needs_call(treatments: Option<&Value>, subject: bool) -> Value {
 }
 
 /// The check-material step of a briefed video (the original's "check material: notes needs"): the
-/// video has footage in a shown scene, its material was never checked and no `needs` waiver skips
-/// it. Speech without footage is not counted (the app keeps no transcripts), and the step that
-/// asks for a software video's real screen is not ported.
+/// video has footage or speech in a shown scene, its material was never checked and no `needs`
+/// waiver skips it. The step that asks for a software video's real screen is not ported.
 pub(crate) fn material_step(
     state: &AgentState,
     doc: &kino_schema::Document,
+    has_speech: impl Fn(&kino_schema::Scene) -> bool,
 ) -> Option<(String, Value)> {
     let waived = doc
         .check_waivers
@@ -548,13 +596,14 @@ pub(crate) fn material_step(
     if waived || checked {
         return None;
     }
-    let footage = doc.scenes.iter().filter(|s| !s.is_component).any(|scene| {
+    let storied = doc.scenes.iter().filter(|s| !s.is_component).any(|scene| {
         scene
             .layers
             .iter()
             .any(|layer| layer.layer_type == kino_schema::LayerType::Video)
+            || has_speech(scene)
     });
-    if !footage {
+    if !storied {
         return None;
     }
     let subject = crate::order::is_subject_edit(state, doc);

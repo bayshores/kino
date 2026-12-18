@@ -45,17 +45,19 @@ Mac app under `Contents/Resources/licenses/` and `Contents/Resources/fonts/`.
 ## Web-Sandbox Script Libraries and Ported Code
 
 - **Three.js (`three`)** (MIT): 3D WebGL scene library loaded inside the isolated
-  `kino-script-host` sandbox (`dist/script-libraries/`).
+  `kino-script-host` sandbox (fetched into `.local/script-libraries/` via
+  `scripts/fetch-script-libraries.sh` and bundled into `Contents/Resources/script-libraries/`).
 - **Rive Canvas (`@rive-app/canvas-advanced-single`)** (MIT): `.riv` vector animation runtime
   loaded inside the isolated `kino-script-host` sandbox; full license in
-  [backend/licenses/rive-wasm-LICENSE.txt](backend/licenses/rive-wasm-LICENSE.txt).
+  [assets/licenses/rive-wasm-LICENSE.txt](assets/licenses/rive-wasm-LICENSE.txt).
 - **ArtCraft Team (FilmCraft, EffectCraft, SoundCraft)** (MIT OR Apache-2.0,
   https://github.com/storytold): ported motion, audio, and color algorithms. Full MIT notice in
-  [backend/licenses/artcraft-LICENSE-MIT.txt](backend/licenses/artcraft-LICENSE-MIT.txt).
+  [assets/licenses/artcraft-LICENSE-MIT.txt](assets/licenses/artcraft-LICENSE-MIT.txt).
 - **perfect-freehand** (MIT, Copyright (c) 2021 Stephen Ruiz Ltd): variable-width stroke outline
-  algorithm (notice preserved in [engine/pen.js](engine/pen.js)).
-- **rough.js** (MIT, Copyright (c) 2019 Preet Shihn): hand-drawn hatch and sketch primitives
-  (notice preserved in [engine/hatch.js](engine/hatch.js)).
+  algorithm. Full MIT notice in
+  [assets/licenses/perfect-freehand-LICENSE-MIT.txt](assets/licenses/perfect-freehand-LICENSE-MIT.txt).
+- **rough.js** (MIT, Copyright (c) 2019 Preet Shihn): hand-drawn hatch and sketch primitives.
+  Full MIT notice in [assets/licenses/rough-js-LICENSE-MIT.txt](assets/licenses/rough-js-LICENSE-MIT.txt).
 
 ## Fonts
 
@@ -63,13 +65,13 @@ All bundled and built-in catalog fonts are licensed under the **SIL Open Font Li
 (OFL-1.1)**:
 
 - **Bricolage Grotesque** (SIL OFL-1.1): bundled UI display typeface; full license text in
-  `crates/kino-ui/fonts/BricolageGrotesque-OFL.txt` and `frontend/dashboard/fonts/BricolageGrotesque-OFL.txt`.
+  `crates/kino-ui/fonts/BricolageGrotesque-OFL.txt`.
 - **Plus Jakarta Sans** (SIL OFL-1.1, Copyright 2020 The Plus Jakarta Sans Project Authors): bundled
   display typeface of the native app; full license text in `crates/kino-ui/fonts/PlusJakartaSans-OFL.txt`.
 - **DM Mono** (SIL OFL-1.1): bundled UI monospace typeface; full license text in
-  `crates/kino-ui/fonts/DMMono-OFL.txt` and `frontend/dashboard/fonts/DMMono-OFL.txt`.
+  `crates/kino-ui/fonts/DMMono-OFL.txt`.
 - **JetBrains Mono** (SIL OFL-1.1): bundled UI code and timecode typeface; full license text in
-  `crates/kino-ui/fonts/JetBrainsMono-OFL.txt` and `frontend/dashboard/fonts/JetBrainsMono-OFL.txt`.
+  `crates/kino-ui/fonts/JetBrainsMono-OFL.txt`.
 - **Inter**, **Montserrat**, and **Noto Serif** (SIL OFL-1.1): bundled project fonts; full license
   texts in [assets/fonts/README.md](assets/fonts/README.md), `assets/fonts/OFL.txt`,
   `assets/fonts/Montserrat-OFL.txt`, and `assets/fonts/NotoSerif-OFL.txt`.

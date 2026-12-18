@@ -1013,7 +1013,10 @@ fn piece_settings_and_store_schemas() {
             "unlockedStages": ["angel-hour", "angel-hour", "late-night-cut"],
             "disabledStages": ["concrete"]
         },
-        "agents": { "models": { "codex": "gpt-a", "agy": "two words", "other": "x" } },
+        "agents": {
+            "models": { "codex": "gpt-a", "agy": "two words", "other": "x" },
+            "efforts": { "codex": "xhigh", "agy": "High!" }
+        },
         "unknownTopKey": 123
     }));
     // A model per agent app is kept; a bad id or an unknown app is dropped.
@@ -1024,6 +1027,9 @@ fn piece_settings_and_store_schemas() {
             .iter()
             .any(|d| d == "agents.models.agy: invalid model")
     );
+    // A level per agent app likewise.
+    assert_eq!(settings.agents.efforts.len(), 1);
+    assert_eq!(settings.agents.efforts["codex"], "xhigh");
     assert_eq!(settings.exports.fps, FrameRate::FPS_29_97);
     assert_eq!(settings.exports.format, ExportFormat::Mov);
     assert_eq!(settings.exports.resolution, "4k");
@@ -1042,7 +1048,7 @@ fn piece_settings_and_store_schemas() {
         settings.appearance.disabled_stages,
         vec!["concrete".to_string()]
     );
-    assert_eq!(dropped.len(), 3);
+    assert_eq!(dropped.len(), 4);
     assert_eq!(SettingsBounds::FRAMES_AT_ONCE.max, 8);
     assert_eq!(SettingsBounds::SCRIM_OPACITY.max, 70);
 
@@ -1120,40 +1126,28 @@ fn piece_settings_and_store_schemas() {
 
 #[test]
 fn parse_real_kino_golden_scenes_when_present() {
-    let repo_root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
-    let golden_path = repo_root.join("tests/golden/scenes.mjs");
-    if !golden_path.exists() {
-        return;
-    }
-    let output = std::process::Command::new("node")
-        .current_dir(repo_root)
-        .args([
-            "-e",
-            "import('./tests/golden/scenes.mjs').then(({scenes}) => { const docs = scenes.filter(s => s && s.document).map(s => ({ name: s.name, document: s.document })); process.stdout.write(JSON.stringify(docs)); })",
-        ])
-        .output();
-    let Ok(output) = output else {
-        return;
-    };
-    if !output.status.success() {
-        return;
-    }
+    let fixture_path = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/golden-scenes.json"
+    ));
+    let raw = std::fs::read(fixture_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", fixture_path.display()));
     let fixtures: Vec<Value> =
-        serde_json::from_slice(&output.stdout).expect("valid JSON from node");
+        serde_json::from_slice(&raw).expect("valid JSON in golden-scenes.json");
     assert!(
-        fixtures.len() >= 30,
-        "expected at least 30 real golden fixtures, got {}",
+        fixtures.len() >= 38,
+        "expected at least 38 frozen golden fixtures, got {}",
         fixtures.len()
     );
     for entry in fixtures {
         let name = entry["name"].as_str().unwrap_or("unknown");
         let doc_val = entry["document"].clone();
         let parsed = parse_document_value(doc_val)
-            .unwrap_or_else(|e| panic!("failed to parse real golden scene '{name}': {e}"));
+            .unwrap_or_else(|e| panic!("failed to parse frozen golden scene '{name}': {e}"));
         let serialized = serialize_document(&parsed)
-            .unwrap_or_else(|e| panic!("failed to serialize real golden scene '{name}': {e}"));
+            .unwrap_or_else(|e| panic!("failed to serialize frozen golden scene '{name}': {e}"));
         let reparsed = parse_document(&serialized)
-            .unwrap_or_else(|e| panic!("failed to re-parse real golden scene '{name}': {e}"));
+            .unwrap_or_else(|e| panic!("failed to re-parse frozen golden scene '{name}': {e}"));
         assert_eq!(
             parsed, reparsed,
             "round-trip mismatch on golden scene '{name}'"

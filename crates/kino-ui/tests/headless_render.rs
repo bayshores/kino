@@ -333,16 +333,6 @@ fn main() {
             800,
         ),
         (
-            "screen-studio",
-            {
-                let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Studio;
-                s
-            },
-            1280,
-            800,
-        ),
-        (
             "tool-browser",
             {
                 let mut s = AppState::demo_populated();
@@ -408,7 +398,7 @@ fn main() {
         ),
     ];
 
-    // 3. Extended coverage across all remaining Settings sections, Studio::References,
+    // 3. Extended coverage across all remaining Settings sections,
     //    Overlays, and Decision kinds (single alternating theme by default to stay fast;
     //    set KINO_FULL_MATRIX=1 to render every extended scenario in both Dark & Light).
     let full_matrix = std::env::var_os("KINO_FULL_MATRIX").is_some();

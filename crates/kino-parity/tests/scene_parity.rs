@@ -1,4 +1,4 @@
-//! The scene builder against the original in `engine/blocks`: every recipe, in several looks,
+//! Frozen-fixture parity tests for the scene builder: every recipe, in several looks,
 //! frames and seeds, must make the same layers, animations and promises, or refuse the same way.
 #![recursion_limit = "512"]
 use kino_blocks::BlocksError;
@@ -8,7 +8,7 @@ use kino_blocks::scene::recipes::recipe_of;
 use kino_blocks::scene::runner::{RunOptions, run, settings_from};
 use kino_blocks::scene::style::{Frame, style_with};
 use kino_blocks::scene::video_formats::{VIDEO_FORMATS, expand_video_format, video_formats_text};
-use kino_parity::{assert_json_approx_eq, eval_node_json, eval_node_json_with_stdin};
+use kino_parity::{assert_json_approx_eq, read_fixture_json_gz};
 use kino_text::FontRegistry;
 use serde_json::{Value, json};
 
@@ -137,40 +137,11 @@ fn plain(value: Value) -> Value {
     }
 }
 
-const RUN_RECIPES: &str = r#"
-import fs from "node:fs";
-import { loadBundledFonts } from "./backend/fonts.mjs";
-import { recipeOf } from "./engine/blocks/recipes/index.js";
-import { runRecipe, settingsFrom } from "./engine/blocks/recipe.js";
-import { styleFor } from "./engine/blocks/looks.js";
-const { asks, places, files } = JSON.parse(fs.readFileSync(0, "utf8"));
-const fonts = await loadBundledFonts();
-const made = [];
-for (const [look, width, height, seed, start, long] of places) {
-  const frame = { width, height };
-  const style = styleFor({ look, frame });
-  for (const [name, raw, beat] of asks) {
-    const end = long ? start + (beat ?? long) : null;
-    try {
-      // screen-detail's hold sits on its definition, where the original forgets to read it.
-      const found = recipeOf(name);
-      const definition = { ...found, build: (...given) => ({ hold: found.hold, ...found.build(...given) }) };
-      const settings = { ...settingsFrom(definition, raw), seed };
-      const result = runRecipe(definition, { id: "it", settings, style, frame, fonts, start, end, holdUntil: 9, media: (ref) => files[ref] });
-      made.push({ layers: result.layers, assertions: result.assertions, readyBy: result.readyBy, needs: result.needs, least: result.least, staying: result.staying, ends: result.ends });
-    } catch (error) {
-      made.push({ error: error.message });
-    }
-  }
-}
-console.log(JSON.stringify(made));
-"#;
-
 #[test]
 fn every_recipe_makes_what_the_original_makes() {
     let (asks, places, files) = (asks(), places(), files());
-    let input = json!({"asks": asks, "places": places, "files": files});
-    let expected = eval_node_json_with_stdin(RUN_RECIPES, &input).expect("the original runs");
+    let fixture = read_fixture_json_gz("scene_parity.json.gz");
+    let expected = &fixture["recipes"];
     let fonts = FontRegistry::with_bundled();
     let find = |name: &str| Ok(media_of(&files, name));
     let mut wrong = Vec::new();
@@ -278,25 +249,11 @@ fn compositions() -> Value {
     ])
 }
 
-const RUN_COMPOSE: &str = r#"
-import fs from "node:fs";
-import { loadBundledFonts } from "./backend/fonts.mjs";
-import { composeScene } from "./engine/blocks/compose.js";
-const { asks, files } = JSON.parse(fs.readFileSync(0, "utf8"));
-const fonts = await loadBundledFonts();
-console.log(JSON.stringify(asks.map(([input, env]) => {
-  try {
-    const { style, frame, ...made } = composeScene(input, { ...env, fonts, media: (ref) => files[ref], ownRoles: new Set(env.ownRoles) });
-    return made;
-  } catch ({ message, beat, least, needed }) { return { error: message, beat, least, needed }; }
-})));
-"#;
-
 #[test]
 fn compose_makes_the_scenes_the_original_makes() {
     let (asks, files) = (compositions(), files());
-    let input = json!({"asks": asks, "files": files});
-    let expected = eval_node_json_with_stdin(RUN_COMPOSE, &input).expect("the original runs");
+    let fixture = read_fixture_json_gz("scene_parity.json.gz");
+    let expected = &fixture["compose"];
     let fonts = FontRegistry::with_bundled();
     let find = |name: &str| Ok(media_of(&files, name));
     let texts = |value: &Value| -> std::collections::BTreeSet<String> {
@@ -363,28 +320,10 @@ fn compose_makes_the_scenes_the_original_makes() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-const RUN_FORMATS: &str = r#"
-import { VIDEO_FORMATS, expandVideoFormat, videoFormatsText } from "./engine/blocks/videoFormats.js";
-const run = (make) => { try { return make(); } catch (error) { return { error: error.message }; } };
-const texts = [undefined, ...Object.keys(VIDEO_FORMATS)].map((name) => videoFormatsText(name));
-const asks = [["no-such-format", {}, null]];
-for (const [name, format] of Object.entries(VIDEO_FORMATS)) {
-  const all = format.example;
-  const must = Object.fromEntries(Object.entries(all).filter(([key]) => key === "name" || format.slots[key].required));
-  for (const aspect of format.aspects) asks.push([name, all, aspect]);
-  asks.push([name, must, null], [name, all, "7:3"], [name, { ...all, music: "song.mp3", brand: "Acme" }, null]);
-  // Every slot alone made wrong, or left out.
-  for (const key of Object.keys(all)) {
-    const { [key]: _gone, ...rest } = all;
-    asks.push([name, rest, null], [name, { ...all, [key]: "" }, null], [name, { ...all, [key]: "x".repeat(400) }, null], [name, { ...all, [key]: ["a"] }, null]);
-  }
-}
-console.log(JSON.stringify({ texts, made: asks.map((ask) => [ask, run(() => expandVideoFormat(ask[0], ask[1], { aspect: ask[2] ?? undefined }))]) }));
-"#;
-
 #[test]
 fn video_formats_make_the_compositions_the_original_makes() {
-    let node = eval_node_json(RUN_FORMATS).expect("the original runs");
+    let fixture = read_fixture_json_gz("scene_parity.json.gz");
+    let node = &fixture["video_formats"];
     let names = std::iter::once(None).chain(VIDEO_FORMATS.iter().map(|format| Some(format.name)));
     let texts: Vec<String> = names
         .map(|name| video_formats_text(name).unwrap())

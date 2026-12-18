@@ -271,6 +271,10 @@ pub struct AgentsSettings {
     /// an absent app uses its own default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub models: BTreeMap<String, String>,
+    /// The effort level chosen for each agent app (`low`, `high`, ...); an absent app, or a level
+    /// the chosen model does not take, leaves it to the app.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub efforts: BTreeMap<String, String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -281,6 +285,7 @@ impl Default for AgentsSettings {
             app: String::new(),
             tools: AgentTools::Kino,
             models: BTreeMap::new(),
+            efforts: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -790,6 +795,32 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                                     }
                                     _ => {
                                         dropped.push(format!("agents.models.{app}: invalid model"))
+                                    }
+                                }
+                            }
+                        }
+                        "efforts" => {
+                            let Some(efforts) = field_val.as_object() else {
+                                dropped.push("agents.efforts: not an object of levels".to_string());
+                                continue;
+                            };
+                            for (app, effort) in efforts {
+                                let ok = effort.as_str().filter(|e| {
+                                    !e.is_empty()
+                                        && e.len() <= 16
+                                        && e.chars().all(|c| {
+                                            c.is_ascii_lowercase()
+                                                || c.is_ascii_digit()
+                                                || c == '-'
+                                                || c == '_'
+                                        })
+                                });
+                                match ok {
+                                    Some(e) if AGENT_APP_KINDS.contains(&app.as_str()) => {
+                                        settings.agents.efforts.insert(app.clone(), e.to_string());
+                                    }
+                                    _ => {
+                                        dropped.push(format!("agents.efforts.{app}: invalid level"))
                                     }
                                 }
                             }

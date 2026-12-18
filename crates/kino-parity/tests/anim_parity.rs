@@ -7,7 +7,7 @@ use kino_anim::{
     media_frame_state, media_scene_time, media_sound_time, overshoot_offset, play_seconds_for,
     resolve_playback, speed_at, speed_at_clock, speed_at_file_time, volume_at,
 };
-use kino_parity::{assert_json_approx_eq, eval_node_json, eval_node_json_with_stdin};
+use kino_parity::{assert_json_approx_eq, read_fixture_json_gz};
 use kino_schema::{BehaviorSpec, EasingSpec, parse_document};
 use serde_json::{Value, json};
 
@@ -42,38 +42,8 @@ fn anim_all_17_easings_and_cubic_bezier_parity() {
         [0.4, 0.4, 0.7, 0.7],
     ];
 
-    let script = r#"
-import { easingAt, easingBreakpoints, bell } from "./engine/easing.js";
-
-const names = [
-  "custom", "smooth", "natural", "expo-out", "quart-out", "in-out",
-  "ease-out", "ease-in", "elastic", "bounce", "overshoot", "impulse",
-  "swing", "spring", "back-out", "steps", "linear"
-];
-const ts = [0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0];
-const intensities = [0, 50, 100];
-const beziers = [
-  [0.25, 0.1, 0.25, 1.0],
-  [0.42, 0.0, 0.58, 1.0],
-  [0.68, -0.55, 0.265, 1.55],
-  [0.0, 0.0, 1.0, 1.0],
-  [0.4, 0.4, 0.7, 0.7],
-];
-
-const named = {};
-for (const name of names) {
-  named[name] = intensities.map((intensity) =>
-    ts.map((t) => easingAt(name, t, intensity))
-  );
-}
-const bezierOut = beziers.map((b) => ts.map((t) => easingAt(b, t, 50)));
-const bounceBreaks = intensities.map((i) => easingBreakpoints("bounce", i));
-const bells = ts.map((t) => bell(t));
-
-console.log(JSON.stringify({ named, bezierOut, bounceBreaks, bells }));
-"#;
-
-    let node = eval_node_json(script).expect("Node easing script should succeed");
+    let fixture = read_fixture_json_gz("anim_parity.json.gz");
+    let node = &fixture["easings"];
 
     let mut rust_named = serde_json::Map::new();
     for name in easing_names {
@@ -118,7 +88,7 @@ console.log(JSON.stringify({ named, bezierOut, bounceBreaks, bells }));
         "bells": rust_bells,
     });
 
-    assert_json_approx_eq(&node, &rust, 1e-6, "easings").expect("Easings parity failed");
+    assert_json_approx_eq(node, &rust, 1e-6, "easings").expect("Easings parity failed");
 }
 
 #[test]
@@ -166,39 +136,8 @@ fn anim_behaviors_parity() {
         }
     ]);
 
-    let script = r#"
-import fs from "node:fs";
-import { behaviorOffset, behaviorTime, overshootOffset } from "./engine/behavior.js";
-
-const specs = JSON.parse(fs.readFileSync(0, "utf8"));
-const duration = 2.0;
-const locals = [0.0, 0.15, 0.5, 1.0, 1.45, 1.85, 2.0];
-
-const offsets = specs.map(({ name, behavior, keys }) => ({
-  name,
-  values: keys.map((key) => locals.map((local) => behaviorOffset(behavior, key, local, duration))),
-}));
-
-const loopBehaviors = [
-  { loop: { mode: "cycle" } },
-  { loop: { mode: "pingpong" } },
-  { loop: { mode: "cycle", count: 3 } },
-  { loop: { mode: "pingpong", count: 2 } },
-];
-const elapsedSamples = [-0.2, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.3, 5.5, 7.2];
-const loopTimes = loopBehaviors.map((b) =>
-  elapsedSamples.map((e) => behaviorTime({ behavior: b }, e, duration))
-);
-
-const overshootCfg = { bounce: 0.6, settle: 0.9 };
-const afterSamples = [-0.1, 0.0, 0.05, 0.15, 0.3, 0.6, 0.85, 1.2];
-const overshoots = afterSamples.map((after) => overshootOffset(overshootCfg, after, 120.0, 180.0));
-
-console.log(JSON.stringify({ offsets, loopTimes, overshoots }));
-"#;
-
-    let node = eval_node_json_with_stdin(script, &behavior_specs)
-        .expect("Node behavior script should succeed");
+    let fixture = read_fixture_json_gz("anim_parity.json.gz");
+    let node = &fixture["behaviors"];
 
     let duration = 2.0_f64;
     let locals = [0.0, 0.15, 0.5, 1.0, 1.45, 1.85, 2.0];
@@ -264,7 +203,7 @@ console.log(JSON.stringify({ offsets, loopTimes, overshoots }));
         "overshoots": rust_overshoots,
     });
 
-    assert_json_approx_eq(&node, &rust, 1e-6, "behavior").expect("Behavior parity failed");
+    assert_json_approx_eq(node, &rust, 1e-6, "behavior").expect("Behavior parity failed");
 }
 
 #[test]
@@ -415,63 +354,8 @@ fn anim_playback_media_time_and_audio_samplers_parity() {
         }]
     });
 
-    let script = r#"
-import fs from "node:fs";
-import { parseDocument } from "./engine/model.js";
-import {
-  mediaFrameState, mediaSoundTime, mediaSceneTime, effectiveMediaDuration, resolvePlayback
-} from "./engine/playback.js";
-import { fileSecondsPlayed, playSecondsFor, speedAtClock, speedAtFileTime } from "./engine/mediaTime.js";
-import { volumeAt, lowpassSampler, highpassSampler, speedSampler } from "./engine/animation.js";
-
-const raw = JSON.parse(fs.readFileSync(0, "utf8"));
-const doc = parseDocument(raw);
-const layers = doc.scenes[0].layers;
-const times = [0.0, 0.4, 0.5, 0.9995, 1.0, 1.5, 2.25, 3.0, 4.499, 5.0, 6.0];
-
-const videos = layers.filter((l) => l.type === "video").map((layer) => {
-  const effDur = effectiveMediaDuration(layer);
-  const frameStates = times.map((t) => mediaFrameState(layer, t));
-  const soundTimes = times.map((t) => mediaSoundTime(layer, t));
-  const resolved = times.map((t) => resolvePlayback(layer, t));
-  const localTimes = [0.0, 0.5, 1.25, 2.0, 3.25, 4.0];
-  const fileSecs = localTimes.map((lt) => fileSecondsPlayed(layer, lt));
-  const playSecs = fileSecs.map((fsVal) => playSecondsFor(layer, fsVal));
-  const speedClock = times.map((t) => speedAtClock(layer, t));
-  const speedFile = [0.5, 1.0, 2.0, 3.0].map((ft) => speedAtFileTime(layer, ft));
-  const sceneTimes = [0.5, 1.5, 2.5, 3.5].map((st) => mediaSceneTime(layer, st));
-  return {
-    id: layer.id,
-    effDur,
-    frameStates,
-    soundTimes,
-    resolved,
-    fileSecs,
-    playSecs,
-    speedClock,
-    speedFile,
-    sceneTimes,
-  };
-});
-
-const aud = layers.find((l) => l.type === "audio");
-const lp = lowpassSampler(aud);
-const hp = highpassSampler(aud);
-const spdLayer = layers.find((l) => l.id === "vid_speed_ramp");
-const spd = speedSampler(spdLayer);
-const audTimes = [0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 4.5, 5.0];
-const audioSamplers = {
-  volume: audTimes.map((t) => volumeAt(aud, t)),
-  lowpass: audTimes.map((t) => lp(t)),
-  highpass: audTimes.map((t) => hp(t)),
-  speed: audTimes.map((t) => spd(t)),
-};
-
-console.log(JSON.stringify({ videos, audioSamplers }));
-"#;
-
-    let node = eval_node_json_with_stdin(script, &fixture_doc)
-        .expect("Node playback script should succeed");
+    let fixture = read_fixture_json_gz("anim_parity.json.gz");
+    let node = &fixture["playback"];
 
     let rust_doc = parse_document(&serde_json::to_string(&fixture_doc).unwrap()).unwrap();
     let layers = &rust_doc.scenes[0].layers;
@@ -551,7 +435,7 @@ console.log(JSON.stringify({ videos, audioSamplers }));
         "audioSamplers": rust_audio,
     });
 
-    assert_json_approx_eq(&node, &rust, 1e-6, "playback")
+    assert_json_approx_eq(node, &rust, 1e-6, "playback")
         .expect("Playback / mediaTime / audio samplers parity failed");
 }
 
@@ -561,66 +445,20 @@ fn anim_golden_scenes_evaluate_and_expand_parity() {
     // playback-visibility, nested-transforms, motion-paths, reveals, tilted-plane,
     // scene-background, media-speed-ramp, media-reverse, move-tile-ring, etc.)
     // at 5 timestamps: [0.0, 0.25, 0.5, 1.0, scene.duration].
-    let script = r#"
-import { scenes } from "./tests/golden/scenes.mjs";
-import { parseDocument } from "./engine/model.js";
-import { expandComponents } from "./engine/linkedComponents.js";
-import { evaluateLayer } from "./engine/animation.js";
-import { backgroundPaintAt } from "./engine/sceneBackground.js";
+    let golden_all = read_fixture_json_gz("golden_all.json.gz");
+    let raw_docs: std::collections::BTreeMap<String, &Value> = golden_all
+        .as_array()
+        .expect("golden_all array")
+        .iter()
+        .filter(|e| e["kind"] == "scene" && e["document"].is_object())
+        .map(|e| (e["name"].as_str().unwrap().to_string(), &e["document"]))
+        .collect();
 
-const COMPARED_FIELDS = [
-  "id", "type", "visible", "x", "y", "width", "height",
-  "rotation", "scaleX", "scaleY", "skewX", "skewY",
-  "opacity", "blur", "backgroundBlur",
-  "fill", "fillEnabled", "stroke", "strokeWidth",
-  "radius", "cornerRadii", "path",
-  "spikes", "starThickness", "donut", "sweep", "startAngle",
-  "trimStart", "trimEnd", "trimOffset",
-  "rotateX", "rotateY", "perspective",
-  "shadow", "blendMode", "mask", "maskMode", "clipContent",
-  "letterSpacing", "lineHeight", "fontSize",
-  "reveal", "wipe", "mediaSpeed", "volume",
-  "roundCorners", "bloatAmount", "twistAngle", "zigzagSize", "offsetAmount", "roughenSize"
-];
-
-function pickFields(layer) {
-  const out = {};
-  for (const k of COMPARED_FIELDS) {
-    if (layer[k] !== undefined) out[k] = layer[k];
-  }
-  return out;
-}
-
-const results = [];
-for (const entry of scenes) {
-  if (!entry.document || typeof entry.document !== "object") continue;
-  const doc = parseDocument(JSON.stringify(entry.document));
-  const sceneId = doc.scenes.find((s) => !s.isComponent)?.id ?? doc.scenes[0].id;
-  const expanded = expandComponents(doc, sceneId);
-  const dur = expanded.duration;
-  const times = [0.0, 0.25, 0.5, Math.min(1.0, dur), dur];
-  const samples = times.map((t) => ({
-    time: t,
-    background: backgroundPaintAt(expanded, t),
-    layers: expanded.layers.map((layer) => pickFields(evaluateLayer(layer, t))),
-  }));
-  results.push({
-    name: entry.name,
-    sceneId,
-    rawDoc: entry.document,
-    expandedCount: expanded.layers.length,
-    samples,
-  });
-}
-
-console.log(JSON.stringify(results));
-"#;
-
-    let node_out = eval_node_json(script).expect("Node golden evaluateLayer script should succeed");
-    let entries = node_out.as_array().expect("expected array");
+    let fixture = read_fixture_json_gz("anim_parity.json.gz");
+    let entries = fixture["golden_eval"].as_array().expect("expected array");
     assert!(
-        entries.len() >= 15,
-        "expected at least 15 golden scenes, got {}",
+        entries.len() >= 38,
+        "expected at least 38 golden scenes, got {}",
         entries.len()
     );
 
@@ -693,7 +531,10 @@ console.log(JSON.stringify(results));
     for entry in entries {
         let name = entry["name"].as_str().unwrap();
         let scene_id = entry["sceneId"].as_str().unwrap();
-        let raw_str = serde_json::to_string(&entry["rawDoc"]).unwrap();
+        let raw_doc = raw_docs
+            .get(name)
+            .unwrap_or_else(|| panic!("missing raw document for `{name}` in golden_all.json.gz"));
+        let raw_str = serde_json::to_string(raw_doc).unwrap();
         let doc = parse_document(&raw_str)
             .unwrap_or_else(|e| panic!("parse_document({name}) failed: {e}"));
 

@@ -126,6 +126,7 @@ mod sound_library;
 mod sound_map;
 mod sound_rank;
 mod sound_search;
+mod soundtrack_finder;
 mod speech_measure;
 mod stabilize_op;
 pub mod stage_media;
@@ -1325,13 +1326,14 @@ mod tests {
             .expect("project")
             .document;
         let scene = doc.scenes[0].clone();
-        let gate = needs::needs_gate(&state, &agent, &doc, &scene, false, None).expect("refused");
+        let gate = needs::needs_gate(&state, &agent, &doc, &scene, false, None, || false)
+            .expect("refused");
         assert_eq!(gate.error_code.as_deref(), Some("needs_open"));
         assert_eq!(
             gate.text,
             "Not finished: M1 make option 2 (a close shot of the product)."
         );
-        assert!(needs::needs_gate(&state, &you, &doc, &scene, false, None).is_none());
+        assert!(needs::needs_gate(&state, &you, &doc, &scene, false, None, || false).is_none());
         let unmade = call(
             ToolVerb::Notes,
             json!({ "action": "needs", "id": "M1", "status": "made" }),
@@ -1359,7 +1361,7 @@ mod tests {
             made.text
         );
         let state = svc.agent_state().read(&pid).await.expect("state");
-        assert!(needs::needs_gate(&state, &agent, &doc, &scene, false, None).is_none());
+        assert!(needs::needs_gate(&state, &agent, &doc, &scene, false, None, || false).is_none());
         // A brief-led video of 15 s or more with footage, never checked: needs_unchecked.
         let fresh = kino_store::AgentState {
             brief: Some(json!({ "goal": "a launch video" })),
@@ -1370,8 +1372,8 @@ mod tests {
         long.layers[0].layer_type = kino_schema::LayerType::Video;
         long.layers[0].src = "/api/media/clip.mp4".into();
         long.layers[0].visible = true;
-        let unchecked =
-            needs::needs_gate(&fresh, &agent, &doc, &long, false, None).expect("unchecked");
+        let unchecked = needs::needs_gate(&fresh, &agent, &doc, &long, false, None, || false)
+            .expect("unchecked");
         assert_eq!(unchecked.error_code.as_deref(), Some("needs_unchecked"));
     }
 
@@ -1930,7 +1932,7 @@ mod tests {
         let ws = TempWorkspace::new("missing-characters");
         let hebrew = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fonts/noto-sans-hebrew-400-normal.ttf"
+            "/../../assets/test-fixtures/fonts/noto-sans-hebrew-400-normal.ttf"
         ))
         .expect("test font");
         // A repository font whose glyphs have "∞" (the bundled faces have none).
@@ -8507,7 +8509,9 @@ done
         }
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         if kino_platform::WkWebViewScriptHost::discover_libs(Some(&repo)).is_none() {
-            eprintln!("skipped: no built script-libraries (npm run build makes them)");
+            eprintln!(
+                "skipped: no script-libraries (scripts/fetch-script-libraries.sh makes them)"
+            );
             return;
         }
         let ws = TempWorkspace::new("script-files");
@@ -8584,8 +8588,8 @@ done
         );
 
         // A .riv's answer is the edit that plays it, as big as the video.
-        let truck =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/rive/truck.riv");
+        let truck = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/test-fixtures/rive/truck.riv");
         let imported = call(
             ToolVerb::Project,
             json!({ "action": "import", "file": truck }),
@@ -11472,6 +11476,495 @@ done
             median_ms(inspect_ms),
             median_ms(check_ms),
             median_ms(edit_ms),
+        );
+    }
+
+    #[tokio::test]
+    async fn check_runs_speech_song_bands_burned_text_and_clip_damage_from_saved_sidecars() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("check-sidecars");
+        let svc = ws.service();
+        let media_dir = ws.dir.join("media");
+        std::fs::create_dir_all(&media_dir).expect("media dir");
+
+        // Non-audio dummy bytes prove check reads saved sidecars without decoding or transcribing.
+        let voice_id = "11111111-0000-4000-8000-000000000001.wav";
+        let voice_file = svc.media().media_path(voice_id);
+        std::fs::write(&voice_file, b"not-a-real-wav").expect("voice dummy");
+        let model = crate::transcripts::current_model_name();
+        let transcript = json!({
+            "version": 2,
+            "model": model,
+            "duration": 6.0,
+            "tail": 4.0,
+            "words": [
+                { "text": "This", "start": 0.2, "end": 0.5, "p": 0.95 },
+                { "text": "ships", "start": 0.6, "end": 1.0, "p": 0.95 },
+                { "text": "today.", "start": 1.1, "end": 1.5, "p": 0.95 },
+                { "text": "Every", "start": 2.0, "end": 2.4, "p": 0.95 },
+                { "text": "check", "start": 2.5, "end": 2.9, "p": 0.95 },
+                { "text": "works.", "start": 3.0, "end": 3.5, "p": 0.95 }
+            ]
+        });
+        crate::audio_measure::keep(&voice_file, &format!(".words-{model}"), &transcript);
+
+        let song_id = "11111111-0000-4000-8000-000000000002.mp3";
+        let song_file = svc.media().media_path(song_id);
+        std::fs::write(&song_file, b"not-a-real-mp3").expect("song dummy");
+        let mut low_hits = vec![0.0_f64; 181];
+        for hit_sec in 1..=5 {
+            low_hits[hit_sec * 30] = 1.0;
+        }
+        let bands = json!({
+            "version": kino_audio::AUDIO_LEVELS_VERSION,
+            "rate": 30,
+            "duration": 6.0,
+            "all": vec![0.2; 181],
+            "low": low_hits,
+            "mid": vec![0.0; 181],
+            "high": vec![0.0; 181],
+            "hits": {
+                "all": low_hits,
+                "low": low_hits,
+                "mid": vec![0.0; 181],
+                "high": vec![0.0; 181]
+            }
+        });
+        crate::audio_measure::keep(&song_file, ".bands", &bands);
+        let bands_path = crate::audio_measure::sidecar(&song_file, ".bands");
+        let bands_mtime = std::fs::metadata(&bands_path)
+            .expect("bands meta")
+            .modified()
+            .expect("mtime");
+
+        let clip_id = "11111111-0000-4000-8000-000000000003.mp4";
+        let clip_file = svc.media().media_path(clip_id);
+        std::fs::write(&clip_file, b"not-a-real-mp4").expect("clip dummy");
+        let clip_record = json!({
+            "id": clip_id,
+            "name": "camera-shot.mp4",
+            "width": 1920,
+            "height": 1080,
+            "duration": 10.0,
+            "footage": { "marks": [{ "where": "top-left", "box": [0.02, 0.02, 0.14, 0.06] }] },
+            "burnedText": {
+                "version": 5,
+                "step": 0.25,
+                "read": 10,
+                "marks": [],
+                "subtitles": [
+                    { "from": 1.0, "to": 2.4, "words": "Watch this part", "box": [0.35, 0.85, 0.3, 0.06] }
+                ],
+                "words": [
+                    { "t": 1.0, "lines": [[0.05, 0.5, 0.05, 15, "left-banner", 1]] },
+                    { "t": 1.25, "lines": [] }
+                ]
+            },
+            "damage": {
+                "errors": 2,
+                "first": "Invalid NAL unit size",
+                "spans": [{ "start": 3.0, "end": 4.5 }]
+            }
+        });
+        std::fs::write(
+            media_dir.join(format!("{clip_id}.json")),
+            clip_record.to_string(),
+        )
+        .expect("clip record");
+
+        // Build a 6s scene triggering speech_cut, music_follow, burned_in_mark, burned_subtitles,
+        // burned_text, and damaged_clip.
+        let mut doc = create_document();
+        doc.scenes[0].width = 1920.0;
+        doc.scenes[0].height = 1080.0;
+        doc.scenes[0].duration = 6.0;
+
+        let mut clip = kino_schema::create_layer_with_id(kino_schema::LayerType::Video, "clip");
+        clip.name = "Clip".to_string();
+        clip.src = format!("/api/media/{clip_id}");
+        (clip.x, clip.y, clip.width, clip.height) = (0.0, 0.0, 1920.0, 1080.0);
+        clip.media_offset = 0.0;
+        clip.media_duration = 6.0;
+        clip.media_source_duration = 10.0;
+
+        let mut voice = kino_schema::create_layer_with_id(kino_schema::LayerType::Audio, "voice");
+        voice.name = "Voice".to_string();
+        voice.src = format!("/api/media/{voice_id}");
+        voice.media_offset = 0.8; // cuts mid-word inside "ships" (0.6..1.0)
+        voice.media_duration = 4.0;
+        voice.media_source_duration = 6.0;
+
+        let mut song = kino_schema::create_layer_with_id(kino_schema::LayerType::Audio, "song");
+        song.name = "Music".to_string();
+        song.src = format!("/api/media/{song_id}");
+        song.media_duration = 6.0;
+
+        let mut title = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "title");
+        title.name = "Title".to_string();
+        title.text = "Hello".to_string();
+        (title.x, title.y, title.width, title.height) = (400.0, 200.0, 400.0, 80.0);
+        title.font_size = 64.0;
+
+        doc.scenes[0].layers = vec![clip, voice, song, title];
+        let pid = svc
+            .store()
+            .create_project(doc, None)
+            .await
+            .expect("create")
+            .document
+            .id;
+
+        let caller = CallerContext {
+            client: Some("cli".to_string()),
+            ..CallerContext::for_channel("test")
+        };
+        let check_rules = |rules: &[&str]| {
+            let svc = svc.clone();
+            let pid = pid.clone();
+            let caller = caller.clone();
+            let list: Vec<String> = rules.iter().map(|s| s.to_string()).collect();
+            async move {
+                let res = svc
+                    .call(
+                        ToolVerb::Check,
+                        json!({ "project": pid, "pixels": false, "rules": list }),
+                        caller,
+                    )
+                    .await
+                    .expect("check");
+                assert!(res.ok, "{}", res.text);
+                res.data["findings"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|f| f["rule"].as_str().map(str::to_string))
+                    .collect::<std::collections::HashSet<String>>()
+            }
+        };
+
+        let rules = [
+            "speech_cut",
+            "speech_unplayed",
+            "music_follow",
+            "burned_in_mark",
+            "burned_subtitles",
+            "burned_text",
+            "word_load",
+            "damaged_clip",
+        ];
+        let hit = check_rules(&rules).await;
+        assert!(hit.contains("speech_cut"), "{hit:?}");
+        assert!(hit.contains("music_follow"), "{hit:?}");
+        assert!(hit.contains("burned_in_mark"), "{hit:?}");
+        assert!(hit.contains("burned_subtitles"), "{hit:?}");
+        assert!(hit.contains("burned_text"), "{hit:?}");
+        assert!(hit.contains("word_load"), "{hit:?}");
+        assert!(hit.contains("damaged_clip"), "{hit:?}");
+        assert!(
+            !hit.contains("speech_unplayed"),
+            "voice is unmuted: {hit:?}"
+        );
+
+        // Verify .bands sidecar was read without rewriting or decoding.
+        assert_eq!(
+            std::fs::metadata(&bands_path)
+                .expect("bands meta")
+                .modified()
+                .expect("mtime"),
+            bands_mtime
+        );
+
+        // Cropping Clip so the burned-in words at across=0.05 sit off-screen (x=-375 < 0)
+        // clears word_load even while file second 1.0 still plays.
+        let cropped = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "update_layer", "layer": "Clip", "properties": { "x": -500.0, "width": 2500.0 } }
+            ] }),
+        ))
+        .await;
+        assert!(cropped.ok, "{}", cropped.text);
+        let hit_cropped = check_rules(&["word_load"]).await;
+        assert!(
+            !hit_cropped.contains("word_load"),
+            "cropped-off burnedText.words line must stay quiet: {hit_cropped:?}"
+        );
+
+        // Muting Voice over a 0.05 s boundary graze of line 1 (1.45..1.50) must NOT trigger
+        // speech_unplayed, whereas a 0.40 s partial overlap (1.10..1.50) DOES trigger it.
+        let graze = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "update_layer", "layer": "Voice", "properties": { "volume": 0.0, "mediaOffset": 1.45, "mediaDuration": 0.5 } }
+            ] }),
+        ))
+        .await;
+        assert!(graze.ok, "{}", graze.text);
+        let hit_graze = check_rules(&["speech_unplayed"]).await;
+        assert!(
+            !hit_graze.contains("speech_unplayed"),
+            "0.05 s boundary graze must stay quiet: {hit_graze:?}"
+        );
+
+        let partial = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "update_layer", "layer": "Voice", "properties": { "volume": 0.0, "mediaOffset": 1.1, "mediaDuration": 0.9 } }
+            ] }),
+        ))
+        .await;
+        assert!(partial.ok, "{}", partial.text);
+        let hit_partial = check_rules(&["speech_cut", "speech_unplayed"]).await;
+        assert!(
+            hit_partial.contains("speech_unplayed"),
+            "0.40 s partial overlap must trigger speech_unplayed: {hit_partial:?}"
+        );
+        assert!(!hit_partial.contains("speech_cut"), "{hit_partial:?}");
+
+        // Clean everything: unmute Voice at clean offset 0.0, crop Clip past top-left mark and
+        // trim to clean file seconds 5.0..10.0, and sync Title motion onto the strong low hits.
+        let mut clean_ops = vec![
+            json!({ "op": "update_layer", "layer": "Voice", "properties": { "volume": 1.0, "mediaOffset": 0.0, "mediaDuration": 4.0 } }),
+            json!({ "op": "update_layer", "layer": "Clip", "properties": { "x": -500.0, "width": 2500.0, "mediaOffset": 5.0, "mediaDuration": 5.0 } }),
+        ];
+        for hit_sec in 1..=5 {
+            let t = hit_sec as f64;
+            clean_ops.push(json!({
+                "op": "add_animation",
+                "layer": "Title",
+                "animation": {
+                    "id": format!("hit-{hit_sec}"),
+                    "name": "Hit",
+                    "kind": "custom",
+                    "start": t - 0.04,
+                    "duration": 0.05,
+                    "easing": "linear",
+                    "from": { "x": 400.0 },
+                    "to": { "x": 580.0 }
+                }
+            }));
+            clean_ops.push(json!({
+                "op": "add_animation",
+                "layer": "Title",
+                "animation": {
+                    "id": format!("back-{hit_sec}"),
+                    "name": "Back",
+                    "kind": "custom",
+                    "start": t + 0.02,
+                    "duration": 0.26,
+                    "easing": "linear",
+                    "from": { "x": 580.0 },
+                    "to": { "x": 400.0 }
+                }
+            }));
+        }
+        let cleaned = Box::pin(edit_call(&svc, json!({ "project": pid, "ops": clean_ops }))).await;
+        assert!(cleaned.ok, "{}", cleaned.text);
+
+        let clean_hit = check_rules(&rules).await;
+        assert!(
+            clean_hit.is_empty(),
+            "all speech/band/burned/damage rules should stay quiet when clean: {clean_hit:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn speech_only_video_without_footage_triggers_viewer_and_needs_unchecked() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("speech-only-gates");
+        let svc = ws.service();
+        let media_dir = ws.dir.join("media");
+        std::fs::create_dir_all(&media_dir).expect("media dir");
+
+        let voice_id = "22222222-0000-4000-8000-000000000001.wav";
+        let voice_file = svc.media().media_path(voice_id);
+        std::fs::write(&voice_file, b"dummy-voice").expect("voice dummy");
+        let model = crate::transcripts::current_model_name();
+        let words = json!({
+            "version": 2,
+            "model": model,
+            "duration": 20.0,
+            "tail": 5.0,
+            "words": [
+                { "text": "Welcome", "start": 0.5, "end": 1.0, "p": 0.95 },
+                { "text": "to", "start": 1.1, "end": 1.3, "p": 0.95 },
+                { "text": "kino.", "start": 1.4, "end": 1.9, "p": 0.95 }
+            ]
+        });
+        crate::audio_measure::keep(&voice_file, &format!(".words-{model}"), &words);
+
+        let music_id = "22222222-0000-4000-8000-000000000002.mp3";
+        let music_file = svc.media().media_path(music_id);
+        std::fs::write(&music_file, b"dummy-music").expect("music dummy");
+        // Mark as a music file with saved beats (plus a transcript to prove music is still ignored).
+        let beats = json!({
+            "version": kino_audio_plan::beats::BEAT_ANALYSIS_VERSION,
+            "bpm": 120.0,
+            "confidence": 0.9,
+            "duration": 20.0,
+            "beats": [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0]
+        });
+        crate::audio_measure::keep(&music_file, ".beats", &beats);
+        crate::audio_measure::keep(&music_file, &format!(".words-{model}"), &words);
+
+        // 1. Speech-only 20s video (NO video layers, only voice audio + title).
+        let mut doc = create_document();
+        doc.scenes[0].duration = 20.0;
+        let mut voice = kino_schema::create_layer_with_id(kino_schema::LayerType::Audio, "voice");
+        voice.name = "Narrator".to_string();
+        voice.src = format!("/api/media/{voice_id}");
+        voice.media_duration = 20.0;
+        let mut title = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "title");
+        title.name = "Title".to_string();
+        title.text = "Speech only".to_string();
+        doc.scenes[0].layers = vec![voice, title];
+
+        let pid = svc
+            .store()
+            .create_project(doc.clone(), None)
+            .await
+            .expect("create")
+            .document
+            .id;
+        svc.agent_state()
+            .update(&pid, |draft| {
+                draft.brief = Some(json!({ "goal": "an audio explainer" }));
+            })
+            .await
+            .expect("brief");
+
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        let scene = &doc.scenes[0];
+        let agent = CallerContext::for_channel("mcp");
+        assert!(crate::needs::has_speech(
+            &svc,
+            &doc,
+            state.brief.as_ref(),
+            scene
+        ));
+        assert!(!crate::needs::has_footage(scene));
+
+        // needs_gate refuses with needs_unchecked.
+        let gate = crate::needs::needs_gate(&state, &agent, &doc, scene, false, None, || {
+            crate::needs::has_speech(&svc, &doc, state.brief.as_ref(), scene)
+        })
+        .expect("speech-only video should hit needs_unchecked");
+        assert_eq!(gate.error_code.as_deref(), Some("needs_unchecked"));
+
+        // material_step offers check material: notes needs.
+        let step = crate::needs::material_step(&state, &doc, |s| {
+            crate::needs::has_speech(&svc, &doc, state.brief.as_ref(), s)
+        });
+        assert_eq!(
+            step.as_ref().map(|(s, _)| s.as_str()),
+            Some("check material: notes needs")
+        );
+
+        // final_gates lists needs_unchecked for speech-only video.
+        let settings = svc.dashboard_state().settings();
+        let gates = crate::final_gates::final_gates(&svc, &pid, 1, &doc, &state, &settings, None)
+            .expect("final gates");
+        assert!(
+            gates.iter().any(|g| g.code == "needs_unchecked"),
+            "expected needs_unchecked in final_gates: {gates:?}"
+        );
+
+        // final_open_notes includes the viewer open note ("no viewer report yet").
+        let open_notes =
+            crate::render::final_open_notes(&svc, &agent, &pid, 1, &doc, scene, false, None)
+                .await
+                .expect("open notes");
+        assert!(
+            open_notes.contains("viewer:") && open_notes.contains("no viewer report yet"),
+            "expected viewer open note for speech-only video: {open_notes}"
+        );
+
+        // Recording notes needs items:[] clears needs_unchecked.
+        let checked_needs = svc
+            .call(
+                ToolVerb::Notes,
+                json!({ "project": pid, "action": "needs", "items": [] }),
+                agent.clone(),
+            )
+            .await
+            .expect("notes needs");
+        assert!(checked_needs.ok, "{}", checked_needs.text);
+        let state_after = svc.agent_state().read(&pid).await.expect("state after");
+        assert!(
+            crate::needs::needs_gate(&state_after, &agent, &doc, scene, false, None, || {
+                crate::needs::has_speech(&svc, &doc, state_after.brief.as_ref(), scene)
+            })
+            .is_none()
+        );
+
+        // 2. Music-only 20s video (no footage, only a music file with .beats): neither triggers.
+        let mut music_doc = create_document();
+        music_doc.scenes[0].duration = 20.0;
+        let mut song = kino_schema::create_layer_with_id(kino_schema::LayerType::Audio, "song");
+        song.name = "Music".to_string();
+        song.src = format!("/api/media/{music_id}");
+        song.media_duration = 20.0;
+        music_doc.scenes[0].layers = vec![song];
+        let music_pid = svc
+            .store()
+            .create_project(music_doc.clone(), None)
+            .await
+            .expect("music project")
+            .document
+            .id;
+        svc.agent_state()
+            .update(&music_pid, |draft| {
+                draft.brief = Some(json!({ "goal": "a title card with music" }));
+            })
+            .await
+            .expect("music brief");
+        let music_state = svc
+            .agent_state()
+            .read(&music_pid)
+            .await
+            .expect("music state");
+        let music_scene = &music_doc.scenes[0];
+        assert!(!crate::needs::has_speech(
+            &svc,
+            &music_doc,
+            music_state.brief.as_ref(),
+            music_scene
+        ));
+        assert!(
+            crate::needs::needs_gate(
+                &music_state,
+                &agent,
+                &music_doc,
+                music_scene,
+                false,
+                None,
+                || {
+                    crate::needs::has_speech(
+                        &svc,
+                        &music_doc,
+                        music_state.brief.as_ref(),
+                        music_scene,
+                    )
+                }
+            )
+            .is_none()
+        );
+        let music_open_notes = crate::render::final_open_notes(
+            &svc,
+            &agent,
+            &music_pid,
+            1,
+            &music_doc,
+            music_scene,
+            false,
+            None,
+        )
+        .await
+        .expect("music open notes");
+        assert!(
+            !music_open_notes.contains("viewer:"),
+            "music-only video must not ask a viewer report: {music_open_notes}"
         );
     }
 }

@@ -1,34 +1,8 @@
 #![recursion_limit = "256"]
 
-use kino_parity::{assert_json_approx_eq, eval_node_json, eval_node_json_with_stdin};
+use kino_parity::{assert_json_approx_eq, read_fixture_json_gz};
 use kino_schema::{migrate_document_value, parse_document, serialize_document};
 use serde_json::{Value, json};
-
-fn node_parse_documents(docs: &[Value]) -> Vec<Value> {
-    let script = r#"
-import fs from "node:fs";
-import { parseDocument } from "./engine/model.js";
-const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const results = input.map((doc) => parseDocument(JSON.stringify(doc)));
-console.log(JSON.stringify(results));
-"#;
-    let out = eval_node_json_with_stdin(script, &Value::Array(docs.to_vec()))
-        .expect("Node parseDocument batch should succeed");
-    out.as_array().expect("Node output should be array").clone()
-}
-
-fn node_migrate_documents(docs: &[Value]) -> Vec<Value> {
-    let script = r#"
-import fs from "node:fs";
-import { migrateDocument } from "./engine/documentMigration.js";
-const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const results = input.map((doc) => migrateDocument(doc));
-console.log(JSON.stringify(results));
-"#;
-    let out = eval_node_json_with_stdin(script, &Value::Array(docs.to_vec()))
-        .expect("Node migrateDocument batch should succeed");
-    out.as_array().expect("Node output should be array").clone()
-}
 
 fn build_version_fixtures() -> Vec<(&'static str, Value)> {
     vec![
@@ -373,17 +347,20 @@ fn build_version_fixtures() -> Vec<(&'static str, Value)> {
 #[test]
 fn schema_migrate_and_parse_v1_through_v6_parity() {
     let fixtures = build_version_fixtures();
-    let raw_docs: Vec<Value> = fixtures.iter().map(|(_, v)| v.clone()).collect();
-
-    let node_migrated = node_migrate_documents(&raw_docs);
-    let node_parsed = node_parse_documents(&raw_docs);
+    let frozen = read_fixture_json_gz("schema_parity.json.gz");
+    let expected_migrated = frozen["v1_to_v6_migrated"]
+        .as_array()
+        .expect("v1_to_v6_migrated array");
+    let expected_parsed = frozen["v1_to_v6_parsed"]
+        .as_array()
+        .expect("v1_to_v6_parsed array");
 
     let mut failures = Vec::new();
     for (idx, (name, raw)) in fixtures.iter().enumerate() {
         // 1. Direct migrateDocument parity
         let rust_mig = migrate_document_value(raw.clone());
         if let Err(err) = assert_json_approx_eq(
-            &node_migrated[idx],
+            &expected_migrated[idx],
             &rust_mig,
             1e-9,
             &format!("migrate[{name}]"),
@@ -397,7 +374,7 @@ fn schema_migrate_and_parse_v1_through_v6_parity() {
             Ok(rust_doc) => {
                 let rust_val: Value = serde_json::to_value(&rust_doc).unwrap();
                 if let Err(err) = assert_json_approx_eq(
-                    &node_parsed[idx],
+                    &expected_parsed[idx],
                     &rust_val,
                     1e-9,
                     &format!("parse[{name}]"),
@@ -436,22 +413,18 @@ fn schema_migrate_and_parse_v1_through_v6_parity() {
 
 #[test]
 fn schema_all_golden_scenes_parity_and_roundtrip() {
-    let script = r#"
-import { scenes } from "./tests/golden/scenes.mjs";
-import { parseDocument } from "./engine/model.js";
-const out = scenes
-  .filter((s) => s.document && typeof s.document === "object")
-  .map((s) => ({
-    name: s.name,
-    raw: s.document,
-    parsed: parseDocument(JSON.stringify(s.document)),
-  }));
-console.log(JSON.stringify(out));
-"#;
-    let node_out = eval_node_json(script).expect("Node golden scenes parse should succeed");
-    let entries = node_out
+    let golden_all = read_fixture_json_gz("golden_all.json.gz");
+    let frozen = read_fixture_json_gz("schema_parity.json.gz");
+    let expected_map = frozen["golden_parsed"]
+        .as_object()
+        .expect("golden_parsed map");
+
+    let entries: Vec<&Value> = golden_all
         .as_array()
-        .expect("expected array of golden scenes");
+        .expect("golden_all array")
+        .iter()
+        .filter(|e| e["kind"] == "scene" && e["document"].is_object())
+        .collect();
     assert!(
         entries.len() >= 38,
         "expected at least 38 golden scenes, got {}",
@@ -459,10 +432,12 @@ console.log(JSON.stringify(out));
     );
 
     let mut failures = Vec::new();
-    for entry in entries {
+    for entry in &entries {
         let name = entry["name"].as_str().unwrap_or("<unnamed>");
-        let raw = &entry["raw"];
-        let expected = &entry["parsed"];
+        let raw = &entry["document"];
+        let expected = expected_map
+            .get(name)
+            .unwrap_or_else(|| panic!("missing frozen golden_parsed entry for `{name}`"));
         let raw_str = serde_json::to_string(raw).unwrap();
 
         match parse_document(&raw_str) {
@@ -668,8 +643,8 @@ fn schema_edge_cases_parity() {
         ),
     ];
 
-    let raw_docs: Vec<Value> = fixtures.iter().map(|(_, v)| v.clone()).collect();
-    let node_parsed = node_parse_documents(&raw_docs);
+    let frozen = read_fixture_json_gz("schema_parity.json.gz");
+    let expected_parsed = frozen["edge_cases"].as_array().expect("edge_cases array");
 
     let mut failures = Vec::new();
     for (idx, (name, raw)) in fixtures.iter().enumerate() {
@@ -678,7 +653,7 @@ fn schema_edge_cases_parity() {
             Ok(rust_doc) => {
                 let rust_val: Value = serde_json::to_value(&rust_doc).unwrap();
                 if let Err(err) = assert_json_approx_eq(
-                    &node_parsed[idx],
+                    &expected_parsed[idx],
                     &rust_val,
                     1e-9,
                     &format!("edge[{name}]"),

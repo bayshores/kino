@@ -9,4 +9,4 @@ Footage and artwork inside them:
   graded and with type added.
 - "Sintel", (c) Blender Foundation, [durian.blender.org](https://durian.blender.org),
   [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), cropped and with type added.
-- `truck.riv`, MIT, see `tests/fixtures/rive/SOURCES.md`.
+- `truck.riv`, MIT, see `assets/test-fixtures/rive/SOURCES.md`.
