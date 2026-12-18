@@ -2954,7 +2954,6 @@ fn bundled_lane_vectors(repo_root: Option<&Path>) -> Option<LaneVectors> {
     KEPT.get_or_init(|| {
         let candidates = [
             repo_root.map(|r| r.join("assets").join("music-lane-vectors.json")),
-            repo_root.map(|r| r.join("backend").join("music-lane-vectors.json")),
             kino_platform::discover_asset("music-lane-vectors.json", repo_root),
         ];
         let path = candidates.into_iter().flatten().find(|p| p.is_file())?;
@@ -3073,11 +3072,23 @@ fn allowed_file_host(url: &url::Url) -> bool {
         .any(|allowed| host == *allowed || host.ends_with(&format!(".{allowed}")))
 }
 
+const MAX_DOWNLOAD_REDIRECTS: usize = 5;
+
 async fn http_get(
     svc: &AgentService,
     url: &str,
     timeout_secs: u64,
     source: &'static str,
+) -> Result<reqwest::Response, (String, String)> {
+    http_get_with(svc, url, timeout_secs, source, false).await
+}
+
+async fn http_get_with(
+    svc: &AgentService,
+    url: &str,
+    timeout_secs: u64,
+    source: &'static str,
+    restrict_hosts: bool,
 ) -> Result<reqwest::Response, (String, String)> {
     let name = source_label(source);
     if crate::inspire::is_offline(svc) && !is_stub_url(url) {
@@ -3107,16 +3118,29 @@ async fn http_get(
             ));
         }
     }
-    let client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
-        .user_agent(USER_AGENT)
-        .build()
-        .map_err(|e| {
-            (
-                "failed".to_string(),
-                format!("{name} could not be reached ({e})."),
-            )
-        })?;
+        .user_agent(USER_AGENT);
+    if restrict_hosts {
+        builder = builder.redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= MAX_DOWNLOAD_REDIRECTS {
+                return attempt.error("too many redirects");
+            }
+            if !allowed_file_host(attempt.url()) {
+                let host = attempt.url().host_str().unwrap_or("").to_string();
+                return attempt.error(format!(
+                    "The song's file redirected to {host}, which kino does not download from."
+                ));
+            }
+            attempt.follow()
+        }));
+    }
+    let client = builder.build().map_err(|e| {
+        (
+            "failed".to_string(),
+            format!("{name} could not be reached ({e})."),
+        )
+    })?;
     let response = match client.get(url).send().await {
         Ok(r) => r,
         Err(e) if e.is_timeout() => {
@@ -3128,6 +3152,16 @@ async fn http_get(
             ));
         }
         Err(e) => {
+            let mut src: Option<&(dyn std::error::Error + 'static)> = Some(&e);
+            while let Some(err) = src {
+                let text = err.to_string();
+                if text.contains("which kino does not download from")
+                    || text.contains("too many redirects")
+                {
+                    return Err(("refused".to_string(), text));
+                }
+                src = err.source();
+            }
             return Err((
                 "failed".to_string(),
                 format!("{name} could not be reached ({e})."),
@@ -3516,7 +3550,7 @@ async fn download_candidate(
     } else {
         "openverse"
     };
-    let resp = http_get(svc, parsed.as_str(), DOWNLOAD_TIMEOUT_SECS, src_tag)
+    let resp = http_get_with(svc, parsed.as_str(), DOWNLOAD_TIMEOUT_SECS, src_tag, true)
         .await
         .map_err(|(_, m)| m)?;
     if !allowed_file_host(resp.url()) {
@@ -3526,16 +3560,7 @@ async fn download_candidate(
         ));
     }
     let limit = MAX_MEGABYTES * 1024 * 1024;
-    if resp.content_length().is_some_and(|n| n > limit) {
-        return Err(format!("{id} is over {MAX_MEGABYTES} MB."));
-    }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Download failed ({e})."))?;
-    if bytes.len() as u64 > limit {
-        return Err(format!("{id} is over {MAX_MEGABYTES} MB."));
-    }
+    let bytes = read_bounded_body(resp, limit, id).await?;
     let ext = candidate
         .get("filetype")
         .and_then(Value::as_str)
@@ -3544,6 +3569,32 @@ async fn download_candidate(
     let path = folder.join(format!("song.{ext}"));
     fs::write(&path, &bytes).map_err(|e| format!("Could not write temporary song: {e}"))?;
     Ok(path)
+}
+
+async fn read_bounded_body(
+    mut resp: reqwest::Response,
+    limit: u64,
+    id: &str,
+) -> Result<Vec<u8>, String> {
+    if resp.content_length().is_some_and(|n| n > limit) {
+        return Err(format!("{id} is over {MAX_MEGABYTES} MB."));
+    }
+    let cap = resp
+        .content_length()
+        .map(|n| (n as usize).min(limit as usize))
+        .unwrap_or(0);
+    let mut bytes = Vec::with_capacity(cap);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Download failed ({e})."))?
+    {
+        if (bytes.len() as u64).saturating_add(chunk.len() as u64) > limit {
+            return Err(format!("{id} is over {MAX_MEGABYTES} MB."));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 fn songs_dir(data_dir: &Path) -> PathBuf {
@@ -3719,6 +3770,24 @@ async fn measure_candidate(svc: &AgentService, candidate: &Value) -> Result<Valu
     outcome
 }
 
+struct ExploringGuard {
+    project_id: String,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for ExploringGuard {
+    fn drop(&mut self) {
+        let mut map = EXPLORING.lock().unwrap_or_else(|e| e.into_inner());
+        if map
+            .get(&self.project_id)
+            .is_some_and(|n| Arc::ptr_eq(n, &self.notify))
+        {
+            map.remove(&self.project_id);
+        }
+        self.notify.notify_waiters();
+    }
+}
+
 fn spawn_measure_queued(svc: AgentService, project_id: String, ids: Vec<String>) {
     if ids.is_empty() || std::env::var("KINO_PREPARE_IMPORTS").is_ok_and(|v| v == "0") {
         return;
@@ -3729,6 +3798,10 @@ fn spawn_measure_queued(svc: AgentService, project_id: String, ids: Vec<String>)
         .unwrap_or_else(|e| e.into_inner())
         .insert(project_id.clone(), notify.clone());
     tokio::spawn(async move {
+        let _guard = ExploringGuard {
+            project_id: project_id.clone(),
+            notify,
+        };
         for id in ids {
             let Ok(state) = svc.agent_state().read(&project_id).await else {
                 break;
@@ -3773,14 +3846,6 @@ fn spawn_measure_queued(svc: AgentService, project_id: String, ids: Vec<String>)
                 })
                 .await;
         }
-        let mut map = EXPLORING.lock().unwrap_or_else(|e| e.into_inner());
-        if map
-            .get(&project_id)
-            .is_some_and(|n| Arc::ptr_eq(n, &notify))
-        {
-            map.remove(&project_id);
-        }
-        notify.notify_waiters();
     });
 }
 
@@ -6498,5 +6563,159 @@ mod tests {
         assert!(res.text.contains("Openverse: Openverse answered 504."));
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn download_refuses_disallowed_302_redirect_before_connecting_and_caps_chunked_stream() {
+        let _gate = stub_gate().lock().await;
+        let _reset = StubReset;
+        let ws = TempDir::new("redirect-and-chunked");
+
+        // Disallowed target server (not registered in STUBS): must receive ZERO requests.
+        let bad_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind bad");
+        let bad_addr = bad_listener.local_addr().expect("bad addr");
+        let bad_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let bad_hits_clone = bad_hits.clone();
+        let bad_server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = bad_listener.accept().await else {
+                    return;
+                };
+                bad_hits_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                    .await;
+            }
+        });
+
+        // Allowed stub server: serves a 302 redirecting to bad_addr, plus a chunked stream with no Content-Length.
+        let good_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind good");
+        let good_base = format!("http://{}", good_listener.local_addr().expect("good addr"));
+        let redirect_target = format!("http://{bad_addr}/secret.mp3");
+        let good_server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = good_listener.accept().await else {
+                    return;
+                };
+                let target = redirect_target.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 512];
+                    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match socket.read(&mut chunk).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("");
+                    if path == "/redirect.mp3" {
+                        let reply = format!(
+                            "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = socket.write_all(reply.as_bytes()).await;
+                    } else if path == "/chunked.mp3" {
+                        let _ = socket
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: audio/mpeg\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                        // Stream 4 chunks of 64 bytes each (256 bytes total, no Content-Length).
+                        let payload = vec![b'x'; 64];
+                        for _ in 0..4 {
+                            let _ = socket.write_all(b"40\r\n").await;
+                            let _ = socket.write_all(&payload).await;
+                            let _ = socket.write_all(b"\r\n").await;
+                        }
+                        let _ = socket.write_all(b"0\r\n\r\n").await;
+                    }
+                });
+            }
+        });
+
+        set_stubs(EndpointStubs {
+            openverse: Some(format!("{good_base}/v1/audio/")),
+            archive: None,
+            listenbrainz: None,
+            grace_ms: Some(100),
+            song_wait_ms: Some(50),
+        });
+
+        let mut cfg = ServiceConfig::new(&ws.path);
+        cfg.no_outside = true;
+        let svc = AgentService::open(cfg).expect("open");
+        let mut settings = svc.dashboard_state().settings();
+        settings.sounds.search = true;
+        svc.dashboard_state()
+            .replace_settings(settings)
+            .await
+            .expect("enable");
+
+        // 1. 302 redirect to disallowed host must be refused BEFORE connecting to bad_server.
+        let cand = json!({
+            "id": "openverse:1f2e3d4c-0000-4000-8000-000000000099",
+            "source": "openverse",
+            "url": format!("{good_base}/redirect.mp3"),
+            "filetype": "mp3"
+        });
+        let err = download_candidate(&svc, &cand, &ws.path)
+            .await
+            .expect_err("disallowed redirect must be refused");
+        assert!(
+            err.contains("which kino does not download from"),
+            "unexpected redirect error: {err}"
+        );
+        assert_eq!(
+            bad_hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "disallowed redirect target must never be contacted"
+        );
+
+        // 2. Chunked stream without Content-Length must abort as soon as cumulative bytes exceed limit.
+        let resp = http_get_with(
+            &svc,
+            &format!("{good_base}/chunked.mp3"),
+            10,
+            "openverse",
+            true,
+        )
+        .await
+        .expect("chunked response");
+        assert!(
+            resp.content_length().is_none(),
+            "chunked has no content-length"
+        );
+        let cap_err = read_bounded_body(resp, 100, "openverse:test")
+            .await
+            .expect_err("oversized chunked stream must fail");
+        assert!(
+            cap_err.contains("is over"),
+            "unexpected cap error: {cap_err}"
+        );
+
+        let resp_ok = http_get_with(
+            &svc,
+            &format!("{good_base}/chunked.mp3"),
+            10,
+            "openverse",
+            true,
+        )
+        .await
+        .expect("chunked ok response");
+        let body = read_bounded_body(resp_ok, 256, "openverse:test")
+            .await
+            .expect("exact limit passes");
+        assert_eq!(body.len(), 256);
+
+        good_server.abort();
+        bad_server.abort();
     }
 }
