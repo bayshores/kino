@@ -316,6 +316,20 @@ fn range_ref(id: &str, record: crate::references::RefRecord) -> ReferenceSpec {
                 .and_then(crate::ref_text::RefFingerprint::entrances_per_10s),
             text_share: text.map(|text| text.share),
             text_on_plain: text.map(|text| text.on_plain),
+            // The craft rows reference_drift reads (compareFingerprints bigText and words): big
+            // type's share, and its entrances: all of them (every kind added) and word by word.
+            big_share: text.map(|text| text.big_share),
+            entrances: text.map(|text| {
+                let counts = &text.counts;
+                kino_quality::TextEntrances {
+                    total: counts.whole
+                        + counts.words
+                        + counts.letters
+                        + counts.slides
+                        + counts.grows,
+                    words: counts.words,
+                }
+            }),
             ..ReferenceFingerprint::default()
         }),
         heard_pending: heard.is_none() && crate::ref_heard::is_pending(id),

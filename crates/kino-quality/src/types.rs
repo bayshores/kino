@@ -1210,6 +1210,12 @@ pub struct ReferenceFingerprint {
     pub text_on_plain: Option<f64>,
     #[serde(default)]
     pub text_share: Option<f64>,
+    /// The share of samples with big type (`text.bigShare`: a line at least 3.5% of the height).
+    #[serde(default)]
+    pub big_share: Option<f64>,
+    /// Its text entrances (`text.counts`): how many in all and how many came in word by word.
+    #[serde(default)]
+    pub entrances: Option<TextEntrances>,
     #[serde(default)]
     pub shot_lengths: Vec<f64>,
     #[serde(default)]
@@ -1218,6 +1224,14 @@ pub struct ReferenceFingerprint {
     pub devices: Vec<String>,
     #[serde(default)]
     pub persistent_texts: Vec<PersistentRefText>,
+}
+
+/// Text entrances counted by how they appear (fingerprint.mjs `text.counts`): all of them, and
+/// the ones that came in a word (or a few words) at a time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextEntrances {
+    pub total: usize,
+    pub words: usize,
 }
 
 /// Persistent text box recorded in a reference fingerprint.

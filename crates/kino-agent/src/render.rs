@@ -1177,10 +1177,10 @@ pub(crate) fn draft_size(scene: &Scene) -> (u32, u32) {
 
 /// Writes `from` to `to` seconds of a scene as an mp4 at the draft size and frame rate, drawn as
 /// playback draws it: silent unless `sound` (a try round's clips; a sketch keeps its sound),
-/// leveled by "auto", which follows the saved references' loudness in `sound` as a render does,
-/// or to `level` LUFS when given (a try round's quieter sketch, leveled to the loudest one).
-/// Answers the leveling's facts (`target`, `targetLufs`, `gainDb`, ...) when its sound was heard.
-/// Blocking: the caller runs it on a worker thread, one clip at a time.
+/// leveled by "auto", which follows the saved references' loudness in `sound` as a render does
+/// (a try round's quieter sketch is then brought to the loudest one's level by
+/// [`level_stretch`]). Answers the leveling's facts (`target`, `targetLufs`, `gainDb`, ...) when
+/// its sound was heard. Blocking: the caller runs it on a worker thread, one clip at a time.
 pub(crate) fn render_stretch(
     svc: &AgentService,
     doc: Arc<Document>,
@@ -1188,7 +1188,6 @@ pub(crate) fn render_stretch(
     (from, to): (f64, f64),
     output: &Path,
     sound: Option<&[crate::loudness::RefLoudness]>,
-    level: Option<f64>,
 ) -> Result<Option<Value>, String> {
     let scene = doc
         .scenes
@@ -1209,10 +1208,7 @@ pub(crate) fn render_stretch(
     options.video_quality = VideoQuality::Small;
     let wav = output.with_extension("wav");
     let mut leveled = None;
-    let choice = match level {
-        Some(lufs) => crate::loudness::Choice::Fixed("asked".to_string(), lufs),
-        None => crate::loudness::Choice::Auto,
-    };
+    let choice = crate::loudness::Choice::Auto;
     if let Some(refs) = sound
         && let Some(facts) =
             mix_scene_audio(svc, &scene, &wav, &choice, refs).map_err(|e| e.to_string())?
@@ -1229,7 +1225,60 @@ pub(crate) fn render_stretch(
     made.map(|_| leveled).map_err(|e| e.to_string())
 }
 
-/// Mix the scene's sound into `wav_out`. `false`: the scene has no sound.
+/// Brings a clip [`render_stretch`] wrote to `level` LUFS by replacing only its sound, as the
+/// original's levelClip (remuxSceneSound): the scene's sound mixed again at that level and muxed
+/// beside a copy of the clip's video stream (`-c:v copy`), so no frame is drawn or encoded again.
+/// The sound is laid as `render_stretch` lays it. Answers the leveling's facts, `None` when the
+/// scene is silent (the clip is left as it is). Blocking, like `render_stretch`.
+pub(crate) fn level_stretch(
+    svc: &AgentService,
+    doc: &Document,
+    scene_id: &str,
+    (from, to): (f64, f64),
+    clip: &Path,
+    refs: &[crate::loudness::RefLoudness],
+    level: f64,
+) -> Result<Option<Value>, String> {
+    let scene = doc
+        .scenes
+        .iter()
+        .find(|scene| scene.id == scene_id)
+        .ok_or_else(|| format!("scene {scene_id} is not in this project"))?;
+    let wav = clip.with_extension("wav");
+    let choice = crate::loudness::Choice::Fixed("asked".to_string(), level);
+    let Some(leveled) =
+        mix_scene_audio(svc, scene, &wav, &choice, refs).map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    let remuxed = clip.with_extension("leveled.mp4");
+    let seconds = (to - from).max(1.0 / DRAFT_FPS);
+    let ran = std::process::Command::new(FfmpegPipeConfig::default().ffmpeg_path)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+        .arg(clip)
+        .arg("-i")
+        .arg(&wav)
+        .args(["-t", &format!("{seconds:.6}")])
+        .args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"])
+        .args(["-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k"])
+        .args(["-movflags", "+faststart", "-f", "mp4"])
+        .arg(&remuxed)
+        .stdin(std::process::Stdio::null())
+        .output();
+    let _ = fs::remove_file(&wav);
+    let failed = |why: String| {
+        let _ = fs::remove_file(&remuxed);
+        Err(format!("the sound could not be leveled: {why}"))
+    };
+    match ran {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => return failed(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+        Err(e) => return failed(e.to_string()),
+    }
+    fs::rename(&remuxed, clip).map_err(|e| e.to_string())?;
+    Ok(leveled)
+}
+
 /// Mixes the scene's sound into `wav_out`, leveled for `choice`. `None` when the scene is silent;
 /// otherwise the loudness facts (`None` inside for loudness off or a silent mix). "auto" follows
 /// `refs`, the saved references' loudness, when one is measured.

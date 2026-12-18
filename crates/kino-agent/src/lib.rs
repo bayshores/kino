@@ -572,6 +572,31 @@ impl AgentService {
         self.check_cache.lock().ok()?.get(&key)
     }
 
+    /// The newest full check kept for this revision and scene, whatever facts it was checked
+    /// with: look versus reads it as kept (the original reads the saved check), with no font
+    /// registry and no facts gathering of its own.
+    pub(crate) fn kept_full_check(
+        &self,
+        project_id: &str,
+        revision: u64,
+        scene_id: &str,
+    ) -> Option<CheckReport> {
+        let guard = self.check_cache.lock().ok()?;
+        let whole = (-1.0f64).to_bits();
+        guard
+            .order
+            .iter()
+            .rev()
+            .find(|key| {
+                key.pixels
+                    && key.revision == revision
+                    && key.sample_fps_bits == whole
+                    && key.project_id == project_id
+                    && key.scene_id == scene_id
+            })
+            .and_then(|key| guard.get(key))
+    }
+
     /// Keeps a full check's report for [`Self::cached_full_check`].
     pub(crate) fn keep_full_check(
         &self,
@@ -3102,24 +3127,46 @@ mod tests {
             .unwrap()
             .unwrap()
             .document;
+        // The video stream's own bytes (copied, not decoded): a leveled sketch keeps them.
+        let video_md5 = |file: &std::path::Path| {
+            let out = std::process::Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-i"])
+                .arg(file)
+                .args(["-map", "0:v:0", "-c", "copy", "-f", "md5", "-"])
+                .output()
+                .expect("ffmpeg");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
         let sketch_lufs = |refs: Vec<crate::loudness::RefLoudness>, level, name: &str| {
             let (svc, doc, out) = (svc.clone(), doc.clone(), ws.dir.join(name));
             async move {
                 let scene_id = doc.scenes[0].id.clone();
                 let made = tokio::task::spawn_blocking(move || {
-                    crate::render::render_stretch(
+                    let leveled = crate::render::render_stretch(
                         &svc,
-                        doc,
+                        Arc::clone(&doc),
                         &scene_id,
                         (0.0, 1.0),
                         &out,
                         Some(&refs),
-                        level,
-                    )
-                    .map(|leveled| {
-                        assert!(leveled.is_some(), "the sketch's sound was heard");
-                        out
-                    })
+                    )?;
+                    assert!(leveled.is_some(), "the sketch's sound was heard");
+                    // A quieter sketch gets the loudest one's level by its sound alone
+                    // (levelClip): the video stream is copied, never drawn or encoded again.
+                    if let Some(level) = level {
+                        let drawn = video_md5(&out);
+                        let again = crate::render::level_stretch(
+                            &svc,
+                            &doc,
+                            &scene_id,
+                            (0.0, 1.0),
+                            &out,
+                            &refs,
+                            level,
+                        )?;
+                        assert!(again.is_some() && video_md5(&out) == drawn, "{drawn}");
+                    }
+                    Ok::<_, String>(out)
                 })
                 .await
                 .expect("render worker")
@@ -3142,7 +3189,7 @@ mod tests {
         let (led, own, quieter) = (
             sketch_lufs(refs, None, "led.mp4").await,
             sketch_lufs(Vec::new(), None, "own.mp4").await,
-            // A quieter sketch rendered again at the loudest one's level.
+            // A quieter sketch's sound brought to the loudest one's level.
             sketch_lufs(Vec::new(), Some(-24.0), "level.mp4").await,
         );
         assert!(
@@ -8540,6 +8587,41 @@ done
             "{}",
             versus.text
         );
+        // Once a full check of this revision is kept (the state's `checked` names it), versus
+        // reads its drift rows as kept, whatever facts it was checked with, and builds no fonts
+        // or facts for them; a check of another revision is not read.
+        let rev = versus.data["rev"].as_u64().expect("rev");
+        let drift =
+            kino_quality::Finding::new("reference_drift", kino_quality::Severity::Warn, "far")
+                .with_measured("big type on screen 40% (reference 5%)", "near");
+        let report: kino_quality::CheckReport = serde_json::from_value(json!({
+            "sceneId": scene.id, "sceneName": scene.name, "findings": [drift],
+            "topFindings": [], "waived": [], "counts": { "error": 0, "warn": 1, "info": 0, "waived": 0 },
+            "autoFixes": [], "notes": [], "tasteNotes": "", "finalRenderBlocked": false,
+            "staleWaivers": [], "ms": 0
+        }))
+        .expect("report");
+        let other_facts = crate::check_facts::CheckFacts::default();
+        svc.keep_full_check(&pid, rev, None, &other_facts, &report);
+        let drift_of = async |checked: u64| {
+            let set = |state: &mut kino_store::AgentState| {
+                state.checked = Some(json!({ "rev": checked }));
+                state.clone()
+            };
+            let state = svc.agent_state().update(&pid, set).await.expect("state");
+            let doc = &entry.document;
+            let scenes: Vec<&Scene> = doc.scenes.iter().collect();
+            let found = crate::check::versus_findings(&svc, &pid, rev, doc, &state, &scenes, 1);
+            found.expect("versus findings")[0].drift.clone()
+        };
+        assert_eq!(drift_of(rev + 1).await, None);
+        let kept = drift_of(rev).await.expect("the kept check's drift");
+        assert_eq!(
+            kept[0].measured.as_deref(),
+            Some("big type on screen 40% (reference 5%)")
+        );
+        let unset = |state: &mut kino_store::AgentState| state.checked = None;
+        svc.agent_state().update(&pid, unset).await.expect("state");
         let skeleton_gap = format!(
             "\nskeleton gap {}: shot lengths distance ",
             saved.data["id"].as_str().unwrap_or("?")

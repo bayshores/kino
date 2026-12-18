@@ -26,7 +26,7 @@ use crate::types::{
     AskItem, AudioLevelsData, CheckContext, CheckOptions, ClipLineSpec, DeckCard, DeckSpec,
     Finding, FixSpec, HouseMemoryEntry, HouseMoment, MediaSize, QualityError, ReferenceFingerprint,
     ReferenceSpec, ScriptIssue, SeenRefMoment, Severity, SpeechEntry, StyleContext, StyleLine,
-    StyleSpineBeat,
+    StyleSpineBeat, TextEntrances,
 };
 use crate::waivers::{stale_waivers, waiver_for};
 
@@ -595,6 +595,40 @@ fn pixel_script_layer_and_reference_range() {
     .unwrap();
     assert!(rep.findings.iter().any(|f| f.rule == "script_layer_error"));
     assert!(rep.findings.iter().any(|f| f.rule == "reference_range"));
+
+    // reference_drift's craft rows, as the original's compareFingerprints: a scene without text
+    // against a reference full of big type; the word-by-word row waits for 3 entrances a side.
+    ctx.references = vec![ReferenceSpec {
+        id: "ref1".to_string(),
+        fingerprint: Some(ReferenceFingerprint {
+            text_share: Some(0.6),
+            big_share: Some(0.5),
+            entrances: Some(TextEntrances { total: 4, words: 3 }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }];
+    let drift_opts = CheckOptions {
+        codes: Some(vec!["reference_drift".to_string()]),
+        pixels: true,
+        sample_fps: Some(15.0),
+        reuse_still: true,
+    };
+    let rep = check_scene(&doc, &scene, &drift_opts, &ctx).unwrap();
+    let drift = rep
+        .findings
+        .iter()
+        .find(|f| f.rule == "reference_drift")
+        .expect("drift");
+    assert_eq!(
+        drift.message,
+        "Main is far from its references (ref1): OFF text on screen 0% (reference 60%); OFF big type on screen 0% (reference 50%)."
+    );
+    assert_eq!(
+        drift.measured.as_deref(),
+        Some("text on screen 0% (reference 60%); big type on screen 0% (reference 50%)")
+    );
+    ctx.references.clear();
 
     // The voice row, as the original: both references have a voice before their loudest change,
     // and the clip's own words start after the song's (song-intro is not the change).

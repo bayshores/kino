@@ -1181,8 +1181,12 @@ pub(crate) struct VersusFindings {
     pub range: Option<Vec<Finding>>,
 }
 
-/// The reference findings of each scene for look versus, and how many saved references have a
-/// measured brightness (reference_range needs 2).
+/// The reference findings of each scene for look versus. `measured` is how many saved references
+/// have a measured look (the original's savedFingerprints with a brightness; reference_range needs
+/// 2). The drift rows come from the full check kept for this revision (the agent state's
+/// `checked` names it), read as it was kept: no font registry and no check facts. Only a scene
+/// with no kept check and 2 or more measured references runs reference_range alone, as the
+/// original's versusLook does.
 pub(crate) fn versus_findings(
     svc: &AgentService,
     project_id: &str,
@@ -1190,20 +1194,12 @@ pub(crate) fn versus_findings(
     doc: &Document,
     state: &kino_store::AgentState,
     scenes: &[&Scene],
-) -> Result<(usize, Vec<VersusFindings>), AgentError> {
-    let media = Arc::new(StageMedia::new(svc.media()));
-    let mut fonts = FontRegistry::with_bundled();
-    media.register_fonts(&mut fonts, doc);
-    let facts = check_facts::gather(svc, project_id, doc, state, Some(&fonts));
-    let measured = facts
-        .range_refs
-        .iter()
-        .filter(|r| {
-            r.fingerprint
-                .as_ref()
-                .is_some_and(|f| f.brightness.is_some())
-        })
-        .count();
+    measured: usize,
+) -> Result<Vec<VersusFindings>, AgentError> {
+    let checked_rev = state
+        .checked
+        .as_ref()
+        .and_then(|checked| checked["rev"].as_u64());
     let of_rule = |report: &CheckReport, rule: &str| -> Vec<Finding> {
         report
             .findings
@@ -1212,9 +1208,13 @@ pub(crate) fn versus_findings(
             .cloned()
             .collect()
     };
+    // Built once, only for a range check of a scene with no kept check.
+    let mut alone: Option<(FontRegistry, Arc<StageMedia>, check_facts::CheckFacts)> = None;
     let mut out = Vec::new();
     for scene in scenes {
-        let kept = svc.cached_full_check(project_id, rev, &scene.id, None, &facts);
+        let kept = (checked_rev == Some(rev))
+            .then(|| svc.kept_full_check(project_id, rev, &scene.id))
+            .flatten();
         let drift = kept
             .as_ref()
             .map(|report| of_rule(report, "reference_drift"));
@@ -1229,7 +1229,14 @@ pub(crate) fn versus_findings(
                 sample_fps: None,
                 reuse_still: true,
             };
-            match pixel_reports(doc, Some(&scene.id), &options, &fonts, &media, &facts, None)? {
+            let (fonts, media, facts) = alone.get_or_insert_with(|| {
+                let media = Arc::new(StageMedia::new(svc.media()));
+                let mut fonts = FontRegistry::with_bundled();
+                media.register_fonts(&mut fonts, doc);
+                let facts = check_facts::gather(svc, project_id, doc, state, Some(&fonts));
+                (fonts, media, facts)
+            });
+            match pixel_reports(doc, Some(&scene.id), &options, fonts, media, facts, None)? {
                 Ok((reports, _)) => Some(
                     reports
                         .iter()
@@ -1245,7 +1252,7 @@ pub(crate) fn versus_findings(
             range,
         });
     }
-    Ok((measured, out))
+    Ok(out)
 }
 
 /// checks.mjs `explainMissingGlyphs`: each missing_glyphs warning (up to MAX_FINDINGS) names the

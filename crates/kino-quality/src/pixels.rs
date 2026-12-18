@@ -15,7 +15,10 @@ use crate::check_view::{
     luminance, overlap_area, paint_colors, round_box, runs, sec,
 };
 use crate::techniques::{covered_at, techniques_used, transitions};
-use crate::types::{CheckContext, Finding, FixSpec, QualityError, Rect, ScriptIssue, Severity};
+use crate::types::{
+    CheckContext, Finding, FixSpec, QualityError, Rect, ReferenceFingerprint, ScriptIssue,
+    Severity, TextEntrances,
+};
 
 /// Rendered RGBA frame buffer passed to pixel quality analyzers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2063,12 +2066,11 @@ pub fn check_reference_drift(
     if ctx.references.is_empty() || view.duration <= 0.0 {
         return Vec::new();
     }
-    let ref_text_shares: Vec<f64> = ctx
-        .references
-        .iter()
-        .filter_map(|r| r.fingerprint.as_ref()?.text_share)
-        .collect();
-    if ref_text_shares.is_empty() {
+    if !ctx.references.iter().any(|r| {
+        r.fingerprint
+            .as_ref()
+            .is_some_and(|fp| fp.text_share.is_some() || fp.big_share.is_some())
+    }) {
         return Vec::new();
     }
     // Render one verification frame to confirm provider works
@@ -2085,40 +2087,163 @@ pub fn check_reference_drift(
         return Vec::new();
     }
 
-    let texts = view.reading_texts();
-    let text_frames = (0..view.times.len())
-        .filter(|&i| texts.iter().any(|t| t.samples.opacity[i] >= 0.5))
-        .count();
-    let our_share = text_frames as f64 / view.times.len().max(1) as f64;
-    let hi = ref_text_shares.iter().copied().fold(0.0_f64, f64::max);
-    let lo = ref_text_shares.iter().copied().fold(1.0_f64, f64::min);
-    if our_share > hi + SHARE_MARGIN || (lo > SHARE_MARGIN && our_share < lo - SHARE_MARGIN) {
-        let names = ctx
-            .references
-            .iter()
-            .map(|r| r.id.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        return vec![Finding::new(
+    let render = render_text_print(view);
+    let prints: Vec<&ReferenceFingerprint> = ctx
+        .references
+        .iter()
+        .filter_map(|r| r.fingerprint.as_ref())
+        .collect();
+    let rows = drift_rows(&render, &prints);
+    // referenceDrift's drifted: a text row off, or two advice rows off.
+    let off: Vec<&DriftRow> = rows.iter().filter(|row| row.off).collect();
+    if !(off.iter().any(|row| row.drives) || off.iter().filter(|row| !row.drives).count() >= 2) {
+        return Vec::new();
+    }
+    let names = ctx
+        .references
+        .iter()
+        .map(|r| r.id.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let all = rows
+        .iter()
+        .map(|row| {
+            format!(
+                "{}{}{}",
+                if row.off { "OFF " } else { "" },
+                row.line,
+                if row.drives { "" } else { " (advice)" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let first = ctx.references.first().map_or("", |r| r.id.as_str());
+    vec![
+        Finding::new(
             "reference_drift",
             Severity::Warn,
             format!(
-                "\"{}\" is far from its references ({names}) in text on screen: {}% vs {}%-{}%.",
-                view.scene_name,
-                (our_share * 100.0).round() as i32,
-                (lo * 100.0).round() as i32,
-                (hi * 100.0).round() as i32
+                "{} is far from its references ({names}): {all}.",
+                view.scene_name
             ),
         )
         .with_measured(
-            format!("text on screen {}% of the video", (our_share * 100.0).round() as i32),
-            format!("near saved references ({names})"),
+            off.iter()
+                .map(|row| row.line.as_str())
+                .collect::<Vec<_>>()
+                .join("; "),
+            format!("near the saved references ({names})"),
         )
         .with_fix(FixSpec::hint(format!(
-            "Adjust text density toward the saved references ({names}), or waive if the difference is intentional."
-        )))];
+            "Look at how the references do it: look {{mode:\"reference\", ref:\"{first}\"}}, then change the scene toward them, or waive this if the difference is wanted."
+        ))),
+    ]
+}
+
+/// fingerprint.mjs BIG_TEXT: a line at least this share of the frame's height is designed type
+/// (smaller is small print: interface text, credits).
+const BIG_TEXT: f64 = 0.035;
+
+/// The render's own text measures, from the scene's samples (one per sample time): the share of
+/// samples with text on screen, with big type (a reading text at least BIG_TEXT of the height,
+/// its font size times its scale, with 2 or more letters or digits), and its text entrances (each
+/// reading text's way in; word by word when its words come in one after another).
+fn render_text_print(view: &CheckView) -> ReferenceFingerprint {
+    let texts = view.reading_texts();
+    let samples = view.times.len().max(1) as f64;
+    let shown = |t: &ViewItem, i: usize| t.samples.opacity.get(i).is_some_and(|o| *o >= 0.5);
+    let text_frames = (0..view.times.len())
+        .filter(|&i| texts.iter().any(|t| shown(t, i)))
+        .count();
+    let big_min = BIG_TEXT * view.height;
+    let readable = |t: &ViewItem| {
+        let letters = t.text.as_deref().unwrap_or("");
+        letters.chars().filter(|c| c.is_alphanumeric()).count() >= 2
+    };
+    let big_frames = (0..view.times.len())
+        .filter(|&i| {
+            texts.iter().any(|t| {
+                let scale = t.samples.scale.get(i).copied().unwrap_or(1.0) as f64;
+                shown(t, i) && readable(t) && t.font_size.unwrap_or(0.0) * scale >= big_min
+            })
+        })
+        .count();
+    let ids: HashSet<&str> = texts.iter().map(|t| t.id.as_str()).collect();
+    let mut entered: Vec<(String, bool)> = Vec::new();
+    for m in view.motions() {
+        if m.kind != "in" || !ids.contains(m.item_id.as_str()) {
+            continue;
+        }
+        let by_word = m.tween_indices.iter().any(|&ti| {
+            let tw = &view.tweens[ti];
+            tw.unit == "words" && tw.stagger > 0.0
+        });
+        match entered.iter_mut().find(|(id, _)| *id == m.item_id) {
+            Some((_, words)) => *words |= by_word,
+            None => entered.push((m.item_id, by_word)),
+        }
     }
-    Vec::new()
+    ReferenceFingerprint {
+        text_share: Some(text_frames as f64 / samples),
+        big_share: Some(big_frames as f64 / samples),
+        entrances: Some(TextEntrances {
+            total: entered.len(),
+            words: entered.iter().filter(|(_, words)| *words).count(),
+        }),
+        ..ReferenceFingerprint::default()
+    }
+}
+
+/// One row of the render against its references (referenceCompare.js compareFingerprints).
+struct DriftRow {
+    line: String,
+    off: bool,
+    /// A text row drives the warning on its own; the others only advise.
+    drives: bool,
+}
+
+/// compareFingerprints' rows a side measured: text on screen and big type (they drive), text
+/// entrances word by word (advice; with 3 or more entrances on a side). A share is off past the
+/// references' range by SHARE_MARGIN.
+fn drift_rows(render: &ReferenceFingerprint, refs: &[&ReferenceFingerprint]) -> Vec<DriftRow> {
+    let percent = |value: f64| format!("{}%", (value * 100.0).round() as i64);
+    let words = |fp: &ReferenceFingerprint| {
+        fp.entrances
+            .filter(|e| e.total >= 3)
+            .map(|e| e.words as f64 / e.total as f64)
+    };
+    let mut rows = Vec::new();
+    let mut share_row =
+        |label: &str, pick: &dyn Fn(&ReferenceFingerprint) -> Option<f64>, drives| {
+            let values: Vec<f64> = refs
+                .iter()
+                .filter_map(|fp| pick(fp))
+                .filter(|v| v.is_finite())
+                .collect();
+            let Some(value) = pick(render).filter(|v| v.is_finite()) else {
+                return;
+            };
+            if values.is_empty() {
+                return;
+            }
+            let low = values.iter().copied().fold(f64::INFINITY, f64::min);
+            let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let off = value > high + SHARE_MARGIN || value < low - SHARE_MARGIN;
+            let span = if low == high {
+                format!("reference {}", percent(low))
+            } else {
+                format!("references {} to {}", percent(low), percent(high))
+            };
+            rows.push(DriftRow {
+                line: format!("{label} {} ({span})", percent(value)),
+                off,
+                drives,
+            });
+        };
+    share_row("text on screen", &|fp| fp.text_share, true);
+    share_row("big type on screen", &|fp| fp.big_share, true);
+    share_row("text entrances word by word", &words, false);
+    rows
 }
 
 pub fn check_reference_range(

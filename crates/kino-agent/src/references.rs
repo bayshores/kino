@@ -1977,15 +1977,25 @@ async fn reference_lines(
     state: &AgentState,
     records: &[(String, Option<RefRecord>)],
 ) -> Result<Vec<String>, AgentError> {
+    // The saved references with a measured look (the original's savedFingerprints with a
+    // brightness), from the records this call already read.
+    let measured = records
+        .iter()
+        .filter(|(_, record)| {
+            record
+                .as_ref()
+                .is_some_and(|r| r.duration > 0.0 && r.look.is_some())
+        })
+        .count();
     let (job_svc, pid, job_doc, job_state) = (
         svc.clone(),
         project_id.to_string(),
         Arc::clone(doc),
         state.clone(),
     );
-    let (measured, scenes) = tokio::task::spawn_blocking(move || {
+    let scenes = tokio::task::spawn_blocking(move || {
         let scenes: Vec<&Scene> = job_doc.scenes.iter().filter(|s| !s.is_component).collect();
-        crate::check::versus_findings(&job_svc, &pid, rev, &job_doc, &job_state, &scenes)
+        crate::check::versus_findings(&job_svc, &pid, rev, &job_doc, &job_state, &scenes, measured)
     })
     .await
     .map_err(|e| AgentError::Internal(format!("versus check worker failed: {e}")))??;

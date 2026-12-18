@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native reference_drift compares big type and word-by-word text entrances with the saved references, look versus reads the kept check without building fonts or gathering facts, and a quieter try sketch gets the loudest one's level by its sound alone, its video copied.
 - Native look versus says the reference_drift, reference_range and skeleton gap lines above its rows, look source of every clip names the shortest lines its videos say, and a try round without a measured reference levels its sketches to the loudest one.
 - Native try rounds record the loudness they asked of their clips, look source of one clip says what it heard (level, voice and lines, muted here), and look versus reads the whole video across its scenes.
 - Native shape answer reshapes the scene itself (update_scene plus frame_shot in one edit, a saved board's crops re-framed and an approval kept), the dropped treatment becomes pick D from the origin search's word with the origin line above the picks, and publish offers a footage replacement call for a long official clip.

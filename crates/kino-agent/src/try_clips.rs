@@ -19,7 +19,7 @@ use crate::look::{cache_picture, render_times};
 use crate::look_frames::tile;
 use crate::look_plan::{columns_for, every_nth, sec};
 use crate::refs::{RefKind, RefResolver, assign_codes};
-use crate::render::{DRAFT_FPS, draft_size, render_stretch};
+use crate::render::{DRAFT_FPS, draft_size, level_stretch, render_stretch};
 use crate::stage_media::StageMedia;
 use crate::translate::translate_operations;
 use crate::types::{AgentError, ToolResponse};
@@ -253,7 +253,7 @@ pub(crate) fn spawn_render(
         let mut made = 0;
         // One clip, rendered on a worker thread: its leveling's facts and, when nothing was asked
         // and it has sound, its heard loudness.
-        let render_one = |index: usize, level: Option<f64>| {
+        let render_one = |index: usize| {
             let letter = crate::tries::TRY_LETTERS[index];
             let output = folder.join(clip_name(&round_id, letter));
             let job_svc = svc.clone();
@@ -271,7 +271,6 @@ pub(crate) fn spawn_render(
                         stretch,
                         &output,
                         sound.as_deref(),
-                        level,
                     )?;
                     let lufs = leveled
                         .is_some()
@@ -286,7 +285,7 @@ pub(crate) fn spawn_render(
         };
         let mut lufs_of: Vec<Option<f64>> = vec![None; prepared.documents.len()];
         for (index, lufs) in lufs_of.iter_mut().enumerate() {
-            let result = render_one(index, None).await;
+            let result = render_one(index).await;
             if let Ok((leveled, heard_lufs)) = &result {
                 made += 1;
                 heard |= leveled.is_some();
@@ -303,7 +302,8 @@ pub(crate) fn spawn_render(
             .await;
         }
         // Without a measured reference, the sketches play at the loudest one's level (the
-        // original's render): the quieter ones are rendered again at it.
+        // original's render): the quieter ones get it by their sound alone (levelClip), their
+        // video stream copied.
         if asked.is_none()
             && let Some(lufs) = loudest_level(&lufs_of)
         {
@@ -312,7 +312,17 @@ pub(crate) fn spawn_render(
                 .enumerate()
                 .filter(|(_, heard)| heard.is_some_and(|h| h < lufs - SAME_LOUDNESS_LU))
             {
-                if let Err(why) = render_one(index, Some(lufs)).await {
+                let letter = crate::tries::TRY_LETTERS[index];
+                let clip = folder.join(clip_name(&round_id, letter));
+                let (job_svc, document) = (svc.clone(), Arc::clone(&prepared.documents[index]));
+                let (scene_id, stretch) = (prepared.scene_id.clone(), (prepared.from, prepared.to));
+                // A fixed level reads no reference.
+                let leveled = tokio::task::spawn_blocking(move || {
+                    level_stretch(&job_svc, &document, &scene_id, stretch, &clip, &[], lufs)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("the sound could not be leveled: {e}")));
+                if let Err(why) = leveled {
                     update_round(&svc, &project_id, &round_id, |round, _| {
                         if let Some(option) = round["options"].get_mut(index) {
                             option["error"] = json!(first_line(&why));

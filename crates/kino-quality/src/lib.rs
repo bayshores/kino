@@ -58,8 +58,8 @@ pub use types::{
     ReferenceSpec, SampleRun, SceneMeta, ScriptIssue, SeenRefMoment, Severity, SeverityCounts,
     SignatureRange, SongBandHits, SongChange, SourceShotSpan, SpeechEntry, StyleAccentSpec,
     StyleContext, StyleLine, StyleLogoSpec, StyleMoment, StyleSignatureSpec, StyleSpineBeat,
-    SubjectSamples, TextLineInfo, TweenChange, TweenSource, ViewBehavior, ViewEffect, ViewMove,
-    ViewRetime, ViewTween, WrapWidths, quote_text, role_str,
+    SubjectSamples, TextEntrances, TextLineInfo, TweenChange, TweenSource, ViewBehavior,
+    ViewEffect, ViewMove, ViewRetime, ViewTween, WrapWidths, quote_text, role_str,
 };
 pub use variety::{
     Origin, VarietyFacts, shots_changed, variety_facts, variety_line, variety_narrow,
