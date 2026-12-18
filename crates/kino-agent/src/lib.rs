@@ -84,6 +84,7 @@ mod mix_store;
 pub mod model_files;
 mod motion_trace;
 mod move_cutout;
+mod move_picks;
 mod music_maps;
 pub mod needs;
 pub mod notes;
@@ -5990,6 +5991,8 @@ done
                     { "op": "update_scene", "properties": { "duration": 1.0, "width": 320, "height": 180 } },
                     { "op": "add_layer", "layerType": "text", "name": "Line", "properties": {
                         "text": "Hello there", "role": "caption", "fontFamily": "Inter", "fontSize": 24 } },
+                    { "op": "add_layer", "layerType": "text", "name": "Fine", "properties": {
+                        "text": "Fine print", "fontFamily": "Inter", "fontSize": 3, "x": 40, "y": 140 } },
                 ] }),
                 caller.clone(),
             )
@@ -5999,6 +6002,26 @@ done
 
         let out = ws.dir.join("final.mp4");
         let render = json!({ "project": pid, "quality": "final", "out": out, "wait": true });
+        // A blocking error that carries its own ops: the check gate's call is those ops as an edit.
+        let held = svc
+            .call(ToolVerb::Render, render.clone(), caller.clone())
+            .await
+            .expect("held render");
+        assert!(!held.ok && held.text.contains("type_min"), "{}", held.text);
+        let fix =
+            r#"edit {"ops":[{"op":"update_layer","layerId":"L2","properties":{"fontSize":6.0,"#;
+        assert!(
+            held.text.contains(&format!("(type_min): {fix}")),
+            "{}",
+            held.text
+        );
+        assert!(!out.exists());
+        let fixed = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "delete_layer", "layer": "Fine" }] }),
+        )
+        .await;
+        assert!(fixed.ok, "{}", fixed.text);
         // Open warnings in a real edit hold a final render, and name each.
         let held = svc
             .call(ToolVerb::Render, render.clone(), caller.clone())
@@ -7320,12 +7343,31 @@ done
             sound_files: false,
             client: None,
             waived: "3 waived (crop_no_subject 2, held_static all)",
+            heard: "Lines: your clips say 1 line; none is heard (L2.3 \"hi\").",
+            names: &Default::default(),
         };
         let step = |state: &mut kino_store::AgentState, doc: &Document, rev: u64| {
             board_ask::checkpoint_step(state, &settings, doc, rev, "w", &given)
         };
         let refused = step(&mut state, &doc, 8).err().expect("no board");
         assert_eq!(refused.code, "board_first");
+        // No designed move on the hook or the payoff: refused with the moves that fit them.
+        let refused = step(&mut state, &doc_a, 9).err().expect("no key move");
+        assert_eq!(
+            (refused.code.as_str(), refused.message.as_str()),
+            (
+                "move_needed",
+                "board refused: no designed move on the hook or payoff (shots 1, 3). Give one of shots 1, 3 a designed move {kind, name, ref} (library {topic:\"moves\"}), then ask again; every other shot can stay a plain cut (move {none:\"cut\"}). Fits: shot 1 (hook, footage): camera window-punch-in (phone-film@3.13) or camera frame reframe (agent-launch@11.25); shot 3 (payoff, last shot): type logo-settle a quiet end (agent-launch@50.4) or transition whip (calendar-launch@19.95)."
+            )
+        );
+        let mut board_a = board_a;
+        board_a.shots[0].move_spec = Some(kino_schema::BoardMove::Designed {
+            kind: kino_schema::BoardMoveKind::Camera,
+            name: "frame".to_string(),
+            reference: "agent-launch@11.25".to_string(),
+            planned: None,
+        });
+        let doc_a = with_board(&board_a);
         let asked = step(&mut state, &doc_a, 9)
             .map_err(|refused| refused.message)
             .expect("asked");
@@ -7340,7 +7382,7 @@ done
             "The storyboard is ready (C1): 3 shots, 20 s, {width}\u{d7}"
         )));
         assert!(ask.contains(
-            "\n3 waived (crop_no_subject 2, held_static all)\nBrief: Fast local motion engine\n"
+            "\n3 waived (crop_no_subject 2, held_static all)\nLines: your clips say 1 line; none is heard (L2.3 \"hi\").\nBrief: Fast local motion engine\n"
         ));
         assert!(ask.contains("\nBans I guessed (which are yours?): never: no glow\n"));
         assert!(ask.contains("\nShot 2, 5\u{2013}12 s: no subject marked; no text.\n"));

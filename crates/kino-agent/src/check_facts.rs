@@ -334,6 +334,21 @@ fn scene_lines(
     scene: &Scene,
     codes: &kino_store::AgentCodes,
 ) -> Vec<ClipLineSpec> {
+    heard_scene_lines(svc, doc, brief, scene, codes)
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect()
+}
+
+/// scene_lines, each with whether it is heard: its layer's volume is above 0 or an animation
+/// turns the volume (sceneLines' heard).
+pub(crate) fn heard_scene_lines(
+    svc: &AgentService,
+    doc: &Document,
+    brief: Option<&Value>,
+    scene: &Scene,
+    codes: &kino_store::AgentCodes,
+) -> Vec<(ClipLineSpec, bool)> {
     use kino_anim::playback::{
         is_remapped, media_playback_range, media_scene_time, media_sound_time,
     };
@@ -367,6 +382,14 @@ fn scene_lines(
             time.is_finite().then_some(time)
         };
         let name = crate::refs::ref_name(&layer.id, codes);
+        let heard = layer.volume > 0.0
+            || layer.animations.iter().any(|animation| match animation {
+                kino_schema::Animation::In(a)
+                | kino_schema::Animation::Out(a)
+                | kino_schema::Animation::Custom(a) => a.to.contains_key("volume"),
+                kino_schema::Animation::Effect(a) => a.to.contains_key("volume"),
+                _ => false,
+            });
         for line in lines {
             if line.start < plays.0 - 1e-6 || line.end > plays.1 + 1e-6 {
                 continue;
@@ -374,16 +397,19 @@ fn scene_lines(
             let (Some(a), Some(b)) = (at(line.start, f64::floor), at(line.end, f64::ceil)) else {
                 continue;
             };
-            found.push(ClipLineSpec {
-                layer: name.clone(),
-                text: line.text,
-                from: a.min(b),
-                to: a.max(b),
-                slowed,
-            });
+            found.push((
+                ClipLineSpec {
+                    layer: name.clone(),
+                    text: line.text,
+                    from: a.min(b),
+                    to: a.max(b),
+                    slowed,
+                },
+                heard,
+            ));
         }
     }
-    found.sort_by(|a, b| a.from.total_cmp(&b.from));
+    found.sort_by(|a, b| a.0.from.total_cmp(&b.0.from));
     found
 }
 

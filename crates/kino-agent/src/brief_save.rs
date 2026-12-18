@@ -834,7 +834,8 @@ pub fn brief_changes(
         let saved = current["treatments"]
             .as_object()
             .map(|_| &current["treatments"]);
-        let mut problem = crate::treatments::treatments_problem(sent_t, saved)
+        let asks = crate::treatments::ask_texts(current);
+        let mut problem = crate::treatments::treatments_problem(sent_t, saved, &asks)
             .map(|message| Refusal::new("bad_input", message));
         if problem.is_none()
             && picking

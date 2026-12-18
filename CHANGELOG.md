@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native board ask names the clips' lines when none is heard and lists the treatments to pick (with the dropped one as D when only it has a word of the person's message, which a pick can then take), and the board stop refuses with `move_needed` and the moves that fit while the hook, reveal and payoff all lack a designed move.
 - Native copies made with `count` or `at` can be named by later ops of the same edit; the storyboard look says whether sound search is on; the board ask adds the waived and guessed-bans lines; a final render's refusal and receipt say what is waived, and its check gate sends a blocking error's own fix as an edit.
 - Native check's `mix:` line and a try round's clips follow the saved references' loudness as a render does, and the app's Activity shows this turn's found sound effects with Use and No buttons that keep the person's sound taste.
 - Native cut_out holds the nearest found shape over a lost subject gap of any length; a native footage scan reads figures (bodies) so figure filters work; a native render's "auto" loudness follows the saved references' measured loudness.

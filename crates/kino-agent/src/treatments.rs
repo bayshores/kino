@@ -7,8 +7,9 @@
 //! Saved as brief.treatments = {list, dropped, shown:[indexes], picked:{label, index, by, quote?,
 //! why?}|null, rev, at}. Plain functions over JSON; no file is read or written here.
 //!
-//! Not ported: the dropped treatment as a 4th pick (D) when the ask is known for it (the origin
-//! search and the ask words), and the sketch round's app branches (the app is never "seen").
+//! The dropped treatment is a 4th pick (D) when the person's message names only it (the ask
+//! words). Not ported: the origin search's word for it (this app keeps no state.origin), and the
+//! sketch round's app branches (the app is never "seen").
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -83,7 +84,13 @@ fn length(text: &str) -> usize {
 }
 
 /// The problem with a treatments save, or None. `current` is the saved brief.treatments.
-pub(crate) fn treatments_problem(value: &Value, current: Option<&Value>) -> Option<String> {
+/// `asks` (the person's message texts) let a pick take KNOWN_LABEL, the dropped treatment, when
+/// their message names only it (known_dropped).
+pub(crate) fn treatments_problem(
+    value: &Value,
+    current: Option<&Value>,
+    asks: &[String],
+) -> Option<String> {
     if let Some(sent) = value.as_object().filter(|v| v.contains_key("pick")) {
         let extra: Vec<&str> = sent
             .keys()
@@ -101,12 +108,24 @@ pub(crate) fn treatments_problem(value: &Value, current: Option<&Value>) -> Opti
                 extra.join(", ")
             ));
         }
-        if current.is_none_or(|c| c["list"].is_null()) {
+        let Some(current) = current.filter(|c| !c["list"].is_null()) else {
             return Some("Save the 5 treatments first, then the pick.".to_string());
-        }
-        if !sent["pick"].as_str().is_some_and(|p| LABELS.contains(&p)) {
+        };
+        let known = known_dropped(current, asks).is_some();
+        if !sent["pick"]
+            .as_str()
+            .is_some_and(|p| LABELS.contains(&p) || (known && p == KNOWN_LABEL))
+        {
+            let (also, count) = if known {
+                (
+                    format!(", or {KNOWN_LABEL} (the dropped one, what this ask is known for)"),
+                    SHOWN_COUNT + 1,
+                )
+            } else {
+                (String::new(), SHOWN_COUNT)
+            };
             return Some(format!(
-                "pick is {}: the letter the person chose from the {SHOWN_COUNT} shown.",
+                "pick is {}{also}: the letter the person chose from the {count} shown.",
                 LABELS.join(", ")
             ));
         }
@@ -331,8 +350,13 @@ pub(crate) fn clean_treatments(value: &Value, current: Option<&Value>) -> Value 
         current,
     ) {
         let label = sent["pick"].as_str().unwrap_or("A");
-        let position = LABELS.iter().position(|l| *l == label).unwrap_or(0);
-        let index = current["shown"][position].clone();
+        // KNOWN_LABEL is the dropped one (treatments_problem allows it only when the ask names it).
+        let index = if label == KNOWN_LABEL {
+            current["dropped"].clone()
+        } else {
+            let position = LABELS.iter().position(|l| *l == label).unwrap_or(0);
+            current["shown"][position].clone()
+        };
         let quote = sent.get("quote").and_then(Value::as_str).map(str::trim);
         let mut picked = json!({ "label": label, "index": index, "by": if quote.is_some() { "you" } else { "guessed" } });
         if let Some(quote) = quote {
@@ -415,6 +439,175 @@ pub(crate) fn words_only(source: Option<&str>) -> bool {
         Regex::new(r"(?i)\.(png|jpe?g|webp|gif|heic|mp4|mov|webm|m4v|mp3|wav|m4a|aiff?)\b|screen|footage|clip|shot|record|video|photo|image|picture|frame|camera|demo|\bui\b|interface|dashboard|sound|audio|voice|song|music|\bF\d+\.\d+\b").unwrap()
     });
     !PICTURE.is_match(source.unwrap_or(""))
+}
+
+/// The label of the dropped treatment when it is what the ask is known for: shown after the 3,
+/// still pickable.
+pub(crate) const KNOWN_LABEL: &str = "D";
+
+/// The person's message texts, oldest first (brief.mjs asksOf).
+pub(crate) fn ask_texts(brief: &Value) -> Vec<String> {
+    brief["fields"]["ask"]
+        .as_array()
+        .map(|asks| {
+            asks.iter()
+                .filter_map(|entry| entry["text"].as_str())
+                .filter(|text| !text.trim().is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// A word with a trailing "s" dropped (tower and towers are the same word), for the pick check.
+fn word_key(word: &str) -> &str {
+    if word.chars().count() > 3 {
+        word.strip_suffix('s').unwrap_or(word)
+    } else {
+        word
+    }
+}
+
+/// The fields of a treatment (idea, tension, turn, move, ending, source) that name `word`.
+fn names_word(entry: &Value, word: &str) -> bool {
+    let lower = word.to_lowercase();
+    let want = word_key(&lower);
+    ["idea", "tension", "turn", "move", "ending", "source"]
+        .iter()
+        .any(|key| {
+            let text = entry[*key].as_str().unwrap_or("").to_lowercase();
+            text.split(|c: char| !c.is_alphanumeric())
+                .filter(|part| !part.is_empty())
+                .any(|part| word_key(part) == want)
+        })
+}
+
+/// The word of the person's message that the dropped (most typical) treatment names and none of
+/// the 3 shown does (treatments.mjs knownDropped, from the ask: this app keeps no origin search),
+/// or None.
+pub(crate) fn known_dropped(treatments: &Value, asks: &[String]) -> Option<String> {
+    let entry = treatments["list"].get(treatments["dropped"].as_u64()? as usize)?;
+    let shown: Vec<&Value> = treatments["shown"]
+        .as_array()
+        .map(|shown| {
+            shown
+                .iter()
+                .filter_map(|index| treatments["list"].get(index.as_u64()? as usize))
+                .collect()
+        })
+        .unwrap_or_default();
+    for text in asks {
+        for word in crate::deck_variant::plain_ask_words(text) {
+            let keys: Vec<String> = crate::deck_variant::word_forms(&word)
+                .into_iter()
+                .filter(|form| form.len() >= 3)
+                .collect();
+            if keys.iter().any(|key| names_word(entry, key))
+                && !keys
+                    .iter()
+                    .any(|key| shown.iter().any(|other| names_word(other, key)))
+            {
+                return Some(word);
+            }
+        }
+    }
+    None
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => false,
+        Value::String(text) => !text.is_empty(),
+        _ => true,
+    }
+}
+
+// "A. idea · who: tension → turn · ends on ending · type: type" (treatments.mjs entryLine); a list
+// from before tension and turn: "A. idea · move (source) · rhythm".
+fn entry_line(entry: &Value, label: &str) -> String {
+    let text = |key: &str| match &entry[key] {
+        Value::String(text) => text.clone(),
+        Value::Null => "undefined".to_string(),
+        other => other.to_string(),
+    };
+    if truthy(&entry["tension"]) && truthy(&entry["turn"]) {
+        let who = if truthy(&entry["who"]) {
+            format!("{}: ", text("who"))
+        } else {
+            String::new()
+        };
+        let end = if truthy(&entry["ending"]) {
+            format!("ends on {}", text("ending"))
+        } else {
+            text("move")
+        };
+        let kind = if truthy(&entry["type"]) {
+            format!(" \u{b7} type: {}", text("type"))
+        } else {
+            String::new()
+        };
+        return format!(
+            "{label}. {} \u{b7} {who}{} \u{2192} {} \u{b7} {end}{kind}",
+            text("idea"),
+            text("tension"),
+            text("turn")
+        );
+    }
+    let source = if truthy(&entry["source"]) {
+        format!(" ({})", text("source"))
+    } else {
+        String::new()
+    };
+    let rhythm = if entry["rhythm"].is_null() {
+        format!("ends on {}", text("ending"))
+    } else {
+        text("rhythm")
+    };
+    format!(
+        "{label}. {} \u{b7} {}{source} \u{b7} {rhythm}",
+        text("idea"),
+        text("move")
+    )
+}
+
+/// The lines a stop's ask adds while the person has not picked (treatments.mjs pickLines): the 3
+/// shown treatments and the dropped one when their message names only it. None when they said
+/// "just start" (the agent picks) or one is picked.
+pub(crate) fn pick_lines(brief: Option<&Value>) -> Vec<String> {
+    let Some(brief) = brief else {
+        return Vec::new();
+    };
+    let treatments = &brief["treatments"];
+    if !truthy(&treatments["list"]) || truthy(&treatments["picked"]) {
+        return Vec::new();
+    }
+    let just_start = brief["noPlayback"]["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.to_lowercase().contains("just start"));
+    if just_start {
+        return Vec::new();
+    }
+    let mut lines = vec!["Pick a direction (or say your own):".to_string()];
+    if let Some(shown) = treatments["shown"].as_array() {
+        for (position, index) in shown.iter().enumerate() {
+            let entry = index
+                .as_u64()
+                .and_then(|index| treatments["list"].get(index as usize))
+                .unwrap_or(&Value::Null);
+            lines.push(entry_line(
+                entry,
+                LABELS.get(position).copied().unwrap_or(""),
+            ));
+        }
+    }
+    if let Some(word) = known_dropped(treatments, &ask_texts(brief)) {
+        let dropped = treatments["dropped"].as_u64().unwrap_or(0) as usize;
+        lines.push(format!(
+            "{} \u{b7} dropped as the most typical; only it has \"{word}\" from their message",
+            entry_line(&treatments["list"][dropped], KNOWN_LABEL)
+        ));
+    }
+    lines
 }
 
 /// The step after they liked none of the sketches.
@@ -528,7 +721,7 @@ mod tests {
 
     #[test]
     fn a_list_of_5_drops_the_most_typical_and_shows_3_that_differ() {
-        assert!(treatments_problem(&five(), None).is_none());
+        assert!(treatments_problem(&five(), None, &[]).is_none());
         let saved = clean_treatments(&five(), None);
         assert_eq!(saved["dropped"], 0);
         // The 2 dogs share who, type and move: the more typical one gives way to the crew's fall.
@@ -539,7 +732,7 @@ mod tests {
         bad[2]["who"] = json!("a crew");
         bad[3]["p"] = json!(2);
         assert_eq!(
-            treatments_problem(&bad, None).unwrap(),
+            treatments_problem(&bad, None, &[]).unwrap(),
             "treatments[3].p is a number 0 to 1 (it is 2): how typical this story is. treatments: 4 of 5 share who \"the crew\"; give at least 3 different whos (now 2). (2 problems) Resend all 5 with these fixed."
         );
     }
@@ -548,17 +741,17 @@ mod tests {
     fn a_pick_needs_the_list_and_a_why_without_their_words() {
         let pick = json!({ "pick": "B" });
         assert_eq!(
-            treatments_problem(&pick, None).unwrap(),
+            treatments_problem(&pick, None, &[]).unwrap(),
             "Save the 5 treatments first, then the pick."
         );
         let saved = clean_treatments(&five(), None);
         assert!(
-            treatments_problem(&pick, Some(&saved))
+            treatments_problem(&pick, Some(&saved), &[])
                 .unwrap()
                 .starts_with("why is 1 to 80")
         );
         let theirs = json!({ "pick": "B", "quote": "the second one" });
-        assert!(treatments_problem(&theirs, Some(&saved)).is_none());
+        assert!(treatments_problem(&theirs, Some(&saved), &[]).is_none());
         let picked = clean_treatments(&theirs, Some(&saved));
         assert_eq!(
             picked["picked"],
@@ -566,5 +759,33 @@ mod tests {
         );
         assert_eq!(picked_idea(&picked).unwrap()["text"], "a dog runs");
         assert!(leaves_it_to_you("your call") && !leaves_it_to_you("not your call"));
+    }
+
+    #[test]
+    fn the_ask_lists_the_shown_three_and_the_dropped_one_only_their_message_names() {
+        let saved = clean_treatments(&five(), None);
+        let mut brief =
+            json!({ "treatments": saved, "fields": { "ask": [{ "text": "the skates" }] } });
+        let lines = pick_lines(Some(&brief));
+        assert_eq!(lines[0], "Pick a direction (or say your own):");
+        assert_eq!(
+            lines[1],
+            "A. the city hums \u{b7} the city: who listens? \u{2192} the lights \u{b7} ends on night \u{b7} type: mono caps"
+        );
+        assert_eq!(
+            lines[4],
+            "D. the crew skates at dawn \u{b7} the crew: will they land it? \u{2192} the gap \u{b7} ends on walking off \u{b7} type: bold sans \u{b7} dropped as the most typical; only it has \"skates\" from their message"
+        );
+        let asks = ask_texts(&brief);
+        let d = json!({ "pick": "D", "quote": "the skating one" });
+        assert!(treatments_problem(&d, Some(&saved), &asks).is_none());
+        assert_eq!(clean_treatments(&d, Some(&saved))["picked"]["index"], 0);
+        assert!(
+            treatments_problem(&d, Some(&saved), &[])
+                .unwrap()
+                .starts_with("pick is A, B, C: the letter")
+        );
+        brief["noPlayback"] = json!({ "reason": "Just start" });
+        assert!(pick_lines(Some(&brief)).is_empty());
     }
 }

@@ -7,11 +7,12 @@
 //! which shots changed as asked, which changed without being asked and which were named but not
 //! changed; after a lapse, only the changed shots are listed.
 //!
-//! The waived line follows the headline and the guessed bans line follows the calls.
+//! The waived and unheard-lines lines follow the headline, the treatment pick lines follow the
+//! idea, and the guessed bans line follows the calls. A board whose hook, reveal and payoff all
+//! lack a designed move is refused with move_needed (move_picks.rs).
 //!
-//! Not ported: the shape, crop, ask and unheard-lines lines after the headline, the treatment
-//! pick lines, the style frame, and movesNeeded (a key shot with no designed move): this app
-//! keeps none of their facts yet.
+//! Not ported: the shape, crop and ask lines after the headline, and the style frame: this app
+//! keeps none of their facts yet (the check keeps no crop or ask line, and no majority shape).
 
 use std::collections::HashSet;
 
@@ -962,6 +963,33 @@ struct AskInput<'a> {
     redone: Option<&'a Redone>,
     bans: &'a [String],
     waived: &'a str,
+    /// The clips' spoken lines when none is heard (unheard_lines_line), or "".
+    heard: &'a str,
+    /// The treatments to pick from (treatments.rs pick_lines), until the person picked one.
+    pick: &'a [String],
+}
+
+/// "Lines: your clips say N lines; none is heard (L3.2 "...", ...)." when the video's clips have
+/// spoken lines and every one is muted, else "" (board-text.mjs unheardLinesLine).
+pub(crate) fn unheard_lines_line(lines: &[(String, String, f64, bool)]) -> String {
+    if lines.is_empty() || lines.iter().any(|(_, _, _, heard)| *heard) {
+        return String::new();
+    }
+    let named: Vec<String> = lines
+        .iter()
+        .take(2)
+        .map(|(layer, text, from, _)| {
+            // Math.round: halves round up.
+            let at = (from + 0.5).floor() as i64;
+            format!("{layer}.{at} \"{}\"", text.replace('"', "'"))
+        })
+        .collect();
+    let more = if lines.len() > 2 { ", ..." } else { "" };
+    format!(
+        "Lines: your clips say {}; none is heard ({}{more}).",
+        plural(lines.len(), "line"),
+        named.join(", ")
+    )
 }
 
 /// The ask's text and its counts of shots.
@@ -1028,9 +1056,11 @@ fn board_ask(board: &Board, input: &AskInput) -> Asked {
             audio_words(facts.music.as_deref(), &facts.audio)
         ));
     }
-    // Right after the headline: the findings called fine.
-    if !input.waived.is_empty() {
-        lines.push(input.waived.to_string());
+    // Right after the headline: the findings called fine, then the clips' lines none hears.
+    for line in [input.waived, input.heard] {
+        if !line.is_empty() {
+            lines.push(line.to_string());
+        }
     }
     if input.changed.is_none()
         && let Some(message) = input.message
@@ -1040,6 +1070,8 @@ fn board_ask(board: &Board, input: &AskInput) -> Asked {
     if let Some(idea) = input.idea {
         lines.push(format!("Idea: {idea}"));
     }
+    // The treatments to pick from, until the person picked one.
+    lines.extend(input.pick.iter().cloned());
     let places: Vec<(String, usize)> = shots
         .iter()
         .map(|entry| (entry.shot.id.clone(), entry.n))
@@ -1226,6 +1258,10 @@ pub(crate) struct Given<'a> {
     pub client: Option<&'a str>,
     /// The findings called fine (waivedLine over the waivers in use), or "".
     pub waived: &'a str,
+    /// The clips' spoken lines when none is heard (unheard_lines_line), or "".
+    pub heard: &'a str,
+    /// The board's media files by src, for the move_needed refusal (shotFileNames).
+    pub names: &'a std::collections::HashMap<String, String>,
 }
 
 /// The bans the agent guessed, as the board stop asks about them (brief-direction.mjs
@@ -1297,9 +1333,12 @@ fn board_waiting(
         .or(offer_sound.then_some("not reported"));
     let changed = (!round["changed"].is_null()).then_some(&round["changed"]);
     let bans = guessed_bans(state.brief.as_ref());
+    let pick = crate::treatments::pick_lines(state.brief.as_ref());
     let input = AskInput {
         bans: &bans,
         waived: given.waived,
+        heard: given.heard,
+        pick: &pick,
         id: &id,
         facts,
         message: text_of("message"),
@@ -1513,6 +1552,15 @@ fn board_checkpoint(
             next: String::new(),
         });
     }
+    let spine = state.brief.as_ref().map(|brief| &brief["style"]["spine"]);
+    if let Some((message, shots)) =
+        crate::move_picks::moves_needed(&board.shots, given.names, spine)
+    {
+        return Err(
+            Refusal::new("move_needed", format!("board refused: {message}"))
+                .with("shots", json!(shots)),
+        );
+    }
     let open = &board.open;
     let words = match given.words {
         Value::Null => None,
@@ -1697,6 +1745,37 @@ pub(crate) async fn notes_checkpoint(
         doc,
         &before,
     ));
+    // Each shot's file name: move_needed offers a screen recording UI moves.
+    let mut names = std::collections::HashMap::new();
+    for shot in doc.board.iter().flat_map(|board| &board.shots) {
+        if shot.media == "none" || names.contains_key(&shot.media) {
+            continue;
+        }
+        if let Some(record) = kino_store::parse_media_source(&shot.media)
+            .and_then(|src| svc.media().read_record(&src.id).ok().flatten())
+            && let Some(name) = record.name
+        {
+            names.insert(shot.media.clone(), name);
+        }
+    }
+    // The lines the video's clips say, from saved transcripts, for the one "none is heard" line.
+    let heard = crate::check_facts::video_scene(doc)
+        .map(|scene| {
+            let codes =
+                crate::refs::assign_codes(&before.codes, doc, &std::collections::BTreeMap::new());
+            let lines: Vec<(String, String, f64, bool)> = crate::check_facts::heard_scene_lines(
+                svc,
+                doc,
+                before.brief.as_ref(),
+                scene,
+                &codes,
+            )
+            .into_iter()
+            .map(|(line, heard)| (line.layer, line.text, line.from, heard))
+            .collect();
+            unheard_lines_line(&lines)
+        })
+        .unwrap_or_default();
     let given = Given {
         all: input["all"] == true,
         fresh,
@@ -1704,6 +1783,8 @@ pub(crate) async fn notes_checkpoint(
         sound_files,
         client: caller.client.as_deref(),
         waived: &waived,
+        heard: &heard,
+        names: &names,
     };
     let (stepped, created) = svc
         .agent_state()
@@ -1740,6 +1821,49 @@ pub(crate) async fn notes_checkpoint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_shots_need_a_move_that_fits_and_muted_lines_are_named() {
+        let shot = |id: &str, cue: f64, media: &str, why: &str, text: Value| {
+            serde_json::from_value::<BoardShot>(json!({
+                "id": id, "cue": cue, "dur": 2, "pacing": "beat_cut", "media": media, "in": 0,
+                "crop": "whole", "subject": "none", "follow": "steady", "text": text,
+                "sound": "none", "why": why }))
+            .unwrap()
+        };
+        let name = json!({ "text": "Meet Pip", "family": "Inter", "weight": 700, "size": 80, "y": 0.5, "fill": "#fff" });
+        let shots = vec![
+            shot("S1", 0.0, "clip.mp4", "a phone in hand", json!("none")),
+            shot("S2", 2.0, "m2", "the inbox", json!("none")),
+            shot("S3", 4.0, "none", "the name", name),
+            shot("S4", 6.0, "clip.mp4", "beat one", json!("none")),
+            shot("S5", 8.0, "clip.mp4", "beat two", json!("none")),
+            shot("S6", 10.0, "clip.mp4", "logo", json!("none")),
+        ];
+        let names = std::collections::HashMap::from([(
+            "m2".to_string(),
+            "Screen Recording 1.mov".to_string(),
+        )]);
+        let spine = json!([{ "role": "payoff", "from": 6, "to": 10 }]);
+        let (message, keys) =
+            crate::move_picks::moves_needed(&shots, &names, Some(&spine)).expect("refused");
+        assert_eq!(keys, [1, 3, 4, 5]);
+        assert!(message.starts_with("no designed move on the hook, reveal or payoff (shots 1, 3, 4, 5). Give one of shots 1, 3, 4, 5 a designed move"));
+        assert!(message.ends_with("Fits: shot 1 (hook, phone footage): transition carry into the screen (app-launch@16.4) or transition zoom-through (phone-film@7.27); shot 3 (reveal, name): type assemble (suite-ad@23.3) or type decode (agent-launch@29.73); shots 4-5 (payoff, footage): camera window-punch-in (phone-film@3.13) or camera frame reframe (agent-launch@11.25)."));
+        let line = |layer: &str, text: &str, from: f64, heard: bool| {
+            (layer.to_string(), text.to_string(), from, heard)
+        };
+        let lines = [
+            line("L2", "say \"hi\"", 2.5, false),
+            line("L3", "b", 4.4, false),
+            line("L3", "c", 6.0, false),
+        ];
+        assert_eq!(
+            unheard_lines_line(&lines),
+            "Lines: your clips say 3 lines; none is heard (L2.3 \"say 'hi'\", L3.4 \"b\", ...)."
+        );
+        assert_eq!(unheard_lines_line(&[line("L2", "a", 0.0, true)]), "");
+    }
 
     #[test]
     fn guessed_bans_skip_the_persons_own_and_a_none() {

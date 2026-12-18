@@ -700,7 +700,7 @@ const PLAIN_WORDS: &[&str] = &[
 ];
 
 // Lowercase words of 3 or more letters, plain words left out, each once (askWords.js askWords).
-fn plain_ask_words(text: &str) -> Vec<String> {
+pub(crate) fn plain_ask_words(text: &str) -> Vec<String> {
     static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[a-z][a-z']*[a-z]").unwrap());
     let lower = text.to_lowercase();
     let mut found: Vec<String> = Vec::new();
@@ -715,7 +715,7 @@ fn plain_ask_words(text: &str) -> Vec<String> {
 }
 
 // A word and its plural or -ing form count as the same word (askWords.js forms).
-fn word_forms(word: &str) -> Vec<String> {
+pub(crate) fn word_forms(word: &str) -> Vec<String> {
     let stem = word
         .strip_suffix("es")
         .or_else(|| word.strip_suffix('s'))

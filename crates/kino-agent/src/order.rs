@@ -1684,7 +1684,8 @@ mod tests {
             serde_json::from_value(json!({ "rev": 1, "music": "none", "shots": [{
                 "id": "S1", "cue": 0, "dur": 10, "pacing": "beat_cut", "media": "clip.mp4", "in": 0,
                 "crop": "whole", "subject": "none", "follow": "steady", "text": "none",
-                "sound": "none", "why": "the hook" }] }))
+                "sound": "none", "why": "the hook",
+                "move": { "kind": "camera", "name": "frame", "ref": "agent-launch@11.25" } }] }))
             .unwrap(),
         );
         let mut asked = state.clone();
@@ -1695,6 +1696,8 @@ mod tests {
             sound_files: false,
             client: None,
             waived: "",
+            heard: "",
+            names: &Default::default(),
         };
         let step =
             crate::board_ask::checkpoint_step(&mut asked, &settings, &boarded, 2, "w", &given);

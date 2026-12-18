@@ -203,7 +203,8 @@ pub fn save_treatments(brief: &mut Value, fields: &Value) -> Result<bool, AgentE
         return Ok(false);
     };
     let current = brief.get("treatments").filter(|t| !t.is_null()).cloned();
-    if let Some(problem) = treatments_problem(sent, current.as_ref()) {
+    let asks = crate::treatments::ask_texts(brief);
+    if let Some(problem) = treatments_problem(sent, current.as_ref(), &asks) {
         return Err(AgentError::InvalidInput(problem));
     }
     let picking = sent.get("pick").is_some();
