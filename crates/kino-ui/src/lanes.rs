@@ -174,6 +174,15 @@ pub fn build_lanes(scene: &Scene, spoken: &[SpokenLine], held: &[HeldPart]) -> T
     lanes.voice = said.into_iter().chain(clips).collect();
     lanes.voice.sort_by(|a, b| a.start.total_cmp(&b.start));
 
+    // Caption pages: a page group (`captions-1`, ...) can hold several word text layers.
+    // Merge words sharing the same parent group into one block per page, and mark both the
+    // caption text layers and any wrapper groups whose children are all captions so none of
+    // them leak into the Layers rows as full-scene bars.
+    let mut page_order: Vec<String> = Vec::new();
+    let mut page_words: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut caption_leaf_ids: Vec<String> = Vec::new();
+
     for layer in &scene.layers {
         if layer.layer_type != LayerType::Text
             || layer.role != Some(LayerRole::Caption)
@@ -183,22 +192,75 @@ pub fn build_lanes(scene: &Scene, spoken: &[SpokenLine], held: &[HeldPart]) -> T
         }
         // A page shows and hides as a group: its time is its group's.
         let page = layer.parent_id.as_deref().and_then(by_id).unwrap_or(layer);
-        let before = lanes.captions.len();
-        for (start, end) in on_screen(page, duration) {
-            // A caption shown the whole time is a title, not a page.
-            if end - start >= duration - 1e-6 && std::ptr::eq(page, layer) {
-                continue;
+        let spans = on_screen(page, duration);
+        let is_title = spans.len() == 1
+            && spans[0].1 - spans[0].0 >= duration - 1e-6
+            && std::ptr::eq(page, layer);
+        if spans.is_empty() || is_title {
+            continue;
+        }
+        caption_leaf_ids.push(layer.id.clone());
+        let cleaned = layer.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if std::ptr::eq(page, layer) {
+            for (start, end) in spans {
+                lanes.captions.push(LaneBlock {
+                    start,
+                    end,
+                    text: cleaned.clone(),
+                    layer_id: layer.id.clone(),
+                });
             }
+        } else {
+            let entry = page_words.entry(page.id.clone()).or_insert_with(|| {
+                page_order.push(page.id.clone());
+                Vec::new()
+            });
+            entry.push(cleaned);
+        }
+    }
+
+    for page_id in page_order {
+        let Some(page) = by_id(&page_id) else {
+            continue;
+        };
+        let joined = page_words.remove(&page_id).unwrap_or_default().join(" ");
+        for (start, end) in on_screen(page, duration) {
             lanes.captions.push(LaneBlock {
                 start,
                 end,
-                text: layer.text.split_whitespace().collect::<Vec<_>>().join(" "),
-                layer_id: layer.id.clone(),
+                text: joined.clone(),
+                layer_id: page.id.clone(),
             });
         }
-        // Only a caption the lane shows leaves the layer rows.
-        if lanes.captions.len() > before {
-            lanes.caption_ids.push(layer.id.clone());
+    }
+
+    lanes.caption_ids = caption_leaf_ids;
+    // Any group whose children are all caption layers (page groups like `captions-1` and the
+    // outer `captions` container) leaves the Layers rows along with its captions.
+    loop {
+        let mut added = false;
+        for layer in &scene.layers {
+            if layer.layer_type != LayerType::Group || lanes.caption_ids.contains(&layer.id) {
+                continue;
+            }
+            let mut has_child = false;
+            let mut all_captions = true;
+            for child in &scene.layers {
+                if child.parent_id.as_deref() == Some(layer.id.as_str()) {
+                    has_child = true;
+                    if !lanes.caption_ids.contains(&child.id) {
+                        all_captions = false;
+                        break;
+                    }
+                }
+            }
+            if has_child && all_captions {
+                lanes.caption_ids.push(layer.id.clone());
+                added = true;
+            }
+        }
+        if !added {
+            break;
         }
     }
     lanes.captions.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -329,5 +391,68 @@ mod tests {
         assert_eq!(lanes.voice.len(), 1);
         assert!(lanes.voice[0].text.is_empty());
         assert!((lanes.voice[0].end - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn grouped_caption_pages_merge_words_and_exclude_wrapper_groups() {
+        let mut scene = kino_schema::create_scene_with_id("s1");
+        scene.duration = 20.0;
+
+        let mut container = create_layer(LayerType::Group);
+        container.id = "cap-root".into();
+        container.name = "captions".into();
+
+        let mut page = create_layer(LayerType::Group);
+        page.id = "cap-p1".into();
+        page.name = "captions-1".into();
+        page.parent_id = Some("cap-root".into());
+        page.animations = vec![
+            kino_schema::Animation::Show(kino_schema::VisibilityAnimation {
+                id: "a1".into(),
+                name: "Show".into(),
+                start: 1.0,
+                enabled: None,
+                extra: Default::default(),
+            }),
+            kino_schema::Animation::Hide(kino_schema::VisibilityAnimation {
+                id: "a2".into(),
+                name: "Hide".into(),
+                start: 3.5,
+                enabled: None,
+                extra: Default::default(),
+            }),
+        ];
+
+        let mut w1 = create_layer(LayerType::Text);
+        w1.id = "cap-p1-1".into();
+        w1.parent_id = Some("cap-p1".into());
+        w1.role = Some(LayerRole::Caption);
+        w1.text = "Testing".into();
+
+        let mut w2 = create_layer(LayerType::Text);
+        w2.id = "cap-p1-2".into();
+        w2.parent_id = Some("cap-p1".into());
+        w2.role = Some(LayerRole::Caption);
+        w2.text = "the effect".into();
+
+        let mut bg = create_layer(LayerType::Video);
+        bg.id = "vid1".into();
+        bg.name = "Main clip".into();
+
+        scene.layers = vec![bg, container, page, w1, w2];
+        let lanes = build_lanes(&scene, &[], &[]);
+
+        assert_eq!(lanes.captions.len(), 1);
+        assert_eq!(lanes.captions[0].text, "Testing the effect");
+        assert!((lanes.captions[0].start - 1.0).abs() < 1e-6);
+        assert!((lanes.captions[0].end - 3.5).abs() < 1e-6);
+        for id in ["cap-p1-1", "cap-p1-2", "cap-p1", "cap-root"] {
+            assert!(
+                lanes.caption_ids.iter().any(|x| x == id),
+                "expected {id} in caption_ids: {:?}",
+                lanes.caption_ids
+            );
+        }
+        assert!(!lanes.caption_ids.iter().any(|x| x == "vid1"));
     }
 }

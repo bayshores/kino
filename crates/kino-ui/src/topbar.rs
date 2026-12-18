@@ -581,7 +581,7 @@ where
     let timeline_label = if state.timeline_open {
         "Hide timeline"
     } else {
-        "Open timeline"
+        "Show timeline"
     };
     let on_timeline_click = on_event.clone();
     let on_timeline_hover = on_event.clone();

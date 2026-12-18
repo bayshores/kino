@@ -690,7 +690,7 @@ where
         .child(header_right.when(matte, |d| d.mr(px(-8.0))).flex_shrink_0());
     // The header's padding eases open and shut as its chips come and go.
     let header = crate::motion::tween_on("chat-header-pad", header_has_content, move |t| {
-        header.pt(px(6.0 * t)).pb(px(8.0 * t))
+        header.pt(px(10.0 * t)).pb(px(8.0 * t))
     });
 
     let visible: Vec<&ChatMessage> = state
@@ -767,10 +767,12 @@ where
     }
 
     // What the agent is doing now, or what it suggests next, closes the feed.
-    // The idle line ("Ready when you are.") is not a suggestion, so it is left out.
+    // The idle line ("Ready when you are.") and the pause notice (already shown as `Paused`
+    // in the header) are not next steps, so they are left out here.
     let headline = state.voice.headline.trim();
     let idle_line = !any_working && headline == "Ready when you are.";
-    if !state.chat_notes_only && !headline.is_empty() && !idle_line {
+    let hold_line = state.held && !any_working && headline.starts_with("On hold.");
+    if !state.chat_notes_only && !headline.is_empty() && !idle_line && !hold_line {
         list = list.child(
             div()
                 .w_full()
