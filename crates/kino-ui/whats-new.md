@@ -6,6 +6,8 @@ and every day in Settings > Updates. One line per change, under 54 characters (o
 people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-18
+
+- Top buttons stay put on hover; names show below.
 - Pick how hard your agent thinks in the agent menu.
 - A new theme opens as a circle from the button.
 - Studio is gone: references show in Activity.

@@ -3,16 +3,17 @@
 //! No continuous full-width bar, no `alpha v...` clutter, no shifting utility icons:
 //! - Left (pixel-locked across all screens): Traffic-light glass capsule + `[kino  Context  v]` pod.
 //! - Center (Your Video only): Floating Liquid Glass pod (`h=44px`) with 4 bespoke geometric
-//!   `34x34` jewel controls (`Pause agent`, `Follow edits`, `Open timeline`, `Show notes`) that
-//!   smoothly morph wider on hover to reveal plain-English labels directly inside the button.
+//!   `34x34` jewel controls (`Pause agent`, `Follow edits`, `Show timeline`, `Show notes`).
+//!   Pause agent shows its words; the others keep their width and show theirs in a tag below
+//!   on hover, so the row never shifts under the pointer.
 //! - Right (pixel-locked): `[Stage Edition]` on Home or `[Export]` on Your Video +
 //!   pixel-locked `[Theme | Settings]` glass pod on every screen.
 
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, Hsla, MouseButton, Stateful, Window, div, hsla, prelude::*,
-    px, relative,
+    AnyElement, App, Div, FontWeight, Hsla, MouseButton, Stateful, Window, deferred, div, hsla,
+    prelude::*, px, relative,
 };
 
 use crate::components::{
@@ -483,8 +484,7 @@ where
 }
 
 /// Center floating Liquid Glass pod on `Your Video` (`h=44px`, `px=5px`, `gap=5px`):
-/// Houses `34x34` circular jewel controls that smoothly morph wider on hover to reveal
-/// plain-English labels directly inside the button.
+/// Houses `34x34` circular jewel controls; hovered words show in a tag below, never by widening.
 fn render_editing_center_pod<F>(
     state: &AppState,
     theme: &KinoTheme,
@@ -517,11 +517,8 @@ where
     let on_pause_hover = on_event.clone();
     // The pause control always shows its words: it is the one action here that changes what
     // the agent does, so it is never an unlabeled icon. Tight windows fall back to the icon.
-    let pause_morph = if state.held || !tight {
-        1.0
-    } else {
-        hover.pause
-    };
+    let pause_morph = if state.held || !tight { 1.0 } else { 0.0 };
+    let pause_tag = if pause_morph < 1.0 { hover.pause } else { 0.0 };
     let pause_icon_color = if !state.held && !tight {
         theme.fg0
     } else {
@@ -559,7 +556,7 @@ where
         "topbar-follow-agent",
         follow_reticle_mark(follow_icon_color, state.follow_agent).into_any_element(),
         "Follow edits",
-        hover.follow,
+        0.0,
         state.follow_agent,
         CrystalTone::Sapphire,
         74.0,
@@ -588,7 +585,7 @@ where
         "topbar-timeline",
         timeline_tracks_mark(timeline_icon_color).into_any_element(),
         timeline_label,
-        hover.timeline,
+        0.0,
         state.timeline_open,
         CrystalTone::Neutral,
         82.0,
@@ -618,7 +615,7 @@ where
         "topbar-chat",
         director_notes_mark(notes_icon_color).into_any_element(),
         notes_label,
-        hover.notes,
+        0.0,
         notes_active,
         CrystalTone::Neutral,
         70.0,
@@ -638,10 +635,60 @@ where
             .h(px(CENTER_POD_H))
             .px(px(5.0))
             .gap(px(5.0))
-            .child(pause_btn)
-            .child(follow_btn)
-            .child(timeline_btn)
-            .child(notes_btn),
+            .child(with_hover_tag(pause_btn, pause_label, pause_tag, theme))
+            .child(with_hover_tag(
+                follow_btn,
+                "Follow edits",
+                hover.follow,
+                theme,
+            ))
+            .child(with_hover_tag(
+                timeline_btn,
+                timeline_label,
+                hover.timeline,
+                theme,
+            ))
+            .child(with_hover_tag(notes_btn, notes_label, hover.notes, theme)),
+    )
+}
+
+/// Width of the box a hover tag is centered in, wider than any tag's words.
+const HOVER_TAG_BOX_W: f32 = 160.0;
+
+/// A toolbar button with its words in a small tag under it while hovered (`t` 0 to 1).
+/// The button never changes width, so nothing in the row moves under the pointer. The tag is
+/// painted after the page, so the stage below never covers it, and it takes no clicks.
+fn with_hover_tag(button: Stateful<Div>, label: &'static str, t: f32, theme: &KinoTheme) -> Div {
+    let t = settle(t);
+    let wrap = div().relative().flex_shrink_0().child(button);
+    if t <= 0.0 {
+        return wrap;
+    }
+    let tag = div()
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(6.0))
+        .bg(theme.bg2)
+        .border_1()
+        .border_color(theme.line)
+        .text_color(theme.fg0)
+        .text_size(px(11.0))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .child(label);
+    wrap.child(
+        deferred(
+            div()
+                .absolute()
+                .top(px(40.0 - 4.0 * (1.0 - t)))
+                .left(px(17.0 - HOVER_TAG_BOX_W * 0.5))
+                .w(px(HOVER_TAG_BOX_W))
+                .flex()
+                .justify_center()
+                .opacity(t)
+                .child(tag),
+        )
+        .with_priority(2),
     )
 }
 
