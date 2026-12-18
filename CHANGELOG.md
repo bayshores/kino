@@ -164,6 +164,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The native app's `project {action:"manage"}` works: folders, the project list, Trash, comments, saved easings and text effects, and media credits.
 - Importing a kino render into the native app keeps the credits of what it plays (its `.credits.json`), and a render of a video that plays it lists them again.
 - A final render in the native app waits while a check error, or in a real edit a warning that is not taste, is open, and names each (a draft is allowed).
+- A final render in the native app says the `publish:` line (what it plays, the credits file to paste, what each platform usually does), and its gate counts warnings only in a real edit (a brief and enough layers) and judges at the render's own frame rate, as the original.
 
 ### Fixed
 - The Videos page showed plain colored blocks for videos made of pictures. Each video's picture is now made again from its real frames.

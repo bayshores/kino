@@ -1099,7 +1099,9 @@ pub(crate) fn trial_fixes(
 /// Execute the `check` verb.
 /// The final-render gate (service-render.mjs): no final render while a finding is open in the
 /// scene: an error not fixed or waived, and in a real edit a warning that is not taste. A still
-/// is held as a sketch is, by errors only. The words of the refusal, or `None` when nothing holds.
+/// is held as a sketch is, by errors only. `fps` is the render's own rate when it is not the
+/// project's (the original's outputFps): judder is judged on the grid the file plays at. The words
+/// of the refusal, or `None` when nothing holds.
 pub(crate) async fn final_render_blockers(
     svc: &AgentService,
     project_id: &str,
@@ -1107,6 +1109,7 @@ pub(crate) async fn final_render_blockers(
     doc: &Document,
     scene: &Scene,
     still: bool,
+    fps: Option<f64>,
 ) -> Result<Option<String>, AgentError> {
     let state = svc.agent_state().read(project_id).await?;
     let codes = assign_codes(&state.codes, doc, &Default::default());
@@ -1116,27 +1119,28 @@ pub(crate) async fn final_render_blockers(
     let facts = check_facts::gather(svc, project_id, doc, &state, Some(&fonts));
     // The original's gate reads the full check (pixels on) of this revision: the one `check`
     // kept, or a full check of the scene now. Without a graphics adapter, the data rules alone.
-    let report = match svc.cached_full_check(project_id, rev, &scene.id, None, &facts) {
+    let report = match svc.cached_full_check(project_id, rev, &scene.id, fps, &facts) {
         Some(report) => report,
         None => {
             let options = CheckOptions {
                 codes: None,
                 pixels: true,
-                sample_fps: None,
+                sample_fps: fps,
                 reuse_still: true,
             };
             let media = Arc::new(media);
             match pixel_reports(doc, Some(&scene.id), &options, &fonts, &media, &facts, None)? {
                 Ok((mut reports, _)) if !reports.is_empty() => {
                     let report = reports.remove(0);
-                    svc.keep_full_check(project_id, rev, None, &facts, &report);
+                    svc.keep_full_check(project_id, rev, fps, &facts, &report);
                     report
                 }
-                _ => svc.cached_data_check(project_id, rev, doc, scene, None, &facts)?,
+                _ => svc.cached_data_check(project_id, rev, doc, scene, fps, &facts)?,
             }
         }
     };
-    let real = !still && doc.scenes.iter().any(|s| !s.layers.is_empty());
+    // A real edit (brief-direction.mjs realEdit): a brief, and more layers than a rough pass.
+    let real = !still && crate::critique::real_edit(&state, doc);
     let mut blocking: Vec<&Finding> = report
         .findings
         .iter()

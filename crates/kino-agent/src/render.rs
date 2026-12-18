@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 use crate::AgentService;
 use crate::check::final_render_blockers;
-use crate::publish::{Sources, credits_text, sources_of};
+use crate::publish::{Sources, credits_text, plays_on_words, publish_line, sources_of};
 use crate::stage_media::{StageMedia, scene_sound};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
@@ -471,9 +471,23 @@ async fn action_queue(
             return open_gates(svc, &project_id, rev, &doc, caller, still, refused).await;
         }
     }
+    // The gate judges at the render's own rate when it asks one other than the project's.
+    let project_fps = doc.fps.map_or(30.0, |r| r.as_f64());
+    let gate_fps = input
+        .get("fps")
+        .and_then(Value::as_f64)
+        .filter(|fps| (fps - project_fps).abs() > 1e-6);
     if quality_tier == RenderQualityTier::Final
-        && let Some(words) =
-            final_render_blockers(svc, &project_id, rev, &doc, &scene, format.is_still()).await?
+        && let Some(words) = final_render_blockers(
+            svc,
+            &project_id,
+            rev,
+            &doc,
+            &scene,
+            format.is_still(),
+            gate_fps,
+        )
+        .await?
     {
         let refused = ToolResponse::error("check_failed", words).with_next(
             "check {fix:\"auto\"} applies the safe fixes; fix the rest with edit. A draft render is allowed now.",
@@ -613,15 +627,36 @@ async fn action_queue(
     // Every render of one picture or video file lists the credits of what it plays in a
     // .credits.json beside it, so importing the file into another project brings them along;
     // a final video also gets a .credits.txt to paste (publish.mjs).
-    let credits_txt = credit_sources(svc, &doc, &scene, format, &options).and_then(|facts| {
+    // A final render of any format says the publish line, read from the same sources.
+    let is_final = quality_tier == RenderQualityTier::Final;
+    let facts = (is_final || credited(format)).then(|| credit_sources(svc, &doc, &scene, &options));
+    if credited(format)
+        && let Some(facts) = &facts
+    {
         options.credits = facts.sources.clone();
-        (quality_tier == RenderQualityTier::Final && format.is_video()).then(|| {
+    }
+    let credits_txt = facts
+        .as_ref()
+        .filter(|_| is_final && format.is_video())
+        .map(|facts| {
             (
                 sidecar_path(&output_path, ".credits.txt"),
-                credits_text(&facts),
+                credits_text(facts),
             )
-        })
-    });
+        });
+    // The original's publishLine: "publish: <sources>. ... " or "" when nothing found plays.
+    let publish = match facts.as_ref().filter(|_| is_final) {
+        Some(facts) => {
+            let state = svc.agent_state().read(&project_id).await?;
+            let credits_name = credits_txt
+                .as_ref()
+                .and_then(|(path, _)| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            publish_line(facts, &plays_on_words(&state), &credits_name)
+        }
+        None => String::new(),
+    };
     options.project_name = Some(doc.name.clone());
     options.revision = Some(rev);
     options.segment_cache_dir = Some(seg_cache_dir);
@@ -733,7 +768,7 @@ async fn action_queue(
     );
 
     let now_iso = Utc::now().to_rfc3339();
-    let initial_record = json!({
+    let mut initial_record = json!({
         "id": job_id,
         "projectId": project_id,
         "sceneId": scene.id,
@@ -747,6 +782,10 @@ async fn action_queue(
         "etaWords": estimate_words(estimate.seconds),
         "queuedAt": now_iso,
     });
+    // The finished job says the publish line again with its credits file (renderText).
+    if !publish.is_empty() {
+        initial_record["publish"] = json!({ "line": publish });
+    }
     svc.render_jobs()
         .write()
         .await
@@ -920,6 +959,11 @@ async fn action_queue(
         let _ = handle.await;
         let final_job = svc.render_jobs().read().await.get(&job_id).cloned();
         let mut reply = ended_job_response(&job_id, final_job.unwrap_or_default());
+        // Said once: a finished job's answer already carries the publish line.
+        if !publish.is_empty() && !reply.text.contains(&publish) {
+            reply.text.push(' ');
+            reply.text.push_str(&publish);
+        }
         reply.text.push_str(&open_notes);
         return Ok(reply.with_events(vec![queued_event]));
     }
@@ -927,13 +971,18 @@ async fn action_queue(
     Ok(ToolResponse::ok(
         json!({ "job": initial_record }),
         format!(
-            "Queued render job {job_id} ({format_label}, {}, eta ~{}).{open_notes}",
+            "Queued render job {job_id} ({format_label}, {}, eta ~{}).{}{open_notes}",
             if preview_fast {
                 "preview=fast 640px/15fps"
             } else {
                 quality_str
             },
-            estimate_words(estimate.seconds)
+            estimate_words(estimate.seconds),
+            if publish.is_empty() {
+                String::new()
+            } else {
+                format!(" {publish}")
+            }
         ),
     )
     .with_events(vec![queued_event]))
@@ -1096,6 +1145,19 @@ fn ended_job_response(job_id: &str, job: Value) -> ToolResponse {
             if !beside.is_empty() {
                 text.push_str(&format!(" Beside it: {}.", beside.join(", ")));
             }
+            // A final render's publish line, with the credits file to paste (renderText).
+            if let Some(line) = job["publish"]["line"].as_str() {
+                text.push(' ');
+                text.push_str(line);
+                let credits: Vec<&str> = beside
+                    .iter()
+                    .copied()
+                    .filter(|path| path.ends_with(".credits.txt"))
+                    .collect();
+                if !credits.is_empty() {
+                    text.push_str(&format!(" Credits file: {}.", credits.join(", ")));
+                }
+            }
             ToolResponse::ok(json!({ "job": job }), text)
         }
         "failed" => {
@@ -1111,26 +1173,26 @@ fn ended_job_response(job_id: &str, job: Value) -> ToolResponse {
     }
 }
 
-/// The sources a render of one picture or video file plays, for its credits files: only its
-/// scene and, for a from/to stretch, what plays inside it. `None` for formats with no credits.
-fn credit_sources(
-    svc: &AgentService,
-    doc: &Document,
-    scene: &Scene,
-    format: ExportOutputFormat,
-    options: &ExportOptions,
-) -> Option<Sources> {
-    let credited = format.is_video()
+/// Whether a render of this format is one picture or video file that gets a `.credits.json`.
+fn credited(format: ExportOutputFormat) -> bool {
+    format.is_video()
         || matches!(
             format,
             ExportOutputFormat::Gif
                 | ExportOutputFormat::Apng
                 | ExportOutputFormat::Png
                 | ExportOutputFormat::Jpeg
-        );
-    if !credited {
-        return None;
-    }
+        )
+}
+
+/// The sources a render plays, for its credits files and publish line: only its scene and, for
+/// a from/to stretch, what plays inside it.
+fn credit_sources(
+    svc: &AgentService,
+    doc: &Document,
+    scene: &Scene,
+    options: &ExportOptions,
+) -> Sources {
     let plays = scene.layers.iter().any(|layer| {
         !layer.src.is_empty()
             && matches!(
@@ -1149,7 +1211,7 @@ fn credit_sources(
             options.to_secs.unwrap_or(scene.duration),
         )
     });
-    Some(sources_of(doc, &media, &[scene.id.as_str()], range))
+    sources_of(doc, &media, &[scene.id.as_str()], range)
 }
 
 /// Write a file only its owner can read (a credits file names what the video plays).

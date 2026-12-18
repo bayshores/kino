@@ -6169,17 +6169,33 @@ done
         )
         .await;
         assert!(fixed.ok, "{}", fixed.text);
-        // Open warnings in a real edit hold a final render, and name each.
-        let held = svc
-            .call(ToolVerb::Render, render.clone(), caller.clone())
+        // A warning holds a final render only in a real edit (brief-direction.mjs realEdit: a
+        // brief and 30+ layers): this short sample with no brief is held by errors alone. The gate
+        // reads the full check (pixel rules on) that check kept for this revision.
+        let checked = svc
+            .call(ToolVerb::Check, json!({ "project": pid }), caller.clone())
             .await
-            .expect("held render");
-        assert!(
-            !held.ok && held.text.contains("pure_frame"),
-            "{}",
-            held.text
-        );
-        assert!(!out.exists());
+            .expect("check");
+        assert!(checked.text.contains("pure_frame"), "{}", checked.text);
+        let saved = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .expect("get")
+            .expect("p");
+        let scene = saved.document.scenes[0].clone();
+        let gate = crate::check::final_render_blockers(
+            &svc,
+            &pid,
+            saved.revision,
+            &saved.document,
+            &scene,
+            false,
+            None,
+        )
+        .await
+        .expect("gate");
+        assert_eq!(gate, None);
         // The files themselves need FFmpeg, which the agent CI job does not install.
         if std::process::Command::new("ffmpeg")
             .arg("-version")
@@ -6285,6 +6301,35 @@ done
         let carried = std::fs::read_to_string(ws.dir.join("again.credits.json")).expect("carried");
         assert!(carried.contains("\"Pier\""), "{carried}");
         assert!(!ws.dir.join("again.srt").exists() && !ws.dir.join("again.credits.txt").exists());
+        // A final render that plays a CC BY item says the original's publish line once, with
+        // the credits file to paste.
+        let waived = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "waive_check", "code": "overlap", "target": "*", "reason": "the clip is the backdrop" },
+                { "op": "waive_check", "code": "frozen_picture", "target": "*", "reason": "a held frame on purpose" },
+            ] }),
+        )
+        .await;
+        assert!(waived.ok, "{}", waived.text);
+        let credited = svc
+            .call(
+                ToolVerb::Render,
+                json!({ "project": pid, "quality": "final", "out": ws.dir.join("credited.mp4"),
+                    "wait": true, "captions": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("credited");
+        assert!(credited.ok, "{}", credited.text);
+        let line = "publish: 1 CC BY item (credit needed). Credits to paste: credited.credits.txt. Options for a platform: notes {action:\"publish\", where:\"<platform>\"}. Credits file: ";
+        assert_eq!(
+            credited.text.matches("publish: ").count(),
+            1,
+            "{}",
+            credited.text
+        );
+        assert!(credited.text.contains(line), "{}", credited.text);
 
         // A quiet tone comes out at the loudness asked, measured in the finished file.
         let rate = 48_000u32;

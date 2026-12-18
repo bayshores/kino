@@ -771,6 +771,53 @@ pub(crate) fn source_words(facts: &Sources) -> String {
     parts.join(", ")
 }
 
+/// The brief's plays_on line in words (its quote, then its text), "" without one.
+pub(crate) fn plays_on_words(state: &kino_store::AgentState) -> String {
+    crate::brief::load_brief(state)
+        .fields
+        .get("plays_on")
+        .map(|line| {
+            [line.quote.as_deref().unwrap_or(""), line.text.as_str()]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
+}
+
+/// The one line on a final render's answer (publishLine): "publish: <sources>. <platform>: <what
+/// usually happens>." Empty when the video plays nothing found. Never an error, warning or gate.
+pub(crate) fn publish_line(facts: &Sources, plays_on: &str, credits_name: &str) -> String {
+    let words = source_words(facts);
+    if words.is_empty() {
+        return String::new();
+    }
+    let (_, list) = platforms_for(plays_on);
+    let platforms: Vec<String> = if has_kind(facts, &["song", "studio", "fan"]) {
+        list.iter()
+            .map(|platform| platform_words(platform, facts))
+            .filter(|line| !line.is_empty())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let credited = has_kind(facts, &["ccby", "sfx", "other", "song", "studio", "fan"]);
+    let credit = if credited && !credits_name.is_empty() {
+        format!(" Credits to paste: {credits_name}.")
+    } else {
+        String::new()
+    };
+    let platforms = if platforms.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", platforms.join(" "))
+    };
+    format!(
+        "publish: {words}.{credit}{platforms} Options for a platform: notes {{action:\"publish\", where:\"<platform>\"}}."
+    )
+}
+
 /// A swap kino can make: what it does, its ready calls ("tool {json}") and other fits.
 pub(crate) struct Swap {
     pub label: String,
@@ -1013,19 +1060,7 @@ pub(crate) async fn notes_publish(
                 .to_string(),
         ));
     }
-    let words = place.unwrap_or_else(|| {
-        crate::brief::load_brief(&state)
-            .fields
-            .get("plays_on")
-            .map(|line| {
-                [line.quote.as_deref().unwrap_or(""), line.text.as_str()]
-                    .into_iter()
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .unwrap_or_default()
-    });
+    let words = place.unwrap_or_else(|| plays_on_words(&state));
     let (named, platforms) = platforms_for(&words);
     // The media list is read only when a layer plays a file.
     let plays = doc.scenes.iter().flat_map(|s| &s.layers).any(|layer| {
@@ -1236,6 +1271,30 @@ Swaps kino can make (none is applied until you send it; say so to the person fir
   edit {\"ops\":[{\"op\":\"update_layer\",\"layer\":\"Trailer clip\",\"properties\":{\"mediaDuration\":10}}]}
   library {\"topic\":\"footage\",\"scan\":\"all\"}"
         );
+        // The final render's publish line (publish.test.mjs): the brief's platform only, else the
+        // three most common; nothing found, nothing said.
+        let line = publish_line(&facts, "for youtube a YouTube video", "x.credits.txt");
+        assert!(
+            line.starts_with("publish: 1 song (label's Topic channel), 1 clip from verified channels (25 s, a long stretch). Credits to paste: x.credits.txt. YouTube: a commercial song usually gets a Content ID claim"),
+            "{line}"
+        );
+        assert!(
+            line.contains("a long stretch of it is the most likely to be blocked.")
+                && !line.contains("TikTok")
+                && line.ends_with(
+                    " Options for a platform: notes {action:\"publish\", where:\"<platform>\"}."
+                ),
+            "{line}"
+        );
+        let unnamed = publish_line(&facts, "", "");
+        assert!(
+            unnamed.contains(". YouTube: ")
+                && unnamed.contains(". TikTok: ")
+                && unnamed.contains(". Instagram: ")
+                && !unnamed.contains("Credits to paste"),
+            "{unnamed}"
+        );
+        assert_eq!(publish_line(&Sources::default(), "youtube", "x"), "");
         let (named, platforms) = platforms_for("");
         assert_eq!(
             publish_text(&Sources::default(), named, &platforms, &[]),
