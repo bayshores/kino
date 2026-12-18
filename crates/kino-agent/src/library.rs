@@ -25,8 +25,8 @@ use crate::types::{AgentError, CallerContext, ToolResponse};
 use kino_blocks::scene::moves::fields::SHEETS;
 use kino_blocks::scene::moves::sheet_named;
 
-/// All 20 canonical `library` topics.
-pub const LIBRARY_TOPICS: [&str; 27] = [
+/// All canonical `library` topics.
+pub const LIBRARY_TOPICS: [&str; 28] = [
     "summary",
     "guide",
     "search",
@@ -48,6 +48,7 @@ pub const LIBRARY_TOPICS: [&str; 27] = [
     "formats",
     "stage_themes",
     "music",
+    "soundtrack",
     "sfx",
     "stickers",
     "luts",
@@ -149,7 +150,7 @@ fn normalize_topic(raw: &str) -> String {
         "format" => "formats".to_string(),
         "stage_theme" | "stages" | "themes" => "stage_themes".to_string(),
         "sound" | "sounds" | "sound_effects" => "sfx".to_string(),
-        "soundtrack" => "music".to_string(),
+        "soundtrack" | "soundtracks" => "soundtrack".to_string(),
         "sticker" | "doodles" => "stickers".to_string(),
         "lut" => "luts".to_string(),
         "technique" | "deck" => "techniques".to_string(),
@@ -228,6 +229,15 @@ pub async fn handle_library(
         "formats" => topic_formats(name, search),
         "stage_themes" => topic_stage_themes(name, search),
         "music" => topic_music(svc, search),
+        "soundtrack" => {
+            if !crate::soundtrack_finder::has_action(input, name, search)
+                && crate::service::resolve_call_project(svc, input, caller).is_none()
+            {
+                topic_music(svc, search)
+            } else {
+                crate::soundtrack_finder::handle(svc, input, caller, name, search).await
+            }
+        }
         // name:"openverse" searches Openverse instead (sound_search.rs), only with the Settings switch on.
         "sfx" if name == Some("openverse") => {
             let max_seconds = input
