@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native imports measure a sound's beats and song shape once in the background, and the order's drafted spine puts the payoff on a measured song's drop, as the original.
 - Native storyboard ask attaches a style frame (the picked type direction over a real frame of the first footage shot), and a words-only signature's source starts from the project's own picture, as the original.
 - Native `project manage` runs export queues (`resource:"exports"`: start, status, wait, cancel, resume, zip, close, one render job per scene saved into one folder), and `library {topic:"inspire", name:"forget <n>"}` takes a search off the project's numbered list, which `library {topic:"inspire"}` now shows.
 - Native app: Settings, Agents, Claude Desktop has an Extension button that saves `kino.mcpb` to Downloads, so Claude Desktop adds kino's tools in one click; the extension starts the app's own `kino mcp`.

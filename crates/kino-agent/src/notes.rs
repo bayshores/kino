@@ -1714,7 +1714,7 @@ async fn action_brief(
     let entry = svc.store().get_project_readonly(project_id).await?;
     let doc = entry.as_ref().map(|entry| entry.document.as_ref());
     let settings = svc.dashboard_state().settings();
-    let picture = || crate::order::product_picture(svc, project_id);
+    let picture = crate::order::ProjectFiles { svc, project_id };
     let video = Video {
         doc,
         picture: &picture,

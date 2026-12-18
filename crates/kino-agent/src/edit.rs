@@ -1138,7 +1138,10 @@ pub async fn handle_edit(
     // The order and board gates decide on the built edit before its finishing check renders it,
     // and again once the edit is worked out (`refuseUnbuilt`).
     let settings = svc.dashboard_state().settings();
-    let picture = || crate::order::product_picture(svc, &project_id);
+    let picture = crate::order::ProjectFiles {
+        svc,
+        project_id: &project_id,
+    };
     let unbuilt = |after: &kino_schema::Document| {
         crate::order::refuse_unbuilt(&state, &settings, caller, &entry.document, after, &picture)
     };

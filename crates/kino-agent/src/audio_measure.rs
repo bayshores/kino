@@ -3,12 +3,16 @@
 //! 10 minutes), its beats found (`kino_audio_plan::beats`) and its shape measured
 //! (`kino_audio_plan::song_shape`), each kept beside the media file as the original keeps them:
 //! `<file>.beats` and `<file>.song`, the same JSON. A kept file counts while it is at least as new
-//! as the media file and of the current version, so each file is measured once.
+//! as the media file and of the current version, so each file is measured once. An imported sound
+//! is measured the same way in the background (`measure_later`), and the order's drafted spine
+//! reads the kept files as the song's facts (`song_facts`), never measuring.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use kino_audio_plan::beats::{BEAT_ANALYSIS_VERSION, BeatAnalysis, analyze_beats};
+use kino_audio_plan::beats::{
+    BEAT_ANALYSIS_VERSION, BarGrid, BeatAnalysis, SongSection, analyze_beats, bar_grid,
+};
 use kino_audio_plan::song_shape::{SONG_SHAPE_VERSION, song_shape};
 use kino_schema::Document;
 use kino_store::{is_valid_media_id, parse_media_source};
@@ -145,20 +149,37 @@ fn cue_from_board_and_spine(
 /// The file's beats, and with `shape` its song shape: from the kept files when they count, else
 /// measured from one decode and kept.
 pub(crate) fn measure(file: &Path, shape: bool) -> Result<(BeatAnalysis, Option<Value>), String> {
+    measure_with(file, |_| shape)
+}
+
+/// One file is measured at a time (the import's background measure and an op's), so a file is
+/// never measured twice at once: the second finds the first's kept files.
+static MEASURING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// [`measure`] with the shape wanted for the beats found (`shape_for`).
+fn measure_with(
+    file: &Path,
+    shape_for: impl Fn(&BeatAnalysis) -> bool,
+) -> Result<(BeatAnalysis, Option<Value>), String> {
+    let _one = MEASURING.lock().unwrap_or_else(|e| e.into_inner());
     let kept_beats = kept(file, ".beats")
         .filter(|beats| {
             beats["version"].as_u64() == Some(u64::from(BEAT_ANALYSIS_VERSION))
                 && beats["beats"].is_array()
         })
         .and_then(|beats| serde_json::from_value::<BeatAnalysis>(beats).ok());
+    let wanted = kept_beats.as_ref().map(&shape_for);
     // A kept shape counts at this version, with bars measured (`song-shape.mjs` get with beats).
-    let kept_shape = shape.then(|| kept(file, ".song")).flatten().filter(|song| {
-        song["version"].as_u64() == Some(u64::from(SONG_SHAPE_VERSION))
-            && song["sections"].is_array()
-            && song.get("bars").is_some()
-    });
+    let kept_shape = (wanted != Some(false))
+        .then(|| kept(file, ".song"))
+        .flatten()
+        .filter(|song| {
+            song["version"].as_u64() == Some(u64::from(SONG_SHAPE_VERSION))
+                && song["sections"].is_array()
+                && song.get("bars").is_some()
+        });
     if let Some(beats) = kept_beats.as_ref()
-        && (!shape || kept_shape.is_some())
+        && (wanted == Some(false) || kept_shape.is_some())
     {
         return Ok((beats.clone(), kept_shape));
     }
@@ -176,7 +197,7 @@ pub(crate) fn measure(file: &Path, shape: bool) -> Result<(BeatAnalysis, Option<
             beats
         }
     };
-    let song = match (shape, kept_shape) {
+    let song = match (shape_for(&beats), kept_shape) {
         (false, _) => None,
         (true, Some(song)) => Some(song),
         (true, None) => {
@@ -186,6 +207,108 @@ pub(crate) fn measure(file: &Path, shape: bool) -> Result<(BeatAnalysis, Option<
         }
     };
     Ok((beats, song))
+}
+
+/// After a sound is imported (service-footage.mjs prepareImported): its beats, and with a tempo
+/// its song shape, measured once on a background thread at utility priority (one file at a time)
+/// and kept beside it, so detect_beats, fit_music and the drafted spine find them saved.
+/// `KINO_PREPARE_IMPORTS=0` turns it off, as the original's.
+pub(crate) fn measure_later(file: PathBuf) {
+    if std::env::var("KINO_PREPARE_IMPORTS").is_ok_and(|value| value == "0") {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("kino-song-measure".to_string())
+        .spawn(move || {
+            #[cfg(target_os = "macos")]
+            // SAFETY: changes the scheduling class of this new thread only.
+            unsafe {
+                libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+            }
+            let _ = measure_with(&file, |beats| beats.bpm.is_some_and(|bpm| bpm > 0.0));
+        });
+}
+
+/// The measured song the drafted spine puts its payoff on (service-stops.mjs songFactsFor).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SongFacts {
+    pub sections: Vec<SongSection>,
+    pub seconds: f64,
+    pub whole: bool,
+    pub grid: BarGrid,
+}
+
+/// Songs shorter than this are never the video's song (songTitleOf).
+const SONG_SECONDS: f64 = 20.0;
+
+/// The measured song this video is about: the soundtrack candidate the person named, else the
+/// longest one, among this project's sounds of 20 s or more; with its grid and sections read from
+/// the `.beats` and `.song` kept beside it. Never a new measure (the order reads it on most
+/// calls). None when there is none, it is not measured yet, or it has no steady beat or no drop.
+pub(crate) fn song_facts(
+    svc: &AgentService,
+    project_id: &str,
+    state: &kino_store::AgentState,
+) -> Option<SongFacts> {
+    let candidates = state
+        .extra
+        .get("soundtrack")
+        .and_then(|soundtrack| soundtrack["candidates"].as_array())?;
+    let credit_id = |record: &kino_store::MediaRecord| {
+        record
+            .extra
+            .get("credit")
+            .and_then(|credit| credit["id"].as_str())
+            .map(str::to_string)
+    };
+    let length = |record: &kino_store::MediaRecord| {
+        record
+            .extra
+            .get("duration")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+    };
+    let media = svc.media().read_all_records().ok()?;
+    let mut songs: Vec<&kino_store::MediaRecord> = media
+        .iter()
+        .filter(|record| kino_store::media_allowed_in(record, project_id))
+        .filter(|record| record.mime.as_deref().unwrap_or("").starts_with("audio/"))
+        .filter(|record| length(record) >= SONG_SECONDS)
+        .filter(|record| {
+            credit_id(record).is_some_and(|id| candidates.iter().any(|entry| entry["id"] == id))
+        })
+        .collect();
+    songs.sort_by(|a, b| length(b).total_cmp(&length(a)));
+    let truthy = |value: &Value| !matches!(value, Value::Null | Value::Bool(false));
+    let named = candidates
+        .iter()
+        .find(|entry| truthy(&entry["picked"]) && truthy(&entry["named"]));
+    let item = named
+        .and_then(|named| {
+            songs
+                .iter()
+                .find(|song| credit_id(song).is_some_and(|id| named["id"] == id))
+        })
+        .or(songs.first())?;
+    let file = svc.media().media_path(&item.id);
+    let analysis = crate::timeline_ops::sidecar(&file, ".beats")
+        .filter(|beats| {
+            beats["version"].as_u64() == Some(u64::from(BEAT_ANALYSIS_VERSION))
+                && beats["beats"].is_array()
+        })
+        .and_then(|beats| serde_json::from_value::<BeatAnalysis>(beats).ok())?;
+    let shape = crate::timeline_ops::saved_song_shape(&file)?;
+    let sections: Vec<SongSection> = serde_json::from_value(shape["sections"].clone()).ok()?;
+    if !sections.iter().any(|part| part.kind == "drop") {
+        return None;
+    }
+    let grid = bar_grid(&analysis, &sections)?;
+    Some(SongFacts {
+        seconds: shape["seconds"].as_f64().unwrap_or(analysis.duration),
+        whole: shape["whole"] != Value::Bool(false),
+        sections,
+        grid,
+    })
 }
 
 fn decode_mono(file: &Path) -> Result<Vec<f32>, String> {

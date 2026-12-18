@@ -8,10 +8,10 @@
 //! After the references: 5 treatments, their pick (treatments.rs) and the signature and spine
 //! the pick drafts. The label part reads the moments and `seen` labels kept beside the saved list
 //! (references.rs). A words-only signature starts from the project's own picture
-//! (product_picture), read only when that step is next. Not ported yet: the song in a search and
-//! in the drafted payoff (this app keeps no measured song facts for the brief) and the sketch
-//! round's app branches (this app has no sketch rounds).
-//! Plain functions over the document and the agent state; only product_picture reads files.
+//! (product_picture), and the drafted payoff sits on a measured song's drop (song_facts), each read
+//! only when that step is next. Not ported yet: the sketch round's app branches (this app has no
+//! sketch rounds).
+//! Plain functions over the document and the agent state; only ProjectFiles reads files.
 
 use kino_schema::{Animation, ApprovalPolicy, DashboardSettings, Document, LayerType};
 use kino_store::AgentState;
@@ -617,24 +617,58 @@ fn plain_number(n: f64) -> Value {
     }
 }
 
-/// The spine drafted from the pick (the original's draftSpine, without a measured song): with
-/// none saved, the 6 idea beats over the video's seconds (30 when unknown), told by the pick's
-/// who, tension, turn and ending; a saved spine kept, each missing story beat put after the last
-/// saved beat before it. Also where each saved beat moved to.
+/// Where the drafted payoff goes on a measured song (brief-direction.mjs dropPayoff): the payoff
+/// fit_music chooses for it over the same length (songPayoff), when that leaves the end its
+/// tenth; 0 without a song.
+fn drop_payoff(song: Option<&crate::audio_measure::SongFacts>, total: f64) -> f64 {
+    let payoff = song.map_or(0.0, |song| {
+        let grid = &song.grid;
+        kino_audio_plan::music::song_payoff(
+            &song.sections,
+            song.seconds,
+            song.whole,
+            grid.bar,
+            grid.beat,
+            grid.downbeat,
+            total,
+            None,
+        )
+        .payoff
+    });
+    if payoff > 0.0 && payoff < 0.9 * total {
+        payoff
+    } else {
+        0.0
+    }
+}
+
+/// The spine drafted from the pick (the original's draftSpine): with none saved, the 6 idea beats
+/// over the video's seconds (30 when unknown), told by the pick's who, tension, turn and ending; a
+/// saved spine kept, each missing story beat put after the last saved beat before it. With a
+/// measured song the payoff sits where fit_music will put its drop (songPayoff over this same
+/// length) and the beats before it scale to fit. Also where each saved beat moved to.
 fn draft_spine(
     saved: &[Value],
     entry: &Value,
     seconds: Option<f64>,
     subject: bool,
+    song: Option<&crate::audio_measure::SongFacts>,
 ) -> (Vec<Value>, Vec<usize>) {
     let total = seconds
         .filter(|s| s.is_finite() && *s > 0.0)
         .unwrap_or(30.0);
+    let on_drop = drop_payoff(song, total);
+    let share_of = |role: &str, (from, to): (f64, f64)| match role {
+        _ if on_drop <= 0.0 => (from, to),
+        "payoff" => (on_drop / total, 0.9),
+        "end" => (from, to),
+        _ => (from * on_drop / (0.7 * total), to * on_drop / (0.7 * total)),
+    };
     let at = |share: f64| plain_number((share * total * 10.0).round() / 10.0);
     let text = |key: &str| entry[key].as_str().filter(|t| !t.is_empty());
     let drafted = |role: &str| {
         let index = IDEA_SPINE.iter().position(|r| *r == role).unwrap_or(0);
-        let (from, to) = SPINE_SHARES[index];
+        let (from, to) = share_of(role, SPINE_SHARES[index]);
         let purpose = match role {
             "hook" => text("who").map(|who| {
                 if !subject {
@@ -748,8 +782,50 @@ pub(crate) fn is_subject_edit(state: &AgentState, doc: &Document) -> bool {
     footage && !PRODUCT_WORDS.is_match(&words)
 }
 
-/// The project's picture a words-only signature starts from, read only when that step is next.
-pub(crate) type Picture<'a> = &'a (dyn Fn() -> Option<String> + Sync);
+/// What the order reads from the project's files, each only when the step that needs it is next:
+/// the picture a words-only signature starts from, and the measured song the drafted spine puts
+/// its payoff on. A closure gives the picture only (tests and callers without files).
+pub(crate) trait ProjectReads: Sync {
+    fn picture(&self) -> Option<String>;
+    fn song(&self, _state: &AgentState) -> Option<crate::audio_measure::SongFacts> {
+        None
+    }
+}
+
+impl<F: Fn() -> Option<String> + Sync> ProjectReads for F {
+    fn picture(&self) -> Option<String> {
+        self()
+    }
+}
+
+/// The project's own files: its picture (product_picture) and its measured song (song_facts).
+pub(crate) struct ProjectFiles<'a> {
+    pub svc: &'a crate::AgentService,
+    pub project_id: &'a str,
+}
+
+impl ProjectReads for ProjectFiles<'_> {
+    fn picture(&self) -> Option<String> {
+        product_picture(self.svc, self.project_id)
+    }
+
+    fn song(&self, state: &AgentState) -> Option<crate::audio_measure::SongFacts> {
+        crate::audio_measure::song_facts(self.svc, self.project_id, state)
+    }
+}
+
+pub(crate) type Picture<'a> = &'a dyn ProjectReads;
+
+/// No files to read: no picture and no measured song.
+#[cfg(test)]
+pub(crate) struct NoFiles;
+
+#[cfg(test)]
+impl ProjectReads for NoFiles {
+    fn picture(&self) -> Option<String> {
+        None
+    }
+}
 
 /// A signature's source names the picture in this many characters at most: the style spec's
 /// short limit (80) less ", <the moment>" and 30 for the agent's words (brief-direction.mjs
@@ -880,8 +956,12 @@ fn treatment_part(state: &AgentState, doc: &Document, picture: Picture) -> Optio
     let scene_seconds = Some(seconds_of(doc)).filter(|s| Some(*s) != state.default_length);
     let length = brief["length"]["seconds"].as_f64().filter(|s| *s > 0.0);
     let subject = is_subject_edit(state, doc);
-    let spine = (!missing.is_empty())
-        .then(|| draft_spine(&saved_spine, entry, length.or(scene_seconds), subject));
+    // A measured song puts the drafted payoff on its drop; read only while the spine is next.
+    let spine = (!missing.is_empty()).then(|| {
+        let song = picture.song(state);
+        let seconds = length.or(scene_seconds);
+        draft_spine(&saved_spine, entry, seconds, subject, song.as_ref())
+    });
     let beat_in = |index: Option<usize>| -> Option<usize> {
         if let (Some((_, moved)), Some(index)) = (&spine, index)
             && let Some(at) = moved.get(index)
@@ -906,7 +986,7 @@ fn treatment_part(state: &AgentState, doc: &Document, picture: Picture) -> Optio
             ("only this product", "a screenshot or clip of the product")
         };
         let source = if crate::treatments::words_only(source) {
-            match picture() {
+            match picture.picture() {
                 Some(name) => format!("{}, <the moment>", short_name(&name)),
                 None => format!("<{material}, and the moment>"),
             }
@@ -1083,7 +1163,7 @@ fn label_part(refs: &crate::references::SavedRefs) -> Option<Step> {
 /// the build refusal does not).
 #[cfg(test)]
 pub(crate) fn order_steps(state: &AgentState, doc: &Document, ask: bool) -> Vec<Step> {
-    order_steps_with(state, doc, ask, &|| None)
+    order_steps_with(state, doc, ask, &NoFiles)
 }
 
 /// order_steps, with the project's picture for a words-only signature's source.
@@ -1755,6 +1835,55 @@ mod tests {
         assert_eq!(
             step.input["fields"]["style"]["signatures"][0]["source"],
             "<a screenshot or clip of the product, and the moment>"
+        );
+        // A measured song puts the payoff where fit_music puts its drop (songPayoff over the
+        // same 10 s: 4.5 s), and the beats before it scale to fit (brief-direction.mjs numbers).
+        struct Song;
+        impl ProjectReads for Song {
+            fn picture(&self) -> Option<String> {
+                None
+            }
+            fn song(&self, _: &AgentState) -> Option<crate::audio_measure::SongFacts> {
+                let part = |kind: &str, at: f64, weight: f64| kino_audio_plan::beats::SongSection {
+                    kind: kind.into(),
+                    at,
+                    weight: Some(weight),
+                    bar: None,
+                };
+                Some(crate::audio_measure::SongFacts {
+                    sections: vec![
+                        part("intro", 0.0, 0.5),
+                        part("build", 8.0, 0.5),
+                        part("drop", 16.0, 1.0),
+                        part("outro", 32.0, 0.5),
+                    ],
+                    seconds: 40.0,
+                    whole: true,
+                    grid: kino_audio_plan::beats::BarGrid {
+                        bar: 2.0,
+                        beat: 0.5,
+                        downbeat: 0.0,
+                    },
+                })
+            }
+        }
+        let on_drop = &order_steps_with(&state, &doc, false, &Song)[0];
+        let times: Vec<(Value, Value)> = on_drop.input["fields"]["style"]["spine"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|beat| (beat["from"].clone(), beat["to"].clone()))
+            .collect();
+        assert_eq!(
+            json!(times),
+            json!([
+                [0, 0.6],
+                [0.6, 1.9],
+                [1.9, 2.9],
+                [2.9, 4.5],
+                [4.5, 9],
+                [9, 10]
+            ])
         );
         let saved = &mut state.brief.as_mut().unwrap()["style"];
         saved["signatures"] = style["signatures"].clone();

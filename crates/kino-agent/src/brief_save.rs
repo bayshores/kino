@@ -2043,7 +2043,7 @@ mod tests {
             "x",
             &Video {
                 doc: None,
-                picture: &|| None,
+                picture: &crate::order::NoFiles,
             },
         );
         text.truncate(text.find('\n').unwrap());
@@ -2068,7 +2068,7 @@ mod tests {
             "x",
             &Video {
                 doc: None,
-                picture: &|| None,
+                picture: &crate::order::NoFiles,
             },
         );
         assert!(
@@ -2124,7 +2124,7 @@ mod tests {
         let mut state = state_with(json!({ "rev": 2, "fields": fields, "log": [] }));
         let none = Video {
             doc: None,
-            picture: &|| None,
+            picture: &crate::order::NoFiles,
         };
         let (step, call) = next_move(&state, &none, Some("board"));
         assert_eq!(step, "play the brief back (5\u{2013}8 lines)");
@@ -2171,7 +2171,7 @@ mod tests {
         }
         let built = Video {
             doc: Some(&doc),
-            picture: &|| None,
+            picture: &crate::order::NoFiles,
         };
         let (step, call) = next_move(&state, &built, None);
         assert_eq!(step, "lock direction: idea + signature (31 layers built)");

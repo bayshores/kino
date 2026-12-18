@@ -2993,6 +2993,99 @@ mod tests {
             cuts.text
         );
 
+        // An imported song is measured once in the background (prepareImported): its beats and
+        // song shape kept beside it. A 40 s click track at 120 bpm, kick and bass from 16 s.
+        let rate = 22_050u32;
+        let click: Vec<f32> = (0..rate * 40)
+            .map(|i| {
+                let t = f64::from(i) / f64::from(rate);
+                let beat = t % 0.5;
+                let tick = if beat < 0.01 {
+                    0.05 * (t * 6000.0 * std::f64::consts::TAU).sin()
+                } else {
+                    0.0
+                };
+                let low = if t >= 16.0 {
+                    0.8 * (-beat * 12.0).exp() * (t * 60.0 * std::f64::consts::TAU).sin()
+                        + 0.3 * (t * 80.0 * std::f64::consts::TAU).sin()
+                } else {
+                    0.0
+                };
+                (tick + low) as f32
+            })
+            .collect();
+        let track = kino_audio::StereoAudio::new(click.clone(), click, rate, rate, 2);
+        let song_wav = ws.dir.join("song.wav");
+        kino_audio::write_wav_file(&song_wav, &track, kino_audio::WavSampleFormat::Pcm16)
+            .expect("song wav");
+        let song_pid = create_sample_project(&svc, "Song").await;
+        let song = Box::pin(svc.call(
+            ToolVerb::Project,
+            json!({ "action": "import", "file": song_wav, "project": song_pid }),
+            caller.clone(),
+        ))
+        .await
+        .expect("import song");
+        let song_src = song.data["media"]["src"].as_str().expect("song src");
+        let song_id = kino_store::parse_media_source(song_src)
+            .expect("song src")
+            .id;
+        let song_file = svc.media().media_path(&song_id);
+        let shape_file = std::path::PathBuf::from(format!("{}.song", song_file.display()));
+        let waited = std::time::Instant::now();
+        while !shape_file.is_file() && waited.elapsed().as_secs() < 60 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        println!("song measured in the background: {:?}", waited.elapsed());
+        let shape_time = || {
+            std::fs::metadata(&shape_file)
+                .and_then(|m| m.modified())
+                .ok()
+        };
+        let measured_at = shape_time().expect("the import kept the song's shape");
+        // The order reads it as the song's facts once it is a soundtrack candidate; never a new
+        // measure, and none before it is one.
+        let song_state = svc.agent_state().read(&song_pid).await.expect("state");
+        assert_eq!(
+            crate::audio_measure::song_facts(&svc, &song_pid, &song_state),
+            None
+        );
+        svc.media()
+            .update_record(&song_id, |record| {
+                let mut record = record.clone();
+                record
+                    .extra
+                    .insert("credit".into(), json!({ "id": "yt:click" }));
+                Some(record)
+            })
+            .await
+            .expect("credit");
+        let song_state = svc
+            .agent_state()
+            .update(&song_pid, |state| {
+                let candidates = json!({ "candidates": [{ "id": "yt:click" }] });
+                state.extra.insert("soundtrack".into(), candidates);
+                state.clone()
+            })
+            .await
+            .expect("candidates");
+        let facts = crate::audio_measure::song_facts(&svc, &song_pid, &song_state)
+            .expect("the measured song's facts");
+        let drop = facts
+            .sections
+            .iter()
+            .find(|part| part.kind == "drop")
+            .expect("a drop");
+        assert!(
+            (drop.at - 16.0).abs() < 0.6
+                && (facts.grid.beat - 0.5).abs() < 0.01
+                && facts.seconds > 39.0,
+            "{facts:?}"
+        );
+        // detect_beats and fit_music find the kept files; nothing is measured again.
+        crate::audio_measure::measure(&song_file, true).expect("measure");
+        assert_eq!(shape_time(), Some(measured_at));
+
         // A file imported before peaks were kept gets them where the original made them.
         let id = kino_store::parse_media_source(src).expect("library src").id;
         let kept =

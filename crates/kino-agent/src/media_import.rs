@@ -1,6 +1,7 @@
 //! Brings a picture, clip, sound, font or LUT into the media library: checks that kino can read
 //! it, keeps a private copy, measures it (a clip or sound also keeps its waveform peaks beside it,
-//! `audio_peaks.rs`) and writes its record. `project import`, the server's
+//! `audio_peaks.rs`; a sound its beats and song shape, in the background: `audio_measure.rs`)
+//! and writes its record. `project import`, the server's
 //! upload route and the app's Add footage all come through here.
 
 use std::collections::BTreeMap;
@@ -165,6 +166,15 @@ pub async fn import_media_file_with(
         let _ = fs::remove_file(format!("{}.peaks", file.display()));
         let _ = fs::remove_file(file);
         return Err(error.into());
+    }
+    // A sound's beats and song shape, measured once in the background (prepareImported).
+    if made
+        .record
+        .mime
+        .as_deref()
+        .is_some_and(|mime| mime.starts_with("audio/"))
+    {
+        crate::audio_measure::measure_later(library.media_path(&id));
     }
     Ok(made)
 }

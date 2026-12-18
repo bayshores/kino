@@ -379,7 +379,10 @@ pub async fn handle_status(
     let settings = svc.dashboard_state().settings();
     let stop = crate::order::board_gate(&state, &settings, caller, doc, doc.board.is_some())
         .map(|_| "board");
-    let picture = || crate::order::product_picture(svc, &project_id);
+    let picture = crate::order::ProjectFiles {
+        svc,
+        project_id: &project_id,
+    };
     let video = crate::brief_save::Video {
         doc: Some(doc.as_ref()),
         picture: &picture,
