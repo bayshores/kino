@@ -178,7 +178,7 @@ fn rev_of(brief: &Value) -> u64 {
     brief["rev"].as_u64().unwrap_or(0)
 }
 
-fn is_confirmed(brief: &Value) -> bool {
+pub(crate) fn is_confirmed(brief: &Value) -> bool {
     let rev = rev_of(brief);
     rev > 0 && brief["confirmedRev"].as_u64() == Some(rev)
 }
@@ -1073,6 +1073,62 @@ pub fn brief_changes(
 /// The shape the person's words name for where it plays (the original's namedShape for a line):
 /// "portrait", "landscape" or "square"; None for none or two.
 pub(crate) fn named_shape(words: &str) -> Option<&'static str> {
+    shape_named(words, false)
+}
+
+/// The shape a free reply to a stop names (namedShape with reply): a place word ("phone", "tv")
+/// counts only in a place phrase ("for my phone", "on tv"); the shape words count anywhere.
+pub(crate) fn named_shape_reply(words: &str) -> Option<&'static str> {
+    shape_named(words, true)
+}
+
+/// The words that say where it plays rather than the shape itself (PLACE_WORDS).
+const PLACE_WORDS: [&str; 13] = [
+    "phone",
+    "tall",
+    "story",
+    "stories",
+    "reel",
+    "reels",
+    "shorts",
+    "tv",
+    "television",
+    "desktop",
+    "laptop",
+    "monitor",
+    "cinema",
+];
+
+/// True when the text before a place word ends in "for", "on" or "in", with one article between
+/// allowed ("for my phone"): the reply pattern's place phrase.
+fn in_place_phrase(before: &str) -> bool {
+    let word = |token: &str| -> String {
+        token
+            .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
+            .next()
+            .unwrap_or("")
+            .to_string()
+    };
+    if !before.ends_with(' ') {
+        return false;
+    }
+    let mut tokens = before.trim_end().rsplit(' ');
+    let Some(last) = tokens.next() else {
+        return false;
+    };
+    let last = word(last);
+    if ["for", "on", "in"].contains(&last.as_str()) {
+        return true;
+    }
+    if !["my", "our", "your", "the", "a", "an"].contains(&last.as_str()) {
+        return false;
+    }
+    tokens
+        .next()
+        .is_some_and(|prev| ["for", "on", "in"].contains(&word(prev).as_str()))
+}
+
+fn shape_named(words: &str, reply: bool) -> Option<&'static str> {
     const SHAPES: [(&str, &[&str]); 3] = [
         (
             "portrait",
@@ -1108,6 +1164,7 @@ pub(crate) fn named_shape(words: &str) -> Option<&'static str> {
                 text.match_indices(word).any(|(at, hit)| {
                     edge(text[..at].chars().next_back())
                         && edge(text[at + hit.len()..].chars().next())
+                        && (!reply || !PLACE_WORDS.contains(word) || in_place_phrase(&text[..at]))
                 })
             })
         })

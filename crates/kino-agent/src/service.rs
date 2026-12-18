@@ -314,6 +314,11 @@ pub async fn dispatch(
             .data
             .as_object_mut()
             .and_then(|data| data.remove(crate::stop_lines::SOURCE_LOOK_KEY));
+        // The origin search a brief save ran (origin.rs), kept in the same write.
+        let origin = resp
+            .data
+            .as_object_mut()
+            .and_then(|data| data.remove(crate::origin::ORIGIN_KEY));
 
         if let Ok(inbox) = svc
             .agent_state()
@@ -350,6 +355,9 @@ pub async fn dispatch(
                 }
                 if let Some(seen) = &source_look {
                     crate::stop_lines::record_source_look(&mut draft.extra, seen);
+                }
+                if let Some(found) = &origin {
+                    crate::origin::keep(draft, found);
                 }
 
                 // The inbox is for agents: the person's own calls from the app leave it for them.

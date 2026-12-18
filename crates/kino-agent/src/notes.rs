@@ -1753,13 +1753,20 @@ async fn action_brief(
             let changes = crate::brief::apply_brief_patch(state, input, client.as_deref(), doc)?;
             let (step, next, data) = answer(state);
             let text = saved_text(state, &changes, &step, &video);
-            Ok::<_, crate::brief_save::Refusal>((text, next, data, state.brief.clone()))
+            let origin = state.extra.get("origin").cloned();
+            Ok::<_, crate::brief_save::Refusal>((text, next, data, state.brief.clone(), origin))
         })
         .await?;
-    let (text, next, data, brief) = match saved {
+    let (text, next, mut data, brief, origin) = match saved {
         Ok(saved) => saved,
         Err(refused) => return Ok(refusal_response(refused)),
     };
+    // The origin search for the about line (findOrigin): kept by the call's bookkeeping write.
+    if let Some(found) =
+        crate::origin::find_origin(svc, project_id, brief.as_ref(), origin.as_ref()).await
+    {
+        data[crate::origin::ORIGIN_KEY] = found;
+    }
     let event = emit_project_event(
         svc,
         project_id,

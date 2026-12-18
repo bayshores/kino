@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native brief save runs the origin search (YouTube titles for the person's ask, kept for the board ask's ask line), and the answer to the board's shape question is saved as the brief's plays_on line in the person's words.
 - Native full check keeps the crop line (narrow shots with no face or subject found, and how each was marked) and the ask line (which shot shows what the person asked for) for its revision, the board ask prints both after the shape line, and look `source` on a layer writes the look down.
 - Native publish answer offers a library song swap near a found song's tempo (an import by `music:<id>` and the src update), the board ask says the shape kino guessed against the footage's majority shape, and the shown words of a staggered text change count lines and words with the loaded fonts.
 - Native board ask names the clips' lines when none is heard and lists the treatments to pick (with the dropped one as D when only it has a word of the person's message, which a pick can then take), and the board stop refuses with `move_needed` and the moves that fit while the hook, reveal and payoff all lack a designed move.

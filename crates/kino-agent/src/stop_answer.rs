@@ -15,7 +15,9 @@
 //! the reply names (board::named_shots), kept on the round as `named`. An answer that passed on a
 //! built video with no stop left open ends with the final gates line (final_gates.rs).
 //!
-//! Not ported: the shape question's plays_on line (saveShape and the scene it reshapes).
+//! A board round that put the footage's shape to the person saves their answer as the brief's
+//! plays_on line (save_shape, the original's saveShape). Not ported: the scene kino then reshapes
+//! itself (followShape, setting shapeFollowed, and reframeBoardTo).
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use kino_store::{AgentState, ApprovalAnswer, ApprovalRecord, StoreError};
@@ -412,6 +414,106 @@ fn closest_read(read: &str) -> Option<&'static str> {
 
 /// The person's chat reply to a stop round (answerStep). `rev` and `work` are the project's
 /// revision and workPrint now.
+/// The reply split as the original's sentence split: after ".", "!" or "?" and white space, or at
+/// line breaks (`/(?<=[.!?])\s+|\n+/`).
+fn sentences(words: &str) -> Vec<&str> {
+    let chars: Vec<(usize, char)> = words.char_indices().collect();
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i].1;
+        let after_end = i > 0 && matches!(chars[i - 1].1, '.' | '!' | '?') && c.is_whitespace();
+        if !after_end && c != '\n' {
+            i += 1;
+            continue;
+        }
+        parts.push(&words[start..chars[i].0]);
+        let mut j = i;
+        while j < chars.len()
+            && (if after_end {
+                chars[j].1.is_whitespace()
+            } else {
+                chars[j].1 == '\n'
+            })
+        {
+            j += 1;
+        }
+        start = chars.get(j).map_or(words.len(), |entry| entry.0);
+        i = j;
+    }
+    parts.push(&words[start..]);
+    parts
+}
+
+/// The person's answer to a stop's shape question, saved as the brief's plays_on line (the
+/// original's saveShape): their words name a shape, and the line holds the sentence that names
+/// it; else they left it to kino, which follows the footage. A line already saved this way changes
+/// nothing, and a brief they confirmed stays confirmed. Returns the answer's shape line.
+/// Not ported: the original then gives the scene that shape itself (followShape and the board
+/// crops it re-frames); here the check's shape_guess fix does it.
+fn save_shape(
+    state: &mut AgentState,
+    shape: &Value,
+    words: &str,
+    client: Option<&str>,
+) -> Result<String, Refusal> {
+    use crate::brief_save::named_shape_reply;
+    let named = named_shape_reply(words);
+    let footage = shape["footage"].as_str().unwrap_or("");
+    let sentence = named.map_or(words, |named| {
+        sentences(words)
+            .into_iter()
+            .find(|part| named_shape_reply(part) == Some(named))
+            .unwrap_or(words)
+    });
+    let quote: String = sentence.trim().chars().take(200).collect();
+    let line = match named {
+        Some(named) => {
+            json!({ "text": format!("{named} (their words)"), "by": "you", "quote": quote, "named": named })
+        }
+        None => {
+            json!({ "text": format!("{footage}, like the footage"), "by": "you", "quote": quote, "named": false })
+        }
+    };
+    let before = state
+        .brief
+        .as_ref()
+        .map_or(Value::Null, |brief| brief["fields"]["plays_on"].clone());
+    let same = before["by"] == "you"
+        && before["text"] == line["text"]
+        && before["quote"] == line["quote"]
+        && before["named"] == line["named"];
+    let confirmed = state
+        .brief
+        .as_ref()
+        .is_some_and(crate::brief_save::is_confirmed);
+    if !same {
+        let mut changes = Changes {
+            lines: vec![("plays_on".to_string(), Some(line))],
+            ..Changes::default()
+        };
+        apply_changes(state, &mut changes, &json!({}), client)
+            .map_err(|error| Refusal::new("bad_input", error.to_string()))?;
+        if confirmed && let Some(brief) = state.brief.as_mut() {
+            brief["confirmedRev"] = brief["rev"].clone();
+        }
+    }
+    let rev = state
+        .brief
+        .as_ref()
+        .map_or(0, |brief| brief["rev"].as_u64().unwrap_or(0));
+    Ok(match named {
+        Some(named) => format!("shape: they named {named}; saved as plays_on (brief r{rev})"),
+        None if shape["followed"] == true => format!(
+            "shape: no shape named: it stays {footage} like the footage; saved as plays_on (brief r{rev})"
+        ),
+        None => format!(
+            "shape: no shape named: saved as plays_on (brief r{rev}); kino follows the footage ({footage}): run the check's shape_guess fix."
+        ),
+    })
+}
+
 fn answer_step(
     state: &mut AgentState,
     input: &Value,
@@ -683,6 +785,12 @@ fn answer_step(
             "undoneAt": null,
         }));
     }
+    // The ask also put the footage's shape to the person: their answer is the plays_on line.
+    let shape_said = if round["shape"].is_object() {
+        save_shape(state, &round["shape"], words.trim(), client)?
+    } else {
+        String::new()
+    };
     let (count, _, _, _) = reply_count(state);
     let limit = crate::brief::REPLY_LIMIT;
     let check_first = if kind == "board" { "" } else { "check, " };
@@ -723,6 +831,9 @@ fn answer_step(
             "No music: {SILENT} ({why}). Your final message says so; never that they asked for silence."
         ));
     }
+    if !shape_said.is_empty() {
+        lines.push(shape_said);
+    }
     lines.push(format!("step: {said}"));
     let (count, questions, playbacks, stops) = reply_count(state);
     let mut data = json!({
@@ -747,4 +858,56 @@ fn answer_step(
         next_call,
         stop: Some(id),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shape_answer_is_saved_as_plays_on_in_their_words() {
+        let shape = json!({ "scene": "s1", "footage": "landscape", "size": [1920, 1080] });
+        let brief = json!({ "rev": 2, "confirmedRev": 2, "fields": {}, "log": [] });
+        let mut state = AgentState {
+            brief: Some(brief),
+            ..AgentState::default()
+        };
+        let line = save_shape(
+            &mut state,
+            &shape,
+            "Looks great. Make it for my phone!\nThanks",
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            line,
+            "shape: they named portrait; saved as plays_on (brief r3)"
+        );
+        let brief = state.brief.as_ref().unwrap();
+        assert_eq!(
+            brief["fields"]["plays_on"]["quote"],
+            "Make it for my phone!"
+        );
+        assert_eq!(brief["fields"]["plays_on"]["named"], "portrait");
+        assert_eq!(brief["confirmedRev"], 3);
+        // The same answer again changes nothing.
+        save_shape(
+            &mut state,
+            &shape,
+            "Looks great. Make it for my phone!\nThanks",
+            None,
+        )
+        .unwrap();
+        assert_eq!(state.brief.as_ref().unwrap()["rev"], 3);
+        // A place word outside a place phrase names nothing: kino follows the footage.
+        let followed = json!({ "scene": "s1", "footage": "landscape", "size": [1920, 1080], "followed": true });
+        let line = save_shape(&mut state, &followed, "love the story", None).unwrap();
+        assert_eq!(
+            line,
+            "shape: no shape named: it stays landscape like the footage; saved as plays_on (brief r4)"
+        );
+        let plays = &state.brief.as_ref().unwrap()["fields"]["plays_on"];
+        assert_eq!(plays["text"], "landscape, like the footage");
+        assert_eq!(plays["named"], false);
+    }
 }

@@ -90,6 +90,7 @@ pub mod needs;
 pub mod notes;
 mod op_fields;
 mod order;
+mod origin;
 pub mod pieces;
 mod place_sounds;
 pub mod project;
@@ -7475,6 +7476,58 @@ done
             passed.text
         );
         assert!(passed.text.ends_with("; nothing changed since. Go on."));
+
+        // Saving the about line searches titles for it (findOrigin) and keeps what the subject is
+        // known for as state.origin, in the call's bookkeeping write; the same quote is not
+        // searched again.
+        use std::os::unix::fs::PermissionsExt;
+        let ws = TempWorkspace::new("brief-origin");
+        let rows = (0..7)
+            .map(|k| {
+                let title = if k < 5 { "Keeper lantern" } else { "keeper storm" };
+                format!(
+                    "{{\"id\":\"vidAAAAAAA{k}\",\"title\":\"{title} {k}\",\"duration\":60,\"view_count\":{}}}\n",
+                    900 - k * 100
+                )
+            })
+            .collect::<String>();
+        let results = ws.dir.join("results.jsonl");
+        std::fs::write(&results, rows).expect("results");
+        let log = ws.dir.join("yt-dlp.log");
+        let stub = ws.dir.join("yt-dlp");
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\ncat '{}'\n",
+            log.display(),
+            results.display()
+        );
+        std::fs::write(&stub, script).expect("stub");
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let mut cfg = ServiceConfig::new(&ws.dir);
+        cfg.ytdlp = Some(stub);
+        let svc = AgentService::open(cfg).expect("open AgentService");
+        let pid = create_sample_project(&svc, "Origin").await;
+        let about = json!({ "project": pid, "action": "brief", "fields": {
+            "ask": "Make an edit of the keeper for my phone",
+            "about": { "text": "the keeper", "by": "you", "quote": "keeper" } } });
+        let caller = CallerContext::for_channel("test");
+        let saved = Box::pin(svc.call(ToolVerb::Notes, about.clone(), caller.clone()))
+            .await
+            .expect("brief");
+        assert!(saved.ok, "{}", saved.text);
+        assert!(saved.data.get(crate::origin::ORIGIN_KEY).is_none());
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(state.extra["origin"]["query"], "keeper");
+        assert_eq!(
+            state.extra["origin"]["words"],
+            json!([{ "word": "lantern", "count": 5, "of": 7 }])
+        );
+        assert_eq!(state.extra["origin"]["top"][0]["views"], 900);
+        let again = Box::pin(svc.call(ToolVerb::Notes, about, caller))
+            .await
+            .expect("brief again");
+        assert!(again.ok, "{}", again.text);
+        let asked = std::fs::read_to_string(&log).expect("log");
+        assert_eq!(asked.matches("ytsearch20:keeper").count(), 1, "{asked}");
     }
 
     #[tokio::test]
