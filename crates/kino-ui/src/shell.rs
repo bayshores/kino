@@ -254,6 +254,19 @@ pub struct KinoWorkspaceView {
     /// How open the side panel under the stage is in a narrow window (0 to 1); set on first use.
     stacked_drawer_anim: Option<AnimatedFloat>,
     vault_anim: AnimatedFloat,
+    /// A video opened from Home or the videos page: where its editor grows out of, set by
+    /// the click and used on the next frame.
+    page_grow_pending: Option<PageGrowFrom>,
+    /// The rectangle the editor is growing out of (window coordinates) while it grows.
+    page_grow_from: Option<gpui::Bounds<gpui::Pixels>>,
+    /// The page that was left, drawn still under the growing editor while it fades.
+    page_grow_left: Option<Box<AppState>>,
+    /// How far the editor has grown out of `page_grow_from` (0 to 1).
+    page_grow_anim: AnimatedFloat,
+    /// A new video's prompt, rising from the prompt box into the Notes panel while it grows.
+    page_grow_note: Option<String>,
+    /// Where that note lands (the top of the side panel), set by the layout while it grows.
+    page_grow_note_to: Option<gpui::Bounds<gpui::Pixels>>,
     redo_popover_anim: AnimatedFloat,
     new_video_popover_anim: AnimatedFloat,
     last_new_video_popover: NewVideoPopover,
@@ -432,6 +445,12 @@ impl KinoWorkspaceView {
                 if initial_home_vault { 1.0 } else { 0.0 },
                 MotionSpec::VAULT_ENTER,
             ),
+            page_grow_pending: None,
+            page_grow_from: None,
+            page_grow_left: None,
+            page_grow_anim: AnimatedFloat::settled(1.0, MotionSpec::PAGE_GROW),
+            page_grow_note: None,
+            page_grow_note_to: None,
             redo_popover_anim: AnimatedFloat::settled(
                 if initial_redo_open { 1.0 } else { 0.0 },
                 MotionSpec::POPOVER_ENTER,
@@ -1974,6 +1993,15 @@ impl KinoWorkspaceView {
         if self.engine_off() {
             return;
         }
+        // The new video grows out of the prompt box over a still copy of Home, and the prompt
+        // rises into the Notes panel as its first note.
+        if !self.state.settings.reduce_motion {
+            let mut home = self.state.clone();
+            home.new_video_prompt.clear();
+            self.page_grow_left = Some(Box::new(home));
+            self.page_grow_pending = Some(PageGrowFrom::Place(HOME_PROMPT_PLACE.to_string()));
+            self.page_grow_note = (!prompt.is_empty()).then(|| prompt.clone());
+        }
         let aspect_label = format!(
             "{} {}",
             self.state.new_video_aspect, self.state.new_video_resolution
@@ -3264,6 +3292,21 @@ impl KinoWorkspaceView {
                 }
             }
             ProjectsEvent::OpenProject(id) => {
+                // Opened from Home or the videos page: the editor grows out of the card that
+                // was clicked (or the menu row, `SwitchProject`) over a still copy of this page.
+                let leaving_home_or_grid = self.state.screen == AppScreen::Projects
+                    || (self.state.screen == AppScreen::YourVideo
+                        && self.state.stage_mode == StageMode::NewVideo);
+                if leaving_home_or_grid && !self.state.settings.reduce_motion {
+                    let from = self.page_grow_pending.take().unwrap_or_else(|| {
+                        PageGrowFrom::Place(crate::projects::card_picture_key(&id))
+                    });
+                    self.page_grow_pending = Some(from);
+                    self.page_grow_left = Some(Box::new(self.state.clone()));
+                    self.page_grow_note = None;
+                } else {
+                    self.page_grow_pending = None;
+                }
                 if let Some(found) = self.state.projects.iter().find(|p| p.id == id).cloned() {
                     self.state.project = found;
                 }
@@ -3806,6 +3849,8 @@ impl KinoWorkspaceView {
             }
             OverlayEvent::SwitchProject(id) => {
                 self.state.overlay = OverlayState::None;
+                // The editor grows out of the menu row that was clicked (under the pointer).
+                self.page_grow_pending = Some(PageGrowFrom::Pointer);
                 self.handle_projects_event(ProjectsEvent::OpenProject(id), cx);
             }
             OverlayEvent::NewVideo => {
@@ -4862,7 +4907,7 @@ impl KinoWorkspaceView {
             &self.fonts,
             left_col_w,
             stage_h,
-            self.video_image.clone(),
+            self.stage_picture(),
             StageOptions {
                 window_w: viewport_w,
                 compact_under_stage: false,
@@ -4900,15 +4945,29 @@ impl KinoWorkspaceView {
                 open_timeline_h,
                 cx,
             );
+            let settle = self.panel_settle(1);
             left_column = left_column.child(
                 div()
                     .w(px(left_col_w))
                     .h(px(timeline_h))
                     .flex_shrink_0()
                     .overflow_hidden()
+                    .when(settle > 0.0, |el| {
+                        el.relative()
+                            .top(px(settle * PANEL_SETTLE_PX))
+                            .opacity(1.0 - settle)
+                    })
                     .child(timeline_el),
             );
         }
+        self.page_grow_note_to =
+            (self.page_grow_note.is_some() && drawer_w > 1.0).then(|| gpui::Bounds {
+                origin: gpui::point(
+                    px(margin + left_col_w + side_gap + 16.0),
+                    px(Geometry::TOPBAR_H + pad_top + 56.0),
+                ),
+                size: gpui::size(px((drawer_w - 32.0).max(120.0)), px(48.0)),
+            });
 
         let mut row = div()
             .h(px(aligned_row_h))
@@ -4921,14 +4980,30 @@ impl KinoWorkspaceView {
 
         if drawer_w > 1.0 {
             let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
-            row = row.child(self.render_gliding_drawer(
+            let drawer = self.render_gliding_drawer(
                 theme,
                 (drawer_w, aligned_row_h),
                 full_drawer_w,
                 drawer_reveal,
                 (viewport_w, viewport_h),
                 cx,
-            ));
+            );
+            // While an opened video grows in, the side panel slides in from the right edge
+            // just after the timeline.
+            let settle = self.panel_settle(2);
+            row = if settle > 0.0 {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .relative()
+                        .left(px(settle * PANEL_SETTLE_PX * 1.4))
+                        .opacity(1.0 - settle)
+                        .child(drawer),
+                )
+            } else {
+                row.child(drawer)
+            };
         }
 
         div()
@@ -5062,7 +5137,7 @@ impl KinoWorkspaceView {
                 &self.fonts,
                 left_col_w,
                 stage_h,
-                self.video_image.clone(),
+                self.stage_picture(),
                 StageOptions {
                     window_w: viewport_w,
                     compact_under_stage: true,
@@ -5176,7 +5251,7 @@ impl KinoWorkspaceView {
             &self.fonts,
             col_w,
             stage_h,
-            self.video_image.clone(),
+            self.stage_picture(),
             StageOptions {
                 window_w: viewport_w,
                 compact_under_stage: true,
@@ -5325,7 +5400,7 @@ impl KinoWorkspaceView {
             &self.fonts,
             col_w,
             stage_h,
-            self.video_image.clone(),
+            self.stage_picture(),
             StageOptions {
                 window_w: viewport_w,
                 compact_under_stage: true,
@@ -5643,8 +5718,227 @@ impl KinoWorkspaceView {
     }
 }
 
-/// How long the toast takes to arrive.
-const TOAST_ARRIVE_SECS: f32 = 0.16;
+impl KinoWorkspaceView {
+    /// While a video's editor grows out of the card or menu row that opened it, the page that
+    /// was left stays under it, still and fading, and the editor shows through a window that
+    /// widens from that card to the whole body (`motion::grow_clip`). Otherwise `body` as is.
+    fn grow_page(
+        &mut self,
+        body: gpui::Div,
+        theme: &KinoTheme,
+        viewport_w: f32,
+        viewport_h: f32,
+        window: &mut Window,
+    ) -> AnyElement {
+        let Some(from) = self.page_grow_from else {
+            return body.into_any_element();
+        };
+        let reduce_motion = self.state.settings.reduce_motion;
+        let t = self.page_grow_anim.sample(window, reduce_motion);
+        let left = self.page_grow_left.as_deref().cloned();
+        let (true, Some(left)) = (t < 1.0 && !reduce_motion, left) else {
+            self.page_grow_from = None;
+            self.page_grow_left = None;
+            self.page_grow_note = None;
+            self.page_grow_note_to = None;
+            return body.into_any_element();
+        };
+        let left_el = crate::motion::settled_entrances(|| {
+            self.render_left_page(&left, theme, viewport_w, viewport_h)
+        });
+        // Home fills the whole window under its floating top bar, while the editor's body
+        // starts below the bar: lift Home by the bar so it stays where it was on screen.
+        let lift = if left.screen == AppScreen::Projects {
+            0.0
+        } else {
+            Geometry::TOPBAR_H
+        };
+        div()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(-lift))
+                    .h(px(viewport_h - Geometry::TOPBAR_H + lift))
+                    .opacity((1.0 - t * 1.4).max(0.0))
+                    .child(left_el),
+            )
+            .child(
+                crate::motion::grow_clip(from, t, body)
+                    .fill(theme.bg0)
+                    .rim(theme.fg0.opacity(0.24), crate::motion::lerp(9.0, 0.0, t)),
+            )
+            .into_any_element()
+    }
+
+    /// The page a video was opened from (Home, Home with its videos page, or the videos
+    /// page), drawn still: its controls do nothing, as it only shows while it fades away.
+    fn render_left_page(
+        &self,
+        left: &AppState,
+        theme: &KinoTheme,
+        viewport_w: f32,
+        viewport_h: f32,
+    ) -> AnyElement {
+        let ignore = |_: ProjectsEvent, _: &mut Window, _: &mut App| {};
+        if left.screen == AppScreen::Projects {
+            return render_projects_with_focus(left, theme, &self.fonts, viewport_w, false, ignore)
+                .into_any_element();
+        }
+        let home = render_new_video_with_motion(
+            left,
+            theme,
+            &self.fonts,
+            viewport_w,
+            viewport_h,
+            None,
+            false,
+            0.0,
+            None,
+            None,
+        );
+        if !left.home_vault_open {
+            return home;
+        }
+        div()
+            .size_full()
+            .relative()
+            .child(home)
+            .child(render_home_vault_sheet_with_focus(
+                left,
+                theme,
+                &self.fonts,
+                viewport_w,
+                viewport_h,
+                1.0,
+                false,
+                ignore,
+            ))
+            .into_any_element()
+    }
+
+    /// While an opened video's editor grows, how far panel number `order` (1 = the timeline,
+    /// 2 = the side panel) still has to slide in from its edge: 1 = all the way, 0 = in place.
+    /// Each starts `PANEL_STAGGER` after the one before and all land as the growth ends.
+    fn panel_settle(&self, order: u32) -> f32 {
+        if self.page_grow_from.is_none() {
+            return 0.0;
+        }
+        match self.page_grow_anim.elapsed(Instant::now()) {
+            Some(elapsed) => {
+                crate::motion::panel_settle_left(elapsed, MotionSpec::PANEL_STAGGER * order)
+            }
+            None => 0.0,
+        }
+    }
+
+    /// A new video's prompt rising out of the prompt box into the top of the Notes panel,
+    /// where it lands as the first note, while the editor grows.
+    fn flying_note(&self, theme: &KinoTheme) -> Option<AnyElement> {
+        let from = self.page_grow_from?;
+        let text = self.page_grow_note.clone()?;
+        let (t, running) = self.page_grow_anim.value_at(Instant::now(), false);
+        if !running {
+            return None;
+        }
+        // Without a side panel to land in, it rises a little and fades where it was.
+        let to = self.page_grow_note_to.unwrap_or(gpui::Bounds {
+            origin: gpui::point(from.origin.x, from.origin.y - px(40.0)),
+            size: from.size,
+        });
+        let at = crate::motion::grow_window(from, to, t);
+        let alpha = ((1.0 - t) / 0.3).clamp(0.0, 1.0);
+        Some(
+            div()
+                .absolute()
+                .left(at.origin.x)
+                .top(at.origin.y)
+                .w(at.size.width)
+                .h(at.size.height)
+                .rounded(px(crate::motion::lerp(26.0, 12.0, t)))
+                .bg(theme.bg1)
+                .border_1()
+                .border_color(theme.line_soft)
+                .px(px(14.0))
+                .py(px(10.0))
+                .overflow_hidden()
+                .opacity(alpha)
+                .text_size(px(14.0))
+                .text_color(theme.fg0)
+                .child(text)
+                .into_any_element(),
+        )
+    }
+
+    /// The picture for the stage: the video's latest frame, or, until that is drawn, its
+    /// card picture, so an opened video never shows an empty gray frame first.
+    fn stage_picture(&self) -> Option<Arc<RenderImage>> {
+        self.video_image
+            .clone()
+            .or_else(|| crate::projects::cached_poster(&self.state.project.id))
+    }
+}
+
+/// What a video's editor grows out of when it opens.
+#[derive(Clone, Debug, PartialEq)]
+enum PageGrowFrom {
+    /// A place noted by `motion::remember_place`: a video card's picture
+    /// (`projects::card_picture_key`) or Home's prompt box (`HOME_PROMPT_PLACE`).
+    Place(String),
+    /// What is under the pointer (a menu row).
+    Pointer,
+}
+
+/// The `motion::remember_place` key of Home's prompt box: a new video grows out of it.
+pub const HOME_PROMPT_PLACE: &str = "home-prompt";
+
+/// How far the timeline (and, a little further, the side panel) slides in from its edge as
+/// an opened video's editor grows.
+const PANEL_SETTLE_PX: f32 = 28.0;
+
+/// Size of the rectangle grown out of when the opener's own place is not known (a menu row).
+const POINTER_GROW_W: f32 = 240.0;
+const POINTER_GROW_H: f32 = 135.0;
+
+/// The rectangle, in window coordinates, that an opened video's editor grows out of: the
+/// card picture or prompt box it came from when that was drawn on screen, otherwise a small
+/// 16:9 frame at the pointer.
+fn page_grow_rect(
+    from: &PageGrowFrom,
+    pointer: gpui::Point<gpui::Pixels>,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> gpui::Bounds<gpui::Pixels> {
+    if let PageGrowFrom::Place(key) = from
+        && let Some(place) = crate::motion::remembered_place(key)
+    {
+        let center = place.center();
+        let x = f32::from(center.x);
+        let y = f32::from(center.y);
+        if (0.0..viewport_w).contains(&x) && (0.0..viewport_h).contains(&y) {
+            return place;
+        }
+    }
+    let w = POINTER_GROW_W.min(viewport_w);
+    let h = POINTER_GROW_H.min(viewport_h);
+    let x = (f32::from(pointer.x) - w * 0.5).clamp(0.0, viewport_w - w);
+    let y = (f32::from(pointer.y) - h * 0.5).clamp(0.0, viewport_h - h);
+    gpui::Bounds {
+        origin: gpui::point(px(x), px(y)),
+        size: gpui::size(px(w), px(h)),
+    }
+}
+
+/// How long the toast takes to arrive: it rises a few points and settles.
+const TOAST_ARRIVE_SECS: f32 = 0.24;
 
 /// True while a toast of this age is arriving or leaving. While it is held it does not change,
 /// so it asks for no frames; a timer wakes the window when the hold ends.
@@ -5740,7 +6034,34 @@ impl Render for KinoWorkspaceView {
         }
         if page_key != self.last_page_key {
             self.last_page_key = page_key;
-            self.page_reveal.trigger();
+            let opens_editor =
+                page_key.0 == AppScreen::YourVideo && page_key.1 != StageMode::NewVideo;
+            match self.page_grow_pending.take() {
+                // A video opened from Home or the videos page grows out of what was clicked
+                // instead of fading in.
+                Some(from) if opens_editor && !reduce_motion && self.page_grow_left.is_some() => {
+                    self.page_grow_from = Some(page_grow_rect(
+                        &from,
+                        window.mouse_position(),
+                        viewport_w,
+                        viewport_h,
+                    ));
+                    self.page_grow_anim.snap(0.0);
+                    self.page_grow_anim.animate_to_with_curve(
+                        1.0,
+                        MotionSpec::PAGE_GROW,
+                        crate::motion::EASE_OUT,
+                        Instant::now(),
+                        false,
+                    );
+                }
+                _ => {
+                    self.page_grow_left = None;
+                    self.page_grow_from = None;
+                    self.page_grow_note = None;
+                    self.page_reveal.trigger();
+                }
+            }
         }
         let subview_key = (
             self.state.drawer_tab,
@@ -5856,6 +6177,7 @@ impl Render for KinoWorkspaceView {
             .opacity(page_alpha)
             .mt(px(body_offset_y))
             .child(raw_body);
+        let body = self.grow_page(body, &theme, viewport_w, viewport_h, window);
 
         let overlay_entity = cx.entity().clone();
         let active_overlay_el = if !matches!(self.state.overlay, OverlayState::None) {
@@ -6087,6 +6409,9 @@ impl Render for KinoWorkspaceView {
             root = root.child(render_status_toast_in(
                 &text, alpha, left, right, bottom, &theme,
             ));
+        }
+        if let Some(note) = self.flying_note(&theme) {
+            root = root.child(note);
         }
 
         if on_home {
@@ -6393,6 +6718,20 @@ mod tests {
         assert!(toast_needs_frames(0.0));
         assert!(!toast_needs_frames(TOAST_HOLD_SECS / 2.0));
         assert!(toast_needs_frames(TOAST_HOLD_SECS));
+    }
+
+    #[test]
+    fn an_opened_video_grows_from_the_pointer_when_its_card_was_not_drawn() {
+        let from = PageGrowFrom::Place("card-picture:never-drawn".to_string());
+        let rect = page_grow_rect(&from, gpui::point(px(10.0), px(890.0)), 1440.0, 900.0);
+        assert_eq!(
+            rect.origin,
+            gpui::point(px(0.0), px(900.0 - POINTER_GROW_H))
+        );
+        assert_eq!(
+            rect.size,
+            gpui::size(px(POINTER_GROW_W), px(POINTER_GROW_H))
+        );
     }
 
     #[test]

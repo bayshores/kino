@@ -1432,7 +1432,9 @@ where
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             on_backdrop(OverlayEvent::Close, window, cx);
         })
-        .child(
+        // The menu unfolds from its top left corner, under the control that opened it.
+        .child(crate::motion::unfold(
+            "switcher-unfold",
             overlay_glass_sheet(theme, 18.0, travel_y)
                 .absolute()
                 .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
@@ -1442,7 +1444,7 @@ where
                 .child(list)
                 .child(div().mx(px(12.0)).h(px(1.0)).bg(theme.line_soft))
                 .child(footer),
-        )
+        ))
 }
 
 fn switcher_action_row<F>(
@@ -1567,14 +1569,19 @@ where
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             on_backdrop(OverlayEvent::Close, window, cx);
         })
+        // The Export menu unfolds from its top right corner, under the Export button.
         .child(
-            overlay_glass_sheet(theme, 18.0, travel_y)
-                .absolute()
-                .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
-                .right(px(right_edge))
-                .w(px(pop_w))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(list),
+            crate::motion::unfold(
+                "render-menu-unfold",
+                overlay_glass_sheet(theme, 18.0, travel_y)
+                    .absolute()
+                    .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
+                    .right(px(right_edge))
+                    .w(px(pop_w))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(list),
+            )
+            .corner(crate::motion::MenuCorner::TopRight),
         )
 }
 

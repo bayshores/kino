@@ -31,7 +31,8 @@ pub fn render_status_toast_in(
     };
     // The caller's fade is linear in time; curve it so the toast settles in and drifts out.
     let alpha = toast_ease(alpha);
-    let rise = (1.0 - alpha) * 6.0;
+    // It rises a few points into place, and sinks the same way as it fades out.
+    let rise = (1.0 - alpha) * TOAST_TRAVEL_PX;
     if crate::theme::matte_look() {
         return div()
             .absolute()
@@ -204,6 +205,9 @@ pub fn render_crash_notice(
 
 /// Curves a linear fade amount: quick to arrive, slow to start leaving. The same mapping works
 /// both ways because the fade out runs the amount backward (ease out in, ease in out).
+/// How far the toast rises as it arrives (and sinks as it leaves).
+const TOAST_TRAVEL_PX: f32 = 10.0;
+
 fn toast_ease(alpha: f32) -> f32 {
     let alpha = alpha.clamp(0.0, 1.0);
     1.0 - crate::motion::EASE_IN.sample(1.0 - alpha)

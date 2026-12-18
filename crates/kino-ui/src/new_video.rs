@@ -1392,6 +1392,10 @@ fn render_prompt_card(
         .flex()
         .flex_col()
         .gap(px(6.0))
+        // Notes where the prompt box is: a new video grows out of it (`shell.rs`).
+        .child(crate::motion::remember_place(
+            crate::shell::HOME_PROMPT_PLACE,
+        ))
         .child(render_prompt_input_box(
             state,
             placeholder,

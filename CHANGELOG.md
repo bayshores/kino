@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - Native imports measure a sound's beats and song shape once in the background, and the order's drafted spine puts the payoff on a measured song's drop, as the original.
+- Native app screen motion: Home's videos page grows out of the videos pill and folds back into it, an opened video's editor grows out of its card (or the menu row, or Home's prompt box for a new video, whose prompt rises into the Notes panel) with the timeline and side panel sliding in after it, the stage shows the video's picture at once instead of an empty frame, grid cards arrive row by row, the video and Export menus unfold from their corner, and the toast rises into place and sinks as it fades; Reduce Motion shows each end state.
 - Native storyboard ask attaches a style frame (the picked type direction over a real frame of the first footage shot), and a words-only signature's source starts from the project's own picture, as the original.
 - Native `project manage` runs export queues (`resource:"exports"`: start, status, wait, cancel, resume, zip, close, one render job per scene saved into one folder), and `library {topic:"inspire", name:"forget <n>"}` takes a search off the project's numbered list, which `library {topic:"inspire"}` now shows.
 - Native app: Settings, Agents, Claude Desktop has an Extension button that saves `kino.mcpb` to Downloads, so Claude Desktop adds kino's tools in one click; the extension starts the app's own `kino mcp`.

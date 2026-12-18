@@ -11,8 +11,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{
-    App, Div, FontWeight, Hsla, ObjectFit, RenderImage, ScrollHandle, SharedString, Stateful,
-    Window, div, img, linear_color_stop, linear_gradient, prelude::*, px,
+    App, Bounds, Div, FontWeight, Hsla, ObjectFit, Pixels, RenderImage, ScrollHandle, SharedString,
+    Stateful, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 
 use crate::components::{
@@ -199,6 +199,11 @@ pub fn store_poster(project_id: &str, rev: u64, path: Option<&Path>) -> Vec<Arc<
     })
 }
 
+/// The `motion::remember_place` key of a video's card picture: its editor grows out of it.
+pub fn card_picture_key(project_id: &str) -> String {
+    format!("card-picture:{project_id}")
+}
+
 /// Videos of the Mine list, newest first: the open one, then by how recently each changed.
 pub fn newest_videos(state: &AppState, count: usize) -> Vec<&ProjectMeta> {
     let mut mine: Vec<&ProjectMeta> = state
@@ -302,7 +307,6 @@ where
     F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let t = vault_t.clamp(0.0, 1.0);
-    let rise_px = (1.0 - t) * 72.0;
     let gutter = vault_margin(window_w);
     let sheet_w = (window_w - gutter * 2.0).max(320.0);
     let sheet_h = (window_h - Geometry::TOPBAR_H - 28.0 - 24.0).max(320.0);
@@ -339,28 +343,58 @@ where
             on_dismiss(ProjectsEvent::CloseVault, window, cx);
         })
         .child(
-            vault_panel(theme)
-                .id("home-vault-sheet")
-                .w(px(sheet_w))
-                .h(px(sheet_h))
-                .mt(px(rise_px))
-                .when(!matte, |el| {
-                    el.shadow(optical_drop_shadows(sheet_mat, true, theme))
-                })
-                .opacity(t)
-                .on_click(|_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .child(render_vault_contents(
-                    state,
-                    theme,
-                    fonts,
-                    sheet_w,
-                    true,
-                    search_focused,
-                    on_event,
-                )),
+            // The page grows out of the Home pill: it shows through a window that widens
+            // from the pill to the whole page (and folds back into it on close), turning
+            // solid in the first third so the pill reads as becoming the page.
+            crate::motion::grow_clip(
+                home_pill_bounds(window_w, window_h),
+                t,
+                vault_panel(theme)
+                    .id("home-vault-sheet")
+                    .w(px(sheet_w))
+                    .h(px(sheet_h))
+                    .when(!matte, |el| {
+                        el.shadow(optical_drop_shadows(sheet_mat, true, theme))
+                    })
+                    .when(t < 1.0, |el| el.opacity((t * 3.0).min(1.0)))
+                    .on_click(|_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(render_vault_contents(
+                        state,
+                        theme,
+                        fonts,
+                        sheet_w,
+                        true,
+                        search_focused,
+                        on_event,
+                    )),
+            )
+            .bleed(if matte { 0.0 } else { 40.0 })
+            .rim(
+                theme.fg0.opacity(0.22),
+                crate::motion::lerp(HOME_PILL_H * 0.5, if matte { 12.0 } else { 30.0 }, t),
+            ),
         )
+}
+
+/// Height of the videos pill on Home (`new_video.rs` draws it 60 px tall, 34 px above the
+/// window's bottom edge; 48 and 16 px on a window under 620 px tall).
+const HOME_PILL_H: f32 = 60.0;
+
+/// Where the videos pill sits on Home, in window coordinates: the page grows out of it.
+pub fn home_pill_bounds(window_w: f32, window_h: f32) -> Bounds<Pixels> {
+    let small = window_h < 620.0;
+    let (h, bottom) = if small {
+        (48.0, 16.0)
+    } else {
+        (HOME_PILL_H, 34.0)
+    };
+    let w = (window_w - 48.0).clamp(300.0, 332.0);
+    Bounds {
+        origin: gpui::point(px((window_w - w) * 0.5), px(window_h - bottom - h)),
+        size: gpui::size(px(w), px(h)),
+    }
 }
 
 /// Converts human-readable relative recency labels (`"Just now"`, `"2 min ago"`, `"Yesterday"`)
@@ -681,7 +715,6 @@ where
         ))
     } else {
         let mut grid = div().w_full().flex().flex_col().gap(px(card_gap));
-        let mut card_index = 0usize;
         // Videos of one folder sit together under its name (one job, several videos); the
         // Trash stays one list.
         let sections = if showing_trash {
@@ -695,7 +728,7 @@ where
                 ((at == 0).then_some(*folder).flatten(), videos.len(), chunk)
             })
         });
-        for (folder, folder_count, chunk) in rows {
+        for (row_index, (folder, folder_count, chunk)) in rows.enumerate() {
             if let Some(name) = folder {
                 grid = grid.child(render_folder_header(name, folder_count, theme, fonts));
                 row_top += FOLDER_HEADER_H + card_gap;
@@ -709,11 +742,11 @@ where
                 .flex_row()
                 .items_stretch()
                 .gap(px(card_gap));
-            for project in chunk {
+            for (col_index, project) in chunk.iter().enumerate() {
                 let is_current = !project.trashed && project.id == state.project.id;
-                // Cards arrive one after another (40 ms apart, the wait capped at 120 ms).
-                let wait_ms = (card_index.min(3) * 40) as u64;
-                card_index += 1;
+                // Cards arrive one after another, row by row from the top left, each rising
+                // into place (`motion::card_wait`).
+                let wait = crate::motion::card_wait(row_index, col_index);
                 row = row.child(
                     crate::motion::entrance(
                         SharedString::from(format!("proj-enter-{}", project.id)),
@@ -727,7 +760,9 @@ where
                             on_event.clone(),
                         ),
                     )
-                    .delay(std::time::Duration::from_millis(wait_ms)),
+                    .duration(MotionSpec::CARD_ENTER)
+                    .rise(MotionSpec::CARD_RISE_PX)
+                    .delay(wait),
                 );
             }
             for _ in chunk.len()..cols {
@@ -1164,6 +1199,7 @@ where
                     .child(duration_text),
             )
     };
+    let poster = poster.child(crate::motion::remember_place(card_picture_key(&project.id)));
 
     let id = project.id.clone();
     let hover_fg = theme.fg0;
