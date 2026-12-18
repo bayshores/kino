@@ -314,11 +314,16 @@ done
 verify_system_only_dylibs() {
   local bin_path="$1"
   local label="$2"
+  local self_id=""
+  self_id="$(xcrun otool -D "${bin_path}" 2>/dev/null | sed -n '2p' | awk '{ print $1 }' || true)"
   local bad_deps=""
   while IFS= read -r dep; do
     [[ -z "${dep}" ]] && continue
+    if [[ -n "${self_id}" && "${dep}" == "${self_id}" ]]; then
+      continue
+    fi
     case "${dep}" in
-      /usr/lib/*|/System/Library/*|/System/Cryptexes/App/usr/lib/*|/System/Volumes/Preboot/Cryptexes/OS/usr/lib/*|@executable_path/*|@loader_path/*|@rpath/*)
+      /usr/lib/*|/System/Library/*|/System/Cryptexes/App/usr/lib/*|/System/Volumes/Preboot/Cryptexes/OS/usr/lib/*)
         ;;
       *)
         bad_deps+="${dep}"$'\n'
@@ -402,6 +407,7 @@ for candidate in \
   fi
 done
 if [[ -n "${ORT_DYLIB_SRC}" ]]; then
+  verify_system_only_dylibs "${ORT_DYLIB_SRC}" "libonnxruntime.dylib"
   echo "==> Bundling libonnxruntime.dylib from ${ORT_DYLIB_SRC}"
   mkdir -p "${CONTENTS_DIR}/Frameworks"
   cp "${ORT_DYLIB_SRC}" "${CONTENTS_DIR}/Frameworks/libonnxruntime.dylib"

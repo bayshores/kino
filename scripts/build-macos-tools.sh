@@ -26,10 +26,8 @@ import os
 import platform
 import re
 import shutil
-import stat
 import subprocess
 import sys
-import tarfile
 import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
@@ -504,8 +502,17 @@ def verify_bundle() -> None:
     if manifest.get("gifskiCargoLockSha256") != CONFIG["tools"]["gifski"]["cargoLockSha256"]:
         fail("Build manifest Gifski Cargo.lock pin does not match scripts/macos-tools.json.")
 
+    schema_version = int(manifest.get("schemaVersion") or 0)
+    expected_binaries = [
+        "ffmpeg", "ffprobe", "gifski",
+        "kino-voice", "kino-cutout", "kino-measure", "kino-recorder", "kino-frames",
+    ]
+    if schema_version >= 7:
+        expected_binaries.append("kino-script-host")
+
     bin_dir = OUTPUT_PATH / "bin"
-    for name in ("ffmpeg", "ffprobe", "gifski", "kino-voice", "kino-cutout", "kino-measure", "kino-recorder", "kino-frames"):
+    dep_map: dict[str, list[str]] = {}
+    for name in expected_binaries:
         binary = bin_dir / name
         if not binary.is_file():
             fail(f"Missing binary in bundle: {binary}")
@@ -515,9 +522,65 @@ def verify_bundle() -> None:
         arch_out = run(["xcrun", "lipo", "-info", str(binary)], capture=True)
         if "arm64" not in arch_out:
             fail(f"{name} is not an arm64 binary.")
-        verify_system_only_dylibs(binary)
+        dep_map[name] = verify_system_only_dylibs(binary)
 
+    require_system_zlib(dep_map["ffmpeg"])
     assert_required_codecs(bin_dir / "ffmpeg")
+
+    licenses_dir = OUTPUT_PATH / "licenses"
+    if not licenses_dir.is_dir():
+        fail(f"Missing licenses directory: {licenses_dir}")
+    for lic_name in (
+        "FFmpeg-COPYING.GPLv2",
+        "FFmpeg-COPYING.LGPLv2.1",
+        "x264-COPYING",
+        "libvpx-LICENSE",
+        "opus-COPYING",
+        "pkgconf-COPYING",
+        "gifski-LICENSE",
+    ):
+        if not (licenses_dir / lic_name).is_file():
+            fail(f"Missing required license file: {licenses_dir / lic_name}")
+
+    sources_dir = OUTPUT_PATH / "sources"
+    archive_dir = sources_dir / "archives"
+    if not archive_dir.is_dir():
+        fail(f"Missing corresponding-source archives directory: {archive_dir}")
+    for tool_name, archive_name in source_archive_names().items():
+        archive_path = archive_dir / archive_name
+        if not archive_path.is_file():
+            fail(f"Missing {tool_name} source archive: {archive_path}")
+        if sha256_file(archive_path) != CONFIG["tools"][tool_name]["sha256"]:
+            fail(f"{tool_name} source archive SHA-256 mismatch: {archive_path}")
+    for sig_name in (f"ffmpeg-{CONFIG['tools']['ffmpeg']['version']}.tar.xz.asc", "ffmpeg-devel.asc"):
+        if not (archive_dir / sig_name).is_file():
+            fail(f"Missing FFmpeg signature file: {archive_dir / sig_name}")
+
+    gifski_ver = CONFIG["tools"]["gifski"]["version"]
+    gifski_src_dir = sources_dir / f"gifski-{gifski_ver}"
+    gifski_lock = gifski_src_dir / "Cargo.lock"
+    if not gifski_lock.is_file() or sha256_file(gifski_lock) != CONFIG["tools"]["gifski"]["cargoLockSha256"]:
+        fail(f"Missing or mismatched Gifski corresponding-source Cargo.lock: {gifski_lock}")
+    if not (gifski_src_dir / ".cargo" / "config.toml").is_file():
+        fail(f"Missing vendored Cargo configuration in {gifski_src_dir}")
+    vendor_dir = gifski_src_dir / "vendor"
+    if not vendor_dir.is_dir() or not any(vendor_dir.iterdir()):
+        fail(f"Missing or empty vendored Gifski crate sources in {vendor_dir}")
+
+    rebuild_dir = sources_dir / "rebuild"
+    bundled_cfg_path = rebuild_dir / "scripts" / "macos-tools.json"
+    if not bundled_cfg_path.is_file():
+        fail(f"Missing rebuild config: {bundled_cfg_path}")
+    if json.loads(bundled_cfg_path.read_text(encoding="utf-8")) != CONFIG:
+        fail("Bundled rebuild scripts/macos-tools.json differs from workspace config.")
+    if schema_version >= 7:
+        if not (rebuild_dir / "scripts" / "build-macos-tools.sh").is_file():
+            fail(f"Missing rebuild script: {rebuild_dir / 'scripts' / 'build-macos-tools.sh'}")
+        for helper_name, _, _ in SWIFT_HELPERS:
+            helper_copy = rebuild_dir / "crates" / "kino-platform" / "swift" / f"{helper_name}.swift"
+            if not helper_copy.is_file():
+                fail(f"Missing rebuild Swift helper source: {helper_copy}")
+
     print(f"Verified pinned macOS media-tool bundle at {OUTPUT_PATH}")
 
 
