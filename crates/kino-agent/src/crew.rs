@@ -1442,6 +1442,7 @@ mod tests {
 
     #[tokio::test]
     async fn crew_registry_presence_and_resume_roundtrip() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-crew-test-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
         let crew = CrewRegistry::open(dir.join("agent"));

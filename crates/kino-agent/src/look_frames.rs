@@ -1952,6 +1952,7 @@ mod tests {
 
     #[tokio::test]
     async fn look_sheet_follows_cut_boundaries_and_board_and_motion_track_key_moments() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = TempDir::new("cut-look");
         let svc = AgentService::open(ServiceConfig::new(dir.path().to_path_buf())).expect("svc");
         let caller = CallerContext::default();
@@ -2165,6 +2166,7 @@ mod tests {
 
     #[tokio::test]
     async fn look_source_shows_footage_and_inspire_search_results_directly() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = TempDir::new("source-refs");
         let svc = AgentService::open(ServiceConfig::new(dir.path().to_path_buf())).expect("svc");
         let caller = CallerContext::default();

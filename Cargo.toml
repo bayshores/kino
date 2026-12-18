@@ -21,9 +21,6 @@ members = [
     "crates/kino-cli",
     "crates/kino-ui",
     "crates/kino-app",
-    "crates/spike-gpui-video",
-    "crates/spike-wgpu-surface",
-    "crates/spike-a11y",
 ]
 
 [workspace.package]

@@ -1023,6 +1023,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_thread_persistence_streaming_permissions_and_cancel() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-chat-test-{}", Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
         let mgr = ChatManager::new(&dir);

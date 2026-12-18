@@ -2270,6 +2270,7 @@ mod tests {
 
     #[tokio::test]
     async fn compose_footage_finish_runs_pixel_checks_and_grouped_auto_fixes() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = TempDir::new("finish-pass");
         let svc =
             crate::AgentService::open(crate::types::ServiceConfig::new(dir.path().to_path_buf()))

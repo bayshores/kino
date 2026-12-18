@@ -724,7 +724,7 @@ mod tests {
     use tokio::sync::RwLock as AsyncRwLock;
     use uuid::Uuid;
 
-    fn perf_gate() -> &'static AsyncRwLock<()> {
+    pub(crate) fn perf_gate() -> &'static AsyncRwLock<()> {
         static GATE: OnceLock<AsyncRwLock<()>> = OnceLock::new();
         GATE.get_or_init(|| AsyncRwLock::new(()))
     }

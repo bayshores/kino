@@ -1684,6 +1684,7 @@ mod tests {
 
     #[tokio::test]
     async fn look_review_detects_shots_when_missing_saves_once_and_refuses_4k() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = TempDir::new("review-shots");
         let svc = AgentService::open(crate::types::ServiceConfig::new(dir.path().to_path_buf()))
             .expect("svc");
