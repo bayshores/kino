@@ -76,6 +76,13 @@ pub enum StageEvent {
     SelectResolution(String),
     SelectFps(u32),
     SelectNewVideoAgent(String),
+    /// Show this agent app's models beside the agent menu (`None` hides them).
+    ShowAgentModels(Option<String>),
+    /// Start this agent app with this model (`None`: the app's default).
+    SelectAgentModel {
+        app: String,
+        model: Option<String>,
+    },
     OpenMcpSettings,
     DismissUnlockBanner,
     PickDecisionOption(usize),

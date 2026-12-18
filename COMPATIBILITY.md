@@ -213,6 +213,12 @@ How to read it:
   Evidence: `backend/agent-chat.test.mjs`, `backend/agent-providers.test.mjs`, `backend/crew-launch.integration.test.mjs`,
   `frontend/dashboardLive.test.js`, `tests/dashboard-crew-browser.test.mjs`. Gap: Antigravity keeps what the person
   allowed in its own settings and their own MCP servers ([docs/connect-an-agent.md](docs/connect-an-agent.md#in-the-kino-app)).
+- **Model per agent app (native Home agent menu)**: Verified with a stand-in `agy` and the three apps asked
+  live once on 2026-12-18. Pointing at an app (or Right on it) shows Default and the app's own models: Claude
+  Code's `initialize` control answer, Codex `model/list` over `app-server`, `agy models`. Kept a day per binary
+  path, size and modified time (`<data>/agent/provider-models.json`, 40 models each); the pick is
+  `agents.models` and reaches `--model`/`-m`/ACP; a model no longer listed starts Default. Evidence:
+  `crates/kino-agent/src/providers.rs` tests, `crates/kino-schema/src/tests.rs`, `--drive` snapshots.
 - **Next call**: Verified. Every answer ends with one runnable `next` call; a refused edit's resends it
   fixed and unfilled `<slots>` are refused. Evidence: `backend/next-call.test.mjs`,
   `backend/agent-edit-repair.test.mjs`.

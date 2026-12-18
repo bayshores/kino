@@ -1347,6 +1347,8 @@ fn agent_pill(
         state.settings.selected_agent_app.clone()
     };
     let (quiet_fg, lit_fg) = (palette.ink_muted, theme.sapphire_ink.opacity(0.85));
+    // The chosen model, muted after the app's name; nothing when the app uses its default.
+    let model = chosen_model(state, &state.settings.selected_agent_app).map(|(_, name)| name);
     card_chip(
         "nv-agent-pill",
         active,
@@ -1354,10 +1356,12 @@ fn agent_pill(
         palette,
         theme,
         move |t| {
-            vec![
-                text_swap("nv-agent-words", agent_name).into_any_element(),
-                chevron_down_mark(mix(quiet_fg, lit_fg, t)).into_any_element(),
-            ]
+            let mut words = vec![text_swap("nv-agent-words", agent_name).into_any_element()];
+            if let Some(name) = model {
+                words.push(div().text_color(quiet_fg).child(name).into_any_element());
+            }
+            words.push(chevron_down_mark(mix(quiet_fg, lit_fg, t)).into_any_element());
+            words
         },
     )
     .on_click(move |_, _, _| {
@@ -1365,6 +1369,106 @@ fn agent_pill(
             h(StageEvent::ToggleNewVideoPopover(NewVideoPopover::Agent));
         }
     })
+}
+
+/// The settings key of an agent menu app (Auto starts Claude Code).
+pub(crate) fn agent_kind_key(app: &str) -> &'static str {
+    match app.to_ascii_lowercase().as_str() {
+        "codex" => "codex",
+        "antigravity" => "agy",
+        _ => "claude-code",
+    }
+}
+
+/// The model chosen for `app` as (id, name), while the app still lists it; `None` is Default.
+fn chosen_model(state: &AppState, app: &str) -> Option<(String, String)> {
+    let kind = agent_kind_key(app);
+    let saved = state.settings.agent_models.get(kind)?;
+    state
+        .agent_model_lists
+        .get(kind)?
+        .iter()
+        .find(|(id, _)| id == saved)
+        .cloned()
+}
+
+/// The models beside the agent menu for `app`: Default first, then the app's own list by its
+/// own names. Each is a button the keyboard reaches; the list scrolls past the menu's height.
+fn agent_model_column(
+    state: &AppState,
+    app: &str,
+    palette: DockPalette,
+    theme: &KinoTheme,
+    on_event: Option<&StageEventHandler>,
+) -> Stateful<Div> {
+    let kind = agent_kind_key(app);
+    let chosen = chosen_model(state, app).map(|(id, _)| id);
+    let listed = state
+        .agent_model_lists
+        .get(kind)
+        .cloned()
+        .unwrap_or_default();
+    let choices = std::iter::once((None, "Default".to_string()))
+        .chain(listed.into_iter().map(|(id, name)| (Some(id), name)));
+    let ring = theme.sapphire_ink.opacity(0.14);
+    let mut column = div()
+        .id("nv-ag-models")
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .w(px(196.0))
+        .max_h(px(184.0))
+        .overflow_y_scroll()
+        .mr(px(6.0))
+        .pr(px(6.0))
+        .border_r_1()
+        .border_color(palette.pill_border);
+    for (index, (model, name)) in choices.enumerate() {
+        let active = model == chosen;
+        let cb = on_event.cloned();
+        let app = app.to_string();
+        let mut item = div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "nv-agm-{index}"
+            ))))
+            .relative()
+            .flex_shrink_0()
+            .h(px(30.0))
+            .px(px(11.0))
+            .rounded(px(10.0))
+            .text_color(if active {
+                theme.sapphire_ink
+            } else {
+                palette.ink
+            })
+            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+            .font_weight(if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .tab_index(0)
+            .focus_visible(move |s| s.bg(ring))
+            .child(crate::components::control_wash(10.0, false, theme))
+            .on_click(move |_, _, _| {
+                if let Some(h) = &cb {
+                    h(StageEvent::SelectAgentModel {
+                        app: app.clone(),
+                        model: model.clone(),
+                    });
+                }
+            });
+        item = picked_option(item, active, false, palette, theme);
+        column = column.child(
+            item.child(option_words(active, 0.0, palette, theme, move |_| {
+                vec![div().truncate().child(name).into_any_element()]
+            })),
+        );
+    }
+    column
 }
 
 /// The prompt card: the text box on top, the footage, format, frame rate and agent chips below.
@@ -2130,6 +2234,7 @@ fn render_active_popover(
         }
         NewVideoPopover::Agent => {
             let apps = ["Auto", "Claude Code", "Codex", "Antigravity"];
+            let ring = theme.sapphire_ink.opacity(0.14);
             let mut list = div().flex().flex_col().gap(px(4.0)).w(px(244.0));
             for app in apps {
                 let active = state.settings.selected_agent_app.eq_ignore_ascii_case(app);
@@ -2163,6 +2268,28 @@ fn render_active_popover(
                     .on_click(move |_, _, _| {
                         if let Some(h) = &cb {
                             h(StageEvent::SelectNewVideoAgent(val.clone()));
+                        }
+                    });
+                // Pointing at an app, or Right on it from the keyboard, shows its models.
+                let models_for = (app != "Auto").then(|| app.to_string());
+                let (cb_hover, cb_key) = (on_event.cloned(), on_event.cloned());
+                let key_for = models_for.clone();
+                row = row
+                    .tab_index(0)
+                    .focus_visible(move |s| s.bg(ring))
+                    .on_hover(move |hovered, _, _| {
+                        if let (true, Some(h)) = (*hovered, &cb_hover) {
+                            h(StageEvent::ShowAgentModels(models_for.clone()));
+                        }
+                    })
+                    // Right is bound to the workspace's StepForward, and bindings run
+                    // before key listeners, so the focused row takes that action.
+                    .on_action(move |_: &crate::state::StepForward, _, cx| {
+                        match (&cb_key, &key_for) {
+                            (Some(h), Some(app)) => {
+                                h(StageEvent::ShowAgentModels(Some(app.clone())))
+                            }
+                            _ => cx.propagate(),
                         }
                     });
 
@@ -2220,7 +2347,17 @@ fn render_active_popover(
                     .child("Connect external agent (MCP)"),
             );
 
-            Some(menu_shell(theme, palette, 18.0).p(px(10.0)).child(list))
+            // The pointed-at app's models sit on the left, so the app list never moves under
+            // the pointer (the menu is held to the card's right edge).
+            let models = state
+                .new_video_model_app
+                .as_deref()
+                .map(|app| agent_model_column(state, app, palette, theme, on_event));
+            Some(
+                menu_shell(theme, palette, 18.0)
+                    .p(px(10.0))
+                    .child(div().flex().flex_row().children(models).child(list)),
+            )
         }
     }
 }

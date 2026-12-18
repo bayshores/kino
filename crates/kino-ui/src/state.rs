@@ -1091,6 +1091,9 @@ pub struct SettingsState {
     // Agents
     pub selected_agent_app: String,
     pub agent_tools_read: bool,
+    /// The model chosen per agent app (`claude-code`, `codex`, `agy`); absent means Default.
+    #[serde(default)]
+    pub agent_models: std::collections::BTreeMap<String, String>,
     pub channels_enabled: bool,
     pub web_media_search: bool,
     pub freesound_key: String,
@@ -1176,6 +1179,7 @@ impl Default for SettingsState {
             reduce_transparency: false,
             selected_agent_app: "Auto".to_string(),
             agent_tools_read: false,
+            agent_models: std::collections::BTreeMap::new(),
             channels_enabled: false,
             web_media_search: true,
             freesound_key: String::new(),
@@ -1299,6 +1303,10 @@ pub struct AppState {
     pub new_video_fps: u32,
     pub new_video_selected_starter: Option<usize>,
     pub new_video_popover: NewVideoPopover,
+    /// Each agent app's own models as (id, name), asked from the app (`provider_models`).
+    pub agent_model_lists: std::collections::BTreeMap<String, Vec<(String, String)>>,
+    /// The agent app (its label) whose model list shows in the agent menu.
+    pub new_video_model_app: Option<String>,
     pub new_video_attachments: Vec<String>,
     pub stage_unlock_banner: Option<String>,
     pub last_stage_edition_id: Option<String>,
@@ -1505,6 +1513,8 @@ impl AppState {
             new_video_fps: 30,
             new_video_selected_starter: None,
             new_video_popover: NewVideoPopover::None,
+            agent_model_lists: std::collections::BTreeMap::new(),
+            new_video_model_app: None,
             new_video_attachments: Vec::new(),
             stage_unlock_banner: None,
             last_stage_edition_id: None,

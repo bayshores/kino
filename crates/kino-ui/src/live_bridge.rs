@@ -7,7 +7,7 @@
 //! CLI / MCP agent calls (`claude`, `codex`, `agy`) update the open desktop window
 //! immediately with zero busy polling.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -17,6 +17,7 @@ use kino_agent::chat::ChatRole;
 use kino_agent::check::handle_check;
 use kino_agent::connections::{ConnectionManager, Connections};
 use kino_agent::media_import::import_for_project;
+use kino_agent::provider_models::{BinaryKey, ModelCache, ask_models, now_secs, resolve_model};
 use kino_agent::providers::{
     McpServerSpec, ProviderConfig, ProviderKind, ProviderToolsMode, run_provider_turn,
 };
@@ -73,6 +74,9 @@ const STORAGE_SCAN_TTL: Duration = Duration::from_secs(30);
 pub enum UiCommand {
     /// The person closed the What's new card for this day (YYYY-MM-DD).
     MarkWhatsNewSeen(String),
+    /// The agent menu opened: send each app's kept model list, and ask the apps whose list is
+    /// missing, a day old or from an older binary, in the background.
+    RefreshAgentModels,
     CreateProject {
         prompt: String,
         aspect_label: String,
@@ -562,6 +566,8 @@ pub enum LiveEvent {
     UpdateChanged(AppUpdaterState),
     /// The agents and the `kino` command were looked at, at launch or after a change.
     ConnectionsChanged(Connections),
+    /// Each installed agent app's own models as (id, name), by app (`claude-code`, `codex`, `agy`).
+    AgentModels(BTreeMap<String, Vec<(String, String)>>),
     /// The downloaded update installs as soon as this app has quit: quit now.
     QuitForUpdate,
     /// A reference's real waveform, tempo and beats were measured (`None`: no sound in it).
@@ -656,6 +662,8 @@ struct BridgeRuntimeState {
     /// Projects whose last note found no agent app to run it, with that app's name (at most
     /// `MAX_ELSEWHERE_STOP_ENTRIES`, cleared when full; one leaves when a turn starts there).
     agent_missing: HashMap<String, String>,
+    /// True while a background task asks the agent apps for their models (one at a time).
+    asking_models: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Maximum other projects whose waiting stop is remembered (cleared when full).
@@ -731,6 +739,7 @@ impl BridgeRuntimeState {
         Self {
             elsewhere_stops: HashMap::new(),
             agent_missing: HashMap::new(),
+            asking_models: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             settings_rev: 0,
             check_cache: VecDeque::new(),
             spoken_cache: VecDeque::new(),
@@ -872,6 +881,14 @@ impl LiveDesktopBridge {
             let links = ConnectionWork::new(&svc_bg, &queue_bg, &notify_bg);
             rt_bg.spawn(links.clone().run(ConnectionJob::Launch));
             bridge_state.links = Some(links);
+            // The kept model lists, so the agent button names a chosen model before the menu
+            // opens (one small file read; no agent app is asked here).
+            let kept = ModelCache::load(&ModelCache::path_in(&svc_bg.config().data_dir));
+            push_event(
+                &queue_bg,
+                &notify_bg,
+                LiveEvent::AgentModels(model_lists(&kept)),
+            );
 
             loop {
                 tokio::select! {
@@ -1137,6 +1154,8 @@ pub fn build_clean_empty_state(
         new_video_fps: 30,
         new_video_selected_starter: None,
         new_video_popover: NewVideoPopover::None,
+        agent_model_lists: BTreeMap::new(),
+        new_video_model_app: None,
         new_video_attachments: Vec::new(),
         stage_unlock_banner: None,
         last_stage_edition_id: None,
@@ -2658,6 +2677,55 @@ async fn handle_ui_command(
             }
         }
 
+        UiCommand::RefreshAgentModels => {
+            let path = ModelCache::path_in(&service.config().data_dir);
+            let mut cache = ModelCache::load(&path);
+            push_event(queue, notify, LiveEvent::AgentModels(model_lists(&cache)));
+            if service.config().no_outside || kino_platform::is_outside_blocked() {
+                return;
+            }
+            let now = now_secs();
+            // The login shell's wide PATH, so a Finder-opened app still finds the agent apps.
+            let agent_env = service.ready_probe().effective_env().await;
+            let stale: Vec<(ProviderKind, PathBuf, BinaryKey)> = ProviderKind::ALL
+                .iter()
+                .filter_map(|&kind| {
+                    let program = find_provider_binary(kind, &agent_env)?;
+                    let key = BinaryKey::of(&program)?;
+                    cache
+                        .needs_refresh(kind, &key, now)
+                        .then_some((kind, program, key))
+                })
+                .collect();
+            let asking = Arc::clone(&bridge_state.asking_models);
+            if stale.is_empty() || asking.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            // An empty private folder, so no app picks up a project's own settings or hooks.
+            let cwd = service.config().data_dir.join("agent").join("models-ask");
+            // The same wide PATH the agent runs with, so node-based apps start from Finder too.
+            let path_env: BTreeMap<String, String> = agent_env
+                .get("PATH")
+                .map(|p| BTreeMap::from([("PATH".to_string(), p.clone())]))
+                .unwrap_or_default();
+            let queue = Arc::clone(queue);
+            let notify = notify.clone();
+            rt.spawn(async move {
+                // One app at a time, each at low priority (`ask_models`).
+                for (kind, program, key) in stale {
+                    let models = match ask_models(kind, &program, &cwd, &path_env).await {
+                        Ok(models) => models,
+                        // A failed ask keeps the last list and is tried again the next day.
+                        Err(_) => cache.models(kind).to_vec(),
+                    };
+                    cache.put(kind, key, now_secs(), models);
+                }
+                let _ = cache.save(&path);
+                asking.store(false, std::sync::atomic::Ordering::SeqCst);
+                push_event(&queue, &notify, LiveEvent::AgentModels(model_lists(&cache)));
+            });
+        }
+
         UiCommand::SaveSettings { settings, rev } => {
             bridge_state.settings_rev = rev;
             let mut next = service.dashboard_state().settings();
@@ -3169,7 +3237,16 @@ async fn start_agent_run(
             env: std::collections::BTreeMap::new(),
         },
         session: thread.session.clone(),
-        model: None,
+        // The chosen model while the app still lists it; otherwise the app's default.
+        model: resolve_model(
+            settings
+                .agents
+                .models
+                .get(target_provider.as_str())
+                .map(String::as_str),
+            ModelCache::load(&ModelCache::path_in(&service.config().data_dir))
+                .models(target_provider),
+        ),
         tools: match settings.agents.tools {
             kino_schema::AgentTools::Read => ProviderToolsMode::Read,
             kino_schema::AgentTools::Kino => ProviderToolsMode::KinoOnly,
@@ -5224,6 +5301,7 @@ fn build_synced_settings(
         .map(|p| p.label().to_string())
         .unwrap_or_else(|| "Claude Code".to_string());
     s.agent_tools_read = dash.agents.tools == AgentTools::Read;
+    s.agent_models = dash.agents.models.clone();
     s.channels_enabled = dash.channels;
     s.web_media_search = dash.sounds.search;
     s.freesound_key = dash.sounds.freesound_key.clone().unwrap_or_default();
@@ -5354,6 +5432,7 @@ fn apply_ui_settings_to_schema(ui: &SettingsState, dst: &mut kino_schema::Dashbo
     } else {
         AgentTools::Kino
     };
+    dst.agents.models = ui.agent_models.clone();
     dst.channels = ui.channels_enabled;
 
     let set_stop =
@@ -5800,6 +5879,22 @@ fn find_provider_binary(
         env.get(kind.env_var()).map(String::as_str),
         &folders,
     )
+}
+
+/// The kept model lists as (id, name) pairs by agent app, for the agent menu.
+fn model_lists(cache: &ModelCache) -> BTreeMap<String, Vec<(String, String)>> {
+    ProviderKind::ALL
+        .iter()
+        .map(|&kind| {
+            let models = cache.models(kind);
+            let pairs = models
+                .iter()
+                .map(|m| (m.id.clone(), m.name.clone()))
+                .collect();
+            (kind.as_str().to_string(), pairs)
+        })
+        .filter(|(_, pairs): &(String, Vec<(String, String)>)| !pairs.is_empty())
+        .collect()
 }
 
 fn format_iso_hhmm(iso: &str) -> String {

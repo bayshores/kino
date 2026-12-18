@@ -899,6 +899,9 @@ impl KinoWorkspaceView {
                 LiveEvent::ConnectionsChanged(connections) => {
                     self.state.connections = Some(connections);
                 }
+                LiveEvent::AgentModels(lists) => {
+                    self.state.agent_model_lists = lists;
+                }
                 LiveEvent::QuitForUpdate => cx.quit(),
             }
         }
@@ -2962,7 +2965,29 @@ impl KinoWorkspaceView {
                 } else {
                     pop
                 };
+                if next == NewVideoPopover::Agent {
+                    // Show the selected app's models; ask the apps for fresh lists if stale.
+                    self.state.new_video_model_app = None;
+                    self.send_bridge_cmd(UiCommand::RefreshAgentModels);
+                }
                 self.set_new_video_popover(next);
+            }
+            StageEvent::ShowAgentModels(app) => {
+                self.state.new_video_model_app = app;
+            }
+            StageEvent::SelectAgentModel { app, model } => {
+                let kind = crate::new_video::agent_kind_key(&app);
+                match model {
+                    Some(model) => self
+                        .state
+                        .settings
+                        .agent_models
+                        .insert(kind.to_string(), model),
+                    None => self.state.settings.agent_models.remove(kind),
+                };
+                self.state.settings.selected_agent_app = app;
+                self.set_new_video_popover(NewVideoPopover::None);
+                self.send_settings_sync();
             }
             StageEvent::SelectAspect(aspect) => {
                 self.state.new_video_aspect = aspect;

@@ -10,6 +10,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Notes say No agent, with Try again and Set up.
 - Check findings read as rows; Ask to fix on hover.
 - Videos open by growing out of their card.
+- Pick each agent app's model in the agent menu.
 
 ## 2026-12-17
 - Start lights up and glows once you type a prompt.

@@ -95,6 +95,7 @@ mod origin;
 pub mod pieces;
 mod place_sounds;
 pub mod project;
+pub mod provider_models;
 pub mod providers;
 pub mod publish;
 pub mod reach_ops;
