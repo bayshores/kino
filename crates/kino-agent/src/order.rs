@@ -7,9 +7,11 @@
 //!
 //! After the references: 5 treatments, their pick (treatments.rs) and the signature and spine
 //! the pick drafts. The label part reads the moments and `seen` labels kept beside the saved list
-//! (references.rs). Not ported yet: the song in a search and in the drafted payoff, the sketch round's app
-//! branches and the project's own picture as a words-only signature's source.
-//! Plain functions over the document and the agent state; no file is read or written here.
+//! (references.rs). A words-only signature starts from the project's own picture
+//! (product_picture), read only when that step is next. Not ported yet: the song in a search and
+//! in the drafted payoff (this app keeps no measured song facts for the brief) and the sketch
+//! round's app branches (this app has no sketch rounds).
+//! Plain functions over the document and the agent state; only product_picture reads files.
 
 use kino_schema::{Animation, ApprovalPolicy, DashboardSettings, Document, LayerType};
 use kino_store::AgentState;
@@ -547,7 +549,7 @@ pub(crate) fn compare_refusal(
 /// The parts of the order still open, without the person's message: find 2 references, then
 /// study each of the first 2 saved. None for a video without a saved brief, under 5 s, or whose
 /// references are waived.
-fn open_parts(state: &AgentState, doc: &Document) -> Vec<Step> {
+fn open_parts(state: &AgentState, doc: &Document, picture: Picture) -> Vec<Step> {
     if !brief_saved(state) || seconds_of(doc) < REFERENCE_SKIP_UNDER {
         return Vec::new();
     }
@@ -558,7 +560,7 @@ fn open_parts(state: &AgentState, doc: &Document) -> Vec<Step> {
         compare.into_iter().chain(reference_parts(state)).collect()
     };
     if !waived(doc, "treatments") {
-        open.extend(treatment_part(state, doc));
+        open.extend(treatment_part(state, doc, picture));
     }
     open
 }
@@ -746,9 +748,89 @@ pub(crate) fn is_subject_edit(state: &AgentState, doc: &Document) -> bool {
     footage && !PRODUCT_WORDS.is_match(&words)
 }
 
+/// The project's picture a words-only signature starts from, read only when that step is next.
+pub(crate) type Picture<'a> = &'a (dyn Fn() -> Option<String> + Sync);
+
+/// A signature's source names the picture in this many characters at most: the style spec's
+/// short limit (80) less ", <the moment>" and 30 for the agent's words (brief-direction.mjs
+/// SOURCE_ROOM).
+const SOURCE_ROOM: usize = 36;
+
+static LOGO_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)logo|icon|\b(word)?mark\b").unwrap());
+static FILE_EXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.[a-z0-9]{1,5}$").unwrap());
+
+/// The project's own picture for a signature (service-stops.mjs productPicture): its largest
+/// image (not an SVG, a logo or an icon), else its longest clip, by the library's name.
+pub(crate) fn product_picture(svc: &crate::AgentService, project_id: &str) -> Option<String> {
+    let media = svc.media().read_all_records().ok()?;
+    let named: Vec<(&str, &str, &kino_store::MediaRecord)> = media
+        .iter()
+        .filter(|record| kino_store::media_allowed_in(record, project_id))
+        .filter_map(|record| {
+            Some((
+                record.name.as_deref()?,
+                record.mime.as_deref().unwrap_or(""),
+                record,
+            ))
+        })
+        .collect();
+    let number = |record: &kino_store::MediaRecord, key: &str| {
+        record.extra.get(key).and_then(Value::as_f64).unwrap_or(0.0)
+    };
+    let size = |record| number(record, "width") * number(record, "height");
+    // The first of the largest, as a stable sort keeps it.
+    let largest = |list: Vec<(&str, f64)>| {
+        list.into_iter()
+            .fold(
+                None,
+                |best: Option<(&str, f64)>, (name, value)| match best {
+                    Some((_, most)) if most >= value => best,
+                    _ => Some((name, value)),
+                },
+            )
+            .map(|(name, _)| name.to_string())
+    };
+    let images = named
+        .iter()
+        .filter(|(name, mime, _)| {
+            mime.starts_with("image/") && !mime.contains("svg") && !LOGO_NAME.is_match(name)
+        })
+        .map(|(name, _, record)| (*name, size(record)))
+        .collect();
+    let clips = named
+        .iter()
+        .filter(|(_, mime, _)| mime.starts_with("video/"))
+        .map(|(name, _, record)| (*name, number(record, "duration")))
+        .collect();
+    largest(images).or_else(|| largest(clips))
+}
+
+/// A file name in the signature's source room (shortName): whitespace collapsed, and a long
+/// name cut at a word, keeping its extension.
+fn short_name(name: &str) -> String {
+    let text = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= SOURCE_ROOM {
+        return text;
+    }
+    let ext = FILE_EXT.find(&text).map_or("", |found| found.as_str());
+    let room = SOURCE_ROOM - 3 - ext.chars().count();
+    let cut: String = text.chars().take(room).collect();
+    let at = cut
+        .char_indices()
+        .filter(|(_, c)| c.is_whitespace() || matches!(c, '.' | '_' | '-'))
+        .map(|(index, _)| cut[..index].chars().count())
+        .next_back();
+    let kept: String = match at {
+        Some(at) if at * 2 > room => cut.chars().take(at).collect(),
+        _ => cut,
+    };
+    format!("{}...{ext}", kept.trim_end())
+}
+
 /// The treatments part of the order: write 5, then the pick, then the signature and the spine
 /// the pick drafts. None once all are saved.
-fn treatment_part(state: &AgentState, doc: &Document) -> Option<Step> {
+fn treatment_part(state: &AgentState, doc: &Document, picture: Picture) -> Option<Step> {
     let brief = state.brief.as_ref()?;
     let write = brief_call(json!({ "treatments": vec![treatment_placeholder(); 5] }));
     let treatments = &brief["treatments"];
@@ -824,7 +906,10 @@ fn treatment_part(state: &AgentState, doc: &Document) -> Option<Step> {
             ("only this product", "a screenshot or clip of the product")
         };
         let source = if crate::treatments::words_only(source) {
-            format!("<{material}, and the moment>")
+            match picture() {
+                Some(name) => format!("{}, <the moment>", short_name(&name)),
+                None => format!("<{material}, and the moment>"),
+            }
         } else {
             source.unwrap_or_default().to_string()
         };
@@ -996,8 +1081,19 @@ fn label_part(refs: &crate::references::SavedRefs) -> Option<Step> {
 /// Every part of the order still open, in order. With `ask`, the person's message comes first
 /// while a part is open, the message is not stored and the video is not built (status names it;
 /// the build refusal does not).
+#[cfg(test)]
 pub(crate) fn order_steps(state: &AgentState, doc: &Document, ask: bool) -> Vec<Step> {
-    let parts = open_parts(state, doc);
+    order_steps_with(state, doc, ask, &|| None)
+}
+
+/// order_steps, with the project's picture for a words-only signature's source.
+pub(crate) fn order_steps_with(
+    state: &AgentState,
+    doc: &Document,
+    ask: bool,
+    picture: Picture,
+) -> Vec<Step> {
+    let parts = open_parts(state, doc, picture);
     if ask && !parts.is_empty() && !ask_given(state) && !is_built(state, doc) {
         let first = Step::new(
             ASK_STEP,
@@ -1316,11 +1412,12 @@ pub(crate) fn refuse_out_of_order(
     state: &AgentState,
     caller: &CallerContext,
     document: &Document,
+    picture: Picture,
 ) -> Option<ToolResponse> {
     if by_person(caller) || !brief_saved(state) {
         return None;
     }
-    let steps = order_steps(state, document, false);
+    let steps = order_steps_with(state, document, false, picture);
     let (order, later) = steps.split_first()?;
     let skip = if order.tool == "notes" {
         "edit waive_check {code:\"treatments\", target:\"*\", reason}"
@@ -1432,9 +1529,10 @@ pub(crate) fn refuse_unbuilt(
     caller: &CallerContext,
     before: &Document,
     after: &Document,
+    picture: Picture,
 ) -> Option<ToolResponse> {
     if builds_something(before, after) == Some("first")
-        && let Some(refused) = refuse_out_of_order(state, caller, after)
+        && let Some(refused) = refuse_out_of_order(state, caller, after, picture)
     {
         return Some(refused);
     }
@@ -1641,6 +1739,23 @@ mod tests {
             style["spine"][1],
             json!({ "role": "problem", "from": 1, "to": 3, "purpose": "will it rain?" })
         );
+        // A words-only source starts from the project's picture, a long name cut at a word.
+        let mut words = state.clone();
+        let list = &mut words.brief.as_mut().unwrap()["treatments"]["list"];
+        for entry in list.as_array_mut().unwrap() {
+            entry["source"] = json!("the tagline");
+        }
+        let picture = || Some("Kino   launch screenshot final version 2.png".to_string());
+        let step = &order_steps_with(&words, &doc, false, &picture)[0];
+        assert_eq!(
+            step.input["fields"]["style"]["signatures"][0]["source"],
+            "Kino launch screenshot final....png, <the moment>"
+        );
+        let step = &order_steps(&words, &doc, false)[0];
+        assert_eq!(
+            step.input["fields"]["style"]["signatures"][0]["source"],
+            "<a screenshot or clip of the product, and the moment>"
+        );
         let saved = &mut state.brief.as_mut().unwrap()["style"];
         saved["signatures"] = style["signatures"].clone();
         saved["spine"] = style["spine"].clone();
@@ -1699,6 +1814,7 @@ mod tests {
             heard: "",
             names: &Default::default(),
             footage: &[],
+            style_frame: None,
         };
         let step =
             crate::board_ask::checkpoint_step(&mut asked, &settings, &boarded, 2, "w", &given);

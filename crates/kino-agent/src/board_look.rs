@@ -758,6 +758,164 @@ fn still_scene(shot: &BoardShot, record: Option<&FileFacts>, main: &Scene) -> Sc
     scene
 }
 
+// ---- the style frame ---------------------------------------------------------------------------
+// At a storyboard ask, one still of the picked type direction over a real frame of the board's
+// first footage shot (board-look.mjs styleFrameFacts and styleFrameImage). kino has no default
+// type, so the person sees the look they pick before anything is built. It uses the board's own
+// type (the first text the board names), else the style spec's fonts with the brief's message, and
+// cases the words as the direction says. No footage, no type direction or no face: no frame.
+
+const STYLE_WORDS: usize = 6;
+const STYLE_CHARS: usize = 48;
+
+static ALL_CAPS: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
+    regex_lite::Regex::new(r"(?i)all.?caps|uppercase|capitals").expect("caps")
+});
+static ALL_LOWER: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
+    regex_lite::Regex::new(r"(?i)lowercase|all.?lower").expect("lower")
+});
+
+fn cased_by(direction: &str, words: &str) -> String {
+    if ALL_CAPS.is_match(direction) {
+        words.to_uppercase()
+    } else if ALL_LOWER.is_match(direction) {
+        words.to_lowercase()
+    } else {
+        words.to_string()
+    }
+}
+
+/// What the style frame shows, as plain data kept on the storyboard round, or None:
+/// {shot, type, text, family, weight, size, fill, y}. `direction` is the picked type direction,
+/// `records` each shot's file by src, `fonts` the style spec's fonts ({display, caption}) and
+/// `message` the brief's message line.
+pub(crate) fn style_frame_facts(
+    board: &Board,
+    direction: &str,
+    records: &HashMap<String, Option<FileFacts>>,
+    fonts: &Value,
+    message: Option<&str>,
+) -> Option<Value> {
+    let direction = direction.trim();
+    let footage = board.shots.iter().find(|shot| {
+        has_media(shot)
+            && records
+                .get(&shot.media)
+                .and_then(Option::as_ref)
+                .is_some_and(FileFacts::has_size)
+    })?;
+    if direction.is_empty() {
+        return None;
+    }
+    let spec = |shot: &'_ BoardShot| match &shot.text {
+        BoardText::Spec(text) => Some(text.clone()),
+        BoardText::None(_) => None,
+    };
+    let named = spec(footage).or_else(|| board.shots.iter().find_map(spec));
+    let (family, weight, size, said) = match &named {
+        Some(text) => (
+            text.family.clone(),
+            json!(text.weight),
+            json!(text.size),
+            text.text.clone(),
+        ),
+        None => {
+            let face = [&fonts["display"], &fonts["caption"]]
+                .into_iter()
+                .find(|face| !face.is_null())?;
+            let words: Vec<&str> = message
+                .unwrap_or("")
+                .split_whitespace()
+                .take(STYLE_WORDS)
+                .collect();
+            (
+                face["family"].as_str().unwrap_or("").to_string(),
+                if face["weight"].is_null() {
+                    json!(700)
+                } else {
+                    face["weight"].clone()
+                },
+                face["size"].clone(),
+                words.join(" "),
+            )
+        }
+    };
+    if family.is_empty() || said.is_empty() {
+        return None;
+    }
+    let (fill, y) = named
+        .as_ref()
+        .map_or(("#ffffff".to_string(), json!(50)), |text| {
+            (text.fill.clone(), json!(text.y))
+        });
+    Some(json!({
+        "shot": footage.id, "type": direction, "text": cased_by(direction, &clip(&said, STYLE_CHARS)),
+        "family": family, "weight": weight, "size": size, "fill": fill, "y": y,
+    }))
+}
+
+/// The style frame as a picture (styleFrameImage): the shot's still with the facts' words in
+/// their face, at the video's own width. `record` is the shot's file.
+pub(crate) fn draw_style_frame(
+    media: &StageMedia,
+    doc: &Document,
+    facts: &Value,
+    record: Option<&FileFacts>,
+) -> Result<RgbaFrameBuffer, AgentError> {
+    let missing = || AgentError::NotFound(format!("shot {} is not on this board.", facts["shot"]));
+    let shot = doc
+        .board
+        .as_ref()
+        .and_then(|board| board.shots.iter().find(|shot| facts["shot"] == shot.id))
+        .ok_or_else(missing)?;
+    let main = doc
+        .scenes
+        .iter()
+        .find(|scene| !scene.is_component)
+        .ok_or_else(|| AgentError::NotFound("Project has no scenes.".to_string()))?;
+    let text = kino_schema::board::BoardTextSpec {
+        text: facts["text"].as_str().unwrap_or("").to_string(),
+        family: facts["family"].as_str().unwrap_or("").to_string(),
+        weight: facts["weight"].as_f64().unwrap_or(700.0) as u32,
+        size: facts["size"]
+            .as_f64()
+            .unwrap_or_else(|| js_round(main.height * 0.05) as f64),
+        y: facts["y"].as_f64().unwrap_or(50.0),
+        fill: facts["fill"].as_str().unwrap_or("#ffffff").to_string(),
+        until: None,
+        more: None,
+        extra: Default::default(),
+    };
+    let mut shot = shot.clone();
+    shot.text = BoardText::Spec(text);
+    let still = still_scene(&shot, record, main);
+    let mut temporary = kino_schema::create_document();
+    temporary.id = "style-frame".to_string();
+    temporary.name = "style frame".to_string();
+    temporary.scenes = vec![still];
+    let still = &temporary.scenes[0];
+    let options = RenderFrameOptions {
+        fps: 30.0,
+        ..RenderFrameOptions::default()
+    };
+    let mut compositor = media.compositor(&temporary)?;
+    let mut renderer = CompositorFrameRenderer::new(
+        &mut compositor,
+        &temporary,
+        still.id.clone(),
+        options,
+        Some(media),
+    );
+    let edge = main.width.max(main.height).round() as u32;
+    Ok(render_single_frame(
+        &mut renderer,
+        0.0,
+        still.width,
+        still.height,
+        edge,
+    )?)
+}
+
 /// The longest edge a scene is drawn at to fill a `box_width` x `box_height` panel.
 fn panel_edge(scene: &Scene, box_width: u32, box_height: u32) -> u32 {
     let fit = (f64::from(box_width) / scene.width).min(f64::from(box_height) / scene.height);
@@ -1193,6 +1351,59 @@ mod tests {
         assert_eq!(
             line,
             "1 (S1) 0\u{2013}1.25 s: 100% in, eyes 30%; text none; sound none \u{b7} look: 4% from the edge, plain"
+        );
+    }
+
+    #[test]
+    fn style_frame_uses_the_first_footage_shot_and_cases_the_words() {
+        let board = |shots: Vec<BoardShot>| Board {
+            rev: 1,
+            music: "none".to_string(),
+            calls: Vec::new(),
+            open: Vec::new(),
+            shots,
+            extra: Default::default(),
+        };
+        let plain = shot(json!({ "id": "S1", "media": "none", "in": "none", "crop": "none" }));
+        let footage = shot(json!({ "id": "S2" }));
+        let mut records = HashMap::new();
+        records.insert(
+            "/api/media/a.mp4".to_string(),
+            Some(FileFacts {
+                name: None,
+                mime: "video/mp4".to_string(),
+                width: 1920.0,
+                height: 1080.0,
+                duration: 9.0,
+            }),
+        );
+        let fonts = json!({ "display": { "family": "Anton", "weight": 400 } });
+        let message = Some("make the fastest local motion engine ever seen");
+        // No shot names a text: the style spec's display face says the message's first 6 words.
+        let shots = board(vec![plain.clone(), footage.clone()]);
+        let facts = style_frame_facts(&shots, " all caps condensed ", &records, &fonts, message);
+        assert_eq!(
+            facts,
+            Some(json!({ "shot": "S2", "type": "all caps condensed",
+                "text": "MAKE THE FASTEST LOCAL MOTION ENGINE", "family": "Anton", "weight": 400,
+                "size": null, "fill": "#ffffff", "y": 50 }))
+        );
+        // A text on another shot is the board's own type; no type direction or footage: no frame.
+        let named = shot(
+            json!({ "id": "S3", "media": "none", "in": "none", "crop": "none",
+            "text": { "text": "Hi There", "family": "Inter", "weight": 800, "size": 72, "y": 30,
+                "fill": "#ff0000" } }),
+        );
+        let shots = board(vec![footage, named]);
+        let facts = style_frame_facts(&shots, "lowercase", &records, &fonts, None).expect("frame");
+        assert_eq!(
+            (&facts["text"], &facts["family"], &facts["y"]),
+            (&json!("hi there"), &json!("Inter"), &json!(30.0))
+        );
+        assert_eq!(style_frame_facts(&shots, " ", &records, &fonts, None), None);
+        assert_eq!(
+            style_frame_facts(&board(vec![plain]), "caps", &records, &fonts, message),
+            None
         );
     }
 

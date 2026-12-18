@@ -501,7 +501,11 @@ async fn build_next(
     let settings = svc.dashboard_state().settings();
     let stop = crate::order::board_gate(state, &settings, caller, doc, doc.board.is_some())
         .map(|_| "board");
-    let video = crate::brief_save::Video { doc: Some(doc) };
+    let picture = || crate::order::product_picture(svc, project_id);
+    let video = crate::brief_save::Video {
+        doc: Some(doc),
+        picture: &picture,
+    };
     let (_, _, call) = crate::status::status_move(state, &video, stop);
     Ok(call.unwrap_or(fallback))
 }

@@ -1278,6 +1278,8 @@ pub(crate) struct Given<'a> {
     pub names: &'a std::collections::HashMap<String, String>,
     /// The size of each distinct video file the video places (footage_sizes), for the shape line.
     pub footage: &'a [(f64, f64)],
+    /// The style frame's facts (style_frame_for) when it was drawn, kept on the board round.
+    pub style_frame: Option<&'a Value>,
 }
 
 /// The board stop's shape question for this state and board (stops-board.mjs boardVideo with
@@ -1676,17 +1678,29 @@ fn board_waiting(
     let mut counts = counts;
     counts["listed"] = json!(listed);
     counts["flagged"] = json!(flagged);
-    waiting_answer(&id, rev, &ask, Some(counts))
+    waiting_answer(&id, rev, &ask, Some(counts), &round["styleFrame"])
 }
 
-fn waiting_answer(id: &str, rev: u64, ask: &str, board: Option<Value>) -> Stepped {
+/// A waiting board's answer (waitingAnswer). A round with a style frame (`frame`, the facts
+/// style_frame_facts kept on it) says it goes with the ask, no question about it.
+fn waiting_answer(id: &str, rev: u64, ask: &str, board: Option<Value>, frame: &Value) -> Stepped {
     let next = ask_next(id, rev);
     let mut data = json!({ "status": "waiting_for_you", "id": id, "kind": "board", "rev": rev, "ask": ask, "offer": [], "next": next });
     if let Some(board) = board {
         data["board"] = board;
     }
+    let mut frame_line = String::new();
+    if frame.is_object() {
+        data["styleFrame"] = json!({ "shot": frame["shot"], "type": frame["type"] });
+        frame_line = format!(
+            "\nstyle frame ({}): attached; send it with the ask, no question about it.",
+            frame["type"].as_str().unwrap_or("")
+        );
+    }
     Stepped {
-        text: format!("waiting_for_you {id} board \u{b7} rev {rev}\nask:\n{ask}\nstep: {next}"),
+        text: format!(
+            "waiting_for_you {id} board \u{b7} rev {rev}\nask:\n{ask}{frame_line}\nstep: {next}"
+        ),
         data,
         next: format!(
             "notes {}",
@@ -1742,6 +1756,12 @@ pub(crate) fn checkpoint_step(
         .iter()
         .rposition(|round| round["status"] == "waiting")
     {
+        // A storyboard asked again while it waits carries this revision's style frame.
+        if state.stops[index]["kind"] == "board"
+            && let Some(frame) = given.style_frame
+        {
+            state.stops[index]["styleFrame"] = frame.clone();
+        }
         let round = &state.stops[index];
         let id = round["id"].as_str().unwrap_or("").to_string();
         let kind = round["kind"].as_str().unwrap_or("").to_string();
@@ -1762,6 +1782,7 @@ pub(crate) fn checkpoint_step(
                     round["rev"].as_u64().unwrap_or(rev),
                     &ask,
                     board,
+                    &round["styleFrame"],
                 ));
             };
             if let Some(fresh) = given.fresh {
@@ -1971,6 +1992,9 @@ fn board_checkpoint(
     if offer_sound {
         round["offerSound"] = json!(true);
     }
+    if let Some(frame) = given.style_frame {
+        round["styleFrame"] = frame.clone();
+    }
     state.next_stop = state.next_stop.max(1) + 1;
     state.stops.push(round);
     if state.stops.len() > kino_store::MAX_STOPS {
@@ -2006,6 +2030,57 @@ fn sound_files_for(svc: &AgentService, doc: &Document) -> bool {
             && kino_store::media_allowed_in(record, &doc.id)
             && !playing.contains(src.as_str())
     })
+}
+
+/// The storyboard ask's style frame (service-stops.mjs styleFrameFor): the facts and the picture
+/// of the picked type direction (style.type, else the picked treatment's) over the first footage
+/// shot, saved in the look cache, or None: no board, no footage, no picked type, no face or words
+/// to show, or the still did not draw.
+pub(crate) async fn style_frame_for(
+    svc: &AgentService,
+    project_id: &str,
+    rev: u64,
+    doc: &Document,
+    state: &AgentState,
+) -> Option<(Value, std::path::PathBuf)> {
+    let board = doc.board.as_ref().filter(|board| !board.shots.is_empty())?;
+    let brief = state.brief.as_ref()?;
+    let direction = match brief["style"]["type"].as_str() {
+        Some(direction) => direction.to_string(),
+        None => crate::treatments::picked_type(Some(&brief["treatments"]))?,
+    };
+    let mut records = std::collections::HashMap::new();
+    for shot in &board.shots {
+        if shot.media == "none" || records.contains_key(&shot.media) {
+            continue;
+        }
+        let found = kino_ops::components::media_id_from_source(&shot.media)
+            .filter(|id| svc.media().media_path(id).exists())
+            .and_then(|id| svc.media().read_record(&id).ok().flatten())
+            .map(|record| crate::board_look::FileFacts::of(&record));
+        records.insert(shot.media.clone(), found);
+    }
+    let facts = crate::board_look::style_frame_facts(
+        board,
+        &direction,
+        &records,
+        &brief["style"]["fonts"],
+        brief["fields"]["message"]["text"].as_str(),
+    )?;
+    let shot = board.shots.iter().find(|shot| facts["shot"] == shot.id)?;
+    let record = records.get(&shot.media).cloned().flatten();
+    let media = crate::stage_media::StageMedia::new(svc.media());
+    let data_dir = svc.config().data_dir.clone();
+    let (project, doc, drawn) = (project_id.to_string(), doc.clone(), facts.clone());
+    let path = tokio::task::spawn_blocking(move || {
+        let image =
+            crate::board_look::draw_style_frame(&media, &doc, &drawn, record.as_ref()).ok()?;
+        crate::look::cache_picture(&data_dir, &project, "style", rev, &image).ok()
+    })
+    .await
+    .ok()
+    .flatten()?;
+    Some((facts, path))
 }
 
 /// notes {action:"checkpoint", id:"board"}: the storyboard stop.
@@ -2082,7 +2157,10 @@ pub(crate) async fn notes_checkpoint(
         })
         .unwrap_or_default();
     let footage = footage_sizes(svc, doc);
+    // Drawn before the ask, so a still that does not draw only leaves the frame out.
+    let style = style_frame_for(svc, project_id, entry.revision, doc, &before).await;
     let given = Given {
+        style_frame: style.as_ref().map(|(facts, _)| facts),
         all: input["all"] == true,
         fresh,
         words: &input["words"],
@@ -2105,7 +2183,24 @@ pub(crate) async fn notes_checkpoint(
         })
         .await?;
     match stepped {
-        Ok(stepped) => {
+        Ok(mut stepped) => {
+            // A waiting storyboard with a style frame attaches the still (stops.mjs).
+            if stepped.data["status"] == "waiting_for_you"
+                && stepped.data["styleFrame"].is_object()
+                && let Some((_, path)) = &style
+            {
+                stepped
+                    .text
+                    .push_str(&format!("\nimage {}", path.display()));
+                let mut image = json!({ "path": path, "mime": "image/jpeg" });
+                if input["inline"] != false
+                    && let Ok(bytes) = std::fs::read(path)
+                {
+                    use base64::Engine as _;
+                    image["data"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+                }
+                stepped.data["images"] = json!([image]);
+            }
             let mut response = ToolResponse::ok(stepped.data, stepped.text);
             if !stepped.next.is_empty() {
                 response = response.with_next(stepped.next);

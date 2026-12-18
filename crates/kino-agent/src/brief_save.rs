@@ -1417,6 +1417,8 @@ pub(crate) fn direction_line(state: &AgentState) -> String {
 /// The video facts the next step reads: its layers and length, and whether it is built.
 pub(crate) struct Video<'a> {
     pub doc: Option<&'a kino_schema::Document>,
+    /// The project's picture for a words-only signature (order.rs product_picture).
+    pub picture: crate::order::Picture<'a>,
 }
 
 impl Video<'_> {
@@ -1604,7 +1606,7 @@ pub(crate) fn next_move(
         );
     }
     if let Some(doc) = video.doc
-        && let Some(order) = crate::order::order_steps(state, doc, true)
+        && let Some(order) = crate::order::order_steps_with(state, doc, true, video.picture)
             .into_iter()
             .next()
     {
@@ -2035,7 +2037,15 @@ mod tests {
         let current = state.brief.clone().unwrap();
         let again = brief_changes(&current, &input, &[], false, None).unwrap();
         assert!(!again.raises_revision() && again.ask.is_empty());
-        let mut text = saved_text(&state, &changes, "x", &Video { doc: None });
+        let mut text = saved_text(
+            &state,
+            &changes,
+            "x",
+            &Video {
+                doc: None,
+                picture: &|| None,
+            },
+        );
         text.truncate(text.find('\n').unwrap());
         assert_eq!(
             text,
@@ -2052,7 +2062,15 @@ mod tests {
         let brief = state.brief.as_ref().unwrap();
         assert_eq!(brief["style"]["wants"], json!(["cut"]));
         assert_eq!(brief["controls"]["stops"]["board"], "go");
-        let text = saved_text(&state, &changes, "x", &Video { doc: None });
+        let text = saved_text(
+            &state,
+            &changes,
+            "x",
+            &Video {
+                doc: None,
+                picture: &|| None,
+            },
+        );
         assert!(
             text.contains("\ncontrols (you): board go\nskipped for this video: board (go on)\n"),
             "{text}"
@@ -2104,7 +2122,10 @@ mod tests {
             fields.insert((*name).into(), json!({ "text": "x", "by": "guessed" }));
         }
         let mut state = state_with(json!({ "rev": 2, "fields": fields, "log": [] }));
-        let none = Video { doc: None };
+        let none = Video {
+            doc: None,
+            picture: &|| None,
+        };
         let (step, call) = next_move(&state, &none, Some("board"));
         assert_eq!(step, "play the brief back (5\u{2013}8 lines)");
         assert_eq!(call.unwrap()["input"]["log"][0]["rev"], 2);
@@ -2148,7 +2169,10 @@ mod tests {
             let layer = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, &text);
             doc.scenes[0].layers.push(layer);
         }
-        let built = Video { doc: Some(&doc) };
+        let built = Video {
+            doc: Some(&doc),
+            picture: &|| None,
+        };
         let (step, call) = next_move(&state, &built, None);
         assert_eq!(step, "lock direction: idea + signature (31 layers built)");
         assert_eq!(call.unwrap()["input"]["fields"]["style"]["by"], "guessed");

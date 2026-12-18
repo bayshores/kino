@@ -7684,6 +7684,7 @@ done
             names: &Default::default(),
             // 2 of 3 footage files are portrait: the 16:9 frame is asked about.
             footage: &[(1080.0, 1920.0), (720.0, 1280.0), (1920.0, 1080.0)],
+            style_frame: None,
         };
         let step = |state: &mut kino_store::AgentState, doc: &Document, rev: u64| {
             board_ask::checkpoint_step(state, &settings, doc, rev, "w", &given)
@@ -7742,6 +7743,25 @@ done
             (again.data["ask"].as_str(), state.stops.len()),
             (Some(ask.as_str()), 1)
         );
+        // Asked again with a style frame drawn: the round keeps it, and the answer says it goes
+        // with the ask.
+        let frame = json!({ "shot": "S1", "type": "all caps, heavy sans", "text": "FAST",
+            "family": "Inter", "weight": 800, "size": null, "fill": "#ffffff", "y": 50 });
+        let framed = board_ask::Given {
+            style_frame: Some(&frame),
+            ..given
+        };
+        let shown = board_ask::checkpoint_step(&mut state, &settings, &doc_a, 9, "w", &framed)
+            .map_err(|refused| refused.message)
+            .expect("waits");
+        assert_eq!(state.stops[0]["styleFrame"], frame);
+        assert_eq!(
+            shown.data["styleFrame"],
+            json!({ "shot": "S1", "type": "all caps, heavy sans" })
+        );
+        assert!(shown.text.contains(&format!(
+            "{ask}\nstyle frame (all caps, heavy sans): attached; send it with the ask, no question about it.\nstep: "
+        )));
         // A redo naming shots 2 and 3; then shot 2 changes as asked, shot 1 without being asked.
         state.stops[0]["status"] = json!("rejected");
         state.stops[0]["readAs"] = json!("redo");
@@ -9196,6 +9216,27 @@ done
         assert_eq!(
             board.next.as_deref(),
             Some("notes {action:\"checkpoint\", id:\"board\"}")
+        );
+        // The board ask's style frame: the picked type direction over the clip's shot, drawn at
+        // the video's width and kept in the look cache.
+        let entry = svc.store().get_project_readonly(&pid).await.expect("read");
+        let entry = entry.expect("project");
+        let mut typed = svc.agent_state().read(&pid).await.expect("state");
+        typed.brief = Some(json!({ "style": { "type": "all caps, heavy" } }));
+        let (facts, path) =
+            board_ask::style_frame_for(&svc, &pid, entry.revision, &entry.document, &typed)
+                .await
+                .expect("style frame");
+        assert_eq!(
+            (facts["shot"].as_str(), facts["text"].as_str()),
+            (Some("S1"), Some("HELLO"))
+        );
+        let drawn = std::fs::read(&path).expect("style frame file");
+        assert!(drawn.starts_with(&[0xff, 0xd8]), "{}", path.display());
+        // A words-only signature starts from the project's picture: no image, so its longest clip.
+        assert_eq!(
+            crate::order::product_picture(&svc, &pid).as_deref(),
+            Some("moving.mp4")
         );
         // The header says whether sound search is on in Settings.
         let mut settings = svc.dashboard_state().settings();

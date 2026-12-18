@@ -1714,7 +1714,11 @@ async fn action_brief(
     let entry = svc.store().get_project_readonly(project_id).await?;
     let doc = entry.as_ref().map(|entry| entry.document.as_ref());
     let settings = svc.dashboard_state().settings();
-    let video = Video { doc };
+    let picture = || crate::order::product_picture(svc, project_id);
+    let video = Video {
+        doc,
+        picture: &picture,
+    };
     let answer = |state: &kino_store::AgentState| {
         let stop = doc.and_then(|doc| {
             crate::order::board_gate(state, &settings, caller, doc, doc.board.is_some())
