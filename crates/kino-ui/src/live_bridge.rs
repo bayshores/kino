@@ -3894,9 +3894,21 @@ async fn run_readonly_checks(service: &AgentService, project_id: &str) -> Vec<Qu
     let Some(findings) = resp.data.get("findings").and_then(Value::as_array) else {
         return Vec::new();
     };
+    checks_from_findings(findings)
+}
 
+/// The drawer's rows for a check's findings. The engine names each scene's finding on its own (an
+/// agent needs each scene's ref), but a row names no scene: a project's format variants repeat
+/// the same layers, so the same rule, words and time would show once per scene. Shown once.
+fn checks_from_findings(findings: &[Value]) -> Vec<QualityCheck> {
+    let mut seen: HashSet<(String, String, u64)> = HashSet::new();
     findings
         .iter()
+        .filter(|f| {
+            let text = |key: &str| f.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+            let at = f.get("at").and_then(Value::as_f64).unwrap_or(0.0);
+            seen.insert((text("rule"), text("message"), at.to_bits()))
+        })
         .enumerate()
         .map(|(idx, f)| {
             let severity = match f.get("severity").and_then(Value::as_str).unwrap_or("info") {
@@ -6385,6 +6397,29 @@ mod tests {
         assert_eq!(
             plain_check_detail("Clip /api/media/zz.mp4 is long", &names),
             "Clip a file is long"
+        );
+    }
+
+    #[test]
+    fn a_finding_repeated_in_each_format_scene_shows_once() {
+        let circle = json!({"rule": "duration_band", "severity": "warn", "at": 0.0,
+            "message": "Moving circle takes 2s to move."});
+        let label = json!({"rule": "default_font", "severity": "warn", "at": 0.0,
+            "message": "1 text layer (Scene label) uses Inter."});
+        let later = json!({"rule": "duration_band", "severity": "warn", "at": 1.0,
+            "message": "Moving circle takes 2s to move."});
+        let rows = checks_from_findings(&[circle.clone(), label.clone(), circle, label, later]);
+        let titles: Vec<(&str, f64)> = rows
+            .iter()
+            .map(|c| (c.title.as_str(), c.frame_time_secs))
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                ("Duration band", 0.0),
+                ("Default font", 0.0),
+                ("Duration band", 1.0)
+            ]
         );
     }
 

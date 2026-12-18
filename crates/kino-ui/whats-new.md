@@ -8,6 +8,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 ## 2026-12-18
 - Your agent starts even when kino opens from Finder.
 - Notes say No agent, with Try again and Set up.
+- Check findings read as rows; Ask to fix on hover.
 
 ## 2026-12-17
 - Start lights up and glows once you type a prompt.

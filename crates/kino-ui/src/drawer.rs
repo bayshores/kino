@@ -2909,8 +2909,12 @@ where
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(if matte { 14.0 } else { 8.0 }));
-        for chk in open_checks {
+            .gap(px(if matte { 0.0 } else { 8.0 }));
+        for (n, chk) in open_checks.into_iter().enumerate() {
+            // Matte rows have no card: a hairline between findings keeps each one its own.
+            if matte && n > 0 {
+                col = col.child(hairline_divider(false, true, theme));
+            }
             col = col.child(render_check_row(chk, theme, fonts, on_event.clone()));
         }
         // Fold finished passed checks into one quiet line per `ui-minimal-copy`
@@ -3034,91 +3038,154 @@ where
     let on_seek = on_event.clone();
     let on_fix = on_event;
     let can_fix = chk.severity != CheckSeverity::Ok;
+    let theme = *theme;
+    let label_chip = show_label.then(|| badge_chip(label, tone, &theme, fonts));
+    let time_chip = badge_chip(
+        format_short_time(chk.frame_time_secs),
+        ChipTone::Neutral,
+        &theme,
+        fonts,
+    );
+    let title = chk.title.clone();
+    let detail = chk.detail.clone();
+    let time_id = SharedString::from(format!("check-time-{}", chk.id));
 
-    let card_mat = OpticalMaterial::LiquidGlass {
-        sheet: false,
-        over_stage: false,
-    };
-    let mut card = div()
-        .w_full()
-        .p(px(if matte { 0.0 } else { 12.0 }))
-        .rounded(px(14.0))
-        .relative()
-        .shadow(optical_drop_shadows(card_mat, false, theme))
-        .flex()
-        .flex_col()
-        .gap(px(if matte { 3.0 } else { 5.0 }))
-        .child(optical_surface_backdrop(card_mat, 14.0, theme))
-        .child(
-            div()
-                .w_full()
+    // One row: the rule and its time on one line, what it found below in the quieter ink. Ask to
+    // fix keeps its place on the first line and eases in only while the pointer is over the row
+    // (or it has the keyboard), so a list of findings is not a list of buttons.
+    let row = crate::motion::hover_tween(
+        SharedString::from(format!("check-row-{}", chk.id)),
+        move |t| {
+            let card_mat = OpticalMaterial::LiquidGlass {
+                sheet: false,
+                over_stage: false,
+            };
+            let mut trailing = div()
+                .flex_shrink_0()
                 .flex()
                 .flex_row()
                 .items_center()
-                .justify_between()
-                .gap(px(Geometry::GAP))
+                .gap(px(6.0));
+            if can_fix {
+                trailing = trailing.child(
+                    check_fix_button(SharedString::from(format!("check-fix-{chk_id}")), t, &theme)
+                        .on_click(move |_, window, cx| {
+                            on_fix(DrawerEvent::AskToFixCheck(chk_id.clone()), window, cx);
+                        }),
+                );
+            }
+            trailing = trailing.child(
+                div()
+                    .id(time_id)
+                    .cursor_pointer()
+                    .child(crate::components::control_wash(8.0, false, &theme))
+                    .on_click(move |_, window, cx| {
+                        on_seek(DrawerEvent::SeekToTime(secs), window, cx);
+                    })
+                    .child(time_chip),
+            );
+            div()
+                .w_full()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(px(if matte { 2.0 } else { 5.0 }))
+                .when(matte, |d| {
+                    // The row's own faint fill under the pointer says which finding the button is for.
+                    d.py(px(10.0))
+                        .px(px(8.0))
+                        .rounded(px(7.0))
+                        .bg(theme.fg0.opacity(0.045 * t))
+                })
+                .when(!matte, |d| {
+                    d.p(px(12.0))
+                        .rounded(px(14.0))
+                        .shadow(optical_drop_shadows(card_mat, false, &theme))
+                        .child(optical_surface_backdrop(card_mat, 14.0, &theme))
+                })
                 .child(
                     div()
-                        .flex_1()
-                        .min_w(px(0.0))
+                        .w_full()
+                        .min_h(px(CHECK_FIX_H))
                         .flex()
                         .flex_row()
                         .items_center()
+                        .justify_between()
                         .gap(px(Geometry::GAP))
-                        .when(show_label, |d| {
-                            d.child(badge_chip(label, tone, theme, fonts))
-                        })
                         .child(
                             div()
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg0)
-                                .child(chk.title.clone()),
-                        ),
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(Geometry::GAP))
+                                .children(label_chip)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.fg0)
+                                        .child(title),
+                                ),
+                        )
+                        .child(trailing),
                 )
                 .child(
                     div()
-                        .id(SharedString::from(format!("check-time-{}", chk.id)))
-                        .cursor_pointer()
-                        .child(crate::components::control_wash(8.0, false, theme))
-                        .on_click(move |_, window, cx| {
-                            on_seek(DrawerEvent::SeekToTime(secs), window, cx);
-                        })
-                        .child(badge_chip(
-                            format_short_time(chk.frame_time_secs),
-                            ChipTone::Neutral,
-                            theme,
-                            fonts,
-                        )),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                .text_color(theme.fg1)
-                .child(chk.detail.clone()),
-        );
-
-    if can_fix {
-        card = card.child(
-            div().w_full().flex().justify_start().child(
-                compact_button(
-                    SharedString::from(format!("check-fix-{chk_id}")),
-                    "Ask to fix",
-                    false,
-                    theme,
+                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                        .text_color(theme.fg2)
+                        .child(detail),
                 )
-                .when(matte, |b| b.ml(px(-12.0)))
-                .on_click(move |_, window, cx| {
-                    on_fix(DrawerEvent::AskToFixCheck(chk_id.clone()), window, cx);
-                }),
-            ),
-        );
-    }
+        },
+    );
+    // Matte: the row's padding sits outside the text column, so the words line up with the heading.
+    div()
+        .when(matte, |d| d.mx(px(-8.0)))
+        .when(!matte, |d| d.w_full())
+        .child(row)
+}
 
-    card
+/// Height of a finding's Ask to fix button; the first line of the row is never shorter, so the
+/// button showing adds no height.
+const CHECK_FIX_H: f32 = 24.0;
+
+/// The look a finding's Ask to fix button takes while it has the keyboard: fully shown.
+fn check_fix_focused(style: gpui::StyleRefinement) -> gpui::StyleRefinement {
+    style.opacity(1.0)
+}
+
+/// A finding's Ask to fix: a small bordered button, shown by `shown` (the row's eased hover,
+/// 0 at rest) and always while it has the keyboard. Hidden, it keeps its place in the row and
+/// still takes Tab.
+fn check_fix_button(id: SharedString, shown: f32, theme: &KinoTheme) -> Stateful<Div> {
+    let ring = crate::input::input_border_color(true, theme);
+    div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .aria_label("Ask to fix")
+        .tab_index(0)
+        .flex_shrink_0()
+        .h(px(CHECK_FIX_H))
+        .px(px(9.0))
+        .relative()
+        .flex()
+        .items_center()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(theme.line)
+        .bg(theme.fg0.opacity(0.06))
+        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.fg0)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .opacity(shown)
+        .focus_visible(move |s| check_fix_focused(s.border_color(ring)))
+        .child(crate::components::control_wash(6.0, false, theme))
+        .child("Ask to fix")
 }
 
 fn render_stop_row<F>(
@@ -3387,4 +3454,22 @@ where
     }
 
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ask_to_fix_shows_only_under_the_pointer_or_with_the_keyboard() {
+        let theme = KinoTheme::dark();
+        let mut at_rest = check_fix_button("fix".into(), 0.0, &theme);
+        assert_eq!(at_rest.style().opacity, Some(0.0));
+        let mut hovered = check_fix_button("fix".into(), 1.0, &theme);
+        assert_eq!(hovered.style().opacity, Some(1.0));
+        assert_eq!(
+            check_fix_focused(gpui::StyleRefinement::default()).opacity,
+            Some(1.0)
+        );
+    }
 }

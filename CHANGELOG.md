@@ -175,6 +175,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The Videos page showed plain colored blocks for videos made of pictures. Each video's picture is now made again from its real frames.
 - The packaged app includes the kino skill, so `kino setup` works outside the project folder.
 - Settings' copied MCP configuration names the app's real path, not a `kino` command that may not exist.
+- The Project tab's check findings read as rows (rule and time on one line, what it found below in quieter ink, a hairline between), Ask to fix is a bordered button that eases in only under the pointer or with Tab, and a finding repeated in each format scene shows once.
 
 ### Removed
 - `place_move` and `remove_move` in the native app: `move` with an id makes a move again, and `move {remove:true}` takes it away.

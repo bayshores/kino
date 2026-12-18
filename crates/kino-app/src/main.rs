@@ -285,6 +285,51 @@ fn build_fixture(name: &str) -> AppState {
                 .collect();
             s
         }
+        // Project with several open check findings, for the findings list's hover and focus.
+        "checks" => {
+            use kino_ui::state::{CheckSeverity, QualityCheck};
+            let mut s = AppState::demo_populated();
+            s.drawer_open = true;
+            s.drawer_tab = kino_ui::DrawerTab::Project;
+            let finding = |id: &str, severity, title: &str, detail: &str, at| QualityCheck {
+                id: id.to_string(),
+                severity,
+                title: title.to_string(),
+                detail: detail.to_string(),
+                frame_time_secs: at,
+            };
+            s.checks = vec![
+                finding(
+                    "chk-duration",
+                    CheckSeverity::Warning,
+                    "Duration band",
+                    "Moving circle takes 2s to move; for its size that is slow (standard: 0.3-1.1s).",
+                    0.0,
+                ),
+                finding(
+                    "chk-font",
+                    CheckSeverity::Warning,
+                    "Default font",
+                    "1 text layer (Scene label) uses Inter, a common default font that no reference, style spec or brand chose.",
+                    0.0,
+                ),
+                finding(
+                    "chk-type",
+                    CheckSeverity::Error,
+                    "Type min",
+                    "Scene label is 14px tall; text this small is hard to read.",
+                    1.5,
+                ),
+                finding(
+                    "chk-margins",
+                    CheckSeverity::Ok,
+                    "Safe title margins clear",
+                    "All headlines stay inside title-safe bounds.",
+                    2.0,
+                ),
+            ];
+            s
+        }
         _ => AppState::demo_populated(),
     }
 }
