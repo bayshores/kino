@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native app: Settings, Agents, Claude Desktop has an Extension button that saves `kino.mcpb` to Downloads, so Claude Desktop adds kino's tools in one click; the extension starts the app's own `kino mcp`.
 - Native try sketches are leveled by the loudness of their own stretch rather than the whole scene, look source's `heard` line names a found clip by its shot code (`F1.2`), and a `--drive` script's `keys` step sends key up too, so `keys enter` presses the focused button.
 - Native app: Tab and Shift+Tab reach the Use and No sound buttons in Activity's Studying, which show a focus ring and press with Return, and `--theme light` or `--theme dark` now holds in a normal launch and in `--snapshot` runs on a data folder instead of giving way to the folder's saved theme.
 - Native reference_drift also compares text alone on a plain frame, camera still and moving, cuts in motion and the longest still hold (optical flow read on the saved references and the render), and a rendered or leveled stretch that starts late plays the scene's sound from its own start.

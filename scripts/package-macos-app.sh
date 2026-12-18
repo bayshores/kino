@@ -177,6 +177,8 @@ chmod 755 "${MACOS_DIR}/kino"
 
 # 3. Resources: icon, fonts, stage themes, legal notices, licenses, MCPB manifest
 cp "${ICON_SRC}" "${RESOURCES_DIR}/kino-icon.icns"
+# The PNG the Claude Desktop extension carries (Settings, Agents, Claude Desktop, Extension).
+cp "${REPO_ROOT}/assets/kino-icon.png" "${RESOURCES_DIR}/kino-icon.png"
 
 if [[ -d "${FONTS_SRC}" ]]; then
   mkdir -p "${RESOURCES_DIR}/fonts"

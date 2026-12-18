@@ -557,6 +557,103 @@ pub fn kino_mcp_config(program: &str) -> serde_json::Value {
     serde_json::json!({ "mcpServers": { "kino": { "command": program, "args": ["mcp"] } } })
 }
 
+/// Where the Claude Desktop extension looks for kino unless the person picks another folder.
+pub const CLAUDE_DESKTOP_DEFAULT_APP: &str = "/Applications/kino.app";
+
+/// The extension's `server/README.txt`: its entry point must name a file, and the server is the app.
+const CLAUDE_DESKTOP_NOTE: &str = "This extension starts the kino Mac app's own tool server (kino mcp).\nIt holds no other code: install kino first.\n";
+
+/// The Claude Desktop extension's `manifest.json` (MCPB manifest_version 0.3). It holds no code:
+/// Claude Desktop runs `<app>/Contents/MacOS/kino mcp`, where `<app>` is the `app_path` setting,
+/// `default_app` until the person picks another folder.
+pub fn claude_desktop_manifest(default_app: &str, icon: bool) -> serde_json::Value {
+    let mut manifest = serde_json::json!({
+        "manifest_version": "0.3",
+        "name": "kino",
+        "display_name": "kino",
+        "version": env!("CARGO_PKG_VERSION"),
+        "description": "Connect Claude Desktop to the kino Mac app to make and edit motion videos.",
+        "author": { "name": "kino contributors" },
+        "repository": { "type": "git", "url": "https://github.com/bayshores/kino" },
+        "license": "AGPL-3.0-only",
+        "keywords": ["motion design", "video", "animation"],
+        "server": {
+            "type": "binary",
+            "entry_point": "server/README.txt",
+            "mcp_config": {
+                "command": "${user_config.app_path}/Contents/MacOS/kino",
+                "args": ["mcp"],
+            },
+        },
+        "user_config": {
+            "app_path": {
+                "type": "directory",
+                "title": "kino app",
+                "description": "Where the kino Mac app is installed.",
+                "default": default_app,
+                "required": true,
+            },
+        },
+        "compatibility": { "platforms": ["darwin"] },
+    });
+    if icon {
+        manifest["icon"] = "icon.png".into();
+    }
+    manifest
+}
+
+/// The `.mcpb` file (a zip of the manifest, the note and the icon when given) that adds kino's
+/// tools to Claude Desktop in one click.
+pub fn claude_desktop_bundle(
+    default_app: &str,
+    icon: Option<&[u8]>,
+) -> Result<Vec<u8>, PlatformError> {
+    use zip::CompressionMethod::{Deflated, Stored};
+    use zip::write::SimpleFileOptions;
+
+    let manifest = claude_desktop_manifest(default_app, icon.is_some());
+    let mut text = serde_json::to_vec_pretty(&manifest)?;
+    text.push(b'\n');
+    let deflated = SimpleFileOptions::default().compression_method(Deflated);
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut add = |name: &str, bytes: &[u8], options| -> Result<(), PlatformError> {
+        zip.start_file(name, options)
+            .map_err(std::io::Error::other)?;
+        zip.write_all(bytes)?;
+        Ok(())
+    };
+    add("manifest.json", &text, deflated)?;
+    add(
+        "server/README.txt",
+        CLAUDE_DESKTOP_NOTE.as_bytes(),
+        deflated,
+    )?;
+    if let Some(png) = icon {
+        // A PNG is already compressed.
+        add(
+            "icon.png",
+            png,
+            SimpleFileOptions::default().compression_method(Stored),
+        )?;
+    }
+    let cursor = zip.finish().map_err(std::io::Error::other)?;
+    Ok(cursor.into_inner())
+}
+
+/// Writes `kino.mcpb` for this app into `folder` (replacing an older one) and returns its path.
+/// The extension starts this running `.app`, or `/Applications/kino.app` outside a bundle.
+pub fn save_claude_desktop_bundle(folder: &Path) -> Result<PathBuf, PlatformError> {
+    let app = crate::running_app_bundle()
+        .map(|app| app.display().to_string())
+        .unwrap_or_else(|| CLAUDE_DESKTOP_DEFAULT_APP.to_string());
+    let icon = crate::discover_asset("kino-icon.png", None).and_then(|f| std::fs::read(f).ok());
+    let bytes = claude_desktop_bundle(&app, icon.as_deref())?;
+    std::fs::create_dir_all(folder)?;
+    let path = folder.join("kino.mcpb");
+    std::fs::write(&path, bytes)?;
+    Ok(path)
+}
+
 /// The server's fields in the order the install links carry them (`engine/agentLinks.js`).
 #[derive(serde::Serialize)]
 struct McpServerFields<'a> {
@@ -1106,6 +1203,34 @@ mod tests {
             "vscode:mcp/install?%7B%22name%22%3A%22kino%22%2C%22type%22%3A%22stdio%22%2C%22command%22%3A%22%2FApplications%2Fkino.app%2FContents%2FMacOS%2Fkino%22%2C%22args%22%3A%5B%22mcp%22%5D%7D"
         );
         assert!(is_allowed_external_url(&cursor) && is_allowed_external_url(&vscode));
+    }
+
+    #[test]
+    fn claude_desktop_bundle_zips_the_manifest_that_starts_kino_mcp() {
+        let app = "/Users/someone/Apps/kino.app";
+        let bytes = claude_desktop_bundle(app, Some(b"png")).expect("bundle");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a zip");
+        let mut names: Vec<&str> = zip.file_names().collect();
+        names.sort_unstable();
+        assert_eq!(names, ["icon.png", "manifest.json", "server/README.txt"]);
+        let manifest: serde_json::Value =
+            serde_json::from_reader(zip.by_name("manifest.json").expect("manifest")).unwrap();
+        assert_eq!(manifest, claude_desktop_manifest(app, true));
+        assert_eq!(manifest["manifest_version"], "0.3");
+        assert_eq!(manifest["name"], "kino");
+        assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(manifest["icon"], "icon.png");
+        assert_eq!(manifest["server"]["entry_point"], "server/README.txt");
+        assert_eq!(
+            manifest["server"]["mcp_config"],
+            serde_json::json!({
+                "command": "${user_config.app_path}/Contents/MacOS/kino",
+                "args": ["mcp"],
+            })
+        );
+        assert_eq!(manifest["user_config"]["app_path"]["default"], app);
+        // Without an icon the manifest names none.
+        assert!(claude_desktop_manifest(app, false).get("icon").is_none());
     }
 
     #[test]

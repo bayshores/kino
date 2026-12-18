@@ -57,6 +57,8 @@ pub enum SettingsEvent {
     CopyMcpConfig,
     /// Copy the block that adds kino to Claude Desktop's config; nothing is written there.
     CopyClaudeDesktopConfig,
+    /// Save the Claude Desktop extension (`kino.mcpb`) to Downloads and show it in Finder.
+    SaveClaudeDesktopBundle,
     /// Hand Cursor or VS Code (`app`) its link that adds kino's MCP server.
     OpenMcpInstallLink {
         app: &'static str,
@@ -1610,12 +1612,22 @@ where
                 .child(setting_row(
                     "Claude Desktop",
                     Some("Paste in Settings, Developer, Edit Config.".into()),
-                    button(
-                        "connect-claude-desktop".to_string(),
-                        "Copy",
-                        false,
-                        SettingsEvent::CopyClaudeDesktopConfig,
-                    ),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .child(button(
+                            "connect-claude-desktop-extension".to_string(),
+                            "Extension",
+                            false,
+                            SettingsEvent::SaveClaudeDesktopBundle,
+                        ))
+                        .child(button(
+                            "connect-claude-desktop".to_string(),
+                            "Copy",
+                            false,
+                            SettingsEvent::CopyClaudeDesktopConfig,
+                        )),
                     theme,
                 ))
                 .child(

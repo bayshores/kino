@@ -3504,6 +3504,23 @@ impl KinoWorkspaceView {
                     "Copied. In Claude Desktop: Settings, Developer, Edit Config.".to_string(),
                 );
             }
+            SettingsEvent::SaveClaudeDesktopBundle => {
+                // Only a click reaches here; Finder stays shut under KINO_NO_OUTSIDE=1.
+                let downloads = std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_default()
+                    .join("Downloads");
+                self.state.status_flash = Some(
+                    match kino_platform::save_claude_desktop_bundle(&downloads) {
+                        Ok(file) => {
+                            let _ = kino_platform::reveal_in_finder(&file);
+                            "Saved kino.mcpb to Downloads. Open it to add kino to Claude Desktop."
+                                .to_string()
+                        }
+                        Err(err) => format!("Could not save the extension: {err}"),
+                    },
+                );
+            }
             SettingsEvent::OpenMcpInstallLink { app, link } => {
                 self.state.status_flash = Some(match kino_platform::open_external_url(&link) {
                     Ok(()) => format!("Opened {app}."),
