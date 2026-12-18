@@ -94,7 +94,7 @@ fn round1(v: f64) -> f64 {
 
 /// A reference lead's target is kept inside this range of LUFS (`audio-levels.mjs`
 /// LOUDNESS_RANGE).
-const LOUDNESS_RANGE: (f64, f64) = (-30.0, -6.0);
+pub(crate) const LOUDNESS_RANGE: (f64, f64) = (-30.0, -6.0);
 
 /// A saved reference's loudness as a render reads it (`inspire.mjs` savedLoudness): the LUFS its
 /// sound measure heard, `None` for one measured without it.

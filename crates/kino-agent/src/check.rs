@@ -1171,6 +1171,83 @@ pub(crate) async fn final_render_blockers(
     Ok(Some(lines.join("\n")))
 }
 
+/// One scene's reference findings for look versus, as the original's findingsFor reads them.
+pub(crate) struct VersusFindings {
+    pub scene_id: String,
+    /// reference_drift in the full check kept for this revision; `None` when none is kept.
+    pub drift: Option<Vec<Finding>>,
+    /// reference_range with pixels on (the kept full check's, else a check of that rule alone);
+    /// `None` when fewer than 2 references are measured or no graphics adapter can draw it.
+    pub range: Option<Vec<Finding>>,
+}
+
+/// The reference findings of each scene for look versus, and how many saved references have a
+/// measured brightness (reference_range needs 2).
+pub(crate) fn versus_findings(
+    svc: &AgentService,
+    project_id: &str,
+    rev: u64,
+    doc: &Document,
+    state: &kino_store::AgentState,
+    scenes: &[&Scene],
+) -> Result<(usize, Vec<VersusFindings>), AgentError> {
+    let media = Arc::new(StageMedia::new(svc.media()));
+    let mut fonts = FontRegistry::with_bundled();
+    media.register_fonts(&mut fonts, doc);
+    let facts = check_facts::gather(svc, project_id, doc, state, Some(&fonts));
+    let measured = facts
+        .range_refs
+        .iter()
+        .filter(|r| {
+            r.fingerprint
+                .as_ref()
+                .is_some_and(|f| f.brightness.is_some())
+        })
+        .count();
+    let of_rule = |report: &CheckReport, rule: &str| -> Vec<Finding> {
+        report
+            .findings
+            .iter()
+            .filter(|f| f.rule == rule)
+            .cloned()
+            .collect()
+    };
+    let mut out = Vec::new();
+    for scene in scenes {
+        let kept = svc.cached_full_check(project_id, rev, &scene.id, None, &facts);
+        let drift = kept
+            .as_ref()
+            .map(|report| of_rule(report, "reference_drift"));
+        let range = if measured < 2 {
+            None
+        } else if let Some(report) = &kept {
+            Some(of_rule(report, "reference_range"))
+        } else {
+            let options = CheckOptions {
+                codes: Some(vec!["reference_range".to_string()]),
+                pixels: true,
+                sample_fps: None,
+                reuse_still: true,
+            };
+            match pixel_reports(doc, Some(&scene.id), &options, &fonts, &media, &facts, None)? {
+                Ok((reports, _)) => Some(
+                    reports
+                        .iter()
+                        .flat_map(|report| of_rule(report, "reference_range"))
+                        .collect(),
+                ),
+                Err(_) => None,
+            }
+        };
+        out.push(VersusFindings {
+            scene_id: scene.id.clone(),
+            drift,
+            range,
+        });
+    }
+    Ok((measured, out))
+}
+
 /// checks.mjs `explainMissingGlyphs`: each missing_glyphs warning (up to MAX_FINDINGS) names the
 /// layer by its ref, then the fonts that have its characters (glyphs checked; a catalog subset may
 /// be fetched), and its fix becomes the update_layer op that draws just those characters in the

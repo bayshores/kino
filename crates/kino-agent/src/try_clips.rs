@@ -248,31 +248,49 @@ pub(crate) fn spawn_render(
         };
         // The loudness the round asked for (the references' median), kept on the round once a
         // clip's sound was heard (the original's found.loudness).
-        let asked = asked_loudness(&refs);
+        let mut asked = asked_loudness(&refs);
         let mut heard = false;
         let mut made = 0;
-        for (index, document) in prepared.documents.into_iter().enumerate() {
+        // One clip, rendered on a worker thread: its leveling's facts and, when nothing was asked
+        // and it has sound, its heard loudness.
+        let render_one = |index: usize, level: Option<f64>| {
             let letter = crate::tries::TRY_LETTERS[index];
             let output = folder.join(clip_name(&round_id, letter));
             let job_svc = svc.clone();
+            let document = Arc::clone(&prepared.documents[index]);
             let scene_id = prepared.scene_id.clone();
             let stretch = (prepared.from, prepared.to);
             let sound = prepared.sound.then(|| refs.clone());
-            let result = tokio::task::spawn_blocking(move || {
-                render_stretch(
-                    &job_svc,
-                    document,
-                    &scene_id,
-                    stretch,
-                    &output,
-                    sound.as_deref(),
-                )
-            })
-            .await
-            .unwrap_or_else(|e| Err(format!("the render stopped: {e}")));
-            if let Ok(leveled) = &result {
+            let measure = asked.is_none();
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let leveled = render_stretch(
+                        &job_svc,
+                        document,
+                        &scene_id,
+                        stretch,
+                        &output,
+                        sound.as_deref(),
+                        level,
+                    )?;
+                    let lufs = leveled
+                        .is_some()
+                        .then(|| measure.then(|| crate::ref_heard::file_lufs(&output)))
+                        .flatten()
+                        .flatten();
+                    Ok::<_, String>((leveled, lufs))
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("the render stopped: {e}")))
+            }
+        };
+        let mut lufs_of: Vec<Option<f64>> = vec![None; prepared.documents.len()];
+        for (index, lufs) in lufs_of.iter_mut().enumerate() {
+            let result = render_one(index, None).await;
+            if let Ok((leveled, heard_lufs)) = &result {
                 made += 1;
                 heard |= leveled.is_some();
+                *lufs = *heard_lufs;
             }
             update_round(&svc, &project_id, &round_id, |round, _| {
                 if let Some(option) = round["options"].get_mut(index) {
@@ -283,6 +301,27 @@ pub(crate) fn spawn_render(
                 }
             })
             .await;
+        }
+        // Without a measured reference, the sketches play at the loudest one's level (the
+        // original's render): the quieter ones are rendered again at it.
+        if asked.is_none()
+            && let Some(lufs) = loudest_level(&lufs_of)
+        {
+            for (index, _) in lufs_of
+                .iter()
+                .enumerate()
+                .filter(|(_, heard)| heard.is_some_and(|h| h < lufs - SAME_LOUDNESS_LU))
+            {
+                if let Err(why) = render_one(index, Some(lufs)).await {
+                    update_round(&svc, &project_id, &round_id, |round, _| {
+                        if let Some(option) = round["options"].get_mut(index) {
+                            option["error"] = json!(first_line(&why));
+                        }
+                    })
+                    .await;
+                }
+            }
+            asked = Some(json!({ "lufs": lufs, "why": "the loudest sketch's level" }));
         }
         update_round(&svc, &project_id, &round_id, |round, state| {
             if let Some(asked) = asked.filter(|_| heard) {
@@ -313,6 +352,23 @@ pub(crate) fn spawn_render(
         })
         .await;
     })
+}
+
+/// A sketch this many LU under the round's level is rendered again at it (`tries.mjs`
+/// SAME_LOUDNESS_LU).
+const SAME_LOUDNESS_LU: f64 = 0.5;
+
+/// The level a round without a measured reference levels its sketches to: the loudest heard one,
+/// kept inside the loudness range; `None` when no sketch's sound was heard.
+pub(crate) fn loudest_level(heard: &[Option<f64>]) -> Option<f64> {
+    let (low, high) = crate::loudness::LOUDNESS_RANGE;
+    heard
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|lufs| lufs.is_finite())
+        .reduce(f64::max)
+        .map(|loudest| loudest.clamp(low, high))
 }
 
 /// The loudness a sketch round asks its clips for, as the original's sketchLoudness: the saved

@@ -3088,6 +3088,13 @@ mod tests {
             Some(json!({ "lufs": -20.0, "why": "median of 1 saved reference (r1 -20)" }))
         );
         assert_eq!(crate::try_clips::asked_loudness(&[]), None);
+        // Without one, the round levels to its loudest sketch, inside -30 to -6 LUFS.
+        let loudest = crate::try_clips::loudest_level;
+        assert_eq!(loudest(&[Some(-19.0), None, Some(-15.3)]), Some(-15.3));
+        assert_eq!(
+            (loudest(&[Some(-3.0)]), loudest(&[None])),
+            (Some(-6.0), None)
+        );
         let doc = svc
             .store()
             .get_project_readonly(&pid)
@@ -3095,7 +3102,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .document;
-        let sketch_lufs = |refs: Vec<crate::loudness::RefLoudness>, name: &str| {
+        let sketch_lufs = |refs: Vec<crate::loudness::RefLoudness>, level, name: &str| {
             let (svc, doc, out) = (svc.clone(), doc.clone(), ws.dir.join(name));
             async move {
                 let scene_id = doc.scenes[0].id.clone();
@@ -3107,6 +3114,7 @@ mod tests {
                         (0.0, 1.0),
                         &out,
                         Some(&refs),
+                        level,
                     )
                     .map(|leveled| {
                         assert!(leveled.is_some(), "the sketch's sound was heard");
@@ -3131,13 +3139,15 @@ mod tests {
                     .expect("lufs")
             }
         };
-        let (led, own) = (
-            sketch_lufs(refs, "led.mp4").await,
-            sketch_lufs(Vec::new(), "own.mp4").await,
+        let (led, own, quieter) = (
+            sketch_lufs(refs, None, "led.mp4").await,
+            sketch_lufs(Vec::new(), None, "own.mp4").await,
+            // A quieter sketch rendered again at the loudest one's level.
+            sketch_lufs(Vec::new(), Some(-24.0), "level.mp4").await,
         );
         assert!(
-            (led + 20.0).abs() < 1.0 && (own - led).abs() > 3.0,
-            "{led} {own}"
+            (led + 20.0).abs() < 1.0 && (own - led).abs() > 3.0 && (quieter + 24.0).abs() < 1.0,
+            "{led} {own} {quieter}"
         );
         // place_sounds reads each sound's peaks for its loudest moment.
         forget();
@@ -8522,6 +8532,24 @@ done
             versus.text
         );
         assert_eq!(versus.data["rows"][0]["ref"], saved.data["id"]);
+        // Above the rows (versusLook): the drift line (no check kept for this revision), and the
+        // skeleton gap to the saved reference's measured cut.
+        assert_eq!(
+            versus.text.lines().nth(1),
+            Some("reference_drift not measured on this revision: check measures it."),
+            "{}",
+            versus.text
+        );
+        let skeleton_gap = format!(
+            "\nskeleton gap {}: shot lengths distance ",
+            saved.data["id"].as_str().unwrap_or("?")
+        );
+        assert!(
+            versus.text.contains(&skeleton_gap)
+                && versus.text.contains(" vs 2 shots); lettering on "),
+            "{}",
+            versus.text
+        );
         // Versus reads the whole video: a moment past the first scene is drawn in the next one.
         let (mut one, mut two) = (scene.clone(), scene.clone());
         (one.duration, two.duration) = (2.0, 3.0);
@@ -8760,6 +8788,16 @@ done
             "{}\n{}",
             said.text,
             said.data["heard"]
+        );
+        // Every clip: the shortest saved lines, before the last line and the hero candidates.
+        let every = look(json!({ "mode": "source" })).await.expect("source");
+        let heard_at = every.text.find("\nheard (shortest first): moving.mp4 \"");
+        assert!(
+            heard_at.is_some()
+                && heard_at < every.text.find("\nhero candidates ")
+                && every.data["heard"][0]["clip"] == "moving.mp4",
+            "{}",
+            every.text
         );
         // The board look draws document.board: none yet is refused; then one shot of the clip.
         let empty = look(json!({ "mode": "board" })).await.unwrap_err();

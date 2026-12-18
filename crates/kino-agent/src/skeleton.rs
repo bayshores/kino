@@ -5,7 +5,8 @@
 //!
 //! Sections: holds (a shot at least max(1 s, 2.5 x the median)), fast runs (4 or more shots in a
 //! row under the median) and steady stretches between them. The records this app makes keep cut
-//! times and length only, so the original's text, camera and song-change fields are left out.
+//! times and length only, so the original's camera and song-change fields are left out; the text
+//! facts come from the record's text fingerprint, for look versus's skeleton gap.
 
 use std::iter::once;
 
@@ -614,6 +615,181 @@ pub(crate) fn copied_run(
     best
 }
 
+/// One shot of our edit for the skeleton gap: its length and whether lettering is on screen.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EditShot {
+    pub len: f64,
+    pub text: bool,
+}
+
+/// A reference's lettering for the skeleton gap (`referenceSkeleton`'s text): how many of its
+/// shots have a text reveal, and the share of its frames with text when measured.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SkeletonText {
+    pub shots: usize,
+    pub share: Option<f64>,
+}
+
+/// The shots of a reference with a text reveal (`referenceSkeleton`: a reveal time of the text
+/// fingerprint's examples inside the shot), and the fingerprint's text share.
+pub(crate) fn skeleton_text(
+    skeleton: &Skeleton,
+    reveals: &[f64],
+    share: Option<f64>,
+) -> SkeletonText {
+    let shots = skeleton
+        .shots
+        .iter()
+        .filter(|shot| {
+            reveals
+                .iter()
+                .any(|at| *at >= shot.start - 1e-6 && *at < shot.start + shot.len)
+        })
+        .count();
+    SkeletonText {
+        shots,
+        share: share.filter(|s| s.is_finite()),
+    }
+}
+
+/// Our edit's shots (`editShots`): the board's shots when there is a board, else the spans
+/// between the starts and ends of the first scene's shown videos and images; each says whether a
+/// text layer is shown at its middle.
+pub(crate) fn edit_shots(doc: &kino_schema::Document) -> Vec<EditShot> {
+    use kino_schema::LayerType;
+    let Some(scene) = doc.scenes.iter().find(|s| !s.is_component) else {
+        return Vec::new();
+    };
+    let duration = if scene.duration.is_finite() {
+        scene.duration
+    } else {
+        0.0
+    };
+    let spans: Vec<(f64, f64)> = match doc.board.as_ref().filter(|b| !b.shots.is_empty()) {
+        Some(board) => board
+            .shots
+            .iter()
+            .filter(|shot| shot.dur > 0.0)
+            .map(|shot| (shot.cue, shot.cue + shot.dur))
+            .collect(),
+        None => {
+            let mut edges = vec![0.0, duration];
+            for layer in &scene.layers {
+                if !matches!(layer.layer_type, LayerType::Video | LayerType::Image)
+                    || !layer.visible
+                {
+                    continue;
+                }
+                if let Some(range) = kino_anim::media_playback_range(layer, duration) {
+                    edges.push(round3(range.start));
+                    edges.push(round3(range.end));
+                }
+            }
+            edges.retain(|t| *t >= 0.0 && *t <= duration);
+            edges.sort_by(f64::total_cmp);
+            edges.dedup();
+            edges
+                .windows(2)
+                .map(|pair| (pair[0], pair[1]))
+                .filter(|(from, to)| to - from > 0.02)
+                .collect()
+        }
+    };
+    let shown_at = |layer: &kino_schema::Layer, time: f64| {
+        let mut item = Some(layer);
+        while let Some(one) = item {
+            let hidden = kino_anim::hidden_ranges(&one.animations, duration)
+                .iter()
+                .any(|(start, end)| time >= *start && time < *end);
+            if !one.visible || hidden {
+                return false;
+            }
+            item = one
+                .parent_id
+                .as_deref()
+                .and_then(|id| scene.layers.iter().find(|l| l.id == id));
+        }
+        true
+    };
+    let texts: Vec<&kino_schema::Layer> = scene
+        .layers
+        .iter()
+        .filter(|l| l.layer_type == LayerType::Text && !l.text.trim().is_empty())
+        .collect();
+    spans
+        .into_iter()
+        .map(|(from, to)| EditShot {
+            len: round3(to - from),
+            text: texts.iter().any(|l| shown_at(l, (from + to) / 2.0)),
+        })
+        .collect()
+}
+
+/// `skeletonGap`: how far our shots are from a reference's skeleton in three facts: the distance
+/// between the shot length distributions (mean gap of 9 quantiles over the larger median, 0 is the
+/// same), the share of shots with lettering, and holds (count and lengths, the skeleton's rule).
+pub(crate) fn skeleton_gap(
+    id: &str,
+    skeleton: &Skeleton,
+    text: Option<&SkeletonText>,
+    shots: &[EditShot],
+) -> Option<String> {
+    if skeleton.shots.is_empty() || shots.is_empty() {
+        return None;
+    }
+    let sorted = |mut lens: Vec<f64>| {
+        lens.sort_by(f64::total_cmp);
+        lens
+    };
+    let ours = sorted(shots.iter().map(|s| s.len).collect());
+    let theirs = sorted(skeleton.shots.iter().map(|s| s.len).collect());
+    let at =
+        |list: &[f64], q: f64| list[(list.len() - 1).min((q * list.len() as f64).floor() as usize)];
+    let qs = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
+    let base = median_of(&ours).max(median_of(&theirs)).max(1e-3);
+    let sum: f64 = qs
+        .iter()
+        .map(|q| (at(&ours, *q) - at(&theirs, *q)).abs())
+        .sum();
+    let distance = round_to(sum / qs.len() as f64 / base, 2);
+    let s = |v: f64| round_to(v, 1).to_string();
+    let holds_of = |lens: &[f64]| -> Vec<f64> {
+        lens.iter()
+            .copied()
+            .filter(|len| *len >= skeleton.hold_min)
+            .collect()
+    };
+    let hold_words = |lens: Vec<f64>| match (lens.first(), lens.last()) {
+        (Some(first), Some(last)) if lens.len() == 1 || first == last => {
+            format!("{} ({} s)", lens.len(), s(*first))
+        }
+        (Some(first), Some(last)) => format!("{} ({} to {} s)", lens.len(), s(*first), s(*last)),
+        _ => "0".to_string(),
+    };
+    let our_text =
+        (shots.iter().filter(|s| s.text).count() as f64 / shots.len() as f64 * 100.0 + 0.5).floor();
+    let their_text = match text {
+        Some(text) => format!(
+            "{}% by reveal times{}",
+            (text.shots as f64 / skeleton.shots.len() as f64 * 100.0 + 0.5).floor(),
+            text.share
+                .map(|share| format!(", text on {}% of its frames", (share * 100.0 + 0.5).floor()))
+                .unwrap_or_default()
+        ),
+        None => "not measured".to_string(),
+    };
+    Some(format!(
+        "skeleton gap {id}: shot lengths distance {distance} (median {} vs {} s, {} vs {} shots); lettering on {our_text}% of shots vs {their_text}; holds of {} s or more {} vs {}",
+        round_to(median_of(&ours), 2),
+        round_to(skeleton.median, 2),
+        shots.len(),
+        skeleton.shots.len(),
+        s(skeleton.hold_min),
+        hold_words(holds_of(&ours)),
+        hold_words(holds_of(&theirs)),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -657,6 +833,40 @@ mod tests {
             ]
         );
         assert_eq!((seed_of("proj-123"), seed_of("kino")), (7199, 7550));
+    }
+
+    /// The lines `skeletonGap` gives for the same reference, with and without its text facts.
+    #[test]
+    fn a_skeleton_gap_reads_as_the_originals() {
+        let skeleton = made_up();
+        let text = skeleton_text(&skeleton, &[0.2, 4.5, 11.0], Some(0.42));
+        assert_eq!(
+            text,
+            SkeletonText {
+                shots: 3,
+                share: Some(0.42)
+            }
+        );
+        let shot = |len, text| EditShot { len, text };
+        let ours = [
+            shot(1.0, true),
+            shot(2.0, false),
+            shot(0.5, false),
+            shot(3.0, true),
+        ];
+        assert_eq!(
+            skeleton_gap("r1", &skeleton, Some(&text), &ours).as_deref(),
+            Some(
+                "skeleton gap r1: shot lengths distance 0.49 (median 2 vs 0.4 s, 4 vs 15 shots); lettering on 50% of shots vs 20% by reveal times, text on 42% of its frames; holds of 1 s or more 3 (1 to 3 s) vs 3 (1.4 to 3.5 s)"
+            )
+        );
+        assert_eq!(
+            skeleton_gap("r1", &skeleton, None, &[shot(0.4, false)]).as_deref(),
+            Some(
+                "skeleton gap r1: shot lengths distance 0.83 (median 0.4 vs 0.4 s, 1 vs 15 shots); lettering on 0% of shots vs not measured; holds of 1 s or more 0 vs 3 (1.4 to 3.5 s)"
+            )
+        );
+        assert_eq!(skeleton_gap("r1", &skeleton, None, &[]), None);
     }
 
     #[test]

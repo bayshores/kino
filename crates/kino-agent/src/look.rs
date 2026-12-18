@@ -527,9 +527,18 @@ pub async fn handle_look(
     } else {
         Vec::new()
     };
+    // Before them, the shortest lines the clips say, from saved transcripts only.
+    let (heard_shown, heard_line) = if every_clip {
+        every_clip_heard(svc, &doc, state.brief.as_ref(), &records, &project_id)
+    } else {
+        (Vec::new(), None)
+    };
     let heroes = if every_clip {
         let lines = crate::heroes::heroes_lines(svc, &doc, &state, &records, false);
-        Box::pin(lines).await
+        heard_line
+            .into_iter()
+            .chain(Box::pin(lines).await)
+            .collect()
     } else {
         Vec::new()
     };
@@ -593,6 +602,12 @@ pub async fn handle_look(
     let mut answer = answer;
     if let Some(((said, text), muted)) = source_sound {
         with_clip_sound(&mut answer, &said, &text, muted);
+    }
+    if !heard_shown.is_empty()
+        && !input["ref"].is_string()
+        && let Some(data) = answer.data.as_object_mut()
+    {
+        data.insert("heard".to_string(), Value::Array(heard_shown));
     }
 
     if let Some(seen) = seen {
@@ -707,6 +722,96 @@ async fn clip_sound_line(
     };
     let text = clip_sound_text(Some(lufs), &summary, sounds.as_ref(), 3);
     (said, text)
+}
+
+/// The most lines heard look source of every clip names (the original's `heardShown`).
+const HEARD_SHOWN: usize = 4;
+
+/// look source of every clip: each video's shortest saved line (savedLinesOf, most 1, nothing
+/// heard anew; songs and missing files say nothing), the 4 shortest first, and their line.
+fn every_clip_heard(
+    svc: &AgentService,
+    doc: &Document,
+    brief: Option<&Value>,
+    records: &[kino_store::MediaRecord],
+    project_id: &str,
+) -> (Vec<Value>, Option<String>) {
+    let used: std::collections::HashSet<&str> = doc
+        .scenes
+        .iter()
+        .flat_map(|scene| &scene.layers)
+        .filter(|l| {
+            matches!(
+                l.layer_type,
+                kino_schema::LayerType::Video | kino_schema::LayerType::Image
+            )
+        })
+        .map(|l| l.src.as_str())
+        .collect();
+    let mut heard: Vec<(String, kino_audio_plan::speech::ClipLine)> = Vec::new();
+    for record in records {
+        let Some(src) = record.src.as_deref() else {
+            continue;
+        };
+        let duration = record.extra.get("duration").and_then(Value::as_f64);
+        let video = record
+            .mime
+            .as_deref()
+            .is_some_and(|mime| mime.starts_with("video/"))
+            && duration.is_some_and(|d| d > 0.0);
+        if !video || !(kino_store::media_allowed_in(record, project_id) || used.contains(src)) {
+            continue;
+        }
+        let Some(id) = kino_store::parse_media_source(src)
+            .map(|source| source.id)
+            .filter(|id| kino_store::is_valid_media_id(id))
+        else {
+            continue;
+        };
+        let file = svc.media().media_path(&id);
+        if !file.is_file() || crate::timeline_ops::music_beats(&file).is_some() {
+            continue;
+        }
+        let Some(saved) = crate::transcripts::saved(&file, doc, brief, src, true) else {
+            continue;
+        };
+        let name = record.name.clone().unwrap_or_else(|| record.id.clone());
+        for line in kino_audio_plan::speech::clip_lines(&saved, 1) {
+            heard.push((name.clone(), line));
+        }
+    }
+    // In the sheet's order (by name), then shortest first.
+    heard.sort_by_key(|(name, _)| name.to_lowercase());
+    heard.sort_by(|(_, a), (_, b)| (a.end - a.start).total_cmp(&(b.end - b.start)));
+    heard.truncate(HEARD_SHOWN);
+    if heard.is_empty() {
+        return (Vec::new(), None);
+    }
+    let words: Vec<String> = heard
+        .iter()
+        .map(|(clip, line)| {
+            format!(
+                "{clip} \"{}\" {:.1}-{:.1} s",
+                line.text.replace('"', "'"),
+                line.start,
+                line.end
+            )
+        })
+        .collect();
+    let data = heard
+        .iter()
+        .map(|(clip, line)| {
+            let mut one = json!({ "clip": clip });
+            if let (Some(one), Value::Object(line)) = (one.as_object_mut(), json!(line)) {
+                one.extend(line);
+            }
+            one
+        })
+        .collect();
+    (
+        data,
+        Some(format!("heard (shortest first): {}", words.join(" · "))),
+    )
 }
 
 /// Adds the clip's `sound:` line (with " (muted here)" on a layer at volume 0) before the

@@ -1578,6 +1578,8 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
             .and_then(|record| record.name);
         files.insert(shot.media.clone(), file);
     }
+    // The drift, range and skeleton gap lines, read before the rows' frames.
+    let above = reference_lines(svc, project_id, rev, &doc, state, &records).await?;
     let seen_labels = saved.seen.clone();
     let media = StageMedia::new(svc.media());
     let pid = project_id.to_string();
@@ -1860,6 +1862,7 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
             String::new()
         }
     )];
+    lines.extend(above);
     lines.extend(soft);
     if !missing.is_empty() {
         lines.push(format!(
@@ -1948,6 +1951,145 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
         json!({ "mode": "versus", "rev": rev, "path": path, "rows": data_rows }),
         lines.join("\n"),
     ))
+}
+
+/// The craft rows of a reference_drift finding versus reads (`versus.mjs craftRow`).
+const CRAFT_ROWS: [&str; 6] = [
+    "big type on screen ",
+    "text entrances word by word ",
+    "camera still ",
+    "camera moving ",
+    "cuts in motion ",
+    "longest still hold ",
+];
+
+/// How many saved references the skeleton gap reads (the original's `known.slice(0, 4)`).
+const SKELETON_REFS: usize = 4;
+
+/// versusLook's lines above the rows: each scene's reference_drift craft rows from the full check
+/// kept for this revision, its reference_range findings when 2 or more references are measured,
+/// and the skeleton gap to each of the first saved references.
+async fn reference_lines(
+    svc: &AgentService,
+    project_id: &str,
+    rev: u64,
+    doc: &Arc<Document>,
+    state: &AgentState,
+    records: &[(String, Option<RefRecord>)],
+) -> Result<Vec<String>, AgentError> {
+    let (job_svc, pid, job_doc, job_state) = (
+        svc.clone(),
+        project_id.to_string(),
+        Arc::clone(doc),
+        state.clone(),
+    );
+    let (measured, scenes) = tokio::task::spawn_blocking(move || {
+        let scenes: Vec<&Scene> = job_doc.scenes.iter().filter(|s| !s.is_component).collect();
+        crate::check::versus_findings(&job_svc, &pid, rev, &job_doc, &job_state, &scenes)
+    })
+    .await
+    .map_err(|e| AgentError::Internal(format!("versus check worker failed: {e}")))??;
+    let codes = crate::refs::assign_codes(&state.codes, doc, &Default::default());
+    let where_of = |scene_id: &str| {
+        if scenes.len() > 1 {
+            format!("{} ", crate::refs::ref_name(scene_id, &codes))
+        } else {
+            String::new()
+        }
+    };
+    let mut drift = Vec::new();
+    for scene in &scenes {
+        let at = where_of(&scene.scene_id);
+        match &scene.drift {
+            Some(findings) => {
+                for finding in findings {
+                    let measured = finding.measured.as_deref().unwrap_or("");
+                    for row in measured
+                        .split("; ")
+                        .filter(|row| CRAFT_ROWS.iter().any(|craft| row.starts_with(craft)))
+                    {
+                        drift.push(format!("{at}reference_drift off: {row}"));
+                    }
+                }
+            }
+            None => drift.push(format!(
+                "{at}reference_drift not measured on this revision: check measures it."
+            )),
+        }
+    }
+    if drift.is_empty() {
+        drift.push("reference_drift: near the references in the craft measured.".to_string());
+    }
+    let mut range = Vec::new();
+    let mut range_measured = false;
+    for scene in &scenes {
+        let Some(findings) = &scene.range else {
+            continue;
+        };
+        range_measured = true;
+        let at = where_of(&scene.scene_id);
+        for finding in findings {
+            let required = finding.required.as_deref().unwrap_or("");
+            let theirs = strip_inside_prefix(required);
+            range.push(format!(
+                "{at}outside your {measured} references: {} (theirs: {theirs}). check lists each fix.",
+                finding.measured.as_deref().unwrap_or("")
+            ));
+        }
+    }
+    if measured >= 2 && range_measured && range.is_empty() {
+        range.push(format!(
+            "inside your {measured} references in brightness, contrast, dark share, text per 10 s, voice."
+        ));
+    }
+    let ours = crate::skeleton::edit_shots(doc);
+    for (id, record) in records.iter().take(SKELETON_REFS) {
+        let Some(record) = record else {
+            continue;
+        };
+        let Some(skeleton) = record.cuts.as_deref().and_then(|cuts| {
+            crate::skeleton::reference_skeleton(
+                Some(&record.title),
+                record.duration,
+                cuts,
+                record.fps,
+            )
+        }) else {
+            continue;
+        };
+        let text = record
+            .fingerprint
+            .as_ref()
+            .and_then(|f| f.text.as_ref())
+            .map(|text| {
+                let e = &text.examples;
+                let reveals: Vec<f64> = [&e.whole, &e.words, &e.letters, &e.slides, &e.grows]
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .collect();
+                crate::skeleton::skeleton_text(&skeleton, &reveals, Some(text.share))
+            });
+        if let Some(line) = crate::skeleton::skeleton_gap(id, &skeleton, text.as_ref(), &ours) {
+            range.push(line);
+        }
+    }
+    drift.extend(range);
+    Ok(drift)
+}
+
+/// A reference_range finding's required words without "inside your N saved references: ".
+fn strip_inside_prefix(required: &str) -> &str {
+    let Some(rest) = required.strip_prefix("inside your ") else {
+        return required;
+    };
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    if digits == 0 {
+        return required;
+    }
+    rest[digits..]
+        .strip_prefix(" saved references: ")
+        .unwrap_or(required)
 }
 
 /// What one versus worked out off the call's thread.
@@ -2232,6 +2374,19 @@ mod tests {
         );
         let cuts: Vec<f64> = (0..40).map(|i| f64::from(i) * 2.0).collect();
         assert_eq!(strip_moments(&cuts, &[]).len(), CUT_SPREAD);
+    }
+
+    /// versus's range line says theirs without the "inside your N saved references: " lead.
+    #[test]
+    fn a_range_line_keeps_only_their_span() {
+        assert_eq!(
+            strip_inside_prefix("inside your 3 saved references: 40 to 120"),
+            "40 to 120"
+        );
+        assert_eq!(
+            strip_inside_prefix("2.1 to 4 per 10 s, as your references"),
+            "2.1 to 4 per 10 s, as your references"
+        );
     }
 
     #[test]

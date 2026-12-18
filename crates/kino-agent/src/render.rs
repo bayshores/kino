@@ -1177,7 +1177,8 @@ pub(crate) fn draft_size(scene: &Scene) -> (u32, u32) {
 
 /// Writes `from` to `to` seconds of a scene as an mp4 at the draft size and frame rate, drawn as
 /// playback draws it: silent unless `sound` (a try round's clips; a sketch keeps its sound),
-/// leveled by "auto", which follows the saved references' loudness in `sound` as a render does.
+/// leveled by "auto", which follows the saved references' loudness in `sound` as a render does,
+/// or to `level` LUFS when given (a try round's quieter sketch, leveled to the loudest one).
 /// Answers the leveling's facts (`target`, `targetLufs`, `gainDb`, ...) when its sound was heard.
 /// Blocking: the caller runs it on a worker thread, one clip at a time.
 pub(crate) fn render_stretch(
@@ -1187,6 +1188,7 @@ pub(crate) fn render_stretch(
     (from, to): (f64, f64),
     output: &Path,
     sound: Option<&[crate::loudness::RefLoudness]>,
+    level: Option<f64>,
 ) -> Result<Option<Value>, String> {
     let scene = doc
         .scenes
@@ -1207,10 +1209,13 @@ pub(crate) fn render_stretch(
     options.video_quality = VideoQuality::Small;
     let wav = output.with_extension("wav");
     let mut leveled = None;
+    let choice = match level {
+        Some(lufs) => crate::loudness::Choice::Fixed("asked".to_string(), lufs),
+        None => crate::loudness::Choice::Auto,
+    };
     if let Some(refs) = sound
         && let Some(facts) =
-            mix_scene_audio(svc, &scene, &wav, &crate::loudness::Choice::Auto, refs)
-                .map_err(|e| e.to_string())?
+            mix_scene_audio(svc, &scene, &wav, &choice, refs).map_err(|e| e.to_string())?
     {
         leveled = facts;
         options.audio = Some(AudioMuxInput {
