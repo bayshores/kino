@@ -188,7 +188,7 @@ The native Rust and GPUI rewrite lives in `crates/`, `assets/`, `packaging/`, an
 | `crates/kino-server/` | Axum HTTP API, Server-Sent Events (SSE), WebSocket collaboration, share-link viewer routes, and auth guards |
 | `crates/kino-mcp/` | Stdio JSON-RPC 2.0 MCP server holding the exact 10-tool catalog (`5,792 / 5,800` tokens, SHA-256 `b552bd9d41318fdc`) and chat preview |
 | `crates/kino-cli/` | Command-line parser and HTTP client for all ten agent verbs plus `serve`, `mcp`, `setup`, `doctor`, and `watch` |
-| `crates/kino-ui/` | Native GPUI desktop interface: 1 Morphing Stage, 1 Slim 3-View Drawer, 3 Secondary Screens (`Projects`, `Studio`, `Settings`), Dark/Light themes, 5 Tahoe docks, and headless Metal snapshot tests |
+| `crates/kino-ui/` | Native GPUI desktop interface: 1 Morphing Stage, 1 Slim 3-View Drawer, 2 Secondary Screens (`Projects`, `Settings`), Dark/Light themes, 5 Tahoe docks, and headless Metal snapshot tests |
 | `crates/kino-app/` | Single unified `kino` binary entrypoint routing between Desktop GUI, CLI/MCP/Server subcommands, and headless `--snapshot` capture |
 | `crates/kino-parity/` | Differential test harness comparing the Rust core engine and store directly against the JavaScript implementation |
 | `assets/stage-themes/` | Self-contained Stage Theme packs (10 core packs plus 2 unlockable: `manifest.json`, `loop.mp4`, `poster.webp`, `hero.svg`) |

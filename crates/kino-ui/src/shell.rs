@@ -56,15 +56,13 @@ use crate::state::{
 };
 use crate::state::{
     ActiveRender, AppScreen, AppState, ChatMessage, CheckForUpdates, CloseOverlay, CopyText,
-    CutText, DecisionKind, DrawerTab, GoProjects, GoSettings, GoStudioReferences, GoYourVideo,
-    NewVideoPopover, OpenLicenses, OpenPalette, OpenTools, OverlayState, PasteText, ReactionKind,
-    ReactionMark, ReferencePayload, SettingsSection, StageBackgroundMode, StageMode,
-    StageMotionMode, StartRender, StepBack, StepForward, ToggleDrawer, ToggleFollowAgent,
-    TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn, VoiceState,
-    format_short_time,
+    CutText, DecisionKind, DrawerTab, GoProjects, GoSettings, GoYourVideo, NewVideoPopover,
+    OpenLicenses, OpenPalette, OpenTools, OverlayState, PasteText, ReactionKind, ReactionMark,
+    SettingsSection, StageBackgroundMode, StageMode, StageMotionMode, StartRender, StepBack,
+    StepForward, ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme,
+    ToggleTimeline, UndoTurn, VoiceState, format_short_time,
 };
 use crate::statusbar::{render_crash_notice, render_status_toast_in};
-use crate::studio::{StudioEvent, render_studio_with_focus};
 use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode, ThemePreference};
 use crate::timeline::{TimelineEvent, render_timeline_with};
 use crate::tool_browser::{
@@ -105,7 +103,6 @@ pub fn register_workspace_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-,", GoSettings, None),
         KeyBinding::new("f1", GoYourVideo, None),
         KeyBinding::new("f2", GoCrewOrAgents, None),
-        KeyBinding::new("f3", GoStudioReferences, None),
         KeyBinding::new("f4", OpenTools, None),
         KeyBinding::new("escape", CloseOverlay, None),
         KeyBinding::new("3", ToggleTimeline, Some("KinoWorkspace")),
@@ -849,22 +846,6 @@ impl KinoWorkspaceView {
                 LiveEvent::StatusFlash(msg) => {
                     self.state.status_flash = Some(msg);
                 }
-                LiveEvent::ReferenceHeard { media_id, heard } => {
-                    if let Some(reference) = self.state.reference.as_mut()
-                        && reference.media_id == media_id
-                    {
-                        reference.measured = true;
-                        if let Some(heard) = heard {
-                            reference.duration_secs = heard.duration;
-                            reference.waveform_peaks = heard.peaks;
-                            reference.beat_markers = heard.beats;
-                            reference.tempo_label = heard
-                                .bpm
-                                .map(|bpm| format!("{} BPM", bpm.round()))
-                                .unwrap_or_default();
-                        }
-                    }
-                }
                 LiveEvent::SoundPeaks { src, peaks } => {
                     self.sound_peaks_job = false;
                     self.sound_peaks.put(src, peaks);
@@ -1528,7 +1509,7 @@ impl KinoWorkspaceView {
                 let video = self.video_on_screen();
                 let handled = match (k, mods.shift) {
                     // Every key but "1" (back to the video) acts on the video, so it does
-                    // nothing on Home, Studio, Settings or the videos screen.
+                    // nothing on Home, Settings or the videos screen.
                     (key, _) if !video && key != "1" => false,
                     ("0", false) => {
                         self.state.playing = false;
@@ -1760,12 +1741,6 @@ impl KinoWorkspaceView {
                     TextKeyOutcome::Blur
                 }
             }
-            ActiveTextField::StudioSearch => apply_key_down(
-                field,
-                &mut self.state.studio_query,
-                event,
-                clipboard.as_deref(),
-            ),
             ActiveTextField::ToolSearch => {
                 let mods = &event.keystroke.modifiers;
                 if !mods.modified() {
@@ -1938,9 +1913,7 @@ impl KinoWorkspaceView {
                     None => self.close_tools(true),
                 }
             }
-            ActiveTextField::StudioSearch
-            | ActiveTextField::ProjectsSearch
-            | ActiveTextField::ActivityFilter => {
+            ActiveTextField::ProjectsSearch | ActiveTextField::ActivityFilter => {
                 self.active_field = ActiveTextField::None;
             }
             ActiveTextField::ShareLabel => {
@@ -2246,11 +2219,6 @@ impl KinoWorkspaceView {
                 } else {
                     self.enter_new_video(cx);
                 }
-                self.sync_ambient_player(cx);
-            }
-            TopbarEvent::OpenStudio => {
-                self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::Studio;
                 self.sync_ambient_player(cx);
             }
             TopbarEvent::HoverControl(key, hovered) => {
@@ -3386,76 +3354,6 @@ impl KinoWorkspaceView {
         }
     }
 
-    fn handle_studio_event(&mut self, event: StudioEvent, cx: &mut Context<Self>) {
-        match event {
-            StudioEvent::FocusSearch => {
-                self.active_field = ActiveTextField::StudioSearch;
-                self.pending_focus_window = true;
-            }
-            StudioEvent::ClearQuery => {
-                self.state.studio_query.clear();
-                if self.active_field == ActiveTextField::StudioSearch {
-                    self.active_field = ActiveTextField::None;
-                }
-            }
-            StudioEvent::PreviewReference(id) => {
-                if let Some(item) = self
-                    .state
-                    .studio_references
-                    .iter()
-                    .find(|r| r.id == id)
-                    .cloned()
-                {
-                    let duration_secs = parse_duration_label_secs(&item.duration_label);
-                    let title = item.title.clone();
-                    self.state.reference = Some(ReferencePayload {
-                        title: item.title,
-                        source_label: item.kind_label,
-                        duration_secs,
-                        tempo_label: String::new(),
-                        mood_label: "Saved Studio reference".to_string(),
-                        reason: item.note,
-                        playing: true,
-                        playhead_secs: 0.0,
-                        waveform_peaks: Vec::new(),
-                        beat_markers: Vec::new(),
-                        media_id: item.id.clone(),
-                        measured: false,
-                    });
-                    if let Some(bridge) = self.live_bridge.as_ref() {
-                        bridge.hear_reference(item.id);
-                    }
-                    self.state.screen = AppScreen::YourVideo;
-                    self.state.stage_mode = StageMode::Reference;
-                    self.state.home_vault_open = false;
-                    self.state.playing = false;
-                    self.state.status_flash = Some(format!("Previewing {title}."));
-                    self.active_field = ActiveTextField::None;
-                    self.sync_ambient_player(cx);
-                    self.sync_playback_loop(cx);
-                }
-            }
-            StudioEvent::UseReference(id) => {
-                if let Some(item) = self.state.studio_references.iter().find(|r| r.id == id) {
-                    let title = item.title.clone();
-                    self.state.status_flash = Some(format!("Attached {title} to project."));
-                    self.state.screen = AppScreen::YourVideo;
-                    self.state.stage_mode = StageMode::Live;
-                    self.state.home_vault_open = false;
-                    self.state.drawer_open = true;
-                    self.state.drawer_idle_rail = false;
-                    self.state.drawer_tab = DrawerTab::Chat;
-                    self.active_field = ActiveTextField::None;
-                    self.sync_ambient_player(cx);
-                    self.send_bridge_cmd(UiCommand::SendChat {
-                        text: format!("Use reference {title} in this video."),
-                        frame_time: None,
-                    });
-                }
-            }
-        }
-    }
-
     fn handle_settings_event(&mut self, event: SettingsEvent, cx: &mut Context<Self>) {
         match event {
             SettingsEvent::SelectSection(sec) => {
@@ -3790,10 +3688,6 @@ impl KinoWorkspaceView {
                 *field = (*field as i32 + delta).clamp(64, 65536) as u32;
                 self.send_settings_sync();
             }
-            SettingsEvent::OpenReferences => {
-                self.state.screen = AppScreen::Studio;
-                self.sync_ambient_player(cx);
-            }
             SettingsEvent::OpenProjects => {
                 self.state.screen = AppScreen::Projects;
                 self.sync_ambient_player(cx);
@@ -3881,11 +3775,6 @@ impl KinoWorkspaceView {
                 self.state.screen = AppScreen::Projects;
                 self.sync_ambient_player(cx);
             }
-            OverlayEvent::OpenStudio => {
-                self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::Studio;
-                self.sync_ambient_player(cx);
-            }
             OverlayEvent::OpenProjectBrief => {
                 self.state.overlay = OverlayState::None;
                 self.state.screen = AppScreen::YourVideo;
@@ -3962,7 +3851,8 @@ impl KinoWorkspaceView {
                 self.state.chat_notes_only = true;
                 self.sync_ambient_player(cx);
             }
-            "activity" | "agent" | "log" | "seen" => {
+            // A video's saved references show in its Activity panel.
+            "activity" | "agent" | "log" | "seen" | "inspire" | "references" => {
                 self.state.screen = AppScreen::YourVideo;
                 self.state.drawer_open = true;
                 self.state.drawer_idle_rail = false;
@@ -3994,10 +3884,6 @@ impl KinoWorkspaceView {
             }
             "tools" => {
                 self.open_tools();
-                self.sync_ambient_player(cx);
-            }
-            "inspire" | "references" => {
-                self.state.screen = AppScreen::Studio;
                 self.sync_ambient_player(cx);
             }
             "crew" | "agents" => {
@@ -4296,7 +4182,6 @@ impl KinoWorkspaceView {
                 OverlayState::Palette { query } => query,
                 _ => return None,
             },
-            ActiveTextField::StudioSearch => &mut self.state.studio_query,
             ActiveTextField::ToolSearch => &mut self.state.tool_query,
             ActiveTextField::ShareLabel => &mut self.share_label_draft,
             ActiveTextField::ShotNote => &mut self.shot_note_draft,
@@ -4453,18 +4338,6 @@ impl KinoWorkspaceView {
         cx.notify();
     }
 
-    fn on_go_studio_refs(
-        &mut self,
-        _: &GoStudioReferences,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.state.overlay = OverlayState::None;
-        self.state.screen = AppScreen::Studio;
-        self.sync_ambient_player(cx);
-        self.focus_text_field(ActiveTextField::StudioSearch, window, cx);
-    }
-
     fn on_go_settings(&mut self, _: &GoSettings, _: &mut Window, cx: &mut Context<Self>) {
         self.state.overlay = OverlayState::None;
         self.state.screen = AppScreen::Settings(SettingsSection::Appearance);
@@ -4608,7 +4481,7 @@ impl KinoWorkspaceView {
             self.state.voice.inline_confirm_prompt = None;
             cx.notify();
         } else if !matches!(self.state.screen, AppScreen::YourVideo) {
-            // Nothing is open on top: Escape leaves Settings, Studio or the videos screen.
+            // Nothing is open on top: Escape leaves Settings or the videos screen.
             self.state.screen = AppScreen::YourVideo;
             self.sync_ambient_player(cx);
             cx.notify();
@@ -4749,23 +4622,6 @@ impl KinoWorkspaceView {
                     move |event, _window, cx| {
                         entity.update(cx, |view, cx| {
                             view.handle_projects_event(event, cx);
-                            cx.notify();
-                        });
-                    },
-                )
-                .into_any_element()
-            }
-            AppScreen::Studio => {
-                let entity = cx.entity().clone();
-                render_studio_with_focus(
-                    &self.state,
-                    theme,
-                    &self.fonts,
-                    viewport_w,
-                    self.active_field == ActiveTextField::StudioSearch,
-                    move |event, _window, cx| {
-                        entity.update(cx, |view, cx| {
-                            view.handle_studio_event(event, cx);
                             cx.notify();
                         });
                     },
@@ -6440,7 +6296,6 @@ impl Render for KinoWorkspaceView {
             .on_action(cx.listener(Self::on_go_crew_or_agents))
             .on_action(cx.listener(Self::on_go_projects))
             .on_action(cx.listener(Self::on_open_tools))
-            .on_action(cx.listener(Self::on_go_studio_refs))
             .on_action(cx.listener(Self::on_go_settings))
             .on_action(cx.listener(Self::on_check_for_updates))
             .on_action(cx.listener(Self::on_close_overlay))
@@ -6554,19 +6409,6 @@ pub fn rgba_to_render_image(width: u32, height: u32, rgba: &[u8]) -> Option<Arc<
     }
     let buffer = RgbaImage::from_raw(width, height, bgra)?;
     Some(Arc::new(RenderImage::new(smallvec![Frame::new(buffer)])))
-}
-
-fn parse_duration_label_secs(label: &str) -> f64 {
-    let trimmed = label.trim();
-    if let Some((min_s, sec_s)) = trimmed.split_once(':')
-        && let (Ok(m), Ok(s)) = (min_s.trim().parse::<f64>(), sec_s.trim().parse::<f64>())
-    {
-        return (m * 60.0 + s).clamp(1.0, 3600.0);
-    }
-    if let Ok(secs) = trimmed.trim_end_matches('s').trim().parse::<f64>() {
-        return secs.clamp(1.0, 3600.0);
-    }
-    24.0
 }
 
 /// The third-party notices: in the app's `Contents/Resources/licenses`, or, run from the source

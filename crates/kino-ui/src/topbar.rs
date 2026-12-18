@@ -5,7 +5,7 @@
 //! - Center (Your Video only): Floating Liquid Glass pod (`h=44px`) with 4 bespoke geometric
 //!   `34x34` jewel controls (`Pause agent`, `Follow edits`, `Open timeline`, `Show notes`) that
 //!   smoothly morph wider on hover to reveal plain-English labels directly inside the button.
-//! - Right (pixel-locked): `[Studio] [Stage Edition]` on Home or `[Export]` on Your Video +
+//! - Right (pixel-locked): `[Stage Edition]` on Home or `[Export]` on Your Video +
 //!   pixel-locked `[Theme | Settings]` glass pod on every screen.
 
 use std::time::Duration;
@@ -24,9 +24,9 @@ use crate::components::{
 use crate::motion::{key_fade, mix, presence, tween, tween_on};
 use crate::new_video::load_stage_theme_assets_by_id;
 use crate::state::{
-    ActiveRender, AppScreen, AppState, GoProjects, GoSettings, GoStudioReferences, GoYourVideo,
-    OverlayState, StageBackgroundMode, StageMode, StartRender, ToggleDrawer, ToggleFollowAgent,
-    ToggleTheme, ToggleTimeline,
+    ActiveRender, AppScreen, AppState, GoProjects, GoSettings, GoYourVideo, OverlayState,
+    StageBackgroundMode, StageMode, StartRender, ToggleDrawer, ToggleFollowAgent, ToggleTheme,
+    ToggleTimeline,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
 
@@ -146,7 +146,6 @@ pub enum TopbarEvent {
     GoYourVideo,
     /// The kino name in the corner: always the Home screen.
     GoHome,
-    OpenStudio,
     ToggleProjectSwitcher,
     ToggleTimeline,
     ToggleDrawer,
@@ -196,7 +195,6 @@ pub fn render_topbar_with_fullscreen(
             TopbarEvent::GoHome | TopbarEvent::ToggleProjectSwitcher => {
                 window.dispatch_action(Box::new(GoProjects), cx);
             }
-            TopbarEvent::OpenStudio => window.dispatch_action(Box::new(GoStudioReferences), cx),
             TopbarEvent::ToggleTimeline => window.dispatch_action(Box::new(ToggleTimeline), cx),
             TopbarEvent::ToggleDrawer
             | TopbarEvent::OpenCrewActivity
@@ -298,7 +296,7 @@ where
     };
 
     let right = if is_home {
-        render_home_right_pods(state, theme, compact, narrow, gap, palette, on_event)
+        render_home_right_pods(state, theme, narrow, gap, palette, on_event)
     } else if is_secondary {
         render_secondary_right_pods(state, theme, fonts, tight, narrow, gap, palette, on_event)
     } else {
@@ -367,7 +365,6 @@ where
         }
         AppScreen::YourVideo => state.project.title.clone(),
         AppScreen::Projects => "Videos".to_string(),
-        AppScreen::Studio => "Studio".to_string(),
         AppScreen::Settings(_) => "Settings".to_string(),
     };
 
@@ -737,12 +734,10 @@ where
     )
 }
 
-/// Right pods on Unified Home: `[Studio] [Stage Edition] [Theme | Settings]`.
-/// Keeps `Studio` reachable at every breakpoint (including `<920px` and `640px`).
+/// Right pods on Unified Home: `[Stage Edition] [Theme | Settings]`.
 fn render_home_right_pods<F>(
     state: &AppState,
     theme: &KinoTheme,
-    compact: bool,
     narrow: bool,
     gap: f32,
     palette: PodPalette,
@@ -758,23 +753,6 @@ where
         .items_center()
         .gap(px(gap))
         .flex_shrink_0();
-
-    let on_studio = on_event.clone();
-    right = right.child(
-        palette
-            .pod(theme, "pod-studio")
-            .id("topbar-studio")
-            .px(px(if compact { 11.0 } else { 14.0 }))
-            .justify_center()
-            .text_color(palette.fg0)
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .child(palette.wash(999.0))
-            .on_click(move |_, window, cx| on_studio(TopbarEvent::OpenStudio, window, cx))
-            .child("Studio"),
-    );
 
     if state.settings.stage_mode != StageBackgroundMode::Plain {
         let assets = load_stage_theme_assets_by_id(&state.settings.stage_theme_id);
@@ -821,7 +799,7 @@ where
     ))
 }
 
-/// Right pods on Secondary screens (`Studio`, `Settings`, `Projects`):
+/// Right pods on Secondary screens (`Settings`, `Projects`):
 /// Keeps `[Theme | Settings]` pixel-locked on the far right, ALWAYS keeps `"Back to stage"`
 /// reachable (even while an export is running), and shows active render progress alongside it.
 #[allow(clippy::too_many_arguments)]

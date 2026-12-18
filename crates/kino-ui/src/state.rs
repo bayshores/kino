@@ -28,7 +28,6 @@ actions!(
         GoYourVideo,
         GoProjects,
         OpenTools,
-        GoStudioReferences,
         GoSettings,
         CheckForUpdates,
         AboutKino,
@@ -49,7 +48,7 @@ actions!(
     ]
 );
 
-/// Top-level screen in the consolidated 1 + 1 + 3 architecture.
+/// Top-level screen in the consolidated 1 + 1 + 2 architecture.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AppScreen {
     /// Primary Morphing Stage ("Your video").
@@ -57,9 +56,7 @@ pub enum AppScreen {
     YourVideo,
     /// Secondary Screen 1: Projects grid (Active / Trash).
     Projects,
-    /// Secondary Screen 2: Studio (saved references, music and sounds).
-    Studio,
-    /// Secondary Screen 3: Settings (6 left-nav sections).
+    /// Secondary Screen 2: Settings (6 left-nav sections).
     Settings(SettingsSection),
 }
 
@@ -1052,16 +1049,6 @@ pub struct StoryboardShot {
     pub selected: bool,
 }
 
-/// Saved reference or sound item on the `Studio` screen.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StudioReferenceItem {
-    pub id: String,
-    pub title: String,
-    pub kind_label: String,
-    pub duration_label: String,
-    pub note: String,
-}
-
 /// Share capability link shown in the anchored Share popover.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShareLinkItem {
@@ -1367,11 +1354,9 @@ pub struct AppState {
     pub projects_filter: ProjectsFilter,
     pub projects_query: String,
     pub selected_project_index: usize,
-    pub studio_query: String,
     /// Words the Activity log is narrowed to (`/` puts the caret in it); empty shows every turn.
     #[serde(default)]
     pub activity_filter: String,
-    pub studio_references: Vec<StudioReferenceItem>,
     /// Tools added to the note being written, in the order they were added (ids from
     /// `tool_browser::STUDIO_TOOLS`).
     #[serde(default)]
@@ -1550,9 +1535,7 @@ impl AppState {
             projects_filter: ProjectsFilter::Mine,
             projects_query: String::new(),
             selected_project_index: 0,
-            studio_query: String::new(),
             activity_filter: String::new(),
-            studio_references: Vec::new(),
             chat_tools: Vec::new(),
             tools_open: false,
             tool_query: String::new(),
@@ -1898,22 +1881,6 @@ impl AppState {
                 aspect_label: "9:16 Vertical".to_string(),
                 trashed: false,
                 folder: None,
-            },
-        ];
-        state.studio_references = vec![
-            StudioReferenceItem {
-                id: "ref-1".to_string(),
-                title: "Build Up 120 BPM".to_string(),
-                kind_label: "Audio".to_string(),
-                duration_label: "0:28".to_string(),
-                note: "Clean snare drop at 0:14 for the reveal.".to_string(),
-            },
-            StudioReferenceItem {
-                id: "ref-2".to_string(),
-                title: "Monochrome title timing".to_string(),
-                kind_label: "Motion reference".to_string(),
-                duration_label: "0:12".to_string(),
-                note: "Fast ease-out with zero bounce.".to_string(),
             },
         ];
         state

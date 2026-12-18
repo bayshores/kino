@@ -51,9 +51,8 @@ use crate::state::{
     NeedsItem, NewVideoPopover, NoteRow, NoteStatus, NotesView, OverlayState, PinnedStageNote,
     ProjectMeta, ProjectsFilter, QualityCheck, REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark,
     RenderRecord, SavedRefView, SceneSummary, SettingsState, ShareLinkItem, StageBackgroundMode,
-    StageMode, StageMotionMode, StopCheckpoint, StoppedEdit, StoryboardShot, StudioReferenceItem,
-    StudyingView, TimelineLayer, ToolCallItem, ViewerComment, VoiceState, WorkStep,
-    format_short_time,
+    StageMode, StageMotionMode, StopCheckpoint, StoppedEdit, StoryboardShot, StudyingView,
+    TimelineLayer, ToolCallItem, ViewerComment, VoiceState, WorkStep, format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
 
@@ -301,7 +300,6 @@ pub struct WorkspaceSyncPayload {
     pub reactions: Vec<ReactionMark>,
     pub viewer_comments: Vec<ViewerComment>,
     pub media: Vec<MediaItem>,
-    pub studio_references: Vec<StudioReferenceItem>,
     pub studying: StudyingView,
     pub renders: Vec<RenderRecord>,
     pub storyboard: Vec<StoryboardShot>,
@@ -381,7 +379,6 @@ impl WorkspaceSyncPayload {
         state.settings.selected_agent_app = self.selected_agent_app.clone();
         state.settings.export_encoder = self.export_encoder.clone();
         state.settings.export_preset = self.export_preset.clone();
-        state.studio_references = self.studio_references.clone();
         state.studying = self.studying.clone();
         if let Some(url) = &self.last_created_share_url {
             state.share_last_created_url = Some(url.clone());
@@ -570,11 +567,6 @@ pub enum LiveEvent {
     AgentModels(BTreeMap<String, Vec<(String, String)>>),
     /// The downloaded update installs as soon as this app has quit: quit now.
     QuitForUpdate,
-    /// A reference's real waveform, tempo and beats were measured (`None`: no sound in it).
-    ReferenceHeard {
-        media_id: String,
-        heard: Option<kino_agent::look::HeardMedia>,
-    },
     /// The waveform peaks of a sound clip's file (`None`: outside the library, or no sound).
     SoundPeaks {
         src: String,
@@ -991,22 +983,6 @@ impl LiveDesktopBridge {
         });
     }
 
-    /// Measures a reference's waveform, tempo and beats beside the command queue; the answer
-    /// is `LiveEvent::ReferenceHeard`.
-    pub fn hear_reference(&self, media_id: String) {
-        let service = Arc::clone(&self.service);
-        let queue = Arc::clone(&self.event_rx);
-        let notify = self.notify_tx.clone();
-        self.rt.spawn(async move {
-            let heard = kino_agent::look::hear_media(&service, &media_id).await;
-            push_event(
-                &queue,
-                &notify,
-                LiveEvent::ReferenceHeard { media_id, heard },
-            );
-        });
-    }
-
     /// Brings files into the open video's media, beside the command queue: a long clip that has
     /// to be converted never holds up a click. `use_now` then asks the agent to use them.
     pub fn import_files(&self, paths: Vec<PathBuf>, use_now: bool) {
@@ -1187,9 +1163,7 @@ pub fn build_clean_empty_state(
         projects_filter: ProjectsFilter::Mine,
         projects_query: String::new(),
         selected_project_index: 0,
-        studio_query: String::new(),
         activity_filter: String::new(),
-        studio_references: Vec::new(),
         studying: StudyingView::default(),
         chat_tools: Vec::new(),
         tools_open: false,
@@ -3618,7 +3592,6 @@ async fn build_workspace_snapshot_inner(
     let mut reactions = Vec::new();
     let mut viewer_comments = Vec::new();
     let mut media = Vec::new();
-    let mut studio_references = Vec::new();
     let mut studying = StudyingView::default();
     let mut renders = Vec::new();
     let mut storyboard = Vec::new();
@@ -3664,7 +3637,6 @@ async fn build_workspace_snapshot_inner(
         viewer_comments = project_viewer_comments(&agent_state);
         stage_notes = project_stage_notes(&agent_state, meta.width, meta.height);
         reactions = project_reaction_marks(&agent_state);
-        studio_references = project_studio_references(service, &pid);
         studying = studying_view(data_dir, &agent_state);
 
         let thread = service
@@ -3924,7 +3896,6 @@ async fn build_workspace_snapshot_inner(
         reactions,
         viewer_comments,
         media,
-        studio_references,
         studying,
         renders,
         storyboard,
@@ -5145,40 +5116,6 @@ fn studying_view(data_dir: &Path, agent_state: &AgentState) -> StudyingView {
         })
         .collect();
     StudyingView { found, saved }
-}
-
-fn project_studio_references(service: &AgentService, project_id: &str) -> Vec<StudioReferenceItem> {
-    let Ok(records) = service.media().read_all_records() else {
-        return Vec::new();
-    };
-    records
-        .into_iter()
-        .filter(|rec| {
-            kino_store::media_allowed_in(rec, project_id)
-                && rec
-                    .extra
-                    .get("role")
-                    .and_then(Value::as_str)
-                    .is_some_and(|r| r == "reference")
-        })
-        .map(|rec| StudioReferenceItem {
-            id: rec.id.clone(),
-            title: rec.name.clone().unwrap_or(rec.id),
-            kind_label: rec.mime.unwrap_or_else(|| "Reference".to_string()),
-            note: rec
-                .extra
-                .get("note")
-                .and_then(Value::as_str)
-                .unwrap_or("Attached reference clip")
-                .to_string(),
-            duration_label: rec
-                .extra
-                .get("duration")
-                .and_then(Value::as_f64)
-                .map(format_short_time)
-                .unwrap_or_default(),
-        })
-        .collect()
 }
 
 fn scan_installed_stage_packs(data_dir: &Path) -> Vec<InstalledStagePack> {
@@ -6885,7 +6822,6 @@ mod tests {
             reactions: state.reactions.clone(),
             viewer_comments: state.viewer_comments.clone(),
             media: state.media.clone(),
-            studio_references: state.studio_references.clone(),
             studying: state.studying.clone(),
             renders: state.renders.clone(),
             storyboard: fresh_shots,

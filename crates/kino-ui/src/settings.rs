@@ -115,7 +115,6 @@ pub enum SettingsEvent {
         delta: i32,
     },
     // Screens
-    OpenReferences,
     OpenProjects,
     OpenAgentsActivity,
     OpenShortcuts,
@@ -2746,7 +2745,6 @@ fn render_screens_section<F>(theme: &KinoTheme, fonts: &BundledFonts, on_event: 
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let on_ref = on_event.clone();
     let on_proj = on_event.clone();
     let on_agents = on_event;
 
@@ -2758,15 +2756,6 @@ where
         .child(section_heading("Screens", theme, fonts))
         .child(
             card_panel(theme, false)
-                .child(setting_row(
-                    "References",
-                    Some("Browse saved reference clips, soundtracks, and sound effects.".into()),
-                    action_pill_button("screens-open-refs", "Open References", false, theme)
-                        .on_click(move |_, window, cx| {
-                            on_ref(SettingsEvent::OpenReferences, window, cx);
-                        }),
-                    theme,
-                ))
                 .child(setting_row(
                     "Projects",
                     Some("Switch, search, duplicate, or restore projects.".into()),
