@@ -98,6 +98,7 @@ pub fn subject_ink(layer: &Layer, around: &Surroundings) -> Result<Ink, BlocksEr
             outline_ink(layer, state, around.frame)
         }
         LayerType::Image => picture_ink(state, around),
+        LayerType::Video if (around.alpha)(&state.src).is_some() => picture_ink(state, around),
         LayerType::Group => group_ink(layer, state, around),
         _ => {
             let measured = layer.layer_type == LayerType::Video;
@@ -309,4 +310,64 @@ fn group_ink(layer: &Layer, state: Layer, around: &Surroundings) -> Result<Ink, 
         measured,
         inside: Box::new(move |x, y| parts.iter().any(|part| part.inside(x, y))),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_cutout_uses_alpha_grid_when_provided_and_falls_back_otherwise() {
+        let mut layer = kino_schema::create_layer_with_id(LayerType::Video, "cutout-v");
+        layer.src = "/api/media/cutout-v.webm".to_string();
+        layer.width = 600.0;
+        layer.height = 400.0;
+        let fonts = FontRegistry::with_bundled();
+        let frame = Frame {
+            width: 1920.0,
+            height: 1080.0,
+        };
+        // Solid only in the bottom-right quadrant of an 8x8 grid.
+        let mut solid = vec![false; 64];
+        for row in 4..8 {
+            for col in 4..8 {
+                solid[row * 8 + col] = true;
+            }
+        }
+        let grid = AlphaGrid {
+            columns: 8,
+            rows: 8,
+            solid,
+        };
+        let with_grid = subject_ink(
+            &layer,
+            &Surroundings {
+                layers: std::slice::from_ref(&layer),
+                time: 0.0,
+                fonts: &fonts,
+                frame,
+                alpha: &|src| (src == layer.src).then_some(&grid),
+            },
+        )
+        .expect("with grid");
+        let best = with_grid.best.expect("best point in opaque quadrant");
+        assert!(best.x > 300.0 && best.y > 200.0, "got {best:?}");
+        assert!(!with_grid.inside(50.0, 50.0));
+        assert!(with_grid.inside(450.0, 300.0));
+
+        // Without an alpha grid, falls back to the full box centered at (300, 200).
+        let fallback = subject_ink(
+            &layer,
+            &Surroundings {
+                layers: std::slice::from_ref(&layer),
+                time: 0.0,
+                fonts: &fonts,
+                frame,
+                alpha: &|_| None,
+            },
+        )
+        .expect("without grid");
+        let center = fallback.best.expect("center point");
+        assert!((center.x - 300.0).abs() < 1e-6 && (center.y - 200.0).abs() < 1e-6);
+    }
 }
