@@ -12,18 +12,20 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui::{
     AnyElement, Div, ElementId, FontWeight, Hsla, Image, ImageFormat, MouseButton, ObjectFit,
-    RenderImage, SharedString, Stateful, SvgRenderer, div, img, linear_color_stop, linear_gradient,
-    prelude::*, px,
+    PathBuilder, RenderImage, SharedString, Stateful, SvgRenderer, div, img, linear_color_stop,
+    linear_gradient, point, prelude::*, px,
 };
 use kino_schema::strip_banned_cta_glyphs;
 use serde::Deserialize;
 
 use crate::components::{
     CrystalTone, OpticalMaterial, agent_app_mark, aspect_icon_mark, chevron_down_mark,
-    chevron_up_mark, optical_surface_backdrop, start_diamond_mark_turned,
+    chevron_up_mark, optical_surface_backdrop,
 };
 use crate::input::render_editable_multiline;
-use crate::motion::{MotionSpec, entrance, mix, presence, text_swap, tween, tween_on, wipe};
+use crate::motion::{
+    MotionSpec, entrance, mix, pointer_canvas, presence, text_swap, tween, tween_on, wipe,
+};
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
     AppState, NewVideoPopover, StageBackgroundMode, StageMotionMode, stage_theme_by_id,
@@ -75,11 +77,15 @@ pub fn starter_prompt_text(label: &str) -> &'static str {
 const MAX_CACHED_STAGE_THEMES: usize = 24;
 /// Height of every chip inside the prompt card.
 const DOCK_CTRL_H: f32 = 32.0;
-/// Prompt card and Start button sizes at full width.
-const CARD_MAX_W: f32 = 668.0;
+/// Prompt card size at full width.
+const CARD_MAX_W: f32 = 760.0;
 const CARD_H: f32 = 126.0;
-const START_W: f32 = 146.0;
-const COMPOSER_GAP: f32 = 14.0;
+/// The Start button in the card's control row: with its word, and the arrow alone.
+const START_W: f32 = 84.0;
+const START_ICON_W: f32 = DOCK_CTRL_H;
+const START_PAD_L: f32 = 13.0;
+const START_PAD_R: f32 = 11.0;
+const START_ARROW: f32 = 14.0;
 
 /// Adaptive ink & pill palette for Home floating surfaces:
 /// Over dark Blender stage footage (`over_stage = true`), surfaces stay smoked translucent
@@ -487,24 +493,14 @@ pub fn render_new_video_with_motion(
     let vault_h = if small_h { 48.0 } else { 60.0 };
     let vault_bottom = if small_h { 16.0 } else { 34.0 };
 
-    // Prompt card and Start button sit side by side when there is room, stacked otherwise.
-    let side_by_side = avail_w >= 600.0;
-    let card_w = if side_by_side {
-        (avail_w - START_W - COMPOSER_GAP).min(CARD_MAX_W)
-    } else {
-        avail_w.min(CARD_MAX_W)
-    };
+    let card_w = avail_w.min(CARD_MAX_W);
     let card_h = CARD_H
         + if state.new_video_attachments.is_empty() {
             0.0
         } else {
             36.0
         };
-    let composer_h = if side_by_side {
-        card_h
-    } else {
-        card_h + 12.0 + 54.0
-    };
+    let composer_h = card_h;
     let chips_h = if avail_w < 660.0 { 76.0 } else { 34.0 };
     let chips_gap = if small_h { 16.0 } else { 30.0 };
 
@@ -618,34 +614,13 @@ pub fn render_new_video_with_motion(
         on_focus_prompt,
         on_event,
     );
-    let composer = if side_by_side {
-        // The Start button keeps the card's height while it eases.
-        let start = start_video_button(
-            state, START_W, card_h, false, palette, theme, fonts, on_event,
-        );
-        div()
-            .flex()
-            .flex_row()
-            .gap(px(COMPOSER_GAP))
-            .child(card)
-            .child(tween("nv-submit-h", card_h, move |h| start.h(px(h))))
-    } else {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(card)
-            .child(start_video_button(
-                state, card_w, 54.0, true, palette, theme, fonts, on_event,
-            ))
-    };
-    group = group.child(composer);
+    group = group.child(card);
 
     if show_chips {
         group = group.child(
             render_starters_rail(state, palette, theme, fonts, on_event)
                 .mt(px(chips_gap))
-                .max_w(px(avail_w.min(CARD_MAX_W + COMPOSER_GAP + START_W + 80.0))),
+                .max_w(px(avail_w.min(CARD_MAX_W + 80.0))),
         );
     }
     root = root.child(group);
@@ -723,13 +698,7 @@ pub fn render_new_video_with_motion(
 
     // Format, frame rate and agent pickers drop from the prompt card's control row, under the
     // control that opened them. On a window too short for that they open above the card.
-    let row_w = card_w
-        + if side_by_side {
-            COMPOSER_GAP + START_W
-        } else {
-            0.0
-        };
-    let card_left = ((width - row_w) * 0.5).max(pad_x);
+    let card_left = ((width - card_w) * 0.5).max(pad_x);
     let menu_top = composer_top + card_h + 8.0;
     let place = if menu_top + 190.0 <= height {
         PopoverPlace::Below(menu_top)
@@ -1461,105 +1430,114 @@ fn render_prompt_card(
             .justify_between()
             .gap(px(8.0))
             .child(chips)
-            .child(agent_pill(state, popover_t, palette, theme, on_event)),
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(agent_pill(state, popover_t, palette, theme, on_event))
+                    .child(start_video_button(
+                        state,
+                        card_w < 440.0,
+                        palette,
+                        theme,
+                        fonts,
+                        on_event,
+                    )),
+            ),
     );
     tween("nv-card-h", card_h, move |h| card.h(px(h)))
 }
 
-/// The Start button beside the prompt card. It does nothing until there is a prompt or footage.
-#[allow(clippy::too_many_arguments)]
+/// The Start button at the end of the prompt card's control row: "Start" and an arrow, or the
+/// arrow alone on a narrow card. It does nothing until there is a prompt or footage. When it
+/// can start, the filled look wipes in from the left; the arrow leans forward on hover and
+/// further on press.
 fn start_video_button(
     state: &AppState,
-    w: f32,
-    h: f32,
-    in_row: bool,
+    compact: bool,
     palette: DockPalette,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
 ) -> Stateful<Div> {
     let cb = on_event.cloned();
-    let enabled =
-        !state.new_video_prompt.trim().is_empty() || !state.new_video_attachments.is_empty();
+    let enabled = start_ready(state);
     let matte = crate::theme::matte_look();
-    let radius = match (matte, in_row) {
-        (true, _) => 12.0,
-        (false, true) => 999.0,
-        (false, false) => 26.0,
-    };
+    let radius = if matte { 7.0 } else { 999.0 };
+    let w = if compact { START_ICON_W } else { START_W };
     let theme = *theme;
 
-    // One look of the button: `ready` is the filled block, the other the quiet one. The button
-    // travels between them with a wipe, and the diamond makes a quarter turn on the way.
-    let look = move |ready: bool, amount: f32| {
-        // Matte look: a flat block in the surface's ink color (light over the photo or a dark
-        // window, dark on a light window). Not ready yet: a faint block with quiet ink.
-        let on_ink = if palette.dark_surface {
-            hex(0x0c0c0d)
-        } else {
-            hex(0xffffff)
-        };
+    // One look of the button: `ready` is the filled one, the other the quiet one.
+    let look = move |ready: bool| {
         let ink = match (matte, ready) {
-            (true, true) => on_ink,
-            (true, false) => palette.ink_muted,
-            _ => hex(0xffffff),
+            (_, false) => palette.ink_muted,
+            (true, true) if palette.dark_surface => hex(0x0c0c0d),
+            (true, true) => hex(0xffffff),
+            (false, true) => hex(0xffffff),
         };
         let mut layer = div()
             .absolute()
             .inset_0()
             .rounded(px(radius))
             .flex()
+            .flex_row()
             .items_center()
-            .justify_center()
             .text_color(ink);
-        layer = if matte && ready {
-            layer.bg(palette.ink)
-        } else if matte {
-            // Not ready: the prompt card's own solid surface, so the photo never shows through
-            // the label.
-            layer.child(optical_surface_backdrop(
-                OpticalMaterial::LiquidGlass {
-                    sheet: true,
-                    over_stage: palette.over_stage,
-                },
+        layer = match (ready, matte) {
+            (false, _) => layer
+                .bg(palette.pill_bg)
+                .border_1()
+                .border_color(palette.pill_border),
+            (true, true) => layer.bg(palette.ink),
+            (true, false) => layer.child(optical_surface_backdrop(
+                OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
                 radius,
                 &theme,
-            ))
-        } else {
-            layer
-                .child(optical_surface_backdrop(
-                    OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
-                    radius,
-                    &theme,
-                ))
-                .when(!ready, |layer| layer.opacity(0.62))
+            )),
         };
-        layer = if in_row {
-            layer
-                .flex_row()
-                .gap(px(10.0))
-                .child(start_diamond_mark_turned(14.0, ink, amount))
+        if !compact {
+            layer = layer.pl(px(START_PAD_L)).child("Start");
+        }
+        let arrow_id = if ready {
+            "nv-start-arrow-lit"
         } else {
-            layer
-                .flex_col()
-                .gap(px(12.0))
-                .child(start_diamond_mark_turned(22.0, ink, amount))
+            "nv-start-arrow"
         };
-        layer.child("Start video")
+        layer.child(pointer_canvas(
+            arrow_id,
+            move |bounds, hover, press, window| {
+                let lean = if enabled {
+                    2.5 * hover + 2.0 * press
+                } else {
+                    0.0
+                };
+                let right = f32::from(bounds.origin.x + bounds.size.width);
+                let x = if compact {
+                    f32::from(bounds.origin.x) + (f32::from(bounds.size.width) - START_ARROW) * 0.5
+                } else {
+                    right - START_PAD_R - START_ARROW
+                };
+                let y = f32::from(bounds.origin.y + bounds.size.height * 0.5);
+                paint_start_arrow(window, x, y, lean, ink);
+            },
+        ))
     };
 
     let mut btn = div()
         .id("nv-submit")
         .relative()
+        .flex_none()
         .w(px(w))
-        .h(px(h))
+        .h(px(DOCK_CTRL_H))
         .rounded(px(radius))
-        .font_family(fonts.display.clone())
-        .text_size(px(15.0))
-        .font_weight(FontWeight::BOLD)
+        .font_family(fonts.ui_sans.clone())
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
         .whitespace_nowrap()
-        .child(wipe("nv-submit-arm", enabled, move |amount| {
-            (look(false, amount), look(true, amount))
+        .child(wipe("nv-submit-arm", enabled, move |_| {
+            (look(false), look(true))
         }));
     if enabled {
         btn = btn
@@ -1572,6 +1550,31 @@ fn start_video_button(
             handler(StageEvent::SubmitNewVideo);
         }
     })
+}
+
+/// A right arrow `START_ARROW` wide, its left end at `x` and its middle at `y`. `lean` moves the
+/// head forward and the tail a little less, so the arrow stretches as it goes.
+fn paint_start_arrow(window: &mut gpui::Window, x: f32, y: f32, lean: f32, color: Hsla) {
+    let tip = x + START_ARROW - 0.8 + lean;
+    let tail = x + 0.8 + lean * 0.4;
+    let mut shaft = PathBuilder::stroke(px(1.6));
+    shaft.move_to(point(px(tail), px(y)));
+    shaft.line_to(point(px(tip), px(y)));
+    if let Ok(path) = shaft.build() {
+        window.paint_path(path, color);
+    }
+    let mut head = PathBuilder::stroke(px(1.6));
+    head.move_to(point(px(tip - 4.6), px(y - 4.6)));
+    head.line_to(point(px(tip), px(y)));
+    head.line_to(point(px(tip - 4.6), px(y + 4.6)));
+    if let Ok(path) = head.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// A new video can start once there is a prompt or footage.
+fn start_ready(state: &AppState) -> bool {
+    !state.new_video_prompt.trim().is_empty() || !state.new_video_attachments.is_empty()
 }
 
 fn attachments_row(
@@ -2090,5 +2093,16 @@ mod tests {
                 "{starter}"
             );
         }
+    }
+
+    #[test]
+    fn start_needs_a_prompt_or_footage() {
+        let mut state = AppState {
+            new_video_prompt: "   ".into(),
+            ..AppState::default()
+        };
+        assert!(!start_ready(&state));
+        state.new_video_prompt = "a teaser".into();
+        assert!(start_ready(&state));
     }
 }

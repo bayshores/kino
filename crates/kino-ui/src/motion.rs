@@ -822,59 +822,7 @@ impl Element for HoverWash {
         cx: &mut App,
     ) {
         let Some(id) = id else { return };
-        let state = window.with_element_state(id, |state: Option<Rc<WashState>>, _| {
-            let state = state.unwrap_or_default();
-            (state.clone(), state)
-        });
-
-        let key = (
-            f32::from(bounds.origin.x).round() as i32,
-            f32::from(bounds.origin.y).round() as i32,
-        );
-        let mut cell = state.borrow().get(&key).copied().unwrap_or_default();
-
-        let hovered = hitbox.is_hovered(window);
-        if !hovered {
-            cell.down = false;
-        }
-        let pressed = hovered && cell.down;
-        let now = Instant::now();
-        let reduce_motion = motion_reduced(cx);
-
-        let glide =
-            |slot: &mut Option<AnimatedFloat>, on: bool, enter: Duration, exit: Duration| {
-                let mut anim = slot.unwrap_or_else(|| AnimatedFloat::settled(0.0, enter));
-                let (target, duration) = if on { (1.0, enter) } else { (0.0, exit) };
-                anim.animate_to_with_duration(target, duration, now, reduce_motion);
-                let (value, running) = anim.value_at(now, reduce_motion);
-                if !running {
-                    anim.snap(target);
-                }
-                *slot = Some(anim);
-                (value, running)
-            };
-        let (hover_t, hover_running) = glide(
-            &mut cell.hover,
-            hovered,
-            MotionSpec::HOVER_IN,
-            MotionSpec::HOVER_OUT,
-        );
-        let (press_t, press_running) = glide(
-            &mut cell.press,
-            pressed,
-            MotionSpec::PRESS_IN,
-            MotionSpec::PRESS_OUT,
-        );
-        if hover_running || press_running {
-            window.request_animation_frame();
-        }
-        {
-            let mut cells = state.borrow_mut();
-            if cells.len() >= WASH_CELLS_MAX && !cells.contains_key(&key) {
-                cells.clear();
-            }
-            cells.insert(key, cell);
-        }
+        let (hover_t, press_t) = track_pointer(id, bounds, hitbox, window, cx);
 
         let wash_h = f32::from(bounds.size.height);
         let wash_r = self.radius.min(wash_h * 0.5);
@@ -934,40 +882,177 @@ impl Element for HoverWash {
         if self.pointer {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         }
+    }
+}
 
-        let view = window.current_view();
-        window.on_mouse_event({
-            let hitbox = hitbox.clone();
-            move |_: &MouseMoveEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture && hitbox.is_hovered(window) != hovered {
-                    cx.notify(view);
-                }
+/// Hover and press progress (0 to 1) of the control under `hitbox`, eased with the pointer
+/// timings, kept between frames under `id`. It asks for a frame only while either moves and
+/// redraws the view when the pointer enters, leaves, presses or lets go.
+fn track_pointer(
+    id: &GlobalElementId,
+    bounds: Bounds<Pixels>,
+    hitbox: &Hitbox,
+    window: &mut Window,
+    cx: &mut App,
+) -> (f32, f32) {
+    let state = window.with_element_state(id, |state: Option<Rc<WashState>>, _| {
+        let state = state.unwrap_or_default();
+        (state.clone(), state)
+    });
+
+    let key = (
+        f32::from(bounds.origin.x).round() as i32,
+        f32::from(bounds.origin.y).round() as i32,
+    );
+    let mut cell = state.borrow().get(&key).copied().unwrap_or_default();
+
+    let hovered = hitbox.is_hovered(window);
+    if !hovered {
+        cell.down = false;
+    }
+    let pressed = hovered && cell.down;
+    let now = Instant::now();
+    let reduce_motion = motion_reduced(cx);
+
+    let glide = |slot: &mut Option<AnimatedFloat>, on: bool, enter: Duration, exit: Duration| {
+        let mut anim = slot.unwrap_or_else(|| AnimatedFloat::settled(0.0, enter));
+        let (target, duration) = if on { (1.0, enter) } else { (0.0, exit) };
+        anim.animate_to_with_duration(target, duration, now, reduce_motion);
+        let (value, running) = anim.value_at(now, reduce_motion);
+        if !running {
+            anim.snap(target);
+        }
+        *slot = Some(anim);
+        (value, running)
+    };
+    let (hover_t, hover_running) = glide(
+        &mut cell.hover,
+        hovered,
+        MotionSpec::HOVER_IN,
+        MotionSpec::HOVER_OUT,
+    );
+    let (press_t, press_running) = glide(
+        &mut cell.press,
+        pressed,
+        MotionSpec::PRESS_IN,
+        MotionSpec::PRESS_OUT,
+    );
+    if hover_running || press_running {
+        window.request_animation_frame();
+    }
+    {
+        let mut cells = state.borrow_mut();
+        if cells.len() >= WASH_CELLS_MAX && !cells.contains_key(&key) {
+            cells.clear();
+        }
+        cells.insert(key, cell);
+    }
+    let view = window.current_view();
+    window.on_mouse_event({
+        let hitbox = hitbox.clone();
+        move |_: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && hitbox.is_hovered(window) != hovered {
+                cx.notify(view);
             }
-        });
-        window.on_mouse_event({
-            let hitbox = hitbox.clone();
-            let state = state.clone();
-            move |event: &MouseDownEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble
-                    && event.button == MouseButton::Left
-                    && hitbox.is_hovered(window)
-                {
-                    state.borrow_mut().entry(key).or_default().down = true;
-                    cx.notify(view);
-                }
+        }
+    });
+    window.on_mouse_event({
+        let hitbox = hitbox.clone();
+        let state = state.clone();
+        move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble
+                && event.button == MouseButton::Left
+                && hitbox.is_hovered(window)
+            {
+                state.borrow_mut().entry(key).or_default().down = true;
+                cx.notify(view);
             }
-        });
-        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-            if phase == DispatchPhase::Capture {
-                let mut cells = state.borrow_mut();
-                if let Some(cell) = cells.get_mut(&key)
-                    && cell.down
-                {
-                    cell.down = false;
-                    cx.notify(view);
-                }
+        }
+    });
+    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+        if phase == DispatchPhase::Capture {
+            let mut cells = state.borrow_mut();
+            if let Some(cell) = cells.get_mut(&key)
+                && cell.down
+            {
+                cell.down = false;
+                cx.notify(view);
             }
-        });
+        }
+    });
+    (hover_t, press_t)
+}
+
+/// A drawing that follows the pointer: `draw` gets the eased hover and press progress
+/// (0 to 1) of the area it fills, for a mark that leans in on hover and on press. It fills its
+/// parent, so add it as a child of the clickable element. It keeps the cursor as it is, asks
+/// for frames only while it moves, and snaps under Reduce Motion.
+pub struct PointerCanvas {
+    id: ElementId,
+    draw: PointerDraw,
+}
+
+/// Draws a `PointerCanvas`: the area to draw in, hover and press progress, and the window.
+type PointerDraw = Box<dyn Fn(Bounds<Pixels>, f32, f32, &mut Window)>;
+
+/// Builds a drawing that eases with the pointer over its parent.
+pub fn pointer_canvas(
+    id: impl Into<ElementId>,
+    draw: impl Fn(Bounds<Pixels>, f32, f32, &mut Window) + 'static,
+) -> PointerCanvas {
+    PointerCanvas {
+        id: id.into(),
+        draw: Box::new(draw),
+    }
+}
+
+impl Element for PointerCanvas {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (window.request_layout(fill_parent_style(), [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        hitbox: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(id) = id else { return };
+        let (hover_t, press_t) = track_pointer(id, bounds, hitbox, window, cx);
+        (self.draw)(bounds, hover_t, press_t, window);
     }
 }
 
