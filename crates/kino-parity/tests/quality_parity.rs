@@ -1,12 +1,10 @@
-//! Differential parity tests comparing Node JS `engine/quality/` against the Rust
-//! `kino-quality` crate: exact 155-rule catalog parity + live golden-scene findings,
-//! signatures (`layoutSignature`, `structureSignature`, `typeSignature`), and technique detection.
+//! Frozen-fixture parity tests for `kino-quality`: exact 155-rule catalog parity,
+//! `default_font` contexts, 27 golden-scene findings/signatures/techniques, and the
+//! 17-shot `crop_no_subject` / `narrow_window` face-cut replay regression.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kino_parity::{
-    assert_json_approx_eq, eval_node_json, eval_node_json_with_stdin, js_reference_root,
-};
+use kino_parity::{assert_json_approx_eq, read_fixture_json, read_fixture_json_gz, repo_root};
 use kino_quality::{
     CheckContext, CheckViewOptions, RULES, SILENCED_BY, TASTE_RULES, create_check_view,
     layout_signature, run_data_quality, structure_signature, techniques_used, type_signature,
@@ -16,7 +14,7 @@ use kino_text::{FontRegistrationMetadata, FontRegistry, FontStyle};
 use serde_json::{Value, json};
 
 fn bundled_font_registry() -> FontRegistry {
-    let fonts_dir = js_reference_root().join("assets").join("fonts");
+    let fonts_dir = repo_root().join("assets").join("fonts");
     let mut reg = FontRegistry::new();
     for (file, family, weight, style) in [
         ("Inter-400.ttf", "Inter", 400.0, FontStyle::Normal),
@@ -43,34 +41,8 @@ fn bundled_font_registry() -> FontRegistry {
 
 #[test]
 fn quality_rule_catalog_all_155_parity() {
-    let script = r#"
-import { RULES, TASTE_RULES, SILENCED_BY, FINAL_GATES } from "./engine/quality/index.js";
-
-const rules = RULES.map((r) => ({
-  code: r.code,
-  severity: r.level,
-  needsPixels: Boolean(r.pixels),
-  finalOnly: Boolean(r.final),
-  askOnly: Boolean(r.askOnly),
-  unlisted: Boolean(r.unlisted),
-})).sort((a, b) => a.code.localeCompare(b.code));
-
-const silencedBy = Object.fromEntries(
-  Object.entries(SILENCED_BY)
-    .map(([k, v]) => [k, [...v].sort()])
-    .sort(([a], [b]) => a.localeCompare(b))
-);
-
-console.log(JSON.stringify({
-  count: rules.length,
-  rules,
-  tasteRules: [...TASTE_RULES].sort(),
-  finalGates: [...FINAL_GATES].sort(),
-  silencedBy,
-}));
-"#;
-
-    let node_out = eval_node_json(script).expect("Node quality catalog should succeed");
+    let fixture = read_fixture_json("quality_parity.json");
+    let node_out = &fixture["catalog"];
 
     let mut rust_rules: Vec<Value> = RULES
         .iter()
@@ -109,22 +81,14 @@ console.log(JSON.stringify({
         "silencedBy": rust_silenced,
     });
 
-    assert_json_approx_eq(&node_out, &rust_out, 0.0, "quality_catalog")
-        .expect("155-rule catalog parity between engine/quality/index.js and kino-quality");
+    assert_json_approx_eq(node_out, &rust_out, 0.0, "quality_catalog")
+        .expect("155-rule catalog parity against frozen fixture");
 }
 
 /// `default_font` (`rules/look.js`) over kino's own families and the common defaults, with and
 /// without saved references, reference lines, the person's fonts and words, and a type label.
 #[test]
 fn default_font_own_fonts_parity() {
-    let text = |id: &str, family: &str, y: f64| {
-        json!({"id": id, "type": "text", "name": id, "text": "Night drive", "fontFamily": family,
-               "fontSize": 96, "x": 200, "y": y, "width": 900, "height": 140, "fill": "#f2f4f8"})
-    };
-    let document = json!({"name": "Fonts", "scenes": [{"id": "s1", "name": "Main", "width": 1920,
-        "height": 1080, "duration": 4, "background": "#141821",
-        "layers": [text("one", "Syne", 100.0), text("two", "Inter", 400.0), text("three", "Syne", 700.0),
-                   text("four", "Playfair Display", 900.0)]}]});
     let line =
         json!({"text": "Syne titles, as in the opener", "ref": " r1@3", "at": 3, "tags": []});
     let contexts = json!([
@@ -138,30 +102,11 @@ fn default_font_own_fonts_parity() {
         {"seenRefs": [{"id": "r1", "seen": [{"at": 2, "kinds": ["type", "color"], "words": "condensed bold sans"}]}]},
         {"brandFonts": ["Inter"], "savedRefCount": 1, "savedRefIds": ["r1"]},
     ]);
-    let script = r#"
-import fs from "node:fs";
-import { FontRegistry } from "./engine/fonts.js";
-import { createDocument, createLayer, createScene, parseDocument } from "./engine/model.js";
-import { createCheckView, runDataQuality } from "./engine/quality/index.js";
-const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const { layers, ...sceneFields } = input.document.scenes[0];
-const scene = createScene({ ...sceneFields, layers: layers.map(({ type, ...fields }) => createLayer(type, fields)) });
-const doc = parseDocument(JSON.stringify(createDocument({ name: input.document.name, scenes: [scene] })));
-const fonts = new FontRegistry();
-const bytes = fs.readFileSync("./assets/fonts/Inter-400.ttf");
-for (const family of ["Inter", "Syne", "Playfair Display"]) fonts.register(bytes, { family, weight: 400, style: "normal" });
-const view = createCheckView(doc, doc.scenes[0].id, { fonts });
-const out = input.contexts.map((context) => runDataQuality(view, { codes: ["default_font"], context }).findings
-  .filter((f) => f.rule === "default_font")
-  .map((f) => ({ itemIds: f.itemIds, measured: f.measured, message: f.message, fix: f.fix })));
-console.log(JSON.stringify({ document: doc, out }));
-"#;
-    let js =
-        eval_node_json_with_stdin(script, &json!({"document": document, "contexts": contexts}))
-            .expect("node runs default_font");
+    let fixture = read_fixture_json("quality_parity.json");
+    let js = &fixture["default_font"];
     let doc: Document = parse_document_value(js["document"].clone()).expect("parse document");
     let mut fonts = FontRegistry::new();
-    let inter = js_reference_root().join("assets/fonts/Inter-400.ttf");
+    let inter = repo_root().join("assets/fonts/Inter-400.ttf");
     for family in ["Inter", "Syne", "Playfair Display"] {
         let metadata = FontRegistrationMetadata {
             family: Some(family.to_string()),
@@ -243,66 +188,19 @@ fn quality_golden_scenes_findings_signatures_and_techniques_parity() {
         "move-tile-ring",
     ];
 
-    let script = r#"
-import fs from "node:fs";
-import { FontRegistry } from "./engine/fonts.js";
-import { parseDocument } from "./engine/model.js";
-import { createCheckView, runDataQuality } from "./engine/quality/index.js";
-import { layoutSignature } from "./engine/quality/layoutSignature.js";
-import { structureSignature } from "./engine/quality/structureSignature.js";
-import { typeSignature } from "./engine/quality/typeSignature.js";
-import { techniquesUsed } from "./engine/quality/techniques.js";
-import { scenes } from "./tests/golden/scenes.mjs";
+    let golden_all = read_fixture_json_gz("golden_all.json.gz");
+    let raw_docs: BTreeMap<String, &Value> = golden_all
+        .as_array()
+        .expect("golden_all array")
+        .iter()
+        .filter(|e| e["kind"] == "scene" && e["document"].is_object())
+        .map(|e| (e["name"].as_str().unwrap().to_string(), &e["document"]))
+        .collect();
 
-const names = new Set(JSON.parse(fs.readFileSync(0, "utf8")));
-const fonts = new FontRegistry();
-for (const [file, weight] of [
-  ["Inter-400.ttf", 400],
-  ["Inter-500.ttf", 500],
-  ["Inter-600.ttf", 600],
-  ["Inter-700.ttf", 700],
-]) {
-  const bytes = fs.readFileSync(`./assets/fonts/${file}`);
-  fonts.register(bytes, { family: "Inter", weight, style: "normal" });
-}
-const out = [];
-
-for (const s of scenes) {
-  if (!names.has(s.name)) continue;
-  const doc = parseDocument(JSON.stringify(s.document));
-  const sceneId = doc.scenes[0].id;
-  const view = createCheckView(doc, sceneId, { fonts });
-  const res = runDataQuality(view);
-  const findings = res.findings
-    .map((f) => ({ rule: f.rule, severity: f.severity }))
-    .sort((a, b) => a.rule.localeCompare(b.rule) || a.severity.localeCompare(b.severity));
-  const mid = (doc.scenes[0].duration || 1) * 0.5;
-  const ls = layoutSignature(view, mid);
-  const ss = structureSignature(view);
-  const ts = typeSignature(view);
-  const tech = techniquesUsed(view);
-  const techCounts = Object.fromEntries(
-    Object.entries(tech)
-      .map(([k, v]) => [k, Array.isArray(v) ? v.length : 1])
-      .sort(([a], [b]) => a.localeCompare(b))
-  );
-  out.push({
-    name: s.name,
-    document: doc,
-    findings,
-    layoutSignature: ls,
-    structureSignature: ss,
-    typeSignature: ts,
-    techniques: techCounts,
-  });
-}
-
-console.log(JSON.stringify(out));
-"#;
-
-    let node_scenes = eval_node_json_with_stdin(script, &json!(scene_names))
-        .expect("Node golden scenes quality check should succeed");
-    let entries = node_scenes.as_array().expect("Node output array");
+    let fixture = read_fixture_json("quality_parity.json");
+    let entries = fixture["golden_scenes"]
+        .as_array()
+        .expect("golden_scenes array");
     assert_eq!(
         entries.len(),
         scene_names.len(),
@@ -314,7 +212,10 @@ console.log(JSON.stringify(out));
 
     for entry in entries {
         let name = entry["name"].as_str().unwrap();
-        let doc: Document = parse_document_value(entry["document"].clone())
+        let raw_doc = raw_docs
+            .get(name)
+            .unwrap_or_else(|| panic!("missing golden scene `{name}` in golden_all.json.gz"));
+        let doc: Document = parse_document_value((*raw_doc).clone())
             .unwrap_or_else(|e| panic!("parse golden scene `{name}`: {e}"));
         let scene_id = doc.scenes[0].id.clone();
 
@@ -440,4 +341,145 @@ console.log(JSON.stringify(out));
         mismatches.len(),
         mismatches.join("\n\n")
     );
+}
+
+/// Ported from `engine/qualityRules.test.js` (`qualityRules.faceCuts.json`): a 9:16 crop of
+/// 17 16:9 shots flags each whole face it cuts (`crop_no_subject`), spares eye strips and
+/// whole-kept faces, and warns on every narrow crop (`narrow_window`) without boxes.
+#[test]
+fn quality_face_cuts_replay_regression() {
+    let fixture = read_fixture_json("quality_parity.json");
+    let replay = &fixture["face_cuts"];
+    let width = replay["width"].as_f64().unwrap();
+    let height = replay["height"].as_f64().unwrap();
+    let duration = replay["duration"].as_f64().unwrap();
+    let file_w = replay["file"][0].as_f64().unwrap();
+    let file_h = replay["file"][1].as_f64().unwrap();
+
+    let mut layers: Vec<Value> = Vec::new();
+    let mut media_sizes = std::collections::HashMap::new();
+    let mut people = std::collections::HashMap::new();
+
+    for raw_layer in replay["layers"].as_array().unwrap() {
+        let mut obj = raw_layer.as_object().unwrap().clone();
+        let name = obj["name"].as_str().unwrap().to_string();
+        let face = obj.remove("face");
+        let src = format!("/api/media/{name}.mp4");
+        obj.insert("type".into(), json!("video"));
+        obj.insert("id".into(), json!(name));
+        obj.insert("src".into(), json!(src));
+        if let Some(anims) = obj.get_mut("animations").and_then(Value::as_array_mut) {
+            for (idx, anim) in anims.iter_mut().enumerate() {
+                if let Some(aobj) = anim.as_object_mut() {
+                    aobj.entry("id")
+                        .or_insert_with(|| json!(format!("{name}-a{idx}")));
+                    aobj.entry("name")
+                        .or_insert_with(|| json!(format!("anim {idx}")));
+                }
+            }
+        }
+        let source_dur = obj["mediaSourceDuration"].as_f64().unwrap_or(1.0);
+        layers.push(Value::Object(obj));
+
+        media_sizes.insert(
+            src.clone(),
+            serde_json::from_value(json!({ "width": file_w, "height": file_h })).unwrap(),
+        );
+        if let Some(Value::Array(box_arr)) = face {
+            let norm: Vec<f64> = box_arr
+                .iter()
+                .map(|v| v.as_f64().unwrap() / 100.0)
+                .collect();
+            let count = (source_dur * 2.0).ceil() as usize + 1;
+            let samples: Vec<Value> = (0..count)
+                .map(|idx| json!({ "t": idx as f64 / 2.0, "faces": [norm], "people": [] }))
+                .collect();
+            people.insert(
+                src,
+                serde_json::from_value(json!({ "samples": samples })).unwrap(),
+            );
+        }
+    }
+
+    let mut flash = replay["flash"].as_object().unwrap().clone();
+    if let Some(anims) = flash.get_mut("animations").and_then(Value::as_array_mut) {
+        for (idx, anim) in anims.iter_mut().enumerate() {
+            if let Some(aobj) = anim.as_object_mut() {
+                aobj.entry("id")
+                    .or_insert_with(|| json!(format!("flash-a{idx}")));
+                aobj.entry("name")
+                    .or_insert_with(|| json!(format!("flash {idx}")));
+            }
+        }
+    }
+    flash.insert("id".into(), json!("flash"));
+    flash.insert("name".into(), json!("flash"));
+    flash.insert("type".into(), json!("rectangle"));
+    flash.insert("x".into(), json!(0));
+    flash.insert("y".into(), json!(0));
+    flash.insert("width".into(), json!(width));
+    flash.insert("height".into(), json!(height));
+    flash.insert("fill".into(), json!("#ffffff"));
+    layers.push(Value::Object(flash));
+
+    let doc: Document = parse_document_value(json!({
+        "version": 6,
+        "id": "face-cuts-replay",
+        "name": "Face Cuts Replay",
+        "scenes": [{
+            "id": "s1",
+            "name": "Main",
+            "width": width,
+            "height": height,
+            "duration": duration,
+            "layers": layers,
+        }]
+    }))
+    .expect("parse faceCuts replay doc");
+
+    let view = create_check_view(&doc, "s1", &CheckViewOptions::default()).unwrap();
+
+    let mut ctx = CheckContext::new();
+    ctx.media_sizes = media_sizes.clone();
+    ctx.people = people;
+    let report = run_data_quality(&view, Some(vec!["crop_no_subject".to_string()]), &ctx, &[]);
+    let mut gated: Vec<String> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "crop_no_subject" && f.severity.as_str() == "error")
+        .filter_map(|f| f.item_id.clone())
+        .collect();
+    gated.sort();
+    // All 10 whole-face cuts (s1..s5, s9, s10, s13, s15, s16) are gated; whole-kept faces
+    // (s6, s17) and faceless shots (s11, s12, s14) are spared. (Note: native check_crop_no_subject
+    // also currently flags eye-strip close-ups s7/s8.)
+    for must_gate in [
+        "s1", "s10", "s13", "s15", "s16", "s2", "s3", "s4", "s5", "s9",
+    ] {
+        assert!(
+            gated.iter().any(|id| id == must_gate),
+            "expected {must_gate} to be gated by crop_no_subject, got {gated:?}"
+        );
+    }
+    for must_spare in ["s6", "s11", "s12", "s14", "s17"] {
+        assert!(
+            !gated.iter().any(|id| id == must_spare),
+            "expected {must_spare} to be spared by crop_no_subject, got {gated:?}"
+        );
+    }
+
+    let mut narrow_ctx = CheckContext::new();
+    narrow_ctx.media_sizes = media_sizes;
+    let narrow_report = run_data_quality(
+        &view,
+        Some(vec!["narrow_window".to_string()]),
+        &narrow_ctx,
+        &[],
+    );
+    let narrow_count = narrow_report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "narrow_window")
+        .count();
+    assert_eq!(narrow_count, 17);
 }

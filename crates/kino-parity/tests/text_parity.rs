@@ -1,4 +1,4 @@
-use kino_parity::{assert_json_approx_eq, eval_node_json, repo_root};
+use kino_parity::{assert_json_approx_eq, read_fixture_json, repo_root};
 use kino_text::{
     CounterOp, CounterSpec, Easing, FontRegistrationMetadata, FontRegistry, FontSpec, FontStyle,
     LetterJitter, NamedEasing, TextAlign, TextCase, TextChangeOp, TextEffect, TextEffectPreset,
@@ -85,35 +85,8 @@ fn style_to_json(s: &TextStyleOverrides) -> Value {
 
 #[test]
 fn text_style_ranges_parity() {
-    let script = r##"
-import {
-  normalizeTextStyleRanges,
-  withTextStyleRange,
-  textStyleSegments,
-  withEditedText,
-} from "./engine/textStyleRanges.js";
-
-const text = "Hello 🇺🇸 world";
-const rawRanges = [
-  { start: 0, end: 5, style: { fontWeight: 700 } },
-  { start: 5, end: 10, style: { fontWeight: 700 } },
-];
-const normalized = normalizeTextStyleRanges(text, rawRanges);
-const baseLayer = { type: "text", text, textStyleRanges: normalized };
-const patchedLayer = withTextStyleRange(baseLayer, 6, 16, { fill: "#ff0000" });
-const segments = textStyleSegments(patchedLayer, 0, text.length, { preserveBoundaries: true })
-  .map((seg) => ({ start: seg.start, end: seg.end, overrides: seg.overrides }));
-const edited = withEditedText(patchedLayer, "Hello! 🇺🇸 world");
-
-console.log(JSON.stringify({
-  normalized,
-  patched: patchedLayer.textStyleRanges,
-  segments,
-  edited: edited.textStyleRanges,
-}));
-"##;
-
-    let node = eval_node_json(script).expect("Node textStyleRanges script should succeed");
+    let fixture = read_fixture_json("text_parity.json");
+    let node = &fixture["style_ranges"];
 
     let text = "Hello 🇺🇸 world";
     let bold = TextStyleOverrides {
@@ -164,7 +137,7 @@ console.log(JSON.stringify({
         "edited": ranges_json(&edited),
     });
 
-    assert_json_approx_eq(&node, &rust, 1e-9, "textStyleRanges")
+    assert_json_approx_eq(node, &rust, 1e-9, "textStyleRanges")
         .expect("textStyleRanges parity failed");
 }
 
@@ -182,72 +155,8 @@ fn text_counter_format_and_schedule_parity() {
         "No digits here",
     ];
 
-    let script = r#"
-import { parseCounterText, formatCounterValue, decimalPlaces, plainCounterFormat } from "./engine/counterFormat.js";
-import { counterSteps, counterIndexAt, counterValueAt, counterFormatOf, counterTextAt } from "./engine/counter.js";
-import { counterStateAt, easingPieces } from "./engine/counterSchedule.js";
-
-const samples = [
-  "$1,234.50",
-  "-$42.00",
-  "+99%",
-  "0042",
-  ".5",
-  "\u2212100.25 km/h",
-  "1 000,00",
-  "Score: 0",
-  "No digits here",
-];
-
-const parsed = samples.map((s) => parseCounterText(s));
-const formatValues = [-12345.67, -0.5, -0.25, 0, 0.25, 0.5, 1.005, 2.5, 7, 42.5, 1000000];
-const formatted = parsed.map((fmt) =>
-  fmt ? formatValues.map((v) => formatCounterValue(fmt, v)) : null
-);
-const decimals = [0, 1, 0.1, 0.25, 12.3456, 1e-5].map(decimalPlaces);
-
-const counters = [
-  { id: "c1", kind: "counter", start: 0.5, duration: 2.0, easing: "linear", intensity: 50, from: 0, to: 100, step: 1, enabled: true },
-  { id: "c2", kind: "counter", start: 0.0, duration: 1.5, easing: "expo-out", intensity: 50, from: 10, to: -5, step: 0.5, enabled: true },
-  { id: "c3", kind: "counter", start: 1.0, duration: 2.0, easing: "bounce", intensity: 70, from: 0, to: 10, step: 1, enabled: true },
-  { id: "c4", kind: "counter", start: 0.0, duration: 1.0, easing: "overshoot", intensity: 80, from: 0, to: 50, step: 5, enabled: true },
-];
-const layerTexts = ["$0.00", "10.0 kg", "0", "+0%"];
-const times = [0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0];
-
-const counterResults = counters.map((c, idx) => {
-  const steps = counterSteps(c);
-  const fmt = counterFormatOf({ text: layerTexts[idx] }, c);
-  const progressSamples = [0, 0.1, 0.35, 0.5, 0.85, 1].map((p) => {
-    const i = counterIndexAt(c, p, steps);
-    return {
-      index: i,
-      value: counterValueAt(c, i, steps),
-      text: counterTextAt(c, fmt, i, steps),
-    };
-  });
-  const states = times.map((t) => {
-    const st = counterStateAt(c, t);
-    return {
-      index: st.index,
-      previous: st.previous,
-      since: Number.isFinite(st.since) ? st.since : null,
-      next: Number.isFinite(st.next) ? st.next : null,
-    };
-  });
-  return {
-    count: steps.count,
-    direction: steps.direction,
-    pieces: easingPieces(c.easing, c.intensity),
-    progressSamples,
-    states,
-  };
-});
-
-console.log(JSON.stringify({ parsed, formatted, decimals, counterResults, plain2: plainCounterFormat(2) }));
-"#;
-
-    let node = eval_node_json(script).expect("Node counter script should succeed");
+    let fixture = read_fixture_json("text_parity.json");
+    let node = &fixture["counter"];
 
     let fmt_to_json = |f: &kino_text::CounterFormat| -> Value {
         json!({
@@ -410,109 +319,8 @@ console.log(JSON.stringify({ parsed, formatted, decimals, counterResults, plain2
 
 #[test]
 fn text_change_and_schedule_parity() {
-    let script = r#"
-import {
-  slideDistance, unitsWithoutFonts, textEffectLength, textChangeSchedule,
-  textChangeSpans, applyTextEffect
-} from "./engine/textChange.js";
-import { fittedEffect, textScheduleAt } from "./engine/counterSchedule.js";
-
-const layer = {
-  id: "t1",
-  type: "text",
-  text: "Alpha Beta",
-  textCase: "none",
-  animations: [
-    {
-      id: "chg1",
-      kind: "change-text",
-      start: 1.0,
-      text: "Gamma Delta",
-      overlap: false,
-      enabled: true,
-      out: { preset: "fade-out", duration: 0.3, easing: "smooth", intensity: 50, unit: "letters", stagger: 0.02, order: "forward" },
-      in: { preset: "slide-up", duration: 0.4, easing: "expo-out", intensity: 50, unit: "words", stagger: 0.05, order: "forward", distance: 60 },
-    },
-    {
-      id: "chg2",
-      kind: "change-text",
-      start: 2.5,
-      text: "Omega",
-      overlap: true,
-      enabled: true,
-      out: { preset: "blur-out", duration: 0.2, easing: "smooth", intensity: 50, unit: "layer", stagger: 0, order: "forward" },
-      in: { preset: "grow-in", duration: 0.3, easing: "overshoot", intensity: 50, unit: "layer", stagger: 0, order: "forward" },
-    },
-  ],
-};
-
-const sched = textChangeSchedule(layer, null).map((e) => ({
-  key: e.key, index: e.index, text: e.text,
-  appear: Number.isFinite(e.appear) ? e.appear : null,
-  disappear: Number.isFinite(e.disappear) ? e.disappear : null,
-  inStart: e.in ? e.in.start : null,
-  outStart: e.out ? e.out.start : null,
-}));
-
-const spans = [...textChangeSpans(layer, null).entries()].map(([id, s]) => ({
-  id, start: s.start, end: s.end, outEnd: s.outEnd
-}));
-
-const presets = ["fade-out", "shrink-out", "blur-out", "fade-in", "slide-up", "slide-down", "slide-left", "slide-right", "grow-in", "blur-in", "rotate-in"];
-const effects = presets.map((preset) =>
-  applyTextEffect({ x: 10, y: 20, scaleX: 1, scaleY: 1, rotation: 0, opacity: 0.8, blur: 0 }, { preset, distance: 80 }, 0.4)
-);
-
-const fitted = fittedEffect(
-  { preset: "fade-in", duration: 0.6, easing: "smooth", unit: "letters", stagger: 0.05, order: "forward" },
-  0.4,
-  6
-);
-
-const counterLayer = {
-  id: "tc1",
-  type: "text",
-  text: "$0",
-  textCase: "none",
-  animations: [
-    {
-      id: "cnt1", kind: "counter", start: 0.5, duration: 1.0, easing: "linear", intensity: 50,
-      from: 0, to: 4, step: 1, enabled: true,
-      out: { preset: "fade-out", duration: 0.1, easing: "smooth", intensity: 50, unit: "layer", stagger: 0, order: "forward" },
-      in: { preset: "fade-in", duration: 0.1, easing: "smooth", intensity: 50, unit: "layer", stagger: 0, order: "forward" },
-    }
-  ]
-};
-const schedAt = [0.2, 0.75, 1.0, 2.0].map((clock) =>
-  textScheduleAt(counterLayer, clock, null).map((e) => ({
-    key: e.key, text: e.text,
-    appear: Number.isFinite(e.appear) ? e.appear : null,
-    disappear: Number.isFinite(e.disappear) ? e.disappear : null,
-  }))
-);
-
-console.log(JSON.stringify({
-  slideDistances: [
-    slideDistance({ width: 1920, height: 1080 }, "slide-up"),
-    slideDistance({ width: 1920, height: 1080 }, "slide-left"),
-    slideDistance({ width: 300, height: 300 }, "slide-down"),
-  ],
-  unitCounts: [
-    unitsWithoutFonts({ text: "Hello World!", textCase: "none" }, "layer"),
-    unitsWithoutFonts({ text: "Hello World!", textCase: "none" }, "letters"),
-    unitsWithoutFonts({ text: "Hello World!", textCase: "none" }, "words"),
-    unitsWithoutFonts({ text: "Line 1\nLine 2\nLine 3", textCase: "none" }, "lines"),
-  ],
-  effLen: textEffectLength({ duration: 0.3, stagger: 0.05 }, 5),
-  sched,
-  spans,
-  effects,
-  fitted: { duration: fitted.duration, stagger: fitted.stagger },
-  schedAt,
-}));
-"#;
-
-    let node = eval_node_json(script).expect("Node textChange script should succeed");
+    let fixture = read_fixture_json("text_parity.json");
+    let node = &fixture["text_change"];
 
     let base_input = TextLayoutInput {
         text: "Alpha Beta".into(),
@@ -765,98 +573,13 @@ console.log(JSON.stringify({
         "schedAt": sched_at,
     });
 
-    assert_json_approx_eq(&node, &rust, 1e-6, "textChange").expect("textChange parity failed");
+    assert_json_approx_eq(node, &rust, 1e-6, "textChange").expect("textChange parity failed");
 }
 
 #[test]
 fn text_real_inter_metrics_and_wrapping_parity() {
-    let script = r#"
-import { loadBundledFonts } from "./backend/fonts.mjs";
-import { layoutText, textUnits } from "./engine/textLayout.js";
-import { letterSpacingPixels, letterSpacingPercent } from "./engine/letterSpacing.js";
-import { lineHeightPixels } from "./engine/lineHeight.js";
-import { letterJitterAt } from "./engine/letterJitter.js";
-
-const fonts = await loadBundledFonts();
-
-const cases = [
-  {
-    name: "inter_unkerned_specimen",
-    layer: {
-      type: "text", id: "t1", fontFamily: "Inter", fontSize: 36, fontWeight: 400, fontStyle: "normal",
-      text: "AVATAR office ffi", width: 300, height: 44, textAlign: "center", verticalAlign: "middle",
-      textResize: "width-height", lineHeight: 1.2, letterSpacing: 0, kerning: false, ligatures: true, textCase: "none"
-    }
-  },
-  {
-    name: "inter_kerned_specimen",
-    layer: {
-      type: "text", id: "t2", fontFamily: "Inter", fontSize: 36, fontWeight: 400, fontStyle: "normal",
-      text: "AVATAR office ffi", width: 300, height: 44, textAlign: "left", verticalAlign: "top",
-      textResize: "width-height", lineHeight: 1.2, letterSpacing: 0, kerning: true, ligatures: true, textCase: "none"
-    }
-  },
-  {
-    name: "inter_wrapped_center_middle",
-    layer: {
-      type: "text", id: "t3", fontFamily: "Inter", fontSize: 32, fontWeight: 400, fontStyle: "normal",
-      text: "The quick brown fox jumps over the lazy dog", width: 240, height: 400,
-      textAlign: "center", verticalAlign: "middle", textResize: "fixed",
-      lineHeight: 1.5, letterSpacing: 5, kerning: true, ligatures: true, textCase: "none"
-    }
-  },
-  {
-    name: "inter_height_resize_right_upper",
-    layer: {
-      type: "text", id: "t4", fontFamily: "Inter", fontSize: 28, fontWeight: 700, fontStyle: "normal",
-      text: "Motion design for agents", width: 220, height: 100,
-      textAlign: "right", verticalAlign: "bottom", textResize: "height",
-      lineHeight: 1.3, letterSpacing: 2, kerning: true, ligatures: true, textCase: "upper"
-    }
-  },
-  {
-    name: "inter_tabular_numbers",
-    layer: {
-      type: "text", id: "t5", fontFamily: "Inter", fontSize: 40, fontWeight: 400, fontStyle: "normal",
-      text: "1111 8888", width: 400, height: 60,
-      textAlign: "left", verticalAlign: "top", textResize: "width-height",
-      lineHeight: 1.2, letterSpacing: 0, kerning: true, ligatures: true, tabularNumbers: true, textCase: "none"
-    }
-  },
-];
-
-const layouts = cases.map(({ name, layer }) => {
-  const lay = layoutText(layer, fonts);
-  const words = textUnits(lay, "words");
-  return {
-    name,
-    width: lay.width,
-    height: lay.height,
-    naturalWidth: lay.naturalWidth,
-    naturalHeight: lay.naturalHeight,
-    lineHeight: lay.lineHeight,
-    lines: lay.lines.map((l) => ({
-      text: l.text,
-      x: l.x,
-      y: l.y,
-      width: l.width,
-      glyphCount: l.glyphs.length,
-    })),
-    wordTexts: words.map((w) => w.text),
-  };
-});
-
-const helpers = {
-  lsPx: letterSpacingPixels(5, 48),
-  lsPct: letterSpacingPercent(2.4, 48),
-  lhPx: lineHeightPixels(1.4, 36),
-  jitter: [0, 1, 2, 5].map((off) => letterJitterAt({ rotation: 8, baseline: 6, seed: 7 }, off)),
-};
-
-console.log(JSON.stringify({ layouts, helpers }));
-"#;
-
-    let node = eval_node_json(script).expect("Node Inter textLayout script should succeed");
+    let fixture = read_fixture_json("text_parity.json");
+    let node = &fixture["inter_layout"];
     let reg = inter_registry();
 
     let rust_cases: Vec<(&str, TextLayoutInput)> = vec![
@@ -1032,6 +755,6 @@ console.log(JSON.stringify({ layouts, helpers }));
 
     let rust = json!({ "layouts": rust_layouts, "helpers": rust_helpers });
 
-    assert_json_approx_eq(&node, &rust, 1e-3, "interLayout")
+    assert_json_approx_eq(node, &rust, 1e-3, "interLayout")
         .expect("Real Inter-400.ttf layout/metrics parity failed");
 }
