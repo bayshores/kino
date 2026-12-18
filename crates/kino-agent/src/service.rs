@@ -309,6 +309,11 @@ pub async fn dispatch(
             .data
             .as_object_mut()
             .and_then(|data| data.remove(crate::deck_notes::DEALT_KEY));
+        // A look at a layer's source (stop_lines.rs), written down in the same write.
+        let source_look = resp
+            .data
+            .as_object_mut()
+            .and_then(|data| data.remove(crate::stop_lines::SOURCE_LOOK_KEY));
 
         if let Ok(inbox) = svc
             .agent_state()
@@ -342,6 +347,9 @@ pub async fn dispatch(
                 }
                 if let Some(deck) = &dealt {
                     draft.deck = Some(deck.clone());
+                }
+                if let Some(seen) = &source_look {
+                    crate::stop_lines::record_source_look(&mut draft.extra, seen);
                 }
 
                 // The inbox is for agents: the person's own calls from the app leave it for them.

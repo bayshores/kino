@@ -35,7 +35,7 @@ fn strings(value: Option<&Value>) -> Vec<String> {
 
 /// The samples of the people scan saved beside the file: `.subjects-v1` when saliency ran on it,
 /// else `.people-v1` (the original's `usableSubjects ?? peopleCache.saved`), else none.
-fn saved_samples(file: &Path) -> Value {
+pub(crate) fn saved_samples(file: &Path) -> Value {
     let subjects = crate::footage_compose::saved_subjects(file);
     if subjects.is_array() {
         return subjects;

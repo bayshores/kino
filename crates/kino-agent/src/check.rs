@@ -2043,7 +2043,18 @@ pub async fn handle_check(
     // (service.rs). The person's own checks are not. Its reports are what the final gate reads.
     let full = target_scene_id.is_none() && rule_filter.is_none() && !rules_asked && want_pixels;
     if full && (caller.channel != "desktop" || caller.approved.is_some()) {
-        data[CHECKED_KEY] = checked_record(rev, total_errors, total_warns, &all_findings, caller);
+        let mut record = checked_record(rev, total_errors, total_warns, &all_findings, caller);
+        // The stop asks' crop and ask lines for the revision checked (saveChecked keeps them
+        // only when they say something).
+        let (crops, ask) =
+            crate::stop_lines::check_lines(svc, &doc, &state, &facts.media_sizes, &codes);
+        if !crops.is_empty() {
+            record["cropLine"] = json!(crops);
+        }
+        if !ask.is_empty() {
+            record["askLine"] = json!(ask);
+        }
+        data[CHECKED_KEY] = record;
     }
     if let Some(deck) = dealt {
         data[crate::deck_notes::DEALT_KEY] = deck;

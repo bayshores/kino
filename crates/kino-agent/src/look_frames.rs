@@ -1483,7 +1483,16 @@ impl<'a> LookAt<'a> {
             "layer": name, "t": time, "file": clip.json(), "fileTime": file_time,
             "crop": [x0, y0, x1, y1],
         });
-        self.answer("source", &[canvas.into_rgba()], text, extra)
+        let mut response = self.answer("source", &[canvas.into_rgba()], text, extra)?;
+        // The look is written down for the stop asks' crop and ask lines (recordSourceLook), in
+        // the call's one bookkeeping write (service.rs).
+        if let (Some(seen), Some(data)) = (
+            crate::stop_lines::source_look_seen(layer, time),
+            response.data.as_object_mut(),
+        ) {
+            data.insert(crate::stop_lines::SOURCE_LOOK_KEY.to_string(), seen);
+        }
+        Ok(response)
     }
 
     // ---- where a layer is -------------------------------------------------------------------

@@ -12,8 +12,8 @@
 //! follow the idea, and the guessed bans line follows the calls. A board whose hook, reveal and
 //! payoff all lack a designed move is refused with move_needed (move_picks.rs).
 //!
-//! Not ported: the crop and ask lines after the headline, and the style frame: the check keeps
-//! no crop counts or ask line yet, and no style frame picture is drawn.
+//! The crop and ask lines the full check kept for the round's revision (stop_lines.rs) follow
+//! the shape line. Not ported: the style frame (no style frame picture is drawn).
 
 use std::collections::HashSet;
 
@@ -965,6 +965,9 @@ struct AskInput<'a> {
     bans: &'a [String],
     /// The shape the video guessed against its footage's (shape_ask), or "".
     shape: &'a str,
+    /// The check's crop line and ask line for this revision (stop_lines.rs), or "".
+    crops: &'a str,
+    ask: &'a str,
     waived: &'a str,
     /// The clips' spoken lines when none is heard (unheard_lines_line), or "".
     heard: &'a str,
@@ -1059,9 +1062,16 @@ fn board_ask(board: &Board, input: &AskInput) -> Asked {
             audio_words(facts.music.as_deref(), &facts.audio)
         ));
     }
-    // Right after the headline: the shape kino guessed against the footage's, the findings
-    // called fine, then the clips' lines none hears.
-    for line in [input.shape, input.waived, input.heard] {
+    // Right after the headline: the shape kino guessed against the footage's, the crops and what
+    // the ask points to (the check's lines for this revision), the findings called fine, then
+    // the clips' lines none hears.
+    for line in [
+        input.shape,
+        input.crops,
+        input.ask,
+        input.waived,
+        input.heard,
+    ] {
         if !line.is_empty() {
             lines.push(line.to_string());
         }
@@ -1532,6 +1542,18 @@ fn ask_next(id: &str, rev: u64) -> String {
     )
 }
 
+/// A line the full check kept for revision `rev` (stops.mjs: the video's cropLine and askLine
+/// when `checked.rev` is the stop's), or "".
+fn checked_line(state: &AgentState, rev: u64, key: &str) -> String {
+    state
+        .checked
+        .as_ref()
+        .filter(|checked| checked["rev"].as_u64() == Some(rev))
+        .and_then(|checked| checked[key].as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
 /// The ask of a round (boardWaiting): keeps the ask without all on the round, with the board's
 /// counts and the shot ids it showed, and answers waiting_for_you with the ask asked for.
 fn board_waiting(
@@ -1559,9 +1581,13 @@ fn board_waiting(
     let bans = guessed_bans(state.brief.as_ref());
     let pick = crate::treatments::pick_lines(state.brief.as_ref());
     let shape = board_shape(state, facts, given).map_or(String::new(), |(line, _)| line);
+    let crops = checked_line(state, rev, "cropLine");
+    let ask = checked_line(state, rev, "askLine");
     let input = AskInput {
         bans: &bans,
         shape: &shape,
+        crops: &crops,
+        ask: &ask,
         waived: given.waived,
         heard: given.heard,
         pick: &pick,
@@ -2135,6 +2161,83 @@ mod tests {
             guessed_bans(Some(&brief(none, json!(null)))),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn crop_and_ask_lines_count_narrow_shots_and_name_the_shot_that_shows_it() {
+        use crate::stop_lines::{ask_line, crop_counts, crop_line, record_source_look};
+        use kino_schema::Scene;
+        // A 16:9 file filling a 9:16 frame shows 31.6% of its width: a narrow shot.
+        let mut layer = kino_schema::create_layer(LayerType::Video);
+        layer.id = "clip".to_string();
+        layer.src = "media://a.mp4".to_string();
+        (layer.x, layer.y, layer.width, layer.height) = (-1166.67, 0.0, 3413.33, 1920.0);
+        layer.media_source_duration = 10.0;
+        let mut doc = kino_schema::create_document();
+        let scene = &mut doc.scenes[0];
+        (scene.width, scene.height, scene.duration) = (1080.0, 1920.0, 4.0);
+        scene.layers = vec![layer];
+        let sizes = |_: &str| Some((1920.0, 1080.0));
+        let lines = |scene: &Scene, looks: &Value, samples: Vec<Value>| {
+            crop_line(&crop_counts(scene, sizes, looks, |_| samples.clone()))
+        };
+        let no_looks = json!({});
+        assert_eq!(
+            lines(&doc.scenes[0], &no_looks, Vec::new()),
+            "Crops: 1 of 1 shots show under 40% of their file's width: 1 not looked at."
+        );
+        // A face found there makes the crop fine; so does a saliency box that is not the picture.
+        let face = json!({ "t": 2.0, "faces": [[0.4, 0.2, 0.1, 0.1]] });
+        assert_eq!(lines(&doc.scenes[0], &no_looks, vec![face]), "");
+        // A look at the source, then a part marked inside the crop: a part crop.
+        let mut extra = std::collections::BTreeMap::new();
+        record_source_look(
+            &mut extra,
+            &json!({ "layerId": "clip", "src": "media://a.mp4", "at": 2.0 }),
+        );
+        doc.scenes[0].layers[0].extra.insert(
+            "subjectBoxes".into(),
+            json!({ "src": "media://a.mp4", "boxes": [{ "at": 2.0, "box": [40, 10, 20, 30], "part": "eyes" }] }),
+        );
+        assert_eq!(
+            lines(&doc.scenes[0], &extra["sourceLooks"], Vec::new()),
+            "Crops: 1 of 1 shots show under 40% of their file's width: 1 part crop (eyes)."
+        );
+        // The ask: its most shared word, then the shot marked as showing it after a look.
+        let origin = json!({ "words": [{ "word": "pier", "count": 2, "of": 5 }, { "word": "surf", "count": 3, "of": 5 }] });
+        let looks = &extra["sourceLooks"];
+        let board = [(0.0, 4.0)];
+        let known = "Your ask points to \"surf\" (in 3 of 5 titles about what you asked for)";
+        let ask = |scene: &Scene, waived: Option<&str>| {
+            ask_line(scene, &origin, looks, Some(&board), false, waived)
+        };
+        assert_eq!(
+            ask(&doc.scenes[0], None),
+            format!("{known}: no shot is marked as showing it yet.")
+        );
+        doc.scenes[0].layers[0].extra.insert(
+            "askShows".into(),
+            json!({ "src": "media://a.mp4", "marks": [{ "at": 2.0, "what": "a surf wave" }] }),
+        );
+        assert_eq!(
+            ask(&doc.scenes[0], None),
+            format!("{known}: shot 1 shows it at 2 s.")
+        );
+        assert_eq!(
+            ask(&doc.scenes[0], Some("the beach is closed")),
+            format!("{known}: not shown, on purpose (the beach is closed).")
+        );
+        assert_eq!(
+            ask_line(&doc.scenes[0], &origin, looks, None, true, None),
+            ""
+        );
+        // The board stop prints the lines the check kept for its own revision only.
+        let state = AgentState {
+            checked: Some(json!({ "rev": 7, "cropLine": "Crops: ..." })),
+            ..AgentState::default()
+        };
+        assert_eq!(checked_line(&state, 7, "cropLine"), "Crops: ...");
+        assert_eq!(checked_line(&state, 8, "cropLine"), "");
     }
 
     fn line(text: &str, prefix: &str) -> Option<String> {
