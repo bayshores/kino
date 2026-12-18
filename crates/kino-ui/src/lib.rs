@@ -32,6 +32,7 @@ pub mod tool_browser;
 pub mod topbar;
 pub mod turn_review;
 pub mod viewing_log;
+pub mod whats_new;
 
 use std::fs::{self, File};
 use std::io::BufWriter;
@@ -65,7 +66,7 @@ pub use input::{
 };
 pub use live_bridge::{
     LiveDesktopBridge, LiveEvent, UiCommand, WorkspaceSyncPayload, build_clean_empty_state,
-    build_workspace_snapshot,
+    build_workspace_snapshot, read_whats_new_seen, save_whats_new_seen,
 };
 pub use new_video::{
     NEW_VIDEO_STARTERS, PromptFocusHandler, clear_stage_theme_asset_cache,

@@ -71,6 +71,8 @@ const STORAGE_SCAN_TTL: Duration = Duration::from_secs(30);
 /// Commands sent from GPUI controls into the live background Tokio bridge.
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiCommand {
+    /// The person closed the What's new card for this day (YYYY-MM-DD).
+    MarkWhatsNewSeen(String),
     CreateProject {
         prompt: String,
         aspect_label: String,
@@ -590,6 +592,9 @@ struct UiPrefsFile {
     /// The "Check automatically" switch for updates; on when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auto_check_updates: Option<bool>,
+    /// The newest What's new day the person closed (YYYY-MM-DD).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    whats_new_seen: Option<String>,
 }
 
 /// Live event-driven bridge between GPUI (`KinoWorkspaceView`) and `AgentService`.
@@ -1150,6 +1155,7 @@ pub fn build_clean_empty_state(
         settings,
         status_flash: None,
         crash_log: None,
+        whats_new_card: false,
     }
 }
 
@@ -1317,6 +1323,24 @@ fn read_persisted_stage_theme_id(data_dir: &Path) -> Option<String> {
         .filter(|id| !id.trim().is_empty())
 }
 
+/// The newest What's new day the person closed, if any.
+pub fn read_whats_new_seen(data_dir: &Path) -> Option<String> {
+    read_ui_prefs_file(data_dir)?
+        .whats_new_seen
+        .filter(|id| !id.trim().is_empty())
+}
+
+/// Keeps `id` as the newest What's new day the person has seen; the other preferences stay.
+pub fn save_whats_new_seen(data_dir: &Path, id: &str) -> Result<(), String> {
+    let path = data_dir.join("agent").join("ui-prefs.json");
+    let mut prefs = read_ui_prefs_file(data_dir).unwrap_or_default();
+    prefs.whats_new_seen = Some(id.to_string());
+    let bytes = serde_json::to_vec(&prefs).map_err(|e| format!("encode ui-prefs failed: {e}"))?;
+    write_atomic_fast(&path, &bytes, FILE_MODE)
+        .map(|_| ())
+        .map_err(|e| format!("save ui-prefs failed: {e}"))
+}
+
 /// The saved "Check automatically" switch for updates (on unless the person turned it off).
 fn read_persisted_auto_check(data_dir: &Path) -> bool {
     read_ui_prefs_file(data_dir)
@@ -1350,6 +1374,7 @@ fn write_persisted_ui_prefs(
         }),
         active_stage_theme_id: stage_id,
         auto_check_updates: auto_check_updates.or(existing.auto_check_updates),
+        whats_new_seen: existing.whats_new_seen,
     };
     let bytes = serde_json::to_vec(&prefs).map_err(|e| format!("encode ui-prefs failed: {e}"))?;
     write_atomic_fast(&path, &bytes, FILE_MODE)
@@ -2591,6 +2616,12 @@ async fn handle_ui_command(
                 (_, Err(err)) => {
                     push_event(queue, notify, LiveEvent::ErrorFlash(err));
                 }
+            }
+        }
+
+        UiCommand::MarkWhatsNewSeen(id) => {
+            if let Err(err) = save_whats_new_seen(&service.config().data_dir, &id) {
+                push_event(queue, notify, LiveEvent::ErrorFlash(err));
             }
         }
 

@@ -4333,6 +4333,18 @@ impl KinoWorkspaceView {
         cx.notify();
     }
 
+    /// Closes the What's new card and keeps its day as seen, so it shows again only for a
+    /// newer day.
+    fn close_whats_new(&mut self) {
+        if !self.state.whats_new_card {
+            return;
+        }
+        self.state.whats_new_card = false;
+        if let Some(day) = crate::whats_new::newest() {
+            self.send_bridge_cmd(UiCommand::MarkWhatsNewSeen(day.id.clone()));
+        }
+    }
+
     /// "About kino": the Updates section names the version that is running.
     fn on_about(&mut self, _: &AboutKino, _: &mut Window, cx: &mut Context<Self>) {
         self.state.overlay = OverlayState::None;
@@ -6064,6 +6076,28 @@ impl Render for KinoWorkspaceView {
             };
             root = root.child(render_status_toast_in(
                 &text, alpha, left, right, bottom, &theme,
+            ));
+        }
+
+        if on_home {
+            let size = window.viewport_size();
+            let compact =
+                !crate::whats_new::card_fits(f32::from(size.width), f32::from(size.height));
+            root = root.child(crate::whats_new::render_whats_new_card(
+                self.state.whats_new_card,
+                compact,
+                &theme,
+                &self.fonts,
+                cx.listener(|view, _, _, cx| {
+                    view.close_whats_new();
+                    view.state.screen = AppScreen::Settings(SettingsSection::Updates);
+                    view.sync_ambient_player(cx);
+                    cx.notify();
+                }),
+                cx.listener(|view, _, _, cx| {
+                    view.close_whats_new();
+                    cx.notify();
+                }),
             ));
         }
 

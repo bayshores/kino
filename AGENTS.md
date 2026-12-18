@@ -63,6 +63,8 @@ npm run desktop                    # the Mac app; check UI changes here
 - One small test per behavior. Extend an existing test before adding a file; test functions
   directly before going through the server or a browser. A new test file runs in under 5 s (15 s
   with a browser or render). Sweeps over every recipe, look or format are hand-run scripts.
+- A change people can see in the app gets one short line in `crates/kino-ui/whats-new.md`
+  (the app's What's new).
 - When a tool or op changes, update `skills/kino/SKILL.md` in the same change and keep its
   examples runnable (`backend/skill.test.mjs` checks size and links).
 - Agent answers stay small: the tool list within its budget, no answer over 8k tokens.

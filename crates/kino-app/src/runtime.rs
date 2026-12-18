@@ -111,6 +111,19 @@ impl DesktopRuntime {
         state.drawer_open = false;
         state.timeline_open = false;
 
+        // What's new shows once a day of changes is newer than the one the person closed. A
+        // first launch with no videos marks today's as seen, so only later days show.
+        let data_dir = &self.service.config().data_dir;
+        let seen = kino_ui::read_whats_new_seen(data_dir);
+        state.whats_new_card =
+            kino_ui::whats_new::card_due(seen.as_deref(), !state.projects.is_empty());
+        if seen.is_none()
+            && !state.whats_new_card
+            && let Some(day) = kino_ui::whats_new::newest()
+        {
+            let _ = kino_ui::save_whats_new_seen(data_dir, &day.id);
+        }
+
         // Explicit CLI `--theme` override takes precedence over persisted preference.
         if let Some(explicit_theme) = theme_override {
             state.settings.theme_mode = explicit_theme;
@@ -169,6 +182,12 @@ mod tests {
         assert!(state.settings.reduce_motion);
         assert_eq!(state.settings.stage_theme_id, "rain-glass");
         assert_eq!(state.settings.dock_layout, DockLayout::TahoeGlass);
+        // A first launch with no videos skips What's new and keeps its day as seen.
+        assert!(!state.whats_new_card);
+        assert_eq!(
+            kino_ui::read_whats_new_seen(&dir).as_deref(),
+            kino_ui::whats_new::newest().map(|day| day.id.as_str())
+        );
 
         drop(rt);
         let _ = fs::remove_dir_all(&dir);

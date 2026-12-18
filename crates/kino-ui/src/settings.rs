@@ -2916,4 +2916,19 @@ where
                     theme,
                 )),
         )
+        .child(
+            div()
+                .pt(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .text_size(px(Geometry::TEXT_ROW_TITLE))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg0)
+                        .child("What's new"),
+                )
+                .child(crate::whats_new::render_whats_new_list(theme)),
+        )
 }

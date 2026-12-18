@@ -1380,6 +1380,9 @@ pub struct AppState {
     /// until the person shows or dismisses it.
     #[serde(default)]
     pub crash_log: Option<std::path::PathBuf>,
+    /// Home shows the What's new card (whats_new.rs) until the person closes it.
+    #[serde(default)]
+    pub whats_new_card: bool,
 }
 
 /// Alias used by headless snapshot harnesses and backend projections.
@@ -1546,6 +1549,7 @@ impl AppState {
             settings: SettingsState::default(),
             status_flash: None,
             crash_log: None,
+            whats_new_card: false,
         }
     }
 
