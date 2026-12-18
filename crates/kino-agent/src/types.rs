@@ -312,11 +312,76 @@ impl AgentError {
         }
     }
 
-    /// Convert this error into a `ToolResponse` envelope.
+    /// Convert this error into a `ToolResponse` envelope with a single valid-JSON recovery `next:`.
     pub fn into_response(self) -> ToolResponse {
         let code = self.code().to_string();
         let exit_code = self.exit_code();
         let message = self.to_string();
-        ToolResponse::error(code, message).with_exit_code(exit_code)
+        let lower = message.to_ascii_lowercase();
+        let next = match &self {
+            AgentError::NotFound(_) => {
+                if lower.contains("operation") || lower.contains("unknown op") {
+                    "library {\"topic\":\"op\"}"
+                } else if lower.contains("project") {
+                    "project {\"action\":\"list\"}"
+                } else {
+                    "status {}"
+                }
+            }
+            AgentError::InvalidInput(_) => {
+                if lower.contains("library topic") || lower.contains("unknown topic") {
+                    "library {\"topic\":\"topics\"}"
+                } else if lower.contains("operation") || lower.contains("op ") {
+                    "library {\"topic\":\"op\"}"
+                } else {
+                    "status {}"
+                }
+            }
+            AgentError::Held(_)
+            | AgentError::Stopped(_)
+            | AgentError::Locked(_)
+            | AgentError::Store(_)
+            | AgentError::Schema(_)
+            | AgentError::Render(_)
+            | AgentError::Io(_)
+            | AgentError::Internal(_) => "status {}",
+        };
+        ToolResponse::error(code, message)
+            .with_exit_code(exit_code)
+            .with_next(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_single_json_next(next: Option<&str>) {
+        let s = next.expect("next must be Some");
+        assert!(!s.contains(" or "), "next must be a single call: {s}");
+        let (_, json_part) = s.split_once(' ').expect("next must be '<verb> <json>'");
+        let parsed: Value = serde_json::from_str(json_part).expect("next args must be valid JSON");
+        assert!(parsed.is_object(), "next args must be a JSON object: {s}");
+    }
+
+    #[test]
+    fn agent_error_into_response_always_includes_valid_json_next() {
+        let cases = vec![
+            AgentError::InvalidInput("Unknown library topic \"foo\".".into()),
+            AgentError::InvalidInput("Unknown operation \"bar\".".into()),
+            AgentError::InvalidInput("Bad value.".into()),
+            AgentError::NotFound("Project \"p1\" not found.".into()),
+            AgentError::NotFound("Unknown operation \"baz\".".into()),
+            AgentError::NotFound("Scene \"s9\" not found.".into()),
+            AgentError::Held("paused".into()),
+            AgentError::Stopped("waiting".into()),
+            AgentError::Locked("busy".into()),
+            AgentError::Internal("boom".into()),
+        ];
+        for err in cases {
+            let resp = err.into_response();
+            assert!(!resp.ok);
+            assert_single_json_next(resp.next.as_deref());
+        }
     }
 }

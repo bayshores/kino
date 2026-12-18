@@ -19,6 +19,7 @@ use crate::blocks_bridge::{BLOCK_OP_TYPES, is_block_op};
 use crate::doc_ops::DOC_OP_TYPES;
 use crate::op_fields::{
     LAYER_PROPERTY_NAMES, expand_outline_glow, layer_property_problem, op_field_problem,
+    unknown_layer_properties, unknown_op_fields,
 };
 use crate::refs::{RefKind, RefResolver, closest};
 use crate::scene_ops::{self, SCENE_OP_TYPES, is_scene_op};
@@ -29,6 +30,7 @@ fn unknown_properties_error(
     op_type: &str,
     message: String,
     suggestions: Vec<String>,
+    suggested_fix: Option<Value>,
 ) -> TranslationError {
     TranslationError {
         index,
@@ -40,7 +42,35 @@ fn unknown_properties_error(
         ),
         suggestions,
         example: None,
+        suggested_fix,
     }
+}
+
+/// Build a `properties` rename patch `{ properties: { bad: null, good: val } }` when both the
+/// unknown property name and a closest real property name are known.
+fn property_rename_fix(props: &Map<String, Value>, suggestions: &[String]) -> Option<Value> {
+    let good = suggestions.first()?;
+    let bad = unknown_layer_properties(props).into_iter().next()?;
+    let orig = props.get(&bad)?.clone();
+    let mut inner = Map::new();
+    inner.insert(bad, Value::Null);
+    inner.insert(good.clone(), orig);
+    Some(json!({ "properties": inner }))
+}
+
+/// Build an op-field rename patch `{ bad: null, good: val }` when both are known.
+fn op_field_rename_fix(
+    op_type: &str,
+    op: &Map<String, Value>,
+    suggestions: &[String],
+) -> Option<Value> {
+    let good = suggestions.first()?;
+    let bad = unknown_op_fields(op_type, op).into_iter().next()?;
+    let orig = op.get(&bad)?.clone();
+    let mut patch = Map::new();
+    patch.insert(bad, Value::Null);
+    patch.insert(good.clone(), orig);
+    Some(Value::Object(patch))
 }
 
 /// Error returned when an operation cannot be auto-repaired.
@@ -52,6 +82,8 @@ pub struct TranslationError {
     pub fix_hint: Option<String>,
     pub suggestions: Vec<String>,
     pub example: Option<Value>,
+    /// Pre-filled JSON patch for `edit {"retry":"E1","fix":{"<index>": <suggested_fix>}}`.
+    pub suggested_fix: Option<Value>,
 }
 
 impl std::fmt::Display for TranslationError {
@@ -1278,7 +1310,7 @@ fn speech_aliases(op_type: &str, obj: &mut Map<String, Value>) {
     }
 }
 
-/// Translate a list of ergonomic agent operations into canonical `kino_ops` (and block) operations.
+/// Translate a list of ergonomic agent operations, returning the first error if any fail.
 #[allow(clippy::result_large_err)]
 pub fn translate_operations(
     doc: &Document,
@@ -1286,691 +1318,54 @@ pub fn translate_operations(
     default_scene_id: &str,
     raw_ops: &[Value],
 ) -> Result<TranslationResult, TranslationError> {
+    translate_operations_all(doc, resolver, default_scene_id, raw_ops)
+        .map_err(|mut errors| errors.remove(0))
+}
+
+/// Translate a list of ergonomic agent operations and collect ALL validation errors across the
+/// batch instead of failing fast on the first invalid op.
+pub fn translate_operations_all(
+    doc: &Document,
+    resolver: &mut RefResolver,
+    default_scene_id: &str,
+    raw_ops: &[Value],
+) -> Result<TranslationResult, Vec<TranslationError>> {
     let known = all_known_ops();
     let mut out_ops = Vec::new();
     let mut fixes = Vec::new();
     let notes = Vec::new();
     let mut sources: Vec<usize> = Vec::new();
+    let mut errors: Vec<TranslationError> = Vec::new();
     // The cut_outs of this edit so far, so a move reuses one instead of cutting the same clip twice.
     let mut cutouts = crate::move_cutout::EditCutouts::default();
 
     for (raw_idx, raw_op) in raw_ops.iter().enumerate() {
         let shaped_list = reshape_raw(raw_op, &mut fixes, &known);
         for shaped in shaped_list {
-            let mut obj = match shaped {
-                Value::Object(m) => m,
-                _ => {
-                    return Err(TranslationError {
-                        index: raw_idx,
-                        op_type: None,
-                        message: "Operation must be a JSON object with \"op\" or \"type\"."
-                            .to_string(),
-                        fix_hint: Some(
-                            "Pass {\"op\":\"add_layer\",\"layerType\":\"text\",\"text\":\"Hello\"}"
-                                .to_string(),
-                        ),
-                        suggestions: Vec::new(),
-                        example: Some(json!({
-                            "op": "add_layer",
-                            "layerType": "text",
-                            "text": "Hello"
-                        })),
-                    });
+            match translate_one_op(
+                doc,
+                resolver,
+                default_scene_id,
+                &known,
+                &mut cutouts,
+                &mut fixes,
+                raw_idx,
+                shaped,
+            ) {
+                Ok(emitted) => {
+                    let count = emitted.len();
+                    out_ops.extend(emitted);
+                    sources.resize(sources.len() + count, raw_idx);
                 }
-            };
-
-            let op_type = match obj.get("type").and_then(Value::as_str) {
-                Some(t) if !t.trim().is_empty() => t.to_string(),
-                _ => {
-                    return Err(TranslationError {
-                        index: raw_idx,
-                        op_type: None,
-                        message: "Operation is missing \"op\" (or \"type\").".to_string(),
-                        fix_hint: Some(
-                            "Add \"op\": \"add_layer\" (or another valid op).".to_string(),
-                        ),
-                        suggestions: Vec::new(),
-                        example: Some(json!({
-                            "op": "update_layer",
-                            "layer": "L1",
-                            "properties": { "opacity": 0.8 }
-                        })),
-                    });
-                }
-            };
-
-            if !known.iter().any(|k| k == &op_type) {
-                let near = closest(&op_type, &known, 3);
-                let fix = if near.is_empty() {
-                    Some(
-                        "Check `library {topic:\"recipes\"}` or valid engine operation names."
-                            .to_string(),
-                    )
-                } else {
-                    Some(format!("Did you mean {}?", near.join(", ")))
-                };
-                return Err(TranslationError {
-                    index: raw_idx,
-                    op_type: Some(op_type.clone()),
-                    message: format!("Unknown operation \"{op_type}\"."),
-                    fix_hint: fix,
-                    suggestions: near,
-                    example: None,
-                });
-            }
-
-            // Apply standard short field aliases (`scene` -> `sceneId`, `layer` -> `layerId`, etc.).
-            for (short, full) in [
-                ("scene", "sceneId"),
-                ("layer", "layerId"),
-                ("layers", "layerIds"),
-                ("parent", "parentId"),
-                ("component", "componentSceneId"),
-            ] {
-                if obj.contains_key(short)
-                    && !obj.contains_key(full)
-                    && let Some(val) = obj.remove(short)
-                {
-                    obj.insert(full.to_string(), val);
+                Err(err) => {
+                    errors.push(err);
                 }
             }
-            speech_aliases(&op_type, &mut obj);
-            if op_type != "add_animation"
-                && obj.get("animation").is_some_and(Value::is_string)
-                && !obj.contains_key("animationId")
-                && let Some(val) = obj.remove("animation")
-            {
-                obj.insert("animationId".to_string(), val);
-            }
-
-            if crate::reach_ops::is_reach_op(&op_type) {
-                crate::reach_ops::prepare(&mut obj, resolver, default_scene_id).map_err(
-                    |message| TranslationError {
-                        index: raw_idx,
-                        op_type: Some(op_type.clone()),
-                        message,
-                        fix_hint: Some(
-                            "Run `status` or `inspect` to see layer and animation codes."
-                                .to_string(),
-                        ),
-                        suggestions: Vec::new(),
-                        example: None,
-                    },
-                )?;
-                if op_type == "cut_out" {
-                    cutouts.cut(&obj);
-                }
-                out_ops.push(Value::Object(obj));
-                continue;
-            }
-
-            if is_scene_op(&op_type) {
-                let refused = |(message, suggestions): (String, Vec<String>)| TranslationError {
-                    index: raw_idx,
-                    op_type: Some(op_type.clone()),
-                    message,
-                    fix_hint: None,
-                    suggestions,
-                    example: None,
-                };
-                scene_ops::prepare(&mut obj, doc, resolver, default_scene_id).map_err(refused)?;
-                // A move that needs a subject cut-out gets it made (or reused) right before it.
-                if op_type == "move" {
-                    let cuts = crate::move_cutout::move_cutouts(
-                        &mut obj,
-                        doc,
-                        resolver,
-                        default_scene_id,
-                        &mut cutouts,
-                    )
-                    .map_err(|message| refused((message, Vec::new())))?;
-                    out_ops.extend(cuts.into_iter().map(Value::Object));
-                }
-                out_ops.push(Value::Object(obj));
-                continue;
-            }
-
-            // Lift top-level scene properties on `add_scene` / `update_scene`.
-            if op_type == "add_scene" || op_type == "update_scene" {
-                let mut props = obj
-                    .remove("properties")
-                    .and_then(|v| v.as_object().cloned())
-                    .unwrap_or_default();
-                for k in [
-                    "id",
-                    "name",
-                    "width",
-                    "height",
-                    "duration",
-                    "background",
-                    "backgroundEnabled",
-                    "letterbox",
-                ] {
-                    if let Some(v) = obj.remove(k) {
-                        if k == "background" {
-                            let fixed = normalize_color_value(&v, &mut fixes);
-                            props.entry(k.to_string()).or_insert(fixed);
-                        } else if k == "duration" && v.is_string() {
-                            if let Some(s) = time_from_text(&v) {
-                                props.entry(k.to_string()).or_insert_with(|| json!(s));
-                            } else {
-                                props.entry(k.to_string()).or_insert(v);
-                            }
-                        } else {
-                            props.entry(k.to_string()).or_insert(v);
-                        }
-                    }
-                }
-                if !props.is_empty() {
-                    obj.insert("properties".to_string(), Value::Object(props));
-                }
-            }
-
-            // Lift top-level layer fields into `properties` on `add_layer` / `update_layer`.
-            let mut trailing_animations: Vec<Value> = Vec::new();
-            if op_type == "add_layer" || op_type == "update_layer" {
-                let mut props = obj
-                    .remove("properties")
-                    .and_then(|v| v.as_object().cloned())
-                    .unwrap_or_default();
-                let keep_top = ["type", "sceneId", "layerId", "layerType", "animations"];
-                let extra_keys: Vec<String> = obj
-                    .keys()
-                    .filter(|k| !keep_top.contains(&k.as_str()))
-                    .cloned()
-                    .collect();
-
-                for k in extra_keys {
-                    if is_known_layer_prop(&k)
-                        || layer_prop_alias(&k).is_some()
-                        || k == "pos"
-                        || k == "position"
-                    {
-                        if let Some(v) = obj.remove(&k) {
-                            props.entry(k.clone()).or_insert(v);
-                            fixes.push(format!("{k} -> properties.{k}"));
-                        }
-                    } else if op_type == "update_layer" && k == "animations" {
-                        return Err(TranslationError {
-                            index: raw_idx,
-                            op_type: Some(op_type),
-                            message: "update_layer does not take animations directly.".to_string(),
-                            fix_hint: Some("Use a separate add_animation op instead.".to_string()),
-                            suggestions: vec!["add_animation".to_string()],
-                            example: Some(json!({
-                                "op": "add_animation",
-                                "layer": "L1",
-                                "animation": { "kind": "in", "preset": "fade", "start": 0, "duration": 0.4 }
-                            })),
-                        });
-                    } else {
-                        let timed_hint = if op_type == "add_layer"
-                            && ["start", "duration", "end", "delay"].contains(&k.as_str())
-                        {
-                            " A layer has no start or duration; attach an add_animation op instead."
-                        } else {
-                            ""
-                        };
-                        let names: Vec<String> = LAYER_PROPERTY_NAMES
-                            .iter()
-                            .map(|n| (*n).to_string())
-                            .collect();
-                        let near = closest(&k, &names, 3);
-                        let did_you_mean = if near.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" Did you mean {}?", near.join(", "))
-                        };
-                        return Err(TranslationError {
-                            index: raw_idx,
-                            op_type: Some(op_type.clone()),
-                            message: format!(
-                                "\"{k}\" is not a valid field of {op_type}.{timed_hint}{did_you_mean}"
-                            ),
-                            fix_hint: Some(
-                                "Move layer properties into \"properties\" or remove unknown keys."
-                                    .to_string(),
-                            ),
-                            suggestions: near,
-                            example: None,
-                        });
-                    }
-                }
-
-                let glow_size = if op_type == "add_layer" {
-                    48.0
-                } else {
-                    outline_glow_size(doc, resolver, &obj)
-                };
-                if let Err(message) = expand_outline_glow(&mut props, glow_size).and_then(|()| {
-                    splatter_shorthand(doc, resolver, &op_type, &mut obj, &mut props, &mut fixes)
-                }) {
-                    return Err(unknown_properties_error(
-                        raw_idx,
-                        &op_type,
-                        message,
-                        Vec::new(),
-                    ));
-                }
-                fix_layer_properties(&mut props, &mut fixes);
-                if let Some((message, suggestions)) = layer_property_problem(&props) {
-                    return Err(unknown_properties_error(
-                        raw_idx,
-                        &op_type,
-                        message,
-                        suggestions,
-                    ));
-                }
-
-                if op_type == "add_layer" {
-                    if let Some(Value::Array(anims)) = obj.remove("animations") {
-                        trailing_animations = anims;
-                    }
-                    if !obj.contains_key("layerType") {
-                        obj.insert(
-                            "layerType".to_string(),
-                            Value::String("rectangle".to_string()),
-                        );
-                        fixes.push("defaulted missing layerType -> \"rectangle\"".to_string());
-                    }
-                    if !props.contains_key("id") {
-                        props.insert(
-                            "id".to_string(),
-                            Value::String(format!("layer-{}", &Uuid::new_v4().to_string()[..8])),
-                        );
-                    }
-                }
-                obj.insert("properties".to_string(), Value::Object(props));
-            }
-
-            // `update_layers` carries the same layer properties as `update_layer`.
-            let update_names = obj_layer_names(&obj);
-            if op_type == "update_layers"
-                && let Some(Value::Object(props)) = obj.get_mut("properties")
-            {
-                if props.contains_key("outlineGlow") {
-                    let size = update_names
-                        .iter()
-                        .find_map(|name| layer_font_size(doc, resolver, name))
-                        .unwrap_or(100.0);
-                    if let Err(message) = expand_outline_glow(props, size) {
-                        return Err(unknown_properties_error(
-                            raw_idx,
-                            &op_type,
-                            message,
-                            Vec::new(),
-                        ));
-                    }
-                }
-                fix_layer_properties(props, &mut fixes);
-                if let Some((message, suggestions)) = layer_property_problem(props) {
-                    return Err(unknown_properties_error(
-                        raw_idx,
-                        &op_type,
-                        message,
-                        suggestions,
-                    ));
-                }
-            }
-
-            // Fields the op does not have would be dropped without a word: refuse them by name.
-            if let Some((message, suggestions)) = op_field_problem(&op_type, &obj) {
-                return Err(TranslationError {
-                    index: raw_idx,
-                    op_type: Some(op_type.clone()),
-                    message,
-                    fix_hint: Some("Nothing was saved. Remove or rename the field.".to_string()),
-                    suggestions,
-                    example: None,
-                });
-            }
-
-            // Resolve layer references first (so we can infer `sceneId` from the layer when omitted).
-            let mut inferred_scene: Option<String> = None;
-            if op_type == "duck_audio"
-                && let Some(one) = obj.get("under").filter(|v| v.is_string()).cloned()
-            {
-                obj.insert("under".into(), Value::Array(vec![one]));
-            }
-            if op_type == "duck_audio"
-                && let Some(under) = obj.get("under").and_then(Value::as_array).cloned()
-            {
-                let mut ids = Vec::with_capacity(under.len());
-                for entry in under {
-                    match entry.as_str() {
-                        Some(raw) => {
-                            let id = resolver.resolve(raw, RefKind::Layer).map_err(|e| {
-                                TranslationError {
-                                    index: raw_idx,
-                                    op_type: Some(op_type.clone()),
-                                    message: e.message,
-                                    fix_hint: Some(
-                                        "Run `inspect` or `status` to see layer short codes (L1, L2)."
-                                            .to_string(),
-                                    ),
-                                    suggestions: e.suggestions,
-                                    example: None,
-                                }
-                            })?;
-                            ids.push(Value::String(id));
-                        }
-                        None => ids.push(entry),
-                    }
-                }
-                obj.insert("under".into(), Value::Array(ids));
-            }
-            for field in [
-                "layerId",
-                "referenceId",
-                "parentId",
-                "maskLayerId",
-                "speechId",
-                "toId",
-                "duckId",
-            ] {
-                if let Some(raw_ref) = obj.get(field).and_then(Value::as_str).map(String::from) {
-                    let resolved = resolver.resolve(&raw_ref, RefKind::Layer).map_err(|e| {
-                        TranslationError {
-                            index: raw_idx,
-                            op_type: Some(op_type.clone()),
-                            message: e.message,
-                            fix_hint: if e.suggestions.is_empty() {
-                                Some(
-                                    "Run `inspect` or `status` to see layer short codes (L1, L2)."
-                                        .to_string(),
-                                )
-                            } else {
-                                Some(format!("Use one of: {}", e.suggestions.join(", ")))
-                            },
-                            suggestions: e.suggestions,
-                            example: None,
-                        }
-                    })?;
-                    if inferred_scene.is_none() {
-                        inferred_scene = resolver.scene_of_layer(&resolved).map(String::from);
-                    }
-                    obj.insert(field.to_string(), Value::String(resolved));
-                }
-            }
-
-            // Resolve `layerIds` arrays.
-            if let Some(arr) = obj.get("layerIds").and_then(Value::as_array).cloned() {
-                let mut resolved_ids = Vec::with_capacity(arr.len());
-                for item in arr {
-                    let raw_ref = item.as_str().ok_or_else(|| TranslationError {
-                        index: raw_idx,
-                        op_type: Some(op_type.clone()),
-                        message: "layerIds entries must be layer IDs, names, or short codes."
-                            .to_string(),
-                        fix_hint: Some("Pass strings such as [\"L1\", \"L2\"].".to_string()),
-                        suggestions: Vec::new(),
-                        example: None,
-                    })?;
-                    let resolved = resolver.resolve(raw_ref, RefKind::Layer).map_err(|e| {
-                        TranslationError {
-                            index: raw_idx,
-                            op_type: Some(op_type.clone()),
-                            message: e.message,
-                            fix_hint: Some(
-                                "Check layer IDs with `status` or `inspect`.".to_string(),
-                            ),
-                            suggestions: e.suggestions,
-                            example: None,
-                        }
-                    })?;
-                    if inferred_scene.is_none() {
-                        inferred_scene = resolver.scene_of_layer(&resolved).map(String::from);
-                    }
-                    resolved_ids.push(Value::String(resolved));
-                }
-                obj.insert("layerIds".to_string(), Value::Array(resolved_ids));
-            }
-
-            // Resolve `animationId` references and infer owner scene/layer if omitted.
-            if let Some(raw_ref) = obj
-                .get("animationId")
-                .and_then(Value::as_str)
-                .map(String::from)
-            {
-                let resolved = resolver
-                    .resolve(&raw_ref, RefKind::Animation)
-                    .map_err(|e| TranslationError {
-                        index: raw_idx,
-                        op_type: Some(op_type.clone()),
-                        message: e.message,
-                        fix_hint: Some(
-                            "Use short code A1 or layer.kind like \"title.in\".".to_string(),
-                        ),
-                        suggestions: e.suggestions,
-                        example: None,
-                    })?;
-                if let Some((sid, lid)) = resolver.owner_of_animation(&resolved) {
-                    if inferred_scene.is_none() {
-                        inferred_scene = Some(sid.to_string());
-                    }
-                    if !obj.contains_key("layerId")
-                        && let Some(layer_id) = lid
-                    {
-                        obj.insert("layerId".to_string(), Value::String(layer_id.to_string()));
-                    }
-                }
-                obj.insert("animationId".to_string(), Value::String(resolved));
-            }
-
-            // Resolve `sceneId` (or fill default scene for scene-scoped ops).
-            if let Some(raw_scene) = obj.get("sceneId").and_then(Value::as_str).map(String::from) {
-                let resolved =
-                    resolver
-                        .resolve(&raw_scene, RefKind::Scene)
-                        .map_err(|e| TranslationError {
-                            index: raw_idx,
-                            op_type: Some(op_type.clone()),
-                            message: e.message,
-                            fix_hint: Some("Pass scene short code like \"s1\".".to_string()),
-                            suggestions: e.suggestions,
-                            example: None,
-                        })?;
-                obj.insert("sceneId".to_string(), Value::String(resolved));
-            } else if !NO_SCENE_OPS.contains(&op_type.as_str()) {
-                let fallback = inferred_scene
-                    .or_else(|| {
-                        if !default_scene_id.is_empty() {
-                            Some(default_scene_id.to_string())
-                        } else {
-                            doc.scenes.first().map(|s| s.id.clone())
-                        }
-                    })
-                    .ok_or_else(|| TranslationError {
-                        index: raw_idx,
-                        op_type: Some(op_type.clone()),
-                        message: "No scene available for this operation.".to_string(),
-                        fix_hint: Some("Create a scene first with add_scene.".to_string()),
-                        suggestions: Vec::new(),
-                        example: None,
-                    })?;
-                obj.insert("sceneId".to_string(), Value::String(fallback));
-            }
-
-            // align, distribute, stack and fit: their fields, and within/into as a slot or a layer.
-            if crate::layout_ops::is_layout_op(&op_type) {
-                crate::layout_ops::prepare(&mut obj, resolver).map_err(|message| {
-                    TranslationError {
-                        index: raw_idx,
-                        op_type: Some(op_type.clone()),
-                        message,
-                        fix_hint: Some(format!(
-                            "library {{topic:\"op\", name:\"{op_type}\"}} gives its fields."
-                        )),
-                        suggestions: Vec::new(),
-                        example: None,
-                    }
-                })?;
-            }
-
-            // Fix animation payload on `add_animation` / `update_animation`.
-            if op_type == "add_animation" {
-                let akind = shape_animation_fields(&mut obj, &mut fixes).map_err(
-                    |(message, suggestions)| TranslationError {
-                        index: raw_idx,
-                        op_type: Some(op_type.clone()),
-                        message,
-                        fix_hint: None,
-                        suggestions,
-                        example: None,
-                    },
-                )?;
-                let sid = obj
-                    .get("sceneId")
-                    .and_then(Value::as_str)
-                    .unwrap_or(default_scene_id)
-                    .to_string();
-                let lid = obj.get("layerId").and_then(Value::as_str).map(String::from);
-                let (aid, aname, aeffect) = declared_animation(&obj);
-                if !aid.is_empty() {
-                    resolver.declare_animation(aid, sid, lid, akind, aname, aeffect);
-                }
-            }
-
-            // Track batch creations, renames, and removals inside `resolver`.
-            match op_type.as_str() {
-                "add_scene" => {
-                    let props = obj
-                        .entry("properties".to_string())
-                        .or_insert_with(|| json!({}));
-                    if let Some(p) = props.as_object_mut() {
-                        let id = p
-                            .entry("id".to_string())
-                            .or_insert_with(|| {
-                                Value::String(format!("scene-{}", &Uuid::new_v4().to_string()[..8]))
-                            })
-                            .as_str()
-                            .unwrap_or("")
-                            .to_string();
-                        let name = p
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("Scene")
-                            .to_string();
-                        resolver.declare_scene(id, name);
-                    }
-                }
-                "add_layer" => {
-                    let sid = obj
-                        .get("sceneId")
-                        .and_then(Value::as_str)
-                        .unwrap_or(default_scene_id)
-                        .to_string();
-                    let (lid, lname) = obj
-                        .get("properties")
-                        .and_then(Value::as_object)
-                        .map(|p| {
-                            (
-                                p.get("id")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string(),
-                                p.get("name")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("Layer")
-                                    .to_string(),
-                            )
-                        })
-                        .unwrap_or_default();
-                    if !lid.is_empty() {
-                        resolver.declare_layer(lid.clone(), sid.clone(), lname);
-                    }
-                    if let Some(kind) = obj.get("layerType").and_then(Value::as_str) {
-                        cutouts.added(&lid, kind);
-                    }
-                    out_ops.push(Value::Object(obj));
-                    // Emit any inline `animations: [...]` as follow-up `add_animation` ops.
-                    for raw_anim in trailing_animations {
-                        if let Value::Object(mut anim_map) = raw_anim {
-                            let akind = shape_animation_fields(&mut anim_map, &mut fixes).map_err(
-                                |(message, suggestions)| TranslationError {
-                                    index: raw_idx,
-                                    op_type: Some(op_type.clone()),
-                                    message,
-                                    fix_hint: None,
-                                    suggestions,
-                                    example: None,
-                                },
-                            )?;
-                            let (aid, aname, aeffect) = declared_animation(&anim_map);
-                            if !aid.is_empty() {
-                                resolver.declare_animation(
-                                    aid,
-                                    sid.clone(),
-                                    Some(lid.clone()),
-                                    akind,
-                                    aname,
-                                    aeffect,
-                                );
-                            }
-                            anim_map.insert("type".to_string(), json!("add_animation"));
-                            anim_map.insert("sceneId".to_string(), json!(sid));
-                            anim_map.insert("layerId".to_string(), json!(lid));
-                            out_ops.push(Value::Object(anim_map));
-                        }
-                    }
-                    continue;
-                }
-                // A group made with its ID (compose {footage} names it: shot-1) can be used by
-                // later operations of the same edit, as the original declares it.
-                "group_layers" | "create_mask" | "trace_image" => {
-                    if let Some(gid) = obj.get("groupId").and_then(Value::as_str) {
-                        let sid = obj
-                            .get("sceneId")
-                            .and_then(Value::as_str)
-                            .unwrap_or(default_scene_id)
-                            .to_string();
-                        let name = obj.get("name").and_then(Value::as_str).unwrap_or("Group");
-                        resolver.declare_layer(gid.to_string(), sid, name.to_string());
-                    }
-                }
-                "update_layer" => {
-                    if let (Some(lid), Some(new_name)) = (
-                        obj.get("layerId").and_then(Value::as_str),
-                        obj.get("properties")
-                            .and_then(|p| p.get("name"))
-                            .and_then(Value::as_str),
-                    ) {
-                        resolver.rename(RefKind::Layer, lid, new_name);
-                    }
-                }
-                "update_scene" => {
-                    if let (Some(sid), Some(new_name)) = (
-                        obj.get("sceneId").and_then(Value::as_str),
-                        obj.get("properties")
-                            .and_then(|p| p.get("name"))
-                            .and_then(Value::as_str),
-                    ) {
-                        resolver.rename(RefKind::Scene, sid, new_name);
-                    }
-                }
-                "delete_layer" => {
-                    if let Some(lid) = obj.get("layerId").and_then(Value::as_str) {
-                        resolver.mark_removed(RefKind::Layer, lid);
-                    }
-                }
-                "delete_scene" => {
-                    if let Some(sid) = obj.get("sceneId").and_then(Value::as_str) {
-                        resolver.mark_removed(RefKind::Scene, sid);
-                    }
-                }
-                "delete_animation" => {
-                    if let Some(aid) = obj.get("animationId").and_then(Value::as_str) {
-                        resolver.mark_removed(RefKind::Animation, aid);
-                    }
-                }
-                _ => {
-                    let _ = is_block_op(&op_type);
-                }
-            }
-
-            out_ops.push(Value::Object(obj));
         }
-        sources.resize(out_ops.len(), raw_idx);
+    }
+
+    if !errors.is_empty() {
+        return Err(errors);
     }
 
     Ok(TranslationResult {
@@ -1980,6 +1375,735 @@ pub fn translate_operations(
         sources,
         reserved_codes: resolver.reserved_codes().clone(),
     })
+}
+
+#[allow(clippy::too_many_arguments, clippy::result_large_err)]
+fn translate_one_op(
+    doc: &Document,
+    resolver: &mut RefResolver,
+    default_scene_id: &str,
+    known: &[String],
+    cutouts: &mut crate::move_cutout::EditCutouts,
+    fixes: &mut Vec<String>,
+    raw_idx: usize,
+    shaped: Value,
+) -> Result<Vec<Value>, TranslationError> {
+    let mut out_ops = Vec::new();
+    let mut obj = match shaped {
+        Value::Object(m) => m,
+        _ => {
+            let ex = json!({
+                "op": "add_layer",
+                "layerType": "text",
+                "text": "Hello"
+            });
+            return Err(TranslationError {
+                index: raw_idx,
+                op_type: None,
+                message: "Operation must be a JSON object with \"op\" or \"type\".".to_string(),
+                fix_hint: Some(
+                    "Pass {\"op\":\"add_layer\",\"layerType\":\"text\",\"text\":\"Hello\"}"
+                        .to_string(),
+                ),
+                suggestions: Vec::new(),
+                example: Some(ex.clone()),
+                suggested_fix: Some(ex),
+            });
+        }
+    };
+
+    let op_type = match obj.get("type").and_then(Value::as_str) {
+        Some(t) if !t.trim().is_empty() => t.to_string(),
+        _ => {
+            let ex = json!({
+                "op": "update_layer",
+                "layer": "L1",
+                "properties": { "opacity": 0.8 }
+            });
+            return Err(TranslationError {
+                index: raw_idx,
+                op_type: None,
+                message: "Operation is missing \"op\" (or \"type\").".to_string(),
+                fix_hint: Some("Add \"op\": \"add_layer\" (or another valid op).".to_string()),
+                suggestions: Vec::new(),
+                example: Some(ex.clone()),
+                suggested_fix: Some(ex),
+            });
+        }
+    };
+
+    if !known.iter().any(|k| k == &op_type) {
+        let near = closest(&op_type, known, 3);
+        let fix = if near.is_empty() {
+            Some("Check `library {\"topic\":\"op\"}` for valid operation names.".to_string())
+        } else {
+            Some(format!("Did you mean {}?", near.join(", ")))
+        };
+        let suggested_fix = near.first().map(|s| json!({ "op": s }));
+        return Err(TranslationError {
+            index: raw_idx,
+            op_type: Some(op_type.clone()),
+            message: format!("Unknown operation \"{op_type}\"."),
+            fix_hint: fix,
+            suggestions: near,
+            example: None,
+            suggested_fix,
+        });
+    }
+
+    // Apply standard short field aliases (`scene` -> `sceneId`, `layer` -> `layerId`, etc.).
+    for (short, full) in [
+        ("scene", "sceneId"),
+        ("layer", "layerId"),
+        ("layers", "layerIds"),
+        ("parent", "parentId"),
+        ("component", "componentSceneId"),
+    ] {
+        if obj.contains_key(short)
+            && !obj.contains_key(full)
+            && let Some(val) = obj.remove(short)
+        {
+            obj.insert(full.to_string(), val);
+        }
+    }
+    speech_aliases(&op_type, &mut obj);
+    if op_type != "add_animation"
+        && obj.get("animation").is_some_and(Value::is_string)
+        && !obj.contains_key("animationId")
+        && let Some(val) = obj.remove("animation")
+    {
+        obj.insert("animationId".to_string(), val);
+    }
+
+    if crate::reach_ops::is_reach_op(&op_type) {
+        crate::reach_ops::prepare(&mut obj, resolver, default_scene_id).map_err(|message| {
+            TranslationError {
+                index: raw_idx,
+                op_type: Some(op_type.clone()),
+                message,
+                fix_hint: Some(
+                    "Run `status` or `inspect` to see layer and animation codes.".to_string(),
+                ),
+                suggestions: Vec::new(),
+                example: None,
+                suggested_fix: None,
+            }
+        })?;
+        if op_type == "cut_out" {
+            cutouts.cut(&obj);
+        }
+        out_ops.push(Value::Object(obj));
+        return Ok(out_ops);
+    }
+
+    if is_scene_op(&op_type) {
+        let refused = |(message, suggestions): (String, Vec<String>)| TranslationError {
+            index: raw_idx,
+            op_type: Some(op_type.clone()),
+            message,
+            fix_hint: None,
+            suggestions,
+            example: None,
+            suggested_fix: None,
+        };
+        scene_ops::prepare(&mut obj, doc, resolver, default_scene_id).map_err(refused)?;
+        // A move that needs a subject cut-out gets it made (or reused) right before it.
+        if op_type == "move" {
+            let cuts = crate::move_cutout::move_cutouts(
+                &mut obj,
+                doc,
+                resolver,
+                default_scene_id,
+                cutouts,
+            )
+            .map_err(|message| refused((message, Vec::new())))?;
+            out_ops.extend(cuts.into_iter().map(Value::Object));
+        }
+        out_ops.push(Value::Object(obj));
+        return Ok(out_ops);
+    }
+
+    // Lift top-level scene properties on `add_scene` / `update_scene`.
+    if op_type == "add_scene" || op_type == "update_scene" {
+        let mut props = obj
+            .remove("properties")
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        for k in [
+            "id",
+            "name",
+            "width",
+            "height",
+            "duration",
+            "background",
+            "backgroundEnabled",
+            "letterbox",
+        ] {
+            if let Some(v) = obj.remove(k) {
+                if k == "background" {
+                    let fixed = normalize_color_value(&v, fixes);
+                    props.entry(k.to_string()).or_insert(fixed);
+                } else if k == "duration" && v.is_string() {
+                    if let Some(s) = time_from_text(&v) {
+                        props.entry(k.to_string()).or_insert_with(|| json!(s));
+                    } else {
+                        props.entry(k.to_string()).or_insert(v);
+                    }
+                } else {
+                    props.entry(k.to_string()).or_insert(v);
+                }
+            }
+        }
+        if !props.is_empty() {
+            obj.insert("properties".to_string(), Value::Object(props));
+        }
+    }
+
+    // Lift top-level layer fields into `properties` on `add_layer` / `update_layer`.
+    let mut trailing_animations: Vec<Value> = Vec::new();
+    if op_type == "add_layer" || op_type == "update_layer" {
+        let mut props = obj
+            .remove("properties")
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        let keep_top = ["type", "sceneId", "layerId", "layerType", "animations"];
+        let extra_keys: Vec<String> = obj
+            .keys()
+            .filter(|k| !keep_top.contains(&k.as_str()))
+            .cloned()
+            .collect();
+
+        for k in extra_keys {
+            if is_known_layer_prop(&k)
+                || layer_prop_alias(&k).is_some()
+                || k == "pos"
+                || k == "position"
+            {
+                if let Some(v) = obj.remove(&k) {
+                    props.entry(k.clone()).or_insert(v);
+                    fixes.push(format!("{k} -> properties.{k}"));
+                }
+            } else if op_type == "update_layer" && k == "animations" {
+                let layer_ref = obj.get("layerId").and_then(Value::as_str).unwrap_or("L1");
+                let ex = json!({
+                    "op": "add_animation",
+                    "layer": layer_ref,
+                    "animation": { "kind": "in", "preset": "fade", "start": 0, "duration": 0.4 }
+                });
+                return Err(TranslationError {
+                    index: raw_idx,
+                    op_type: Some(op_type),
+                    message: "update_layer does not take animations directly.".to_string(),
+                    fix_hint: Some("Use a separate add_animation op instead.".to_string()),
+                    suggestions: vec!["add_animation".to_string()],
+                    example: Some(ex.clone()),
+                    suggested_fix: Some(ex),
+                });
+            } else {
+                let timed_hint = if op_type == "add_layer"
+                    && ["start", "duration", "end", "delay"].contains(&k.as_str())
+                {
+                    " A layer has no start or duration; attach an add_animation op instead."
+                } else {
+                    ""
+                };
+                let names: Vec<String> = LAYER_PROPERTY_NAMES
+                    .iter()
+                    .map(|n| (*n).to_string())
+                    .collect();
+                let near = closest(&k, &names, 3);
+                let did_you_mean = if near.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Did you mean {}?", near.join(", "))
+                };
+                let suggested_fix = near.first().and_then(|good| {
+                    let orig = obj.get(&k)?.clone();
+                    let mut patch = Map::new();
+                    patch.insert(k.clone(), Value::Null);
+                    patch.insert(good.clone(), orig);
+                    Some(Value::Object(patch))
+                });
+                return Err(TranslationError {
+                    index: raw_idx,
+                    op_type: Some(op_type.clone()),
+                    message: format!(
+                        "\"{k}\" is not a valid field of {op_type}.{timed_hint}{did_you_mean}"
+                    ),
+                    fix_hint: Some(
+                        "Move layer properties into \"properties\" or remove unknown keys."
+                            .to_string(),
+                    ),
+                    suggestions: near,
+                    example: None,
+                    suggested_fix,
+                });
+            }
+        }
+
+        let glow_size = if op_type == "add_layer" {
+            48.0
+        } else {
+            outline_glow_size(doc, resolver, &obj)
+        };
+        if let Err(message) = expand_outline_glow(&mut props, glow_size)
+            .and_then(|()| splatter_shorthand(doc, resolver, &op_type, &mut obj, &mut props, fixes))
+        {
+            return Err(unknown_properties_error(
+                raw_idx,
+                &op_type,
+                message,
+                Vec::new(),
+                None,
+            ));
+        }
+        fix_layer_properties(&mut props, fixes);
+        if let Some((message, suggestions)) = layer_property_problem(&props) {
+            let suggested_fix = property_rename_fix(&props, &suggestions);
+            return Err(unknown_properties_error(
+                raw_idx,
+                &op_type,
+                message,
+                suggestions,
+                suggested_fix,
+            ));
+        }
+
+        if op_type == "add_layer" {
+            if let Some(Value::Array(anims)) = obj.remove("animations") {
+                trailing_animations = anims;
+            }
+            if !obj.contains_key("layerType") {
+                obj.insert(
+                    "layerType".to_string(),
+                    Value::String("rectangle".to_string()),
+                );
+                fixes.push("defaulted missing layerType -> \"rectangle\"".to_string());
+            }
+            if !props.contains_key("id") {
+                props.insert(
+                    "id".to_string(),
+                    Value::String(format!("layer-{}", &Uuid::new_v4().to_string()[..8])),
+                );
+            }
+        }
+        obj.insert("properties".to_string(), Value::Object(props));
+    }
+
+    // `update_layers` carries the same layer properties as `update_layer`.
+    let update_names = obj_layer_names(&obj);
+    if op_type == "update_layers"
+        && let Some(Value::Object(props)) = obj.get_mut("properties")
+    {
+        if props.contains_key("outlineGlow") {
+            let size = update_names
+                .iter()
+                .find_map(|name| layer_font_size(doc, resolver, name))
+                .unwrap_or(100.0);
+            if let Err(message) = expand_outline_glow(props, size) {
+                return Err(unknown_properties_error(
+                    raw_idx,
+                    &op_type,
+                    message,
+                    Vec::new(),
+                    None,
+                ));
+            }
+        }
+        fix_layer_properties(props, fixes);
+        if let Some((message, suggestions)) = layer_property_problem(props) {
+            let suggested_fix = property_rename_fix(props, &suggestions);
+            return Err(unknown_properties_error(
+                raw_idx,
+                &op_type,
+                message,
+                suggestions,
+                suggested_fix,
+            ));
+        }
+    }
+
+    // Fields the op does not have would be dropped without a word: refuse them by name.
+    if let Some((message, suggestions)) = op_field_problem(&op_type, &obj) {
+        let suggested_fix = op_field_rename_fix(&op_type, &obj, &suggestions);
+        return Err(TranslationError {
+            index: raw_idx,
+            op_type: Some(op_type.clone()),
+            message,
+            fix_hint: Some("Nothing was saved. Remove or rename the field.".to_string()),
+            suggestions,
+            example: None,
+            suggested_fix,
+        });
+    }
+
+    // Resolve layer references first (so we can infer `sceneId` from the layer when omitted).
+    let mut inferred_scene: Option<String> = None;
+    if op_type == "duck_audio"
+        && let Some(one) = obj.get("under").filter(|v| v.is_string()).cloned()
+    {
+        obj.insert("under".into(), Value::Array(vec![one]));
+    }
+    if op_type == "duck_audio"
+        && let Some(under) = obj.get("under").and_then(Value::as_array).cloned()
+    {
+        let mut ids = Vec::with_capacity(under.len());
+        for entry in under {
+            match entry.as_str() {
+                Some(raw) => {
+                    let id =
+                        resolver
+                            .resolve(raw, RefKind::Layer)
+                            .map_err(|e| TranslationError {
+                                index: raw_idx,
+                                op_type: Some(op_type.clone()),
+                                message: e.message,
+                                fix_hint: Some(
+                                    "Run `inspect` or `status` to see layer short codes (L1, L2)."
+                                        .to_string(),
+                                ),
+                                suggestions: e.suggestions,
+                                example: None,
+                                suggested_fix: None,
+                            })?;
+                    ids.push(Value::String(id));
+                }
+                None => ids.push(entry),
+            }
+        }
+        obj.insert("under".into(), Value::Array(ids));
+    }
+    for field in [
+        "layerId",
+        "referenceId",
+        "parentId",
+        "maskLayerId",
+        "speechId",
+        "toId",
+        "duckId",
+    ] {
+        if let Some(raw_ref) = obj.get(field).and_then(Value::as_str).map(String::from) {
+            let resolved = resolver.resolve(&raw_ref, RefKind::Layer).map_err(|e| {
+                let suggested_fix = if field == "layerId" {
+                    e.suggestions.first().map(|s| json!({ "layer": s }))
+                } else {
+                    e.suggestions.first().map(|s| json!({ field: s }))
+                };
+                TranslationError {
+                    index: raw_idx,
+                    op_type: Some(op_type.clone()),
+                    message: e.message,
+                    fix_hint: if e.suggestions.is_empty() {
+                        Some(
+                            "Run `inspect` or `status` to see layer short codes (L1, L2)."
+                                .to_string(),
+                        )
+                    } else {
+                        Some(format!("Use one of: {}", e.suggestions.join(", ")))
+                    },
+                    suggestions: e.suggestions,
+                    example: None,
+                    suggested_fix,
+                }
+            })?;
+            if inferred_scene.is_none() {
+                inferred_scene = resolver.scene_of_layer(&resolved).map(String::from);
+            }
+            obj.insert(field.to_string(), Value::String(resolved));
+        }
+    }
+
+    // Resolve `layerIds` arrays.
+    if let Some(arr) = obj.get("layerIds").and_then(Value::as_array).cloned() {
+        let mut resolved_ids = Vec::with_capacity(arr.len());
+        for item in arr {
+            let raw_ref = item.as_str().ok_or_else(|| TranslationError {
+                index: raw_idx,
+                op_type: Some(op_type.clone()),
+                message: "layerIds entries must be layer IDs, names, or short codes.".to_string(),
+                fix_hint: Some("Pass strings such as [\"L1\", \"L2\"].".to_string()),
+                suggestions: Vec::new(),
+                example: None,
+                suggested_fix: None,
+            })?;
+            let resolved =
+                resolver
+                    .resolve(raw_ref, RefKind::Layer)
+                    .map_err(|e| TranslationError {
+                        index: raw_idx,
+                        op_type: Some(op_type.clone()),
+                        message: e.message,
+                        fix_hint: Some("Check layer IDs with `status` or `inspect`.".to_string()),
+                        suggestions: e.suggestions,
+                        example: None,
+                        suggested_fix: None,
+                    })?;
+            if inferred_scene.is_none() {
+                inferred_scene = resolver.scene_of_layer(&resolved).map(String::from);
+            }
+            resolved_ids.push(Value::String(resolved));
+        }
+        obj.insert("layerIds".to_string(), Value::Array(resolved_ids));
+    }
+
+    // Resolve `animationId` references and infer owner scene/layer if omitted.
+    if let Some(raw_ref) = obj
+        .get("animationId")
+        .and_then(Value::as_str)
+        .map(String::from)
+    {
+        let resolved = resolver
+            .resolve(&raw_ref, RefKind::Animation)
+            .map_err(|e| {
+                let suggested_fix = e.suggestions.first().map(|s| json!({ "animation": s }));
+                TranslationError {
+                    index: raw_idx,
+                    op_type: Some(op_type.clone()),
+                    message: e.message,
+                    fix_hint: Some(
+                        "Use short code A1 or layer.kind like \"title.in\".".to_string(),
+                    ),
+                    suggestions: e.suggestions,
+                    example: None,
+                    suggested_fix,
+                }
+            })?;
+        if let Some((sid, lid)) = resolver.owner_of_animation(&resolved) {
+            if inferred_scene.is_none() {
+                inferred_scene = Some(sid.to_string());
+            }
+            if !obj.contains_key("layerId")
+                && let Some(layer_id) = lid
+            {
+                obj.insert("layerId".to_string(), Value::String(layer_id.to_string()));
+            }
+        }
+        obj.insert("animationId".to_string(), Value::String(resolved));
+    }
+
+    // Resolve `sceneId` (or fill default scene for scene-scoped ops).
+    if let Some(raw_scene) = obj.get("sceneId").and_then(Value::as_str).map(String::from) {
+        let resolved = resolver.resolve(&raw_scene, RefKind::Scene).map_err(|e| {
+            let suggested_fix = e.suggestions.first().map(|s| json!({ "scene": s }));
+            TranslationError {
+                index: raw_idx,
+                op_type: Some(op_type.clone()),
+                message: e.message,
+                fix_hint: Some("Pass scene short code like \"s1\".".to_string()),
+                suggestions: e.suggestions,
+                example: None,
+                suggested_fix,
+            }
+        })?;
+        obj.insert("sceneId".to_string(), Value::String(resolved));
+    } else if !NO_SCENE_OPS.contains(&op_type.as_str()) {
+        let fallback = inferred_scene
+            .or_else(|| {
+                if !default_scene_id.is_empty() {
+                    Some(default_scene_id.to_string())
+                } else {
+                    doc.scenes.first().map(|s| s.id.clone())
+                }
+            })
+            .ok_or_else(|| TranslationError {
+                index: raw_idx,
+                op_type: Some(op_type.clone()),
+                message: "No scene available for this operation.".to_string(),
+                fix_hint: Some("Create a scene first with add_scene.".to_string()),
+                suggestions: Vec::new(),
+                example: None,
+                suggested_fix: None,
+            })?;
+        obj.insert("sceneId".to_string(), Value::String(fallback));
+    }
+
+    // align, distribute, stack and fit: their fields, and within/into as a slot or a layer.
+    if crate::layout_ops::is_layout_op(&op_type) {
+        crate::layout_ops::prepare(&mut obj, resolver).map_err(|message| TranslationError {
+            index: raw_idx,
+            op_type: Some(op_type.clone()),
+            message,
+            fix_hint: Some(format!(
+                "library {{\"topic\":\"op\",\"name\":\"{op_type}\"}} gives its fields."
+            )),
+            suggestions: Vec::new(),
+            example: None,
+            suggested_fix: None,
+        })?;
+    }
+
+    // Fix animation payload on `add_animation` / `update_animation`.
+    if op_type == "add_animation" {
+        let akind = shape_animation_fields(&mut obj, fixes).map_err(|(message, suggestions)| {
+            let suggested_fix = if obj.contains_key("preset") {
+                suggestions.first().map(|s| json!({ "preset": s }))
+            } else if obj.contains_key("effect") {
+                suggestions.first().map(|s| json!({ "effect": s }))
+            } else {
+                None
+            };
+            TranslationError {
+                index: raw_idx,
+                op_type: Some(op_type.clone()),
+                message,
+                fix_hint: None,
+                suggestions,
+                example: None,
+                suggested_fix,
+            }
+        })?;
+        let sid = obj
+            .get("sceneId")
+            .and_then(Value::as_str)
+            .unwrap_or(default_scene_id)
+            .to_string();
+        let lid = obj.get("layerId").and_then(Value::as_str).map(String::from);
+        let (aid, aname, aeffect) = declared_animation(&obj);
+        if !aid.is_empty() {
+            resolver.declare_animation(aid, sid, lid, akind, aname, aeffect);
+        }
+    }
+
+    // Track batch creations, renames, and removals inside `resolver`.
+    match op_type.as_str() {
+        "add_scene" => {
+            let props = obj
+                .entry("properties".to_string())
+                .or_insert_with(|| json!({}));
+            if let Some(p) = props.as_object_mut() {
+                let id = p
+                    .entry("id".to_string())
+                    .or_insert_with(|| {
+                        Value::String(format!("scene-{}", &Uuid::new_v4().to_string()[..8]))
+                    })
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                let name = p
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Scene")
+                    .to_string();
+                resolver.declare_scene(id, name);
+            }
+        }
+        "add_layer" => {
+            let sid = obj
+                .get("sceneId")
+                .and_then(Value::as_str)
+                .unwrap_or(default_scene_id)
+                .to_string();
+            let (lid, lname) = obj
+                .get("properties")
+                .and_then(Value::as_object)
+                .map(|p| {
+                    (
+                        p.get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        p.get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Layer")
+                            .to_string(),
+                    )
+                })
+                .unwrap_or_default();
+            if !lid.is_empty() {
+                resolver.declare_layer(lid.clone(), sid.clone(), lname);
+            }
+            if let Some(kind) = obj.get("layerType").and_then(Value::as_str) {
+                cutouts.added(&lid, kind);
+            }
+            out_ops.push(Value::Object(obj));
+            // Emit any inline `animations: [...]` as follow-up `add_animation` ops.
+            for raw_anim in trailing_animations {
+                if let Value::Object(mut anim_map) = raw_anim {
+                    let akind = shape_animation_fields(&mut anim_map, fixes).map_err(
+                        |(message, suggestions)| TranslationError {
+                            index: raw_idx,
+                            op_type: Some(op_type.clone()),
+                            message,
+                            fix_hint: None,
+                            suggestions,
+                            example: None,
+                            suggested_fix: None,
+                        },
+                    )?;
+                    let (aid, aname, aeffect) = declared_animation(&anim_map);
+                    if !aid.is_empty() {
+                        resolver.declare_animation(
+                            aid,
+                            sid.clone(),
+                            Some(lid.clone()),
+                            akind,
+                            aname,
+                            aeffect,
+                        );
+                    }
+                    anim_map.insert("type".to_string(), json!("add_animation"));
+                    anim_map.insert("sceneId".to_string(), json!(sid));
+                    anim_map.insert("layerId".to_string(), json!(lid));
+                    out_ops.push(Value::Object(anim_map));
+                }
+            }
+            return Ok(out_ops);
+        }
+        // A group made with its ID (compose {footage} names it: shot-1) can be used by
+        // later operations of the same edit, as the original declares it.
+        "group_layers" | "create_mask" | "trace_image" => {
+            if let Some(gid) = obj.get("groupId").and_then(Value::as_str) {
+                let sid = obj
+                    .get("sceneId")
+                    .and_then(Value::as_str)
+                    .unwrap_or(default_scene_id)
+                    .to_string();
+                let name = obj.get("name").and_then(Value::as_str).unwrap_or("Group");
+                resolver.declare_layer(gid.to_string(), sid, name.to_string());
+            }
+        }
+        "update_layer" => {
+            if let (Some(lid), Some(new_name)) = (
+                obj.get("layerId").and_then(Value::as_str),
+                obj.get("properties")
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str),
+            ) {
+                resolver.rename(RefKind::Layer, lid, new_name);
+            }
+        }
+        "update_scene" => {
+            if let (Some(sid), Some(new_name)) = (
+                obj.get("sceneId").and_then(Value::as_str),
+                obj.get("properties")
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str),
+            ) {
+                resolver.rename(RefKind::Scene, sid, new_name);
+            }
+        }
+        "delete_layer" => {
+            if let Some(lid) = obj.get("layerId").and_then(Value::as_str) {
+                resolver.mark_removed(RefKind::Layer, lid);
+            }
+        }
+        "delete_scene" => {
+            if let Some(sid) = obj.get("sceneId").and_then(Value::as_str) {
+                resolver.mark_removed(RefKind::Scene, sid);
+            }
+        }
+        "delete_animation" => {
+            if let Some(aid) = obj.get("animationId").and_then(Value::as_str) {
+                resolver.mark_removed(RefKind::Animation, aid);
+            }
+        }
+        _ => {
+            let _ = is_block_op(&op_type);
+        }
+    }
+
+    out_ops.push(Value::Object(obj));
+    Ok(out_ops)
 }
 
 #[cfg(test)]
@@ -2014,5 +2138,34 @@ mod tests {
 
         let (_, refused) = shaped(json!({ "preset": "slidee-up" }));
         assert!(refused.unwrap_err().1.contains(&"slide-up".to_string()));
+    }
+
+    #[test]
+    fn translate_operations_all_collects_batch_errors_and_suggested_fixes() {
+        let mut doc = kino_schema::create_document();
+        let mut scene = kino_schema::create_scene_with_id("s1");
+        let mut title = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "l1");
+        title.name = "Title".to_string();
+        scene.layers.push(title);
+        doc.scenes.push(scene);
+
+        let codes = crate::refs::assign_codes(&Default::default(), &doc, &Default::default());
+        let mut resolver = RefResolver::new(&doc, &codes);
+        let raw_ops = vec![
+            json!({ "op": "update_layer", "layer": "L1", "properties": { "fontSise": 48 } }),
+            json!({ "op": "update_layer", "layer": "L1", "properties": { "opacity": 0.8 } }),
+            json!({ "op": "add_layerr", "layerType": "text", "text": "Hi" }),
+        ];
+
+        let errs = translate_operations_all(&doc, &mut resolver, "s1", &raw_ops)
+            .expect_err("should collect both errors");
+        assert_eq!(errs.len(), 2, "{errs:?}");
+        assert_eq!(errs[0].index, 0);
+        assert_eq!(
+            errs[0].suggested_fix,
+            Some(json!({ "properties": { "fontSise": null, "fontSize": 48 } }))
+        );
+        assert_eq!(errs[1].index, 2);
+        assert_eq!(errs[1].suggested_fix, Some(json!({ "op": "add_layer" })));
     }
 }

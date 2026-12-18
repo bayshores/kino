@@ -4,7 +4,12 @@
 //! Strictly read-only on `store.json` (`storeWrites == 0`) and performs zero direct
 //! `agent_state` writes (coalesced into the single turn update in `service.rs`).
 
-use kino_schema::{Document, Scene};
+use std::collections::{HashMap, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+use kino_schema::{Document, Layer, Scene};
 use serde_json::{Value, json};
 
 use crate::AgentService;
@@ -15,6 +20,175 @@ use crate::stops::{stops_summary, waiting_stop};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 const LAYERS_PER_PAGE: usize = 30;
+const MAX_DELTA_SESSIONS: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct DeltaKey {
+    data_dir: PathBuf,
+    session: String,
+}
+
+#[derive(Debug, Clone)]
+struct DeltaSnapshot {
+    project_id: String,
+    rev: u64,
+    scene_id: String,
+    all_layers_hash: u64,
+    layer_hashes: HashMap<String, u64>,
+}
+
+#[derive(Default)]
+struct DeltaCache {
+    entries: HashMap<DeltaKey, DeltaSnapshot>,
+    order: VecDeque<DeltaKey>,
+}
+
+impl DeltaCache {
+    fn get(&self, key: &DeltaKey) -> Option<DeltaSnapshot> {
+        self.entries.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: DeltaKey, snapshot: DeltaSnapshot) {
+        if let std::collections::hash_map::Entry::Occupied(mut existing) =
+            self.entries.entry(key.clone())
+        {
+            existing.insert(snapshot);
+            return;
+        }
+        while self.entries.len() >= MAX_DELTA_SESSIONS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, snapshot);
+    }
+}
+
+fn delta_cache() -> &'static Mutex<DeltaCache> {
+    static CACHE: OnceLock<Mutex<DeltaCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(DeltaCache::default()))
+}
+
+fn delta_key(svc: &AgentService, caller: &CallerContext) -> DeltaKey {
+    let session = caller
+        .session_id
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| caller.agent_id.as_deref().filter(|s| !s.is_empty()))
+        .unwrap_or(caller.channel.as_str())
+        .to_string();
+    DeltaKey {
+        data_dir: svc.config().data_dir.clone(),
+        session,
+    }
+}
+
+fn hash_layer(layer: &Layer) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    if let Ok(text) = serde_json::to_string(layer) {
+        text.hash(&mut hasher);
+    } else {
+        layer.id.hash(&mut hasher);
+        layer.name.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn hash_scene_layers(scene: &Scene) -> (u64, HashMap<String, u64>) {
+    let mut all_hasher = DefaultHasher::new();
+    let mut by_id = HashMap::with_capacity(scene.layers.len());
+    for layer in &scene.layers {
+        let lh = hash_layer(layer);
+        layer.id.hash(&mut all_hasher);
+        lh.hash(&mut all_hasher);
+        by_id.insert(layer.id.clone(), lh);
+    }
+    (all_hasher.finish(), by_id)
+}
+
+fn first_video_media_id(svc: &AgentService, doc: &Document) -> Option<String> {
+    for scene in &doc.scenes {
+        for layer in &scene.layers {
+            if layer.layer_type == kino_schema::LayerType::Video
+                && let Some(id) = kino_ops::components::media_id_from_source(&layer.src)
+            {
+                return Some(id);
+            }
+        }
+    }
+    svc.media().read_all_records().ok().and_then(|records| {
+        records.into_iter().find_map(|rec| {
+            let kind = rec
+                .mime
+                .as_deref()
+                .or_else(|| rec.extra.get("kind").and_then(Value::as_str))
+                .or_else(|| rec.extra.get("mimeType").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let name = rec
+                .name
+                .as_deref()
+                .or_else(|| rec.extra.get("filename").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_video = kind.contains("video")
+                || name.ends_with(".mp4")
+                || name.ends_with(".mov")
+                || name.ends_with(".webm")
+                || name.ends_with(".m4v");
+            if is_video && !rec.id.is_empty() {
+                Some(rec.id)
+            } else {
+                None
+            }
+        })
+    })
+}
+
+fn empty_scene_next(svc: &AgentService, doc: &Document) -> String {
+    if let Some(media_id) = first_video_media_id(svc, doc) {
+        format!(
+            "edit {}",
+            json!({ "ops": [{ "op": "compose", "footage": [media_id] }] })
+        )
+    } else {
+        format!(
+            "edit {}",
+            json!({ "ops": [{ "op": "compose", "beats": [{ "recipe": "title-card", "text": "Hello" }] }] })
+        )
+    }
+}
+
+fn format_layer_row(layer: &Layer, codes: &kino_store::AgentCodes) -> String {
+    let code = code_of(&layer.id, codes).unwrap_or(&layer.id);
+    let vis = if layer.visible { "" } else { " [hidden]" };
+    let text_preview = if !layer.text.is_empty() {
+        let preview: String = layer.text.chars().take(36).collect();
+        format!(" \"{preview}\"")
+    } else {
+        String::new()
+    };
+    let anim_tag = if !layer.animations.is_empty() {
+        format!(" ({} anim)", layer.animations.len())
+    } else {
+        String::new()
+    };
+    format!(
+        "  {code} {} '{}' {:.0},{:.0} {:.0}x{}{}{}{}",
+        layer.layer_type.as_str(),
+        layer.name,
+        layer.x,
+        layer.y,
+        layer.width,
+        layer.height.round() as i64,
+        text_preview,
+        anim_tag,
+        vis
+    )
+}
 
 fn resolve_target_project(
     svc: &AgentService,
@@ -321,7 +495,21 @@ pub async fn handle_status(
         lines.push(format!("open notes: {open_notes}"));
     }
 
-    // Active scene layer list (paginated unless full=true).
+    // Active scene layer list (paginated unless full=true), with in-memory per-session delta
+    // collapsing so repeated status calls at the same project/rev/layers stay compact.
+    let fresh = input.get("fresh").and_then(Value::as_bool).unwrap_or(false);
+    let (all_layers_hash, layer_hashes) = hash_scene_layers(focus);
+    let d_key = delta_key(svc, caller);
+    let prev_snapshot = if !full && !fresh && clamped_page_req(page) == 1 {
+        delta_cache()
+            .lock()
+            .ok()
+            .and_then(|c| c.get(&d_key))
+            .filter(|snap| snap.project_id == project_id && snap.scene_id == focus.id)
+    } else {
+        None
+    };
+
     let per_page = if full {
         focus.layers.len().max(1)
     } else {
@@ -332,37 +520,65 @@ pub async fn handle_status(
     let start_idx = (clamped_page - 1) * per_page;
     let end_idx = (start_idx + per_page).min(focus.layers.len());
 
+    let mut delta_info: Option<Value> = None;
     if focus.layers.is_empty() {
         lines.push("  (no layers yet)".to_string());
-    } else {
-        let mut layer_rows = Vec::new();
-        for layer in &focus.layers[start_idx..end_idx] {
-            let code = code_of(&layer.id, &codes).unwrap_or(&layer.id);
-            let vis = if layer.visible { "" } else { " [hidden]" };
-            let text_preview = if !layer.text.is_empty() {
-                let preview: String = layer.text.chars().take(36).collect();
-                format!(" \"{preview}\"")
+    } else if let Some(prev) = &prev_snapshot
+        && prev.rev == entry.revision
+        && prev.all_layers_hash == all_layers_hash
+    {
+        lines.push(format!(
+            "  (unchanged since last status: {} at rev {}; pass full=true to list all)",
+            plural(focus.layers.len(), "layer"),
+            entry.revision
+        ));
+        delta_info = Some(json!({
+            "unchanged": true,
+            "layers": focus.layers.len(),
+            "rev": entry.revision,
+        }));
+    } else if let Some(prev) = &prev_snapshot {
+        let mut changed_rows = Vec::new();
+        let mut omitted = 0usize;
+        for layer in &focus.layers {
+            let cur_hash = layer_hashes.get(&layer.id).copied().unwrap_or(0);
+            if prev.layer_hashes.get(&layer.id).copied() == Some(cur_hash) {
+                omitted += 1;
             } else {
-                String::new()
-            };
-            let anim_tag = if !layer.animations.is_empty() {
-                format!(" ({} anim)", layer.animations.len())
-            } else {
-                String::new()
-            };
-            layer_rows.push(format!(
-                "  {code} {} '{}' {:.0},{:.0} {:.0}x{}{}{}{}",
-                layer.layer_type.as_str(),
-                layer.name,
-                layer.x,
-                layer.y,
-                layer.width,
-                layer.height.round() as i64,
-                text_preview,
-                anim_tag,
-                vis
-            ));
+                changed_rows.push(format_layer_row(layer, &codes));
+            }
         }
+        let changed_count = changed_rows.len();
+        if omitted > 0 && changed_count <= per_page {
+            lines.extend(changed_rows);
+            lines.push(format!(
+                "  ({} unchanged omitted; pass full=true to list all)",
+                plural(omitted, "layer")
+            ));
+            delta_info = Some(json!({
+                "unchanged": false,
+                "changed": changed_count,
+                "omitted": omitted,
+                "rev": entry.revision,
+            }));
+        } else {
+            let layer_rows: Vec<String> = focus.layers[start_idx..end_idx]
+                .iter()
+                .map(|layer| format_layer_row(layer, &codes))
+                .collect();
+            lines.extend(layer_rows);
+            if total_pages > 1 && !full {
+                lines.push(format!(
+                    "  page {clamped_page}/{total_pages} (pass page={} or full=true for more)",
+                    clamped_page + 1
+                ));
+            }
+        }
+    } else {
+        let layer_rows: Vec<String> = focus.layers[start_idx..end_idx]
+            .iter()
+            .map(|layer| format_layer_row(layer, &codes))
+            .collect();
         lines.extend(layer_rows);
         if total_pages > 1 && !full {
             lines.push(format!(
@@ -370,6 +586,19 @@ pub async fn handle_status(
                 clamped_page + 1
             ));
         }
+    }
+
+    if let Ok(mut cache) = delta_cache().lock() {
+        cache.insert(
+            d_key,
+            DeltaSnapshot {
+                project_id: project_id.clone(),
+                rev: entry.revision,
+                scene_id: focus.id.clone(),
+                all_layers_hash,
+                layer_hashes,
+            },
+        );
     }
 
     // What to do next (the original's directionLines and nextMove): the brief's questions and
@@ -390,38 +619,66 @@ pub async fn handle_status(
     let (direction, step, call) = status_move(&state, &video, stop);
     lines.push(direction);
     lines.push(format!("step: {step}"));
-    // Past the build: every gate left before the final render (service-check.mjs status toFinal).
-    if let Some(line) = crate::final_gates::status_to_final_line(
+
+    // Past the build: every gate left before the final render, also driving `next:`.
+    let to_final_line = crate::final_gates::status_to_final_line(
         svc,
         &project_id,
         entry.revision,
         doc,
         (&state, &settings),
         &facts,
-    ) {
-        lines.push(line);
-    }
+    );
+    let open_final_gates = if let Some(line) = &to_final_line {
+        lines.push(line.clone());
+        crate::final_gates::final_gates(
+            svc,
+            &project_id,
+            entry.revision,
+            doc,
+            &state,
+            &settings,
+            Some(&facts),
+        )
+        .ok()
+    } else {
+        None
+    };
+
     // The deck (service-deck.mjs deckFor): dealt here when due, saved by the service's one write.
     let deck = crate::deck_notes::deck_for(svc, &project_id, doc, &state).await;
     if let Some(deck) = &deck {
         lines.push(crate::deck_notes::deck_status_line(&deck.deck, &deck.basis));
     }
+
+    // Every emitted `next:` is strictly ONE valid-JSON executable call.
     let next = if hold.on {
-        "Wait for the person to release hold, or run `inspect` / `check`.".to_string()
-    } else if let Some(stop) = &waiting {
-        format!(
-            "Waiting on stop {} ({}). Wait for approval or answer it.",
-            stop.id,
-            stop.kind.as_str()
-        )
+        "inspect {}".to_string()
     } else if let Some(call) = &call {
         crate::brief_save::call_text(call)
+    } else if let Some(stop) = &waiting {
+        format!(
+            "notes {}",
+            json!({
+                "action": "answer",
+                "id": stop.id,
+                "rev": stop.rev,
+                "words": "<their reply, word for word>",
+                "read_as": "approve"
+            })
+        )
+    } else if let Some(gates) = &open_final_gates {
+        if let Some(gate_call) = gates.first().and_then(|g| g.call.as_ref()) {
+            crate::brief_save::call_text(gate_call)
+        } else {
+            "render {\"format\":\"mp4\",\"quality\":\"final\"}".to_string()
+        }
     } else if focus.layers.is_empty() {
-        "edit {ops:[{op:\"recipe\", name:\"headline-reveal\", title:\"Hello\"}]}".to_string()
+        empty_scene_next(svc, doc)
     } else if err_count > 0 {
-        "check {fix:\"auto\"} to fix quality errors".to_string()
+        "check {\"fix\":\"auto\"}".to_string()
     } else {
-        "look {mode:\"sheet\"} or render {format:\"mp4\"}".to_string()
+        "look {\"mode\":\"sheet\"}".to_string()
     };
 
     let mut data = json!({
@@ -453,20 +710,26 @@ pub async fn handle_status(
     if let Some(deck) = deck.filter(|deck| deck.fresh) {
         data[crate::deck_notes::DEALT_KEY] = deck.deck;
     }
+    if let Some(delta) = delta_info {
+        data["delta"] = delta;
+    }
 
     Ok(ToolResponse::ok(data, lines.join("\n")).with_next(next))
+}
+
+fn clamped_page_req(page: usize) -> usize {
+    page.max(1)
 }
 
 async fn list_projects_summary(svc: &AgentService) -> Result<ToolResponse, AgentError> {
     let projects = svc.store().list_projects().await?;
     if projects.is_empty() {
-        let text = "No projects yet. Create one with project {action:\"new\", name:\"My Video\"}."
-            .to_string();
-        return Ok(ToolResponse::ok(json!({ "projects": [] }), text)
-            .with_next("project {action:\"new\", name:\"My Video\"}"));
+        let create_call = "project {\"action\":\"create\",\"name\":\"My Video\"}";
+        let text = format!("No projects yet. Create one with {create_call}.");
+        return Ok(ToolResponse::ok(json!({ "projects": [] }), text).with_next(create_call));
     }
     let mut lines = vec![format!(
-        "{} (none open; pass project=\"<id>\" or run project {{action:\"open\", id}})",
+        "{} (none open; pass project=\"<id>\" or run project {{\"action\":\"open\",\"id\":\"<id>\"}})",
         plural(projects.len(), "project")
     )];
     for p in projects.iter().take(30) {
@@ -502,6 +765,142 @@ async fn list_projects_summary(svc: &AgentService) -> Result<ToolResponse, Agent
 
     Ok(
         ToolResponse::ok(json!({ "projects": summary }), lines.join("\n"))
-            .with_next(format!("status {{project:\"{}\"}}", projects[0].id)),
+            .with_next(format!("status {}", json!({ "project": projects[0].id }))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kino_schema::{LayerType, create_document, create_layer_with_id, create_scene_with_id};
+    use kino_store::global_perf_counters;
+    use std::sync::Arc;
+
+    fn assert_single_json_next(next: Option<&str>) {
+        let s = next.expect("next must be Some");
+        let (_, args) = s.split_once(' ').expect("next must be '<verb> <json>'");
+        assert!(args.starts_with('{'), "next must be '<verb> {{...}}': {s}");
+        let parsed: Value = serde_json::from_str(args).expect("next args must be valid JSON");
+        assert!(parsed.is_object(), "next args must be an object: {s}");
+    }
+
+    #[tokio::test]
+    async fn empty_workspace_next_uses_create_and_valid_json() {
+        let dir = std::env::temp_dir().join(format!("kino-status-empty-{}", uuid::Uuid::new_v4()));
+        let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("open svc");
+        let resp = handle_status(&svc, &json!({}), &CallerContext::for_channel("test"))
+            .await
+            .expect("status");
+        assert_eq!(
+            resp.next.as_deref(),
+            Some("project {\"action\":\"create\",\"name\":\"My Video\"}")
+        );
+        assert_single_json_next(resp.next.as_deref());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn repeated_status_collapses_unchanged_layers_with_zero_state_writes() {
+        let dir = std::env::temp_dir().join(format!("kino-status-delta-{}", uuid::Uuid::new_v4()));
+        let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
+        let mut doc = create_document();
+        doc.id = "p-delta".to_string();
+        doc.name = "Delta".to_string();
+        let mut scene = create_scene_with_id("s1");
+        let mut l1 = create_layer_with_id(LayerType::Text, "l1");
+        l1.name = "Title".to_string();
+        l1.text = "Hello".to_string();
+        let mut l2 = create_layer_with_id(LayerType::Rectangle, "l2");
+        l2.name = "Bg".to_string();
+        scene.layers = vec![l1, l2];
+        doc.scenes = vec![scene];
+        store
+            .create_project(doc, None)
+            .await
+            .expect("create project");
+
+        let svc = AgentService::new(store, crate::ServiceConfig::new(&dir)).expect("svc");
+        let caller = CallerContext {
+            session_id: Some("sess-delta-test".to_string()),
+            ..CallerContext::for_channel("test")
+        };
+
+        let first = handle_status(&svc, &json!({ "project": "p-delta" }), &caller)
+            .await
+            .expect("first status");
+        assert!(first.text.contains("Title"), "{}", first.text);
+        assert!(first.data.get("delta").is_none());
+        assert_single_json_next(first.next.as_deref());
+
+        let before = global_perf_counters().snapshot();
+        let second = handle_status(&svc, &json!({ "project": "p-delta" }), &caller)
+            .await
+            .expect("second status");
+        let delta = global_perf_counters().snapshot().delta(&before);
+        assert_eq!(delta.state_writes, 0);
+        assert!(
+            second.text.contains("unchanged since last status"),
+            "{}",
+            second.text
+        );
+        assert_eq!(second.data["delta"]["unchanged"], json!(true));
+        assert_single_json_next(second.next.as_deref());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn empty_scene_with_video_media_routes_to_compose_footage() {
+        let dir = std::env::temp_dir().join(format!("kino-status-vid-{}", uuid::Uuid::new_v4()));
+        let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
+        let mut doc = create_document();
+        doc.id = "p-vid".to_string();
+        doc.name = "Footage".to_string();
+        doc.scenes = vec![create_scene_with_id("s1")];
+        store
+            .create_project(doc.clone(), None)
+            .await
+            .expect("create project");
+
+        let svc = AgentService::new(store, crate::ServiceConfig::new(&dir)).expect("svc");
+
+        // Text/brand-only empty scene routes to compose beats.
+        let text_next = empty_scene_next(&svc, &doc);
+        assert_single_json_next(Some(&text_next));
+        assert!(text_next.contains("\"beats\""), "{text_next}");
+
+        // With video media present, routes directly to compose footage.
+        let media_id = format!("{}.mp4", uuid::Uuid::new_v4());
+        let rec = kino_store::MediaRecord {
+            id: media_id.clone(),
+            src: Some(format!("/api/media/{media_id}")),
+            name: Some("clip.mp4".to_string()),
+            mime: Some("video/mp4".to_string()),
+            size: Some(8),
+            project_id: Some("p-vid".to_string()),
+            used_in_projects: None,
+            extra: Default::default(),
+        };
+        svc.media()
+            .write_record(&media_id, &rec)
+            .await
+            .expect("write video record");
+
+        let vid_next = empty_scene_next(&svc, &doc);
+        assert_single_json_next(Some(&vid_next));
+        assert!(vid_next.contains("\"compose\""), "{vid_next}");
+        assert!(vid_next.contains("\"footage\""), "{vid_next}");
+        assert!(vid_next.contains(&media_id), "{vid_next}");
+
+        // End-to-end handle_status also always emits a valid-JSON next call.
+        let resp = handle_status(
+            &svc,
+            &json!({ "project": "p-vid" }),
+            &CallerContext::for_channel("test"),
+        )
+        .await
+        .expect("status");
+        assert_single_json_next(resp.next.as_deref());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

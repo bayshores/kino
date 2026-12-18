@@ -2,6 +2,9 @@
 //! caller normalization, hold/stop/crew-lock gating, turn and step-log bookkeeping,
 //! inbox drain, `next:` planner, 8k-token truncation guard, and live event emission.
 
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use chrono::Utc;
 use kino_store::current_turn;
 use serde_json::{Map, Value, json};
@@ -22,6 +25,38 @@ use crate::types::{AgentError, CallerContext, ToolResponse, ToolVerb};
 
 /// Maximum UTF-8 byte length for a single agent response (~8,000 tokens at ~4 bytes/token).
 pub const MAX_RESPONSE_BYTES: usize = 32_000;
+
+/// Maximum estimated token budget for a single agent response.
+pub const MAX_RESPONSE_TOKENS: usize = 8_000;
+
+/// Character-per-token rates matching `kino-mcp::session` (2.1 for JSON, 2.5 for prose).
+const JSON_CHARS_PER_TOKEN: f64 = 2.1;
+const PROSE_CHARS_PER_TOKEN: f64 = 2.5;
+
+/// Max preview characters kept when spilling an oversized response to disk (~4,700 JSON tokens).
+const SPILL_HEAD_CHARS: usize = 10_000;
+
+/// Bounded disk retention per `<data>/agent/out/<project>/` directory (oldest deleted first).
+const MAX_SPILL_FILES_PER_DIR: usize = 32;
+const MAX_SPILL_BYTES_PER_DIR: u64 = 8_000_000;
+
+static SPILL_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Return true when `text` starts with `{` or `[` after leading whitespace.
+fn looks_like_json(text: &str) -> bool {
+    matches!(text.trim_start().as_bytes().first(), Some(b'{' | b'['))
+}
+
+/// Estimated tokens for `text` using JSON (2.1 chars/token) or prose (2.5 chars/token),
+/// matching `kino-mcp::session::estimate_text_tokens`.
+pub fn estimate_text_tokens(text: &str) -> usize {
+    let rate = if looks_like_json(text) {
+        JSON_CHARS_PER_TOKEN
+    } else {
+        PROSE_CHARS_PER_TOKEN
+    };
+    ((text.chars().count() as f64) / rate).ceil() as usize
+}
 
 /// Normalize caller identity defaults (never uses role names; defaults to `"Agent"`).
 pub fn normalize_caller(caller: &CallerContext) -> CallerContext {
@@ -113,7 +148,7 @@ pub fn is_mutating_call(verb: ToolVerb, input: &Value) -> bool {
 }
 
 /// Truncate response text to `MAX_RESPONSE_BYTES` on a valid UTF-8 boundary so no agent reply
-/// ever exceeds the 8,000-token budget.
+/// ever exceeds the 8,000-token budget. Preserves `resp.next` intact.
 pub fn enforce_token_budget(mut resp: ToolResponse) -> ToolResponse {
     if resp.text.len() > MAX_RESPONSE_BYTES {
         let suffix = "\n... (truncated to stay within 8,000-token budget)";
@@ -128,15 +163,124 @@ pub fn enforce_token_budget(mut resp: ToolResponse) -> ToolResponse {
     resp
 }
 
-/// Suggest a concise default `next:` step if the verb handler did not attach one.
+fn safe_path_segment(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        "global".to_string()
+    } else {
+        trimmed.chars().take(64).collect()
+    }
+}
+
+fn prune_spill_dir(dir: &Path) {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    for entry in read.flatten() {
+        let path = entry.path();
+        if let Ok(meta) = entry.metadata()
+            && meta.is_file()
+        {
+            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            files.push((path, meta.len(), mtime));
+        }
+    }
+    files.sort_by_key(|(_, _, mtime)| *mtime);
+    let mut total_bytes: u64 = files.iter().map(|(_, len, _)| *len).sum();
+    let mut remaining = files.len();
+    for (path, len, _) in files {
+        if remaining <= MAX_SPILL_FILES_PER_DIR && total_bytes <= MAX_SPILL_BYTES_PER_DIR {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total_bytes = total_bytes.saturating_sub(len);
+            remaining = remaining.saturating_sub(1);
+        }
+    }
+}
+
+fn truncate_chars_utf8(text: &str, max_chars: usize) -> &str {
+    if text.chars().count() <= max_chars {
+        return text;
+    }
+    let byte_end = text
+        .char_indices()
+        .nth(max_chars)
+        .map(|(idx, _)| idx)
+        .unwrap_or(text.len());
+    &text[..byte_end]
+}
+
+/// Measure response text with [`estimate_text_tokens`] against the 8,000-token ceiling.
+/// When exceeded, spills the full text to `<data_dir>/agent/out/<project>/<file>.txt`
+/// (with bounded oldest-first cleanup), returns a compact head + file path, and always
+/// preserves `resp.next` intact.
+pub fn enforce_token_budget_with_spill(
+    mut resp: ToolResponse,
+    data_dir: &Path,
+    project_id: Option<&str>,
+    verb: ToolVerb,
+) -> ToolResponse {
+    let tokens = estimate_text_tokens(&resp.text);
+    if tokens <= MAX_RESPONSE_TOKENS {
+        return resp;
+    }
+    let saved_next = resp.next.clone();
+    let bucket = safe_path_segment(project_id.unwrap_or("global"));
+    let out_dir = data_dir.join("agent").join("out").join(bucket);
+    let seq = SPILL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ts = Utc::now().timestamp_millis();
+    let file_path = out_dir.join(format!("{}-{ts}-{seq}.txt", verb.as_str()));
+
+    let spilled_path = if std::fs::create_dir_all(&out_dir).is_ok()
+        && std::fs::write(&file_path, resp.text.as_bytes()).is_ok()
+    {
+        prune_spill_dir(&out_dir);
+        Some(file_path.display().to_string())
+    } else {
+        None
+    };
+
+    let head = truncate_chars_utf8(&resp.text, SPILL_HEAD_CHARS).to_string();
+    let suffix = match &spilled_path {
+        Some(path) => {
+            if let Some(obj) = resp.data.as_object_mut() {
+                obj.insert("spilledTo".to_string(), json!(path));
+                obj.insert("originalTokens".to_string(), json!(tokens));
+            }
+            format!(
+                "\n... (full output spilled to {path}; {tokens} tokens > {MAX_RESPONSE_TOKENS} limit)"
+            )
+        }
+        None => {
+            format!("\n... (truncated to stay within 8,000-token budget; {tokens} tokens)")
+        }
+    };
+    resp.text = format!("{head}{suffix}");
+    resp.next = saved_next;
+    resp
+}
+
+/// Suggest a single valid-JSON default `next:` step if the verb handler did not attach one.
 fn default_next(verb: ToolVerb, ok: bool) -> Option<String> {
     if !ok {
         return None;
     }
     match verb {
-        ToolVerb::Edit => Some("check {} or look {mode:\"sheet\"}".to_string()),
-        ToolVerb::Check => Some("look {mode:\"sheet\"} or render {format:\"mp4\"}".to_string()),
-        ToolVerb::Inspect => Some("edit {ops:[...]} or check {}".to_string()),
+        ToolVerb::Edit => Some("check {}".to_string()),
+        ToolVerb::Check => Some("look {\"mode\":\"sheet\"}".to_string()),
+        ToolVerb::Inspect => Some("check {}".to_string()),
         ToolVerb::History => Some("status {}".to_string()),
         _ => None,
     }
@@ -414,8 +558,13 @@ pub async fn dispatch(
         resp.next = Some(n);
     }
 
-    // 8. Enforce 8,000-token (~32 KB) truncation guard.
-    resp = enforce_token_budget(resp);
+    // 8. Enforce 8,000-token ceiling with spillover to disk while preserving `next:`.
+    resp = enforce_token_budget_with_spill(
+        resp,
+        &svc.config().data_dir,
+        effective_pid.as_deref(),
+        verb,
+    );
 
     // 9. Emit activity event to broadcast channel, dashboard ring buffer, and `.events.jsonl`.
     let event = json!({
@@ -436,4 +585,55 @@ pub async fn dispatch(
     resp.events.push(event);
 
     Ok(resp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn estimate_text_tokens_uses_json_and_prose_rates() {
+        let json_text = format!("{{\"a\":\"{}\"}}", "x".repeat(200)); // 208 chars / 2.1 = 100
+        assert_eq!(estimate_text_tokens(&json_text), 100);
+        let prose_text = "word ".repeat(50); // 250 chars / 2.5 = 100
+        assert_eq!(estimate_text_tokens(&prose_text), 100);
+    }
+
+    #[test]
+    fn default_next_emits_single_valid_json_calls() {
+        for verb in ToolVerb::ALL {
+            if let Some(next) = default_next(verb, true) {
+                assert!(!next.contains(" or "), "{verb}: {next}");
+                let (_, args) = next.split_once(' ').expect("verb + json");
+                let v: Value = serde_json::from_str(args).expect("valid json");
+                assert!(v.is_object(), "{verb}: {next}");
+            }
+        }
+    }
+
+    #[test]
+    fn spill_writes_full_body_keeps_next_and_prunes_oldest() {
+        let dir = std::env::temp_dir().join(format!("kino-spill-test-{}", uuid::Uuid::new_v4()));
+        let big = format!("{{\"items\":[{}]}}", "\"x\",".repeat(7_000));
+        assert!(estimate_text_tokens(&big) > MAX_RESPONSE_TOKENS);
+
+        let resp = ToolResponse::ok(json!({}), big.clone()).with_next("status {}");
+        let out = enforce_token_budget_with_spill(resp, &dir, Some("proj-1"), ToolVerb::Inspect);
+        assert_eq!(out.next.as_deref(), Some("status {}"));
+        assert!(estimate_text_tokens(&out.text) <= MAX_RESPONSE_TOKENS);
+        let path = out.data["spilledTo"].as_str().expect("spilledTo path");
+        let saved = std::fs::read_to_string(path).expect("read spilled file");
+        assert_eq!(saved, big);
+
+        // Exceed retention cap and confirm oldest-first cleanup bounds directory count.
+        for _ in 0..(MAX_SPILL_FILES_PER_DIR + 6) {
+            let r = ToolResponse::ok(json!({}), big.clone());
+            let _ = enforce_token_budget_with_spill(r, &dir, Some("proj-1"), ToolVerb::Inspect);
+        }
+        let count = std::fs::read_dir(dir.join("agent/out/proj-1"))
+            .expect("read spill dir")
+            .count();
+        assert!(count <= MAX_SPILL_FILES_PER_DIR, "count={count}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
