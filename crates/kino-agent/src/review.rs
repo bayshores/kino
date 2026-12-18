@@ -13,7 +13,7 @@
 //! moment's key is among them.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use kino_anim::{
     EvalContext, ExpandComponentsOptions, animation_tree_entries, evaluate_layer, evaluate_scene,
@@ -23,12 +23,13 @@ use kino_audio_plan::scene_times;
 use kino_ops::world_matrix_of;
 use kino_quality::check_view::{CheckViewOptions, create_check_view};
 use kino_quality::{Finding, Severity, has_text_changes, shown_text_at};
-use kino_render_gpu::ffmpeg_pipe::RgbaFrameBuffer;
+use kino_render_gpu::ffmpeg_pipe::{RgbaFrameBuffer, probe_media};
 use kino_render_gpu::look::{
     LookTile, ReviewEntry, SEAM_EDGE, SEAM_OFFSETS, build_review_thumb, compose_review_pages,
     compose_sheet, render_single_frame, review_columns, tile_size,
 };
-use kino_render_gpu::{CompositorFrameRenderer, RenderFrameOptions};
+use kino_render_gpu::shot_detect::{ShotDetectionOptions, find_shots_ffmpeg};
+use kino_render_gpu::{CompositorFrameRenderer, FfmpegPipeConfig, RenderFrameOptions};
 use kino_schema::{Animation, Document, Layer, LayerType, Scene};
 use kino_store::{AgentCodes, AgentState};
 use kino_text::FontRegistry;
@@ -556,10 +557,21 @@ fn remember_reviewed(list: &[Value], keys: &[String]) -> Vec<String> {
     kept
 }
 
-/// The cuts inside a clip's file, from the shots kept when it was imported (no FFmpeg run).
-fn file_cuts(svc: &AgentService, layer: &Layer) -> Option<Vec<f64>> {
-    let id = kino_store::parse_media_source(&layer.src)?.id;
-    let record = svc.media().read_record(&id).ok().flatten()?;
+/// Clips over 1080p on their long side are never decoded for shot detection (no 4K decode).
+pub(crate) const MAX_SHOT_DECODE_EDGE: f64 = 1920.0;
+
+/// Serializes on-demand FFmpeg decode/shot-detect work so FFmpeg never runs in parallel across
+/// calls or modules.
+pub(crate) static SHOT_DETECT_LOCK: Mutex<()> = Mutex::new(());
+
+/// The cuts inside a clip's file, or why they are unknown.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FileShots {
+    pub cuts: Option<Vec<f64>>,
+    pub reason: Option<String>,
+}
+
+fn saved_cuts_of(record: &kino_store::MediaRecord) -> Option<Vec<f64>> {
     let shots = record.extra.get("shots")?.as_array()?;
     Some(
         shots
@@ -570,7 +582,273 @@ fn file_cuts(svc: &AgentService, layer: &Layer) -> Option<Vec<f64>> {
     )
 }
 
-/// A scene's review moments with their keys, from `from` to `to`, and the drawn-out scene.
+/// The cuts inside a clip's file, from the shots kept when it was imported (no FFmpeg run).
+fn file_cuts(svc: &AgentService, layer: &Layer) -> Option<Vec<f64>> {
+    let id = kino_store::parse_media_source(&layer.src)?.id;
+    let record = svc.media().read_record(&id).ok().flatten()?;
+    saved_cuts_of(&record)
+}
+
+/// True when a video of `width` x `height` exceeds 1080p on its long side and must not be decoded.
+pub(crate) fn exceeds_shot_decode_limit(width: f64, height: f64) -> bool {
+    width.is_finite() && height.is_finite() && width.max(height) > MAX_SHOT_DECODE_EDGE
+}
+
+/// Returns the cuts inside a video clip's file (`shots` starts after the first shot). If the
+/// clip's record has no saved `shots` yet (and no saved `shotsError`), runs FFmpeg shot detection
+/// once (never decoding 4K, serialized one job at a time) and saves the result back to the
+/// clip's media record sidecar (`<id>.json`).
+pub(crate) async fn ensure_file_shots(svc: &AgentService, src: &str) -> FileShots {
+    let Some(id) = kino_store::parse_media_source(src)
+        .map(|parsed| parsed.id)
+        .filter(|id| kino_store::is_valid_media_id(id))
+    else {
+        return FileShots {
+            cuts: None,
+            reason: Some("not in kino's media library".to_string()),
+        };
+    };
+    let Some(record) = svc.media().read_record(&id).ok().flatten() else {
+        return FileShots {
+            cuts: None,
+            reason: Some("not in kino's media library".to_string()),
+        };
+    };
+    if !record
+        .mime
+        .as_deref()
+        .is_some_and(|mime| mime.starts_with("video/"))
+    {
+        return FileShots {
+            cuts: None,
+            reason: Some("not a video".to_string()),
+        };
+    }
+    if let Some(cuts) = saved_cuts_of(&record) {
+        return FileShots {
+            cuts: Some(cuts),
+            reason: None,
+        };
+    }
+    if let Some(err) = record.extra.get("shotsError").and_then(Value::as_str) {
+        return FileShots {
+            cuts: None,
+            reason: Some(err.to_string()),
+        };
+    }
+    let path = svc.media().media_path(&id);
+    if !path.is_file() {
+        return FileShots {
+            cuts: None,
+            reason: Some("file is missing from media library".to_string()),
+        };
+    }
+    let clip_name = record.name.clone().unwrap_or_else(|| id.clone());
+    let rec_width = record.extra.get("width").and_then(Value::as_f64);
+    let rec_height = record.extra.get("height").and_then(Value::as_f64);
+    let rec_duration = record.extra.get("duration").and_then(Value::as_f64);
+
+    // Check saved dimensions before spawning any worker; refuse 4K without decoding.
+    if let (Some(w), Some(h)) = (rec_width, rec_height)
+        && exceeds_shot_decode_limit(w, h)
+    {
+        let reason = format!(
+            "{clip_name} is {}x{}; clips are measured up to 1080p (no 4K decoding)",
+            w.round() as u32,
+            h.round() as u32
+        );
+        let saved_reason = reason.clone();
+        let _ = svc
+            .media()
+            .update_record(&id, move |current| {
+                let mut next = current.clone();
+                next.extra
+                    .insert("shotsError".to_string(), json!(saved_reason));
+                Some(next)
+            })
+            .await;
+        return FileShots {
+            cuts: None,
+            reason: Some(reason),
+        };
+    }
+
+    let path_for_run = path.clone();
+    let clip_name_for_run = clip_name.clone();
+    let detected = tokio::task::spawn_blocking(move || {
+        let _guard = SHOT_DETECT_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ffmpeg = FfmpegPipeConfig::default();
+        // If dimensions were not saved on the record, read stream headers via ffprobe (no decode).
+        let (width, height, duration) = if rec_width.is_some() && rec_height.is_some() {
+            (rec_width, rec_height, rec_duration)
+        } else {
+            match probe_media(&ffmpeg, &path_for_run) {
+                Ok(probe) => (
+                    probe.width.map(f64::from),
+                    probe.height.map(f64::from),
+                    rec_duration.or(probe.duration_secs),
+                ),
+                Err(_) => (rec_width, rec_height, rec_duration),
+            }
+        };
+        let (Some(w), Some(h)) = (width, height) else {
+            return Err((
+                false,
+                format!(
+                    "{clip_name_for_run} dimensions could not be read; skipped shot detection to avoid decoding 4K"
+                ),
+            ));
+        };
+        if exceeds_shot_decode_limit(w, h) {
+            return Err((
+                true,
+                format!(
+                    "{clip_name_for_run} is {}x{}; clips are measured up to 1080p (no 4K decoding)",
+                    w.round() as u32,
+                    h.round() as u32
+                ),
+            ));
+        }
+        let options = ShotDetectionOptions {
+            duration,
+            ..ShotDetectionOptions::default()
+        };
+        find_shots_ffmpeg(&ffmpeg, &path_for_run, options).map_err(|error| {
+            let text = error.to_string();
+            let line: String = text
+                .lines()
+                .next()
+                .unwrap_or("unknown reason")
+                .chars()
+                .take(200)
+                .collect();
+            let persist = !line.starts_with("failed to spawn ffmpeg");
+            (persist, line)
+        })
+    })
+    .await;
+
+    match detected {
+        Ok(Ok(found)) => {
+            let cuts: Vec<f64> = found.shots.iter().skip(1).map(|s| s.start).collect();
+            let shots_val = json!(found.shots);
+            let mut holds_val = json!(found.holds);
+            holds_val["fps"] = json!(found.fps);
+            let found_val = json!(found.found);
+            let _ = svc
+                .media()
+                .update_record(&id, move |current| {
+                    let mut next = current.clone();
+                    next.extra.insert("shots".to_string(), shots_val);
+                    next.extra.insert("holds".to_string(), holds_val);
+                    next.extra.insert("shotsFound".to_string(), found_val);
+                    next.extra.remove("shotsError");
+                    Some(next)
+                })
+                .await;
+            FileShots {
+                cuts: Some(cuts),
+                reason: None,
+            }
+        }
+        Ok(Err((persist, line))) => {
+            if persist {
+                let saved_line = line.clone();
+                let _ = svc
+                    .media()
+                    .update_record(&id, move |current| {
+                        let mut next = current.clone();
+                        next.extra
+                            .insert("shotsError".to_string(), json!(saved_line));
+                        Some(next)
+                    })
+                    .await;
+            }
+            FileShots {
+                cuts: None,
+                reason: Some(line),
+            }
+        }
+        Err(join_err) => FileShots {
+            cuts: None,
+            reason: Some(format!("shot detection worker failed: {join_err}")),
+        },
+    }
+}
+
+/// Expands `scene` and resolves its shots (running on-demand shot detection once on any visible
+/// video clip without saved shots, never in parallel and never decoding 4K). Also returns the
+/// `shots in <name> unknown: <reason>` lines for clips whose shots could not be read.
+pub(crate) async fn scene_shots_for(
+    svc: &AgentService,
+    doc: &Document,
+    scene: &Scene,
+) -> (Scene, Vec<(f64, f64)>, Vec<String>) {
+    let options = ExpandComponentsOptions {
+        selected_id: None,
+        fresh_ids: false,
+        camera: false,
+        fonts: None,
+    };
+    let drawn = expand_components(doc, &scene.id, &options).unwrap_or_else(|_| scene.clone());
+    let mut files: HashMap<String, FileShots> = HashMap::new();
+    let mut unknown_order: Vec<String> = Vec::new();
+    for layer in &drawn.layers {
+        if layer.layer_type == LayerType::Video
+            && layer.visible
+            && !layer.src.is_empty()
+            && !files.contains_key(&layer.src)
+        {
+            let found = ensure_file_shots(svc, &layer.src).await;
+            if found.cuts.is_none() {
+                unknown_order.push(layer.src.clone());
+            }
+            files.insert(layer.src.clone(), found);
+        }
+    }
+    let shots = scene_shots(&drawn, |layer| {
+        files.get(&layer.src).and_then(|f| f.cuts.clone())
+    });
+    let mut unknown_lines = Vec::new();
+    for src in unknown_order {
+        let name = kino_store::parse_media_source(&src)
+            .and_then(|p| svc.media().read_record(&p.id).ok().flatten())
+            .and_then(|r| r.name)
+            .unwrap_or_else(|| src.strip_prefix("/api/media/").unwrap_or(&src).to_string());
+        let reason = files
+            .get(&src)
+            .and_then(|f| f.reason.as_deref())
+            .unwrap_or("not found");
+        unknown_lines.push(format!("shots in {name} unknown: {reason}"));
+    }
+    (drawn, shots, unknown_lines)
+}
+
+/// Key moments of an already-expanded scene given its resolved `shots`, from `from` to `to`.
+fn keyed_moments(
+    doc: &Document,
+    drawn: &Scene,
+    shots: &[(f64, f64)],
+    codes: &AgentCodes,
+    range: (f64, f64),
+    fonts: &FontRegistry,
+) -> Vec<Moment> {
+    let fps = doc.fps.map_or(30.0, |r| r.as_f64());
+    let mut moments = review_events(drawn, shots, fps, range, |id| ref_name(id, codes));
+    let missing = missing_fonts(drawn, fonts);
+    for moment in &mut moments {
+        moment.key = review_key(
+            moment.time,
+            &frame_signature(drawn, moment.time, &missing, Some(fonts)),
+        );
+    }
+    moments
+}
+
+/// A scene's review moments with their keys, from `from` to `to`, and the drawn-out scene
+/// (reading only already-saved shots, never running FFmpeg).
 pub(crate) fn scene_moments(
     svc: &AgentService,
     doc: &Document,
@@ -594,15 +872,7 @@ pub(crate) fn scene_moments(
         }
     }
     let shots = scene_shots(&drawn, |layer| files.get(&layer.src).cloned().flatten());
-    let fps = doc.fps.map_or(30.0, |r| r.as_f64());
-    let mut moments = review_events(&drawn, &shots, fps, range, |id| ref_name(id, codes));
-    let missing = missing_fonts(&drawn, fonts);
-    for moment in &mut moments {
-        moment.key = review_key(
-            moment.time,
-            &frame_signature(&drawn, moment.time, &missing, Some(fonts)),
-        );
-    }
+    let moments = keyed_moments(doc, &drawn, &shots, codes, range, fonts);
     (drawn, moments)
 }
 
@@ -796,8 +1066,15 @@ pub(crate) async fn look_review(look: ReviewLook<'_>) -> Result<ToolResponse, Ag
     let media = StageMedia::new(svc.media());
     let mut fonts = FontRegistry::with_bundled();
     media.register_fonts(&mut fonts, &doc);
-    let (drawn_scene, moments) =
-        scene_moments(svc, &doc, &scene, codes, range.unwrap_or(whole), &fonts);
+    let (drawn_scene, shots, _) = scene_shots_for(svc, &doc, &scene).await;
+    let moments = keyed_moments(
+        &doc,
+        &drawn_scene,
+        &shots,
+        codes,
+        range.unwrap_or(whole),
+        &fonts,
+    );
     let seen = seen_keys(state, &scene.id);
     let fresh: Vec<Moment> = moments
         .iter()
@@ -1376,5 +1653,220 @@ mod tests {
         assert_eq!(kept, ["b", "a"]);
         assert!(near_duplicate(&[10, 10], &[11, 10], false));
         assert!(!near_duplicate(&[10, 10], &[30, 10], false));
+    }
+
+    #[test]
+    fn shot_decode_limit_refuses_4k_and_allows_1080p() {
+        assert!(exceeds_shot_decode_limit(3840.0, 2160.0));
+        assert!(exceeds_shot_decode_limit(2160.0, 3840.0));
+        assert!(exceeds_shot_decode_limit(1921.0, 1080.0));
+        assert!(!exceeds_shot_decode_limit(1920.0, 1080.0));
+        assert!(!exceeds_shot_decode_limit(1080.0, 1920.0));
+        assert!(!exceeds_shot_decode_limit(1280.0, 720.0));
+    }
+
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("kino-{label}-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).expect("temp dir");
+            Self(dir)
+        }
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn look_review_detects_shots_when_missing_saves_once_and_refuses_4k() {
+        let dir = TempDir::new("review-shots");
+        let svc = AgentService::open(crate::types::ServiceConfig::new(dir.path().to_path_buf()))
+            .expect("svc");
+        let caller = crate::types::CallerContext::default();
+
+        // 4K clip: refused before any decode and saved as shotsError so it is never decoded.
+        let id_4k = format!("{}.mp4", uuid::Uuid::new_v4());
+        let path_4k = svc.media().media_path(&id_4k);
+        std::fs::create_dir_all(path_4k.parent().expect("media dir")).expect("dir");
+        std::fs::write(&path_4k, b"not a real 4k stream").expect("dummy 4k");
+        let mut rec_4k = kino_store::MediaRecord {
+            id: id_4k.clone(),
+            name: Some("big-4k.mp4".to_string()),
+            src: Some(format!("/api/media/{id_4k}")),
+            mime: Some("video/mp4".to_string()),
+            size: Some(20),
+            project_id: None,
+            used_in_projects: None,
+            extra: Default::default(),
+        };
+        rec_4k.extra.insert("width".into(), json!(3840));
+        rec_4k.extra.insert("height".into(), json!(2160));
+        rec_4k.extra.insert("duration".into(), json!(4.0));
+        svc.media()
+            .write_record(&id_4k, &rec_4k)
+            .await
+            .expect("write 4k");
+        let refused = ensure_file_shots(&svc, &format!("/api/media/{id_4k}")).await;
+        assert!(refused.cuts.is_none());
+        assert!(
+            refused
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("no 4K decoding")),
+            "expected 4K refusal, got {:?}",
+            refused.reason
+        );
+        let saved_4k = svc
+            .media()
+            .read_record(&id_4k)
+            .expect("read 4k")
+            .expect("rec");
+        assert!(
+            saved_4k
+                .extra
+                .get("shotsError")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.contains("no 4K decoding"))
+        );
+
+        // Generate a tiny 2-shot video (1.5s red + 1.5s blue, 320x180, 15fps) with FFmpeg.
+        let ffmpeg = FfmpegPipeConfig::default();
+        let clip_src = dir.path().join("two-shots.mp4");
+        let made = std::process::Command::new(&ffmpeg.ffmpeg_path)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=320x180:r=15:d=1.5",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=320x180:r=15:d=1.5",
+                "-filter_complex",
+                "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+                "-map",
+                "[v]",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&clip_src)
+            .status();
+        let Ok(status) = made else {
+            return;
+        };
+        if !status.success() {
+            return;
+        }
+
+        let created = svc
+            .call(
+                crate::types::ToolVerb::Project,
+                json!({ "action": "create", "name": "review-shots" }),
+                caller.clone(),
+            )
+            .await
+            .expect("create");
+        let pid = created.data["project"].as_str().expect("pid").to_string();
+        let imported = crate::media_import::import_for_project(
+            &svc,
+            &clip_src,
+            Some("two-shots.mp4"),
+            Some(pid.clone()),
+        )
+        .await
+        .expect("import");
+        let media_id = imported.record.id.clone();
+        let media_src = imported
+            .record
+            .src
+            .clone()
+            .unwrap_or_else(|| format!("/api/media/{media_id}"));
+
+        // Strip saved shots to simulate a clip imported before shot detection ran.
+        svc.media()
+            .update_record(&media_id, |current| {
+                let mut next = current.clone();
+                next.extra.remove("shots");
+                next.extra.remove("holds");
+                next.extra.remove("shotsFound");
+                next.extra.remove("shotsError");
+                Some(next)
+            })
+            .await
+            .expect("strip shots");
+        assert!(
+            !svc.media()
+                .read_record(&media_id)
+                .expect("read")
+                .expect("rec")
+                .extra
+                .contains_key("shots")
+        );
+
+        // Place the clip in the scene and run `look {mode:"review"}`.
+        svc.call(
+            crate::types::ToolVerb::Edit,
+            json!({
+                "project": pid,
+                "ops": [
+                    { "op": "update_scene", "properties": { "duration": 3.0 } },
+                    {
+                        "op": "add_layer",
+                        "layer": {
+                            "type": "video",
+                            "name": "Clip",
+                            "src": media_src,
+                            "x": 0, "y": 0, "width": 1920, "height": 1080,
+                            "mediaStart": 0.0, "mediaOffset": 0.0, "mediaDuration": 3.0,
+                            "mediaSourceDuration": 3.0, "volume": 0.0
+                        }
+                    }
+                ]
+            }),
+            caller.clone(),
+        )
+        .await
+        .expect("add clip");
+
+        let reviewed = svc
+            .call(
+                crate::types::ToolVerb::Look,
+                json!({ "project": pid, "mode": "review", "inline": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("look review");
+        assert!(
+            reviewed.text.contains("cut to shot 2"),
+            "expected detected cut in review output:\n{}",
+            reviewed.text
+        );
+        // Sidecar record must now hold the saved shots so future looks do not re-run FFmpeg.
+        let updated = svc
+            .media()
+            .read_record(&media_id)
+            .expect("read after")
+            .expect("record");
+        let saved_shots = updated
+            .extra
+            .get("shots")
+            .and_then(Value::as_array)
+            .expect("shots persisted on record");
+        assert!(
+            saved_shots.len() >= 2,
+            "expected >=2 shots, got {saved_shots:?}"
+        );
+        assert!(updated.extra.contains_key("shotsFound"));
     }
 }
