@@ -1112,52 +1112,86 @@ fn saved_video_dimensions(
     (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
 }
 
-/// Decodes one small RGBA frame (`width` px wide, aspect preserved) from a video file at
-/// `source_time`, serialized so FFmpeg never runs in parallel and refusing 4K or unprobed clips.
+/// Decodes one small raw RGBA frame directly from a video file at `source_time` (no PNG
+/// encode-then-decode), serialized so FFmpeg never runs in parallel, selecting `libvpx-vp9` or
+/// `libvpx` before `-i` for alpha WebM cutouts so FFmpeg preserves transparency, and failing
+/// closed on 4K or unprobed clips.
 fn decode_small_video_frame(
     path: &Path,
     known_dims: Option<(f64, f64)>,
+    need_alpha: bool,
     source_time: f64,
-    width: u32,
+    target_edge: u32,
+    fit_long_edge: bool,
 ) -> Option<image::RgbaImage> {
     let _guard = crate::review::SHOT_DETECT_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let ffmpeg = FfmpegPipeConfig::default();
-    // Fail closed if dimensions were not on the record: inspect headers via ffprobe (no decode)
-    // and refuse anything over 1080p or unreadable.
+    // Probe headers (no pixel decode) when dimensions are unknown or when we need alpha so we can
+    // select libvpx-vp9 / libvpx before `-i` (FFmpeg's built-in VP8/VP9 decoders drop alpha).
+    let probe = if known_dims.is_none() || need_alpha {
+        kino_render_gpu::ffmpeg_pipe::probe_media(&ffmpeg, path).ok()
+    } else {
+        None
+    };
     let (vid_w, vid_h) = match known_dims {
         Some(dims) => dims,
         None => {
-            let probe = kino_render_gpu::ffmpeg_pipe::probe_media(&ffmpeg, path).ok()?;
-            (f64::from(probe.width?), f64::from(probe.height?))
+            let p = probe.as_ref()?;
+            (f64::from(p.width?), f64::from(p.height?))
         }
     };
-    if vid_w.max(vid_h) > MAX_VIDEO_DECODE_EDGE {
+    if !vid_w.is_finite()
+        || !vid_h.is_finite()
+        || vid_w <= 0.0
+        || vid_h <= 0.0
+        || vid_w.max(vid_h) > MAX_VIDEO_DECODE_EDGE
+    {
         return None;
     }
+    let decoder = if need_alpha {
+        match probe
+            .as_ref()
+            .filter(|p| p.has_alpha)
+            .and_then(|p| p.video_codec.as_deref())
+        {
+            Some("vp9") => Some("libvpx-vp9"),
+            Some("vp8") => Some("libvpx"),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let (out_w, out_h) = if fit_long_edge {
+        let long = vid_w.max(vid_h).max(1.0);
+        let w = ((f64::from(target_edge) * vid_w / long).round() as u32).max(1);
+        let h = ((f64::from(target_edge) * vid_h / long).round() as u32).max(1);
+        (w, h)
+    } else {
+        let w = target_edge.max(1);
+        let h = ((f64::from(w) * vid_h / vid_w.max(1.0)).round() as u32).max(1);
+        (w, h)
+    };
     let at = format!("{:.3}", source_time.max(0.0));
-    let scale = format!("scale={width}:-2");
-    let output = Command::new(&ffmpeg.ffmpeg_path)
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-ss",
-            &at,
-            "-i",
-        ])
+    let vf = format!("scale={out_w}:{out_h},format=rgba");
+    let mut cmd = Command::new(&ffmpeg.ffmpeg_path);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    if let Some(dec) = decoder {
+        cmd.args(["-c:v", dec]);
+    }
+    let output = cmd
+        .args(["-ss", &at, "-i"])
         .arg(path)
         .args([
             "-frames:v",
             "1",
             "-vf",
-            &scale,
-            "-vcodec",
-            "png",
+            &vf,
             "-f",
-            "image2pipe",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
             "pipe:1",
         ])
         .stdin(Stdio::null())
@@ -1165,12 +1199,15 @@ fn decode_small_video_frame(
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    if !output.status.success() || output.stdout.is_empty() {
+    let expected = (out_w as usize)
+        .checked_mul(out_h as usize)?
+        .checked_mul(4)?;
+    if !output.status.success() || output.stdout.len() < expected {
         return None;
     }
-    image::load_from_memory(&output.stdout)
-        .ok()
-        .map(|img| img.to_rgba8())
+    let mut buf = output.stdout;
+    buf.truncate(expected);
+    image::RgbaImage::from_raw(out_w, out_h, buf)
 }
 
 fn video_alpha_grid(
@@ -1191,7 +1228,7 @@ fn video_alpha_grid(
     if let Some(cached) = cache_get(&ALPHA_GRID_CACHE, &key) {
         return cached;
     }
-    let grid = decode_small_video_frame(&path, known_dims, source_time, ALPHA_CELLS)
+    let grid = decode_small_video_frame(&path, known_dims, true, source_time, ALPHA_CELLS, true)
         .and_then(|img| alpha_grid_from_rgba(img.as_raw(), img.width(), img.height()));
     cache_put(&ALPHA_GRID_CACHE, key, grid.clone());
     grid
@@ -1349,8 +1386,15 @@ fn measure_shot_color(
     if let Some(cached) = cache_get(&SHOT_COLOR_CACHE, &key) {
         return cached;
     }
-    let measured = decode_small_video_frame(&path, known_dims, source_time, SHOT_COLOR_WIDTH)
-        .map(|small| shot_color_from_rgba(small.as_raw()));
+    let measured = decode_small_video_frame(
+        &path,
+        known_dims,
+        false,
+        source_time,
+        SHOT_COLOR_WIDTH,
+        false,
+    )
+    .map(|small| shot_color_from_rgba(small.as_raw()));
     cache_put(&SHOT_COLOR_CACHE, key, measured.clone());
     measured
 }
@@ -1501,9 +1545,127 @@ mod tests {
         let lib = MediaLibrary::open(dir.path().to_path_buf()).expect("lib");
         let dims = saved_video_dimensions(&[rec_4k], &lib, "/api/media/v4k.mp4");
         assert_eq!(dims, Some((3840.0, 2160.0)));
-        assert!(decode_small_video_frame(&dir.path().join("nope.mp4"), dims, 0.0, 48).is_none());
+        assert!(
+            decode_small_video_frame(&dir.path().join("nope.mp4"), dims, false, 0.0, 48, false)
+                .is_none()
+        );
         // Fail closed when dimensions are unknown and cannot be probed.
-        assert!(decode_small_video_frame(&dir.path().join("nope.mp4"), None, 0.0, 48).is_none());
+        assert!(
+            decode_small_video_frame(&dir.path().join("nope.mp4"), None, false, 0.0, 48, false)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn video_alpha_grid_preserves_vp9_webm_alpha_and_refuses_4k() {
+        let dir = TempDir::new("vp9-alpha-grid");
+        let lib = MediaLibrary::open(dir.path().to_path_buf()).expect("lib");
+        let ffmpeg = FfmpegPipeConfig::default();
+
+        // Build a 128x64 RGBA PNG: left half fully transparent, right half opaque red.
+        let mut frame = image::RgbaImage::from_pixel(128, 64, image::Rgba([0, 0, 0, 0]));
+        for y in 0..64 {
+            for x in 64..128 {
+                frame.put_pixel(x, y, image::Rgba([220, 30, 30, 255]));
+            }
+        }
+        let png_path = dir.path().join("cutout.png");
+        frame.save(&png_path).expect("save cutout png");
+
+        // Encode a real VP9 + yuva420p .webm cutout (matching cutout_op.rs).
+        let webm_id = format!("{}.webm", uuid::Uuid::new_v4());
+        let webm_path = lib.media_path(&webm_id);
+        std::fs::create_dir_all(webm_path.parent().expect("media dir")).expect("create media dir");
+        let encoded = Command::new(&ffmpeg.ffmpeg_path)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-y",
+                "-loop",
+                "1",
+                "-i",
+            ])
+            .arg(&png_path)
+            .args([
+                "-t",
+                "0.4",
+                "-r",
+                "10",
+                "-c:v",
+                "libvpx-vp9",
+                "-pix_fmt",
+                "yuva420p",
+                "-deadline",
+                "realtime",
+                "-cpu-used",
+                "8",
+                "-b:v",
+                "200k",
+                "-auto-alt-ref",
+                "0",
+            ])
+            .arg(&webm_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let Ok(status) = encoded else {
+            return;
+        };
+        if !status.success() {
+            return;
+        }
+
+        let mut layer = kino_schema::create_layer(LayerType::Video);
+        layer.src = format!("/api/media/{webm_id}");
+        layer.media_start = 0.0;
+        layer.media_offset = 0.0;
+        layer.media_duration = 0.4;
+
+        let mut ok_rec = MediaRecord {
+            id: webm_id.clone(),
+            name: Some("cutout.webm".into()),
+            src: Some(layer.src.clone()),
+            mime: Some("video/webm".into()),
+            size: Some(100),
+            project_id: None,
+            used_in_projects: None,
+            extra: Default::default(),
+        };
+        ok_rec.extra.insert("width".into(), json!(128));
+        ok_rec.extra.insert("height".into(), json!(64));
+
+        // 1. Real VP9 yuva420p cutout must preserve transparency: left half false, right half true.
+        let grid = video_alpha_grid(&lib, &layer, 0.1, &[ok_rec.clone()])
+            .expect("expected alpha grid for VP9 yuva420p cutout");
+        assert_eq!(grid.columns, 64);
+        assert_eq!(grid.rows, 32);
+        let solid = &grid.solid;
+        let cols = grid.columns;
+        let left_solid = (0..grid.rows)
+            .flat_map(|r| (2..26).map(move |c| solid[r * cols + c]))
+            .filter(|&s| s)
+            .count();
+        let right_solid = (0..grid.rows)
+            .flat_map(|r| (38..62).map(move |c| solid[r * cols + c]))
+            .filter(|&s| s)
+            .count();
+        assert_eq!(
+            left_solid, 0,
+            "left transparent half of VP9 cutout must decode as alpha=0 (libvpx-vp9 required)"
+        );
+        assert!(
+            right_solid > 600,
+            "right opaque half of VP9 cutout must decode as solid, got {right_solid}"
+        );
+
+        // 2. A 4K-tagged record must be refused without decoding.
+        let mut rec_4k = ok_rec;
+        rec_4k.extra.insert("width".into(), json!(3840));
+        rec_4k.extra.insert("height".into(), json!(2160));
+        assert!(video_alpha_grid(&lib, &layer, 0.1, &[rec_4k]).is_none());
     }
 
     #[tokio::test]
