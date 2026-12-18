@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-18
+
+The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.0-mac-arm64.dmg`, with the zip and `kino-update.json` that in-app updates read.
+
 ### Added
 - Native imports measure a sound's beats and song shape once in the background, and the order's drafted spine puts the payoff on a measured song's drop, as the original.
 - Native app screen motion: Home's videos page grows out of the videos pill and folds back into it, an opened video's editor grows out of its card (or the menu row, or Home's prompt box for a new video, whose prompt rises into the Notes panel) with the timeline and side panel sliding in after it, the stage shows the video's picture at once instead of an empty frame, grid cards arrive row by row, the video and Export menus unfold from their corner, and the toast rises into place and sinks as it fades; Reduce Motion shows each end state.
@@ -171,29 +175,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Importing a kino render into the native app keeps the credits of what it plays (its `.credits.json`), and a render of a video that plays it lists them again.
 - A final render in the native app waits while a check error, or in a real edit a warning that is not taste, is open, and names each (a draft is allowed).
 - A final render in the native app says the `publish:` line (what it plays, the credits file to paste, what each platform usually does), and its gate counts warnings only in a real edit (a brief and enough layers) and judges at the render's own frame rate, as the original.
-
-### Fixed
-- Home's Start button is the word alone, with no arrow inside it. Once there is a prompt, a band of light crosses it and a glow blooms; while the pointer is over it a light circles its edge; a press sends out a ring. It asks for frames only then, and holds still under Reduce Motion.
-- The Videos page showed plain colored blocks for videos made of pictures. Each video's picture is now made again from its real frames.
-- The packaged app includes the kino skill, so `kino setup` works outside the project folder.
-- Settings' copied MCP configuration names the app's real path, not a `kino` command that may not exist.
-- The Project tab's check findings read as rows (rule and time on one line, what it found below in quieter ink, a hairline between), Ask to fix is a bordered button that eases in only under the pointer or with Tab, and a finding repeated in each format scene shows once.
-
-### Removed
-- `place_move` and `remove_move` in the native app: `move` with an id makes a move again, and `move {remove:true}` takes it away.
-
-### Changed
-- Three icons now show what their buttons do: Follow edits is an eye, Lock is a padlock that closes when locked, and Redo beat is a circular arrow.
-- Home's Start button is a small "Start" button with an arrow at the end of the prompt box, instead of a tall block with a diamond beside it. It fills in once there is a prompt, and the arrow leans forward on hover.
-- Top bar groups over the Home photo sit in dark rounded shelters with a faint edge, and the window buttons get one too, so they read as controls instead of loose words.
-- The native app opens on Home instead of inside the last video; a question you already saw no longer pulls you off Home.
-- Settings > Appearance: one click on a picture makes it Home's background, and a check mark shows which one is in use. The Preview and Pin buttons and the repeated Pinned labels are gone. Switches in Settings show a track, so on and off look different, and Home's background button no longer snaps back while one background is kept.
-
-## [0.2.0] - 2026-12-15
-
-The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.0-mac-arm64.dmg`, with the zip and `kino-update.json` that in-app updates read.
-
-### Added
 - The native app updates itself: it finds a new release, downloads and verifies it after a click, and installs it on Restart to update (Settings, Updates, and kino, Check for Updates).
 - `scripts/release-macos-app.sh` builds the signed and notarized release files.
 - The native app and the `kino` command draw text, pictures, clips, GIFs and LUTs, and import media, fonts and LUT files. The app plays the video on its stage, with its sound.
@@ -208,12 +189,25 @@ The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.0-m
 - Redo (Cmd Shift Z, and Edit, Redo) in the native app, and the standard Mac menus: About, Hide, Window, Help and Full Screen.
 
 ### Fixed
+- Home's Start button is the word alone, with no arrow inside it. Once there is a prompt, a band of light crosses it and a glow blooms; while the pointer is over it a light circles its edge; a press sends out a ring. It asks for frames only then, and holds still under Reduce Motion.
+- The Videos page showed plain colored blocks for videos made of pictures. Each video's picture is now made again from its real frames.
+- The packaged app includes the kino skill, so `kino setup` works outside the project folder.
+- Settings' copied MCP configuration names the app's real path, not a `kino` command that may not exist.
+- The Project tab's check findings read as rows (rule and time on one line, what it found below in quieter ink, a hairline between), Ask to fix is a bordered button that eases in only under the pointer or with Tab, and a finding repeated in each format scene shows once.
 - `check` no longer calls words `lopsided` that rest on the center line and then drift off it slowly.
 - The share link the native app copies now opens the shared video.
 - Named animations and effects play as themselves in the native app; they were all plain fades.
 - An export that needs something kino cannot draw or hear stops and names the layer.
 
+### Removed
+- `place_move` and `remove_move` in the native app: `move` with an id makes a move again, and `move {remove:true}` takes it away.
+
 ### Changed
+- Three icons now show what their buttons do: Follow edits is an eye, Lock is a padlock that closes when locked, and Redo beat is a circular arrow.
+- Home's Start button is a small "Start" button with an arrow at the end of the prompt box, instead of a tall block with a diamond beside it. It fills in once there is a prompt, and the arrow leans forward on hover.
+- Top bar groups over the Home photo sit in dark rounded shelters with a faint edge, and the window buttons get one too, so they read as controls instead of loose words.
+- The native app opens on Home instead of inside the last video; a question you already saw no longer pulls you off Home.
+- Settings > Appearance: one click on a picture makes it Home's background, and a check mark shows which one is in use. The Preview and Pin buttons and the repeated Pinned labels are gone. Switches in Settings show a track, so on and off look different, and Home's background button no longer snaps back while one background is kept.
 - The Rust crates share one version number, the app's.
 
 ## [0.1.2] - 2026-12-15
