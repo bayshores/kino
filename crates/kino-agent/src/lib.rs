@@ -11552,7 +11552,10 @@ done
                 "subtitles": [
                     { "from": 1.0, "to": 2.4, "words": "Watch this part", "box": [0.35, 0.85, 0.3, 0.06] }
                 ],
-                "words": []
+                "words": [
+                    { "t": 1.0, "lines": [[0.05, 0.5, 0.05, 15, "left-banner", 1]] },
+                    { "t": 1.25, "lines": [] }
+                ]
             },
             "damage": {
                 "errors": 2,
@@ -11644,6 +11647,7 @@ done
             "burned_in_mark",
             "burned_subtitles",
             "burned_text",
+            "word_load",
             "damaged_clip",
         ];
         let hit = check_rules(&rules).await;
@@ -11652,6 +11656,7 @@ done
         assert!(hit.contains("burned_in_mark"), "{hit:?}");
         assert!(hit.contains("burned_subtitles"), "{hit:?}");
         assert!(hit.contains("burned_text"), "{hit:?}");
+        assert!(hit.contains("word_load"), "{hit:?}");
         assert!(hit.contains("damaged_clip"), "{hit:?}");
         assert!(
             !hit.contains("speech_unplayed"),
@@ -11667,18 +11672,52 @@ done
             bands_mtime
         );
 
-        // Mute the voice -> speech_unplayed triggers (and speech_cut clears).
-        let muted = Box::pin(edit_call(
+        // Cropping Clip so the burned-in words at across=0.05 sit off-screen (x=-375 < 0)
+        // clears word_load even while file second 1.0 still plays.
+        let cropped = Box::pin(edit_call(
             &svc,
             json!({ "project": pid, "ops": [
-                { "op": "update_layer", "layer": "Voice", "properties": { "volume": 0.0, "mediaOffset": 0.0 } }
+                { "op": "update_layer", "layer": "Clip", "properties": { "x": -500.0, "width": 2500.0 } }
             ] }),
         ))
         .await;
-        assert!(muted.ok, "{}", muted.text);
-        let hit_muted = check_rules(&["speech_cut", "speech_unplayed"]).await;
-        assert!(hit_muted.contains("speech_unplayed"), "{hit_muted:?}");
-        assert!(!hit_muted.contains("speech_cut"), "{hit_muted:?}");
+        assert!(cropped.ok, "{}", cropped.text);
+        let hit_cropped = check_rules(&["word_load"]).await;
+        assert!(
+            !hit_cropped.contains("word_load"),
+            "cropped-off burnedText.words line must stay quiet: {hit_cropped:?}"
+        );
+
+        // Muting Voice over a 0.05 s boundary graze of line 1 (1.45..1.50) must NOT trigger
+        // speech_unplayed, whereas a 0.40 s partial overlap (1.10..1.50) DOES trigger it.
+        let graze = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "update_layer", "layer": "Voice", "properties": { "volume": 0.0, "mediaOffset": 1.45, "mediaDuration": 0.5 } }
+            ] }),
+        ))
+        .await;
+        assert!(graze.ok, "{}", graze.text);
+        let hit_graze = check_rules(&["speech_unplayed"]).await;
+        assert!(
+            !hit_graze.contains("speech_unplayed"),
+            "0.05 s boundary graze must stay quiet: {hit_graze:?}"
+        );
+
+        let partial = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [
+                { "op": "update_layer", "layer": "Voice", "properties": { "volume": 0.0, "mediaOffset": 1.1, "mediaDuration": 0.9 } }
+            ] }),
+        ))
+        .await;
+        assert!(partial.ok, "{}", partial.text);
+        let hit_partial = check_rules(&["speech_cut", "speech_unplayed"]).await;
+        assert!(
+            hit_partial.contains("speech_unplayed"),
+            "0.40 s partial overlap must trigger speech_unplayed: {hit_partial:?}"
+        );
+        assert!(!hit_partial.contains("speech_cut"), "{hit_partial:?}");
 
         // Clean everything: unmute Voice at clean offset 0.0, crop Clip past top-left mark and
         // trim to clean file seconds 5.0..10.0, and sync Title motion onto the strong low hits.

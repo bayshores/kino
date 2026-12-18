@@ -1124,6 +1124,27 @@ pub struct SourceShotSpan {
     pub edge_flash: bool,
 }
 
+/// One readable line read on a clip frame (`engine/footage/burned.js wordLines`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BurnedWordLine {
+    pub across: f64,
+    pub down: f64,
+    pub tall: f64,
+    pub words: usize,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tick: Option<String>,
+}
+
+/// One sampled frame of burned-in text lines (`burnedText.words[i]`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BurnedWordFrame {
+    pub t: f64,
+    #[serde(default)]
+    pub lines: Vec<BurnedWordLine>,
+}
+
 /// Burned-in mark or subtitle span on a raw footage file (`ctx.burnedMarks` / `ctx.burnedText`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BurnedTextData {
@@ -1133,6 +1154,12 @@ pub struct BurnedTextData {
     pub subtitle_ranges: Vec<[f64; 2]>,
     #[serde(default)]
     pub word_counts: Vec<(f64, usize)>,
+    /// Read step in file seconds (default 0.25, `burnedText.step`).
+    #[serde(default)]
+    pub step: f64,
+    /// Structured per-frame burned lines (`burnedText.words`, already filtered for `shaped || screen`).
+    #[serde(default)]
+    pub word_frames: Vec<BurnedWordFrame>,
 }
 
 /// Seen reference moment (`ctx.seenRefs`).

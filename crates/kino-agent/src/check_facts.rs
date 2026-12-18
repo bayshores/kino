@@ -14,10 +14,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use kino_quality::{
-    AskItem, BurnedTextData, CheckContext, ClipDamage, ClipLineSpec, DeckSpec, HouseMemoryEntry,
-    HouseMoment, LengthSpec, MediaHolds, MediaSize, ReferenceFingerprint, ReferenceHeard,
-    ReferenceSpec, SavedLineSpec, SeenRefMoment, SongBandHits, SourceShotSpan, StyleContext,
-    TECHNIQUES,
+    AskItem, BurnedTextData, BurnedWordFrame, BurnedWordLine, CheckContext, ClipDamage,
+    ClipLineSpec, DeckSpec, HouseMemoryEntry, HouseMoment, LengthSpec, MediaHolds, MediaSize,
+    ReferenceFingerprint, ReferenceHeard, ReferenceSpec, SavedLineSpec, SeenRefMoment,
+    SongBandHits, SourceShotSpan, StyleContext, TECHNIQUES,
 };
 use kino_render_gpu::shot_detect::{DetectedShot, HoldPattern};
 use kino_schema::{BoardShot, Document, LayerType, Scene};
@@ -546,13 +546,17 @@ fn all_saved_lines(
             let name = crate::refs::ref_name(&layer.id, codes);
             for line in lines.iter() {
                 let whole = line.start >= plays.0 - 1e-6 && line.end <= plays.1 + 1e-6;
-                if !whole && !(line.end > plays.0 + 1e-6 && line.start < plays.1 - 1e-6) {
-                    continue;
-                }
                 let clip_start = line.start.max(plays.0);
                 let clip_end = line.end.min(plays.1);
-                let (Some(a), Some(b)) = (at(clip_start, f64::floor), at(clip_end, f64::ceil))
-                else {
+                let part = !whole && (clip_end - clip_start) >= 0.3;
+                if !whole && !part {
+                    continue;
+                }
+                let (Some(a), Some(b)) = (if whole {
+                    (at(line.start, f64::floor), at(line.end, f64::ceil))
+                } else {
+                    (at(clip_start, f64::ceil), at(clip_end, f64::floor))
+                }) else {
                     continue;
                 };
                 found.push(SavedLineSpec {
@@ -562,7 +566,7 @@ fn all_saved_lines(
                     from: a.min(b),
                     to: a.max(b),
                     slowed,
-                    partial: !whole,
+                    partial: part,
                 });
             }
         }
@@ -902,6 +906,13 @@ fn add_footage_facts(
     if let Some(burned) = extra.get("burnedText")
         && let Some(frames) = burned.get("words").and_then(Value::as_array)
     {
+        bt.step = burned
+            .get("step")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(0.25);
+        let mut parsed_frames = Vec::with_capacity(frames.len());
+        let mut has_any_lines = false;
         for frame in frames {
             let Some(t) = frame
                 .get("t")
@@ -910,27 +921,62 @@ fn add_footage_facts(
             else {
                 continue;
             };
-            let Some(lines) = frame.get("lines").and_then(Value::as_array) else {
-                continue;
-            };
-            let mut total = 0usize;
-            for line in lines {
-                if let Some(arr) = line.as_array() {
+            let mut parsed_lines = Vec::new();
+            if let Some(lines) = frame.get("lines").and_then(Value::as_array) {
+                for line in lines {
+                    let Some(arr) = line.as_array() else {
+                        continue;
+                    };
                     let shaped = arr.get(5).and_then(Value::as_u64).unwrap_or(1);
                     if shaped == 0 && !is_screen {
                         continue;
                     }
-                    if let Some(wc) = arr.get(3).and_then(Value::as_u64) {
-                        total += wc as usize;
-                    }
+                    let (Some(across), Some(down), Some(tall), Some(words)) = (
+                        arr.first()
+                            .and_then(Value::as_f64)
+                            .filter(|v| v.is_finite()),
+                        arr.get(1).and_then(Value::as_f64).filter(|v| v.is_finite()),
+                        arr.get(2)
+                            .and_then(Value::as_f64)
+                            .filter(|v| v.is_finite() && *v >= 0.0),
+                        arr.get(3).and_then(Value::as_u64).filter(|&v| v > 0),
+                    ) else {
+                        continue;
+                    };
+                    let key = arr.get(4).and_then(Value::as_str).unwrap_or("").to_string();
+                    let tick = arr
+                        .get(6)
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    parsed_lines.push(BurnedWordLine {
+                        across,
+                        down,
+                        tall,
+                        words: words as usize,
+                        key,
+                        tick,
+                    });
                 }
             }
-            if total > 0 {
-                bt.word_counts.push((t, total));
+            if !parsed_lines.is_empty() {
+                has_any_lines = true;
             }
+            parsed_frames.push(BurnedWordFrame {
+                t,
+                lines: parsed_lines,
+            });
+        }
+        if has_any_lines {
+            parsed_frames.sort_by(|a, b| a.t.total_cmp(&b.t));
+            bt.word_frames = parsed_frames;
         }
     }
-    if !bt.marks.is_empty() || !bt.subtitle_ranges.is_empty() || !bt.word_counts.is_empty() {
+    if !bt.marks.is_empty()
+        || !bt.subtitle_ranges.is_empty()
+        || !bt.word_frames.is_empty()
+        || !bt.word_counts.is_empty()
+    {
         facts.burned_text.insert(src.to_string(), bt);
     }
 }
@@ -1402,7 +1448,7 @@ mod tests {
                     { "from": 2.0, "to": 3.0, "words": "Wait for me", "box": [0.35, 0.85, 0.3, 0.06] }
                 ],
                 "words": [
-                    { "t": 1.0, "lines": [[0.5, 0.5, 0.04, 8, "abc", 1], [0.5, 0.6, 0.04, 5, "def", 0]] }
+                    { "t": 1.0, "lines": [[0.5, 0.5, 0.04, 8, "abc", 1, "tk1"], [0.5, 0.6, 0.04, 5, "def", 0]] }
                 ]
             }),
         );
@@ -1425,7 +1471,12 @@ mod tests {
             .expect("burned");
         assert_eq!(bt.marks.len(), 2);
         assert_eq!(bt.subtitle_ranges, vec![[1.875, 3.125]]);
-        assert_eq!(bt.word_counts, vec![(1.0, 8)]);
+        assert_eq!(bt.step, 0.25);
+        assert_eq!(bt.word_frames.len(), 1);
+        assert_eq!(bt.word_frames[0].lines.len(), 1);
+        assert_eq!(bt.word_frames[0].lines[0].words, 8);
+        assert_eq!(bt.word_frames[0].lines[0].key, "abc");
+        assert_eq!(bt.word_frames[0].lines[0].tick.as_deref(), Some("tk1"));
         assert_eq!(
             camera
                 .media_damage
@@ -1434,7 +1485,7 @@ mod tests {
             Some(2)
         );
 
-        // Screen recordings keep word_counts (including unshaped UI lines) but no marks/subtitles.
+        // Screen recordings keep word_frames (including unshaped UI lines) but no marks/subtitles.
         let mut screen = CheckFacts::default();
         add_footage_facts(
             "/api/media/rec.mp4",
@@ -1449,6 +1500,8 @@ mod tests {
             .expect("screen burned");
         assert!(sbt.marks.is_empty());
         assert!(sbt.subtitle_ranges.is_empty());
-        assert_eq!(sbt.word_counts, vec![(1.0, 13)]);
+        assert_eq!(sbt.word_frames.len(), 1);
+        let total_screen_words: usize = sbt.word_frames[0].lines.iter().map(|l| l.words).sum();
+        assert_eq!(total_screen_words, 13);
     }
 }

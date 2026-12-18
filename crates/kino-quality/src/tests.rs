@@ -2740,6 +2740,7 @@ fn burned_in_mark_subtitles_and_text_trigger_and_stay_quiet_when_clean() {
                 marks: vec![[0.02, 0.02, 0.12, 0.06]],
                 subtitle_ranges: vec![[1.0, 2.5]],
                 word_counts: vec![(1.5, 16)],
+                ..Default::default()
             },
         );
         let opts = CheckOptions {
@@ -2772,4 +2773,136 @@ fn burned_in_mark_subtitles_and_text_trigger_and_stay_quiet_when_clean() {
     assert!(!clean.contains("burned_subtitles"), "{clean:?}");
     assert!(!clean.contains("burned_text"), "{clean:?}");
     assert!(!clean.contains("word_load"), "{clean:?}");
+}
+
+#[test]
+fn word_load_burned_lines_filter_cropped_and_tiny_dedup_ticks_and_count_distinct_lines() {
+    use crate::types::{BurnedTextData, BurnedWordFrame, BurnedWordLine};
+    let check_frames = |x: f64, width: f64, frames: Vec<BurnedWordFrame>| {
+        let (mut doc, mut scene) = make_doc_and_scene(5.0);
+        let mut clip = create_layer(LayerType::Video);
+        clip.id = "clip".to_string();
+        clip.name = "Clip".to_string();
+        clip.src = "/api/media/clip.mp4".to_string();
+        (clip.x, clip.y, clip.width, clip.height) = (x, 0.0, width, 1080.0);
+        clip.media_duration = 5.0;
+        clip.media_source_duration = 10.0;
+        scene.layers = vec![clip];
+        doc.scenes = vec![scene.clone()];
+        let mut ctx = CheckContext::new();
+        ctx.burned_text.insert(
+            "/api/media/clip.mp4".to_string(),
+            BurnedTextData {
+                step: 0.25,
+                word_frames: frames,
+                ..Default::default()
+            },
+        );
+        let opts = CheckOptions {
+            codes: Some(vec!["word_load".to_string()]),
+            ..CheckOptions::default()
+        };
+        check_scene(&doc, &scene, &opts, &ctx).unwrap().findings
+    };
+
+    // 1. Cropped-off line (x = -500 + 0.05 * 2500 = -375 < 0) and tiny line
+    //    (tall = 0.01 * 1080 = 10.8 < 0.025 * 1080 = 27.0) are ignored.
+    let ignored = check_frames(
+        -500.0,
+        2500.0,
+        vec![BurnedWordFrame {
+            t: 1.0,
+            lines: vec![
+                BurnedWordLine {
+                    across: 0.05,
+                    down: 0.5,
+                    tall: 0.05,
+                    words: 20,
+                    key: "offscreen".to_string(),
+                    tick: None,
+                },
+                BurnedWordLine {
+                    across: 0.5,
+                    down: 0.5,
+                    tall: 0.01,
+                    words: 20,
+                    key: "tiny".to_string(),
+                    tick: None,
+                },
+            ],
+        }],
+    );
+    assert!(
+        ignored.is_empty(),
+        "cropped-off and tiny lines must not trigger word_load: {ignored:?}"
+    );
+
+    // 2. Ticking counter at the same place whose word count flips 5 -> 6 -> 5 with a shared tick
+    //    key is deduplicated across consecutive frames (counts once = 5 words / 5 s = 1.0 w/s).
+    let tick_frames: Vec<BurnedWordFrame> = (0..20)
+        .map(|i| BurnedWordFrame {
+            t: i as f64 * 0.25,
+            lines: vec![BurnedWordLine {
+                across: 0.5,
+                down: 0.5,
+                tall: 0.05,
+                words: if i % 2 == 0 { 5 } else { 6 },
+                key: format!("frame-{i}"),
+                tick: Some("counter".to_string()),
+            }],
+        })
+        .collect();
+    let ticked = check_frames(0.0, 1920.0, tick_frames);
+    assert!(
+        ticked.is_empty(),
+        "ticking counter must count once: {ticked:?}"
+    );
+
+    // 3. Consecutive different 6-word lines (distinct keys and positions, no shared tick) all
+    //    count as new words: 18 new words in 5 s = 3.6 w/s > 2.0 budget.
+    let distinct = check_frames(
+        0.0,
+        1920.0,
+        vec![
+            BurnedWordFrame {
+                t: 0.5,
+                lines: vec![BurnedWordLine {
+                    across: 0.2,
+                    down: 0.2,
+                    tall: 0.05,
+                    words: 6,
+                    key: "line-a".to_string(),
+                    tick: None,
+                }],
+            },
+            BurnedWordFrame {
+                t: 1.0,
+                lines: vec![BurnedWordLine {
+                    across: 0.7,
+                    down: 0.7,
+                    tall: 0.05,
+                    words: 6,
+                    key: "line-b".to_string(),
+                    tick: None,
+                }],
+            },
+            BurnedWordFrame {
+                t: 1.5,
+                lines: vec![BurnedWordLine {
+                    across: 0.2,
+                    down: 0.7,
+                    tall: 0.05,
+                    words: 6,
+                    key: "line-c".to_string(),
+                    tick: None,
+                }],
+            },
+        ],
+    );
+    assert_eq!(
+        distinct.len(),
+        1,
+        "distinct consecutive same-length lines must trigger word_load: {distinct:?}"
+    );
+    assert_eq!(distinct[0].rule, "word_load");
 }

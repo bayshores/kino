@@ -1791,25 +1791,82 @@ pub fn text_load(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
+/// The picture's rectangle inside a video layer's box (`rules/wordLoad.js pictureIn`).
+fn picture_in(b: Rect, size: Option<&crate::types::MediaSize>) -> (f64, f64, f64, f64) {
+    let w = b.width();
+    let h = b.height();
+    match size {
+        Some(s) if s.width > 0.0 && s.height > 0.0 => {
+            let scale = (w / s.width).min(h / s.height);
+            (
+                b.x0 + (w - s.width * scale) * 0.5,
+                b.y0 + (h - s.height * scale) * 0.5,
+                s.width * scale,
+                s.height * scale,
+            )
+        }
+        _ => (b.x0, b.y0, w, h),
+    }
+}
+
+/// The frame read nearest `second` within `step` (`rules/wordLoad.js frameNear`).
+fn frame_near(
+    frames: &[crate::types::BurnedWordFrame],
+    second: f64,
+    step: f64,
+) -> Option<&crate::types::BurnedWordFrame> {
+    if frames.is_empty() {
+        return None;
+    }
+    let idx = frames.partition_point(|f| f.t < second);
+    let mut best: Option<&crate::types::BurnedWordFrame> = None;
+    for candidate in [
+        idx.checked_sub(1).and_then(|i| frames.get(i)),
+        frames.get(idx),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if best.is_none_or(|b| (candidate.t - second).abs() < (b.t - second).abs()) {
+            best = Some(candidate);
+        }
+    }
+    best.filter(|f| (f.t - second).abs() <= step)
+}
+
+/// Half-cell-shifted place keys on the 25x40 grid (`rules/wordLoad.js placeKeys`).
+fn place_keys(src: &str, across: f64, down: f64, tag: &str) -> [String; 4] {
+    let one = |sx: f64, sy: f64| {
+        format!(
+            "p:{src}:{}:{}:{tag}",
+            (across * 25.0 + sx + 0.5).floor() as i64,
+            (down * 40.0 + sy + 0.5).floor() as i64
+        )
+    };
+    [one(0.0, 0.0), one(0.0, 0.5), one(0.5, 0.0), one(0.5, 0.5)]
+}
+
 /// `word_load`: new words/sec over 5s and simultaneous words in one frame (`rules/wordLoad.js`).
 pub fn word_load(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    const LINE_FLOOR: f64 = 0.025;
     let (floor, _) = view.readable_floor();
+    let line_floor = LINE_FLOOR * view.width.min(view.height);
     let texts: Vec<&ViewItem> = view
         .reading_texts()
         .into_iter()
         .filter(|i| i.role.as_deref() != Some("logo") && view.drawn_size(i) + 0.5 >= floor)
         .collect();
-    let video_words: Vec<(&ViewItem, &[(f64, usize)])> = view
+    let video_burned: Vec<(&ViewItem, &str, &crate::types::BurnedTextData)> = view
         .items
         .iter()
         .filter(|i| i.kind == "video" && !i.is_mask)
         .filter_map(|i| {
             let src = i.src.as_deref()?;
             let bt = ctx.burned_text.get(src)?;
-            (!bt.word_counts.is_empty()).then_some((i, bt.word_counts.as_slice()))
+            (!bt.word_frames.is_empty() || !bt.word_counts.is_empty()).then_some((i, src, bt))
         })
         .collect();
-    if (texts.is_empty() && video_words.is_empty()) || view.times.is_empty() {
+    if (texts.is_empty() && video_burned.is_empty()) || view.times.is_empty() {
         return Vec::new();
     }
     let step = (view.fps / 10.0).round().max(1.0) as usize;
@@ -1827,6 +1884,8 @@ pub fn word_load(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         let mut new_words = 0usize;
         let mut has_caption = false;
         let mut main_id: Option<String> = None;
+        let mut frame_main_id: Option<String> = None;
+        let mut now_keys: HashSet<String> = HashSet::new();
 
         for &item in &texts {
             if !view.readable_at(item, idx) || covered_at(view, item, idx) {
@@ -1838,12 +1897,16 @@ pub fn word_load(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 continue;
             }
             frame_words += wc;
+            if frame_main_id.is_none() {
+                frame_main_id = Some(item.id.clone());
+            }
             if item.role.as_deref() == Some("caption") {
                 has_caption = true;
             }
             let key = format!("{}:{}", item.id, txt.trim().to_ascii_lowercase());
-            let known = seen.get(&key).is_some_and(|&prev| prev >= t - 0.5 - 1e-6);
-            seen.insert(key, t);
+            let known = seen.get(&key).is_some_and(|&prev| prev >= t - 0.5 - 1e-6)
+                || now_keys.contains(&key);
+            now_keys.insert(key);
             if !known {
                 new_words += wc;
                 if main_id.is_none() {
@@ -1851,7 +1914,7 @@ pub fn word_load(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 }
             }
         }
-        for &(item, counts) in &video_words {
+        for &(item, src, bt) in &video_burned {
             if item.samples.opacity[idx] < 0.5
                 || item.samples.blur[idx] > 2.0
                 || covered_at(view, item, idx)
@@ -1862,29 +1925,94 @@ pub fn word_load(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 continue;
             };
             let source_t = kino_anim::media_frame_state(layer, t).source_time;
-            let nearest = counts
-                .iter()
-                .min_by(|a, b| (a.0 - source_t).abs().total_cmp(&(b.0 - source_t).abs()))
-                .filter(|&&(rt, wc)| wc > 0 && (rt - source_t).abs() <= 0.5);
-            let Some(&(_, wc)) = nearest else {
-                continue;
-            };
-            frame_words += wc;
-            let key = format!("f:{}:{wc}", item.id);
-            let known = seen.get(&key).is_some_and(|&prev| prev >= t - 0.5 - 1e-6);
-            seen.insert(key, t);
-            if !known {
-                new_words += wc;
-                if main_id.is_none() {
-                    main_id = Some(item.id.clone());
+            if !bt.word_frames.is_empty() {
+                let read_step = bt.step.max(0.25);
+                let Some(frame) = frame_near(&bt.word_frames, source_t, read_step) else {
+                    continue;
+                };
+                if frame.lines.is_empty() {
+                    continue;
+                }
+                let pic = picture_in(box_at(item, idx), ctx.media_sizes.get(src));
+                for line in &frame.lines {
+                    if line.words == 0 {
+                        continue;
+                    }
+                    let x = pic.0 + line.across * pic.2;
+                    let y = pic.1 + line.down * pic.3;
+                    if x < 0.0
+                        || y < 0.0
+                        || x > view.width
+                        || y > view.height
+                        || line.tall * pic.3 < line_floor
+                    {
+                        continue;
+                    }
+                    frame_words += line.words;
+                    if frame_main_id.is_none() {
+                        frame_main_id = Some(item.id.clone());
+                    }
+                    let mut keys = Vec::with_capacity(9);
+                    if !line.key.is_empty() {
+                        keys.push(format!("f:{}", line.key));
+                    }
+                    keys.extend(place_keys(
+                        src,
+                        line.across,
+                        line.down,
+                        &line.words.to_string(),
+                    ));
+                    if let Some(tick) = line.tick.as_deref().filter(|s| !s.is_empty()) {
+                        keys.extend(place_keys(src, line.across, line.down, &format!("d{tick}")));
+                    }
+                    let known = keys.iter().any(|k| {
+                        seen.get(k).is_some_and(|&prev| prev >= t - 0.5 - 1e-6)
+                            || now_keys.contains(k)
+                    });
+                    for k in keys {
+                        now_keys.insert(k);
+                    }
+                    if !known {
+                        new_words += line.words;
+                        if main_id.is_none() {
+                            main_id = Some(item.id.clone());
+                        }
+                    }
+                }
+            } else {
+                // Legacy fallback when only aggregate `(t, count)` word_counts are provided.
+                let nearest = bt
+                    .word_counts
+                    .iter()
+                    .min_by(|a, b| (a.0 - source_t).abs().total_cmp(&(b.0 - source_t).abs()))
+                    .filter(|&&(rt, wc)| wc > 0 && (rt - source_t).abs() <= 0.5);
+                let Some(&(_, wc)) = nearest else {
+                    continue;
+                };
+                frame_words += wc;
+                if frame_main_id.is_none() {
+                    frame_main_id = Some(item.id.clone());
+                }
+                let key = format!("f:{}:{wc}", item.id);
+                let known = seen.get(&key).is_some_and(|&prev| prev >= t - 0.5 - 1e-6)
+                    || now_keys.contains(&key);
+                now_keys.insert(key);
+                if !known {
+                    new_words += wc;
+                    if main_id.is_none() {
+                        main_id = Some(item.id.clone());
+                    }
                 }
             }
+        }
+        for key in now_keys {
+            seen.insert(key, t);
         }
         if has_caption {
             captioned_samples += 1;
         }
         if frame_words > busiest.0 {
-            busiest = (frame_words, t, main_id.clone());
+            busiest = (frame_words, t, frame_main_id.or_else(|| main_id.clone()));
         }
         fresh.push((t, new_words, main_id));
         idx += step;
