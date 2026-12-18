@@ -2965,9 +2965,11 @@ impl KinoWorkspaceView {
                         .insert(kind.to_string(), effort),
                     None => self.state.settings.agent_efforts.remove(kind),
                 };
+                // The menu stays open so the effort slider's knob is seen gliding, and a drag
+                // across the stops keeps going.
                 self.state.settings.selected_agent_app = app;
-                self.set_new_video_popover(NewVideoPopover::None);
                 self.send_settings_sync();
+                cx.notify();
             }
             StageEvent::SelectAspect(aspect) => {
                 self.state.new_video_aspect = aspect;

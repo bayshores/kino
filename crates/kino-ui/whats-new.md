@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-18
 
+- Effort is a slider that glows hotter as it rises.
 - Top bar groups keep their boxes on every screen.
 - Top buttons stay put on hover; names show below.
 - Pick how hard your agent thinks in the agent menu.

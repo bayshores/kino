@@ -1441,8 +1441,41 @@ fn effort_label(level: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The effort row under the agent menu, one line across both columns: Default, then each level
-/// the chosen model (or the app's own default model) takes.
+/// The color of an effort level, `x` from the lowest level (0) to the highest (1): cool cyan,
+/// then sapphire, violet and a hot pink at the top, so a harder think reads hotter.
+fn effort_tone(x: f32, dark_surface: bool) -> Hsla {
+    let x = x.clamp(0.0, 1.0);
+    let hue = 195.0 + x * 140.0;
+    let saturation = 0.6 + x * 0.25;
+    let lightness = if dark_surface { 0.64 } else { 0.5 };
+    gpui::hsla(hue / 360.0, saturation, lightness, 1.0)
+}
+
+/// The tone at slider position `p` (0 is Default, 1 the lowest level, `last` the highest):
+/// Default stays the quiet ink, the levels run up the effort colors.
+fn effort_tone_at(p: f32, last: f32, quiet: Hsla, dark_surface: bool) -> Hsla {
+    if p <= 1.0 {
+        return mix(quiet, effort_tone(0.0, dark_surface), p.max(0.0));
+    }
+    let span = (last - 1.0).max(1.0);
+    effort_tone((p - 1.0) / span, dark_surface)
+}
+
+/// A soft glow of `tone`, `size` px across.
+fn effort_glow(tone: Hsla, size: f32, alpha: f32) -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow {
+        color: tone.opacity(alpha),
+        offset: gpui::point(px(0.0), px(0.0)),
+        blur_radius: px(size),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
+}
+
+/// The effort slider under the agent menu, across both columns: Default, then each level the
+/// chosen model (or the app's own default model) takes. The knob glides between stops; the
+/// filled track, its glow and the picked word take a hotter color the higher the level.
+/// Click a stop or drag across them; the menu stays open so the slide shows.
 fn agent_effort_row(
     state: &AppState,
     app: &str,
@@ -1452,62 +1485,185 @@ fn agent_effort_row(
 ) -> Option<Div> {
     let levels = effort_levels(state, app)?;
     let chosen = chosen_effort(state, app);
+    let choices: Vec<Option<String>> = std::iter::once(None)
+        .chain(levels.into_iter().map(Some))
+        .collect();
+    let stops = choices.len();
+    let picked = choices.iter().position(|c| *c == chosen).unwrap_or(0);
+    let last = (stops - 1) as f32;
+    let cell = 1.0 / stops as f32;
+    let dark = palette.dark_surface;
+    let quiet = palette.ink_muted;
+    let rail = palette.pill_border;
+    let knob = if dark { hex(0xf6f8fc) } else { gpui::white() };
+
+    // Track, fill, stop dots and knob, all placed from the eased knob position.
+    let track = tween(
+        SharedString::from(format!("effort-knob-{}", agent_kind_key(app))),
+        picked as f32,
+        move |p| {
+            let energy = if last > 0.0 { p / last } else { 0.0 };
+            let tone = effort_tone_at(p, last, quiet, dark);
+            let start = effort_tone_at(p.min(1.0), last, quiet, dark);
+            let lit = p.clamp(0.0, 1.0);
+            let mut layer = div().absolute().top_0().left_0().size_full().child(
+                div()
+                    .absolute()
+                    .top(px(12.0))
+                    .left(gpui::relative(cell * 0.5))
+                    .w(gpui::relative(1.0 - cell))
+                    .h(px(4.0))
+                    .rounded(px(2.0))
+                    .bg(rail),
+            );
+            if p > 0.001 {
+                layer = layer.child(
+                    div()
+                        .absolute()
+                        .top(px(12.0))
+                        .left(gpui::relative(cell * 0.5))
+                        .w(gpui::relative(cell * p))
+                        .h(px(4.0))
+                        .rounded(px(2.0))
+                        .bg(linear_gradient(
+                            90.0,
+                            linear_color_stop(start.opacity(0.55 + 0.45 * lit), 0.0),
+                            linear_color_stop(tone, 1.0),
+                        ))
+                        .shadow(effort_glow(tone, 4.0 + 12.0 * energy, 0.25 + 0.5 * energy)),
+                );
+            }
+            for index in 0..stops {
+                let at = index as f32;
+                let on = at <= p + 0.01;
+                let dot = if on && index > 0 {
+                    effort_tone_at(at, last, quiet, dark)
+                } else {
+                    rail
+                };
+                layer = layer.child(
+                    div()
+                        .absolute()
+                        .top(px(12.0))
+                        .left(gpui::relative(cell * (at + 0.5)))
+                        .ml(px(-2.0))
+                        .size(px(4.0))
+                        .rounded_full()
+                        .bg(dot),
+                );
+            }
+            let size = 14.0 + 4.0 * energy;
+            layer.child(
+                div()
+                    .absolute()
+                    .top(px(14.0 - size * 0.5))
+                    .left(gpui::relative(cell * (p + 0.5)))
+                    .ml(px(-size * 0.5))
+                    .size(px(size))
+                    .rounded_full()
+                    .bg(knob)
+                    .border_2()
+                    .border_color(tone)
+                    .shadow(effort_glow(tone, 6.0 + 14.0 * energy, 0.3 + 0.5 * energy)),
+            )
+        },
+    )
+    .duration(MotionSpec::SELECT_SLIDE);
+
+    // One cell per stop over the track: its word, the click and the drag.
     let ring = theme.sapphire_ink.opacity(0.14);
-    let mut row = div()
+    let mut cells = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
         .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(4.0))
-        .mt(px(8.0))
-        .pt(px(8.0))
-        .border_t_1()
-        .border_color(palette.pill_border)
-        .child(
-            div()
-                .px(px(6.0))
-                .text_size(px(11.0))
-                .text_color(palette.ink_muted)
-                .child("Effort"),
-        );
-    let choices = std::iter::once(None).chain(levels.into_iter().map(Some));
-    for (index, effort) in choices.enumerate() {
-        let active = effort == chosen;
+        .flex_row();
+    for (index, effort) in choices.into_iter().enumerate() {
+        let active = index == picked;
         let label = effort
             .as_deref()
             .map_or("Default".to_string(), effort_label);
-        let cb = on_event.cloned();
-        let app = app.to_string();
-        let mut item = div()
-            .id(ElementId::Name(SharedString::from(format!(
-                "nv-age-{index}"
-            ))))
-            .relative()
-            .h(px(26.0))
-            .px(px(8.0))
-            .rounded(px(9.0))
-            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .tab_index(0)
-            .focus_visible(move |s| s.bg(ring))
-            .child(crate::components::control_wash(9.0, false, theme))
-            .on_click(move |_, _, _| {
+        let tone = effort_tone_at(index as f32, last, quiet, dark);
+        let ink = palette.ink_mid;
+        let select = {
+            let cb = on_event.cloned();
+            let app = app.to_string();
+            move || {
                 if let Some(h) = &cb {
                     h(StageEvent::SelectAgentEffort {
                         app: app.clone(),
                         effort: effort.clone(),
                     });
                 }
-            });
-        item = picked_option(item, active, true, palette, theme);
-        row = row.child(
-            item.child(option_words(active, 0.0, palette, theme, move |_| {
-                vec![label.into_any_element()]
-            })),
+            }
+        };
+        let drag = select.clone();
+        cells = cells.child(
+            div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "nv-age-{index}"
+                ))))
+                .flex_1()
+                .h_full()
+                .rounded(px(9.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_end()
+                .pb(px(3.0))
+                .cursor_pointer()
+                .tab_index(0)
+                .focus_visible(move |s| s.bg(ring))
+                .on_click(move |_, _, _| select())
+                .on_mouse_move(move |event, _, _| {
+                    if !active && event.pressed_button == Some(MouseButton::Left) {
+                        drag();
+                    }
+                })
+                .child(tween_on("effort-word", active, move |t| {
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(if t > 0.5 {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(mix(ink, tone, t))
+                        .child(label)
+                })),
         );
     }
-    Some(row)
+
+    Some(
+        div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(8.0))
+            .mt(px(8.0))
+            .pt(px(8.0))
+            .border_t_1()
+            .border_color(palette.pill_border)
+            .child(
+                // Level with the track, not the words under it.
+                div()
+                    .mt(px(6.0))
+                    .px(px(6.0))
+                    .text_size(px(11.0))
+                    .text_color(palette.ink_muted)
+                    .child("Effort"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .relative()
+                    .h(px(46.0))
+                    .min_w(px(stops as f32 * 58.0))
+                    .child(track)
+                    .child(cells),
+            ),
+    )
 }
 
 /// The models beside the agent menu for `app`: Default first, then the app's own list by its
@@ -2486,6 +2642,22 @@ fn render_active_popover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effort_slider_keeps_default_quiet_and_heats_up_with_each_level() {
+        let quiet = hex(0x888888);
+        assert_eq!(effort_tone_at(0.0, 5.0, quiet, true), quiet);
+        // Low, Medium, High, XHigh, Max: each hotter (further round the hue wheel).
+        let hues: Vec<f32> = (1..=5)
+            .map(|p| effort_tone_at(p as f32, 5.0, quiet, true).h)
+            .collect();
+        assert!(hues.windows(2).all(|w| w[1] > w[0]), "{hues:?}");
+        // One level only: picked, it leaves the quiet ink for the first effort color.
+        assert_eq!(
+            effort_tone_at(1.0, 1.0, quiet, true),
+            effort_tone(0.0, true)
+        );
+    }
 
     #[test]
     fn starts_light_circles_the_rounded_edge_without_jumps() {
