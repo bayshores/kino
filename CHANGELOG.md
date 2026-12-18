@@ -170,7 +170,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A final render in the native app says the `publish:` line (what it plays, the credits file to paste, what each platform usually does), and its gate counts warnings only in a real edit (a brief and enough layers) and judges at the render's own frame rate, as the original.
 
 ### Fixed
-- Home's Start button is the word alone, with no arrow inside it.
+- Home's Start button is the word alone, with no arrow inside it. Once there is a prompt, a band of light crosses it and a glow blooms; while the pointer is over it a light circles its edge; a press sends out a ring. It asks for frames only then, and holds still under Reduce Motion.
 - The Videos page showed plain colored blocks for videos made of pictures. Each video's picture is now made again from its real frames.
 - The packaged app includes the kino skill, so `kino setup` works outside the project folder.
 - Settings' copied MCP configuration names the app's real path, not a `kino` command that may not exist.

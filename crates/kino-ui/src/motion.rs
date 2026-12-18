@@ -1056,6 +1056,129 @@ impl Element for PointerCanvas {
     }
 }
 
+/// A drawing for a control that comes alive when `armed` (for example Start once there is a
+/// prompt). `draw` gets its area, a `Spark` and the window. It asks for frames for `burst` seconds
+/// after arming and while the pointer is over it, and none otherwise, so a waiting control
+/// costs nothing. Under Reduce Motion the clock stays at `burst`: the settled look, no motion.
+pub struct SparkCanvas {
+    id: ElementId,
+    armed: bool,
+    burst: f32,
+    draw: SparkDraw,
+}
+
+/// Where a `SparkCanvas` is in its life, for its drawing.
+#[derive(Clone, Copy, Debug)]
+pub struct Spark {
+    /// Seconds since it was armed; `None` while it is not.
+    pub age: Option<f32>,
+    /// Eased hover progress, 0 to 1.
+    pub hover: f32,
+    /// Eased press progress, 0 to 1.
+    pub press: f32,
+    /// Reduce Motion is on: draw the settled look, nothing that travels.
+    pub still: bool,
+}
+
+/// Draws a `SparkCanvas`: its area, where it is, and the window.
+type SparkDraw = Box<dyn Fn(Bounds<Pixels>, Spark, &mut Window)>;
+
+/// Builds a drawing that plays for `burst` seconds when `armed` turns on and keeps playing
+/// while hovered. It fills its parent, so add it as a child of the control.
+pub fn spark_canvas(
+    id: impl Into<ElementId>,
+    armed: bool,
+    burst: f32,
+    draw: impl Fn(Bounds<Pixels>, Spark, &mut Window) + 'static,
+) -> SparkCanvas {
+    SparkCanvas {
+        id: id.into(),
+        armed,
+        burst,
+        draw: Box::new(draw),
+    }
+}
+
+/// When a `SparkCanvas` was armed, kept between frames.
+#[derive(Clone, Copy, Default)]
+struct ArmedAt(Option<Instant>);
+
+impl Element for SparkCanvas {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (window.request_layout(fill_parent_style(), [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        hitbox: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(id) = id else { return };
+        let (hover_t, press_t) = track_pointer(id, bounds, hitbox, window, cx);
+        let armed = self.armed;
+        let armed_at = window.with_element_state(id, |state: Option<ArmedAt>, _| {
+            let at = match (armed, state.unwrap_or_default().0) {
+                (true, Some(at)) => Some(at),
+                (true, None) => Some(Instant::now()),
+                (false, _) => None,
+            };
+            (at, ArmedAt(at))
+        });
+        let reduce = motion_reduced(cx);
+        let age = armed_at.map(|at| {
+            if reduce {
+                self.burst
+            } else {
+                at.elapsed().as_secs_f32()
+            }
+        });
+        if !reduce && age.is_some_and(|age| age < self.burst || hover_t > 0.0) {
+            window.request_animation_frame();
+        }
+        let spark = Spark {
+            age,
+            hover: hover_t,
+            press: press_t,
+            still: reduce,
+        };
+        (self.draw)(bounds, spark, window);
+    }
+}
+
 /// A drawing whose shape glides to a target value. The element keeps the animation between
 /// frames: change `target` (for example 0 for play, 1 for pause) and the drawing eases there.
 /// It asks for frames only while it moves, and snaps under Reduce Motion.

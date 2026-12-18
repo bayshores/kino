@@ -23,7 +23,9 @@ use crate::components::{
     chevron_up_mark, optical_surface_backdrop,
 };
 use crate::input::render_editable_multiline;
-use crate::motion::{MotionSpec, entrance, mix, presence, text_swap, tween, tween_on, wipe};
+use crate::motion::{
+    MotionSpec, Spark, entrance, mix, presence, spark_canvas, text_swap, tween, tween_on, wipe,
+};
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
     AppState, NewVideoPopover, StageBackgroundMode, StageMotionMode, stage_theme_by_id,
@@ -1439,7 +1441,9 @@ fn render_prompt_card(
 
 /// The Start button at the end of the prompt card's control row: the word "Start" alone (no
 /// arrow or icon inside). It does nothing until there is a prompt or footage. When it can
-/// start, the filled look wipes in from the left.
+/// start, the filled look wipes in from the left, a band of light crosses it and a glow
+/// blooms around it; while the pointer is over it a light circles its edge and the glow
+/// breathes; a press sends a ring out from it. All of it rests when nothing happens.
 fn start_video_button(
     state: &AppState,
     palette: DockPalette,
@@ -1482,6 +1486,15 @@ fn start_video_button(
                 &theme,
             )),
         };
+        if ready {
+            // The band of light crosses the fill under the word.
+            layer = layer.child(spark_canvas(
+                "nv-start-band",
+                enabled,
+                START_SHEEN_SECS,
+                move |bounds, spark, window| paint_start_band(bounds, spark, radius, window),
+            ));
+        }
         // The word sits above the glass backdrop, so it goes in last.
         layer.child(div().relative().child("Start"))
     };
@@ -1497,6 +1510,13 @@ fn start_video_button(
         .text_size(px(13.0))
         .font_weight(FontWeight::SEMIBOLD)
         .whitespace_nowrap()
+        // The glow goes first so the button's fill sits on top of it.
+        .child(spark_canvas(
+            "nv-start-glow",
+            enabled,
+            START_SHEEN_SECS,
+            move |bounds, spark, window| paint_start_glow(bounds, spark, radius, window),
+        ))
         .child(wipe("nv-submit-arm", enabled, move |_| {
             (look(false), look(true))
         }));
@@ -1505,12 +1525,218 @@ fn start_video_button(
             .cursor_pointer()
             .child(crate::components::control_wash(radius, true, &theme));
     }
+    btn = btn.child(spark_canvas(
+        "nv-start-spark",
+        enabled,
+        START_SHEEN_SECS,
+        move |bounds, spark, window| paint_start_spark(bounds, spark, radius, window),
+    ));
     btn.on_click(move |_, _, _| {
         // Guard blank submissions at click time so an empty prompt never starts a project.
         if enabled && let Some(handler) = &cb {
             handler(StageEvent::SubmitNewVideo);
         }
     })
+}
+
+/// How long the band of light takes to cross Start once it can start.
+const START_SHEEN_SECS: f32 = 1.3;
+/// The band waits this long for the filled look to wipe in first.
+const START_SHEEN_DELAY: f32 = 0.25;
+/// Seconds for the light to go once around Start's edge while hovered.
+const START_ORBIT_SECS: f32 = 1.7;
+
+/// The two colors of Start's light: cyan into violet.
+fn start_light(t: f32, alpha: f32) -> Hsla {
+    let cyan = gpui::hsla(188.0 / 360.0, 0.92, 0.66, alpha);
+    let violet = gpui::hsla(262.0 / 360.0, 0.88, 0.72, alpha);
+    mix(cyan, violet, t.clamp(0.0, 1.0))
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The glow around Start: it blooms when Start can start, grows and breathes while hovered.
+fn paint_start_glow(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    spark: Spark,
+    radius: f32,
+    window: &mut gpui::Window,
+) {
+    let Some(age) = spark.age else { return };
+    let bloom = smooth(age / 0.5);
+    let breathe = if spark.still {
+        0.0
+    } else {
+        0.5 + 0.5 * (age * std::f32::consts::TAU / 1.8).sin()
+    };
+    let strength = bloom * (0.5 + 0.35 * spark.hover + 0.15 * spark.hover * breathe);
+    let shadows = [
+        gpui::BoxShadow {
+            color: start_light(0.0, 0.8 * strength),
+            offset: gpui::point(px(-2.0), px(0.0)),
+            blur_radius: px(12.0 + 6.0 * spark.hover),
+            spread_radius: px(spark.hover * 1.5),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: start_light(1.0, 0.8 * strength),
+            offset: gpui::point(px(3.0), px(2.0)),
+            blur_radius: px(16.0 + 8.0 * spark.hover),
+            spread_radius: px(spark.hover * 1.5),
+            inset: false,
+        },
+    ];
+    window.paint_drop_shadows(bounds, gpui::Corners::all(px(radius)), &shadows);
+}
+
+/// The band of light that crosses Start's fill once it can start: thin slices whose light
+/// falls off from the middle, so its edges stay clean on any fill.
+fn paint_start_band(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    spark: Spark,
+    radius: f32,
+    window: &mut gpui::Window,
+) {
+    let Some(age) = spark.age else { return };
+    if spark.still || age < START_SHEEN_DELAY || age >= START_SHEEN_SECS {
+        return;
+    }
+    let x0 = f32::from(bounds.origin.x);
+    let y0 = f32::from(bounds.origin.y);
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let radius = radius.min(h * 0.5);
+    let p = smooth((age - START_SHEEN_DELAY) / (START_SHEEN_SECS - START_SHEEN_DELAY));
+    let half = 22.0;
+    let mid = x0 - half + (w + 2.0 * half) * p;
+    let fade = (std::f32::consts::PI * p).sin();
+    let slice = 2.0;
+    let mut at = (mid - half).max(x0);
+    let end = (mid + half).min(x0 + w);
+    while at < end {
+        let next = (at + slice).min(end);
+        let d = ((at + next) * 0.5 - mid) / half;
+        let alpha = 0.85 * fade * (1.0 - d * d).max(0.0).powf(1.5);
+        // Inside a rounded corner the slice is shorter, so it follows the button's shape.
+        let from_edge = ((at + next) * 0.5 - x0).min(x0 + w - (at + next) * 0.5);
+        let inset = if from_edge < radius {
+            let dx = radius - from_edge;
+            radius - (radius * radius - dx * dx).max(0.0).sqrt()
+        } else {
+            0.0
+        };
+        window.paint_quad(gpui::fill(
+            gpui::Bounds::new(
+                gpui::point(px(at), px(y0 + inset)),
+                gpui::size(px(next - at), px(h - 2.0 * inset)),
+            ),
+            start_light(0.5 + 0.5 * d, alpha),
+        ));
+        at = next;
+    }
+}
+
+/// What travels around Start: the light circling its edge while hovered, and the ring a press
+/// sends out.
+fn paint_start_spark(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    spark: Spark,
+    radius: f32,
+    window: &mut gpui::Window,
+) {
+    let Some(age) = spark.age else { return };
+    let x0 = f32::from(bounds.origin.x);
+    let y0 = f32::from(bounds.origin.y);
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let radius = radius.min(h * 0.5);
+
+    // The light circling the edge, a head with a fading tail.
+    if !spark.still && spark.hover > 0.0 {
+        let lap = (age / START_ORBIT_SECS).fract();
+        let trail = 36;
+        for k in 0..trail {
+            let f = k as f32 / trail as f32;
+            let at = (lap - f * 0.22).rem_euclid(1.0);
+            let (x, y) = edge_point(x0 - 1.0, y0 - 1.0, w + 2.0, h + 2.0, radius + 1.0, at);
+            let size = 3.2 * (1.0 - 0.55 * f);
+            let alpha = spark.hover * (1.0 - f).powf(1.4) * 0.9;
+            window.paint_quad(
+                gpui::fill(
+                    gpui::Bounds::new(
+                        gpui::point(px(x - size * 0.5), px(y - size * 0.5)),
+                        gpui::size(px(size), px(size)),
+                    ),
+                    start_light(f, alpha),
+                )
+                .corner_radii(px(size * 0.5)),
+            );
+        }
+    }
+
+    // The ring a press sends out.
+    if spark.press > 0.0 {
+        let grow = if spark.still { 0.0 } else { 7.0 * spark.press };
+        let ring = bounds.dilate(px(grow));
+        window.paint_quad(
+            gpui::outline(
+                ring,
+                start_light(0.5, 0.75 * (1.0 - 0.6 * spark.press)),
+                gpui::BorderStyle::Solid,
+            )
+            .corner_radii(px(radius + grow))
+            .border_widths(px(1.5)),
+        );
+    }
+}
+
+/// The point `at` (0 to 1, clockwise from the top left straight) along the edge of a rounded
+/// box at `x`, `y`, `w` wide, `h` tall, with corners `r`.
+fn edge_point(x: f32, y: f32, w: f32, h: f32, r: f32, at: f32) -> (f32, f32) {
+    use std::f32::consts::FRAC_PI_2;
+    let r = r.min(w * 0.5).min(h * 0.5);
+    let top = w - 2.0 * r;
+    let side = h - 2.0 * r;
+    let arc = FRAC_PI_2 * r;
+    let total = 2.0 * top + 2.0 * side + 4.0 * arc;
+    let mut d = at.rem_euclid(1.0) * total;
+    let corner = |cx: f32, cy: f32, start: f32, d: f32| {
+        let angle = start + d / r.max(0.001);
+        (cx + r * angle.cos(), cy + r * angle.sin())
+    };
+    // Each stretch: its length and where a point a distance `d` into it lies.
+    if d < top {
+        return (x + r + d, y);
+    }
+    d -= top;
+    if d < arc {
+        return corner(x + w - r, y + r, -FRAC_PI_2, d);
+    }
+    d -= arc;
+    if d < side {
+        return (x + w, y + r + d);
+    }
+    d -= side;
+    if d < arc {
+        return corner(x + w - r, y + h - r, 0.0, d);
+    }
+    d -= arc;
+    if d < top {
+        return (x + w - r - d, y + h);
+    }
+    d -= top;
+    if d < arc {
+        return corner(x + r, y + h - r, FRAC_PI_2, d);
+    }
+    d -= arc;
+    if d < side {
+        return (x, y + h - r - d);
+    }
+    d -= side;
+    corner(x + r, y + r, std::f32::consts::PI, d.min(arc))
 }
 
 /// A new video can start once there is a prompt or footage.
@@ -1998,6 +2224,30 @@ fn render_active_popover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starts_light_circles_the_rounded_edge_without_jumps() {
+        let close =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
+        // A 60 by 30 box with 6 px corners: it starts on the top straight and comes back.
+        assert!(close(
+            edge_point(0.0, 0.0, 60.0, 30.0, 6.0, 0.0),
+            (6.0, 0.0)
+        ));
+        assert!(close(
+            edge_point(0.0, 0.0, 60.0, 30.0, 6.0, 1.0),
+            (6.0, 0.0)
+        ));
+        let mut last = edge_point(0.0, 0.0, 60.0, 30.0, 6.0, 0.0);
+        for step in 1..=400 {
+            let at = step as f32 / 400.0;
+            let next = edge_point(0.0, 0.0, 60.0, 30.0, 6.0, at);
+            let gap = ((next.0 - last.0).powi(2) + (next.1 - last.1).powi(2)).sqrt();
+            assert!(gap < 0.6, "jump of {gap} at {at}");
+            assert!((-0.01..=60.01).contains(&next.0) && (-0.01..=30.01).contains(&next.1));
+            last = next;
+        }
+    }
 
     #[test]
     fn lettering_fits_the_free_room_or_gives_way_to_type() {
