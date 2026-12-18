@@ -267,7 +267,15 @@ pub fn enforce_token_budget_with_spill(
             format!("\n... (truncated to stay within 8,000-token budget; {tokens} tokens)")
         }
     };
-    resp.text = format!("{head}{suffix}");
+    let prefix = if looks_like_json(&head)
+        && let Some(n) = saved_next.as_deref()
+        && !n.trim().is_empty()
+    {
+        format!("next: {n}\n")
+    } else {
+        String::new()
+    };
+    resp.text = format!("{prefix}{head}{suffix}");
     resp.next = saved_next;
     resp
 }
@@ -620,6 +628,11 @@ mod tests {
         let resp = ToolResponse::ok(json!({}), big.clone()).with_next("status {}");
         let out = enforce_token_budget_with_spill(resp, &dir, Some("proj-1"), ToolVerb::Inspect);
         assert_eq!(out.next.as_deref(), Some("status {}"));
+        assert!(
+            out.text.starts_with("next: status {}\n"),
+            "spilled JSON must surface next: in text header: {}",
+            &out.text[..out.text.len().min(80)]
+        );
         assert!(estimate_text_tokens(&out.text) <= MAX_RESPONSE_TOKENS);
         let path = out.data["spilledTo"].as_str().expect("spilledTo path");
         let saved = std::fs::read_to_string(path).expect("read spilled file");

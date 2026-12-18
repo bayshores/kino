@@ -1825,8 +1825,8 @@ fn compute_check_delta(
     let mut new_blocking: Vec<Value> = Vec::new();
     let mut total_errors = 0u64;
 
-    let real_before = before_doc.scenes.iter().any(|s| !s.layers.is_empty());
-    let real_after = after_doc.scenes.iter().any(|s| !s.layers.is_empty());
+    let real_before = crate::critique::real_edit(state, before_doc);
+    let real_after = crate::critique::real_edit(state, after_doc);
     for scene in touched_scenes {
         if let Some(prev_scene) = before_doc.scenes.iter().find(|s| s.id == scene.id)
             && let Ok(rep) = svc.cached_data_check(
