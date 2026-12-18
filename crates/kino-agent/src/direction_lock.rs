@@ -1,13 +1,14 @@
 //! The direction lock (the original's directionLock, lockCall and lockNeeded): past a rough first
 //! pass (over 30 layers), a briefed video locks its direction before anything else, a story spine
 //! and a style bible the person approved, or a waiver with a reason. The step's call is drafted from
-//! what is saved (the spec, the deck's cards, the picked treatment) so the agent fills in names and
-//! times. Not ported: the font of a sketch picked in the app (the native app keeps no sketch font).
+//! what is saved (the spec, the deck's cards, the picked treatment, and any sketch-picked fonts)
+//! so the agent fills in names and times.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use kino_schema::Document;
-use kino_store::AgentState;
+use kino_store::{AgentState, HouseMemoryRecord};
 use regex_lite::Regex;
 use serde_json::{Map, Value, json};
 
@@ -15,15 +16,19 @@ use crate::brief_save::{brief_call, has_brief, truthy};
 
 /// Past this many layers a video is more than a rough first pass.
 pub(crate) const ROUGH_LAYERS: usize = 30;
+/// Number of most recent house-memory projects to steer fonts away from.
+pub(crate) const RECENT_HOUSE_PROJECTS: usize = 3;
 const IDEA_SPINE: [&str; 6] = ["hook", "problem", "turn", "signature", "payoff", "end"];
 const APPROVING: &str = "<their words approving it>";
 
 /// The faces each kind of edit offers (engine/typeKinds.js KIND_FACES): what the kind is, and its
-/// two pairs as (display, caption) families.
+/// pairs as (display, caption) families.
 struct KindFaces {
     about: &'static str,
     pairs: [(&'static str, &'static str); 2],
 }
+
+const ALL_KIND_NAMES: [&str; 4] = ["music", "lyric", "captions", "product"];
 
 fn kind_faces(kind: &str) -> Option<KindFaces> {
     Some(match kind {
@@ -51,6 +56,206 @@ fn kind_faces(kind: &str) -> Option<KindFaces> {
         },
         _ => return None,
     })
+}
+
+/// Lowercased font families recorded in the newest `max_projects` house memory records.
+pub(crate) fn recent_house_fonts(
+    house: &[HouseMemoryRecord],
+    max_projects: usize,
+) -> HashSet<String> {
+    let mut sorted: Vec<&HouseMemoryRecord> = house.iter().collect();
+    sorted.sort_by(|a, b| b.saved_at.cmp(&a.saved_at));
+    let mut used = HashSet::new();
+    for record in sorted.into_iter().take(max_projects) {
+        if let Some(fam) = record
+            .type_sig
+            .as_ref()
+            .and_then(|t| t.get("family"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|f| !f.is_empty() && *f != "unknown")
+        {
+            used.insert(fam.to_ascii_lowercase());
+        }
+        if let Some(list) = record.extra.get("fonts").and_then(Value::as_array) {
+            for fam in list.iter().filter_map(Value::as_str) {
+                let lower = fam.trim().to_ascii_lowercase();
+                if !lower.is_empty() && lower != "unknown" {
+                    used.insert(lower);
+                }
+            }
+        }
+    }
+    used
+}
+
+/// Rank a kind's font pairs so pairs unused in `recent_fonts` come first; if every pair of this
+/// kind was used recently, fall back to unused pairs from other kinds before repeating.
+pub(crate) fn ranked_kind_pairs(
+    kind: &str,
+    recent_fonts: &HashSet<String>,
+) -> Option<(&'static str, Vec<(&'static str, &'static str)>)> {
+    let entry = kind_faces(kind)?;
+    let overlap = |pair: &(&'static str, &'static str)| -> usize {
+        usize::from(recent_fonts.contains(&pair.0.to_ascii_lowercase()))
+            + usize::from(recent_fonts.contains(&pair.1.to_ascii_lowercase()))
+    };
+    let mut pairs: Vec<(&'static str, &'static str)> = entry.pairs.to_vec();
+    if recent_fonts.is_empty() {
+        return Some((entry.about, pairs));
+    }
+    let fresh_in_kind: Vec<(&'static str, &'static str)> =
+        pairs.iter().copied().filter(|p| overlap(p) == 0).collect();
+    if !fresh_in_kind.is_empty() {
+        return Some((entry.about, fresh_in_kind));
+    }
+    let mut fresh_other: Vec<(&'static str, &'static str)> = Vec::new();
+    for other_kind in ALL_KIND_NAMES {
+        if other_kind == kind {
+            continue;
+        }
+        if let Some(other) = kind_faces(other_kind) {
+            for pair in other.pairs {
+                if overlap(&pair) == 0 && !fresh_other.contains(&pair) {
+                    fresh_other.push(pair);
+                }
+            }
+        }
+    }
+    if !fresh_other.is_empty() {
+        fresh_other.truncate(2);
+        return Some((entry.about, fresh_other));
+    }
+    pairs.sort_by_key(|p| overlap(p));
+    Some((entry.about, pairs))
+}
+
+/// Extract display and optional caption font families from an op object.
+fn fonts_from_op(op: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    let candidates = [
+        op.pointer("/properties/fontFamily"),
+        op.pointer("/properties/font/family"),
+        op.pointer("/layer/fontFamily"),
+        op.pointer("/layer/font/family"),
+        op.get("fontFamily"),
+        op.pointer("/font/family"),
+    ];
+    for val in candidates.into_iter().flatten() {
+        if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            let s = s.to_string();
+            if !found
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&s))
+            {
+                found.push(s);
+            }
+        }
+    }
+    found
+}
+
+/// Extract font families from the most recently picked sketch/try round (or `extra["sketchFont"]`).
+pub(crate) fn sketch_picked_fonts(state: &AgentState) -> Option<(String, Option<String>)> {
+    if let Some(rounds) = state.extra.get("tries").and_then(Value::as_array) {
+        for round in rounds.iter().rev() {
+            if round.get("status").and_then(Value::as_str) != Some("picked") {
+                continue;
+            }
+            let kind = round.get("kind").and_then(Value::as_str).unwrap_or("");
+            if kind != "sketch" && kind != "try" {
+                continue;
+            }
+            let Some(pick) = round.get("pick").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(option) = round
+                .get("options")
+                .and_then(Value::as_array)
+                .and_then(|opts| {
+                    opts.iter().find(|o| {
+                        o.get("letter")
+                            .and_then(Value::as_str)
+                            .is_some_and(|l| l.eq_ignore_ascii_case(pick))
+                    })
+                })
+            else {
+                continue;
+            };
+            // Direct font fields on the picked option.
+            if let Some(fonts_obj) = option.get("fonts").and_then(Value::as_object) {
+                let display = fonts_obj
+                    .get("display")
+                    .and_then(|d| d.get("family").or(Some(d)))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let caption = fonts_obj
+                    .get("caption")
+                    .and_then(|c| c.get("family").or(Some(c)))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                if let Some(disp) = display {
+                    return Some((disp, caption));
+                }
+            }
+            for key in ["fontFamily", "font"] {
+                if let Some(s) = option
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some((s.to_string(), None));
+                }
+            }
+            // Fonts carried inside the picked option's ops.
+            if let Some(ops) = option.get("ops").and_then(Value::as_array) {
+                let mut picked_fonts = Vec::new();
+                for op in ops {
+                    for fam in fonts_from_op(op) {
+                        if !picked_fonts
+                            .iter()
+                            .any(|existing: &String| existing.eq_ignore_ascii_case(&fam))
+                        {
+                            picked_fonts.push(fam);
+                        }
+                    }
+                }
+                if let Some(display) = picked_fonts.first().cloned() {
+                    let caption = picked_fonts.get(1).cloned();
+                    return Some((display, caption));
+                }
+            }
+        }
+    }
+    if let Some(val) = state.extra.get("sketchFont") {
+        if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some((s.to_string(), None));
+        }
+        if let Some(obj) = val.as_object() {
+            let display = obj
+                .get("display")
+                .or_else(|| obj.get("family"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let caption = obj
+                .get("caption")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            if let Some(disp) = display {
+                return Some((disp, caption));
+            }
+        }
+    }
+    None
 }
 
 /// The kind of edit words describe (typeKinds.js editKind), tried in the original's order.
@@ -147,7 +352,19 @@ fn style_call(style: Map<String, Value>) -> Value {
 /// The lock call: notes brief with the style spec plus a spine and a style bible drafted from what
 /// is saved, or only the idea and its signature when there is no idea yet or the bible is saved;
 /// with `approve`, just the person's approval.
+#[cfg(test)]
 pub(crate) fn lock_call(state: &AgentState, subject: bool, approve: bool) -> Value {
+    lock_call_with_house(state, subject, approve, &[])
+}
+
+/// Like [`lock_call`], filtering/rotating font proposals away from fonts used in the last
+/// `RECENT_HOUSE_PROJECTS` house memory records and carrying over any sketch-picked fonts.
+pub(crate) fn lock_call_with_house(
+    state: &AgentState,
+    subject: bool,
+    approve: bool,
+    house: &[HouseMemoryRecord],
+) -> Value {
     let brief = state.brief.as_ref().unwrap_or(&Value::Null);
     let saved = &brief["style"];
     if approve {
@@ -229,27 +446,35 @@ pub(crate) fn lock_call(state: &AgentState, subject: bool, approve: bool) -> Val
         }
         return style_call(style);
     }
+    let sketch_fonts = sketch_picked_fonts(state);
+    let recent_fonts = recent_house_fonts(house, RECENT_HOUSE_PROJECTS);
     let kind_type = saved["type"]
         .as_str()
         .map(String::from)
         .or_else(|| crate::treatments::picked_type(brief.get("treatments")));
-    let kind = if kind_type.is_none() {
-        edit_kind(&brief_words(brief)).and_then(kind_faces)
+    let kind = if sketch_fonts.is_none() && kind_type.is_none() {
+        edit_kind(&brief_words(brief)).and_then(|k| ranked_kind_pairs(k, &recent_fonts))
     } else {
         None
     };
     let family = kind_type.map_or("<font>".to_string(), |t| format!("<font for: {t}>"));
-    let offer = |caption: bool| match &kind {
-        Some(kind) => format!(
-            "<font: the face your references show; else for {}: {}>",
-            kind.about,
-            kind.pairs
+    let offer = |caption: bool| match (&sketch_fonts, &kind) {
+        (Some((display, cap)), _) => {
+            if caption {
+                cap.clone().unwrap_or_else(|| display.clone())
+            } else {
+                display.clone()
+            }
+        }
+        (None, Some((about, pairs))) => format!(
+            "<font: the face your references show; else for {about}: {}>",
+            pairs
                 .iter()
                 .map(|(display, cap)| if caption { *cap } else { *display })
                 .collect::<Vec<_>>()
                 .join(" or ")
         ),
-        None => family.clone(),
+        (None, None) => family.clone(),
     };
     let fonts = json!({
         "caption": { "family": offer(true), "size": "<px>" },
@@ -361,6 +586,16 @@ pub(crate) fn lock_needed(
     doc: Option<&Document>,
     layers: usize,
 ) -> Option<(String, Value)> {
+    lock_needed_with_house(state, doc, layers, &[])
+}
+
+/// Like [`lock_needed`], steering drafted font proposals away from `house` records.
+pub(crate) fn lock_needed_with_house(
+    state: &AgentState,
+    doc: Option<&Document>,
+    layers: usize,
+    house: &[HouseMemoryRecord],
+) -> Option<(String, Value)> {
     let brief = state.brief.as_ref()?;
     if !has_brief(Some(brief)) || layers <= ROUGH_LAYERS {
         return None;
@@ -374,7 +609,7 @@ pub(crate) fn lock_needed(
     if lock == "unapproved" {
         return Some((
             "play spine + style bible back; save their approval (no one watching: style {waived:\"<why>\"} instead)".into(),
-            lock_call(state, subject, true),
+            lock_call_with_house(state, subject, true, house),
         ));
     }
     let no_idea = !truthy(first_set(&[
@@ -392,7 +627,7 @@ pub(crate) fn lock_needed(
     };
     Some((
         format!("lock direction: {what} ({layers} layers built)"),
-        lock_call(state, subject, false),
+        lock_call_with_house(state, subject, false, house),
     ))
 }
 
@@ -443,5 +678,85 @@ mod tests {
         );
         bible.brief.as_mut().unwrap()["style"]["waived"] = json!("no one is watching");
         assert!(lock_needed(&bible, None, 40).is_none());
+    }
+
+    #[test]
+    fn sketch_picked_fonts_carry_into_story_lock() {
+        let mut state = briefed(json!({ "idea": "drift lines", "signatures": [{ "beat": 3 }] }));
+        state.extra.insert(
+            "tries".to_string(),
+            json!([{
+                "id": "T1",
+                "kind": "sketch",
+                "status": "picked",
+                "pick": "B",
+                "options": [
+                    { "letter": "A", "name": "Wide", "ops": [{ "op": "update_layer", "properties": { "fontFamily": "Unbounded" } }] },
+                    { "letter": "B", "name": "Editorial", "ops": [
+                        { "op": "update_layer", "properties": { "fontFamily": "Bodoni Moda" } },
+                        { "op": "update_layer", "properties": { "fontFamily": "Familjen Grotesk" } }
+                    ]}
+                ]
+            }]),
+        );
+        let call = lock_call(&state, false, false);
+        let fonts = &call["input"]["fields"]["style"]["fonts"];
+        assert_eq!(fonts["display"]["family"], json!("Bodoni Moda"));
+        assert_eq!(fonts["caption"]["family"], json!("Familjen Grotesk"));
+    }
+
+    #[test]
+    fn house_memory_rotates_kind_faces_using_last_three_projects() {
+        let rec = |id: &str, saved_at: &str, fonts: Vec<&str>| HouseMemoryRecord {
+            project_id: id.to_string(),
+            name: id.to_string(),
+            family: id.to_string(),
+            rev: 1,
+            sig_version: 2,
+            saved_at: saved_at.to_string(),
+            moments: Vec::new(),
+            struct_version: None,
+            structure: None,
+            type_version: Some(1),
+            type_sig: Some(json!({ "family": fonts[0] })),
+            extra: std::iter::once(("fonts".to_string(), json!(fonts))).collect(),
+        };
+        let house = vec![
+            rec("old-1", "2026-01-01T00:00:00Z", vec!["big shoulders"]),
+            rec("p2", "2026-02-01T00:00:00Z", vec!["anybody"]),
+            rec("p3", "2026-03-01T00:00:00Z", vec!["syne"]),
+            rec("p4", "2026-04-01T00:00:00Z", vec!["gloock"]),
+        ];
+        let recent = recent_house_fonts(&house, RECENT_HOUSE_PROJECTS);
+        assert!(
+            !recent.contains("big shoulders"),
+            "4th-oldest project should age out"
+        );
+        assert!(recent.contains("anybody"));
+        let (_, pairs) = ranked_kind_pairs("music", &recent).expect("music pairs");
+        assert_eq!(pairs, vec![("Big Shoulders", "Bricolage Grotesque")]);
+
+        // If every pair in `music` was used in the last 3 projects, fall back to fresh pairs from other kinds.
+        let both_used = vec![
+            rec(
+                "r1",
+                "2026-04-01T00:00:00Z",
+                vec!["big shoulders", "bricolage grotesque"],
+            ),
+            rec(
+                "r2",
+                "2026-04-02T00:00:00Z",
+                vec!["anybody", "schibsted grotesk"],
+            ),
+        ];
+        let recent_both = recent_house_fonts(&both_used, RECENT_HOUSE_PROJECTS);
+        let (_, fallback) = ranked_kind_pairs("music", &recent_both).expect("fallback pairs");
+        assert!(
+            fallback
+                .iter()
+                .all(|(d, c)| !recent_both.contains(&d.to_ascii_lowercase())
+                    && !recent_both.contains(&c.to_ascii_lowercase())),
+            "expected unused fallback pairs, got {fallback:?}"
+        );
     }
 }

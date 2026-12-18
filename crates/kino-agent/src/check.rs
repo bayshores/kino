@@ -8,8 +8,7 @@ use std::sync::Arc;
 use kino_audio_plan::peaks;
 use kino_ops::{OperationContext, apply_operations};
 use kino_quality::{
-    CheckContext, CheckOptions, CheckReport, CheckViewOptions, Finding, Severity, blocks_final,
-    check_scene, create_check_view, fix_ops_for,
+    CheckContext, CheckOptions, CheckReport, Finding, Severity, blocks_final, check_scene,
 };
 use kino_render_gpu::GpuFrameProvider;
 use kino_schema::{CheckWaiver, Document, Scene};
@@ -638,17 +637,6 @@ pub(crate) fn run_reports(
         .collect()
 }
 
-/// Most fixes tried in one `autoFix` call (each trial is one data check of the scene).
-const MAX_FIX_TRIALS: usize = 12;
-
-/// What a finding is: its rule and the thing it is about.
-fn finding_key(f: &Finding) -> (String, Option<String>) {
-    (
-        f.rule.clone(),
-        f.item_id.clone().or_else(|| f.layer_id.clone()),
-    )
-}
-
 fn severity_rank(severity: Severity) -> u8 {
     match severity {
         Severity::Error => 0,
@@ -680,9 +668,10 @@ pub(crate) struct FixTrial {
     pub kept: Vec<(String, Option<String>)>,
     /// Each fix tried and left out: its rule and thing, and why (check's "not applied" lines).
     pub dropped: Vec<(String, Option<String>, DropWhy)>,
-    /// The last scene's data check of `document` as it ends.
-    #[allow(dead_code)]
-    pub report: Option<CheckReport>,
+    /// Per-scene check reports produced at the end of the final round.
+    pub reports: Vec<CheckReport>,
+    /// True if pixel rules ran during the grouped solver.
+    pub used_pixels: bool,
 }
 
 /// Why a tried fix was left out (service-check.mjs autoFix's dropped lines).
@@ -693,6 +682,8 @@ pub(crate) enum DropWhy {
     NotCleared,
     /// It brought a new finding as bad or worse: that finding's rule and thing.
     WouldAdd(String, Option<String>),
+    /// It did not reduce the scene's net blocking findings.
+    NoBlockerDrop,
 }
 
 /// The "not applied" lines of `dropped`, named as the agent names things (each `rule ref: why`).
@@ -714,6 +705,7 @@ pub(crate) fn dropped_lines(
                 DropWhy::WouldAdd(cause, on) => {
                     format!("it would add {cause} on {}", name_of(on.as_deref()))
                 }
+                DropWhy::NoBlockerDrop => "it did not reduce blocking findings".to_string(),
             };
             format!("{rule} {}: {reason}", name_of(id.as_deref()))
         })
@@ -961,139 +953,69 @@ pub(crate) fn group_fix_lines(lines: &[String], shown: usize) -> Vec<String> {
         .collect()
 }
 
-/// Try each safe auto-fix on a copy of `doc`. A fix is kept only when its finding is gone and
-/// no new finding as bad or worse appeared (`backend/agent/quality-fixes.mjs`). A fix whose ops
-/// include one named in `skip_ops` is not tried (compose {footage, match:false} keeps the
-/// footage's own exposure, so match_references is left alone).
+/// Run the shared 3-round grouped, pixel-aware auto-fix solver on a copy of `doc` for each
+/// scene in `scene_ids`. There is no 12-trial cap: non-conflicting fixes batch together per round,
+/// and each batch is committed only if zero new blocking findings appear and net `blocks_final`
+/// count drops whenever any candidate targets a blocking finding. Falls back gracefully to
+/// `pixels: false` when `media` is `None` or no GPU adapter is available.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn trial_fixes(
     doc: &Document,
     scene_ids: &[String],
     sample_fps: Option<f64>,
+    codes: &kino_store::AgentCodes,
     fonts: &FontRegistry,
-    facts: &CheckFacts,
+    media: Option<&Arc<StageMedia>>,
+    facts: &mut CheckFacts,
     skip_ops: &[&str],
+    real: bool,
+    use_pixels: bool,
 ) -> FixTrial {
-    let options = CheckOptions {
-        codes: None,
-        pixels: false,
-        sample_fps,
-        reuse_still: true,
-    };
-    let view_opts = CheckViewOptions {
-        fps: sample_fps,
-        reuse: true,
-        fonts: Some(fonts),
-    };
-    let op_ctx = OperationContext::default();
     let mut current = doc.clone();
     let mut kept_ops = 0usize;
     let mut kept = Vec::new();
     let mut dropped = Vec::new();
-    let mut report = None;
-    let mut tried = 0usize;
+    let mut reports = Vec::with_capacity(scene_ids.len());
+    let mut used_pixels = false;
     for scene_id in scene_ids {
-        let Ok(mut base) = run_reports(&current, Some(scene_id), &options, fonts, None, facts)
-        else {
+        let Ok(outcome) = crate::footage_compose::run_grouped_auto_fixes(
+            current.clone(),
+            scene_id,
+            sample_fps,
+            codes,
+            fonts,
+            media,
+            facts,
+            skip_ops,
+            real,
+            use_pixels,
+        ) else {
             continue;
         };
-        let mut view = None;
-        let Some(mut base) = base.pop() else {
-            continue;
-        };
-        for finding in base.findings.clone() {
-            if tried >= MAX_FIX_TRIALS {
-                break;
-            }
-            let Some(spec) = &finding.fix else {
-                continue;
-            };
-            // One view of the scene per version of it: a view takes about as long as a check.
-            if view.is_none() {
-                view = create_check_view(&current, scene_id, &view_opts).ok();
-            }
-            let Some(seen) = view.as_ref() else {
-                continue;
-            };
-            let suggestion = fix_ops_for(spec, &finding, seen, &current);
-            let skipped = suggestion.ops.iter().any(|op| {
-                ["op", "type"].iter().any(|key| {
-                    op.get(*key)
-                        .and_then(Value::as_str)
-                        .is_some_and(|name| skip_ops.contains(&name))
-                })
-            });
-            if !suggestion.auto || suggestion.ops.is_empty() || skipped {
-                continue;
-            }
-            tried += 1;
-            // The fix writes `op`; the document engine reads `type`.
-            let ops: Vec<Value> = suggestion
-                .ops
-                .iter()
-                .map(|op| canonical_fix_op(op, scene_id))
-                .collect();
-            let applied = match apply_operations(&current, &ops, &op_ctx) {
-                Ok(applied) => applied,
-                Err(err) => {
-                    let (rule, id) = finding_key(&finding);
-                    dropped.push((rule, id, DropWhy::Refused(err.to_string())));
-                    continue;
+        current = outcome.document;
+        kept_ops += outcome.kept_ops;
+        kept.extend(outcome.kept);
+        used_pixels |= outcome.used_pixels;
+        for drop in outcome.dropped {
+            let reason = match drop.reason {
+                crate::footage_compose::GroupedDropReason::Refused(msg) => DropWhy::Refused(msg),
+                crate::footage_compose::GroupedDropReason::NotCleared => DropWhy::NotCleared,
+                crate::footage_compose::GroupedDropReason::WouldAdd(rule, target) => {
+                    DropWhy::WouldAdd(rule, target)
                 }
+                crate::footage_compose::GroupedDropReason::NoBlockerDrop => DropWhy::NoBlockerDrop,
             };
-            let Ok(mut next) = run_reports(
-                &applied.document,
-                Some(scene_id),
-                &options,
-                fonts,
-                None,
-                facts,
-            ) else {
-                continue;
-            };
-            let Some(next) = next.pop() else {
-                continue;
-            };
-            let before = base
-                .findings
-                .iter()
-                .filter(|f| finding_key(f) == finding_key(&finding))
-                .count();
-            let after = next
-                .findings
-                .iter()
-                .filter(|f| finding_key(f) == finding_key(&finding))
-                .count();
-            let known: Vec<_> = base.findings.iter().map(finding_key).collect();
-            let worse = next.findings.iter().find(|f| {
-                !known.contains(&finding_key(f))
-                    && severity_rank(f.severity) <= severity_rank(finding.severity)
-            });
-            if after < before && worse.is_none() {
-                current = applied.document;
-                view = None;
-                kept_ops += suggestion.ops.len();
-                kept.push(finding_key(&finding));
-                base = next;
-            } else {
-                let (rule, id) = finding_key(&finding);
-                let why = match worse {
-                    Some(cause) => {
-                        let (cause_rule, on) = finding_key(cause);
-                        DropWhy::WouldAdd(cause_rule, on)
-                    }
-                    None => DropWhy::NotCleared,
-                };
-                dropped.push((rule, id, why));
-            }
+            dropped.push((drop.rule, drop.target_id, reason));
         }
-        report = Some(base);
+        reports.push(outcome.report);
     }
     FixTrial {
         document: current,
         kept_ops,
         kept,
         dropped,
-        report,
+        reports,
+        used_pixels,
     }
 }
 
@@ -1629,13 +1551,18 @@ pub async fn handle_check(
         // so it can be applied.
         explain_missing_glyphs(svc, &mut reports, &doc, &mut fonts, &codes).await;
         let glyphs = glyph_fixes(&reports, &doc);
+        let real_for_fix = crate::critique::real_edit(&state, &glyphs.document);
         let trial = trial_fixes(
             &glyphs.document,
             &scene_ids,
             options.sample_fps,
+            &codes,
             &fonts,
-            &facts,
+            Some(&media),
+            &mut facts,
             &[],
+            real_for_fix,
+            options.pixels,
         );
         let scene_of = scene_ids.first().cloned().unwrap_or_default();
         let name_of = |id: Option<&str>| match id {
@@ -1726,46 +1653,55 @@ pub async fn handle_check(
                 .await?;
             doc = updated.entry.document;
             rev = updated.entry.revision;
-            // The check again on the fixed revision, with the same options (pixels too).
-            // The media and the brief do not change with a fix; the video's length can.
-            facts.remeasure_video(&doc);
-            let pixels_again = if options.pixels {
-                let ends = returns_scene_of(&doc, target_scene_id.as_deref());
-                pixel_reports(
-                    &doc,
-                    target_scene_id.as_deref(),
-                    &options,
-                    &fonts,
-                    &media,
-                    &facts,
-                    ends,
-                )?
-                .ok()
-                .map(|(again, likeness)| {
-                    if let (Some(scene), Some(likeness)) = (ends, likeness) {
-                        keep_ends((project_id.clone(), rev, scene.id.clone()), likeness);
-                    }
-                    again
-                })
+            // Reuse the grouped solver's final reports when no mix trims or rule filter ran.
+            if mix_trimmed.is_none()
+                && options.codes.is_none()
+                && trial.reports.len() == scene_ids.len()
+                && (!options.pixels || trial.used_pixels)
+            {
+                reports = trial.reports;
             } else {
-                None
-            };
-            reports = match pixels_again {
-                Some(again) => again,
-                None => run_reports(
-                    &doc,
-                    target_scene_id.as_deref(),
-                    &CheckOptions {
-                        codes: options.codes.clone(),
-                        pixels: false,
-                        sample_fps: options.sample_fps,
-                        reuse_still: true,
-                    },
-                    &fonts,
-                    None,
-                    &facts,
-                )?,
-            };
+                // The check again on the fixed revision, with the same options (pixels too).
+                // The media and the brief do not change with a fix; the video's length can.
+                facts.remeasure_video(&doc);
+                let pixels_again = if options.pixels {
+                    let ends = returns_scene_of(&doc, target_scene_id.as_deref());
+                    pixel_reports(
+                        &doc,
+                        target_scene_id.as_deref(),
+                        &options,
+                        &fonts,
+                        &media,
+                        &facts,
+                        ends,
+                    )?
+                    .ok()
+                    .map(|(again, likeness)| {
+                        if let (Some(scene), Some(likeness)) = (ends, likeness) {
+                            keep_ends((project_id.clone(), rev, scene.id.clone()), likeness);
+                        }
+                        again
+                    })
+                } else {
+                    None
+                };
+                reports = match pixels_again {
+                    Some(again) => again,
+                    None => run_reports(
+                        &doc,
+                        target_scene_id.as_deref(),
+                        &CheckOptions {
+                            codes: options.codes.clone(),
+                            pixels: false,
+                            sample_fps: options.sample_fps,
+                            reuse_still: true,
+                        },
+                        &fonts,
+                        None,
+                        &facts,
+                    )?,
+                };
+            }
             if options.pixels && options.codes.is_none() {
                 for report in &reports {
                     svc.keep_full_check(&project_id, rev, options.sample_fps, &facts, report);
@@ -1907,12 +1843,18 @@ pub async fn handle_check(
         .collect();
     let (listed, more, left) = triage(&shown, MAX_FINDINGS);
     let auto_fixes = shown.iter().filter(|e| e.auto).count();
+    let blocker_count = all_findings
+        .iter()
+        .filter(|f| blocks_final(f, real))
+        .count();
+    let compact_output = (total_errors == 0 && total_warns == 0)
+        || (total_errors + total_warns <= 2 && blocker_count <= 2);
     let advice = advice_line(&all);
     let finding_lines: Vec<String> = listed.iter().map(|e| finding_line(e)).collect();
     let mut summary = Vec::new();
-    if !advice.is_empty() {
+    if !advice.is_empty() && (!compact_output || rule_filter.is_some() || rules_asked) {
         summary.push(format!(
-            "advice (does not block): {advice}. check {{rules:[code]}} lists one."
+            "advice (does not block): {advice}. check {{\"rules\":[code]}} lists one."
         ));
         // The deck's unused cards by name, with one ready call for the first.
         if let Some(unused) = all
@@ -2047,31 +1989,47 @@ pub async fn handle_check(
         lines.push(mix_line(svc, &doc, &state, scene, &mix) + &readout.quiet);
         lines.extend(readout.lines);
     }
-    let mut notes: Vec<&String> = Vec::new();
-    for note in reports.iter().flat_map(|r| r.notes.iter()) {
-        if !notes.contains(&note) {
-            notes.push(note);
+    if !compact_output || rules_asked {
+        let mut notes: Vec<&String> = Vec::new();
+        for note in reports.iter().flat_map(|r| r.notes.iter()) {
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
         }
-    }
-    for note in notes {
-        lines.push(format!("note: {note}"));
+        for note in notes {
+            lines.push(format!("note: {note}"));
+        }
     }
     if let Some(note) = &listen_note {
         lines.push(format!("note: {note}"));
     }
-    // The rules line comes with the agent's first check of a project since kino started, and
-    // with {rules:true}. The person's own checks (the dashboard) do not count.
+    // The rules line comes on the agent's first non-compact check, and whenever {rules:true}.
+    // The person's own checks (the dashboard) do not count.
     let by_you = caller.channel == "desktop" && caller.approved.is_none();
-    if first_check(&project_id, !by_you) || rules_asked {
+    if rules_asked || (!compact_output && first_check(&project_id, !by_you)) {
         lines.push(CHECK_RULES.to_string());
     }
 
-    let next = if total_errors > 0 {
-        "Fix errors with `edit` or run `check {fix:\"auto\"}`.".to_string()
-    } else if total_warns > 0 {
-        "Review warnings or inspect with `look {mode:\"sheet\"}`.".to_string()
+    let next = if total_errors > 0 && !auto_fix && auto_fixes > 0 {
+        r#"check {"fix":"auto"}"#.to_string()
+    } else if total_errors > 0 {
+        if let Some(ops) = reports
+            .iter()
+            .find_map(|r| first_fixable_error(r, &codes, real))
+        {
+            format!("edit {}", json!({ "ops": ops }))
+        } else if let Some(first_err) = all_findings
+            .iter()
+            .find(|f| matches!(f.severity, Severity::Error))
+        {
+            format!("check {}", json!({ "rules": [first_err.rule] }))
+        } else {
+            r#"look {"mode":"sheet"}"#.to_string()
+        }
+    } else if total_warns > 0 && !auto_fix && auto_fixes > 0 {
+        r#"check {"fix":"auto"}"#.to_string()
     } else {
-        "Checks clean. Preview with `look {mode:\"sheet\"}` or export with `render`.".to_string()
+        r#"look {"mode":"sheet"}"#.to_string()
     };
 
     let compact_findings: Vec<Value> = all
@@ -2339,4 +2297,154 @@ fn checked_record(
         record["top"] = json!(top);
     }
     record
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::ServiceConfig;
+    use uuid::Uuid;
+
+    fn assert_single_json_next(next: &str) {
+        assert!(
+            !next.contains(" or "),
+            "next must not offer alternatives: {next}"
+        );
+        assert!(
+            !next.contains('`'),
+            "next must not wrap in backticks: {next}"
+        );
+        let (verb, arg) = next
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("next must be '<verb> <json>': {next}"));
+        assert!(
+            matches!(
+                verb,
+                "status"
+                    | "edit"
+                    | "check"
+                    | "look"
+                    | "inspect"
+                    | "render"
+                    | "library"
+                    | "history"
+                    | "notes"
+                    | "project"
+            ),
+            "unexpected verb in next: {verb} ({next})"
+        );
+        let parsed: Value = serde_json::from_str(arg)
+            .unwrap_or_else(|e| panic!("next arg must be valid JSON ({e}): {next}"));
+        assert!(
+            parsed.is_object(),
+            "next JSON arg must be an object: {next}"
+        );
+    }
+
+    #[tokio::test]
+    async fn grouped_check_auto_fix_heals_more_than_twelve_blockers_and_emits_compact_next() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let root = std::env::temp_dir().join(format!("kino-check-grouped-{}", Uuid::new_v4()));
+        let svc = AgentService::open(ServiceConfig::new(root.clone())).expect("service");
+        let caller = CallerContext::for_channel("test");
+        let created = svc
+            .call(
+                crate::types::ToolVerb::Project,
+                json!({ "action": "create", "name": "fourteen-contrast" }),
+                caller.clone(),
+            )
+            .await
+            .expect("create");
+        let pid = created.data["project"].as_str().expect("pid").to_string();
+
+        // 14 non-overlapping undersized text layers (triggers `type_min`, a blocking final gate
+        // with auto: true, exceeding the old MAX_FIX_TRIALS = 12 cap).
+        let phrases = [
+            "Morning drive",
+            "City lights",
+            "Open highway",
+            "Quiet harbor",
+            "Golden ridge",
+            "Harbor mist",
+            "First light",
+            "Late return",
+            "Coastal road",
+            "Cedar trail",
+            "River bend",
+            "Night market",
+            "Mountain pass",
+            "Harbor bridge",
+        ];
+        let mut ops = vec![json!({
+            "op": "update_scene",
+            "properties": { "duration": 4.0, "background": "#fafaf7" }
+        })];
+        for (i, phrase) in phrases.iter().enumerate() {
+            let col = i % 2;
+            let row = i / 2;
+            ops.push(json!({
+                "op": "add_layer",
+                "layer": {
+                    "type": "text",
+                    "name": format!("Caption{i}"),
+                    "text": phrase,
+                    "x": 160 + col * 860,
+                    "y": 110 + row * 125,
+                    "width": 680,
+                    "height": 90,
+                    "fontFamily": "Big Shoulders",
+                    "fontSize": 18,
+                    "fontWeight": 700,
+                    "fill": "#111111"
+                }
+            }));
+        }
+        svc.call(
+            crate::types::ToolVerb::Edit,
+            json!({ "project": pid, "ops": ops }),
+            caller.clone(),
+        )
+        .await
+        .expect("edit");
+
+        // Pre-fix check should emit a compact single valid-JSON `next:` call.
+        let before = svc
+            .call(
+                crate::types::ToolVerb::Check,
+                json!({ "project": pid, "pixels": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("check before");
+        let before_next = before.next.as_deref().expect("next before");
+        assert_single_json_next(before_next);
+        assert_eq!(before_next, r#"check {"fix":"auto"}"#);
+
+        // One `check {fix:"auto"}` call heals all 14 without hitting the old 12-trial cap.
+        let after = svc
+            .call(
+                crate::types::ToolVerb::Check,
+                json!({ "project": pid, "fix": "auto", "pixels": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("check auto");
+        let fixed_count = after.data["applied"]["fixed"]
+            .as_array()
+            .map_or(0, Vec::len);
+        assert!(
+            fixed_count >= 14,
+            "expected grouped solver to fix >= 14 blockers in one call (no 12-trial cap), got {fixed_count}: {}",
+            after.text
+        );
+        assert_eq!(after.data["counts"]["error"], json!(0), "{}", after.text);
+        let after_next = after.next.as_deref().expect("next after");
+        assert_single_json_next(after_next);
+        assert!(
+            !after.text.contains("\nRules: render checks ("),
+            "clean/low-blocker check should suppress verbose CHECK_RULES block: {}",
+            after.text
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

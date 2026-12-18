@@ -359,6 +359,19 @@ pub(crate) fn next_decks(
     count: usize,
     found: (&FootageFacts, &[Evidence]),
 ) -> Vec<Value> {
+    next_decks_with_house(document, state, recent, &[], count, found)
+}
+
+/// Like [`next_decks`], also steering away from deck cards and effect tags recorded in the last
+/// `RECENT_PROJECTS` house memory entries.
+pub(crate) fn next_decks_with_house(
+    document: &Document,
+    state: &kino_store::AgentState,
+    recent: &[RecentDeckEntry],
+    house: &[kino_store::HouseMemoryRecord],
+    count: usize,
+    found: (&FootageFacts, &[Evidence]),
+) -> Vec<Value> {
     let brief = crate::brief::load_brief(state);
     let style = brief
         .style
@@ -383,10 +396,12 @@ pub(crate) fn next_decks(
     );
     let asks: Vec<String> = brief.asks.iter().map(|ask| ask.text.clone()).collect();
     let asked = asked_moves(&asks);
+    let mut recent_set = recent_tags(recent, &media, &story);
+    recent_set.extend(house_tags(house, RECENT_PROJECTS));
     let inputs = DealInputs {
         style: style.as_ref(),
         material: &material,
-        recent: recent_tags(recent, &media, &story),
+        recent: recent_set,
         evidence,
         asked: &asked,
     };
@@ -1182,6 +1197,45 @@ pub(crate) fn shares_material(recent: &RecentDeckEntry, media: &[String], story:
     !story.is_empty() && recent.story.as_ref().and_then(Value::as_str) == Some(story)
 }
 
+/// Deck card and structure-effect tags from the newest `max_projects` house memory records.
+pub(crate) fn house_tags(
+    house: &[kino_store::HouseMemoryRecord],
+    max_projects: usize,
+) -> HashSet<String> {
+    let mut sorted: Vec<&kino_store::HouseMemoryRecord> = house.iter().collect();
+    sorted.sort_by(|a, b| b.saved_at.cmp(&a.saved_at));
+    let mut tags = HashSet::new();
+    for record in sorted.into_iter().take(max_projects) {
+        if let Some(cards) = record.extra.get("deckCards").and_then(Value::as_array) {
+            for tag in cards.iter().filter_map(Value::as_str) {
+                let trimmed = tag.trim();
+                if !trimmed.is_empty() {
+                    tags.insert(trimmed.to_string());
+                }
+            }
+        }
+        if let Some(effects) = record
+            .structure
+            .as_ref()
+            .and_then(|s| s.get("effects"))
+            .and_then(Value::as_array)
+        {
+            for eff in effects {
+                if let Some(tag) = eff
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .or_else(|| eff.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    tags.insert(tag.to_string());
+                }
+            }
+        }
+    }
+    tags
+}
+
 /// The tags and move names of recent decks that do not share material with this project.
 pub(crate) fn recent_tags(
     recent: &[RecentDeckEntry],
@@ -1837,5 +1891,87 @@ mod tests {
             ("s2-deck-particles-2", "Dust")
         );
         assert_eq!(added[0]["animations"][0]["effect"], json!("dust"));
+    }
+
+    #[test]
+    fn house_tags_uses_last_three_projects_and_steers_next_decks() {
+        let rec =
+            |id: &str, saved_at: &str, cards: Vec<&str>, eff: &str| kino_store::HouseMemoryRecord {
+                project_id: id.to_string(),
+                name: id.to_string(),
+                family: id.to_string(),
+                rev: 1,
+                sig_version: 2,
+                saved_at: saved_at.to_string(),
+                moments: Vec::new(),
+                struct_version: Some(1),
+                structure: Some(json!({ "effects": [{ "tag": eff, "at": 0.5, "w": null }] })),
+                type_version: None,
+                type_sig: None,
+                extra: std::iter::once(("deckCards".to_string(), json!(cards))).collect(),
+            };
+        let house = vec![
+            rec(
+                "oldest",
+                "2026-01-01T00:00:00Z",
+                vec!["whip-pan"],
+                "film-burn",
+            ),
+            rec("p2", "2026-02-01T00:00:00Z", vec!["mask-wipe"], "rgb-split"),
+            rec(
+                "p3",
+                "2026-03-01T00:00:00Z",
+                vec!["type-words"],
+                "motion-blur",
+            ),
+            rec("p4", "2026-04-01T00:00:00Z", vec!["slow-push"], "particles"),
+        ];
+        let tags = house_tags(&house, RECENT_PROJECTS);
+        assert!(
+            !tags.contains("whip-pan"),
+            "4th-oldest record should be excluded"
+        );
+        assert!(!tags.contains("film-burn"));
+        assert!(tags.contains("mask-wipe"));
+        assert!(tags.contains("rgb-split"));
+        assert!(tags.contains("type-words"));
+        assert!(tags.contains("slow-push"));
+        assert!(tags.contains("particles"));
+
+        // Verify next_decks_with_house rotates away from Project A's cards across a batch of deals.
+        let doc = kino_schema::create_document();
+        let state = kino_store::AgentState::default();
+        let found = (FootageFacts::default(), Vec::<Evidence>::new());
+        let plain = next_decks_with_house(&doc, &state, &[], &[], 12, (&found.0, &found.1));
+        let target_tag = plain[0]["cards"][0]["tag"]
+            .as_str()
+            .expect("card tag")
+            .to_string();
+        let count_tag = |decks: &[Value]| {
+            decks
+                .iter()
+                .filter(|d| {
+                    d["cards"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|c| c["tag"].as_str() == Some(target_tag.as_str()))
+                })
+                .count()
+        };
+        let heavy_house = vec![rec(
+            "recent-a",
+            "2026-05-01T00:00:00Z",
+            vec![target_tag.as_str()],
+            "rgb-split",
+        )];
+        let steered =
+            next_decks_with_house(&doc, &state, &[], &heavy_house, 12, (&found.0, &found.1));
+        assert!(
+            count_tag(&steered) < count_tag(&plain),
+            "expected house memory to downweight {target_tag}: plain={} steered={}",
+            count_tag(&plain),
+            count_tag(&steered)
+        );
     }
 }

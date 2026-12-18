@@ -1131,6 +1131,7 @@ pub(crate) async fn apply(
                 .recent_decks(&doc.id, crate::deck_variant::RECENT_PROJECTS)
                 .await
                 .unwrap_or_default();
+            let house = svc.house().others(&doc.id, Some(&doc.name));
             let doc_value = serde_json::to_value(doc).unwrap_or_default();
             let media = crate::deck_variant::media_keys(&doc_value);
             let message = brief
@@ -1140,10 +1141,15 @@ pub(crate) async fn apply(
             let story = crate::deck_variant::story_of(&message);
             let asks: Vec<String> = brief.asks.iter().map(|ask| ask.text.clone()).collect();
             let asked = crate::deck_variant::asked_moves(&asks);
+            let mut recent_set = crate::deck_variant::recent_tags(&recent, &media, &story);
+            recent_set.extend(crate::deck_variant::house_tags(
+                &house,
+                crate::deck_variant::RECENT_PROJECTS,
+            ));
             let inputs = crate::deck_variant::DealInputs {
                 style: style.as_ref(),
                 material: &material,
-                recent: crate::deck_variant::recent_tags(&recent, &media, &story),
+                recent: recent_set,
                 evidence: &[],
                 asked: &asked,
             };
@@ -1516,9 +1522,11 @@ pub(crate) async fn apply(
 
 /// Most rounds of grouped safe fixes the finishing pass runs (each round can make the next
 /// possible).
-const FINISH_ROUNDS: usize = 3;
+pub(crate) const FINISH_ROUNDS: usize = 3;
 /// Most conflict-resolution attempts per round when combining grouped fixes.
 const MAX_GROUP_ATTEMPTS: usize = 3;
+/// Upper bound on conflict-resolution attempts for a large batch in one round.
+const MAX_GROUP_ATTEMPTS_CAP: usize = 6;
 
 /// One grouped auto-fix candidate for a single finding (`service-check.mjs autoFixGroups`).
 #[derive(Debug, Clone)]
@@ -1529,6 +1537,35 @@ pub(crate) struct AutoFixGroup {
     pub ops: Vec<Value>,
     pub refs: HashSet<String>,
     pub line: String,
+    pub blocks: bool,
+}
+
+/// Why a grouped auto-fix was not committed during a finishing round.
+#[derive(Debug, Clone)]
+pub(crate) enum GroupedDropReason {
+    Refused(String),
+    NotCleared,
+    WouldAdd(String, Option<String>),
+    NoBlockerDrop,
+}
+
+/// One grouped auto-fix that was rolled back or refused.
+#[derive(Debug, Clone)]
+pub(crate) struct GroupedDrop {
+    pub rule: String,
+    pub target_id: Option<String>,
+    pub reason: GroupedDropReason,
+}
+
+/// Result of running the shared 3-round grouped auto-fix solver on one scene.
+pub(crate) struct GroupedAutoFixResult {
+    pub document: Document,
+    pub report: kino_quality::CheckReport,
+    pub kept: Vec<(String, Option<String>)>,
+    pub kept_lines: Vec<String>,
+    pub kept_ops: usize,
+    pub dropped: Vec<GroupedDrop>,
+    pub used_pixels: bool,
 }
 
 fn canonical_fix_op(op: &Value, scene_id: &str) -> Value {
@@ -1668,9 +1705,19 @@ pub(crate) fn auto_fix_groups(
             ops,
             refs,
             line,
+            blocks: kino_quality::blocks_final(finding, false)
+                || matches!(finding.severity, kino_quality::Severity::Warn),
         });
     }
     groups
+}
+
+/// Count of findings in `findings` that block final render under `real`.
+fn count_blocking(findings: &[kino_quality::Finding], real: bool) -> usize {
+    findings
+        .iter()
+        .filter(|f| kino_quality::blocks_final(f, real))
+        .count()
 }
 
 /// Blocking findings present in `after` that were not present in `before` (by rule and target,
@@ -1734,17 +1781,18 @@ fn mentions_any(
 }
 
 /// Runs a check of `scene_id` with pixel rules on rendered frames (`pixels: true`) when a
-/// graphics adapter is available, falling back cleanly to data rules alone without one.
+/// graphics adapter and media handle are available, falling back cleanly to data rules alone.
+/// Returns `(report, used_pixels)`.
 fn check_scene_for_finish(
     doc: &Document,
     scene_id: &str,
+    sample_fps: Option<f64>,
     fonts: &FontRegistry,
-    media: &Arc<crate::stage_media::StageMedia>,
+    media: Option<&Arc<crate::stage_media::StageMedia>>,
     facts: &crate::check_facts::CheckFacts,
     use_pixels: bool,
-) -> Result<kino_quality::CheckReport, String> {
-    let sample_fps = doc.fps.map(|f| f.as_f64());
-    if use_pixels {
+) -> Result<(kino_quality::CheckReport, bool), String> {
+    if use_pixels && let Some(media) = media {
         let options = kino_quality::CheckOptions {
             codes: None,
             pixels: true,
@@ -1771,7 +1819,7 @@ fn check_scene_for_finish(
             Ok::<_, String>(reports.pop())
         })?;
         if let Some(report) = pixel_run {
-            return Ok(report);
+            return Ok((report, true));
         }
     }
     let options = kino_quality::CheckOptions {
@@ -1782,36 +1830,45 @@ fn check_scene_for_finish(
     };
     let mut reports = crate::check::run_reports(doc, Some(scene_id), &options, fonts, None, facts)
         .map_err(|e| e.to_string())?;
-    reports
+    let report = reports
         .pop()
-        .ok_or_else(|| "compose {footage}: check could not read its scene".to_string())
+        .ok_or_else(|| "auto-fix: check could not read its scene".to_string())?;
+    Ok((report, false))
 }
 
-/// Runs up to `FINISH_ROUNDS` rounds of grouped safe auto-fixes with pixel checks enabled when a
-/// graphics adapter is available (`service-check.mjs autoFix` + `service-deck.mjs finishFootage`).
+/// Runs up to `FINISH_ROUNDS` (3) rounds of conflict-grouped safe auto-fixes with pixel checks
+/// enabled when a graphics adapter and media handle are available (graceful fallback to data
+/// rules alone otherwise). Commits a batch only when zero new blocking findings appear, every
+/// candidate clears its own finding, and net `blocks_final` count strictly drops whenever any
+/// candidate in the batch targets a blocking finding.
 #[allow(clippy::too_many_arguments)]
-fn run_grouped_auto_fixes(
+pub(crate) fn run_grouped_auto_fixes(
     doc: Document,
     scene_id: &str,
+    sample_fps: Option<f64>,
     codes: &kino_store::AgentCodes,
     fonts: &FontRegistry,
-    media: &Arc<crate::stage_media::StageMedia>,
+    media: Option<&Arc<crate::stage_media::StageMedia>>,
     facts: &mut crate::check_facts::CheckFacts,
     skip_ops: &[&str],
     real: bool,
     use_pixels: bool,
-) -> Result<(Document, kino_quality::CheckReport, Vec<String>), String> {
+) -> Result<GroupedAutoFixResult, String> {
     let op_ctx = kino_ops::OperationContext::default();
-    let sample_fps = doc.fps.map(|f| f.as_f64());
+    let fps = sample_fps.or_else(|| doc.fps.map(|f| f.as_f64()));
     let view_opts = kino_quality::check_view::CheckViewOptions {
-        fps: sample_fps,
+        fps,
         reuse: true,
         fonts: Some(fonts),
     };
     let mut base = doc;
-    let mut base_report = check_scene_for_finish(&base, scene_id, fonts, media, facts, use_pixels)?;
+    let (mut base_report, mut used_pixels) =
+        check_scene_for_finish(&base, scene_id, fps, fonts, media, facts, use_pixels)?;
     let mut tried: HashSet<String> = HashSet::new();
+    let mut kept: Vec<(String, Option<String>)> = Vec::new();
     let mut kept_lines: Vec<String> = Vec::new();
+    let mut kept_ops = 0usize;
+    let mut dropped: Vec<GroupedDrop> = Vec::new();
 
     for _ in 0..FINISH_ROUNDS {
         let Ok(view) = kino_quality::check_view::create_check_view(&base, scene_id, &view_opts)
@@ -1834,13 +1891,29 @@ fn run_grouped_auto_fixes(
             tried.insert(group.key.clone());
         }
         // Each group must apply cleanly on its own before joining the combined batch.
-        let mut candidates: Vec<AutoFixGroup> = pending
-            .into_iter()
-            .filter(|group| kino_ops::apply_operations(&base, &group.ops, &op_ctx).is_ok())
-            .collect();
+        let mut candidates: Vec<AutoFixGroup> = Vec::new();
+        for mut group in pending {
+            group.blocks = base_report.findings.iter().any(|f| {
+                !f.waived
+                    && f.rule == group.rule
+                    && finding_target_id(f) == group.target_id
+                    && kino_quality::blocks_final(f, real)
+            });
+            match kino_ops::apply_operations(&base, &group.ops, &op_ctx) {
+                Ok(_) => candidates.push(group),
+                Err(err) => dropped.push(GroupedDrop {
+                    rule: group.rule,
+                    target_id: group.target_id,
+                    reason: GroupedDropReason::Refused(err.to_string()),
+                }),
+            }
+        }
 
+        let max_attempts = candidates
+            .len()
+            .clamp(MAX_GROUP_ATTEMPTS, MAX_GROUP_ATTEMPTS_CAP);
         let mut attempt = 0usize;
-        while !candidates.is_empty() && attempt < MAX_GROUP_ATTEMPTS {
+        while !candidates.is_empty() && attempt < max_attempts {
             attempt += 1;
             let combined_ops: Vec<Value> = candidates
                 .iter()
@@ -1849,13 +1922,22 @@ fn run_grouped_auto_fixes(
             let after = match kino_ops::apply_operations(&base, &combined_ops, &op_ctx) {
                 Ok(applied) => applied.document,
                 Err(_) => {
-                    candidates.pop();
+                    if let Some(removed) = candidates.pop() {
+                        dropped.push(GroupedDrop {
+                            rule: removed.rule,
+                            target_id: removed.target_id,
+                            reason: GroupedDropReason::Refused(
+                                "conflicted with another fix in the batch".to_string(),
+                            ),
+                        });
+                    }
                     continue;
                 }
             };
             facts.remeasure_video(&after);
-            let checked =
-                check_scene_for_finish(&after, scene_id, fonts, media, facts, use_pixels)?;
+            let (checked, checked_pixels) =
+                check_scene_for_finish(&after, scene_id, fps, fonts, media, facts, use_pixels)?;
+            used_pixels = checked_pixels;
             let added = added_blocking(&base_report.findings, &checked.findings, real);
 
             // If no new blocking findings appeared, drop any fix that left its own finding open.
@@ -1876,13 +1958,37 @@ fn run_grouped_auto_fixes(
                         for key in &still_keys {
                             tried.remove(key);
                         }
+                    } else {
+                        for group in candidates.iter().filter(|g| still_keys.contains(&g.key)) {
+                            dropped.push(GroupedDrop {
+                                rule: group.rule.clone(),
+                                target_id: group.target_id.clone(),
+                                reason: GroupedDropReason::NotCleared,
+                            });
+                        }
                     }
                     candidates.retain(|g| !still_keys.contains(&g.key));
                     attempt = attempt.saturating_sub(1);
                     facts.remeasure_video(&base);
                     continue;
                 }
+                let before_blockers = count_blocking(&base_report.findings, real);
+                let after_blockers = count_blocking(&checked.findings, real);
+                let any_blocking_candidate = candidates.iter().any(|g| g.blocks);
+                if any_blocking_candidate && after_blockers >= before_blockers {
+                    for group in candidates.drain(..) {
+                        dropped.push(GroupedDrop {
+                            rule: group.rule,
+                            target_id: group.target_id,
+                            reason: GroupedDropReason::NoBlockerDrop,
+                        });
+                    }
+                    facts.remeasure_video(&base);
+                    break;
+                }
                 for group in &candidates {
+                    kept_ops += group.ops.len();
+                    kept.push((group.rule.clone(), group.target_id.clone()));
                     kept_lines.push(group.line.clone());
                 }
                 base = after;
@@ -1911,12 +2017,13 @@ fn run_grouped_auto_fixes(
                             check_scene_for_finish(
                                 &alone.document,
                                 scene_id,
+                                fps,
                                 fonts,
                                 media,
                                 facts,
                                 use_pixels,
                             )
-                            .map(|found| {
+                            .map(|(found, _)| {
                                 !added_blocking(&base_report.findings, &found.findings, real)
                                     .is_empty()
                             })
@@ -1934,18 +2041,57 @@ fn run_grouped_auto_fixes(
             }
             facts.remeasure_video(&base);
             if blamed.is_empty() {
+                if let Some(first_added) = added.first() {
+                    let cause_rule = first_added.rule.clone();
+                    let cause_target = finding_target_id(first_added);
+                    for group in candidates.drain(..) {
+                        dropped.push(GroupedDrop {
+                            rule: group.rule,
+                            target_id: group.target_id,
+                            reason: GroupedDropReason::WouldAdd(
+                                cause_rule.clone(),
+                                cause_target.clone(),
+                            ),
+                        });
+                    }
+                }
                 break;
             }
             let drop_set: HashSet<usize> = blamed.into_iter().collect();
-            candidates = candidates
-                .into_iter()
-                .enumerate()
-                .filter(|(idx, _)| !drop_set.contains(idx))
-                .map(|(_, g)| g)
-                .collect();
+            let mut next_candidates = Vec::with_capacity(candidates.len());
+            for (idx, group) in candidates.into_iter().enumerate() {
+                if drop_set.contains(&idx) {
+                    let cause = added
+                        .iter()
+                        .find(|finding| mentions_any(finding, &group.refs, codes))
+                        .or_else(|| added.first());
+                    let reason = match cause {
+                        Some(f) => {
+                            GroupedDropReason::WouldAdd(f.rule.clone(), finding_target_id(f))
+                        }
+                        None => GroupedDropReason::NotCleared,
+                    };
+                    dropped.push(GroupedDrop {
+                        rule: group.rule,
+                        target_id: group.target_id,
+                        reason,
+                    });
+                } else {
+                    next_candidates.push(group);
+                }
+            }
+            candidates = next_candidates;
         }
     }
-    Ok((base, base_report, kept_lines))
+    Ok(GroupedAutoFixResult {
+        document: base,
+        report: base_report,
+        kept,
+        kept_lines,
+        kept_ops,
+        dropped,
+        used_pixels,
+    })
 }
 
 /// compose {footage}, before its edit is saved (`finishFootage`): match_references first (unless
@@ -2014,9 +2160,19 @@ pub(crate) async fn finish(
         &["match_references"]
     };
     let real = crate::critique::real_edit(&state, &document);
-    let (mut document, report, fixed_lines) = run_grouped_auto_fixes(
-        document, scene_id, codes, &fonts, &media, &mut facts, skip, real, true,
+    let fixed = run_grouped_auto_fixes(
+        document,
+        scene_id,
+        None,
+        codes,
+        &fonts,
+        Some(&media),
+        &mut facts,
+        skip,
+        real,
+        true,
     )?;
+    let (mut document, report, fixed_lines) = (fixed.document, fixed.report, fixed.kept_lines);
     if !fixed_lines.is_empty()
         && let Some(scene) = document.scenes.iter_mut().find(|s| s.id == scene_id)
     {
@@ -2110,9 +2266,9 @@ fn finished_report(
     out.insert(
         "next".into(),
         json!(if errors > 0 {
-            "check (fix the errors it lists), then look {mode:\"review\"}"
+            "check {\"fix\":\"auto\"}"
         } else {
-            "look {mode:\"review\"}"
+            "look {\"mode\":\"review\"}"
         }),
     );
     Value::Object(out)

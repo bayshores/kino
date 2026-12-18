@@ -235,6 +235,123 @@ pub(crate) fn frame_quality(
     })
 }
 
+/// Compute layout, structure, and type signatures for a completed final render and persist them
+/// into `<data>/house/` via `HouseMemory::record`. Returns an error string on failure so callers
+/// can warn without failing the render receipt.
+pub(crate) async fn record_house_memory(
+    svc: &AgentService,
+    doc: &Document,
+    scene_id: &str,
+    rev: u64,
+) -> Result<(), String> {
+    let media = StageMedia::new(svc.media());
+    let mut fonts = FontRegistry::with_bundled();
+    media.register_fonts(&mut fonts, doc);
+    let view_opts = kino_quality::CheckViewOptions {
+        fps: doc.fps.map(|f| f.as_f64()),
+        reuse: true,
+        fonts: Some(&fonts),
+    };
+    let view = kino_quality::create_check_view(doc, scene_id, &view_opts)
+        .map_err(|e| format!("create_check_view failed: {e}"))?;
+    let moments: Vec<Value> =
+        kino_quality::signatures::layout_moments(&view, 1.5, kino_store::HOUSE_MAX, None)
+            .into_iter()
+            .filter_map(|m| serde_json::to_value(m).ok())
+            .collect();
+    let markers: Vec<&kino_schema::Cue> = view
+        .cues
+        .iter()
+        .filter(|c| c.kind == kino_schema::CueKind::Marker)
+        .collect();
+    let beats: Vec<&kino_schema::Cue> = view
+        .cues
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.kind,
+                kino_schema::CueKind::Beat | kino_schema::CueKind::Accent
+            )
+        })
+        .collect();
+    let structure = kino_quality::signatures::structure_signature(&view, &markers, &beats)
+        .and_then(|s| serde_json::to_value(s).ok());
+    let type_sig = kino_quality::signatures::type_signature(&view, None)
+        .and_then(|t| serde_json::to_value(t).ok());
+    let mut extra = std::collections::BTreeMap::new();
+    let mut used_fonts: Vec<String> = Vec::new();
+    if let Some(scene) = doc.scenes.iter().find(|s| s.id == scene_id) {
+        for layer in &scene.layers {
+            if layer.layer_type != LayerType::Text {
+                continue;
+            }
+            let f = layer.font_family.trim();
+            if !f.is_empty() {
+                let lower = f.to_ascii_lowercase();
+                if !used_fonts.contains(&lower) {
+                    used_fonts.push(lower);
+                }
+            }
+        }
+    }
+    if let Some(t_fam) = type_sig
+        .as_ref()
+        .and_then(|t| t.get("family"))
+        .and_then(Value::as_str)
+        .filter(|f| !f.is_empty() && *f != "unknown")
+    {
+        let lower = t_fam.to_ascii_lowercase();
+        if !used_fonts.contains(&lower) {
+            used_fonts.push(lower);
+        }
+    }
+    if !used_fonts.is_empty() {
+        extra.insert("fonts".to_string(), json!(used_fonts));
+    }
+    if let Ok(state) = svc.agent_state().read(&doc.id).await
+        && let Some(deck) = &state.deck
+    {
+        let mut tags: Vec<String> = deck
+            .get("cards")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c.get("tag").and_then(Value::as_str).or_else(|| c.as_str()))
+            .map(str::to_string)
+            .collect();
+        if let Some(sp) = deck
+            .get("setPiece")
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            tags.push(sp.to_string());
+        }
+        if !tags.is_empty() {
+            extra.insert("deckCards".to_string(), json!(tags));
+        }
+    }
+    let record = kino_store::HouseMemoryRecord {
+        project_id: doc.id.clone(),
+        name: doc.name.clone(),
+        family: String::new(),
+        rev,
+        sig_version: kino_quality::signatures::SIGNATURE_VERSION,
+        saved_at: String::new(),
+        moments,
+        struct_version: structure
+            .as_ref()
+            .map(|_| kino_quality::signatures::STRUCTURE_VERSION),
+        structure,
+        type_version: type_sig
+            .as_ref()
+            .map(|_| kino_quality::signatures::TYPE_VERSION),
+        type_sig,
+        extra,
+    };
+    svc.house().record(record).map_err(|e| e.to_string())
+}
+
 /// Dispatch `render` verb actions (`queue`, `status`, `wait`, `cancel`, `list`).
 pub async fn handle_render(
     svc: &AgentService,
@@ -820,6 +937,8 @@ async fn action_queue(
     let lottie_quality = matches!(format, ExportOutputFormat::Lottie)
         && (frame_quality.motion_blur > 0.0 || frame_quality.dither);
     let scene_clone = scene.clone();
+    let doc_for_house = Arc::clone(&doc);
+    let scene_id_bg = scene.id.clone();
 
     let wait_now = input.get("wait").and_then(Value::as_bool).unwrap_or(false);
     let handle = tokio::spawn(async move {
@@ -890,6 +1009,14 @@ async fn action_queue(
                             .warnings
                             .push(format!("credits file not written: {e}")),
                     }
+                }
+                if is_final
+                    && let Err(e) =
+                        record_house_memory(&svc_bg, &doc_for_house, &scene_id_bg, rev).await
+                {
+                    artifact
+                        .warnings
+                        .push(format!("house memory not saved: {e}"));
                 }
                 if let Ok(mut hist) = finished_samples().lock() {
                     hist.push(FinishedJobSample {
@@ -1475,5 +1602,139 @@ mod tests {
             "{center:?}"
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn record_house_memory_writes_signatures_and_steers_subsequent_proposals() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let root = std::env::temp_dir().join(format!("kino-house-recall-{}", Uuid::new_v4()));
+        let svc =
+            AgentService::open(crate::types::ServiceConfig::new(root.clone())).expect("service");
+        let caller = CallerContext::for_channel("test");
+        let created = svc
+            .call(
+                crate::types::ToolVerb::Project,
+                json!({ "action": "create", "name": "Alpha Campaign" }),
+                caller.clone(),
+            )
+            .await
+            .expect("create alpha");
+        let pid_a = created.data["project"].as_str().expect("pid_a").to_string();
+
+        svc.call(
+            crate::types::ToolVerb::Edit,
+            json!({
+                "project": pid_a,
+                "ops": [
+                    { "op": "update_scene", "properties": { "duration": 4.0, "background": "#101218" } },
+                    {
+                        "op": "add_layer",
+                        "layer": {
+                            "type": "text",
+                            "name": "HeroTitle",
+                            "text": "NIGHT RUN",
+                            "x": 160,
+                            "y": 320,
+                            "width": 1200,
+                            "height": 180,
+                            "fontFamily": "Big Shoulders",
+                            "fontSize": 120,
+                            "fontWeight": 900,
+                            "fill": "#f4f4f0"
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "layer": {
+                            "type": "text",
+                            "name": "CaptionLine",
+                            "text": "cut hard on the drop",
+                            "x": 160,
+                            "y": 560,
+                            "width": 900,
+                            "height": 90,
+                            "fontFamily": "Bricolage Grotesque",
+                            "fontSize": 48,
+                            "fontWeight": 800,
+                            "fill": "#e6e6e0"
+                        }
+                    }
+                ]
+            }),
+            caller.clone(),
+        )
+        .await
+        .expect("edit alpha");
+
+        svc.agent_state()
+            .update(&pid_a, |state| {
+                state.deck = Some(json!({
+                    "seed": 11,
+                    "reroll": 0,
+                    "cards": [
+                        { "tag": "mask-wipe", "group": "transition" },
+                        { "tag": "slow-push", "group": "camera" },
+                        { "tag": "type-words", "group": "type" }
+                    ],
+                    "setPiece": { "kind": "technique", "name": "split-screen", "tags": ["split-screen"] }
+                }));
+            })
+            .await
+            .expect("save deck");
+
+        let entry_a = svc
+            .store()
+            .get_project_readonly(&pid_a)
+            .await
+            .expect("get alpha")
+            .expect("alpha entry");
+        let scene_a_id = entry_a.document.scenes[0].id.clone();
+
+        record_house_memory(&svc, &entry_a.document, &scene_a_id, entry_a.revision)
+            .await
+            .expect("record house memory");
+
+        let house_file = svc.house().file_of(&pid_a);
+        assert!(house_file.exists(), "expected house file at {house_file:?}");
+        let raw: Value =
+            serde_json::from_str(&std::fs::read_to_string(&house_file).expect("read house"))
+                .expect("parse house");
+        assert_eq!(raw["projectId"], json!(pid_a));
+        assert!(raw["moments"].is_array());
+        assert!(raw["type"].is_object());
+        assert_eq!(
+            raw["fonts"],
+            json!(["big shoulders", "bricolage grotesque"])
+        );
+        assert_eq!(
+            raw["deckCards"],
+            json!(["mask-wipe", "slow-push", "type-words", "split-screen"])
+        );
+
+        // Project B reads HouseMemory::others and rotates away from Project A's font pair and deck.
+        let others = svc.house().others("project-b", Some("Beta Cut"));
+        assert_eq!(others.len(), 1);
+        let state_b = kino_store::AgentState {
+            brief: Some(json!({
+                "rev": 2,
+                "fields": { "ask": { "text": "a hard edit AMV", "by": "you" } },
+                "style": { "idea": "speed and shadow", "signatures": [{ "beat": 2 }] },
+            })),
+            ..kino_store::AgentState::default()
+        };
+        let call = crate::direction_lock::lock_call_with_house(&state_b, false, false, &others);
+        let display_offer = call["input"]["fields"]["style"]["fonts"]["display"]["family"]
+            .as_str()
+            .expect("display offer");
+        assert!(
+            !display_offer.contains("Big Shoulders") && display_offer.contains("Anybody"),
+            "expected direction_lock to rotate away from Big Shoulders, got {display_offer}"
+        );
+        let tags = crate::deck_variant::house_tags(&others, crate::deck_variant::RECENT_PROJECTS);
+        assert!(tags.contains("mask-wipe"));
+        assert!(tags.contains("slow-push"));
+        assert!(tags.contains("type-words"));
+        assert!(tags.contains("split-screen"));
+        let _ = std::fs::remove_dir_all(root);
     }
 }
