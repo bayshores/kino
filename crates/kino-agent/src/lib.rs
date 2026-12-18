@@ -3079,9 +3079,15 @@ mod tests {
             "{}",
             led.text
         );
-        // A try round's sketch clip (render_stretch with its sound) is leveled to them too.
+        // A try round's sketch clip (render_stretch with its sound) is leveled to them too, and
+        // the round keeps the loudness it asked for (sketchLoudness).
         let state = svc.agent_state().read(&pid).await.expect("state");
         let refs = crate::references::saved_loudness(&svc.config().data_dir, &state);
+        assert_eq!(
+            crate::try_clips::asked_loudness(&refs),
+            Some(json!({ "lufs": -20.0, "why": "median of 1 saved reference (r1 -20)" }))
+        );
+        assert_eq!(crate::try_clips::asked_loudness(&[]), None);
         let doc = svc
             .store()
             .get_project_readonly(&pid)
@@ -3102,7 +3108,10 @@ mod tests {
                         &out,
                         Some(&refs),
                     )
-                    .map(|()| out)
+                    .map(|leveled| {
+                        assert!(leveled.is_some(), "the sketch's sound was heard");
+                        out
+                    })
                 })
                 .await
                 .expect("render worker")
@@ -8513,6 +8522,11 @@ done
             versus.text
         );
         assert_eq!(versus.data["rows"][0]["ref"], saved.data["id"]);
+        // Versus reads the whole video: a moment past the first scene is drawn in the next one.
+        let (mut one, mut two) = (scene.clone(), scene.clone());
+        (one.duration, two.duration) = (2.0, 3.0);
+        assert_eq!(references::scene_at(&[&one, &two], 3.5), (1, 1.5));
+        assert_eq!(references::scene_at(&[&one, &two], 1.0), (0, 1.0));
         // Rows paired by place and kind of shot (versus.mjs): the header counts them, each row
         // says why its moment; their flat red and blue frames have no edges to compare softness.
         assert!(
@@ -8723,6 +8737,29 @@ done
                 && source.text.contains("; picked: moving.mp4 "),
             "{}",
             source.text
+        );
+        // Look source of one clip answers what it says (clipSoundLine): its kept transcript's
+        // lines as a sound: line before the frames call, and as `heard`.
+        let model = crate::transcripts::current_model_name();
+        let words = json!({ "version": 2, "model": model, "language": "en", "duration": 4.0,
+            "tail": 4.0, "words": [
+            { "text": "Hello", "start": 0.4, "end": 0.8, "p": 0.95 },
+            { "text": "there,", "start": 0.9, "end": 1.2, "p": 0.95 },
+            { "text": "friend.", "start": 1.3, "end": 1.8, "p": 0.95 },
+        ] });
+        crate::audio_measure::keep(&file, &format!(".words-{model}"), &words);
+        let said = look(json!({ "mode": "source", "layer": "moving.mp4" }))
+            .await
+            .expect("source of one clip");
+        assert!(
+            said.text.contains("\nsound: heard \"")
+                && said.text.contains(" s (file s)\nExact frames: ")
+                && said.data["heard"][0]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("friend")),
+            "{}\n{}",
+            said.text,
+            said.data["heard"]
         );
         // The board look draws document.board: none yet is refused; then one shot of the clip.
         let empty = look(json!({ "mode": "board" })).await.unwrap_err();

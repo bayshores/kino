@@ -410,7 +410,6 @@ pub async fn handle_look(
                 project_id: &project_id,
                 rev,
                 doc,
-                scene,
                 state: &state,
             };
             let answer = Box::pin(crate::references::look_versus(look)).await?;
@@ -535,6 +534,16 @@ pub async fn handle_look(
         Vec::new()
     };
 
+    // What a video's own sound says (clipSoundLine), read before drawing: its `sound:` line and
+    // the lines heard, for one layer or one file.
+    let source_sound = match source_clip(&doc, &codes, &records, &project_id, mode, input) {
+        Some((src, muted)) => {
+            let sound = Box::pin(clip_sound_line(svc, &doc, state.brief.as_ref(), &src)).await;
+            Some((sound, muted))
+        }
+        None => None,
+    };
+
     let input_owned = input.clone();
     let mode_str = mode.to_string();
     let pid_owned = project_id.clone();
@@ -581,6 +590,10 @@ pub async fn handle_look(
     })
     .await
     .map_err(|e| AgentError::Internal(format!("look worker failed: {e}")))??;
+    let mut answer = answer;
+    if let Some(((said, text), muted)) = source_sound {
+        with_clip_sound(&mut answer, &said, &text, muted);
+    }
 
     if let Some(seen) = seen {
         // When it looked, so the app can show which turn rendered these frames.
@@ -594,6 +607,133 @@ pub async fn handle_look(
             .await?;
     }
     Ok(answer)
+}
+
+/// The video `look source` reads the sound of, with "muted here" (its layer plays at volume 0 in
+/// the layer view): the asked layer's file, else a file named by `layer`. None for every clip, a
+/// picture or a footage sheet.
+fn source_clip(
+    doc: &Document,
+    codes: &AgentCodes,
+    records: &[kino_store::MediaRecord],
+    project_id: &str,
+    mode: &str,
+    input: &Value,
+) -> Option<(String, bool)> {
+    let raw = input["layer"].as_str().filter(|_| mode == "source")?;
+    if let Ok(id) = RefResolver::new(doc, codes).resolve(raw, RefKind::Layer) {
+        let layer = doc
+            .scenes
+            .iter()
+            .flat_map(|scene| &scene.layers)
+            .find(|layer| layer.id == id)?;
+        let muted = layer.volume == 0.0 && input["times"].is_null();
+        return (layer.layer_type == LayerType::Video).then(|| (layer.src.clone(), muted));
+    }
+    let record = crate::look_frames::record_named(records, project_id, raw)?;
+    let video = record
+        .mime
+        .as_deref()
+        .is_some_and(|m| m.starts_with("video/"));
+    record.src.clone().filter(|_| video).map(|src| (src, false))
+}
+
+/// What a video file says and how loud it is, as look source writes it (clipSoundLine): the
+/// lines heard (the 3 first, read once with whisper in the clip's own language when it has sound
+/// and no transcript yet) and the text, "" for a song or a silent file with no saved line.
+async fn clip_sound_line(
+    svc: &AgentService,
+    doc: &Document,
+    brief: Option<&Value>,
+    src: &str,
+) -> (Vec<kino_audio_plan::speech::ClipLine>, String) {
+    use kino_audio_plan::speech::{clip_lines, clip_lines_text, clip_sound_text, read_clip_sound};
+    let Some(id) = kino_store::parse_media_source(src)
+        .map(|source| source.id)
+        .filter(|id| kino_store::is_valid_media_id(id))
+    else {
+        return (Vec::new(), String::new());
+    };
+    let file = svc.media().media_path(&id);
+    if !file.is_file() || crate::timeline_ops::music_beats(&file).is_some() {
+        return (Vec::new(), String::new());
+    }
+    let level = file.clone();
+    let lufs = tokio::task::spawn_blocking(move || crate::ref_heard::file_lufs(&level))
+        .await
+        .ok()
+        .flatten();
+    // A transcript heard before the brief's names changed still says what the clip says.
+    let saved = crate::transcripts::saved(&file, doc, brief, src, true);
+    // savedLinesOf with make: a clip with sound and no language check is heard in its own
+    // language once (offline, never fetching the model).
+    let said = match saved.clone() {
+        Some(saved) if saved.language.is_some() => saved,
+        _ if lufs.is_none() => saved.unwrap_or_default(),
+        saved => {
+            let english = match saved {
+                Some(saved) => Ok(saved),
+                None => crate::transcripts::get(&file, doc, brief, src).await,
+            };
+            match english {
+                Ok(english) if crate::inspire::is_offline(svc) => {
+                    crate::transcripts::hear_in_own_language(&file, &[], english).await
+                }
+                Ok(english) => {
+                    Box::pin(crate::transcripts::heard(&file, doc, brief, src, english)).await
+                }
+                Err(_) => Default::default(),
+            }
+        }
+    };
+    let transcript = said;
+    let said = clip_lines(&transcript, 3);
+    let Some(lufs) = lufs else {
+        let text = clip_lines_text(&said, 3);
+        return (said, text);
+    };
+    // clipSoundOf: the level, the voice whisper heard but could not read, and other sounds.
+    let summary = read_clip_sound(&transcript);
+    let sounds = crate::clip_sounds::clip_sounds(
+        &file,
+        svc.config().repo_root.clone(),
+        kino_audio_plan::speech::SOUND_SURE,
+    )
+    .await
+    .ok();
+    let summary = kino_audio_plan::speech::ClipSoundSummary {
+        lines: said.clone(),
+        ..summary
+    };
+    let text = clip_sound_text(Some(lufs), &summary, sounds.as_ref(), 3);
+    (said, text)
+}
+
+/// Adds the clip's `sound:` line (with " (muted here)" on a layer at volume 0) before the
+/// answer's last "Exact frames" line, else at its end, and the lines heard as `heard`.
+fn with_clip_sound(
+    answer: &mut ToolResponse,
+    said: &[kino_audio_plan::speech::ClipLine],
+    text: &str,
+    muted: bool,
+) {
+    if !text.is_empty() {
+        let line = format!(
+            "sound: {text} (file s){}",
+            if muted { " (muted here)" } else { "" }
+        );
+        let mut lines: Vec<String> = answer.text.lines().map(str::to_string).collect();
+        match lines.iter().rposition(|l| l.starts_with("Exact frames:")) {
+            Some(at) => lines.insert(at, line),
+            None => lines.push(line),
+        }
+        answer.text = lines.join("\n");
+    }
+    if !said.is_empty()
+        && let Some(data) = answer.data.as_object_mut()
+    {
+        data.insert("heard".to_string(), json!(said));
+    }
 }
 
 /// `look {mode:"motion", scene?, from?, to?}` (`motionLook`): how the scene moves, from the

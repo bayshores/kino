@@ -1412,7 +1412,6 @@ pub(crate) struct VersusLook<'a> {
     pub project_id: &'a str,
     pub rev: u64,
     pub doc: Arc<Document>,
-    pub scene: Scene,
     pub state: &'a AgentState,
 }
 
@@ -1487,9 +1486,21 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
         project_id,
         rev,
         doc,
-        scene,
         state,
     } = look;
+    // The whole video: its scenes one after another (components are not played on their own).
+    let scenes: Vec<Scene> = doc
+        .scenes
+        .iter()
+        .filter(|s| !s.is_component)
+        .cloned()
+        .collect();
+    let played: f64 = scenes.iter().map(|s| s.duration).sum();
+    if scenes.is_empty() || played.is_nan() || played <= 0.0 {
+        return Err(AgentError::InvalidInput(
+            "versus needs a video longer than 0 s.".to_string(),
+        ));
+    }
     let saved = saved_refs(state);
     if saved.saved.is_empty() {
         return Err(AgentError::InvalidInput(format!(
@@ -1548,24 +1559,15 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
         .iter()
         .map(|id| (id.clone(), name(id)))
         .collect();
-    let total = scene.duration.max(0.1);
+    let total = played.max(0.1);
     let count = VERSUS_ROWS.min(((total / 2.0).round() as usize).max(3));
-    // The board's shot times are the video's: read here for its first scene only.
-    let first = doc
-        .scenes
-        .iter()
-        .find(|s| !s.is_component)
-        .is_some_and(|s| s.id == scene.id);
-    let board = doc
-        .board
-        .clone()
-        .filter(|board| first && !board.shots.is_empty());
+    // The board's shot times are the video's, drawn on its first scene (as the original).
+    let board = doc.board.clone().filter(|board| !board.shots.is_empty());
     // fit_music's cues first, else the music's saved song shape, so a hand-cut edit has one too.
-    let peak = doc
-        .cues
-        .as_deref()
-        .and_then(edit_loudest)
-        .or_else(|| shape_loudest(svc, &scene));
+    let peak = doc.cues.as_deref().and_then(edit_loudest).or_else(|| {
+        let refs: Vec<&Scene> = scenes.iter().collect();
+        shape_loudest(svc, &refs)
+    });
     let mut files: HashMap<String, Option<String>> = HashMap::new();
     for shot in board.iter().flat_map(|board| &board.shots) {
         if shot.media == "none" || files.contains_key(&shot.media) {
@@ -1581,6 +1583,7 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
     let pid = project_id.to_string();
     let dir = data_dir.clone();
     let plan = tokio::task::spawn_blocking(move || -> Result<VersusPlan, AgentError> {
+        let scene_refs: Vec<&Scene> = scenes.iter().collect();
         let refs: Vec<VersusRef> = refs
             .into_iter()
             .map(|(mut one, strips)| {
@@ -1659,7 +1662,7 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
                 } else {
                     pin_of(row.moment.shot).cloned()
                 };
-                rows.push((row, t, t, kind, pin));
+                rows.push((row, t, t, kind, pin, 0));
             }
         } else {
             let points: Vec<Moment> = (0..count)
@@ -1675,21 +1678,43 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
                     Some(peak) if row.role == "peak" => (peak + 0.1).min(total - 0.05),
                     _ => row.moment.at,
                 };
-                rows.push((row, round2(at.min(total)), round2(at), None, None));
+                // The scene this moment of the video plays in, and its time there.
+                let (index, t) = scene_at(&scene_refs, at);
+                rows.push((row, t, round2(at), None, None, index));
             }
         }
-        // Each row drawn at the tile size (its kind and gaps read it) and at SOFT_EDGE.
-        let times: Vec<f64> = rows
-            .iter()
-            .map(|(_, t, ..)| t.min(total - 0.01).max(0.0))
-            .collect();
-        let wanted: Vec<(f64, u32)> = times
-            .iter()
-            .map(|t| (*t, VERSUS_EDGE))
-            .chain(times.iter().map(|t| (*t, crate::versus_pairs::SOFT_EDGE)))
-            .collect();
-        let frames = crate::look::render_sized(&media, &doc, &scene, &wanted)?;
-        let (tiles, large) = frames.split_at(rows.len());
+        // Each row drawn at the tile size (its kind and gaps read it) and at SOFT_EDGE, one
+        // renderer for each scene the rows fall in.
+        let mut tiles: Vec<Option<RgbaFrameBuffer>> = vec![None; rows.len()];
+        let mut large: Vec<Option<RgbaFrameBuffer>> = vec![None; rows.len()];
+        for (index, scene) in scenes.iter().enumerate() {
+            let mine: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].5 == index).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let times: Vec<f64> = mine
+                .iter()
+                .map(|&i| rows[i].1.min(scene.duration - 0.01).max(0.0))
+                .collect();
+            let wanted: Vec<(f64, u32)> = times
+                .iter()
+                .map(|t| (*t, VERSUS_EDGE))
+                .chain(times.iter().map(|t| (*t, crate::versus_pairs::SOFT_EDGE)))
+                .collect();
+            let frames = crate::look::render_sized(&media, &doc, scene, &wanted)?;
+            let (small, big) = frames.split_at(mine.len());
+            for (k, &i) in mine.iter().enumerate() {
+                tiles[i] = small.get(k).cloned();
+                large[i] = big.get(k).cloned();
+            }
+        }
+        let tiles: Vec<RgbaFrameBuffer> = tiles.into_iter().flatten().collect();
+        let large: Vec<RgbaFrameBuffer> = large.into_iter().flatten().collect();
+        if tiles.len() != rows.len() || large.len() != rows.len() {
+            return Err(AgentError::Internal(
+                "versus drew fewer frames than rows".to_string(),
+            ));
+        }
         let stats: Vec<_> = tiles
             .iter()
             .map(|f| frame_stats(&f.data, f.width as usize, f.height as usize))
@@ -1697,7 +1722,7 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
         let slots: Vec<Slot> = rows
             .into_iter()
             .zip(&stats)
-            .map(|((row, _, at, kind, pin), one)| Slot {
+            .map(|((row, _, at, kind, pin, _), one)| Slot {
                 kind: kind.unwrap_or_else(|| edit_pixel_kind(one, at / total)),
                 row,
                 at,
@@ -1941,28 +1966,50 @@ struct VersusPlan {
 
 /// The loudest change of an edit cut without fit_music, in seconds: each heard music layer's saved
 /// song shape has its played section with the most weight (not the intro or outro), the earliest
-/// of those (versus.mjs shapeLoudest; one scene here).
-fn shape_loudest(svc: &AgentService, scene: &Scene) -> Option<f64> {
+/// of those, in the video's time over its scenes one after another (versus.mjs shapeLoudest).
+fn shape_loudest(svc: &AgentService, scenes: &[&Scene]) -> Option<f64> {
     let mut best: Option<f64> = None;
-    for layer in scene
-        .layers
-        .iter()
-        .filter(|layer| crate::heard_speech::heard(layer))
-    {
-        let Some(file) = crate::audio_measure::library_file(svc, layer) else {
-            continue;
-        };
-        let sections: Option<Vec<kino_audio_plan::beats::SongSection>> =
-            crate::timeline_ops::saved_song_shape(&file)
-                .and_then(|shape| serde_json::from_value(shape["sections"].clone()).ok());
-        let change = sections.and_then(|sections| {
-            kino_audio_plan::music::loudest_played(scene, &layer.src, &sections)
-        });
-        if let Some((time, _)) = change {
-            best = Some(best.map_or(time, |b: f64| b.min(time)));
+    let mut offset = 0.0;
+    for scene in scenes {
+        for layer in scene
+            .layers
+            .iter()
+            .filter(|layer| crate::heard_speech::heard(layer))
+        {
+            let Some(file) = crate::audio_measure::library_file(svc, layer) else {
+                continue;
+            };
+            let sections: Option<Vec<kino_audio_plan::beats::SongSection>> =
+                crate::timeline_ops::saved_song_shape(&file)
+                    .and_then(|shape| serde_json::from_value(shape["sections"].clone()).ok());
+            let change = sections.and_then(|sections| {
+                kino_audio_plan::music::loudest_played(scene, &layer.src, &sections)
+            });
+            if let Some((time, _)) = change {
+                let time = offset + time;
+                best = Some(best.map_or(time, |b: f64| b.min(time)));
+            }
         }
+        offset += scene.duration;
     }
     best.map(round2)
+}
+
+/// Where a moment `at` of the whole video falls: the index of the scene it plays in (of `scenes`,
+/// one after another) and its time there (the original's versus walk over the scenes).
+pub(crate) fn scene_at(scenes: &[&Scene], at: f64) -> (usize, f64) {
+    let mut local = at;
+    let mut index = 0;
+    for (i, scene) in scenes.iter().enumerate() {
+        index = i;
+        if local < scene.duration {
+            break;
+        }
+        if i + 1 < scenes.len() {
+            local -= scene.duration;
+        }
+    }
+    (index, round2(local.min(scenes[index].duration)))
 }
 
 /// Records that this revision was seen beside the references.
@@ -2147,7 +2194,6 @@ pub(crate) async fn reference_gate(
         project_id,
         rev,
         doc: Arc::clone(doc),
-        scene: scene.clone(),
         state: &state,
     }))
     .await;

@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native try rounds record the loudness they asked of their clips, look source of one clip says what it heard (level, voice and lines, muted here), and look versus reads the whole video across its scenes.
 - Native shape answer reshapes the scene itself (update_scene plus frame_shot in one edit, a saved board's crops re-framed and an approval kept), the dropped treatment becomes pick D from the origin search's word with the origin line above the picks, and publish offers a footage replacement call for a long official clip.
 - Native brief save runs the origin search (YouTube titles for the person's ask, kept for the board ask's ask line), and the answer to the board's shape question is saved as the brief's plays_on line in the person's words.
 - Native full check keeps the crop line (narrow shots with no face or subject found, and how each was marked) and the ask line (which shot shows what the person asked for) for its revision, the board ask prints both after the shape line, and look `source` on a layer writes the look down.

@@ -1178,6 +1178,7 @@ pub(crate) fn draft_size(scene: &Scene) -> (u32, u32) {
 /// Writes `from` to `to` seconds of a scene as an mp4 at the draft size and frame rate, drawn as
 /// playback draws it: silent unless `sound` (a try round's clips; a sketch keeps its sound),
 /// leveled by "auto", which follows the saved references' loudness in `sound` as a render does.
+/// Answers the leveling's facts (`target`, `targetLufs`, `gainDb`, ...) when its sound was heard.
 /// Blocking: the caller runs it on a worker thread, one clip at a time.
 pub(crate) fn render_stretch(
     svc: &AgentService,
@@ -1186,7 +1187,7 @@ pub(crate) fn render_stretch(
     (from, to): (f64, f64),
     output: &Path,
     sound: Option<&[crate::loudness::RefLoudness]>,
-) -> Result<(), String> {
+) -> Result<Option<Value>, String> {
     let scene = doc
         .scenes
         .iter()
@@ -1205,11 +1206,13 @@ pub(crate) fn render_stretch(
     options.to_secs = Some(to);
     options.video_quality = VideoQuality::Small;
     let wav = output.with_extension("wav");
+    let mut leveled = None;
     if let Some(refs) = sound
-        && mix_scene_audio(svc, &scene, &wav, &crate::loudness::Choice::Auto, refs)
-            .map_err(|e| e.to_string())?
-            .is_some()
+        && let Some(facts) =
+            mix_scene_audio(svc, &scene, &wav, &crate::loudness::Choice::Auto, refs)
+                .map_err(|e| e.to_string())?
     {
+        leveled = facts;
         options.audio = Some(AudioMuxInput {
             path: wav.clone(),
             bitrate_kbps: 192,
@@ -1218,7 +1221,7 @@ pub(crate) fn render_stretch(
     let job = ExportJob::new(format!("try-{}", Uuid::new_v4()), doc, scene.id, options);
     let made = execute_export_job(&job, &StageMedia::new(svc.media()));
     let _ = fs::remove_file(&wav);
-    made.map(|_| ()).map_err(|e| e.to_string())
+    made.map(|_| leveled).map_err(|e| e.to_string())
 }
 
 /// Mix the scene's sound into `wav_out`. `false`: the scene has no sound.

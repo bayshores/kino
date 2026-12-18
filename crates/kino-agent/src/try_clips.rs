@@ -246,6 +246,10 @@ pub(crate) fn spawn_render(
         } else {
             Vec::new()
         };
+        // The loudness the round asked for (the references' median), kept on the round once a
+        // clip's sound was heard (the original's found.loudness).
+        let asked = asked_loudness(&refs);
+        let mut heard = false;
         let mut made = 0;
         for (index, document) in prepared.documents.into_iter().enumerate() {
             let letter = crate::tries::TRY_LETTERS[index];
@@ -266,13 +270,14 @@ pub(crate) fn spawn_render(
             })
             .await
             .unwrap_or_else(|e| Err(format!("the render stopped: {e}")));
-            if result.is_ok() {
+            if let Ok(leveled) = &result {
                 made += 1;
+                heard |= leveled.is_some();
             }
             update_round(&svc, &project_id, &round_id, |round, _| {
                 if let Some(option) = round["options"].get_mut(index) {
                     match &result {
-                        Ok(()) => option["ready"] = json!(true),
+                        Ok(_) => option["ready"] = json!(true),
                         Err(why) => option["error"] = json!(first_line(why)),
                     }
                 }
@@ -280,6 +285,9 @@ pub(crate) fn spawn_render(
             .await;
         }
         update_round(&svc, &project_id, &round_id, |round, state| {
+            if let Some(asked) = asked.filter(|_| heard) {
+                round["loudness"] = asked;
+            }
             if round["status"] != "rendering" {
                 return;
             }
@@ -305,6 +313,17 @@ pub(crate) fn spawn_render(
         })
         .await;
     })
+}
+
+/// The loudness a sketch round asks its clips for, as the original's sketchLoudness: the saved
+/// references' lead (`{lufs, why}`, their median as a render's "auto"), none when none is measured.
+pub(crate) fn asked_loudness(refs: &[crate::loudness::RefLoudness]) -> Option<Value> {
+    let lead = crate::loudness::reference_lead(refs)?;
+    let mut asked = json!({ "lufs": lead.target_lufs });
+    if let Some(why) = lead.why {
+        asked["why"] = json!(why);
+    }
+    Some(asked)
 }
 
 /// Changes one kept round and tells the app.

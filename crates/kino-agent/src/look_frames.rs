@@ -1070,24 +1070,7 @@ impl<'a> LookAt<'a> {
 
     /// A clip by its file name (with or without the ending), id or address. This project's first.
     fn record_named(&self, raw: &str) -> Option<&'a MediaRecord> {
-        let bare = |name: &str| {
-            let lower = name.to_lowercase();
-            Path::new(&lower)
-                .file_stem()
-                .map_or(lower.clone(), |stem| stem.to_string_lossy().into_owned())
-        };
-        let wanted = raw.to_lowercase();
-        let named = |record: &&MediaRecord| {
-            record.id.to_lowercase() == wanted
-                || record.src.as_deref() == Some(raw)
-                || record
-                    .name
-                    .as_deref()
-                    .is_some_and(|name| name.to_lowercase() == wanted || bare(name) == bare(raw))
-        };
-        let mut found: Vec<&MediaRecord> = self.records.iter().filter(named).collect();
-        found.sort_by_key(|record| !media_allowed_in(record, self.project_id));
-        found.first().copied()
+        record_named(self.records, self.project_id, raw)
     }
 
     fn one_clip(&self, clip: &Clip) -> Result<ToolResponse, AgentError> {
@@ -1541,6 +1524,32 @@ impl<'a> LookAt<'a> {
             height: (area.bottom().ceil() - y).max(1.0),
         })
     }
+}
+
+/// A clip by its file name (with or without the ending), id or address. This project's first.
+pub(crate) fn record_named<'r>(
+    records: &'r [MediaRecord],
+    project_id: &str,
+    raw: &str,
+) -> Option<&'r MediaRecord> {
+    let bare = |name: &str| {
+        let lower = name.to_lowercase();
+        Path::new(&lower)
+            .file_stem()
+            .map_or(lower.clone(), |stem| stem.to_string_lossy().into_owned())
+    };
+    let wanted = raw.to_lowercase();
+    let named = |record: &&MediaRecord| {
+        record.id.to_lowercase() == wanted
+            || record.src.as_deref() == Some(raw)
+            || record
+                .name
+                .as_deref()
+                .is_some_and(|name| name.to_lowercase() == wanted || bare(name) == bare(raw))
+    };
+    let mut found: Vec<&MediaRecord> = records.iter().filter(named).collect();
+    found.sort_by_key(|record| !media_allowed_in(record, project_id));
+    found.first().copied()
 }
 
 /// A media file as `source` draws it.
