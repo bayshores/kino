@@ -1,6 +1,7 @@
-//! Differential parity test harness comparing Node JS reference engine modules
-//! against the Rust Phase 1, 2, and 3 crates (`kino-schema`, `kino-geom`, `kino-text`,
-//! `kino-anim`, `kino-audio-plan`, `kino-ops`, `kino-blocks`, `kino-quality`, `kino-store`).
+//! Frozen-fixture parity test harness comparing the Rust crates (`kino-schema`, `kino-geom`,
+//! `kino-text`, `kino-anim`, `kino-audio-plan`, `kino-ops`, `kino-blocks`, `kino-quality`,
+//! `kino-store`, `kino-render-gpu`) against canonical expected outputs frozen from the original
+//! reference engine. Zero Node.js or external JS runtime is invoked.
 
 pub use kino_anim;
 pub use kino_audio_plan;
@@ -12,12 +13,13 @@ pub use kino_schema;
 pub use kino_store;
 pub use kino_text;
 
+use flate2::read::GzDecoder;
 use serde_json::Value;
-use std::io::Write;
+use std::fs::{self, File};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
-/// Return the repository root containing this Rust workspace and `engine/` directory.
+/// Return the repository root containing this Rust workspace.
 pub fn repo_root() -> PathBuf {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     manifest_dir
@@ -27,87 +29,32 @@ pub fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Return the directory from which Node should import `engine/*.js` and `tests/golden/scenes.mjs`.
-/// Prefers `repo_root()` if `node_modules/` is installed there; otherwise uses a sibling `kino/`
-/// checkout that provides `node_modules/` alongside `engine/`.
-pub fn js_reference_root() -> PathBuf {
-    let root = repo_root();
-    if root.join("node_modules").is_dir() {
-        return root;
-    }
-    if let Some(parent) = root.parent() {
-        let sibling = parent.join("kino");
-        if sibling.join("engine").is_dir() && sibling.join("node_modules").is_dir() {
-            return sibling;
-        }
-    }
-    root
+/// Return the directory holding frozen parity fixtures (`crates/kino-parity/fixtures`).
+pub fn fixtures_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")
 }
 
-/// Evaluate a short ESM JavaScript snippet via `node --input-type=module` from `js_reference_root()`
-/// and parse its stdout as JSON.
-pub fn eval_node_json(script: &str) -> Result<Value, String> {
-    let output = Command::new("node")
-        .current_dir(js_reference_root())
-        .arg("--input-type=module")
-        .arg("-e")
-        .arg(script)
-        .output()
-        .map_err(|err| format!("failed to spawn node: {err}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "node exited with {}: {}",
-            output.status,
-            stderr.trim()
-        ));
-    }
-
-    let stdout = String::from_utf8(output.stdout)
-        .map_err(|err| format!("node stdout was not UTF-8: {err}"))?;
-    serde_json::from_str(&stdout)
-        .map_err(|err| format!("failed to parse node JSON stdout: {err}\nstdout: {stdout}"))
+/// Read and parse a plain JSON fixture relative to `crates/kino-parity/fixtures/`.
+pub fn read_fixture_json(rel: &str) -> Value {
+    let path = fixtures_dir().join(rel);
+    let raw = fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("failed to read fixture {}: {err}", path.display()));
+    serde_json::from_str(&raw)
+        .unwrap_or_else(|err| panic!("failed to parse JSON fixture {}: {err}", path.display()))
 }
 
-/// Evaluate an ESM JavaScript snippet passing a JSON value on stdin and parsing stdout as JSON.
-pub fn eval_node_json_with_stdin(script: &str, input: &Value) -> Result<Value, String> {
-    let mut child = Command::new("node")
-        .current_dir(js_reference_root())
-        .arg("--input-type=module")
-        .arg("-e")
-        .arg(script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| format!("failed to spawn node: {err}"))?;
-
-    let payload = serde_json::to_vec(input)
-        .map_err(|err| format!("failed to serialize stdin JSON: {err}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(&payload)
-            .map_err(|err| format!("failed to write stdin to node: {err}"))?;
-    }
-
-    let output = child
-        .wait_with_output()
-        .map_err(|err| format!("failed to wait on node: {err}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "node exited with {}: {}",
-            output.status,
-            stderr.trim()
-        ));
-    }
-
-    let stdout = String::from_utf8(output.stdout)
-        .map_err(|err| format!("node stdout was not UTF-8: {err}"))?;
-    serde_json::from_str(&stdout)
-        .map_err(|err| format!("failed to parse node JSON stdout: {err}\nstdout: {stdout}"))
+/// Read, gunzip, and parse a `.json.gz` fixture relative to `crates/kino-parity/fixtures/`.
+pub fn read_fixture_json_gz(rel: &str) -> Value {
+    let path = fixtures_dir().join(rel);
+    let file = File::open(&path)
+        .unwrap_or_else(|err| panic!("failed to open gzip fixture {}: {err}", path.display()));
+    let decoder = GzDecoder::new(BufReader::new(file));
+    serde_json::from_reader(decoder).unwrap_or_else(|err| {
+        panic!(
+            "failed to parse gzip JSON fixture {}: {err}",
+            path.display()
+        )
+    })
 }
 
 /// Compare two JSON values recursively, allowing a numeric tolerance `eps` for floating-point

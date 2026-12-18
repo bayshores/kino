@@ -757,8 +757,8 @@ mod tests {
         );
         assert!(made.record.id.ends_with(".glb"));
 
-        let truck =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/rive/truck.riv");
+        let truck = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/test-fixtures/rive/truck.riv");
         let made = import_media_file(&library, &truck, None, None)
             .await
             .unwrap();

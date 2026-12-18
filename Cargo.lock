@@ -3821,6 +3821,7 @@ dependencies = [
 name = "kino-parity"
 version = "0.2.0"
 dependencies = [
+ "flate2",
  "kino-agent",
  "kino-anim",
  "kino-audio-plan",

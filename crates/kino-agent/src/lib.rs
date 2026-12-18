@@ -1931,7 +1931,7 @@ mod tests {
         let ws = TempWorkspace::new("missing-characters");
         let hebrew = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fonts/noto-sans-hebrew-400-normal.ttf"
+            "/../../assets/test-fixtures/fonts/noto-sans-hebrew-400-normal.ttf"
         ))
         .expect("test font");
         // A repository font whose glyphs have "∞" (the bundled faces have none).
@@ -8508,7 +8508,9 @@ done
         }
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         if kino_platform::WkWebViewScriptHost::discover_libs(Some(&repo)).is_none() {
-            eprintln!("skipped: no built script-libraries (npm run build makes them)");
+            eprintln!(
+                "skipped: no script-libraries (scripts/fetch-script-libraries.sh makes them)"
+            );
             return;
         }
         let ws = TempWorkspace::new("script-files");
@@ -8585,8 +8587,8 @@ done
         );
 
         // A .riv's answer is the edit that plays it, as big as the video.
-        let truck =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/rive/truck.riv");
+        let truck = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/test-fixtures/rive/truck.riv");
         let imported = call(
             ToolVerb::Project,
             json!({ "action": "import", "file": truck }),

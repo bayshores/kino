@@ -1,9 +1,9 @@
-//! Parity: the native footage plan (`kino_blocks::footage_plan`) against `engine/footage/plan.js`
-//! and `engine/footage/refPace.js`, on small made-up footage: with and without music, with a song
-//! shape, a pace, a voice-over, a deck, short and long clips, and the reference pace.
+//! Frozen-fixture parity tests for the native footage plan (`kino_blocks::footage_plan`):
+//! with and without music, with a song shape, a pace, a voice-over, a deck, short and long
+//! clips, framing/burned marks, burned text, face parts, cue shows, and reference pace.
 
 use kino_blocks::footage_plan::{plan_edit, ref_pace::default_pace};
-use kino_parity::{assert_json_approx_eq, eval_node_json_with_stdin};
+use kino_parity::{assert_json_approx_eq, read_fixture_json_gz};
 use serde_json::{Value, json};
 
 fn r3(value: f64) -> f64 {
@@ -203,20 +203,8 @@ fn paces() -> Vec<Value> {
     ]
 }
 
-const SCRIPT: &str = r#"
-import { planEdit } from "./engine/footage/plan.js";
-import { defaultPace } from "./engine/footage/refPace.js";
-let text = "";
-for await (const chunk of process.stdin) text += chunk;
-const input = JSON.parse(text);
-const plans = input.plans.map((entry) => { try { return planEdit(entry); } catch (error) { return { error: error.message }; } });
-const paces = input.paces.map(([refs, beatSeconds]) => defaultPace(refs, { beatSeconds }));
-process.stdout.write(JSON.stringify({ plans, paces }));
-"#;
-
-/// The clips a plan's ops read (`clips` in blocks.mjs applyFootage): each case's clips with a
-/// file, a media id, and for a speaking clip its sound, in the clip itself (the first case) or in
-/// a file of its own (the third).
+/// The clips a plan's ops read: each case's clips with a file, a media id, and for a speaking
+/// clip its sound, in the clip itself (the first case) or in a file of its own (the third).
 fn clip_maps(plans: &[Value]) -> Vec<Value> {
     plans
         .iter()
@@ -240,34 +228,6 @@ fn clip_maps(plans: &[Value]) -> Vec<Value> {
         })
         .collect()
 }
-
-const OPS_SCRIPT: &str = r#"
-import { planEdit } from "./engine/footage/plan.js";
-import { cardLines, CARD_NAMES } from "./engine/footage/cards.js";
-import { PACE_NAMES } from "./engine/footage/pace.js";
-import { footageCues, footageOps } from "./engine/footage/ops.js";
-import { footageBrand, guessTreatment, treatmentFromPick, treatmentNamed, KINO_PAIR_FAMILIES, KINO_OWN_FAMILIES } from "./engine/footage/treatments.js";
-import { editKind, kindFaces } from "./engine/typeKinds.js";
-import { suffixFootageOps } from "./backend/agent/blocks-helpers.mjs";
-let text = "";
-for await (const chunk of process.stdin) text += chunk;
-const input = JSON.parse(text);
-const edits = input.plans.map((entry, index) => {
-  let plan;
-  try { plan = planEdit(entry); } catch (error) { return { error: error.message }; }
-  const clips = new Map(Object.entries(input.clips[index]));
-  const ops = footageOps(plan, clips, { scene: index % 2 ? "s2" : null });
-  return { ops, cues: footageCues(plan), suffixCues: footageCues(plan, { suffix: "-v2", endCardStart: 12.3 }),
-    suffixed: suffixFootageOps(ops, "-v2"), cardLines: cardLines(plan.cards) };
-});
-const brands = input.brands.map(([name, seed, fonts]) => footageBrand(name, seed, { fonts }));
-const named = input.words.map((word) => treatmentNamed(word));
-const picks = input.picks.map((pick) => treatmentFromPick(pick));
-const guesses = input.guesses.map((entry) => guessTreatment(entry));
-process.stdout.write(JSON.stringify({ edits, brands, named, picks, guesses, pairs: KINO_PAIR_FAMILIES, own: KINO_OWN_FAMILIES,
-  kinds: input.kindWords.map((words) => editKind(words)), faces: input.kindFaces.map(([kind, id]) => kindFaces(kind, id)),
-  cardNames: CARD_NAMES, paceNames: PACE_NAMES }));
-"#;
 
 /// Brief words for `editKind`: each kind, a lyric video cut to a beat, and no kind.
 const KIND_WORDS: [&str; 7] = [
@@ -309,12 +269,8 @@ fn footage_ops_match_the_original() {
         {"speechShare": 0.0, "bpm": 80, "seed": 3}, {"speechShare": 0.2, "bpm": 100, "deck": deck, "seed": 4},
         {"speechShare": 0.0, "bpm": null, "seed": 5}, {"speechShare": 0.5, "bpm": 130, "deck": deck, "seed": 6},
     ]);
-    let js = eval_node_json_with_stdin(
-        OPS_SCRIPT,
-        &json!({"plans": plans, "clips": clips, "brands": brands, "words": words, "picks": picks, "guesses": guesses,
-                "kindWords": KIND_WORDS, "kindFaces": KIND_CASES}),
-    )
-    .expect("node runs ops.js");
+    let fixture = read_fixture_json_gz("footage_plan_parity.json.gz");
+    let js = &fixture["ops"];
     let mut kinds = std::collections::HashSet::new();
     for (index, input) in plans.iter().enumerate() {
         let expected = &js["edits"][index];
@@ -423,30 +379,7 @@ fn footage_ops_match_the_original() {
     }
 }
 
-const FRAME_SCRIPT: &str = r#"
-import { createLayer } from "./engine/model.js";
-import { frameShot, cropPastMarks, markHoldsSalient, subjectsIn } from "./engine/footage/layout.js";
-import { cropPast, markSpan, markWays } from "./engine/footage/burned.js";
-let text = "";
-for await (const chunk of process.stdin) text += chunk;
-const input = JSON.parse(text);
-const ways = input.ways.map(([name, marks, frame, file, box]) => markWays(name, marks, frame, file, box ?? undefined));
-const scenes = input.shots.map((entry) => ({ ...entry.scene, layers: entry.scene.layers.map((layer) => createLayer(layer.type, layer)) }));
-const shots = input.shots.map((entry, index) => {
-  const scene = scenes[index];
-  const layer = scene.layers.find((item) => item.id === entry.layer);
-  try { return frameShot(scene, layer, { size: entry.size, samples: entry.samples ?? [], taken: new Set(entry.taken ?? []), marks: entry.marks ?? [], ...(entry.zoomMost ? { zoomMost: entry.zoomMost } : {}) }); }
-  catch (error) { return { error: error.message }; }
-});
-const crops = input.crops.map(([marks, frame, file, options]) => cropPast(marks, frame, file, options));
-const past = input.past.map(([box, marks, frame, size, aim, most]) => cropPastMarks(box, marks, frame, size, aim, most ?? undefined));
-const holds = input.holds.map(([mark, salient]) => markHoldsSalient(mark, salient));
-const seen = input.seen.map(([samples, from, to]) => subjectsIn(samples, from, to));
-const spans = input.spans.map((box) => markSpan(box));
-process.stdout.write(JSON.stringify({ scenes, shots, crops, past, holds, seen, spans, ways }));
-"#;
-
-/// A scene of `width` x `height`, 10 s, with these layers (each made by the original's createLayer).
+/// A scene of `width` x `height`, 10 s, with these layers.
 fn frame_scene(width: f64, height: f64, layers: Vec<Value>) -> Value {
     json!({"id": "s1", "width": width, "height": height, "duration": 10, "layers": layers})
 }
@@ -561,11 +494,8 @@ fn frame_shot_and_burned_marks_match_the_original() {
         ["v", middle, wide, file, null],
         ["v", [{"where": "top-left"}], wide, file, {"x": 0, "y": 0, "width": 0, "height": 1080}],
     ]);
-    let js = eval_node_json_with_stdin(
-        FRAME_SCRIPT,
-        &json!({"shots": shots, "crops": crops, "past": past, "holds": holds, "seen": seen, "spans": spans, "ways": ways}),
-    )
-    .expect("node runs layout.js and burned.js");
+    let fixture = read_fixture_json_gz("footage_plan_parity.json.gz");
+    let js = &fixture["frame"];
     let pair = |value: &Value| {
         (
             value["width"].as_f64().unwrap_or(0.0),
@@ -729,21 +659,6 @@ fn frame_shot_and_burned_marks_match_the_original() {
     );
 }
 
-const TEXT_SCRIPT: &str = r#"
-import { burnedTextFacts, subtitleRanges, cleanShift, subjectLost } from "./engine/footage/burned.js";
-import { pickFace, facePartPoint } from "./engine/footage/faceParts.js";
-let text = "";
-for await (const chunk of process.stdin) text += chunk;
-const input = JSON.parse(text);
-const facts = burnedTextFacts(input.frames);
-const ranges = [...input.burned, facts].map((burned) => subtitleRanges(burned));
-const shifts = input.shifts.map(([from, to, bounds, most]) => cleanShift(ranges[0], from, to, bounds ?? undefined, most ?? undefined));
-const lost = input.lost.map(([fit, frame, subject]) => subjectLost(fit, frame, subject));
-const faces = input.faces.map((options) => pickFace(options));
-const points = input.points.map(([found, on, options]) => { try { return facePartPoint(found, on, options ?? undefined); } catch { return null; } });
-process.stdout.write(JSON.stringify({ facts, ranges, shifts, lost, faces, points }));
-"#;
-
 #[test]
 fn burned_text_and_face_parts_match_the_original() {
     use kino_blocks::footage_plan::burned::{CropFit, subject_lost};
@@ -855,11 +770,8 @@ fn burned_text_and_face_parts_match_the_original() {
         [found("head"), "face", {"shares": {"face": [0.4, 0.7]}}], [found("head"), "chin", null],
         [found("head"), "mouth", {"shares": {"face": [0.4, 0.7]}}],
     ]);
-    let js = eval_node_json_with_stdin(
-        TEXT_SCRIPT,
-        &json!({"frames": frames, "burned": burned, "shifts": shifts, "lost": lost, "faces": faces, "points": points}),
-    )
-    .expect("node runs burned.js and faceParts.js");
+    let fixture = read_fixture_json_gz("footage_plan_parity.json.gz");
+    let js = &fixture["burned_text"];
 
     let facts = burned_text_facts(&json!(frames));
     assert_json_approx_eq(&facts, &js["facts"], 1e-9, "facts").unwrap();
@@ -985,15 +897,6 @@ fn burned_text_and_face_parts_match_the_original() {
     }
 }
 
-const CUE_SCRIPT: &str = r#"
-import { cueShows } from "./engine/footage/cueShows.js";
-let text = "";
-for await (const chunk of process.stdin) text += chunk;
-const input = JSON.parse(text);
-const spanOf = (span) => ({ ...span, fileAt: span.still ? () => 0 : (time) => span.in + (time - span.at) * span.speed });
-process.stdout.write(JSON.stringify(input.map((entry) => cueShows({ ...entry, spans: entry.spans.map(spanOf) }))));
-"#;
-
 #[test]
 fn cue_shows_match_the_original() {
     use kino_blocks::footage_plan::cue_shows::{CueSpan, cue_shows};
@@ -1054,15 +957,6 @@ fn cue_shows_match_the_original() {
             })
             .collect()
     };
-    let object = |list: &Value| -> Value {
-        Value::Array(
-            list.as_array()
-                .unwrap()
-                .iter()
-                .map(|cue| json!({"at": cue[0], "kind": cue[1]}))
-                .collect(),
-        )
-    };
     let cases = [
         (
             json!(spans),
@@ -1081,13 +975,8 @@ fn cue_shows_match_the_original() {
         ),
         (json!([]), json!([[1.0, "drop"]]), json!([]), 4.0, json!([])),
     ];
-    let input: Vec<Value> = cases
-        .iter()
-        .map(|(spans, cues, story, seconds, pool)| {
-            json!({"spans": spans, "cues": object(cues), "story": object(story), "seconds": seconds, "pool": pool})
-        })
-        .collect();
-    let js = eval_node_json_with_stdin(CUE_SCRIPT, &json!(input)).expect("node runs cueShows");
+    let fixture = read_fixture_json_gz("footage_plan_parity.json.gz");
+    let js = &fixture["cue_shows"];
     for (index, (list, cues, story, seconds, pool)) in cases.iter().enumerate() {
         let native: Vec<CueSpan<'_>> = list
             .as_array()
@@ -1156,8 +1045,8 @@ fn cue_shows_match_the_original() {
 fn footage_plans_match_the_original() {
     let plans = cases();
     let paces = paces();
-    let js = eval_node_json_with_stdin(SCRIPT, &json!({"plans": plans, "paces": paces}))
-        .expect("node runs plan.js");
+    let fixture = read_fixture_json_gz("footage_plan_parity.json.gz");
+    let js = &fixture["plans_and_paces"];
     for (index, input) in plans.iter().enumerate() {
         let native = plan_edit(input).unwrap_or_else(|error| json!({"error": error}));
         let expected = &js["plans"][index];

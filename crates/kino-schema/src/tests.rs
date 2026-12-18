@@ -1126,40 +1126,28 @@ fn piece_settings_and_store_schemas() {
 
 #[test]
 fn parse_real_kino_golden_scenes_when_present() {
-    let repo_root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
-    let golden_path = repo_root.join("tests/golden/scenes.mjs");
-    if !golden_path.exists() {
-        return;
-    }
-    let output = std::process::Command::new("node")
-        .current_dir(repo_root)
-        .args([
-            "-e",
-            "import('./tests/golden/scenes.mjs').then(({scenes}) => { const docs = scenes.filter(s => s && s.document).map(s => ({ name: s.name, document: s.document })); process.stdout.write(JSON.stringify(docs)); })",
-        ])
-        .output();
-    let Ok(output) = output else {
-        return;
-    };
-    if !output.status.success() {
-        return;
-    }
+    let fixture_path = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/golden-scenes.json"
+    ));
+    let raw = std::fs::read(fixture_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", fixture_path.display()));
     let fixtures: Vec<Value> =
-        serde_json::from_slice(&output.stdout).expect("valid JSON from node");
+        serde_json::from_slice(&raw).expect("valid JSON in golden-scenes.json");
     assert!(
-        fixtures.len() >= 30,
-        "expected at least 30 real golden fixtures, got {}",
+        fixtures.len() >= 38,
+        "expected at least 38 frozen golden fixtures, got {}",
         fixtures.len()
     );
     for entry in fixtures {
         let name = entry["name"].as_str().unwrap_or("unknown");
         let doc_val = entry["document"].clone();
         let parsed = parse_document_value(doc_val)
-            .unwrap_or_else(|e| panic!("failed to parse real golden scene '{name}': {e}"));
+            .unwrap_or_else(|e| panic!("failed to parse frozen golden scene '{name}': {e}"));
         let serialized = serialize_document(&parsed)
-            .unwrap_or_else(|e| panic!("failed to serialize real golden scene '{name}': {e}"));
+            .unwrap_or_else(|e| panic!("failed to serialize frozen golden scene '{name}': {e}"));
         let reparsed = parse_document(&serialized)
-            .unwrap_or_else(|e| panic!("failed to re-parse real golden scene '{name}': {e}"));
+            .unwrap_or_else(|e| panic!("failed to re-parse frozen golden scene '{name}': {e}"));
         assert_eq!(
             parsed, reparsed,
             "round-trip mismatch on golden scene '{name}'"
