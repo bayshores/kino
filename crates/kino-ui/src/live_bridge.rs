@@ -17,7 +17,7 @@ use kino_agent::chat::ChatRole;
 use kino_agent::check::handle_check;
 use kino_agent::connections::{ConnectionManager, Connections};
 use kino_agent::media_import::import_for_project;
-use kino_agent::provider_models::{BinaryKey, ModelCache, ask_models, now_secs, resolve_model};
+use kino_agent::provider_models::{BinaryKey, ModelCache, ask_models, now_secs};
 use kino_agent::providers::{
     McpServerSpec, ProviderConfig, ProviderKind, ProviderToolsMode, run_provider_turn,
 };
@@ -563,8 +563,9 @@ pub enum LiveEvent {
     UpdateChanged(AppUpdaterState),
     /// The agents and the `kino` command were looked at, at launch or after a change.
     ConnectionsChanged(Connections),
-    /// Each installed agent app's own models as (id, name), by app (`claude-code`, `codex`, `agy`).
-    AgentModels(BTreeMap<String, Vec<(String, String)>>),
+    /// Each installed agent app's own models and effort levels, by app (`claude-code`, `codex`,
+    /// `agy`).
+    AgentModels(BTreeMap<String, crate::state::AgentModelList>),
     /// The downloaded update installs as soon as this app has quit: quit now.
     QuitForUpdate,
     /// The waveform peaks of a sound clip's file (`None`: outside the library, or no sound).
@@ -2690,7 +2691,7 @@ async fn handle_ui_command(
                     let models = match ask_models(kind, &program, &cwd, &path_env).await {
                         Ok(models) => models,
                         // A failed ask keeps the last list and is tried again the next day.
-                        Err(_) => cache.models(kind).to_vec(),
+                        Err(_) => cache.list(kind),
                     };
                     cache.put(kind, key, now_secs(), models);
                 }
@@ -3199,6 +3200,12 @@ async fn start_agent_run(
         .ok()
         .and_then(|p| p.to_str().map(ToString::to_string))
         .unwrap_or_else(|| "kino".to_string());
+    let app_key = target_provider.as_str();
+    let launch = ModelCache::load(&ModelCache::path_in(&service.config().data_dir)).launch(
+        target_provider,
+        settings.agents.models.get(app_key).map(String::as_str),
+        settings.agents.efforts.get(app_key).map(String::as_str),
+    );
 
     let config = ProviderConfig {
         kind: target_provider,
@@ -3211,16 +3218,9 @@ async fn start_agent_run(
             env: std::collections::BTreeMap::new(),
         },
         session: thread.session.clone(),
-        // The chosen model while the app still lists it; otherwise the app's default.
-        model: resolve_model(
-            settings
-                .agents
-                .models
-                .get(target_provider.as_str())
-                .map(String::as_str),
-            ModelCache::load(&ModelCache::path_in(&service.config().data_dir))
-                .models(target_provider),
-        ),
+        // The chosen model and effort while the app still lists them; otherwise its own.
+        model: launch.model,
+        effort: launch.effort,
         tools: match settings.agents.tools {
             kino_schema::AgentTools::Read => ProviderToolsMode::Read,
             kino_schema::AgentTools::Kino => ProviderToolsMode::KinoOnly,
@@ -5239,6 +5239,7 @@ fn build_synced_settings(
         .unwrap_or_else(|| "Claude Code".to_string());
     s.agent_tools_read = dash.agents.tools == AgentTools::Read;
     s.agent_models = dash.agents.models.clone();
+    s.agent_efforts = dash.agents.efforts.clone();
     s.channels_enabled = dash.channels;
     s.web_media_search = dash.sounds.search;
     s.freesound_key = dash.sounds.freesound_key.clone().unwrap_or_default();
@@ -5370,6 +5371,7 @@ fn apply_ui_settings_to_schema(ui: &SettingsState, dst: &mut kino_schema::Dashbo
         AgentTools::Kino
     };
     dst.agents.models = ui.agent_models.clone();
+    dst.agents.efforts = ui.agent_efforts.clone();
     dst.channels = ui.channels_enabled;
 
     let set_stop =
@@ -5818,19 +5820,28 @@ fn find_provider_binary(
     )
 }
 
-/// The kept model lists as (id, name) pairs by agent app, for the agent menu.
-fn model_lists(cache: &ModelCache) -> BTreeMap<String, Vec<(String, String)>> {
+/// The kept model lists with their effort levels by agent app, for the agent menu.
+fn model_lists(cache: &ModelCache) -> BTreeMap<String, crate::state::AgentModelList> {
     ProviderKind::ALL
         .iter()
         .map(|&kind| {
-            let models = cache.models(kind);
-            let pairs = models
-                .iter()
-                .map(|m| (m.id.clone(), m.name.clone()))
+            let list = cache.list(kind);
+            let models = list
+                .models
+                .into_iter()
+                .map(|m| crate::state::AgentModelChoice {
+                    id: m.id,
+                    name: m.name,
+                    efforts: m.efforts,
+                })
                 .collect();
-            (kind.as_str().to_string(), pairs)
+            let menu = crate::state::AgentModelList {
+                models,
+                default_efforts: list.default_efforts,
+            };
+            (kind.as_str().to_string(), menu)
         })
-        .filter(|(_, pairs): &(String, Vec<(String, String)>)| !pairs.is_empty())
+        .filter(|(_, menu)| !menu.models.is_empty())
         .collect()
 }
 

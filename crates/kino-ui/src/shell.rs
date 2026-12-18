@@ -2947,6 +2947,24 @@ impl KinoWorkspaceView {
                         .insert(kind.to_string(), model),
                     None => self.state.settings.agent_models.remove(kind),
                 };
+                // A model with effort levels keeps the menu open, so its level is one click on.
+                let has_levels = crate::new_video::effort_levels(&self.state, &app).is_some();
+                self.state.settings.selected_agent_app = app;
+                if !has_levels {
+                    self.set_new_video_popover(NewVideoPopover::None);
+                }
+                self.send_settings_sync();
+            }
+            StageEvent::SelectAgentEffort { app, effort } => {
+                let kind = crate::new_video::agent_kind_key(&app);
+                match effort {
+                    Some(effort) => self
+                        .state
+                        .settings
+                        .agent_efforts
+                        .insert(kind.to_string(), effort),
+                    None => self.state.settings.agent_efforts.remove(kind),
+                };
                 self.state.settings.selected_agent_app = app;
                 self.set_new_video_popover(NewVideoPopover::None);
                 self.send_settings_sync();

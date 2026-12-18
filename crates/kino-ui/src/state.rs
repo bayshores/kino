@@ -1081,6 +1081,9 @@ pub struct SettingsState {
     /// The model chosen per agent app (`claude-code`, `codex`, `agy`); absent means Default.
     #[serde(default)]
     pub agent_models: std::collections::BTreeMap<String, String>,
+    /// The effort level chosen per agent app; absent means the app's own.
+    #[serde(default)]
+    pub agent_efforts: std::collections::BTreeMap<String, String>,
     pub channels_enabled: bool,
     pub web_media_search: bool,
     pub freesound_key: String,
@@ -1167,6 +1170,7 @@ impl Default for SettingsState {
             selected_agent_app: "Auto".to_string(),
             agent_tools_read: false,
             agent_models: std::collections::BTreeMap::new(),
+            agent_efforts: std::collections::BTreeMap::new(),
             channels_enabled: false,
             web_media_search: true,
             freesound_key: String::new(),
@@ -1225,6 +1229,22 @@ impl Default for SettingsState {
             share_links: Vec::new(),
         }
     }
+}
+
+/// One model in an agent app's menu: the id the app takes, its name, and its effort levels
+/// lowest first (empty: no choice of effort).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentModelChoice {
+    pub id: String,
+    pub name: String,
+    pub efforts: Vec<String>,
+}
+
+/// An agent app's menu list: its models, and the levels it takes with its own default model.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentModelList {
+    pub models: Vec<AgentModelChoice>,
+    pub default_efforts: Vec<String>,
 }
 
 /// Complete single-source-of-truth UI state rendered by `crates/kino-ui`.
@@ -1290,8 +1310,9 @@ pub struct AppState {
     pub new_video_fps: u32,
     pub new_video_selected_starter: Option<usize>,
     pub new_video_popover: NewVideoPopover,
-    /// Each agent app's own models as (id, name), asked from the app (`provider_models`).
-    pub agent_model_lists: std::collections::BTreeMap<String, Vec<(String, String)>>,
+    /// Each agent app's own models with their effort levels, asked from the app
+    /// (`provider_models`).
+    pub agent_model_lists: std::collections::BTreeMap<String, AgentModelList>,
     /// The agent app (its label) whose model list shows in the agent menu.
     pub new_video_model_app: Option<String>,
     pub new_video_attachments: Vec<String>,

@@ -219,6 +219,11 @@ How to read it:
   path, size and modified time (`<data>/agent/provider-models.json`, 40 models each); the pick is
   `agents.models` and reaches `--model`/`-m`/ACP; a model no longer listed starts Default. Evidence:
   `crates/kino-agent/src/providers.rs` tests, `crates/kino-schema/src/tests.rs`, `--drive` snapshots.
+- **Effort per agent app (native Home agent menu)**: Verified with the three apps asked live on 2026-12-18.
+  The Effort row lists the chosen model's own levels (Claude Code `supportedEffortLevels`, Codex
+  `supportedReasoningEfforts`, `agy models` `name-level` lines folded per model); `agents.efforts` reaches
+  `--effort`, `-c model_reasoning_effort`, or agy's level model id or ACP `thought_level`; an unlisted level
+  is left to the app. Evidence: `crates/kino-agent/src/providers.rs` tests, schema tests, `--drive` snapshots.
 - **Next call**: Verified. Every answer ends with one runnable `next` call; a refused edit's resends it
   fixed and unfilled `<slots>` are refused. Evidence: `backend/next-call.test.mjs`,
   `backend/agent-edit-repair.test.mjs`.

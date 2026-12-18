@@ -183,6 +183,9 @@ pub struct ProviderConfig {
     pub session: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// The effort level to start the app with (`None`: the app decides).
+    #[serde(default)]
+    pub effort: Option<String>,
     #[serde(default)]
     pub tools: ProviderToolsMode,
     #[serde(default = "default_true")]
@@ -373,6 +376,10 @@ pub fn build_claude_args(config: &ProviderConfig, prompt: &str) -> Vec<String> {
         args.push("--model".to_string());
         args.push(model.clone());
     }
+    if let Some(effort) = &config.effort {
+        args.push("--effort".to_string());
+        args.push(effort.clone());
+    }
     if config.stream {
         args.extend([
             "--output-format".to_string(),
@@ -523,6 +530,10 @@ pub fn build_codex_args(config: &ProviderConfig, prompt: &str) -> Vec<String> {
     if let Some(model) = &config.model {
         options.push("-m".to_string());
         options.push(model.clone());
+    }
+    if let Some(effort) = &config.effort {
+        options.push("-c".to_string());
+        options.push(format!("model_reasoning_effort={}", toml_string(effort)));
     }
     if config.stream {
         options.push("--json".to_string());
@@ -1289,6 +1300,37 @@ where
         }
     }
 
+    // An effort level goes to the session's thinking level, only when the session lists it
+    // (a model listed once per level already carries its level in the model id).
+    if let Some(effort) = &config.effort
+        && let Some(config_id) = acp_effort_option(&opened, effort)
+    {
+        let params = json!({
+            "sessionId": active_session, "configId": config_id, "value": effort,
+        });
+        if let Err((_, msg)) = rpc_call(
+            writer,
+            reader,
+            &mut next_id,
+            "session/set_config_option",
+            params,
+            config.tools,
+            live,
+            Some(&active_session),
+            &mut active_text,
+            &mut last_said,
+            &mut on_event,
+            &mut cancel_rx,
+            &mut cancelled,
+        )
+        .await
+        {
+            on_event(ChatStreamEvent::Problem {
+                text: format!("{label} did not take the effort {effort}: {msg}"),
+            });
+        }
+    }
+
     let answer = match rpc_call(
         writer,
         reader,
@@ -1539,6 +1581,28 @@ where
     })
 }
 
+/// The id of the opened ACP session's thinking-level option, when it lists `effort`.
+fn acp_effort_option(opened: &Value, effort: &str) -> Option<String> {
+    opened
+        .get("configOptions")?
+        .as_array()?
+        .iter()
+        .find(|o| {
+            let category = o.get("category").and_then(Value::as_str);
+            let id = o.get("id").and_then(Value::as_str);
+            (category == Some("thought_level") || id == Some("thought_level"))
+                && o.get("options")
+                    .and_then(Value::as_array)
+                    .is_some_and(|vals| {
+                        vals.iter()
+                            .any(|v| v.get("value").and_then(Value::as_str) == Some(effort))
+                    })
+        })?
+        .get("id")?
+        .as_str()
+        .map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1561,6 +1625,7 @@ mod tests {
             mcp: test_mcp(),
             session: None,
             model: None,
+            effort: None,
             tools: ProviderToolsMode::KinoOnly,
             stream: true,
             env_overrides: BTreeMap::new(),
@@ -1574,6 +1639,7 @@ mod tests {
         cfg.session = Some("abc-123".to_string());
         cfg.tools = ProviderToolsMode::Read;
         cfg.model = Some("sonnet".to_string());
+        cfg.effort = Some("xhigh".to_string());
         let mcp_path = write_claude_mcp_config(&dir, &cfg.mcp).expect("write mcp.json");
         assert!(mcp_path.exists());
         let saved: Value =
@@ -1592,6 +1658,8 @@ mod tests {
         // The chosen model reaches the launch arguments.
         let at = args.iter().position(|a| a == "--model").expect("--model");
         assert_eq!(args[at + 1], "sonnet");
+        let at = args.iter().position(|a| a == "--effort").expect("--effort");
+        assert_eq!(args[at + 1], "xhigh");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1605,7 +1673,7 @@ mod tests {
             std::fs::write(
                 &stub,
                 format!(
-                    "#!/bin/sh\necho 'Fetching available models...' >&2\nprintf 'neon-high\\tNeon (High)\\nsonnet-low\\tSonnet (Low)\\n'\n{extra}"
+                    "#!/bin/sh\necho 'Fetching available models...' >&2\nprintf 'neon-high\\tNeon (High)\\nneon-low\\tNeon (Low)\\norch\\tOrchestrator (Neon)\\nsonnet-low\\tSonnet (Low)\\n'\n{extra}"
                 ),
             )
             .unwrap();
@@ -1622,30 +1690,71 @@ mod tests {
         )
         .await
         .expect("stub lists its models");
+        // One model per level folds into one model with its levels (lowest first); a lone
+        // level or a bracket that is not a level stays a model of its own.
+        let model = |id: &str, name: &str| ProviderModel {
+            id: id.into(),
+            name: name.into(),
+            ..Default::default()
+        };
+        let variant = |effort: &str, id: &str| EffortVariant {
+            effort: effort.into(),
+            id: id.into(),
+        };
         assert_eq!(
-            models,
+            models.models,
             vec![
                 ProviderModel {
-                    id: "neon-high".into(),
-                    name: "Neon (High)".into()
+                    efforts: vec!["low".into(), "high".into()],
+                    variants: vec![variant("high", "neon-high"), variant("low", "neon-low")],
+                    ..model("neon", "Neon")
                 },
-                ProviderModel {
-                    id: "sonnet-low".into(),
-                    name: "Sonnet (Low)".into()
-                },
+                model("orch", "Orchestrator (Neon)"),
+                model("sonnet-low", "Sonnet (Low)"),
             ]
         );
+        assert_eq!(models.default_efforts, ["low", "high"]);
+        // A level picks its listed id; no level, the app's first listed one.
+        let launch = |m: Option<&str>, e: Option<&str>| resolve_launch(m, e, &models);
+        assert_eq!(
+            launch(Some("neon"), Some("low")).model.as_deref(),
+            Some("neon-low")
+        );
+        assert_eq!(
+            launch(Some("neon"), None).model.as_deref(),
+            Some("neon-high")
+        );
+        assert_eq!(launch(Some("neon"), Some("low")).effort, None);
+        assert_eq!(launch(None, Some("high")).effort.as_deref(), Some("high"));
 
         // Claude Code's initialize answer and Codex's model/list, as each app's picker lists them.
-        let claude = r#"{"type":"control_response","response":{"subtype":"success","request_id":"kino-models","response":{"models":[{"value":"default","displayName":"Default (recommended)"},{"value":"opus","displayName":"Opus 5.5"},{"value":"claude-opus-4-6","displayName":"Opus 4.6","overflow":true}]}}}"#;
-        let named = |list: Vec<ProviderModel>| list.into_iter().map(|m| m.name).collect::<Vec<_>>();
-        assert_eq!(named(parse_claude_models(claude).unwrap()), ["Opus 5.5"]);
+        let claude = r#"{"type":"control_response","response":{"subtype":"success","request_id":"kino-models","response":{"models":[{"value":"default","displayName":"Default (recommended)","supportsEffort":true,"supportedEffortLevels":["low","high"]},{"value":"opus","displayName":"Opus 5.5","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"haiku","displayName":"Haiku 5.5","supportsEffort":false},{"value":"claude-opus-4-6","displayName":"Opus 4.6","overflow":true}]}}}"#;
+        let claude = parse_claude_models(claude).unwrap();
+        let named =
+            |list: &[ProviderModel]| list.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+        assert_eq!(named(&claude.models), ["Opus 5.5", "Haiku 5.5"]);
+        assert_eq!(
+            claude.models[0].efforts,
+            ["low", "medium", "high", "xhigh", "max"]
+        );
+        assert!(claude.models[1].efforts.is_empty());
+        assert_eq!(claude.default_efforts, ["low", "high"]);
         let codex = json!({ "data": [
-            { "id": "a", "model": "gpt-a", "displayName": "GPT-A", "hidden": false },
+            { "id": "a", "model": "gpt-a", "displayName": "GPT-A", "hidden": false, "isDefault": true,
+              "supportedReasoningEfforts": [{ "reasoningEffort": "low" }, { "reasoningEffort": "ultra" }] },
             { "id": "b", "model": "gpt-b", "displayName": "GPT-B", "hidden": true },
         ] });
-        assert_eq!(parse_codex_models(&codex)[0].id, "gpt-a");
-        assert_eq!(parse_codex_models(&codex).len(), 1);
+        let codex = parse_codex_models(&codex);
+        assert_eq!(codex.models[0].id, "gpt-a");
+        assert_eq!(codex.models.len(), 1);
+        assert_eq!(codex.models[0].efforts, ["low", "ultra"]);
+        assert_eq!(codex.default_efforts, ["low", "ultra"]);
+        // A level the chosen model does not list is left to the app.
+        let start = resolve_launch(Some("gpt-a"), Some("max"), &codex);
+        assert_eq!(
+            (start.model.as_deref(), start.effort),
+            (Some("gpt-a"), None)
+        );
 
         // Kept by the binary's size and modified time: an updated app is asked again.
         let key = BinaryKey::of(&stub).unwrap();
@@ -1656,10 +1765,11 @@ mod tests {
         assert!(cache.needs_refresh(ProviderKind::Agy, &key, 1_000 + REFRESH_AFTER_SECS));
         let path = ModelCache::path_in(&dir);
         cache.save(&path).unwrap();
-        assert_eq!(
-            ModelCache::load(&path).models(ProviderKind::Agy),
-            models.as_slice()
-        );
+        assert_eq!(ModelCache::load(&path).list(ProviderKind::Agy), models);
+        // A list kept before effort levels is asked again.
+        let mut old = ModelCache::load(&path);
+        old.entries.get_mut("agy").unwrap().version = 0;
+        assert!(old.needs_refresh(ProviderKind::Agy, &key, 1_000 + 60));
         write_stub("# updated\n");
         let updated = BinaryKey::of(&stub).unwrap();
         assert_ne!(updated, key);
@@ -1673,6 +1783,7 @@ mod tests {
         let listed = vec![ProviderModel {
             id: "sonnet".into(),
             name: "Sonnet 5.5".into(),
+            ..Default::default()
         }];
         assert_eq!(
             resolve_model(Some("sonnet"), &listed).as_deref(),
@@ -1681,6 +1792,17 @@ mod tests {
         assert_eq!(resolve_model(Some("retired-model"), &listed), None);
         assert_eq!(resolve_model(None, &listed), None);
         assert_eq!(resolve_model(Some("sonnet"), &[]), None);
+        // An ACP session takes a level only as a thinking level it lists.
+        let opened = json!({ "configOptions": [
+            { "id": "model", "category": "model", "options": [{ "value": "high" }] },
+            { "id": "thought_level", "category": "thought_level",
+              "options": [{ "value": "low" }, { "value": "high" }] },
+        ] });
+        assert_eq!(
+            acp_effort_option(&opened, "high").as_deref(),
+            Some("thought_level")
+        );
+        assert_eq!(acp_effort_option(&opened, "max"), None);
     }
 
     #[test]
@@ -1728,7 +1850,9 @@ mod tests {
         let dir = PathBuf::from("/tmp/kino-codex-test");
         let mut cfg = test_config(ProviderKind::Codex, &dir);
         cfg.model = Some("gpt-a".to_string());
+        cfg.effort = Some("high".to_string());
         let args = build_codex_args(&cfg, "Add intro scene");
+        assert!(args.contains(&"model_reasoning_effort=\"high\"".to_string()));
         assert_eq!(args[0], "exec");
         let at = args.iter().position(|a| a == "-m").expect("-m");
         assert_eq!(args[at + 1], "gpt-a");

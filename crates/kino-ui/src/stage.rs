@@ -83,6 +83,11 @@ pub enum StageEvent {
         app: String,
         model: Option<String>,
     },
+    /// Start this agent app at this effort level (`None`: the app's own).
+    SelectAgentEffort {
+        app: String,
+        effort: Option<String>,
+    },
     OpenMcpSettings,
     DismissUnlockBanner,
     PickDecisionOption(usize),
