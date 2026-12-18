@@ -11,8 +11,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{
-    App, Div, FontWeight, Hsla, ObjectFit, RenderImage, ScrollHandle, SharedString, Stateful,
-    Window, div, img, linear_color_stop, linear_gradient, prelude::*, px,
+    App, Bounds, Div, FontWeight, Hsla, ObjectFit, Pixels, RenderImage, ScrollHandle, SharedString,
+    Stateful, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 
 use crate::components::{
@@ -199,6 +199,11 @@ pub fn store_poster(project_id: &str, rev: u64, path: Option<&Path>) -> Vec<Arc<
     })
 }
 
+/// The `motion::remember_place` key of a video's card picture: its editor grows out of it.
+pub fn card_picture_key(project_id: &str) -> String {
+    format!("card-picture:{project_id}")
+}
+
 /// Videos of the Mine list, newest first: the open one, then by how recently each changed.
 pub fn newest_videos(state: &AppState, count: usize) -> Vec<&ProjectMeta> {
     let mut mine: Vec<&ProjectMeta> = state
@@ -302,7 +307,6 @@ where
     F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let t = vault_t.clamp(0.0, 1.0);
-    let rise_px = (1.0 - t) * 72.0;
     let gutter = vault_margin(window_w);
     let sheet_w = (window_w - gutter * 2.0).max(320.0);
     let sheet_h = (window_h - Geometry::TOPBAR_H - 28.0 - 24.0).max(320.0);
@@ -339,28 +343,58 @@ where
             on_dismiss(ProjectsEvent::CloseVault, window, cx);
         })
         .child(
-            vault_panel(theme)
-                .id("home-vault-sheet")
-                .w(px(sheet_w))
-                .h(px(sheet_h))
-                .mt(px(rise_px))
-                .when(!matte, |el| {
-                    el.shadow(optical_drop_shadows(sheet_mat, true, theme))
-                })
-                .opacity(t)
-                .on_click(|_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .child(render_vault_contents(
-                    state,
-                    theme,
-                    fonts,
-                    sheet_w,
-                    true,
-                    search_focused,
-                    on_event,
-                )),
+            // The page grows out of the Home pill: it shows through a window that widens
+            // from the pill to the whole page (and folds back into it on close), turning
+            // solid in the first third so the pill reads as becoming the page.
+            crate::motion::grow_clip(
+                home_pill_bounds(window_w, window_h),
+                t,
+                vault_panel(theme)
+                    .id("home-vault-sheet")
+                    .w(px(sheet_w))
+                    .h(px(sheet_h))
+                    .when(!matte, |el| {
+                        el.shadow(optical_drop_shadows(sheet_mat, true, theme))
+                    })
+                    .when(t < 1.0, |el| el.opacity((t * 3.0).min(1.0)))
+                    .on_click(|_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(render_vault_contents(
+                        state,
+                        theme,
+                        fonts,
+                        sheet_w,
+                        true,
+                        search_focused,
+                        on_event,
+                    )),
+            )
+            .bleed(if matte { 0.0 } else { 40.0 })
+            .rim(
+                theme.fg0.opacity(0.22),
+                crate::motion::lerp(HOME_PILL_H * 0.5, if matte { 12.0 } else { 30.0 }, t),
+            ),
         )
+}
+
+/// Height of the videos pill on Home (`new_video.rs` draws it 60 px tall, 34 px above the
+/// window's bottom edge; 48 and 16 px on a window under 620 px tall).
+const HOME_PILL_H: f32 = 60.0;
+
+/// Where the videos pill sits on Home, in window coordinates: the page grows out of it.
+pub fn home_pill_bounds(window_w: f32, window_h: f32) -> Bounds<Pixels> {
+    let small = window_h < 620.0;
+    let (h, bottom) = if small {
+        (48.0, 16.0)
+    } else {
+        (HOME_PILL_H, 34.0)
+    };
+    let w = (window_w - 48.0).clamp(300.0, 332.0);
+    Bounds {
+        origin: gpui::point(px((window_w - w) * 0.5), px(window_h - bottom - h)),
+        size: gpui::size(px(w), px(h)),
+    }
 }
 
 /// Converts human-readable relative recency labels (`"Just now"`, `"2 min ago"`, `"Yesterday"`)
@@ -681,22 +715,38 @@ where
         ))
     } else {
         let mut grid = div().w_full().flex().flex_col().gap(px(card_gap));
-        let mut card_index = 0usize;
-        for (row_index, chunk) in visible.chunks(cols).enumerate() {
-            let row_top = row_index as f32 * row_h;
+        // Videos of one folder sit together under its name (one job, several videos); the
+        // Trash stays one list.
+        let sections = if showing_trash {
+            vec![(None, visible.clone())]
+        } else {
+            folder_sections(&visible, &state.folders)
+        };
+        let mut row_top = 0.0f32;
+        let rows = sections.iter().flat_map(|(folder, videos)| {
+            videos.chunks(cols).enumerate().map(move |(at, chunk)| {
+                ((at == 0).then_some(*folder).flatten(), videos.len(), chunk)
+            })
+        });
+        for (row_index, (folder, folder_count, chunk)) in rows.enumerate() {
+            if let Some(name) = folder {
+                grid = grid.child(render_folder_header(name, folder_count, theme, fonts));
+                row_top += FOLDER_HEADER_H + card_gap;
+            }
             let on_screen =
                 row_top + row_h * 2.0 >= scroll_top && row_top <= scroll_top + view_h + row_h;
+            row_top += row_h;
             let mut row = div()
                 .w_full()
                 .flex()
                 .flex_row()
                 .items_stretch()
                 .gap(px(card_gap));
-            for project in chunk {
+            for (col_index, project) in chunk.iter().enumerate() {
                 let is_current = !project.trashed && project.id == state.project.id;
-                // Cards arrive one after another (40 ms apart, the wait capped at 120 ms).
-                let wait_ms = (card_index.min(3) * 40) as u64;
-                card_index += 1;
+                // Cards arrive one after another, row by row from the top left, each rising
+                // into place (`motion::card_wait`).
+                let wait = crate::motion::card_wait(row_index, col_index);
                 row = row.child(
                     crate::motion::entrance(
                         SharedString::from(format!("proj-enter-{}", project.id)),
@@ -710,7 +760,9 @@ where
                             on_event.clone(),
                         ),
                     )
-                    .delay(std::time::Duration::from_millis(wait_ms)),
+                    .duration(MotionSpec::CARD_ENTER)
+                    .rise(MotionSpec::CARD_RISE_PX)
+                    .delay(wait),
                 );
             }
             for _ in chunk.len()..cols {
@@ -742,6 +794,74 @@ where
                 .px(px(gutter))
                 .pb(px(28.0))
                 .child(body),
+        )
+}
+
+/// Height of the name line over a folder's videos.
+const FOLDER_HEADER_H: f32 = 28.0;
+
+/// The videos in the order the page shows them: those in no folder first, then each folder's
+/// videos together, folders in the order agents made them (a folder with no video here is left
+/// out). Each section is (folder name or none, its videos).
+pub fn folder_sections<'a>(
+    videos: &[&'a ProjectMeta],
+    folders: &'a [String],
+) -> Vec<(Option<&'a str>, Vec<&'a ProjectMeta>)> {
+    let filed = |p: &&ProjectMeta| p.folder.as_ref().is_some_and(|f| folders.contains(f));
+    let mut sections = vec![(None, videos.iter().copied().filter(|p| !filed(p)).collect())];
+    for name in folders {
+        let inside: Vec<&ProjectMeta> = videos
+            .iter()
+            .copied()
+            .filter(|p| p.folder.as_deref() == Some(name.as_str()))
+            .collect();
+        if !inside.is_empty() {
+            sections.push((Some(name.as_str()), inside));
+        }
+    }
+    sections.retain(|(folder, inside)| folder.is_some() || !inside.is_empty());
+    sections
+}
+
+fn render_folder_header(
+    name: &str,
+    count: usize,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+) -> impl IntoElement {
+    let label: String = name.chars().take(60).collect();
+    let count_label = if count == 1 {
+        "1 video".to_string()
+    } else {
+        format!("{count} videos")
+    };
+    div()
+        .id(SharedString::from(format!("projects-folder-{name}")))
+        .role(gpui::Role::Heading)
+        .aria_label(format!("{label}, {count_label}"))
+        .h(px(FOLDER_HEADER_H))
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_end()
+        .gap(px(10.0))
+        .child(
+            div()
+                .font_family(fonts.display.clone())
+                .text_size(px(16.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.fg0)
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .overflow_hidden()
+                .child(label),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(theme.fg2)
+                .whitespace_nowrap()
+                .child(count_label),
         )
 }
 
@@ -1079,6 +1199,7 @@ where
                     .child(duration_text),
             )
     };
+    let poster = poster.child(crate::motion::remember_place(card_picture_key(&project.id)));
 
     let id = project.id.clone();
     let hover_fg = theme.fg0;
@@ -1378,6 +1499,33 @@ fn render_card_body(card: CardBody) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn videos_in_folders_sit_under_the_folder_and_loose_ones_come_first() {
+        let video = |id: &str, folder: Option<&str>| ProjectMeta {
+            id: id.to_string(),
+            folder: folder.map(str::to_string),
+            ..ProjectMeta::default()
+        };
+        let all = [
+            video("a", Some("Ads")),
+            video("b", None),
+            video("c", Some("Ads")),
+            video("d", Some("Gone")),
+        ];
+        let refs: Vec<&ProjectMeta> = all.iter().collect();
+        let folders = vec!["Ads".to_string(), "Empty".to_string()];
+        let sections = folder_sections(&refs, &folders);
+        let ids: Vec<(Option<&str>, Vec<&str>)> = sections
+            .iter()
+            .map(|(f, v)| (*f, v.iter().map(|p| p.id.as_str()).collect()))
+            .collect();
+        // A folder that is no longer listed keeps its video loose; an empty folder shows nothing.
+        assert_eq!(
+            ids,
+            vec![(None, vec!["b", "d"]), (Some("Ads"), vec!["a", "c"])]
+        );
+    }
 
     #[test]
     fn poster_memory_keeps_a_limited_number_of_videos() {

@@ -1016,11 +1016,33 @@ pub fn liquid_glass_stage_pod(theme: &KinoTheme, radius: f32) -> Div {
         .items_center()
         .gap(px(4.0))
         .px(px(6.0))
-        // Matte look: top bar controls over the stage photo are plain ink, with no box.
+        // Matte look: a dark smoked shelter with a faint light edge holds the controls, so they
+        // read as one group over any photo instead of loose words on it.
+        .when(matte, |d| d.child(stage_shelter(radius)))
         .when(!matte, |d| {
             d.shadow(optical_drop_shadows(mat, false, theme))
                 .child(optical_surface_backdrop_inner(mat, radius, theme))
         })
+}
+
+/// The matte look's shelter behind top bar controls over the stage photo: a smoked dark fill,
+/// a faint light edge and a soft shadow, rounded to `radius` (capped so it is never a pill).
+pub fn stage_shelter(radius: f32) -> Div {
+    let radius = radius.min(13.0);
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(radius))
+        .bg(hsla(225.0 / 360.0, 0.10, 0.07, 0.62))
+        .border_1()
+        .border_color(hsla(0.0, 0.0, 1.0, 0.085))
+        .shadow(vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.28),
+            offset: point(px(0.0), px(6.0)),
+            blur_radius: px(18.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
 }
 
 /// A card that is part of a page (a choice, a shot tray, a reference). Matte look: a faint
@@ -1363,6 +1385,12 @@ pub fn optical_glass_switch(
 /// knob has slid (`t`), so the color follows the knob.
 fn switch_track(t: f32, theme: &KinoTheme) -> Div {
     let mut track = div().absolute().inset_0();
+    // Matte look: the flat materials leave no track to see, so on and off would look alike.
+    if crate::theme::matte_look() {
+        return track
+            .rounded(px(999.0))
+            .bg(theme.fg0.opacity(crate::motion::lerp(0.12, 0.42, t)));
+    }
     if t < 0.999 {
         track = track.child(optical_surface_backdrop_inner(
             OpticalMaterial::BrushedMetal,
@@ -2250,20 +2278,63 @@ pub fn tahoe_glass_capsule(theme: &KinoTheme) -> Div {
     liquid_glass_pod(theme, 999.0)
 }
 
-/// Custom 3-bar kinetic signal mark (replaces circular green status dots everywhere).
-pub fn agent_signal_mark(color: Hsla) -> Div {
-    div()
-        .w(px(12.0))
-        .h(px(12.0))
-        .flex()
-        .flex_row()
-        .items_end()
-        .justify_center()
-        .gap(px(2.0))
-        .pb(px(1.0))
-        .child(div().w(px(2.0)).h(px(4.0)).rounded(px(1.0)).bg(color))
-        .child(div().w(px(2.0)).h(px(7.0)).rounded(px(1.0)).bg(color))
-        .child(div().w(px(2.0)).h(px(10.0)).rounded(px(1.0)).bg(color))
+/// One `14x14` mark per agent app in the New Video agent menu, so each row shows what it
+/// starts: a four-point spark for Auto (kino picks), a ray burst for Claude Code, a terminal
+/// prompt for Codex and a lifting arch for Antigravity.
+pub fn agent_app_mark(app: &str, color: Hsla) -> Div {
+    let app = app.to_ascii_lowercase();
+    vector_mark(14.0, 14.0, move |origin, window| {
+        let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
+        match app.as_str() {
+            "claude code" => {
+                // Ten rays of uneven length around an open middle.
+                let mut rays = PathBuilder::stroke(px(1.3));
+                for i in 0..10 {
+                    let angle = (i as f32 * 36.0 - 78.0).to_radians();
+                    let reach = if i % 2 == 0 { 6.0 } else { 5.0 };
+                    let (dx, dy) = (angle.cos(), angle.sin());
+                    rays.move_to(at(7.0 + dx * 1.5, 7.0 + dy * 1.5));
+                    rays.line_to(at(7.0 + dx * reach, 7.0 + dy * reach));
+                }
+                if let Ok(path) = rays.build() {
+                    window.paint_path(path, color);
+                }
+            }
+            "codex" => {
+                let mut prompt = PathBuilder::stroke(px(1.5));
+                prompt.move_to(at(2.2, 3.4));
+                prompt.line_to(at(6.2, 7.0));
+                prompt.line_to(at(2.2, 10.6));
+                prompt.move_to(at(7.6, 10.9));
+                prompt.line_to(at(12.2, 10.9));
+                if let Ok(path) = prompt.build() {
+                    window.paint_path(path, color);
+                }
+            }
+            "antigravity" => {
+                let mut arch = PathBuilder::stroke(px(1.7));
+                arch.move_to(at(1.6, 12.2));
+                arch.cubic_bezier_to(at(7.0, 2.0), at(4.6, 11.4), at(4.9, 2.0));
+                arch.cubic_bezier_to(at(12.4, 12.2), at(9.1, 2.0), at(9.4, 11.4));
+                if let Ok(path) = arch.build() {
+                    window.paint_path(path, color);
+                }
+            }
+            _ => {
+                // Four points with hollowed sides: each side bends in toward the middle.
+                let mut spark = PathBuilder::fill();
+                spark.move_to(at(7.0, 0.8));
+                spark.cubic_bezier_to(at(13.2, 7.0), at(7.0, 4.9), at(9.1, 7.0));
+                spark.cubic_bezier_to(at(7.0, 13.2), at(9.1, 7.0), at(7.0, 9.1));
+                spark.cubic_bezier_to(at(0.8, 7.0), at(7.0, 9.1), at(4.9, 7.0));
+                spark.cubic_bezier_to(at(7.0, 0.8), at(4.9, 7.0), at(7.0, 4.9));
+                spark.close();
+                if let Ok(path) = spark.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        }
+    })
 }
 
 /// Custom minimal stage-frame geometric mark for the Topbar Stage Edition pill.
@@ -2349,7 +2420,7 @@ pub fn starter_icon_mark(index: usize, color: Hsla) -> Div {
                 .justify_center()
                 .child(div().w(px(3.0)).h(px(3.0)).rounded(px(1.5)).bg(color)),
         ),
-        // Subject cut-out: silhouetted foreground slab
+        // Cut-out: silhouetted foreground slab
         3 => shell.child(
             div()
                 .flex()
@@ -2359,7 +2430,7 @@ pub fn starter_icon_mark(index: usize, color: Hsla) -> Div {
                 .child(div().w(px(4.0)).h(px(4.0)).rounded(px(2.0)).bg(color))
                 .child(div().w(px(8.0)).h(px(3.5)).rounded(px(1.5)).bg(color)),
         ),
-        // Vector motion: three keyframe diamonds on a precision rail
+        // Vector animation: three keyframe diamonds on a precision rail
         _ => shell.child(
             div()
                 .flex()
@@ -2437,37 +2508,6 @@ pub fn start_shutter_mark(color: Hsla) -> Div {
     })
 }
 
-/// Solid diamond used on the Home Start button.
-pub fn start_diamond_mark(size: f32, color: Hsla) -> Div {
-    start_diamond_mark_turned(size, color, 0.0)
-}
-
-/// The Start diamond turned about its center. `quarter` counts quarter turns: at 0 and at 1 the
-/// mark looks the same, so easing from one to the other spins it once into place.
-pub fn start_diamond_mark_turned(size: f32, color: Hsla, quarter: f32) -> Div {
-    vector_mark(size, size, move |origin, window| {
-        let half = size / 2.0;
-        let angle = quarter * std::f32::consts::FRAC_PI_2;
-        let (sin, cos) = angle.sin_cos();
-        // The four tips start at top, right, bottom and left, `half` away from the center.
-        let tip = |dx: f32, dy: f32| {
-            point(
-                origin.x + px(half + (dx * cos - dy * sin) * half),
-                origin.y + px(half + (dx * sin + dy * cos) * half),
-            )
-        };
-        let mut pb = PathBuilder::fill();
-        pb.move_to(tip(0.0, -1.0));
-        pb.line_to(tip(1.0, 0.0));
-        pb.line_to(tip(0.0, 1.0));
-        pb.line_to(tip(-1.0, 0.0));
-        pb.close();
-        if let Ok(path) = pb.build() {
-            window.paint_path(path, color);
-        }
-    })
-}
-
 /// Bespoke twin chamfered pause blades (or resume prism when paused).
 pub fn pause_blades_mark(color: Hsla, paused: bool) -> Div {
     vector_mark(14.0, 14.0, move |origin, window| {
@@ -2503,41 +2543,40 @@ pub fn pause_blades_mark(color: Hsla, paused: bool) -> Div {
     })
 }
 
-/// Bespoke four-corner magnetic framing reticle for `Follow edits`.
+/// An eye for `Follow edits`: the pupil fills in while the view follows the agent.
 pub fn follow_reticle_mark(color: Hsla, active: bool) -> Div {
     vector_mark(14.0, 14.0, move |origin, window| {
-        let mut pb = PathBuilder::stroke(px(1.4));
-        // Top-left bracket
-        pb.move_to(point(origin.x + px(2.0), origin.y + px(5.0)));
-        pb.line_to(point(origin.x + px(2.0), origin.y + px(2.0)));
-        pb.line_to(point(origin.x + px(5.0), origin.y + px(2.0)));
-        // Top-right bracket
-        pb.move_to(point(origin.x + px(9.0), origin.y + px(2.0)));
-        pb.line_to(point(origin.x + px(12.0), origin.y + px(2.0)));
-        pb.line_to(point(origin.x + px(12.0), origin.y + px(5.0)));
-        // Bottom-right bracket
-        pb.move_to(point(origin.x + px(12.0), origin.y + px(9.0)));
-        pb.line_to(point(origin.x + px(12.0), origin.y + px(12.0)));
-        pb.line_to(point(origin.x + px(9.0), origin.y + px(12.0)));
-        // Bottom-left bracket
-        pb.move_to(point(origin.x + px(5.0), origin.y + px(12.0)));
-        pb.line_to(point(origin.x + px(2.0), origin.y + px(12.0)));
-        pb.line_to(point(origin.x + px(2.0), origin.y + px(9.0)));
-        if let Ok(path) = pb.build() {
+        let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
+        let mut eye = PathBuilder::stroke(px(1.4));
+        eye.move_to(at(1.2, 7.0));
+        eye.cubic_bezier_to(at(12.8, 7.0), at(4.0, 2.4), at(10.0, 2.4));
+        eye.cubic_bezier_to(at(1.2, 7.0), at(10.0, 11.6), at(4.0, 11.6));
+        eye.close();
+        if let Ok(path) = eye.build() {
             window.paint_path(path, color);
         }
-        if active {
-            let mut center = PathBuilder::fill();
-            center.move_to(point(origin.x + px(7.0), origin.y + px(4.8)));
-            center.line_to(point(origin.x + px(9.2), origin.y + px(7.0)));
-            center.line_to(point(origin.x + px(7.0), origin.y + px(9.2)));
-            center.line_to(point(origin.x + px(4.8), origin.y + px(7.0)));
-            center.close();
-            if let Ok(path) = center.build() {
-                window.paint_path(path, color);
-            }
+        let pupil = if active {
+            PathBuilder::fill()
+        } else {
+            PathBuilder::stroke(px(1.3))
+        };
+        if let Ok(path) = circle_path(pupil, at(7.0, 7.0), 2.0).build() {
+            window.paint_path(path, color);
         }
     })
+}
+
+/// A circle of radius `r` around `center`, from four curves.
+fn circle_path(mut pb: PathBuilder, center: Point<Pixels>, r: f32) -> PathBuilder {
+    let k = r * 0.552_284_8;
+    let at = |x: f32, y: f32| point(center.x + px(x), center.y + px(y));
+    pb.move_to(at(r, 0.0));
+    pb.cubic_bezier_to(at(0.0, r), at(r, k), at(k, r));
+    pb.cubic_bezier_to(at(-r, 0.0), at(-k, r), at(-r, k));
+    pb.cubic_bezier_to(at(0.0, -r), at(-r, -k), at(-k, -r));
+    pb.cubic_bezier_to(at(r, 0.0), at(k, -r), at(r, -k));
+    pb.close();
+    pb
 }
 
 /// Bespoke precision timeline tracks + playhead needle mark for `Open timeline`.
@@ -2583,37 +2622,15 @@ pub fn director_notes_mark(color: Hsla) -> Div {
     })
 }
 
-/// Bespoke faceted diamond + twin vertical clamp bars mark for `Lock <time>`.
+/// A padlock for `Lock <time>`: closed and filled when `locked`, open when not.
 pub fn lock_clamp_mark(color: Hsla, locked: bool) -> Div {
     vector_mark(14.0, 14.0, move |origin, window| {
-        let mut diamond = if locked {
-            PathBuilder::fill()
-        } else {
-            PathBuilder::stroke(px(1.4))
-        };
-        diamond.move_to(point(origin.x + px(7.0), origin.y + px(1.8)));
-        diamond.line_to(point(origin.x + px(10.5), origin.y + px(7.0)));
-        diamond.line_to(point(origin.x + px(7.0), origin.y + px(12.2)));
-        diamond.line_to(point(origin.x + px(3.5), origin.y + px(7.0)));
-        diamond.close();
-        if let Ok(path) = diamond.build() {
-            window.paint_path(path, color);
-        }
-
-        // Twin vertical clamp ticks at left and right flanks
-        let mut clamps = PathBuilder::stroke(px(1.4));
-        clamps.move_to(point(origin.x + px(1.8), origin.y + px(4.2)));
-        clamps.line_to(point(origin.x + px(1.8), origin.y + px(9.8)));
-        clamps.move_to(point(origin.x + px(12.2), origin.y + px(4.2)));
-        clamps.line_to(point(origin.x + px(12.2), origin.y + px(9.8)));
-        if let Ok(path) = clamps.build() {
-            window.paint_path(path, color);
-        }
+        paint_padlock(origin, if locked { 1.0 } else { 0.0 }, color, window);
     })
 }
 
-/// `lock_clamp_mark` whose diamond fills in (and empties) and whose ink mixes from `off` to
-/// `on` over `STATE_TONE` when `locked` changes.
+/// `lock_clamp_mark` whose shackle drops shut (and lifts open), whose body fills in, and
+/// whose ink mixes from `off` to `on` over `STATE_TONE` when `locked` changes.
 pub fn lock_clamp_mark_glide(id: impl Into<ElementId>, off: Hsla, on: Hsla, locked: bool) -> Div {
     div()
         .w(px(14.0))
@@ -2624,61 +2641,91 @@ pub fn lock_clamp_mark_glide(id: impl Into<ElementId>, off: Hsla, on: Hsla, lock
             if locked { 1.0 } else { 0.0 },
             MotionSpec::STATE_TONE,
             move |bounds, t, window| {
-                let origin = bounds.origin;
-                let color = mix(off, on, t);
-                let diamond = |mut pb: PathBuilder| {
-                    pb.move_to(point(origin.x + px(7.0), origin.y + px(1.8)));
-                    pb.line_to(point(origin.x + px(10.5), origin.y + px(7.0)));
-                    pb.line_to(point(origin.x + px(7.0), origin.y + px(12.2)));
-                    pb.line_to(point(origin.x + px(3.5), origin.y + px(7.0)));
-                    pb.close();
-                    pb.build()
-                };
-                // The outline fades out while the filled diamond fades in.
-                if t < 0.999
-                    && let Ok(path) = diamond(PathBuilder::stroke(px(1.4)))
-                {
-                    window.paint_path(path, color.opacity(1.0 - t));
-                }
-                if t > 0.001
-                    && let Ok(path) = diamond(PathBuilder::fill())
-                {
-                    window.paint_path(path, color.opacity(t));
-                }
-                let mut clamps = PathBuilder::stroke(px(1.4));
-                clamps.move_to(point(origin.x + px(1.8), origin.y + px(4.2)));
-                clamps.line_to(point(origin.x + px(1.8), origin.y + px(9.8)));
-                clamps.move_to(point(origin.x + px(12.2), origin.y + px(4.2)));
-                clamps.line_to(point(origin.x + px(12.2), origin.y + px(9.8)));
-                if let Ok(path) = clamps.build() {
-                    window.paint_path(path, color);
-                }
+                paint_padlock(bounds.origin, t, mix(off, on, t), window);
             },
         ))
 }
 
-/// Bespoke twin notched chevron rewind mark for `Redo beat` (zero cliche circular arrows).
+/// A 14 px padlock; `shut` runs from 0 (shackle lifted, one leg free, body outlined) to 1
+/// (shackle down in the body, body filled).
+fn paint_padlock(origin: Point<Pixels>, shut: f32, color: Hsla, window: &mut Window) {
+    let shut = shut.clamp(0.0, 1.0);
+    let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
+    let lift = (1.0 - shut) * 1.6;
+    let shoulder = 4.6 - lift;
+    let free_leg = shoulder + 0.4 + shut * (6.6 - shoulder - 0.4);
+    let mut shackle = PathBuilder::stroke(px(1.4));
+    shackle.move_to(at(4.6, 6.6));
+    shackle.line_to(at(4.6, shoulder));
+    shackle.cubic_bezier_to(
+        at(9.4, shoulder),
+        at(4.6, shoulder - 3.1),
+        at(9.4, shoulder - 3.1),
+    );
+    shackle.line_to(at(9.4, free_leg));
+    if let Ok(path) = shackle.build() {
+        window.paint_path(path, color);
+    }
+    let body = |mut pb: PathBuilder| {
+        pb.move_to(at(4.0, 6.6));
+        pb.line_to(at(10.0, 6.6));
+        pb.cubic_bezier_to(at(11.4, 8.0), at(10.8, 6.6), at(11.4, 7.2));
+        pb.line_to(at(11.4, 11.4));
+        pb.cubic_bezier_to(at(10.0, 12.8), at(11.4, 12.2), at(10.8, 12.8));
+        pb.line_to(at(4.0, 12.8));
+        pb.cubic_bezier_to(at(2.6, 11.4), at(3.2, 12.8), at(2.6, 12.2));
+        pb.line_to(at(2.6, 8.0));
+        pb.cubic_bezier_to(at(4.0, 6.6), at(2.6, 7.2), at(3.2, 6.6));
+        pb.close();
+        pb.build()
+    };
+    if let Ok(path) = body(PathBuilder::stroke(px(1.4))) {
+        window.paint_path(path, color);
+    }
+    if shut > 0.001
+        && let Ok(path) = body(PathBuilder::fill())
+    {
+        window.paint_path(path, color.opacity(shut));
+    }
+}
+
+/// A clockwise circular arrow for `Redo beat`.
 pub fn redo_prism_mark(color: Hsla) -> Div {
     vector_mark(14.0, 14.0, move |origin, window| {
-        let mut chevrons = PathBuilder::stroke(px(1.6));
-        // Left notched chevron
-        chevrons.move_to(point(origin.x + px(6.8), origin.y + px(3.0)));
-        chevrons.line_to(point(origin.x + px(2.4), origin.y + px(7.0)));
-        chevrons.line_to(point(origin.x + px(6.8), origin.y + px(11.0)));
-        // Right notched chevron
-        chevrons.move_to(point(origin.x + px(11.6), origin.y + px(3.0)));
-        chevrons.line_to(point(origin.x + px(7.2), origin.y + px(7.0)));
-        chevrons.line_to(point(origin.x + px(11.6), origin.y + px(11.0)));
-        if let Ok(path) = chevrons.build() {
+        let (cx, cy, r) = (7.0_f32, 7.2_f32, 4.6_f32);
+        let on_ring = |degrees: f32| {
+            let a = degrees.to_radians();
+            (cx + r * a.cos(), cy + r * a.sin())
+        };
+        let at = |(x, y): (f32, f32)| point(origin.x + px(x), origin.y + px(y));
+        let mut ring = PathBuilder::stroke(px(1.5));
+        ring.move_to(at(on_ring(20.0)));
+        let mut degrees = 20.0;
+        while degrees < 292.0 {
+            degrees = (degrees + 12.0_f32).min(292.0);
+            ring.line_to(at(on_ring(degrees)));
+        }
+        if let Ok(path) = ring.build() {
             window.paint_path(path, color);
         }
-
-        // Subtle stepped notch tick on right shoulder
-        let mut notch = PathBuilder::stroke(px(1.3));
-        notch.move_to(point(origin.x + px(11.8), origin.y + px(5.6)));
-        notch.line_to(point(origin.x + px(11.8), origin.y + px(8.4)));
-        if let Ok(path) = notch.build() {
-            window.paint_path(path, color.opacity(0.75));
+        // The head points along the ring, clockwise, at its open end.
+        let end = on_ring(292.0);
+        let a = 292.0_f32.to_radians();
+        let (tx, ty) = (-a.sin(), a.cos());
+        let (nx, ny) = (-ty, tx);
+        let mut head = PathBuilder::fill();
+        head.move_to(at((end.0 + tx * 2.6, end.1 + ty * 2.6)));
+        head.line_to(at((
+            end.0 - tx * 0.6 + nx * 2.4,
+            end.1 - ty * 0.6 + ny * 2.4,
+        )));
+        head.line_to(at((
+            end.0 - tx * 0.6 - nx * 2.4,
+            end.1 - ty * 0.6 - ny * 2.4,
+        )));
+        head.close();
+        if let Ok(path) = head.build() {
+            window.paint_path(path, color);
         }
     })
 }
@@ -2849,71 +2896,6 @@ pub fn export_gate_mark(color: Hsla) -> Div {
         beam.line_to(point(origin.x + px(4.0), origin.y + px(6.4)));
         beam.close();
         if let Ok(path) = beam.build() {
-            window.paint_path(path, color);
-        }
-    })
-}
-
-/// Mathematical easing curve preview rendered via `PathBuilder` exclusively for `Studio` specimens.
-pub fn easing_curve_canvas(kind: usize, color: Hsla, w: f32, h: f32) -> Div {
-    vector_mark(w, h, move |origin, window| {
-        let pad_x = 6.0;
-        let pad_y = 6.0;
-        let x0 = origin.x + px(pad_x);
-        let y0 = origin.y + px(h - pad_y);
-        let x1 = origin.x + px(w - pad_x);
-        let y1 = origin.y + px(pad_y);
-        let span_x = (w - pad_x * 2.0).max(8.0);
-        let span_y = (h - pad_y * 2.0).max(8.0);
-
-        let mut pb = PathBuilder::stroke(px(1.8));
-        pb.move_to(point(x0, y0));
-        match kind % 4 {
-            // Snappy spring overshoot
-            0 => {
-                let mid_x = x0 + px(span_x * 0.56);
-                let over_y = y1 - px(span_y * 0.14);
-                pb.cubic_bezier_to(
-                    point(mid_x, over_y),
-                    point(x0 + px(span_x * 0.16), y0 - px(span_y * 0.96)),
-                    point(x0 + px(span_x * 0.34), over_y),
-                );
-                pb.cubic_bezier_to(
-                    point(x1, y1),
-                    point(x0 + px(span_x * 0.72), over_y),
-                    point(x0 + px(span_x * 0.84), y1),
-                );
-            }
-            // Smooth cinematic S-curve
-            1 => pb.cubic_bezier_to(
-                point(x1, y1),
-                point(x0 + px(span_x * 0.50), y0),
-                point(x0 + px(span_x * 0.50), y1),
-            ),
-            // Two-stage stepped hold ramp
-            2 => {
-                let p1 = point(x0 + px(span_x * 0.36), y0 - px(span_y * 0.52));
-                let p2 = point(x0 + px(span_x * 0.64), y0 - px(span_y * 0.52));
-                pb.cubic_bezier_to(
-                    p1,
-                    point(x0 + px(span_x * 0.16), y0),
-                    point(x0 + px(span_x * 0.22), y0 - px(span_y * 0.52)),
-                );
-                pb.line_to(p2);
-                pb.cubic_bezier_to(
-                    point(x1, y1),
-                    point(x0 + px(span_x * 0.78), y0 - px(span_y * 0.52)),
-                    point(x0 + px(span_x * 0.84), y1),
-                );
-            }
-            // Fast exponential whip-in
-            _ => pb.cubic_bezier_to(
-                point(x1, y1),
-                point(x0 + px(span_x * 0.76), y0 - px(span_y * 0.05)),
-                point(x0 + px(span_x * 0.86), y0 - px(span_y * 0.82)),
-            ),
-        }
-        if let Ok(path) = pb.build() {
             window.paint_path(path, color);
         }
     })

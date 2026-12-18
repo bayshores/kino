@@ -23,7 +23,7 @@ use crate::decision::render_decision_with_focus;
 use crate::new_video::render_new_video_with_motion;
 use crate::reference::render_reference;
 use crate::state::{
-    AppState, LayerKind, NewVideoPopover, ReactionKind, StageMode, TogglePlay, UndoTurn,
+    AppState, NewVideoPopover, ReactionKind, RenderDoneCard, StageMode, TogglePlay, UndoTurn,
     format_short_time, format_timecode,
 };
 use crate::storyboard::render_storyboard_with_draft;
@@ -76,11 +76,20 @@ pub enum StageEvent {
     SelectResolution(String),
     SelectFps(u32),
     SelectNewVideoAgent(String),
+    /// Show this agent app's models beside the agent menu (`None` hides them).
+    ShowAgentModels(Option<String>),
+    /// Start this agent app with this model (`None`: the app's default).
+    SelectAgentModel {
+        app: String,
+        model: Option<String>,
+    },
     OpenMcpSettings,
     DismissUnlockBanner,
     PickDecisionOption(usize),
     WatchDecisionOption(usize),
-    ApproveDecision { with_note: bool },
+    ApproveDecision {
+        with_note: bool,
+    },
     AlwaysAllowDecision,
     NeverAllowDecision,
     RejectDecision,
@@ -95,6 +104,19 @@ pub enum StageEvent {
     SelectStoryboardShot(usize),
     AddStoryboardShotNote(usize),
     FocusStoryboardNote,
+    /// The scene chip: show the next scene, wrapping around (`}`).
+    NextScene,
+    /// "Open when done" on the running render.
+    ToggleOpenWhenDone,
+    /// The done card: open the finished file.
+    OpenDoneRender,
+    /// The done card: show the finished file in Finder.
+    RevealDoneRender,
+    /// The done card: put it away.
+    DismissRenderDone,
+    /// While a frame note is written, a click on the picture pins it there (0..1 of the
+    /// picture's width and height).
+    PinSpot(f32, f32),
 }
 
 /// Optional callback invoked when the user clicks a control in the Morphing Stage.
@@ -113,12 +135,16 @@ pub struct StageOptions {
     pub show_safe_area: bool,
     pub show_grid: bool,
     pub show_bounds: bool,
+    /// A frame note is being written: a click on the picture pins it to that spot.
+    pub pin_armed: bool,
     pub shot_note_draft: Option<String>,
     pub shot_note_focused: bool,
     pub decision_note_focused: bool,
     pub redo_popover_t: f32,
     pub new_video_popover_t: f32,
     pub ambient_surface: Option<AnyElement>,
+    /// Told the size the picture is laid out at, so the frame is drawn that sharp.
+    pub frame_size: Rc<Cell<(f32, f32)>>,
     pub on_event: Option<StageEventHandler>,
 }
 
@@ -141,6 +167,23 @@ pub fn compute_video_frame_size(
         let height_limited_w = (safe_h * aspect).min(safe_w);
         (height_limited_w.floor().max(120.0), safe_h.floor())
     }
+}
+
+/// Where the picture sits inside a `frame_w` x `frame_h` frame (it is fitted whole, centered):
+/// left, top, width, height.
+pub fn picture_rect(
+    frame_w: f32,
+    frame_h: f32,
+    project_w: u32,
+    project_h: u32,
+) -> (f32, f32, f32, f32) {
+    let aspect = (project_w.max(1) as f32) / (project_h.max(1) as f32);
+    let (w, h) = if frame_w / frame_h.max(1.0) > aspect {
+        (frame_h * aspect, frame_h)
+    } else {
+        (frame_w, frame_w / aspect)
+    };
+    ((frame_w - w) / 2.0, (frame_h - h) / 2.0, w, h)
 }
 
 /// Primary Morphing Stage entry point used by `shell.rs` and headless snapshot harnesses.
@@ -640,6 +683,7 @@ fn render_video_canvas(
     video_image: Option<Arc<RenderImage>>,
     options: &StageOptions,
 ) -> Div {
+    options.frame_size.set((frame_w, frame_h));
     let mut frame = div()
         .w(px(frame_w))
         .h(px(frame_h))
@@ -665,7 +709,7 @@ fn render_video_canvas(
             .rise(0.0),
         );
     }
-    let stand_in = render_synthetic_preview(state, fonts, frame_w, frame_h, radius);
+    let stand_in = render_waiting_field(radius);
     frame = frame.child(crate::motion::presence(
         "stage-stand-in",
         !has_image,
@@ -703,88 +747,111 @@ fn render_video_canvas(
             state, theme, fonts, frame_w, frame_h,
         ));
     }
-    let dock = state
-        .voice
-        .active_render
-        .as_ref()
-        .map(|render| (render.format_label.clone(), render.progress_pct));
+    if options.pin_armed || state.pointed_spot.is_some() {
+        frame = frame.child(render_pin_spot_overlay(
+            state, theme, frame_w, frame_h, options,
+        ));
+    }
+    let dock = state.voice.active_render.as_ref().map(|render| {
+        (
+            render.format_label.clone(),
+            render.progress_pct,
+            state.render_open_when_done,
+        )
+    });
     let (dock_theme, dock_fonts) = (*theme, fonts.clone());
     let dock_cb = options.on_event.clone();
     frame = frame.child(crate::motion::presence_keep(
         "stage-render-dock",
         dock,
-        move |(label, pct), t| {
-            render_stage_render_dock(&label, pct, &dock_theme, &dock_fonts, dock_cb.as_ref())
+        move |(label, pct, open_when_done), t| {
+            render_stage_render_dock(
+                &label,
+                pct,
+                open_when_done,
+                &dock_theme,
+                &dock_fonts,
+                dock_cb.as_ref(),
+            )
+            .when(t < 1.0, |el| el.opacity(t))
+        },
+    ));
+    // The finished render's card takes the dock's place once the dock is gone.
+    let done = state
+        .render_done
+        .clone()
+        .filter(|_| state.voice.active_render.is_none());
+    let (done_theme, done_fonts) = (*theme, fonts.clone());
+    let done_cb = options.on_event.clone();
+    frame = frame.child(crate::motion::presence_keep(
+        "stage-render-done",
+        done,
+        move |card, t| {
+            render_stage_render_done(&card, &done_theme, &done_fonts, done_cb.as_ref())
                 .when(t < 1.0, |el| el.opacity(t))
         },
     ));
+    if state.scenes.len() > 1 {
+        let below_dock = state.voice.active_render.is_some() || state.render_done.is_some();
+        frame = frame.child(render_scene_chip(
+            state,
+            below_dock,
+            options.on_event.clone(),
+        ));
+    }
 
     frame
 }
 
-/// Quiet stand-in shown until the first real preview frame arrives: the name of what plays at
-/// the playhead, set large on a dark field, with the project name under it.
-fn render_synthetic_preview(
+/// The scene on the stage, top right ("2/3 Intro"). Its words cross-fade when the scene
+/// changes; a click shows the next scene.
+fn render_scene_chip(
     state: &AppState,
-    fonts: &BundledFonts,
-    frame_w: f32,
-    frame_h: f32,
-    radius: f32,
-) -> Div {
-    let headline = state
-        .layers
-        .iter()
-        .find(|layer| {
-            !layer.muted
-                && layer.kind == LayerKind::Text
-                && state.playhead_secs >= layer.start_secs
-                && state.playhead_secs <= layer.end_secs
-        })
-        .map(|layer| layer.name.clone())
-        .unwrap_or_else(|| state.project.title.clone());
-    let show_project = headline != state.project.title;
-
-    let title_size = (frame_w * 0.056).clamp(22.0, 54.0);
-    let pad = (frame_w * 0.066).clamp(18.0, 64.0);
-
-    let mut text = div()
-        .max_w(px((frame_w * 0.7).max(200.0)))
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(
-            div()
-                .font_family(fonts.display.clone())
-                .text_size(px(title_size))
-                .line_height(px(title_size * 1.08))
-                .font_weight(FontWeight::EXTRA_BOLD)
-                .text_color(hexa(0xffffffee))
-                .child(headline),
-        );
-    if show_project {
-        text = text.child(
-            div()
-                .text_size(px(Geometry::TEXT_BODY))
-                .text_color(hex(0x8c9bb4))
-                .child(state.project.title.clone()),
-        );
-    }
-
+    below_dock: bool,
+    on_event: Option<StageEventHandler>,
+) -> impl IntoElement {
+    let count = state.scenes.len();
+    let index = state.active_scene_index.min(count.saturating_sub(1));
+    let name = state
+        .scenes
+        .get(index)
+        .map(|scene| scene.name.as_str())
+        .unwrap_or_default();
+    let label = format!("{}/{count} {name}", index + 1);
     div()
-        .size_full()
-        .rounded(px(radius))
-        .bg(linear_gradient(
-            160.0,
-            linear_color_stop(hex(0x121724), 0.0),
-            linear_color_stop(hex(0x07090e), 1.0),
-        ))
-        .px(px(pad))
-        .pb(px((frame_h * 0.12).max(0.0)))
+        .id("stage-scene-chip")
+        .absolute()
+        .right(px(14.0))
+        .top(px(if below_dock { 62.0 } else { 14.0 }))
+        .max_w(px(220.0))
+        .h(px(26.0))
+        .px(px(9.0))
+        .rounded(px(6.0))
+        .bg(hexa(0x00000099))
         .flex()
-        .flex_col()
-        .justify_center()
+        .items_center()
+        .cursor_pointer()
         .overflow_hidden()
-        .child(text)
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(hexa(0xf3f5f9d9))
+        .child(crate::motion::text_swap("stage-scene-words", label))
+        .on_click(move |_, _, _| {
+            if let Some(handler) = &on_event {
+                handler(StageEvent::NextScene);
+            }
+        })
+}
+
+/// The dark field shown until the first frame of the video is drawn.
+fn render_waiting_field(radius: f32) -> Div {
+    div().size_full().rounded(px(radius)).bg(linear_gradient(
+        160.0,
+        linear_color_stop(hex(0x121724), 0.0),
+        linear_color_stop(hex(0x07090e), 1.0),
+    ))
 }
 
 fn render_grid_overlay() -> Div {
@@ -858,6 +925,9 @@ fn render_safe_area_overlay(frame_w: f32, frame_h: f32) -> Div {
         )
 }
 
+/// Most layer boxes the bounds view draws at once.
+const MAX_BOUNDS_BOXES: usize = 12;
+
 fn render_bounds_overlay(
     state: &AppState,
     theme: &KinoTheme,
@@ -865,62 +935,59 @@ fn render_bounds_overlay(
     frame_w: f32,
     frame_h: f32,
 ) -> Div {
-    let active_layers: Vec<_> = state
+    // Each layer on screen at the playhead, drawn where it sits; what the agent changed (or the
+    // person picked) is lit and named, the rest is a quiet outline. Grouped children and sound
+    // have no box of their own and are left out.
+    let mut on_screen: Vec<(&crate::state::TimelineLayer, [f32; 4])> = state
         .layers
         .iter()
         .filter(|l| {
             !l.muted && state.playhead_secs >= l.start_secs && state.playhead_secs <= l.end_secs
         })
+        .filter_map(|l| l.frame_box.map(|b| (l, b)))
         .collect();
-
-    if active_layers.is_empty() {
-        let pad_x = frame_w * 0.16;
-        let pad_y = frame_h * 0.22;
-        return div()
-            .absolute()
-            .left(px(pad_x))
-            .right(px(pad_x))
-            .top(px(pad_y))
-            .bottom(px(pad_y))
-            .border_1()
-            .border_color(theme.accent);
-    }
+    on_screen.sort_by_key(|(l, _)| !(l.changed || l.selected));
+    on_screen.truncate(MAX_BOUNDS_BOXES);
 
     let mut container = div().absolute().inset_0();
-    for (idx, layer) in active_layers.into_iter().take(4).enumerate() {
-        let inset_x = frame_w * (0.08 + idx as f32 * 0.06);
-        let inset_y = frame_h * (0.10 + idx as f32 * 0.08);
-        let is_selected = layer.selected;
-        let border_col = if is_selected {
+    for (layer, [bx, by, bw, bh]) in on_screen {
+        let lit = layer.changed || layer.selected;
+        let border_col = if lit {
             theme.accent
         } else {
-            theme.accent.opacity(0.60)
+            theme.fg2.opacity(0.5)
         };
+        let left = (bx * frame_w).clamp(-frame_w, frame_w * 2.0);
+        let top = (by * frame_h).clamp(-frame_h, frame_h * 2.0);
+        let boxed = div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px((bw * frame_w).max(1.0)))
+            .h(px((bh * frame_h).max(1.0)))
+            .border_1()
+            .border_color(border_col);
+        if !lit {
+            container = container.child(boxed);
+            continue;
+        }
         container = container.child(
-            div()
-                .absolute()
-                .left(px(inset_x))
-                .right(px(inset_x))
-                .top(px(inset_y))
-                .bottom(px(inset_y))
-                .border_1()
-                .border_color(border_col)
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(-16.0))
-                        .px(px(6.0))
-                        .py(px(1.5))
-                        .rounded(px(999.0))
-                        .bg(theme.sapphire_top)
-                        .border_1()
-                        .border_color(theme.sapphire_rim)
-                        .text_color(theme.sapphire_ink)
-                        .font_family(fonts.display.clone())
-                        .text_size(px(9.5))
-                        .child(layer.name.clone()),
-                ),
+            boxed.child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(-16.0))
+                    .px(px(6.0))
+                    .py(px(1.5))
+                    .rounded(px(999.0))
+                    .bg(theme.sapphire_top)
+                    .border_1()
+                    .border_color(theme.sapphire_rim)
+                    .text_color(theme.sapphire_ink)
+                    .font_family(fonts.display.clone())
+                    .text_size(px(9.5))
+                    .child(layer.name.clone()),
+            ),
         );
     }
     container
@@ -943,8 +1010,14 @@ fn render_pinned_notes_overlay(
             shown_count += 1;
             (shown_count - 1, note.text.clone())
         });
-        let left_px = (note.x_norm.clamp(0.05, 0.92) * frame_w).round();
-        let top_px = (note.y_norm.clamp(0.08, 0.90) * frame_h).round();
+        // The note's spot is in the picture, which may sit letterboxed inside the frame. A
+        // chip on the right half ends at its spot so it stays inside the picture.
+        let (pic_x, pic_y, pic_w, pic_h) =
+            picture_rect(frame_w, frame_h, state.project.width, state.project.height);
+        let spot_x = pic_x + note.x_norm.clamp(0.0, 1.0) * pic_w;
+        let top_px = (pic_y + note.y_norm.clamp(0.04, 0.92) * pic_h).round();
+        let on_right = note.x_norm > 0.55;
+        let max_chip_w = (pic_w * 0.45).max(120.0);
         let (theme, ui_sans) = (*theme, fonts.ui_sans.clone());
         container = container.child(crate::motion::presence_keep(
             ("stage-pin-in", note_idx),
@@ -954,13 +1027,13 @@ fn render_pinned_notes_overlay(
                 div()
                     .id(("stage-pin", idx))
                     .absolute()
-                    .left(px(left_px))
+                    .when(on_right, |el| el.right(px((frame_w - spot_x).round())))
+                    .when(!on_right, |el| el.left(px(spot_x.round())))
                     .top(px(top_px))
                     .when(t < 1.0, |el| el.opacity(t))
                     .px(px(8.0))
                     .py(px(3.0))
                     .rounded(px(999.0))
-                    .relative()
                     .shadow(optical_drop_shadows(
                         OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
                         false,
@@ -975,22 +1048,106 @@ fn render_pinned_notes_overlay(
                         999.0,
                         theme,
                     ))
-                    .child(format!("{} {}", idx + 1, text))
+                    .max_w(px(max_chip_w))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(format!("{} {}", idx + 1, text)),
+                    )
             },
         ));
     }
     container
 }
 
+/// While a frame note is written, the picture takes a click to pin the note to a spot, and
+/// the chosen spot shows as a ring that eases in and out.
+fn render_pin_spot_overlay(
+    state: &AppState,
+    theme: &KinoTheme,
+    frame_w: f32,
+    frame_h: f32,
+    options: &StageOptions,
+) -> impl IntoElement {
+    let last_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+    let paint_bounds = Rc::clone(&last_bounds);
+    let click_cb = options.on_event.clone();
+    let (project_w, project_h) = (state.project.width, state.project.height);
+    let (pic_x, pic_y, pic_w, pic_h) = picture_rect(frame_w, frame_h, project_w, project_h);
+    let ring_at = state.pointed_spot.map(|(x, y)| {
+        (
+            (pic_x + x.clamp(0.0, 1.0) * pic_w).round(),
+            (pic_y + y.clamp(0.0, 1.0) * pic_h).round(),
+        )
+    });
+    let ring_color = theme.sapphire_ink;
+    let catcher = div()
+        .id("stage-pin-catcher")
+        .absolute()
+        .inset_0()
+        .cursor_crosshair()
+        .aria_label(if state.pointed_spot.is_some() {
+            "Pinned spot. Click again to remove it, or elsewhere to move it".to_string()
+        } else {
+            "Click the picture to pin the note".to_string()
+        })
+        .on_mouse_down(MouseButton::Left, move |event, _window, cx| {
+            let Some(bounds) = last_bounds.get() else {
+                return;
+            };
+            let (fw, fh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let (px0, py0, pw, ph) = picture_rect(fw, fh, project_w, project_h);
+            let x = (f32::from(event.position.x - bounds.origin.x) - px0) / pw.max(1.0);
+            let y = (f32::from(event.position.y - bounds.origin.y) - py0) / ph.max(1.0);
+            // A click on the bars beside the picture pins nothing.
+            if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+                return;
+            }
+            if let Some(cb) = &click_cb {
+                cb(StageEvent::PinSpot(x, y));
+            }
+            cx.stop_propagation();
+        })
+        .child(
+            canvas(
+                move |bounds, _window, _cx| paint_bounds.set(Some(bounds)),
+                |_, (), _, _| {},
+            )
+            .size_full(),
+        );
+    catcher.child(crate::motion::presence_keep(
+        "stage-pin-spot",
+        ring_at,
+        move |(left, top), t| {
+            let d = 18.0;
+            div()
+                .absolute()
+                .left(px(left - d / 2.0))
+                .top(px(top - d / 2.0))
+                .size(px(d))
+                .rounded(px(999.0))
+                .border_2()
+                .border_color(ring_color)
+                .bg(ring_color.opacity(0.25))
+                .when(t < 1.0, |el| el.opacity(t))
+        },
+    ))
+}
+
 fn render_stage_render_dock(
     label: &str,
     pct: u8,
+    open_when_done: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
 ) -> Div {
     let cancel_cb = on_event.cloned();
     let open_cb = on_event.cloned();
+    let toggle_cb = on_event.cloned();
     let pct_clamped = pct.min(100);
     liquid_glass_sheet(theme, 16.0)
         .absolute()
@@ -1050,6 +1207,26 @@ fn render_stage_render_dock(
                 ),
         )
         .child(
+            compact_button(
+                "stage-render-dock-open-when-done",
+                "Open when done",
+                open_when_done,
+                theme,
+            )
+            .role(gpui::Role::Switch)
+            .aria_label("Open when done")
+            .aria_toggled(if open_when_done {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .on_click(move |_ev, _window, _cx| {
+                if let Some(h) = &toggle_cb {
+                    h(StageEvent::ToggleOpenWhenDone);
+                }
+            }),
+        )
+        .child(
             compact_button("stage-render-dock-cancel", "Cancel", false, theme).on_click(
                 move |_ev, _window, _cx| {
                     if let Some(h) = &cancel_cb {
@@ -1057,6 +1234,106 @@ fn render_stage_render_dock(
                     }
                 },
             ),
+        )
+}
+
+/// The card a finished render leaves at the top right: the file's name, its length and size as
+/// chips, Open, Show in Finder and a close mark.
+fn render_stage_render_done(
+    card: &RenderDoneCard,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: Option<&StageEventHandler>,
+) -> gpui::Stateful<Div> {
+    let open_cb = on_event.cloned();
+    let reveal_cb = on_event.cloned();
+    let dismiss_cb = on_event.cloned();
+    let fact = |words: &str| {
+        div()
+            .px(px(7.0))
+            .py(px(2.0))
+            .rounded(px(999.0))
+            .bg(theme.bg2)
+            .text_size(px(11.0))
+            .text_color(theme.fg1)
+            .whitespace_nowrap()
+            .child(words.to_string())
+    };
+    let mut facts = div().flex().flex_row().gap(px(6.0));
+    for words in [&card.length_label, &card.size_label] {
+        if !words.is_empty() {
+            facts = facts.child(fact(words));
+        }
+    }
+    let spoken = [card.file_name(), &card.length_label, &card.size_label]
+        .iter()
+        .filter(|w| !w.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    liquid_glass_sheet(theme, 16.0)
+        .id("stage-render-done")
+        .role(gpui::Role::Status)
+        .aria_label(format!("Render done: {spoken}"))
+        .absolute()
+        .right(px(14.0))
+        .top(px(14.0))
+        .px(px(12.0))
+        .py(px(10.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .max_w(px(220.0))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.fg0)
+                        .child(card.file_name().to_string()),
+                )
+                .child(facts),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(8.0))
+                .child(
+                    compact_button("stage-render-done-open", "Open", true, theme)
+                        .aria_label(format!("Open {}", card.file_name()))
+                        .on_click(move |_ev, _window, _cx| {
+                            if let Some(h) = &open_cb {
+                                h(StageEvent::OpenDoneRender);
+                            }
+                        }),
+                )
+                .child(
+                    compact_button("stage-render-done-reveal", "Show in Finder", false, theme)
+                        .on_click(move |_ev, _window, _cx| {
+                            if let Some(h) = &reveal_cb {
+                                h(StageEvent::RevealDoneRender);
+                            }
+                        }),
+                )
+                .child(
+                    compact_button("stage-render-done-dismiss", "Close", false, theme).on_click(
+                        move |_ev, _window, _cx| {
+                            if let Some(h) = &dismiss_cb {
+                                h(StageEvent::DismissRenderDone);
+                            }
+                        },
+                    ),
+                ),
         )
 }
 
@@ -1075,9 +1352,16 @@ fn render_stage_scrub_bar(
         .take(24)
         .map(|t| (*t / dur).clamp(0.0, 1.0) as f32)
         .collect();
+    // Marks are in scene time: only the shown scene's marks (or ones with no scene) are ticked.
+    let shown_scene = state
+        .scenes
+        .get(state.active_scene_index)
+        .map(|s| s.id.as_str());
     let reaction_marks: Vec<(f32, bool)> = state
         .reactions
         .iter()
+        .filter(|m| m.scene_id.is_empty() || Some(m.scene_id.as_str()) == shown_scene)
+        .rev()
         .take(24)
         .map(|m| {
             (
@@ -1634,7 +1918,6 @@ fn render_redo_popover(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TrailingKind {
     CancelRender,
-    Resume,
     ConfirmUndo,
     Undo,
 }
@@ -1642,8 +1925,6 @@ enum TrailingKind {
 fn trailing_kind(state: &AppState) -> TrailingKind {
     if state.voice.active_render.is_some() {
         TrailingKind::CancelRender
-    } else if state.held {
-        TrailingKind::Resume
     } else if state.voice.inline_confirm_prompt.is_some() {
         TrailingKind::ConfirmUndo
     } else {
@@ -1657,10 +1938,6 @@ fn trailing_ghost(kind: TrailingKind, theme: &KinoTheme) -> AnyElement {
     match kind {
         TrailingKind::CancelRender => {
             compact_button("voice-ghost", "Cancel", false, theme).into_any_element()
-        }
-        TrailingKind::Resume => {
-            crystal_button("voice-ghost", "Resume agent", CrystalTone::Amber, h, theme)
-                .into_any_element()
         }
         TrailingKind::ConfirmUndo => div()
             .flex()
@@ -1683,7 +1960,8 @@ fn trailing_ghost(kind: TrailingKind, theme: &KinoTheme) -> AnyElement {
 }
 
 /// Builds the inline right-edge button(s) inside `voice_banner` (`Cancel` during render,
-/// `Resume` during pause, `Undo` / `Cancel` during inline confirm, or quiet `Undo`).
+/// `Undo` / `Cancel` during inline confirm, or quiet `Undo`). Resume lives in the top bar
+/// so pausing never duplicates the button or hides Undo.
 pub fn build_voice_trailing(
     state: &AppState,
     theme: &KinoTheme,
@@ -1698,23 +1976,6 @@ pub fn build_voice_trailing(
                 }
             },
         );
-        return Some(btn.into_any_element());
-    }
-
-    if state.held {
-        let cb = on_event.cloned();
-        let btn = crystal_button(
-            "voice-release-hold",
-            "Resume agent",
-            CrystalTone::Amber,
-            Geometry::BTN_COMPACT_H,
-            theme,
-        )
-        .on_click(move |_ev, _window, _cx| {
-            if let Some(handler) = &cb {
-                handler(StageEvent::ReleaseHold);
-            }
-        });
         return Some(btn.into_any_element());
     }
 

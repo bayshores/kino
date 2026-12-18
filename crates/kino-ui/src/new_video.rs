@@ -19,24 +19,26 @@ use kino_schema::strip_banned_cta_glyphs;
 use serde::Deserialize;
 
 use crate::components::{
-    CrystalTone, OpticalMaterial, agent_signal_mark, aspect_icon_mark, chevron_down_mark,
-    chevron_up_mark, optical_surface_backdrop, start_diamond_mark_turned,
+    CrystalTone, OpticalMaterial, agent_app_mark, aspect_icon_mark, chevron_down_mark,
+    chevron_up_mark, optical_surface_backdrop,
 };
 use crate::input::render_editable_multiline;
-use crate::motion::{MotionSpec, entrance, mix, presence, text_swap, tween, tween_on, wipe};
+use crate::motion::{
+    MotionSpec, Spark, entrance, mix, presence, spark_canvas, text_swap, tween, tween_on, wipe,
+};
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
     AppState, NewVideoPopover, StageBackgroundMode, StageMotionMode, stage_theme_by_id,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
 
-/// Five curated starter chips for Unified Home.
+/// Five curated starter chips for Unified Home, named like the tools in the tool browser.
 pub const NEW_VIDEO_STARTERS: [&str; 5] = [
     "3D scene",
     "Hand-drawn",
     "Screen recording",
-    "Subject cut-out",
-    "Vector motion",
+    "Cut-out",
+    "Vector animation",
 ];
 
 /// The prompt after a starter chip is clicked. A starter fills an empty prompt or swaps another
@@ -64,8 +66,8 @@ pub fn starter_prompt_text(label: &str) -> &'static str {
         "Screen recording" => {
             "Clean product walkthrough from a screen recording with tight zooms and callouts"
         }
-        "Subject cut-out" => "Cut out the foreground subject and layer bold kinetic type behind it",
-        "Vector motion" | "Animated vector" => {
+        "Cut-out" => "Cut out the foreground subject and layer bold kinetic type behind it",
+        "Vector animation" => {
             "Crisp animated vector sequence with spring-driven motion and clean timing"
         }
         _ => "Crisp motion design sequence with intentional pacing and clear typography",
@@ -75,11 +77,11 @@ pub fn starter_prompt_text(label: &str) -> &'static str {
 const MAX_CACHED_STAGE_THEMES: usize = 24;
 /// Height of every chip inside the prompt card.
 const DOCK_CTRL_H: f32 = 32.0;
-/// Prompt card and Start button sizes at full width.
-const CARD_MAX_W: f32 = 668.0;
+/// Prompt card size at full width.
+const CARD_MAX_W: f32 = 760.0;
 const CARD_H: f32 = 126.0;
-const START_W: f32 = 146.0;
-const COMPOSER_GAP: f32 = 14.0;
+/// The Start button's width in the card's control row: the word alone, no icon.
+const START_W: f32 = 62.0;
 
 /// Adaptive ink & pill palette for Home floating surfaces:
 /// Over dark Blender stage footage (`over_stage = true`), surfaces stay smoked translucent
@@ -487,24 +489,14 @@ pub fn render_new_video_with_motion(
     let vault_h = if small_h { 48.0 } else { 60.0 };
     let vault_bottom = if small_h { 16.0 } else { 34.0 };
 
-    // Prompt card and Start button sit side by side when there is room, stacked otherwise.
-    let side_by_side = avail_w >= 600.0;
-    let card_w = if side_by_side {
-        (avail_w - START_W - COMPOSER_GAP).min(CARD_MAX_W)
-    } else {
-        avail_w.min(CARD_MAX_W)
-    };
+    let card_w = avail_w.min(CARD_MAX_W);
     let card_h = CARD_H
         + if state.new_video_attachments.is_empty() {
             0.0
         } else {
             36.0
         };
-    let composer_h = if side_by_side {
-        card_h
-    } else {
-        card_h + 12.0 + 54.0
-    };
+    let composer_h = card_h;
     let chips_h = if avail_w < 660.0 { 76.0 } else { 34.0 };
     let chips_gap = if small_h { 16.0 } else { 30.0 };
 
@@ -618,34 +610,13 @@ pub fn render_new_video_with_motion(
         on_focus_prompt,
         on_event,
     );
-    let composer = if side_by_side {
-        // The Start button keeps the card's height while it eases.
-        let start = start_video_button(
-            state, START_W, card_h, false, palette, theme, fonts, on_event,
-        );
-        div()
-            .flex()
-            .flex_row()
-            .gap(px(COMPOSER_GAP))
-            .child(card)
-            .child(tween("nv-submit-h", card_h, move |h| start.h(px(h))))
-    } else {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(card)
-            .child(start_video_button(
-                state, card_w, 54.0, true, palette, theme, fonts, on_event,
-            ))
-    };
-    group = group.child(composer);
+    group = group.child(card);
 
     if show_chips {
         group = group.child(
             render_starters_rail(state, palette, theme, fonts, on_event)
                 .mt(px(chips_gap))
-                .max_w(px(avail_w.min(CARD_MAX_W + COMPOSER_GAP + START_W + 80.0))),
+                .max_w(px(avail_w.min(CARD_MAX_W + 80.0))),
         );
     }
     root = root.child(group);
@@ -723,13 +694,7 @@ pub fn render_new_video_with_motion(
 
     // Format, frame rate and agent pickers drop from the prompt card's control row, under the
     // control that opened them. On a window too short for that they open above the card.
-    let row_w = card_w
-        + if side_by_side {
-            COMPOSER_GAP + START_W
-        } else {
-            0.0
-        };
-    let card_left = ((width - row_w) * 0.5).max(pad_x);
+    let card_left = ((width - card_w) * 0.5).max(pad_x);
     let menu_top = composer_top + card_h + 8.0;
     let place = if menu_top + 190.0 <= height {
         PopoverPlace::Below(menu_top)
@@ -1382,6 +1347,8 @@ fn agent_pill(
         state.settings.selected_agent_app.clone()
     };
     let (quiet_fg, lit_fg) = (palette.ink_muted, theme.sapphire_ink.opacity(0.85));
+    // The chosen model, muted after the app's name; nothing when the app uses its default.
+    let model = chosen_model(state, &state.settings.selected_agent_app).map(|(_, name)| name);
     card_chip(
         "nv-agent-pill",
         active,
@@ -1389,10 +1356,12 @@ fn agent_pill(
         palette,
         theme,
         move |t| {
-            vec![
-                text_swap("nv-agent-words", agent_name).into_any_element(),
-                chevron_down_mark(mix(quiet_fg, lit_fg, t)).into_any_element(),
-            ]
+            let mut words = vec![text_swap("nv-agent-words", agent_name).into_any_element()];
+            if let Some(name) = model {
+                words.push(div().text_color(quiet_fg).child(name).into_any_element());
+            }
+            words.push(chevron_down_mark(mix(quiet_fg, lit_fg, t)).into_any_element());
+            words
         },
     )
     .on_click(move |_, _, _| {
@@ -1400,6 +1369,106 @@ fn agent_pill(
             h(StageEvent::ToggleNewVideoPopover(NewVideoPopover::Agent));
         }
     })
+}
+
+/// The settings key of an agent menu app (Auto starts Claude Code).
+pub(crate) fn agent_kind_key(app: &str) -> &'static str {
+    match app.to_ascii_lowercase().as_str() {
+        "codex" => "codex",
+        "antigravity" => "agy",
+        _ => "claude-code",
+    }
+}
+
+/// The model chosen for `app` as (id, name), while the app still lists it; `None` is Default.
+fn chosen_model(state: &AppState, app: &str) -> Option<(String, String)> {
+    let kind = agent_kind_key(app);
+    let saved = state.settings.agent_models.get(kind)?;
+    state
+        .agent_model_lists
+        .get(kind)?
+        .iter()
+        .find(|(id, _)| id == saved)
+        .cloned()
+}
+
+/// The models beside the agent menu for `app`: Default first, then the app's own list by its
+/// own names. Each is a button the keyboard reaches; the list scrolls past the menu's height.
+fn agent_model_column(
+    state: &AppState,
+    app: &str,
+    palette: DockPalette,
+    theme: &KinoTheme,
+    on_event: Option<&StageEventHandler>,
+) -> Stateful<Div> {
+    let kind = agent_kind_key(app);
+    let chosen = chosen_model(state, app).map(|(id, _)| id);
+    let listed = state
+        .agent_model_lists
+        .get(kind)
+        .cloned()
+        .unwrap_or_default();
+    let choices = std::iter::once((None, "Default".to_string()))
+        .chain(listed.into_iter().map(|(id, name)| (Some(id), name)));
+    let ring = theme.sapphire_ink.opacity(0.14);
+    let mut column = div()
+        .id("nv-ag-models")
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .w(px(196.0))
+        .max_h(px(184.0))
+        .overflow_y_scroll()
+        .mr(px(6.0))
+        .pr(px(6.0))
+        .border_r_1()
+        .border_color(palette.pill_border);
+    for (index, (model, name)) in choices.enumerate() {
+        let active = model == chosen;
+        let cb = on_event.cloned();
+        let app = app.to_string();
+        let mut item = div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "nv-agm-{index}"
+            ))))
+            .relative()
+            .flex_shrink_0()
+            .h(px(30.0))
+            .px(px(11.0))
+            .rounded(px(10.0))
+            .text_color(if active {
+                theme.sapphire_ink
+            } else {
+                palette.ink
+            })
+            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+            .font_weight(if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .tab_index(0)
+            .focus_visible(move |s| s.bg(ring))
+            .child(crate::components::control_wash(10.0, false, theme))
+            .on_click(move |_, _, _| {
+                if let Some(h) = &cb {
+                    h(StageEvent::SelectAgentModel {
+                        app: app.clone(),
+                        model: model.clone(),
+                    });
+                }
+            });
+        item = picked_option(item, active, false, palette, theme);
+        column = column.child(
+            item.child(option_words(active, 0.0, palette, theme, move |_| {
+                vec![div().truncate().child(name).into_any_element()]
+            })),
+        );
+    }
+    column
 }
 
 /// The prompt card: the text box on top, the footage, format, frame rate and agent chips below.
@@ -1427,6 +1496,10 @@ fn render_prompt_card(
         .flex()
         .flex_col()
         .gap(px(6.0))
+        // Notes where the prompt box is: a new video grows out of it (`shell.rs`).
+        .child(crate::motion::remember_place(
+            crate::shell::HOME_PROMPT_PLACE,
+        ))
         .child(render_prompt_input_box(
             state,
             placeholder,
@@ -1461,117 +1534,322 @@ fn render_prompt_card(
             .justify_between()
             .gap(px(8.0))
             .child(chips)
-            .child(agent_pill(state, popover_t, palette, theme, on_event)),
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(agent_pill(state, popover_t, palette, theme, on_event))
+                    .child(start_video_button(state, palette, theme, fonts, on_event)),
+            ),
     );
     tween("nv-card-h", card_h, move |h| card.h(px(h)))
 }
 
-/// The Start button beside the prompt card. It does nothing until there is a prompt or footage.
-#[allow(clippy::too_many_arguments)]
+/// The Start button at the end of the prompt card's control row: the word "Start" alone (no
+/// arrow or icon inside). It does nothing until there is a prompt or footage. When it can
+/// start, the filled look wipes in from the left, a band of light crosses it and a glow
+/// blooms around it; while the pointer is over it a light circles its edge and the glow
+/// breathes; a press sends a ring out from it. All of it rests when nothing happens.
 fn start_video_button(
     state: &AppState,
-    w: f32,
-    h: f32,
-    in_row: bool,
     palette: DockPalette,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
 ) -> Stateful<Div> {
     let cb = on_event.cloned();
-    let enabled =
-        !state.new_video_prompt.trim().is_empty() || !state.new_video_attachments.is_empty();
+    let enabled = start_ready(state);
     let matte = crate::theme::matte_look();
-    let radius = match (matte, in_row) {
-        (true, _) => 12.0,
-        (false, true) => 999.0,
-        (false, false) => 26.0,
-    };
+    let radius = if matte { 7.0 } else { 999.0 };
     let theme = *theme;
 
-    // One look of the button: `ready` is the filled block, the other the quiet one. The button
-    // travels between them with a wipe, and the diamond makes a quarter turn on the way.
-    let look = move |ready: bool, amount: f32| {
-        // Matte look: a flat block in the surface's ink color (light over the photo or a dark
-        // window, dark on a light window). Not ready yet: a faint block with quiet ink.
-        let on_ink = if palette.dark_surface {
-            hex(0x0c0c0d)
-        } else {
-            hex(0xffffff)
-        };
+    // One look of the button: `ready` is the filled one, the other the quiet one.
+    let look = move |ready: bool| {
         let ink = match (matte, ready) {
-            (true, true) => on_ink,
-            (true, false) => palette.ink_muted,
-            _ => hex(0xffffff),
+            (_, false) => palette.ink_muted,
+            (true, true) if palette.dark_surface => hex(0x0c0c0d),
+            (true, true) => hex(0xffffff),
+            (false, true) => hex(0xffffff),
         };
         let mut layer = div()
             .absolute()
             .inset_0()
             .rounded(px(radius))
             .flex()
+            .flex_row()
             .items_center()
             .justify_center()
             .text_color(ink);
-        layer = if matte && ready {
-            layer.bg(palette.ink)
-        } else if matte {
-            // Not ready: the prompt card's own solid surface, so the photo never shows through
-            // the label.
-            layer.child(optical_surface_backdrop(
-                OpticalMaterial::LiquidGlass {
-                    sheet: true,
-                    over_stage: palette.over_stage,
-                },
+        layer = match (ready, matte) {
+            (false, _) => layer
+                .bg(palette.pill_bg)
+                .border_1()
+                .border_color(palette.pill_border),
+            (true, true) => layer.bg(palette.ink),
+            (true, false) => layer.child(optical_surface_backdrop(
+                OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
                 radius,
                 &theme,
-            ))
-        } else {
-            layer
-                .child(optical_surface_backdrop(
-                    OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
-                    radius,
-                    &theme,
-                ))
-                .when(!ready, |layer| layer.opacity(0.62))
+            )),
         };
-        layer = if in_row {
-            layer
-                .flex_row()
-                .gap(px(10.0))
-                .child(start_diamond_mark_turned(14.0, ink, amount))
-        } else {
-            layer
-                .flex_col()
-                .gap(px(12.0))
-                .child(start_diamond_mark_turned(22.0, ink, amount))
-        };
-        layer.child("Start video")
+        if ready {
+            // The band of light crosses the fill under the word.
+            layer = layer.child(spark_canvas(
+                "nv-start-band",
+                enabled,
+                START_SHEEN_SECS,
+                move |bounds, spark, window| paint_start_band(bounds, spark, radius, window),
+            ));
+        }
+        // The word sits above the glass backdrop, so it goes in last.
+        layer.child(div().relative().child("Start"))
     };
 
     let mut btn = div()
         .id("nv-submit")
         .relative()
-        .w(px(w))
-        .h(px(h))
+        .flex_none()
+        .w(px(START_W))
+        .h(px(DOCK_CTRL_H))
         .rounded(px(radius))
-        .font_family(fonts.display.clone())
-        .text_size(px(15.0))
-        .font_weight(FontWeight::BOLD)
+        .font_family(fonts.ui_sans.clone())
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
         .whitespace_nowrap()
-        .child(wipe("nv-submit-arm", enabled, move |amount| {
-            (look(false, amount), look(true, amount))
+        // The glow goes first so the button's fill sits on top of it.
+        .child(spark_canvas(
+            "nv-start-glow",
+            enabled,
+            START_SHEEN_SECS,
+            move |bounds, spark, window| paint_start_glow(bounds, spark, radius, window),
+        ))
+        .child(wipe("nv-submit-arm", enabled, move |_| {
+            (look(false), look(true))
         }));
     if enabled {
         btn = btn
             .cursor_pointer()
             .child(crate::components::control_wash(radius, true, &theme));
     }
+    btn = btn.child(spark_canvas(
+        "nv-start-spark",
+        enabled,
+        START_SHEEN_SECS,
+        move |bounds, spark, window| paint_start_spark(bounds, spark, radius, window),
+    ));
     btn.on_click(move |_, _, _| {
         // Guard blank submissions at click time so an empty prompt never starts a project.
         if enabled && let Some(handler) = &cb {
             handler(StageEvent::SubmitNewVideo);
         }
     })
+}
+
+/// How long the band of light takes to cross Start once it can start.
+const START_SHEEN_SECS: f32 = 1.3;
+/// The band waits this long for the filled look to wipe in first.
+const START_SHEEN_DELAY: f32 = 0.25;
+/// Seconds for the light to go once around Start's edge while hovered.
+const START_ORBIT_SECS: f32 = 1.7;
+
+/// The two colors of Start's light: cyan into violet.
+fn start_light(t: f32, alpha: f32) -> Hsla {
+    let cyan = gpui::hsla(188.0 / 360.0, 0.92, 0.66, alpha);
+    let violet = gpui::hsla(262.0 / 360.0, 0.88, 0.72, alpha);
+    mix(cyan, violet, t.clamp(0.0, 1.0))
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The glow around Start: it blooms when Start can start, grows and breathes while hovered.
+fn paint_start_glow(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    spark: Spark,
+    radius: f32,
+    window: &mut gpui::Window,
+) {
+    let Some(age) = spark.age else { return };
+    let bloom = smooth(age / 0.5);
+    let breathe = if spark.still {
+        0.0
+    } else {
+        0.5 + 0.5 * (age * std::f32::consts::TAU / 1.8).sin()
+    };
+    let strength = bloom * (0.5 + 0.35 * spark.hover + 0.15 * spark.hover * breathe);
+    let shadows = [
+        gpui::BoxShadow {
+            color: start_light(0.0, 0.8 * strength),
+            offset: gpui::point(px(-2.0), px(0.0)),
+            blur_radius: px(12.0 + 6.0 * spark.hover),
+            spread_radius: px(spark.hover * 1.5),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: start_light(1.0, 0.8 * strength),
+            offset: gpui::point(px(3.0), px(2.0)),
+            blur_radius: px(16.0 + 8.0 * spark.hover),
+            spread_radius: px(spark.hover * 1.5),
+            inset: false,
+        },
+    ];
+    window.paint_drop_shadows(bounds, gpui::Corners::all(px(radius)), &shadows);
+}
+
+/// The band of light that crosses Start's fill once it can start: thin slices whose light
+/// falls off from the middle, so its edges stay clean on any fill.
+fn paint_start_band(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    spark: Spark,
+    radius: f32,
+    window: &mut gpui::Window,
+) {
+    let Some(age) = spark.age else { return };
+    if spark.still || age < START_SHEEN_DELAY || age >= START_SHEEN_SECS {
+        return;
+    }
+    let x0 = f32::from(bounds.origin.x);
+    let y0 = f32::from(bounds.origin.y);
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let radius = radius.min(h * 0.5);
+    let p = smooth((age - START_SHEEN_DELAY) / (START_SHEEN_SECS - START_SHEEN_DELAY));
+    let half = 22.0;
+    let mid = x0 - half + (w + 2.0 * half) * p;
+    let fade = (std::f32::consts::PI * p).sin();
+    let slice = 2.0;
+    let mut at = (mid - half).max(x0);
+    let end = (mid + half).min(x0 + w);
+    while at < end {
+        let next = (at + slice).min(end);
+        let d = ((at + next) * 0.5 - mid) / half;
+        let alpha = 0.85 * fade * (1.0 - d * d).max(0.0).powf(1.5);
+        // Inside a rounded corner the slice is shorter, so it follows the button's shape.
+        let from_edge = ((at + next) * 0.5 - x0).min(x0 + w - (at + next) * 0.5);
+        let inset = if from_edge < radius {
+            let dx = radius - from_edge;
+            radius - (radius * radius - dx * dx).max(0.0).sqrt()
+        } else {
+            0.0
+        };
+        window.paint_quad(gpui::fill(
+            gpui::Bounds::new(
+                gpui::point(px(at), px(y0 + inset)),
+                gpui::size(px(next - at), px(h - 2.0 * inset)),
+            ),
+            start_light(0.5 + 0.5 * d, alpha),
+        ));
+        at = next;
+    }
+}
+
+/// What travels around Start: the light circling its edge while hovered, and the ring a press
+/// sends out.
+fn paint_start_spark(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    spark: Spark,
+    radius: f32,
+    window: &mut gpui::Window,
+) {
+    let Some(age) = spark.age else { return };
+    let x0 = f32::from(bounds.origin.x);
+    let y0 = f32::from(bounds.origin.y);
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let radius = radius.min(h * 0.5);
+
+    // The light circling the edge, a head with a fading tail.
+    if !spark.still && spark.hover > 0.0 {
+        let lap = (age / START_ORBIT_SECS).fract();
+        let trail = 36;
+        for k in 0..trail {
+            let f = k as f32 / trail as f32;
+            let at = (lap - f * 0.22).rem_euclid(1.0);
+            let (x, y) = edge_point(x0 - 1.0, y0 - 1.0, w + 2.0, h + 2.0, radius + 1.0, at);
+            let size = 3.2 * (1.0 - 0.55 * f);
+            let alpha = spark.hover * (1.0 - f).powf(1.4) * 0.9;
+            window.paint_quad(
+                gpui::fill(
+                    gpui::Bounds::new(
+                        gpui::point(px(x - size * 0.5), px(y - size * 0.5)),
+                        gpui::size(px(size), px(size)),
+                    ),
+                    start_light(f, alpha),
+                )
+                .corner_radii(px(size * 0.5)),
+            );
+        }
+    }
+
+    // The ring a press sends out.
+    if spark.press > 0.0 {
+        let grow = if spark.still { 0.0 } else { 7.0 * spark.press };
+        let ring = bounds.dilate(px(grow));
+        window.paint_quad(
+            gpui::outline(
+                ring,
+                start_light(0.5, 0.75 * (1.0 - 0.6 * spark.press)),
+                gpui::BorderStyle::Solid,
+            )
+            .corner_radii(px(radius + grow))
+            .border_widths(px(1.5)),
+        );
+    }
+}
+
+/// The point `at` (0 to 1, clockwise from the top left straight) along the edge of a rounded
+/// box at `x`, `y`, `w` wide, `h` tall, with corners `r`.
+fn edge_point(x: f32, y: f32, w: f32, h: f32, r: f32, at: f32) -> (f32, f32) {
+    use std::f32::consts::FRAC_PI_2;
+    let r = r.min(w * 0.5).min(h * 0.5);
+    let top = w - 2.0 * r;
+    let side = h - 2.0 * r;
+    let arc = FRAC_PI_2 * r;
+    let total = 2.0 * top + 2.0 * side + 4.0 * arc;
+    let mut d = at.rem_euclid(1.0) * total;
+    let corner = |cx: f32, cy: f32, start: f32, d: f32| {
+        let angle = start + d / r.max(0.001);
+        (cx + r * angle.cos(), cy + r * angle.sin())
+    };
+    // Each stretch: its length and where a point a distance `d` into it lies.
+    if d < top {
+        return (x + r + d, y);
+    }
+    d -= top;
+    if d < arc {
+        return corner(x + w - r, y + r, -FRAC_PI_2, d);
+    }
+    d -= arc;
+    if d < side {
+        return (x + w, y + r + d);
+    }
+    d -= side;
+    if d < arc {
+        return corner(x + w - r, y + h - r, 0.0, d);
+    }
+    d -= arc;
+    if d < top {
+        return (x + w - r - d, y + h);
+    }
+    d -= top;
+    if d < arc {
+        return corner(x + r, y + h - r, FRAC_PI_2, d);
+    }
+    d -= arc;
+    if d < side {
+        return (x, y + h - r - d);
+    }
+    d -= side;
+    corner(x + r, y + r, std::f32::consts::PI, d.min(arc))
+}
+
+/// A new video can start once there is a prompt or footage.
+fn start_ready(state: &AppState) -> bool {
+    !state.new_video_prompt.trim().is_empty() || !state.new_video_attachments.is_empty()
 }
 
 fn attachments_row(
@@ -1956,6 +2234,7 @@ fn render_active_popover(
         }
         NewVideoPopover::Agent => {
             let apps = ["Auto", "Claude Code", "Codex", "Antigravity"];
+            let ring = theme.sapphire_ink.opacity(0.14);
             let mut list = div().flex().flex_col().gap(px(4.0)).w(px(244.0));
             for app in apps {
                 let active = state.settings.selected_agent_app.eq_ignore_ascii_case(app);
@@ -1991,15 +2270,37 @@ fn render_active_popover(
                             h(StageEvent::SelectNewVideoAgent(val.clone()));
                         }
                     });
+                // Pointing at an app, or Right on it from the keyboard, shows its models.
+                let models_for = (app != "Auto").then(|| app.to_string());
+                let (cb_hover, cb_key) = (on_event.cloned(), on_event.cloned());
+                let key_for = models_for.clone();
+                row = row
+                    .tab_index(0)
+                    .focus_visible(move |s| s.bg(ring))
+                    .on_hover(move |hovered, _, _| {
+                        if let (true, Some(h)) = (*hovered, &cb_hover) {
+                            h(StageEvent::ShowAgentModels(models_for.clone()));
+                        }
+                    })
+                    // Right is bound to the workspace's StepForward, and bindings run
+                    // before key listeners, so the focused row takes that action.
+                    .on_action(move |_: &crate::state::StepForward, _, cx| {
+                        match (&cb_key, &key_for) {
+                            (Some(h), Some(app)) => {
+                                h(StageEvent::ShowAgentModels(Some(app.clone())))
+                            }
+                            _ => cx.propagate(),
+                        }
+                    });
 
                 row = picked_option(row, active, false, palette, theme);
-                let (ok, lit) = (theme.ok, theme.sapphire_ink);
+                let (quiet_icon, lit_icon) = (palette.ink_mid, theme.sapphire_ink);
                 let (quiet_note, lit_note) = (palette.ink_muted, theme.sapphire_ink.opacity(0.85));
 
                 list = list.child(
                     row.child(option_words(active, 8.0, palette, theme, move |t| {
                         vec![
-                            agent_signal_mark(mix(ok, lit, t)).into_any_element(),
+                            agent_app_mark(app, mix(quiet_icon, lit_icon, t)).into_any_element(),
                             app.into_any_element(),
                         ]
                     }))
@@ -2046,7 +2347,17 @@ fn render_active_popover(
                     .child("Connect external agent (MCP)"),
             );
 
-            Some(menu_shell(theme, palette, 18.0).p(px(10.0)).child(list))
+            // The pointed-at app's models sit on the left, so the app list never moves under
+            // the pointer (the menu is held to the card's right edge).
+            let models = state
+                .new_video_model_app
+                .as_deref()
+                .map(|app| agent_model_column(state, app, palette, theme, on_event));
+            Some(
+                menu_shell(theme, palette, 18.0)
+                    .p(px(10.0))
+                    .child(div().flex().flex_row().children(models).child(list)),
+            )
         }
     }
 }
@@ -2054,6 +2365,30 @@ fn render_active_popover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starts_light_circles_the_rounded_edge_without_jumps() {
+        let close =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
+        // A 60 by 30 box with 6 px corners: it starts on the top straight and comes back.
+        assert!(close(
+            edge_point(0.0, 0.0, 60.0, 30.0, 6.0, 0.0),
+            (6.0, 0.0)
+        ));
+        assert!(close(
+            edge_point(0.0, 0.0, 60.0, 30.0, 6.0, 1.0),
+            (6.0, 0.0)
+        ));
+        let mut last = edge_point(0.0, 0.0, 60.0, 30.0, 6.0, 0.0);
+        for step in 1..=400 {
+            let at = step as f32 / 400.0;
+            let next = edge_point(0.0, 0.0, 60.0, 30.0, 6.0, at);
+            let gap = ((next.0 - last.0).powi(2) + (next.1 - last.1).powi(2)).sqrt();
+            assert!(gap < 0.6, "jump of {gap} at {at}");
+            assert!((-0.01..=60.01).contains(&next.0) && (-0.01..=30.01).contains(&next.1));
+            last = next;
+        }
+    }
 
     #[test]
     fn lettering_fits_the_free_room_or_gives_way_to_type() {
@@ -2081,5 +2416,25 @@ mod tests {
         let mixed = prompt_with_starter("moody night drive ", first);
         assert_eq!(mixed, format!("moody night drive {first_text}"));
         assert_eq!(prompt_with_starter(&mixed, first), mixed);
+        // Home and the tool browser call a tool by the same name.
+        for starter in NEW_VIDEO_STARTERS {
+            assert!(
+                crate::tool_browser::STUDIO_TOOLS
+                    .iter()
+                    .any(|tool| tool.title == starter),
+                "{starter}"
+            );
+        }
+    }
+
+    #[test]
+    fn start_needs_a_prompt_or_footage() {
+        let mut state = AppState {
+            new_video_prompt: "   ".into(),
+            ..AppState::default()
+        };
+        assert!(!start_ready(&state));
+        state.new_video_prompt = "a teaser".into();
+        assert!(start_ready(&state));
     }
 }

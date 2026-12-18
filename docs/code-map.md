@@ -183,8 +183,8 @@ The native Rust and GPUI rewrite lives in `crates/`, `assets/`, `packaging/`, an
 | `crates/kino-render-gpu/` | WGPU/Metal GPU compositor, WGSL shaders, LUTs, raster cache, `look` contact sheets, streaming FFmpeg pipe, Lottie, GIF/Gifski, and ZIP export |
 | `crates/kino-audio/` | Audio decoding (Symphonia), resampling (Rubato), EBU R128 loudness analysis, DSP mixing, WAV export, and live `cpal` playback |
 | `crates/kino-ml/` | Local on-device ML: ONNX Runtime sessions, voice enhancement (`nnnoiseless`), speech transcription, and catalog embeddings |
-| `crates/kino-platform/` | macOS native bridge: CoreVideo/IOSurface zero-copy video surfaces, AppKit shell, bundled fonts, accessibility, Sparkle updater, and helpers |
-| `crates/kino-agent/` | Core agent service powering all ten verbs (`status`, `edit`, `check`, `look`, `inspect`, `render`, `library`, `history`, `notes`, `project`), stops, briefs, storyboards, and crew |
+| `crates/kino-platform/` | macOS native bridge: CoreVideo/IOSurface zero-copy video surfaces, AppKit shell, bundled fonts, accessibility, the app updater (`updater.rs`, `update_package.rs`), and helpers |
+| `crates/kino-agent/` | Core agent service powering all ten verbs (`status`, `edit`, `check`, `look`, `inspect`, `render`, `library`, `history`, `notes`, `project`), stops, briefs, storyboards, crew, and connecting agents to kino (`setup.rs`, `connections.rs`) |
 | `crates/kino-server/` | Axum HTTP API, Server-Sent Events (SSE), WebSocket collaboration, share-link viewer routes, and auth guards |
 | `crates/kino-mcp/` | Stdio JSON-RPC 2.0 MCP server holding the exact 10-tool catalog (`5,792 / 5,800` tokens, SHA-256 `b552bd9d41318fdc`) and chat preview |
 | `crates/kino-cli/` | Command-line parser and HTTP client for all ten agent verbs plus `serve`, `mcp`, `setup`, `doctor`, and `watch` |

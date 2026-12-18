@@ -6,8 +6,13 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
+use image::ImageDecoder;
 use kino_anim::{RenderNode, RenderNodeKind};
+use kino_geom::modifiers::{
+    OffsetJoin, RoughenStyle, ShapeModifierConfig, ZigZagPoints, modifier_reach, modify_contours,
+};
 use kino_geom::paint::parse_css_color;
 use kino_geom::path::{Contour, parse_path};
 use kino_geom::shapes::{
@@ -16,6 +21,7 @@ use kino_geom::shapes::{
 use kino_schema::{FillRule, Gradient, GradientType, Paint, StrokeAlign, StrokeCap, StrokeJoin};
 use kino_text::{ColorGlyphData, FontRegistry, FontSpec, TextLayoutInput, layout_text};
 use lru::LruCache;
+use serde_json::Value;
 use tiny_skia::{
     Color, FillRule as SkFillRule, GradientStop as SkStop, LineCap, LineJoin, LinearGradient, Mask,
     MaskType, Paint as SkPaint, PathBuilder, Pixmap, Point as SkPoint, RadialGradient, SpreadMode,
@@ -36,11 +42,23 @@ pub const MAX_LAYER_TEXTURE_DIM: u32 = 4096;
 pub struct ExternalRgbaFrame {
     pub width: u32,
     pub height: u32,
-    /// Interleaved RGBA8 bytes (`width * height * 4`).
-    pub rgba: Vec<u8>,
+    /// Interleaved RGBA8 bytes (`width * height * 4`), shared: a frame that is already on the
+    /// GPU is passed along every draw without copying its pixels.
+    pub rgba: Arc<Vec<u8>>,
     /// True if `rgba` is already premultiplied by alpha.
     pub premultiplied: bool,
     /// Optional cache tag (e.g. frame number or hash) to avoid redundant uploads.
+    pub content_hash: u64,
+}
+
+/// One drawing of a traced line art side file (`trace_image lines:true`): open strokes in the
+/// traced frame's pixels (`width` x `height`), stretched to the path layer's box when drawn.
+#[derive(Debug, Clone)]
+pub struct LineArtDrawing {
+    pub d: Arc<str>,
+    pub width: f64,
+    pub height: f64,
+    /// Tells drawings apart in the layer cache (the file and the drawing's index).
     pub content_hash: u64,
 }
 
@@ -49,6 +67,11 @@ pub struct ExternalRgbaFrame {
 /// `kino-platform` implements this to stream `AVFoundation` video frames and `kino-script-host`
 /// Three.js / `.riv` raw RGBA frames directly into `GpuCompositor`.
 pub trait ExternalLayerSource: Send + Sync {
+    /// Supplies the line art drawing a traced path layer shows at its clip's `source_time`.
+    fn line_art(&self, _src: &str, _source_time: f64) -> Option<LineArtDrawing> {
+        None
+    }
+
     /// Supplies a raw RGBA frame for a `Video` layer at its evaluated `source_time` (seconds).
     fn video_frame(
         &self,
@@ -73,18 +96,26 @@ pub trait ExternalLayerSource: Send + Sync {
         None
     }
 
-    /// Supplies a raw RGBA frame for a `Script` layer (Three.js / `.riv` via `kino-script-host`).
-    fn script_frame(
-        &self,
-        _layer_id: &str,
-        _script: &str,
-        _time: f64,
-        _width: u32,
-        _height: u32,
-        _values: &serde_json::Value,
-    ) -> Option<ExternalRgbaFrame> {
+    /// Supplies a raw RGBA frame for a `Script` layer (Canvas2D, Three.js or `.riv` via
+    /// `kino-script-host`).
+    fn script_frame(&self, _ask: &ScriptFrameAsk<'_>) -> Option<ExternalRgbaFrame> {
         None
     }
+}
+
+/// What a script layer's picture is asked for: the layer, the scene time, its size in layer
+/// units and the pixels it is drawn at (`width * pixel_ratio`).
+#[derive(Debug, Clone, Copy)]
+pub struct ScriptFrameAsk<'a> {
+    pub layer_id: &'a str,
+    pub script: &'a str,
+    /// Seconds into the scene.
+    pub time: f64,
+    pub width: f64,
+    pub height: f64,
+    pub pixel_ratio: f64,
+    /// The layer's `values` at `time` (animations applied).
+    pub values: &'a serde_json::Value,
 }
 
 /// Simple in-memory `ExternalLayerSource` for images, decoded SVGs, and test media frames.
@@ -169,8 +200,15 @@ impl ExternalLayerSource for MemoryLayerSource {
 /// Decodes PNG, JPEG, or WebP bytes into premultiplied sRGB RGBA8.
 /// Handles ICC profile detection and normalizes straight RGBA to premultiplied RGBA.
 pub fn decode_image_to_rgba(bytes: &[u8]) -> Result<ExternalRgbaFrame, RenderError> {
-    let img = image::load_from_memory(bytes)
-        .map_err(|e| RenderError::Render(format!("image decode failed: {e}")))?;
+    let failed = |e: image::ImageError| RenderError::Render(format!("image decode failed: {e}"));
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_decoder()
+        .map_err(failed)?;
+    // A phone photo is stored sideways with a note that says which way is up.
+    let upright = decoder.orientation().map_err(failed)?;
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(failed)?;
+    img.apply_orientation(upright);
     let rgba_img = img.to_rgba8();
     let (width, height) = rgba_img.dimensions();
     let raw = rgba_img.into_raw();
@@ -189,7 +227,7 @@ pub fn decode_image_to_rgba(bytes: &[u8]) -> Result<ExternalRgbaFrame, RenderErr
     Ok(ExternalRgbaFrame {
         width,
         height,
-        rgba: premul,
+        rgba: Arc::new(premul),
         premultiplied: true,
         content_hash: hasher.finish(),
     })
@@ -227,7 +265,7 @@ pub fn rasterize_svg_markup(
     Ok(ExternalRgbaFrame {
         width: w,
         height: h,
-        rgba: pixmap.take(),
+        rgba: Arc::new(pixmap.take()),
         premultiplied: true,
         content_hash: hasher.finish(),
     })
@@ -343,7 +381,17 @@ impl RasterCache {
     ) -> Result<&CachedLayerTexture, RenderError> {
         // Resolve any external RGBA source first so its content_hash participates in cache keying.
         let ext_frame = fetch_external_frame(node, raster_scale, external, time);
-        let ext_hash = ext_frame.as_ref().map_or(0, |f| f.content_hash);
+        // Traced line art: the drawing its clip shows now. Only the drawing's tag goes into the
+        // key, so a held drawing (on twos) is a cache hit and its path is read only on a miss.
+        let drawing = node
+            .line_art
+            .as_ref()
+            .and_then(|art| external?.line_art(&art.src, art.source_time));
+        let ext_hash = ext_frame
+            .as_ref()
+            .map(|f| f.content_hash)
+            .or(drawing.as_ref().map(|d| d.content_hash))
+            .unwrap_or(0);
         let key = LayerCacheKey {
             layer_id: node.id.clone(),
             eval_hash: Self::compute_eval_hash(node, raster_scale, ext_hash),
@@ -355,6 +403,14 @@ impl RasterCache {
         }
 
         self.misses += 1;
+        let drawn;
+        let node = match drawing.as_ref().and_then(|d| with_drawing(node, d)) {
+            Some(swapped) => {
+                drawn = swapped;
+                &drawn
+            }
+            None => node,
+        };
         let raster = rasterize_node(node, raster_scale, fonts, ext_frame)?;
         let entry = upload_raster_to_gpu(device, queue, &node.id, raster);
         let entry_bytes = entry.bytes;
@@ -370,6 +426,43 @@ impl RasterCache {
         self.current_bytes += entry_bytes;
         Ok(self.entries.get(&key).expect("just inserted"))
     }
+}
+
+/// `node` drawing `drawing` in place of its own path: the strokes stretched from the traced
+/// frame's pixels to the layer's box (`scaledPathData`, the layer's pathBounds are the frame).
+fn with_drawing(node: &RenderNode, drawing: &LineArtDrawing) -> Option<RenderNode> {
+    let RenderNodeKind::Path { fill_rule, .. } = &node.kind else {
+        return None;
+    };
+    let sx = if drawing.width > 0.0 {
+        node.transform.width / drawing.width
+    } else {
+        1.0
+    };
+    let sy = if drawing.height > 0.0 {
+        node.transform.height / drawing.height
+    } else {
+        1.0
+    };
+    let mut contours = parse_path(&drawing.d).ok()?;
+    let scale = |p: &mut [f64; 2]| {
+        p[0] *= sx;
+        p[1] *= sy;
+    };
+    for contour in &mut contours {
+        scale(&mut contour.start);
+        for segment in &mut contour.segments {
+            scale(&mut segment.c1);
+            scale(&mut segment.c2);
+            scale(&mut segment.end);
+        }
+    }
+    let mut swapped = node.clone();
+    swapped.kind = RenderNodeKind::Path {
+        d: kino_geom::path::serialize_path(&contours).ok()?,
+        fill_rule: *fill_rule,
+    };
+    Some(swapped)
 }
 
 fn fetch_external_frame(
@@ -394,9 +487,15 @@ fn fetch_external_frame(
             let media = node.media.as_ref()?;
             ext.image_frame(&node.id, &media.src, media.frame.source_time, w, h)
         }
-        RenderNodeKind::Script { script, values } => {
-            ext.script_frame(&node.id, script, time, w, h, values)
-        }
+        RenderNodeKind::Script { script, values } => ext.script_frame(&ScriptFrameAsk {
+            layer_id: &node.id,
+            script,
+            time,
+            width: node.transform.width.max(1.0),
+            height: node.transform.height.max(1.0),
+            pixel_ratio: f64::from(w) / node.transform.width.max(1.0),
+            values,
+        }),
         _ => None,
     }
 }
@@ -467,9 +566,76 @@ fn upload_raster_to_gpu(
 }
 
 /// Computes local padding (in layer coordinate units) required for outside strokes and drop shadows.
+/// The layer's shape modifiers (round corners, bloat, twist, zig zag, roughen, offset) from its
+/// properties, as shapeModifiers.js modifiersOf reads them. `None` when the layer type takes
+/// none or every amount is zero.
+fn modifier_config(node: &RenderNode) -> Option<(ShapeModifierConfig, f64)> {
+    if !matches!(
+        node.kind,
+        RenderNodeKind::Rectangle { .. }
+            | RenderNodeKind::Ellipse { .. }
+            | RenderNodeKind::Star { .. }
+            | RenderNodeKind::Path { .. }
+    ) {
+        return None;
+    }
+    let num = |key: &str, fallback: f64| {
+        node.extra
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .unwrap_or(fallback)
+    };
+    let text = |key: &str| node.extra.get(key).and_then(Value::as_str).unwrap_or("");
+    let config = ShapeModifierConfig {
+        width: node.transform.width,
+        height: node.transform.height,
+        round_corners: num("roundCorners", 0.0),
+        bloat_amount: num("bloatAmount", 0.0),
+        twist_angle: num("twistAngle", 0.0),
+        twist_x: num("twistX", 0.0),
+        twist_y: num("twistY", 0.0),
+        zigzag_size: num("zigzagSize", 0.0),
+        zigzag_count: num("zigzagCount", 5.0),
+        zigzag_points: if text("zigzagPoints") == "smooth" {
+            ZigZagPoints::Smooth
+        } else {
+            ZigZagPoints::Corner
+        },
+        offset_amount: num("offsetAmount", 0.0),
+        offset_join: match text("offsetJoin") {
+            "round" => OffsetJoin::Round,
+            "bevel" => OffsetJoin::Bevel,
+            _ => OffsetJoin::Miter,
+        },
+        roughen_size: num("roughenSize", 0.0),
+        roughen_detail: num("roughenDetail", 0.5),
+        roughen_seed: num("roughenSeed", 0.0),
+        roughen_boil: num("roughenBoil", 0.0),
+        roughen_style: match text("roughenStyle") {
+            "torn" => RoughenStyle::Torn,
+            "brush" => RoughenStyle::Brush,
+            _ => RoughenStyle::Teeth,
+        },
+        roughen_angle: num("roughenAngle", 0.0),
+    };
+    if !config.has_any() {
+        return None;
+    }
+    // The middle of the boil step the render tree stamped, so modify_contours picks that step.
+    let boil = config.roughen_boil.clamp(0.0, 30.0);
+    let time = if boil > 0.0 {
+        (num("roughenBoilStep", 0.0) + 0.5) / boil
+    } else {
+        0.0
+    };
+    Some((config, time))
+}
+
 fn compute_layer_padding(node: &RenderNode) -> (f32, f32) {
     let mut pad_x = 2.0_f32;
     let mut pad_y = 2.0_f32;
+
     let max_sw = node
         .strokes
         .iter()
@@ -491,7 +657,14 @@ fn compute_layer_padding(node: &RenderNode) -> (f32, f32) {
         pad_x = pad_x.max(reach_x);
         pad_y = pad_y.max(reach_y);
     }
-    (pad_x.min(160.0), pad_y.min(160.0))
+    let (mut pad_x, mut pad_y) = (pad_x.min(160.0), pad_y.min(160.0));
+    // A modified outline can reach past the layer's box (shapeModifiers.js modifierReach).
+    if let Some((config, _)) = modifier_config(node) {
+        let reach = (modifier_reach(&config) as f32 + 2.0).min(2000.0);
+        pad_x = pad_x.max(reach);
+        pad_y = pad_y.max(reach);
+    }
+    (pad_x, pad_y)
 }
 
 fn rasterize_node(
@@ -542,7 +715,7 @@ fn rasterize_node(
             return Ok(RasterizedLayer {
                 width: ext.width,
                 height: ext.height,
-                rgba: ext.rgba,
+                rgba: Arc::unwrap_or_clone(ext.rgba),
                 pad_x: 0.0,
                 pad_y: 0.0,
                 scale: ext.width as f32 / local_w,
@@ -718,7 +891,7 @@ fn rasterize_media_with_decorations(
     let local_h = node.transform.height.max(1.0) as f32;
 
     // Build source pixmap (premultiplied).
-    let mut src_bytes = ext.rgba;
+    let mut src_bytes = Arc::unwrap_or_clone(ext.rgba);
     if !ext.premultiplied {
         for px in src_bytes.as_chunks_mut::<4>().0 {
             let a = px[3] as u16;
@@ -911,6 +1084,9 @@ fn draw_contours_layer(
     w: f32,
     h: f32,
 ) {
+    let modified =
+        modifier_config(node).map(|(config, time)| modify_contours(contours, &config, time));
+    let contours = modified.as_deref().unwrap_or(contours);
     let Some(path) = contours_to_skia_path(contours) else {
         return;
     };
@@ -1173,7 +1349,8 @@ fn draw_text_layer(
                         if let Ok(decoded) = decode_image_to_rgba(png)
                             && let Some(sz) =
                                 tiny_skia::IntSize::from_wh(decoded.width, decoded.height)
-                            && let Some(pm) = Pixmap::from_vec(decoded.rgba, sz)
+                            && let Some(pm) =
+                                Pixmap::from_vec(Arc::unwrap_or_clone(decoded.rgba), sz)
                         {
                             let gx = (glyph.x + *x) as f32;
                             let gy = (glyph.y + *y) as f32;
@@ -1206,7 +1383,8 @@ fn draw_text_layer(
                         if let Ok(decoded) = rasterize_svg_markup(svg_markup, rw, rh)
                             && let Some(sz) =
                                 tiny_skia::IntSize::from_wh(decoded.width, decoded.height)
-                            && let Some(pm) = Pixmap::from_vec(decoded.rgba, sz)
+                            && let Some(pm) =
+                                Pixmap::from_vec(Arc::unwrap_or_clone(decoded.rgba), sz)
                         {
                             let gx = (glyph.x + *x) as f32;
                             let gy = (glyph.y + *y) as f32;

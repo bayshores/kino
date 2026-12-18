@@ -636,6 +636,15 @@ pub struct Finding {
     pub internal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<String>,
+    /// deck_unused: the deck's cards the scene leaves unused, named in check's advice line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unused: Vec<String>,
+    /// unchosen_font: the kinds of face the brief's words point to, best first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<String>,
+    /// unchosen_font: one named face per kind, as (family, kind).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offers: Vec<(String, String)>,
 }
 
 impl Finding {
@@ -661,6 +670,9 @@ impl Finding {
             native: false,
             internal: false,
             part: None,
+            unused: Vec::new(),
+            kinds: Vec::new(),
+            offers: Vec::new(),
         }
     }
 
@@ -745,7 +757,14 @@ pub struct CheckReport {
     pub taste_notes: String,
     pub final_render_blocked: bool,
     pub stale_waivers: Vec<CheckWaiver>,
+    /// Each technique tag the scene uses with its count, most used first (`techniqueCounts`).
+    #[serde(default)]
+    pub techniques: Vec<(String, usize)>,
     pub ms: u64,
+    /// How much of the scene kino made (made_share.rs), measured when the context asks for it
+    /// (`measure_made`): check prints it as its made line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<crate::made_share::MadeShare>,
 }
 
 // ---------------------------------------------------------------- Context & external facts
@@ -903,6 +922,24 @@ pub struct DeckCard {
     pub name: Option<String>,
     #[serde(default)]
     pub swapped: bool,
+    /// The card's group: transition, camera, type, texture, or made.
+    #[serde(default)]
+    pub group: Option<String>,
+    /// Why it was dealt: deal, spec, signature, seen, fact, swap.
+    #[serde(default)]
+    pub why: Option<String>,
+    /// A made card's line (what it is), filled by the caller: deck_unused's fix names it.
+    #[serde(default)]
+    pub line: Option<String>,
+}
+
+/// The deck's set piece: a move or technique by name, with the tags that show it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeckSetPiece {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// Project creative deck (`ctx.deck`).
@@ -910,9 +947,14 @@ pub struct DeckCard {
 #[serde(rename_all = "camelCase")]
 pub struct DeckSpec {
     #[serde(default)]
+    pub seed: Option<Value>,
+    #[serde(default)]
     pub cards: Vec<DeckCard>,
     #[serde(default)]
-    pub set_piece: Option<DeckCard>,
+    pub set_piece: Option<DeckSetPiece>,
+    /// The made cards and moves the scene holds (engine/deck.js madeNamesIn), filled per scene.
+    #[serde(default)]
+    pub moves_used: Vec<String>,
 }
 
 /// Natural pixel dimensions of an imported media file.
@@ -953,12 +995,13 @@ pub struct AudioLevelsData {
     pub integrated: Option<f64>,
 }
 
-/// Song section change point (`entry.change`).
+/// The song's loudest change as the scene plays it (`entry.change`, `songPlay.js loudestPlayed`):
+/// the scene second and the section's kind.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SongChange {
     pub time: f64,
     #[serde(default)]
-    pub weight: f64,
+    pub kind: String,
 }
 
 /// Speech/audio analysis entry for one audio or video layer (`ctx.speech`).
@@ -1100,6 +1143,9 @@ pub struct SeenRefMoment {
     pub kinds: Vec<String>,
     #[serde(default)]
     pub label: Option<String>,
+    /// The words the agent saved with the moment (`seen.words`, library inspire seen).
+    #[serde(default)]
+    pub words: Option<String>,
 }
 
 /// Saved reference metadata (`ctx.seenRefs`, `ctx.rangeRefs`, `ctx.references`, `ctx.closeRefs`).
@@ -1111,8 +1157,41 @@ pub struct ReferenceSpec {
     pub seen: Vec<SeenRefMoment>,
     #[serde(default)]
     pub fingerprint: Option<ReferenceFingerprint>,
+    /// What the reference's sound measure heard (`heard`, inspire measure): reference_range's voice row.
     #[serde(default)]
-    pub heard: Option<bool>,
+    pub heard: Option<ReferenceHeard>,
+    /// The reference's voice is still being measured in the background (`heardPending`).
+    #[serde(default)]
+    pub heard_pending: bool,
+}
+
+/// A saved reference's heard sound (`heard`): the voice spans `[from, to]` in its own seconds and
+/// the loudest change of its music.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReferenceHeard {
+    #[serde(default)]
+    pub voice: Option<Vec<Vec<f64>>>,
+    #[serde(default)]
+    pub change: Option<HeardChange>,
+}
+
+/// The loudest change of a reference's music (`heard.change`), seconds into the reference.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HeardChange {
+    #[serde(default)]
+    pub at: Option<f64>,
+}
+
+/// One line a clip of the scene says (`ctx.clipLines`, the agent's `sceneLines`): the layer's
+/// name, the words, the scene seconds and whether the layer plays slowed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClipLineSpec {
+    pub layer: String,
+    pub text: String,
+    pub from: f64,
+    pub to: f64,
+    #[serde(default)]
+    pub slowed: bool,
 }
 
 /// Measured fingerprint of a saved reference (`backend/measure/fingerprint.mjs`).
@@ -1131,6 +1210,27 @@ pub struct ReferenceFingerprint {
     pub text_on_plain: Option<f64>,
     #[serde(default)]
     pub text_share: Option<f64>,
+    /// The share of samples with big type (`text.bigShare`: a line at least 3.5% of the height).
+    #[serde(default)]
+    pub big_share: Option<f64>,
+    /// Its text entrances (`text.counts`): how many in all and how many came in word by word.
+    #[serde(default)]
+    pub entrances: Option<TextEntrances>,
+    /// The share of samples with text alone on a plain frame (`text.onlyShare`).
+    #[serde(default)]
+    pub only_share: Option<f64>,
+    /// The share of frame pairs that are still (`motion.stillShare`, optical flow).
+    #[serde(default)]
+    pub still_share: Option<f64>,
+    /// The longest still stretch, seconds (`motion.longestStill.seconds`).
+    #[serde(default)]
+    pub longest_still: Option<f64>,
+    /// The share of frame pairs with the camera moving (`camera.moving`).
+    #[serde(default)]
+    pub camera_moving: Option<f64>,
+    /// The share of cuts that land in motion, with 3 or more cuts (`handoff`).
+    #[serde(default)]
+    pub cuts_in_motion: Option<f64>,
     #[serde(default)]
     pub shot_lengths: Vec<f64>,
     #[serde(default)]
@@ -1139,6 +1239,14 @@ pub struct ReferenceFingerprint {
     pub devices: Vec<String>,
     #[serde(default)]
     pub persistent_texts: Vec<PersistentRefText>,
+}
+
+/// Text entrances counted by how they appear (fingerprint.mjs `text.counts`): all of them, and
+/// the ones that came in a word (or a few words) at a time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextEntrances {
+    pub total: usize,
+    pub words: usize,
 }
 
 /// Persistent text box recorded in a reference fingerprint.
@@ -1205,6 +1313,9 @@ pub struct CheckContext<'a> {
     pub output_fps: f64,
     pub real_edit: bool,
     pub video_scene: Option<bool>,
+    /// Measure how much of the scene kino made (the report's `made`): the video scene, or the one
+    /// scene check was asked about.
+    pub measure_made: bool,
     pub brand_fonts: Vec<String>,
     pub style: Option<StyleContext>,
     pub asks: Vec<AskItem>,
@@ -1215,6 +1326,8 @@ pub struct CheckContext<'a> {
     pub media_names: HashMap<String, String>,
     pub media_holds: HashMap<String, MediaHolds>,
     pub speech: Vec<SpeechEntry>,
+    /// The lines the scene's clips say (reference_range's voice row names them in its fix).
+    pub clip_lines: Vec<ClipLineSpec>,
     pub people: HashMap<String, PeopleData>,
     pub source_shots: HashMap<String, Vec<SourceShotSpan>>,
     pub media_damage: HashMap<String, ClipDamage>,
@@ -1236,6 +1349,12 @@ pub struct CheckContext<'a> {
     pub waivers: Vec<CheckWaiver>,
     pub frame_provider: Option<&'a dyn crate::pixels::FrameProvider>,
     pub fonts: Option<&'a kino_text::FontRegistry>,
+    /// Draws script layers where nothing else moves, so `held_static` sees their pictures change
+    /// (`script_motion.rs`). Without it a script layer counts as still.
+    pub script_pictures: Option<&'a dyn crate::script_motion::ScriptPictures>,
+    /// Reads optical flow between rendered frames for reference_drift's motion rows (the
+    /// measure helper). Given only when a saved reference has motion measures.
+    pub flow_reader: Option<&'a dyn crate::flow::FlowReader>,
 }
 
 impl<'a> CheckContext<'a> {

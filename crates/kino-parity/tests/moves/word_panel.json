@@ -1,0 +1,20 @@
+[
+  ["word-panel", {"textLayer": "prompt", "shape": "box", "turn": 0, "pad": 0.5, "color": "#223344"}, {"at": 0.5, "dur": 1}],
+  ["word-panel", {"textLayer": "prompt", "shape": "strip", "layer": "shot-a"}, {"at": 1, "facts": {"colors": {"shot-a": {"h": 120, "s": 0.5, "l": 0.4}}}}],
+  ["word-panel", {"textLayer": "prompt", "layer": "leaver", "ink": "#FFFFFF", "enter": "slam"}, {"at": 0.5}],
+  ["word-panel", {"textLayer": "prompt", "layer": "clip", "subject": "cut", "enter": "slam"}, {"at": 2, "facts": {"subjects": {"clip": [{"t": 2.5, "faces": [[0.05, 0.6, 0.2, 0.2]]}, {"t": 3.0, "people": [{"headBox": [0.1, 0.62, 0.1, 0.1]}]}]}}, "add": [
+    {"type": "video", "id": "cut", "name": "cut", "src": "/api/media/clip", "cutoutOf": "clip", "x": 0, "y": 0, "width": 1920, "height": 1080, "mediaStart": 1.5, "mediaOffset": 2.0, "mediaDuration": 2.5,
+     "subjectPath": [[1.8, 0.05, 0.55, 0.3, 0.9], [2.4, 0.1, 0.5, 0.35, 0.95], [3.2, 0.2, 0.5, 0.45, 0.95]]}]}],
+  ["word-panel", {"textLayer": "prompt", "subject": "bare", "shape": "sign"}, {"at": 1, "dur": 1, "add": [
+    {"type": "image", "id": "bare", "name": "bare", "src": "/api/media/shot-a", "x": 0, "y": 0, "width": 1920, "height": 1080}]}],
+  ["word-panel", {"textLayer": "narrow"}, {"at": 1, "dur": 1.5, "add": [
+    {"type": "text", "id": "narrow", "name": "narrow", "x": 300, "y": 200, "width": 120, "height": 80, "text": "DEFINITELY yes", "fontSize": 60, "fontFamily": "Inter", "fontWeight": 700, "fill": "#F5F5F5", "textAlign": "center", "textResize": "height"}]}],
+  ["word-panel", {"textLayer": "stepped", "shape": "box", "turn": -6}, {"at": 1, "dur": 1, "moves": [{"id": "wp1", "name": "word-panel"}, {"id": "other", "name": "flash"}], "add": [
+    {"type": "group", "id": "wp1-group", "name": "wp1-group", "x": 760, "y": 470, "width": 400, "height": 120, "rotation": -6.4},
+    {"type": "text", "id": "stepped", "name": "stepped", "x": 800, "y": 500, "width": 400, "height": 70, "text": "Ready", "fontSize": 56, "fontFamily": "Inter", "fill": "#111111", "role": "caption",
+     "animations": [{"id": "stepped.hide", "name": "Hide", "kind": "hide", "start": 4, "duration": 0.001}]}]}],
+  ["word-panel", {"textLayer": "prompt"}, {"at": 1, "dur": 1, "moves": [{"id": "wp1", "name": "word-panel"}, {"id": "wp2", "name": "word-panel"}]}],
+  ["word-panel", {"textLayer": "prompt", "layer": "clip", "turn": 30}, {"at": 2, "dur": 1}],
+  ["word-panel", {"textLayer": "shot-a"}, {"at": 1, "refuses": true}],
+  ["word-panel", {"textLayer": "prompt", "layer": "clip", "subject": "shot-b"}, {"at": 2, "refuses": true}]
+]

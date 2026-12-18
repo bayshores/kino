@@ -1573,6 +1573,7 @@ mod tests {
         let mut cfg = test_config(ProviderKind::ClaudeCode, &dir);
         cfg.session = Some("abc-123".to_string());
         cfg.tools = ProviderToolsMode::Read;
+        cfg.model = Some("sonnet".to_string());
         let mcp_path = write_claude_mcp_config(&dir, &cfg.mcp).expect("write mcp.json");
         assert!(mcp_path.exists());
         let saved: Value =
@@ -1588,7 +1589,98 @@ mod tests {
         assert!(args.contains(&"--strict-mcp-config".to_string()));
         assert!(args.contains(&"stream-json".to_string()));
         assert!(args.contains(&"--verbose".to_string()));
+        // The chosen model reaches the launch arguments.
+        let at = args.iter().position(|a| a == "--model").expect("--model");
+        assert_eq!(args[at + 1], "sonnet");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn model_lists_are_asked_from_the_app_and_kept_per_binary() {
+        use crate::provider_models::*;
+        let dir = std::env::temp_dir().join(format!("kino-prov-models-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stub = dir.join("agy-stub");
+        let write_stub = |extra: &str| {
+            std::fs::write(
+                &stub,
+                format!(
+                    "#!/bin/sh\necho 'Fetching available models...' >&2\nprintf 'neon-high\\tNeon (High)\\nsonnet-low\\tSonnet (Low)\\n'\n{extra}"
+                ),
+            )
+            .unwrap();
+            let mut perms = std::fs::metadata(&stub).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&stub, perms).unwrap();
+        };
+        write_stub("");
+        let models = ask_models(
+            ProviderKind::Agy,
+            &stub,
+            &dir.join("work"),
+            &BTreeMap::new(),
+        )
+        .await
+        .expect("stub lists its models");
+        assert_eq!(
+            models,
+            vec![
+                ProviderModel {
+                    id: "neon-high".into(),
+                    name: "Neon (High)".into()
+                },
+                ProviderModel {
+                    id: "sonnet-low".into(),
+                    name: "Sonnet (Low)".into()
+                },
+            ]
+        );
+
+        // Claude Code's initialize answer and Codex's model/list, as each app's picker lists them.
+        let claude = r#"{"type":"control_response","response":{"subtype":"success","request_id":"kino-models","response":{"models":[{"value":"default","displayName":"Default (recommended)"},{"value":"opus","displayName":"Opus 5.5"},{"value":"claude-opus-4-6","displayName":"Opus 4.6","overflow":true}]}}}"#;
+        let named = |list: Vec<ProviderModel>| list.into_iter().map(|m| m.name).collect::<Vec<_>>();
+        assert_eq!(named(parse_claude_models(claude).unwrap()), ["Opus 5.5"]);
+        let codex = json!({ "data": [
+            { "id": "a", "model": "gpt-a", "displayName": "GPT-A", "hidden": false },
+            { "id": "b", "model": "gpt-b", "displayName": "GPT-B", "hidden": true },
+        ] });
+        assert_eq!(parse_codex_models(&codex)[0].id, "gpt-a");
+        assert_eq!(parse_codex_models(&codex).len(), 1);
+
+        // Kept by the binary's size and modified time: an updated app is asked again.
+        let key = BinaryKey::of(&stub).unwrap();
+        let mut cache = ModelCache::default();
+        assert!(cache.needs_refresh(ProviderKind::Agy, &key, 1_000));
+        cache.put(ProviderKind::Agy, key.clone(), 1_000, models.clone());
+        assert!(!cache.needs_refresh(ProviderKind::Agy, &key, 1_000 + 60));
+        assert!(cache.needs_refresh(ProviderKind::Agy, &key, 1_000 + REFRESH_AFTER_SECS));
+        let path = ModelCache::path_in(&dir);
+        cache.save(&path).unwrap();
+        assert_eq!(
+            ModelCache::load(&path).models(ProviderKind::Agy),
+            models.as_slice()
+        );
+        write_stub("# updated\n");
+        let updated = BinaryKey::of(&stub).unwrap();
+        assert_ne!(updated, key);
+        assert!(cache.needs_refresh(ProviderKind::Agy, &updated, 1_000 + 60));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_model_the_app_no_longer_lists_falls_back_to_default() {
+        use crate::provider_models::{ProviderModel, resolve_model};
+        let listed = vec![ProviderModel {
+            id: "sonnet".into(),
+            name: "Sonnet 5.5".into(),
+        }];
+        assert_eq!(
+            resolve_model(Some("sonnet"), &listed).as_deref(),
+            Some("sonnet")
+        );
+        assert_eq!(resolve_model(Some("retired-model"), &listed), None);
+        assert_eq!(resolve_model(None, &listed), None);
+        assert_eq!(resolve_model(Some("sonnet"), &[]), None);
     }
 
     #[test]
@@ -1634,9 +1726,12 @@ mod tests {
     #[test]
     fn codex_args_and_stream_parser() {
         let dir = PathBuf::from("/tmp/kino-codex-test");
-        let cfg = test_config(ProviderKind::Codex, &dir);
+        let mut cfg = test_config(ProviderKind::Codex, &dir);
+        cfg.model = Some("gpt-a".to_string());
         let args = build_codex_args(&cfg, "Add intro scene");
         assert_eq!(args[0], "exec");
+        let at = args.iter().position(|a| a == "-m").expect("-m");
+        assert_eq!(args[at + 1], "gpt-a");
         assert!(args.contains(&"--json".to_string()));
         assert!(args.contains(&"--disable".to_string()));
         assert!(args.contains(&"shell_tool".to_string()));

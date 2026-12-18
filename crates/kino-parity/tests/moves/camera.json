@@ -1,0 +1,20 @@
+[
+  ["punch-in", {"layer": "shot-a"}, {"at": 1.5}],
+  ["punch-in", {"layer": "shot-a", "scale": 1.6, "point": [30, 60], "in": 0.2, "hold": 0.3, "out": "cut", "blur": 0.4}, {"at": 2, "align": "land"}],
+  ["punch-in", {"layer": "phone", "out": "stay", "blur": 0}, {"at": 1, "align": "end"}],
+  ["punch-in", {"layer": "shot-a", "hold": 0, "in": 0.5}, {"at": 3, "align": "center", "dur": 1.4}],
+  ["punch-in", {"layer": "app-card", "scale": 2, "point": [10, 90]}, {"at": 0.4, "align": "land"}],
+  ["punch-in", {"layer": "leaver"}, {"at": 0.5, "refuses": true}],
+  ["shake", {"layer": "shot-a"}, {"at": 1}],
+  ["shake", {"layer": "shot-a", "axis": "x", "decay": 0, "rotation": 0, "frequency": 14}, {"at": 2, "dur": 1.2}],
+  ["shake", {"layer": "phone", "axis": "y", "strength": 60, "decay": 0.5}, {"at": 3, "align": "end"}],
+  ["shake", {"layer": "shot-a", "style": "impact"}, {"at": 2, "align": "center"}],
+  ["shake", {"layer": "shot-a", "style": "impact", "direction": 200, "strength": 50, "kick": 0.08, "rotation": 2, "frequency": 6}, {"at": 1}],
+  ["shake", {"layer": "phone", "style": "impact", "axis": "x", "rotation": 0, "kick": 0}, {"at": 1}],
+  ["shake", {"layer": "phone", "style": "impact", "axis": "y", "direction": 0}, {"at": 1, "dur": 0.2}],
+  ["shake", {"layer": "shot-a", "style": "handheld"}, {"at": 1}],
+  ["shake", {"layer": "shot-a", "style": "handheld", "frequency": 3, "strength": 30, "kick": 0.02}, {"at": 0.5, "dur": 5}],
+  ["shake", {"layer": "phone", "style": "handheld", "axis": "x", "rotation": 1}, {"at": 1, "dur": 1.5}],
+  ["shake", {"layer": "phone", "style": "handheld", "kick": 0}, {"at": 1}],
+  ["shake", {"layer": "leaver", "style": "handheld"}, {"at": 0.5, "refuses": true}]
+]

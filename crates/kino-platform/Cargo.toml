@@ -1,6 +1,6 @@
 [package]
 name = "kino-platform"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -17,8 +17,13 @@ objc2-core-video = { workspace = true }
 objc2-av-foundation = { workspace = true }
 objc2-metal = { workspace = true }
 objc2-io-surface = { workspace = true }
+objc2-user-notifications = { workspace = true }
+block2 = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+base64 = { workspace = true }
 thiserror = { workspace = true }
 sha2 = { workspace = true }
+reqwest = { workspace = true }
+zip = { workspace = true }

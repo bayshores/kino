@@ -540,6 +540,180 @@ pub fn is_allowed_external_url(url: &str) -> bool {
         || ALLOWED_REFERENCE_HOSTS.contains(&host.as_str())
 }
 
+/// This program's own path, which agents' MCP entries run (the `kino` command may not be
+/// installed). Read once per process.
+pub fn own_program() -> &'static str {
+    static PROGRAM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        std::env::current_exe()
+            .map(|exe| exe.display().to_string())
+            .unwrap_or_else(|_| "kino".to_string())
+    })
+}
+
+/// The MCP server block that starts this app's own kino tools (`<program> mcp`), as
+/// `claude_desktop_config.json` and other agents' MCP files hold it.
+pub fn kino_mcp_config(program: &str) -> serde_json::Value {
+    serde_json::json!({ "mcpServers": { "kino": { "command": program, "args": ["mcp"] } } })
+}
+
+/// Where the Claude Desktop extension looks for kino unless the person picks another folder.
+pub const CLAUDE_DESKTOP_DEFAULT_APP: &str = "/Applications/kino.app";
+
+/// The extension's `server/README.txt`: its entry point must name a file, and the server is the app.
+const CLAUDE_DESKTOP_NOTE: &str = "This extension starts the kino Mac app's own tool server (kino mcp).\nIt holds no other code: install kino first.\n";
+
+/// The Claude Desktop extension's `manifest.json` (MCPB manifest_version 0.3). It holds no code:
+/// Claude Desktop runs `<app>/Contents/MacOS/kino mcp`, where `<app>` is the `app_path` setting,
+/// `default_app` until the person picks another folder.
+pub fn claude_desktop_manifest(default_app: &str, icon: bool) -> serde_json::Value {
+    let mut manifest = serde_json::json!({
+        "manifest_version": "0.3",
+        "name": "kino",
+        "display_name": "kino",
+        "version": env!("CARGO_PKG_VERSION"),
+        "description": "Connect Claude Desktop to the kino Mac app to make and edit motion videos.",
+        "author": { "name": "kino contributors" },
+        "repository": { "type": "git", "url": "https://github.com/bayshores/kino" },
+        "license": "AGPL-3.0-only",
+        "keywords": ["motion design", "video", "animation"],
+        "server": {
+            "type": "binary",
+            "entry_point": "server/README.txt",
+            "mcp_config": {
+                "command": "${user_config.app_path}/Contents/MacOS/kino",
+                "args": ["mcp"],
+            },
+        },
+        "user_config": {
+            "app_path": {
+                "type": "directory",
+                "title": "kino app",
+                "description": "Where the kino Mac app is installed.",
+                "default": default_app,
+                "required": true,
+            },
+        },
+        "compatibility": { "platforms": ["darwin"] },
+    });
+    if icon {
+        manifest["icon"] = "icon.png".into();
+    }
+    manifest
+}
+
+/// The `.mcpb` file (a zip of the manifest, the note and the icon when given) that adds kino's
+/// tools to Claude Desktop in one click.
+pub fn claude_desktop_bundle(
+    default_app: &str,
+    icon: Option<&[u8]>,
+) -> Result<Vec<u8>, PlatformError> {
+    use zip::CompressionMethod::{Deflated, Stored};
+    use zip::write::SimpleFileOptions;
+
+    let manifest = claude_desktop_manifest(default_app, icon.is_some());
+    let mut text = serde_json::to_vec_pretty(&manifest)?;
+    text.push(b'\n');
+    let deflated = SimpleFileOptions::default().compression_method(Deflated);
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut add = |name: &str, bytes: &[u8], options| -> Result<(), PlatformError> {
+        zip.start_file(name, options)
+            .map_err(std::io::Error::other)?;
+        zip.write_all(bytes)?;
+        Ok(())
+    };
+    add("manifest.json", &text, deflated)?;
+    add(
+        "server/README.txt",
+        CLAUDE_DESKTOP_NOTE.as_bytes(),
+        deflated,
+    )?;
+    if let Some(png) = icon {
+        // A PNG is already compressed.
+        add(
+            "icon.png",
+            png,
+            SimpleFileOptions::default().compression_method(Stored),
+        )?;
+    }
+    let cursor = zip.finish().map_err(std::io::Error::other)?;
+    Ok(cursor.into_inner())
+}
+
+/// Writes `kino.mcpb` for this app into `folder` (replacing an older one) and returns its path.
+/// The extension starts this running `.app`, or `/Applications/kino.app` outside a bundle.
+pub fn save_claude_desktop_bundle(folder: &Path) -> Result<PathBuf, PlatformError> {
+    let app = crate::running_app_bundle()
+        .map(|app| app.display().to_string())
+        .unwrap_or_else(|| CLAUDE_DESKTOP_DEFAULT_APP.to_string());
+    let icon = crate::discover_asset("kino-icon.png", None).and_then(|f| std::fs::read(f).ok());
+    let bytes = claude_desktop_bundle(&app, icon.as_deref())?;
+    std::fs::create_dir_all(folder)?;
+    let path = folder.join("kino.mcpb");
+    std::fs::write(&path, bytes)?;
+    Ok(path)
+}
+
+/// The server's fields in the order the install links carry them (`engine/agentLinks.js`).
+#[derive(serde::Serialize)]
+struct McpServerFields<'a> {
+    command: &'a str,
+    args: [&'a str; 1],
+}
+
+#[derive(serde::Serialize)]
+struct VsCodeServer<'a> {
+    name: &'a str,
+    #[serde(rename = "type")]
+    kind: &'a str,
+    #[serde(flatten)]
+    fields: McpServerFields<'a>,
+}
+
+/// The Cursor link that adds kino's MCP server (cursor.com/docs/context/mcp/install-links):
+/// `name=kino&config=<base64 of the server's JSON>`, the same link `engine/agentLinks.js` builds.
+pub fn cursor_install_link(program: &str) -> String {
+    use base64::Engine as _;
+    let fields = McpServerFields {
+        command: program,
+        args: ["mcp"],
+    };
+    let json = serde_json::to_string(&fields).unwrap_or_default();
+    let config = base64::engine::general_purpose::STANDARD.encode(json);
+    format!(
+        "cursor://anysphere.cursor-deeplink/mcp/install?name=kino&config={}",
+        encode_uri_component(&config)
+    )
+}
+
+/// The VS Code link that adds kino's MCP server: `vscode:mcp/install?<URL-encoded JSON with name,
+/// type, command and args>`, the same link `engine/agentLinks.js` builds.
+pub fn vscode_install_link(program: &str) -> String {
+    let server = VsCodeServer {
+        name: "kino",
+        kind: "stdio",
+        fields: McpServerFields {
+            command: program,
+            args: ["mcp"],
+        },
+    };
+    let json = serde_json::to_string(&server).unwrap_or_default();
+    format!("vscode:mcp/install?{}", encode_uri_component(&json))
+}
+
+/// JavaScript's `encodeURIComponent`: every UTF-8 byte but `A-Z a-z 0-9 - _ . ! ~ * ' ( )` as `%XX`.
+fn encode_uri_component(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 3);
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 /// Opens an allowlisted external URL via `NSWorkspace::openURL` on macOS.
 ///
 /// Refuses non-allowlisted URLs and refuses all calls when `KINO_NO_OUTSIDE=1` is set.
@@ -591,6 +765,34 @@ pub fn reveal_in_finder(path: &Path) -> Result<(), PlatformError> {
     {
         Err(PlatformError::Unavailable(
             "Finder reveal is only available on macOS.".into(),
+        ))
+    }
+}
+
+/// Opens a file kino wrote (a finished render) in the app macOS picks for it.
+///
+/// Refuses when `KINO_NO_OUTSIDE=1` is set or when `path` does not exist.
+pub fn open_file(path: &Path) -> Result<(), PlatformError> {
+    if is_outside_blocked() {
+        return Err(PlatformError::NotAllowed(
+            "kino runs with KINO_NO_OUTSIDE=1, so nothing opens outside the app.".into(),
+        ));
+    }
+    if !path.is_file() {
+        return Err(PlatformError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("file does not exist: {}", path.display()),
+        )));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        macos::open_file(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(PlatformError::Unavailable(
+            "opening files is only available on macOS.".into(),
         ))
     }
 }
@@ -785,6 +987,20 @@ mod macos {
         Ok(())
     }
 
+    pub(super) fn open_file(path: &Path) -> Result<(), PlatformError> {
+        let path_str = path
+            .to_str()
+            .ok_or_else(|| PlatformError::Platform("path is not valid UTF-8".into()))?;
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path_str));
+        if NSWorkspace::sharedWorkspace().openURL(&url) {
+            Ok(())
+        } else {
+            Err(PlatformError::Platform(format!(
+                "NSWorkspace could not open {path_str}"
+            )))
+        }
+    }
+
     pub(super) fn supports_liquid_glass() -> bool {
         let os_version = NSProcessInfo::processInfo().operatingSystemVersion();
         let has_class = AnyClass::get(c"NSGlassEffectView").is_some();
@@ -970,6 +1186,51 @@ mod tests {
                 Err(PlatformError::NotAllowed(_))
             ));
         }
+    }
+
+    #[test]
+    fn cursor_and_vscode_links_match_the_dashboard_links() {
+        // The expected links are what engine/agentLinks.js builds for the same server.
+        let program = "/Applications/kino.app/Contents/MacOS/kino";
+        let cursor = cursor_install_link(program);
+        assert_eq!(
+            cursor,
+            "cursor://anysphere.cursor-deeplink/mcp/install?name=kino&config=eyJjb21tYW5kIjoiL0FwcGxpY2F0aW9ucy9raW5vLmFwcC9Db250ZW50cy9NYWNPUy9raW5vIiwiYXJncyI6WyJtY3AiXX0%3D"
+        );
+        let vscode = vscode_install_link(program);
+        assert_eq!(
+            vscode,
+            "vscode:mcp/install?%7B%22name%22%3A%22kino%22%2C%22type%22%3A%22stdio%22%2C%22command%22%3A%22%2FApplications%2Fkino.app%2FContents%2FMacOS%2Fkino%22%2C%22args%22%3A%5B%22mcp%22%5D%7D"
+        );
+        assert!(is_allowed_external_url(&cursor) && is_allowed_external_url(&vscode));
+    }
+
+    #[test]
+    fn claude_desktop_bundle_zips_the_manifest_that_starts_kino_mcp() {
+        let app = "/Users/someone/Apps/kino.app";
+        let bytes = claude_desktop_bundle(app, Some(b"png")).expect("bundle");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a zip");
+        let mut names: Vec<&str> = zip.file_names().collect();
+        names.sort_unstable();
+        assert_eq!(names, ["icon.png", "manifest.json", "server/README.txt"]);
+        let manifest: serde_json::Value =
+            serde_json::from_reader(zip.by_name("manifest.json").expect("manifest")).unwrap();
+        assert_eq!(manifest, claude_desktop_manifest(app, true));
+        assert_eq!(manifest["manifest_version"], "0.3");
+        assert_eq!(manifest["name"], "kino");
+        assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(manifest["icon"], "icon.png");
+        assert_eq!(manifest["server"]["entry_point"], "server/README.txt");
+        assert_eq!(
+            manifest["server"]["mcp_config"],
+            serde_json::json!({
+                "command": "${user_config.app_path}/Contents/MacOS/kino",
+                "args": ["mcp"],
+            })
+        );
+        assert_eq!(manifest["user_config"]["app_path"]["default"], app);
+        // Without an icon the manifest names none.
+        assert!(claude_desktop_manifest(app, false).get("icon").is_none());
     }
 
     #[test]

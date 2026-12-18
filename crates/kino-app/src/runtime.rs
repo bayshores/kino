@@ -14,7 +14,7 @@ use kino_platform::DisplayAccessibilityState;
 use kino_schema::Document;
 use kino_server::{RunningServer, ServerConfig, ServerOptions};
 use kino_ui::live_bridge::{LiveDesktopBridge, build_clean_empty_state, build_workspace_snapshot};
-use kino_ui::{AppState, ThemeMode, ThemePreference};
+use kino_ui::{AppState, StageMode, ThemeMode, ThemePreference};
 
 /// Live desktop session holding the in-process `AgentService`, background HTTP/SSE server,
 /// live UI bridge, and dedicated Tokio runtime thread.
@@ -51,6 +51,7 @@ impl DesktopRuntime {
 
         let tokio_rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
+            .thread_stack_size(kino_agent::WORKER_STACK)
             .enable_all()
             .build()
             .map_err(|err| format!("create desktop tokio runtime failed: {err}"))?;
@@ -105,6 +106,23 @@ impl DesktopRuntime {
             ._tokio_rt
             .block_on(build_workspace_snapshot(&self.service));
         snapshot.apply_to(&mut state);
+        // kino opens on Home. The last video is loaded, and one click away.
+        state.stage_mode = StageMode::NewVideo;
+        state.drawer_open = false;
+        state.timeline_open = false;
+
+        // What's new shows once a day of changes is newer than the one the person closed. A
+        // first launch with no videos marks today's as seen, so only later days show.
+        let data_dir = &self.service.config().data_dir;
+        let seen = kino_ui::read_whats_new_seen(data_dir);
+        state.whats_new_card =
+            kino_ui::whats_new::card_due(seen.as_deref(), !state.projects.is_empty());
+        if seen.is_none()
+            && !state.whats_new_card
+            && let Some(day) = kino_ui::whats_new::newest()
+        {
+            let _ = kino_ui::save_whats_new_seen(data_dir, &day.id);
+        }
 
         // Explicit CLI `--theme` override takes precedence over persisted preference.
         if let Some(explicit_theme) = theme_override {
@@ -122,7 +140,7 @@ impl DesktopRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kino_ui::{DockLayout, StageMode};
+    use kino_ui::DockLayout;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -164,6 +182,12 @@ mod tests {
         assert!(state.settings.reduce_motion);
         assert_eq!(state.settings.stage_theme_id, "rain-glass");
         assert_eq!(state.settings.dock_layout, DockLayout::TahoeGlass);
+        // A first launch with no videos skips What's new and keeps its day as seen.
+        assert!(!state.whats_new_card);
+        assert_eq!(
+            kino_ui::read_whats_new_seen(&dir).as_deref(),
+            kino_ui::whats_new::newest().map(|day| day.id.as_str())
+        );
 
         drop(rt);
         let _ = fs::remove_dir_all(&dir);
@@ -216,7 +240,9 @@ mod tests {
         };
         let (state, active_doc) = rt2.build_initial_state(a11y, None);
         assert!(active_doc.is_some());
-        assert_eq!(state.stage_mode, StageMode::Live);
+        // kino opens on Home, with the last video loaded.
+        assert_eq!(state.stage_mode, StageMode::NewVideo);
+        assert!(!state.drawer_open);
         assert_eq!(state.projects.len(), 1);
         assert_eq!(state.project.title, "Studio intro reel");
         assert_eq!(state.brief_summary, "Studio intro reel");

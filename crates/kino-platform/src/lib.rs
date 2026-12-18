@@ -9,8 +9,11 @@ use thiserror::Error;
 pub mod a11y;
 pub mod fonts;
 pub mod helpers;
+pub mod media_keys;
+pub mod notify;
 pub mod script_host;
 pub mod shell;
+pub mod update_package;
 pub mod updater;
 pub mod video_surface;
 
@@ -53,22 +56,26 @@ pub use fonts::{DashboardFonts, LoadedFontsReport, register_bundled_fonts, regis
 pub use helpers::{
     CancellationToken, CutoutHelper, FramesHelper, FramesProcessRequest, HelperDiscovery,
     HelperKind, HelperStaleness, MeasureHelper, MeasureJobs, RecorderHelper, VoiceHelper,
-    compute_file_sha256,
+    compute_file_sha256, discover_asset,
+};
+pub use media_keys::{
+    MediaKeyAction, NowPlaying, disable_media_keys, set_now_playing, start_media_keys,
 };
 pub use script_host::{
     DrawFrameRequest, DrawFrameResult, MountScriptRequest, MountScriptResult, ScriptHost,
     ScriptHostConfig, WkWebViewScriptHost,
 };
 pub use shell::{
-    AgentAppKind, DesktopLink, InstanceLock, ProjectLink, WindowSurfaceMaterial, desktop_link_url,
-    format_dock_badge, is_allowed_external_url, is_outside_blocked, launch_agent_sign_in,
-    open_external_url, parse_desktop_link, resolve_window_material, reveal_in_finder,
-    set_dock_badge, supports_liquid_glass, write_agent_sign_in_script,
+    AgentAppKind, CLAUDE_DESKTOP_DEFAULT_APP, DesktopLink, InstanceLock, ProjectLink,
+    WindowSurfaceMaterial, claude_desktop_bundle, claude_desktop_manifest, cursor_install_link,
+    desktop_link_url, format_dock_badge, is_allowed_external_url, is_outside_blocked,
+    kino_mcp_config, launch_agent_sign_in, open_external_url, open_file, own_program,
+    parse_desktop_link, resolve_window_material, reveal_in_finder, save_claude_desktop_bundle,
+    set_dock_badge, supports_liquid_glass, vscode_install_link, write_agent_sign_in_script,
 };
 pub use updater::{
-    AUTO_CHECK_SETTING_KEY, DEFAULT_STARTUP_DELAY_MS, SparkleFeedConfig, SparkleUpdater,
-    SparkleUpdaterState, UpdateStatus, UpdaterBackend, format_update_error,
-    is_sparkle_framework_loaded,
+    AppUpdater, AppUpdaterState, DEFAULT_STARTUP_DELAY_MS, UpdateStatus, UpdaterConfig,
+    format_update_error, running_app_bundle,
 };
 pub use video_surface::{
     AmbientLoopPlayer, ClipVideoPlayer, DecodeStats, SurfaceFrame, VideoSurfaceProvider,

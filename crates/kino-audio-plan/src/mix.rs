@@ -1136,6 +1136,18 @@ pub fn voice_lines(
     range: MediaPlaybackRange,
     words: &[(String, f64, f64)],
 ) -> Vec<VoiceLine> {
+    voice_lines_split(curve, layer, range, words, &|_| false)
+}
+
+/// [`voice_lines`] that also ends a line after word `index` where `breaks(index)` says
+/// (`voiceLines`' `breaks(word, next)`, asked of each word with a next one).
+pub fn voice_lines_split(
+    curve: &LoudnessCurve,
+    layer: &Layer,
+    range: MediaPlaybackRange,
+    words: &[(String, f64, f64)],
+    breaks: &dyn Fn(usize) -> bool,
+) -> Vec<VoiceLine> {
     let spans: Vec<TimeSpan> = words
         .iter()
         .map(|&(_, s, e)| TimeSpan { start: s, end: e })
@@ -1183,9 +1195,9 @@ pub fn voice_lines(
         }
     };
 
-    for word in words {
+    for (index, word) in words.iter().enumerate() {
         if let Some(last) = run.last()
-            && word.1 - last.2 > LINE_PAUSE
+            && (word.1 - last.2 > LINE_PAUSE || breaks(index - 1))
         {
             close(&mut run, &mut lines);
         }
@@ -1290,6 +1302,28 @@ pub fn momentary_over(windows: &[MixWindow], from: f64, to: f64) -> Option<f64> 
     energy_mean(&vals).map(round1)
 }
 
+/// A layer's name as the readout lines name it: its name (else its id), at most 24 characters.
+pub fn short_name(layer: &Layer) -> String {
+    let name = if layer.name.is_empty() {
+        &layer.id
+    } else {
+        &layer.name
+    };
+    name.chars().take(24).collect()
+}
+
+/// The first item with the most `by` (the original's `reduce` with `>`, or a stable sort).
+fn first_most<T>(items: impl Iterator<Item = T>, by: impl Fn(&T) -> f64) -> Option<T> {
+    let mut best: Option<(T, f64)> = None;
+    for item in items {
+        let value = by(&item);
+        if best.as_ref().is_none_or(|(_, most)| value > *most) {
+            best = Some((item, value));
+        }
+    }
+    best.map(|(item, _)| item)
+}
+
 /// Dips of `layer` reaching into `[at - 1, at]` (`songDips`).
 pub fn song_dips(layer: &Layer, at: f64, lines: &[NamedLineSpan]) -> Vec<SongDipInfo> {
     let mut level = 0.0_f64;
@@ -1326,14 +1360,14 @@ pub fn song_dips(layer: &Layer, at: f64, lines: &[NamedLineSpan]) -> Vec<SongDip
         }
         let overlap =
             |l: &NamedLineSpan| l.end.min(to).min(at) - l.start.max(from).max(at - CUE_SIDE);
-        let under = lines
-            .iter()
-            .filter(|l| overlap(l) > 0.0)
-            .max_by(|a, b| overlap(a).total_cmp(&overlap(b)))
-            .map(|l| NamedLineSpan {
-                name: l.name.clone(),
-                start: round2(l.start),
-                end: round2(l.end),
+        // The first of equal overlaps (the original's stable sort).
+        let under =
+            first_most(lines.iter().filter(|l| overlap(l) > 0.0), |l| overlap(l)).map(|l| {
+                NamedLineSpan {
+                    name: l.name.clone(),
+                    start: round2(l.start),
+                    end: round2(l.end),
+                }
             });
         dips.push(SongDipInfo {
             from: round2(from),
@@ -1362,24 +1396,26 @@ pub fn cue_rise(
         _ => None,
     };
 
-    let line = lines
-        .iter()
-        .filter(|l| l.start < at && l.end > at - LINE_REACH)
-        .filter_map(|l| {
-            let lufs = momentary_over(windows, l.start.max(at - LINE_REACH), l.end.min(at))?;
-            Some(CueRiseLine {
-                name: l.name.clone(),
-                start: l.start,
-                end: l.end.min(at),
-                lufs,
-                over: after.map(|a| round1(a - lufs)),
-            })
-        })
-        .max_by(|a, b| a.lufs.total_cmp(&b.lufs));
+    // The loudest line and reading: the first of equals, as the original's reduce.
+    let line = first_most(
+        lines
+            .iter()
+            .filter(|l| l.start < at && l.end > at - LINE_REACH)
+            .filter_map(|l| {
+                let lufs = momentary_over(windows, l.start.max(at - LINE_REACH), l.end.min(at))?;
+                Some(CueRiseLine {
+                    name: l.name.clone(),
+                    start: l.start,
+                    end: l.end.min(at),
+                    lufs,
+                    over: after.map(|a| round1(a - lufs)),
+                })
+            }),
+        |line| line.lufs,
+    );
 
-    let peak = windows
-        .iter()
-        .filter_map(|w| {
+    let peak = first_most(
+        windows.iter().filter_map(|w| {
             let m = w.m?;
             let end = w.t + MIX_WINDOW_STEP;
             (m.is_finite()
@@ -1387,17 +1423,18 @@ pub fn cue_rise(
                 && end - MOMENTARY_WINDOW >= at - CUE_SIDE - 1e-6
                 && end <= at + 1e-6)
                 .then_some((end, m))
-        })
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(end, m)| CueRisePeak {
-            end: round2(end),
-            lufs: round1(m),
-            over: after.map(|a| round1(a - m)),
-        });
+        }),
+        |reading| reading.1,
+    )
+    .map(|(end, m)| CueRisePeak {
+        end: round2(end),
+        lufs: round1(m),
+        over: after.map(|a| round1(a - m)),
+    });
 
     let dips = song
         .map(|s| {
-            let sname: String = s.name.chars().take(24).collect();
+            let sname = short_name(s);
             song_dips(s, at, lines)
                 .into_iter()
                 .map(|mut d| {
@@ -1686,7 +1723,8 @@ pub fn song_presence(layer: &Layer, scene: &Scene) -> SongPresenceResult {
         })
         .filter_map(|entry| media_playback_range(entry, duration).map(|r| (entry, r)))
         .collect();
-    let mut times: HashMap<String, usize> = HashMap::new();
+    // Each name with its time, in the order first heard (the original's Map).
+    let mut times: Vec<(String, usize)> = Vec::new();
     let mut out = 0usize;
     let mut quiet = 0usize;
     let count = (duration / MIX_STEP).round() as usize;
@@ -1713,10 +1751,14 @@ pub fn song_presence(layer: &Layer, scene: &Scene) -> SongPresenceResult {
             {
                 continue;
             }
-            *times.entry(entry.name.clone()).or_insert(0) += 1;
+            let name = short_name(entry);
+            match times.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, count)) => *count += 1,
+                None => times.push((name, 1)),
+            }
         }
     }
-    let mut entries: Vec<(String, usize)> = times.into_iter().collect();
+    let mut entries = times;
     entries.sort_by_key(|a| std::cmp::Reverse(a.1));
     SongPresenceResult {
         runtime: round1(duration),

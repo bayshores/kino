@@ -11,6 +11,7 @@ use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use kino_agent::{AgentService, ServiceConfig};
+use kino_render_gpu::zip_export::encode_rgba_png;
 use kino_store::{AccessRole, read_runtime_file};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -624,7 +625,7 @@ async fn media_upload_and_range_serving() {
     let (_dir, service) = temp_service();
     let app = build_router(service, loopback_config(None));
 
-    let payload = b"0123456789abcdefghijklmnopqrstuvwxyz".to_vec();
+    let payload = encode_rgba_png(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255], true).unwrap();
     let up = app
         .clone()
         .oneshot(
@@ -671,9 +672,9 @@ async fn media_upload_and_range_serving() {
     assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(
         partial.headers().get(header::CONTENT_RANGE).unwrap(),
-        "bytes 10-15/36"
+        &format!("bytes 10-15/{}", payload.len())
     );
-    assert_eq!(read_bytes(partial).await, b"abcdef");
+    assert_eq!(read_bytes(partial).await, payload[10..=15]);
 
     // Out-of-bounds Range 416
     let oob = app
@@ -688,6 +689,65 @@ async fn media_upload_and_range_serving() {
         .await
         .unwrap();
     assert_eq!(oob.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+
+    // A .glb or .riv sent with no type is told by its name's ending and checked as an import is;
+    // a refusal answers the check's own sentence, and an unknown type lists what kino takes.
+    let upload = |bytes: Vec<u8>, kind: &str, name: &str| {
+        let app = app.clone();
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/media")
+            .header(header::CONTENT_TYPE, kind)
+            .header("x-file-name", name)
+            .body(Body::from(bytes))
+            .unwrap();
+        async move {
+            let answer = app.oneshot(request).await.unwrap();
+            (answer.status(), read_json(answer).await)
+        }
+    };
+    let mut gltf =
+        br#"{"asset":{"version":"2.0"},"meshes":[{"primitives":[]}],"nodes":[{"mesh":0}]}"#
+            .to_vec();
+    gltf.resize(gltf.len().div_ceil(4) * 4, b' ');
+    let mut glb = b"glTF".to_vec();
+    glb.extend(2u32.to_le_bytes());
+    glb.extend((20 + gltf.len() as u32).to_le_bytes());
+    glb.extend((gltf.len() as u32).to_le_bytes());
+    glb.extend(b"JSON");
+    glb.extend(&gltf);
+    let (status, model) = upload(glb, "application/octet-stream", "my%20cube.glb").await;
+    assert_eq!(status, StatusCode::CREATED, "{model}");
+    assert_eq!(
+        (&model["mime"], &model["name"], &model["model"]),
+        (
+            &json!("model/gltf-binary"),
+            &json!("my cube.glb"),
+            &json!({ "meshes": 1, "nodes": 1, "materials": 0, "images": 0, "animations": 0 })
+        )
+    );
+    let truck = fs::read(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/rive/truck.riv"),
+    )
+    .unwrap();
+    let (status, rive) = upload(truck, "", "truck.riv").await;
+    assert_eq!(
+        (status, &rive["mime"]),
+        (StatusCode::CREATED, &json!("application/x-rive"))
+    );
+    let (status, refused) = upload(b"not a rive file".to_vec(), "", "fake.riv").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused["error"],
+        "This file is not a Rive file (.riv): it does not start with RIVE. Export it from the Rive editor as a .riv file."
+    );
+    let (status, refused) = upload(b"text".to_vec(), "text/plain", "notes.txt").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused["error"],
+        "This media type is not supported. Use an image, video, audio file, font, .cube LUT, .glb model or .riv file."
+    );
 }
 
 #[tokio::test]

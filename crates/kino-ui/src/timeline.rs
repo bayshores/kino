@@ -16,7 +16,8 @@ use crate::components::{
     CrystalTone, OpticalMaterial, lock_clamp_mark, machined_well, optical_surface_backdrop,
     paint_optical_surface,
 };
-use crate::motion::{lerp, mix};
+use crate::lanes::LaneBlock;
+use crate::motion::{Tween, lerp, mix};
 use crate::state::{AppState, LayerKind, TimelineLayer, format_short_time, format_timecode};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
@@ -31,6 +32,34 @@ pub enum TimelineEvent {
     SelectLayer(String),
     SelectShot(usize),
     MarkSeen,
+    /// A drag along the ruler points at a stretch of time (start, end seconds).
+    PointRange(f64, f64),
+    /// Write a note about the pointed range.
+    NoteRange,
+    /// Let go of the pointed range.
+    ClearRange,
+}
+
+/// How far the pointer moves along the ruler before a press becomes a range (px).
+const RANGE_DRAG_PX: f32 = 4.0;
+
+thread_local! {
+    /// Where the left button went down on the ruler (x in px, time in seconds), while held.
+    static RULER_PRESS: std::cell::Cell<Option<(f32, f64)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The range a drag from `press` to `x_now` points at, once it moved far enough.
+fn dragged_range(press: (f32, f64), x_now: f32, t_now: f64) -> Option<(f64, f64)> {
+    let (x0, t0) = press;
+    if (x_now - x0).abs() < RANGE_DRAG_PX || (t_now - t0).abs() < 1e-3 {
+        return None;
+    }
+    Some((t0.min(t_now), t0.max(t_now)))
+}
+
+/// "2.1 to 3.4 s": the words on the pointed range and on the note box's chip.
+pub fn range_label(start: f64, end: f64) -> String {
+    format!("{start:.1} to {end:.1} s")
 }
 
 /// Renders the expanded `G10` timeline when `state.timeline_open` is true,
@@ -118,13 +147,29 @@ fn scrub_time_from_click(
     view_dur: f64,
     fallback_w: f32,
 ) -> f64 {
+    time_at_x(
+        f32::from(ev.position.x),
+        bounds_slot,
+        view_start,
+        view_dur,
+        fallback_w,
+    )
+}
+
+fn time_at_x(
+    window_x: f32,
+    bounds_slot: &Arc<Mutex<Option<Bounds<Pixels>>>>,
+    view_start: f64,
+    view_dur: f64,
+    fallback_w: f32,
+) -> f64 {
     let (origin_x, width) = bounds_slot
         .lock()
         .ok()
         .and_then(|g| *g)
         .map(|b| (f32::from(b.origin.x), f32::from(b.size.width).max(1.0)))
         .unwrap_or((0.0, fallback_w.max(1.0)));
-    let local_x = f32::from(ev.position.x) - origin_x;
+    let local_x = window_x - origin_x;
     let ratio = (local_x / width).clamp(0.0, 1.0) as f64;
     (view_start + ratio * view_dur).max(0.0)
 }
@@ -169,26 +214,39 @@ struct RowPlan {
     lane_gap: f32,
 }
 
+/// One labeled group of rows: the Film row, `n` lanes of the layer height (layers, voice,
+/// captions, agents) or `n` lanes of the sound height (music, sound).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RowGroup {
+    Film,
+    Lanes(usize),
+    Sounds(usize),
+}
+
 impl RowPlan {
-    fn total(&self, has_film: bool, lanes: usize, sound_lanes: usize) -> f32 {
-        let mut groups: Vec<f32> = Vec::new();
-        if has_film {
-            groups.push(self.film_h);
+    fn group_h(&self, group: RowGroup) -> f32 {
+        let stack = |n: usize, h: f32| {
+            if n == 0 {
+                0.0
+            } else {
+                n as f32 * h + (n - 1) as f32 * self.lane_gap
+            }
+        };
+        match group {
+            RowGroup::Film => self.film_h,
+            RowGroup::Lanes(n) => stack(n, self.lane_h),
+            RowGroup::Sounds(n) => stack(n, self.sound_h),
         }
-        if lanes > 0 {
-            groups.push(lanes as f32 * self.lane_h + (lanes - 1) as f32 * self.lane_gap);
-        }
-        if sound_lanes > 0 {
-            groups
-                .push(sound_lanes as f32 * self.sound_h + (sound_lanes - 1) as f32 * self.lane_gap);
-        }
+    }
+
+    fn total(&self, groups: &[RowGroup]) -> f32 {
         let gaps = groups.len().saturating_sub(1) as f32 * self.group_gap;
-        groups.iter().sum::<f32>() + gaps
+        groups.iter().map(|g| self.group_h(*g)).sum::<f32>() + gaps
     }
 }
 
 /// Picks the roomiest row sizes that fit `avail_h`; the tightest step when none fits (rows scroll).
-fn plan_rows(avail_h: f32, has_film: bool, lanes: usize, sound_lanes: usize) -> RowPlan {
+fn plan_rows(avail_h: f32, groups: &[RowGroup]) -> RowPlan {
     let mut plan = RowPlan {
         film_h: 0.0,
         lane_h: 0.0,
@@ -204,7 +262,7 @@ fn plan_rows(avail_h: f32, has_film: bool, lanes: usize, sound_lanes: usize) -> 
             group_gap,
             lane_gap,
         };
-        if plan.total(has_film, lanes, sound_lanes) <= avail_h {
+        if plan.total(groups) <= avail_h {
             break;
         }
     }
@@ -235,6 +293,8 @@ fn pack_lanes(spans: &[(f64, f64)]) -> Vec<Vec<usize>> {
 enum LaneHit {
     Layer(String, f64, f64),
     Shot(usize, f64, f64),
+    /// A sentence, caption page or held stretch: the playhead goes to its start.
+    Block(f64, f64),
 }
 
 fn panel_fill(theme: &KinoTheme) -> Hsla {
@@ -298,36 +358,73 @@ where
         on_event.clone(),
     );
 
-    // Rows: shots, then picture layers packed into lanes, then sound.
+    // Rows: shots, picture layers packed into lanes, voice, captions, music, then other sound.
+    let lanes = &state.lanes;
     let visual: Vec<&TimelineLayer> = state
         .layers
         .iter()
-        .filter(|l| l.kind != LayerKind::Audio)
+        .filter(|l| l.kind != LayerKind::Audio && !lanes.caption_ids.contains(&l.id))
         .collect();
-    let sound: Vec<&TimelineLayer> = state
-        .layers
-        .iter()
-        .filter(|l| l.kind == LayerKind::Audio)
-        .collect();
-    let visual_lanes = pack_lanes(
-        &visual
+    // Sound splits into the voice lane (drawn from its sentences), music and the other sounds.
+    let audio = |music: bool| -> Vec<&TimelineLayer> {
+        state
+            .layers
             .iter()
-            .map(|l| (l.start_secs, l.end_secs))
-            .collect::<Vec<_>>(),
-    );
-    let sound_lanes = pack_lanes(
-        &sound
-            .iter()
-            .map(|l| (l.start_secs, l.end_secs))
-            .collect::<Vec<_>>(),
-    );
+            .filter(|l| {
+                l.kind == LayerKind::Audio
+                    && !lanes.voice_ids.contains(&l.id)
+                    && lanes.music_ids.contains(&l.id) == music
+            })
+            .collect()
+    };
+    let (music, sound) = (audio(true), audio(false));
+    let spans_of = |layers: &[&TimelineLayer]| -> Vec<(f64, f64)> {
+        layers.iter().map(|l| (l.start_secs, l.end_secs)).collect()
+    };
+    let visual_lanes = pack_lanes(&spans_of(&visual));
+    let music_lanes = pack_lanes(&spans_of(&music));
+    let sound_lanes = pack_lanes(&spans_of(&sound));
     let has_film = !state.storyboard.is_empty();
     let n_visual = visual_lanes.len().max(1);
-    let n_sound = sound_lanes.len().max(1);
-    let avail_h = (total_h - RULER_H - ROWS_BOTTOM_PAD).max(60.0);
-    let plan = plan_rows(avail_h, has_film, n_visual, n_sound);
-    let content_h = plan.total(has_film, n_visual, n_sound);
-    let rows_overflow = content_h > avail_h + ROWS_BOTTOM_PAD;
+    let n_agents = lanes.agents.len();
+    // The groups in the scrolling rows; a lane with nothing in it is not shown.
+    let mut groups = Vec::new();
+    if has_film {
+        groups.push(RowGroup::Film);
+    }
+    groups.push(RowGroup::Lanes(n_visual));
+    for shown in [!lanes.voice.is_empty(), !lanes.captions.is_empty()] {
+        if shown {
+            groups.push(RowGroup::Lanes(1));
+        }
+    }
+    for packed in [&music_lanes, &sound_lanes] {
+        if !packed.is_empty() {
+            groups.push(RowGroup::Sounds(packed.len()));
+        }
+    }
+    // The agents' lanes are pinned under the ruler: they share the room but never scroll away.
+    let mut planned = groups.clone();
+    if n_agents > 0 {
+        planned.insert(0, RowGroup::Lanes(n_agents));
+    }
+    let room = (total_h - RULER_H - ROWS_BOTTOM_PAD).max(60.0);
+    let plan = plan_rows(room, &planned);
+    let pinned_h = if n_agents > 0 {
+        plan.group_h(RowGroup::Lanes(n_agents)) + plan.group_gap
+    } else {
+        0.0
+    };
+    let avail_h = (room - pinned_h).max(40.0);
+    let content_h = plan.total(&groups);
+    // Rows spill into the bottom padding or past the fold as soon as content exceeds avail_h.
+    let rows_overflow = content_h > avail_h + 1.0;
+    let track = Track {
+        left: track_left,
+        width: track_w,
+        view_start,
+        view_dur,
+    };
 
     let lock_xs: Vec<f32> = state
         .locked_beats
@@ -380,8 +477,8 @@ where
         y += plan.film_h + plan.group_gap;
     }
 
-    let layers_h = n_visual as f32 * plan.lane_h + (n_visual - 1) as f32 * plan.lane_gap;
-    content = content.child(row_label("Layers", y, layers_h, pad, theme, fonts));
+    // Anchor the group label to its first lane so it stays visible even when many lanes scroll.
+    content = content.child(row_label("Layers", y, plan.lane_h, pad, theme, fonts));
     for lane_idx in 0..n_visual {
         let members: Vec<&TimelineLayer> = visual_lanes
             .get(lane_idx)
@@ -418,6 +515,7 @@ where
                     theme,
                     fonts,
                 ));
+                lane = lane.child(change_mark(layer, left, width, theme));
             }
         }
         content = content.child(lane);
@@ -425,59 +523,139 @@ where
     }
     y += plan.group_gap - plan.lane_gap;
 
-    let sound_h = n_sound as f32 * plan.sound_h + (n_sound - 1) as f32 * plan.lane_gap;
-    content = content.child(row_label("Sound", y, sound_h, pad, theme, fonts));
-    for lane_idx in 0..n_sound {
-        let members: Vec<&TimelineLayer> = sound_lanes
-            .get(lane_idx)
-            .map(|lane| lane.iter().map(|&i| sound[i]).collect())
-            .unwrap_or_default();
-        let hits = members
-            .iter()
-            .map(|l| LaneHit::Layer(l.id.clone(), l.start_secs, l.end_secs))
-            .collect();
-        let mut lane = lane_shell(
-            SharedString::from(format!("timeline-sound-{lane_idx}")),
-            y,
-            plan.sound_h,
-            track_left,
-            track_w,
-            view_start,
-            view_dur,
-            hits,
-            on_event.clone(),
-        );
-        for layer in members {
-            if let Some((left, width)) = clip_span(
-                layer.start_secs,
-                layer.end_secs,
+    for (label, id, blocks) in [
+        ("Voice", "timeline-voice", &lanes.voice),
+        ("Captions", "timeline-captions", &lanes.captions),
+    ] {
+        if blocks.is_empty() {
+            continue;
+        }
+        content = content
+            .child(row_label(label, y, plan.lane_h, pad, theme, fonts))
+            .child(block_lane(
+                SharedString::from(id),
+                blocks,
+                y,
+                plan.lane_h,
+                track,
+                false,
+                theme,
+                fonts,
+                on_event.clone(),
+            ));
+        y += plan.lane_h + plan.group_gap;
+    }
+
+    for (label, id, layers, packed) in [
+        ("Music", "timeline-music", &music, &music_lanes),
+        ("Sound", "timeline-sound", &sound, &sound_lanes),
+    ] {
+        if packed.is_empty() {
+            continue;
+        }
+        content = content.child(row_label(label, y, plan.sound_h, pad, theme, fonts));
+        for (lane_idx, lane_members) in packed.iter().enumerate() {
+            let members: Vec<&TimelineLayer> = lane_members.iter().map(|&i| layers[i]).collect();
+            let hits = members
+                .iter()
+                .map(|l| LaneHit::Layer(l.id.clone(), l.start_secs, l.end_secs))
+                .collect();
+            let mut lane = lane_shell(
+                SharedString::from(format!("{id}-{lane_idx}")),
+                y,
+                plan.sound_h,
+                track_left,
+                track_w,
                 view_start,
                 view_dur,
-                track_w,
-            ) {
-                let local_locks: Vec<f32> = lock_xs.iter().map(|&x| x - left).collect();
-                lane = lane.child(render_sound_clip(
-                    layer,
-                    left,
-                    width,
-                    plan.sound_h,
-                    playhead_x - left,
-                    local_locks,
-                    theme,
-                ));
+                hits,
+                on_event.clone(),
+            );
+            for layer in members {
+                if let Some((left, width)) = clip_span(
+                    layer.start_secs,
+                    layer.end_secs,
+                    view_start,
+                    view_dur,
+                    track_w,
+                ) {
+                    let local_locks: Vec<f32> = lock_xs.iter().map(|&x| x - left).collect();
+                    // The file's real loudness over the part of the clip the window shows.
+                    let wave = state.lanes.waves.get(&layer.id).map(|wave| {
+                        crate::sound_waves::visible_part(
+                            wave,
+                            layer.start_secs,
+                            layer.end_secs,
+                            view_start,
+                            view_end,
+                        )
+                        .to_vec()
+                    });
+                    lane = lane.child(render_sound_clip(
+                        layer,
+                        SoundClipBox {
+                            left_px: left,
+                            width_px: width,
+                            height: plan.sound_h,
+                        },
+                        playhead_x - left,
+                        local_locks,
+                        wave,
+                        theme,
+                    ));
+                    lane = lane.child(change_mark(layer, left, width, theme));
+                }
             }
+            content = content.child(lane);
+            y += plan.sound_h + plan.lane_gap;
         }
-        content = content.child(lane);
-        y += plan.sound_h + plan.lane_gap;
+        y += plan.group_gap - plan.lane_gap;
     }
+
+    // The agents' lanes, pinned between the ruler and the scrolling rows.
+    let pinned = (n_agents > 0).then(|| {
+        let mut strip = div().relative().w_full().h(px(pinned_h)).flex_shrink_0();
+        let mut agent_y = 0.0_f32;
+        for (idx, agent) in lanes.agents.iter().enumerate() {
+            strip = strip
+                .child(row_label(
+                    agent.name.clone(),
+                    agent_y,
+                    plan.lane_h,
+                    pad,
+                    theme,
+                    fonts,
+                ))
+                .child(
+                    block_lane(
+                        SharedString::from(format!("timeline-agent-{idx}")),
+                        &agent.blocks,
+                        agent_y,
+                        plan.lane_h,
+                        track,
+                        true,
+                        theme,
+                        fonts,
+                        on_event.clone(),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(playhead_x))
+                            .top(px(0.0))
+                            .bottom(px(0.0))
+                            .w(px(1.5))
+                            .bg(row_needle_color(theme)),
+                    ),
+                );
+            agent_y += plan.lane_h + plan.lane_gap;
+        }
+        strip
+    });
 
     // Lock guides and the playhead needle run through every row in one overlay.
     let dark = theme.mode == ThemeMode::Dark;
-    let needle_color = if dark {
-        hexa(0xffffffdd)
-    } else {
-        hexa(0x1b5698ee)
-    };
+    let needle_color = row_needle_color(theme);
     let beat_guide_color = if dark {
         hexa(0x52e0b077)
     } else {
@@ -535,7 +713,7 @@ where
                     .left_0()
                     .right_0()
                     .bottom_0()
-                    .h(px(ROWS_BOTTOM_PAD + 6.0))
+                    .h(px(ROWS_BOTTOM_PAD + 12.0))
                     .bg(linear_gradient(
                         180.0,
                         linear_color_stop(fill.opacity(0.0), 0.0),
@@ -559,6 +737,7 @@ where
         .flex_col()
         .overflow_hidden()
         .child(ruler)
+        .children(pinned)
         .child(rows_container)
 }
 
@@ -578,8 +757,186 @@ fn clip_span(
     Some((left, (right - left).max(28.0).min(track_w - left)))
 }
 
+/// The playhead needle's color where it runs through the rows.
+fn row_needle_color(theme: &KinoTheme) -> Hsla {
+    if theme.mode == ThemeMode::Dark {
+        hexa(0xffffffdd)
+    } else {
+        hexa(0x1b5698ee)
+    }
+}
+
+/// Where the track sits in the panel and which seconds it shows.
+#[derive(Clone, Copy)]
+struct Track {
+    left: f32,
+    width: f32,
+    view_start: f64,
+    view_dur: f64,
+}
+
+/// One lane of plain blocks (sentences, caption pages or the stretches an agent holds), drawn
+/// like layer clips with their words; a click moves the playhead to the block's start.
+#[allow(clippy::too_many_arguments)]
+fn block_lane<F>(
+    id: SharedString,
+    blocks: &[LaneBlock],
+    top: f32,
+    height: f32,
+    track: Track,
+    held: bool,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Stateful<Div>
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let hits = blocks
+        .iter()
+        .map(|b| LaneHit::Block(b.start, b.end))
+        .collect();
+    let mut lane = lane_shell(
+        id,
+        top,
+        height,
+        track.left,
+        track.width,
+        track.view_start,
+        track.view_dur,
+        hits,
+        on_event,
+    );
+    for block in blocks {
+        if let Some((left, width)) = clip_span(
+            block.start,
+            block.end,
+            track.view_start,
+            track.view_dur,
+            track.width,
+        ) {
+            lane = lane.child(block_clip(block, left, width, height, held, theme, fonts));
+        }
+    }
+    lane
+}
+
+/// A block: the quiet layer-clip body with its words, and for a held part the accent foot line.
+fn block_clip(
+    block: &LaneBlock,
+    left_px: f32,
+    width_px: f32,
+    height: f32,
+    held: bool,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+) -> Div {
+    let theme_copy = *theme;
+    let dark = theme.mode == ThemeMode::Dark;
+    let matte = crate::theme::matte_look();
+    let radius = if matte {
+        5.0
+    } else if height >= 36.0 {
+        9.0_f32
+    } else {
+        8.0
+    };
+    let body = canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds, (), window, _cx| {
+            let w = f32::from(bounds.size.width);
+            if w <= 4.0 {
+                return;
+            }
+            if matte {
+                window.paint_quad(PaintQuad {
+                    bounds,
+                    corner_radii: Corners::all(px(radius)),
+                    background: theme_copy.fg0.opacity(0.07).into(),
+                    border_widths: Edges::all(px(0.0)),
+                    border_color: transparent_black(),
+                    border_style: BorderStyle::Solid,
+                });
+                return;
+            }
+            paint_optical_surface(
+                bounds,
+                radius,
+                OpticalMaterial::LiquidGlass {
+                    sheet: false,
+                    over_stage: false,
+                },
+                false,
+                &theme_copy,
+                window,
+            );
+            window.paint_quad(PaintQuad {
+                bounds: Bounds::new(
+                    point(bounds.origin.x + px(6.0), bounds.origin.y + px(0.5)),
+                    size(px((w - 12.0).max(2.0)), px(1.5)),
+                ),
+                corner_radii: Corners::all(px(1.0)),
+                background: if dark {
+                    hexa(0xffffff40)
+                } else {
+                    hexa(0xffffffcc)
+                }
+                .into(),
+                border_widths: Edges::all(px(0.0)),
+                border_color: transparent_black(),
+                border_style: BorderStyle::Solid,
+            });
+        },
+    )
+    .absolute()
+    .inset_0();
+    // Words only where they have room; a narrow block stays a quiet shape.
+    let words = (width_px >= 40.0 && !held).then(|| {
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .font_family(fonts.display.clone())
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(if dark { hex(0xd3dcea) } else { theme.fg_mid })
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .child(block.text.clone())
+    });
+    // Keep a gap between neighbors so back-to-back sentences read as separate blocks.
+    let width = (width_px - 2.0).max(4.0);
+    div()
+        .absolute()
+        .top(px(0.0))
+        .left(px(left_px.max(0.0)))
+        .w(px(width))
+        .h(px(height))
+        .rounded(px(radius))
+        .pl(px(12.0))
+        .pr(px(10.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .overflow_hidden()
+        .child(body)
+        .children(words)
+        .when(held, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .left(px(4.0))
+                    .bottom(px(1.0))
+                    .w(px((width - 8.0).max(2.0)))
+                    .h(px(2.0))
+                    .rounded(px(1.0))
+                    .bg(theme.accent),
+            )
+        })
+}
+
 fn row_label(
-    text: &'static str,
+    text: impl Into<SharedString>,
     top: f32,
     height: f32,
     pad: f32,
@@ -597,7 +954,11 @@ fn row_label(
         .text_size(px(11.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(quiet_label_color(theme))
-        .child(text)
+        .max_w(px(54.0))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(text.into())
 }
 
 /// One clickable lane: a click on a clip selects it, any click moves the playhead.
@@ -637,6 +998,10 @@ where
                     }
                     LaneHit::Shot(idx, start, end) if t >= *start && t < *end => {
                         on_event(TimelineEvent::SelectShot(*idx), window, cx);
+                        on_event(TimelineEvent::SeekTo(*start), window, cx);
+                        return;
+                    }
+                    LaneHit::Block(start, end) if t >= *start && t <= *end => {
                         on_event(TimelineEvent::SeekTo(*start), window, cx);
                         return;
                     }
@@ -906,6 +1271,27 @@ fn fade(color: Hsla, amount: f32) -> Hsla {
 
 /// A picture layer clip: glass body, top highlight, trim grips, name and length.
 /// The rim, grips and name ease when the clip is picked or let go.
+/// The agent changed this clip since the person looked (or in the turn under review): an accent
+/// line along its foot that eases in, and out once seen.
+fn change_mark(layer: &TimelineLayer, left_px: f32, width_px: f32, theme: &KinoTheme) -> Tween {
+    let accent = theme.accent;
+    crate::motion::presence(
+        SharedString::from(format!("layer-changed-{}", layer.id)),
+        layer.changed,
+        move |t| {
+            div()
+                .absolute()
+                .left(px(left_px + 4.0))
+                .bottom(px(1.0))
+                .w(px((width_px - 8.0).max(2.0)))
+                .h(px(2.0))
+                .rounded(px(1.0))
+                .opacity(t)
+                .bg(accent)
+        },
+    )
+}
+
 fn render_layer_clip(
     layer: &TimelineLayer,
     left_px: f32,
@@ -1108,14 +1494,22 @@ fn layer_clip_at(
     clip
 }
 
-/// A sound clip: bars around a center line, colored by played, unplayed and locked beats.
-fn render_sound_clip(
-    layer: &TimelineLayer,
+/// Where a sound clip sits in its lane, in pixels.
+#[derive(Clone, Copy)]
+struct SoundClipBox {
     left_px: f32,
     width_px: f32,
     height: f32,
+}
+
+/// A sound clip: bars around a center line, colored by played, unplayed and locked beats. The
+/// bars follow `wave` (the file's loudness over the shown part) once its peaks are kept.
+fn render_sound_clip(
+    layer: &TimelineLayer,
+    clip: SoundClipBox,
     local_playhead_x: f32,
     local_lock_xs: Vec<f32>,
+    wave: Option<Vec<f32>>,
     theme: &KinoTheme,
 ) -> impl IntoElement {
     let (layer, theme) = (layer.clone(), *theme);
@@ -1125,11 +1519,10 @@ fn render_sound_clip(
         move |sel| {
             sound_clip_at(
                 &layer,
-                left_px,
-                width_px,
-                height,
+                clip,
                 local_playhead_x,
                 local_lock_xs,
+                wave,
                 &theme,
                 sel,
             )
@@ -1138,14 +1531,16 @@ fn render_sound_clip(
 }
 
 /// A sound clip at selection amount `sel` (0 = not selected, 1 = selected).
-#[allow(clippy::too_many_arguments)]
 fn sound_clip_at(
     layer: &TimelineLayer,
-    left_px: f32,
-    width_px: f32,
-    height: f32,
+    SoundClipBox {
+        left_px,
+        width_px,
+        height,
+    }: SoundClipBox,
     local_playhead_x: f32,
     local_lock_xs: Vec<f32>,
+    wave: Option<Vec<f32>>,
     theme: &KinoTheme,
     sel: f32,
 ) -> Div {
@@ -1217,10 +1612,15 @@ fn sound_clip_at(
                         let local_x = 2.0 + i as f32 * step;
                         let x = bounds.origin.x + px(local_x);
                         let t = i as f32 / (count.max(1) as f32);
-                        let s =
-                            (seed.wrapping_add((i as u64).wrapping_mul(2654435761)) >> 16) as f32;
-                        let pseudo = ((s * 0.017).sin() * 0.5 + 0.5)
-                            * ((t * 19.0).sin().abs() * 0.65 + 0.35);
+                        let pseudo = match &wave {
+                            Some(wave) => crate::sound_waves::bar_level(wave, i, count),
+                            None => {
+                                let s = (seed.wrapping_add((i as u64).wrapping_mul(2654435761))
+                                    >> 16) as f32;
+                                ((s * 0.017).sin() * 0.5 + 0.5)
+                                    * ((t * 19.0).sin().abs() * 0.65 + 0.35)
+                            }
+                        };
                         let near_lock = local_lock_xs.iter().any(|&lx| (lx - local_x).abs() <= 5.0);
                         let amp = if near_lock {
                             ((pseudo * 1.25).min(1.0) * (h * 0.44)).clamp(3.0, h * 0.46)
@@ -1296,6 +1696,103 @@ fn ruler_button(
         .child(label)
 }
 
+/// The pointed range on the ruler: a tinted band over the stretch, and a chip with its times,
+/// Note and Let go.
+#[allow(clippy::too_many_arguments)]
+fn render_pointed_range<F>(
+    start: f64,
+    end: f64,
+    view_start: f64,
+    view_dur: f64,
+    track_w: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> impl IntoElement
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let to_x = |t: f64| (((t - view_start) / view_dur) as f32 * track_w).clamp(0.0, track_w);
+    let (left, right) = (to_x(start), to_x(end));
+    let width = (right - left).max(2.0);
+    let label = range_label(start, end);
+    let chip_w = 190.0_f32;
+    let chip_left = ((left + right) * 0.5 - chip_w * 0.5).clamp(0.0, (track_w - chip_w).max(0.0));
+    let on_note = on_event.clone();
+    let on_clear = on_event;
+    let action = |id: &'static str, words: &'static str| {
+        div()
+            .id(id)
+            .h(px(18.0))
+            .px(px(7.0))
+            .rounded(px(999.0))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .text_color(theme.fg0)
+            .role(gpui::Role::Button)
+            .aria_label(words)
+            .child(crate::components::control_wash(999.0, false, theme))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(words)
+    };
+    let band = div()
+        .absolute()
+        .left(px(left))
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .w(px(width))
+        .bg(theme.accent.opacity(0.16))
+        .border_l_1()
+        .border_r_1()
+        .border_color(theme.accent.opacity(0.7));
+    let chip = liquid_chip(theme)
+        .id("timeline-pointed-range")
+        .role(gpui::Role::Group)
+        .aria_label(format!("Pointing {label}"))
+        .absolute()
+        .left(px(chip_left))
+        .top(px(6.0))
+        .h(px(24.0))
+        .px(px(8.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .font_family(fonts.display.clone())
+        .text_size(px(10.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.fg0)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(div().whitespace_nowrap().mr(px(2.0)).child(label))
+        .child(
+            action("timeline-range-note", "Note").on_click(move |_, window, cx| {
+                on_note(TimelineEvent::NoteRange, window, cx);
+            }),
+        )
+        .child(
+            action("timeline-range-clear", "Let go").on_click(move |_, window, cx| {
+                on_clear(TimelineEvent::ClearRange, window, cx);
+            }),
+        );
+    crate::motion::entrance(
+        "timeline-pointed-range-in",
+        div().absolute().inset_0().child(band).child(chip),
+    )
+    .rise(0.0)
+    .duration(crate::motion::MotionSpec::ITEM_ENTER)
+}
+
+/// The small solid pill the pointed range's times sit on.
+fn liquid_chip(theme: &KinoTheme) -> Div {
+    div()
+        .rounded(px(999.0))
+        .bg(theme.bg1)
+        .shadow_sm()
+        .border_1()
+        .border_color(theme.accent.opacity(0.55))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_timeline_ruler<F>(
     state: &AppState,
@@ -1319,7 +1816,9 @@ where
     let view_end = view_start + view_dur;
     let ruler_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
     let ruler_bounds_click = Arc::clone(&ruler_bounds);
+    let ruler_bounds_drag = Arc::clone(&ruler_bounds);
     let on_seek = on_event.clone();
+    let on_point = on_event.clone();
 
     // Matte look: the playhead is a small solid head, the time is read in the play bar.
     let matte = crate::theme::matte_look();
@@ -1336,7 +1835,26 @@ where
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
             let t = scrub_time_from_click(ev, &ruler_bounds_click, view_start, view_dur, track_w);
+            RULER_PRESS.with(|press| press.set(Some((f32::from(ev.position.x), t))));
             on_seek(TimelineEvent::SeekTo(t), window, cx);
+        })
+        // Dragging along the ruler points at a stretch of time for a note.
+        .on_mouse_move(move |ev, window, cx| {
+            let Some(press) = RULER_PRESS.with(|press| press.get()) else {
+                return;
+            };
+            if ev.pressed_button != Some(MouseButton::Left) {
+                RULER_PRESS.with(|press| press.set(None));
+                return;
+            }
+            let x = f32::from(ev.position.x);
+            let t = time_at_x(x, &ruler_bounds_drag, view_start, view_dur, track_w);
+            if let Some((start, end)) = dragged_range(press, x, t) {
+                on_point(TimelineEvent::PointRange(start, end), window, cx);
+            }
+        })
+        .on_mouse_up(MouseButton::Left, |_, _, _| {
+            RULER_PRESS.with(|press| press.set(None));
         })
         .child(bounds_tracker(ruler_bounds));
 
@@ -1383,14 +1901,16 @@ where
                 x
             };
             let label_right = label_left + label_w_est;
-            let under_pill = label_left < pill_right + 6.0 && label_right > pill_left - 6.0;
+            // In the matte look the playhead head sits below the tick numbers, so no label hides.
+            let under_pill =
+                !matte && label_left < pill_right + 6.0 && label_right > pill_left - 6.0;
             let under_chip = new_chip_w > 0.0 && label_right > track_w - new_chip_w - 8.0;
             if !under_pill && !under_chip {
                 lane = lane.child(
                     div()
                         .absolute()
                         .left(px(label_left))
-                        .top(px(9.0))
+                        .top(px(if matte { 6.0 } else { 9.0 }))
                         .font_family(fonts.display.clone())
                         .text_size(px(10.5))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -1486,6 +2006,29 @@ where
         );
     }
 
+    // Frames the agent rendered to look at: a short tick at the foot of the ruler.
+    for &look_t in &state.looked_times {
+        if look_t < view_start || look_t > view_end {
+            continue;
+        }
+        let lx = ((look_t - view_start) / view_dur) as f32 * track_w;
+        lane = lane.child(
+            crate::motion::entrance(
+                ("ruler-look-in", (look_t * 1000.0).round().max(0.0) as usize),
+                div()
+                    .absolute()
+                    .left(px((lx - 1.0).max(0.0)))
+                    .bottom(px(0.0))
+                    .w(px(2.0))
+                    .h(px(8.0))
+                    .rounded(px(1.0))
+                    .bg(theme.fg2),
+            )
+            .rise(0.0)
+            .duration(crate::motion::MotionSpec::ITEM_ENTER),
+        );
+    }
+
     if let Some((span_left, span_w)) = decision_span {
         lane = lane.child(
             div()
@@ -1563,9 +2106,9 @@ where
             div()
                 .absolute()
                 .left(px(playhead_x + 0.75 - pill_w * 0.5))
-                .top(px(19.0))
+                .top(px(21.0))
                 .w(px(pill_w))
-                .h(px(13.0))
+                .h(px(10.0))
                 .rounded(px(3.0))
                 .bg(theme.fg0),
         )
@@ -1596,6 +2139,20 @@ where
                 .child(tc_text),
         )
     };
+
+    // The pointed range sits over the ticks and the playhead, so its chip stays readable.
+    if let Some((start, end)) = state.pointed_range {
+        lane = lane.child(render_pointed_range(
+            start,
+            end,
+            view_start,
+            view_dur,
+            track_w,
+            theme,
+            fonts,
+            on_event.clone(),
+        ));
+    }
 
     // Left corner: zoom, and pan plus Fit while zoomed in.
     let on_out = on_event.clone();
@@ -1853,8 +2410,9 @@ where
                     let w = f32::from(bounds.size.width).max(16.0);
                     let h = f32::from(bounds.size.height).max(8.0);
                     let mid_y = bounds.origin.y + px(h * 0.5);
-                    let step = 3.0_f32;
-                    let count = ((w - 8.0) / step).clamp(10.0, 240.0) as usize;
+                    let span = (w - 8.0).max(8.0);
+                    let count = (span / 3.0).clamp(10.0, 640.0) as usize;
+                    let step = span / (count.max(1) as f32);
                     let mut pb_played = PathBuilder::stroke(px(1.5));
                     let mut pb_unplayed = PathBuilder::stroke(px(1.5));
                     let mut has_p = false;
@@ -1961,6 +2519,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_ruler_drag_points_at_a_range_and_a_click_does_not() {
+        // A few pixels is still a click (it seeks); farther is a range, in either direction.
+        assert_eq!(dragged_range((100.0, 2.0), 102.0, 2.1), None);
+        assert_eq!(dragged_range((100.0, 3.4), 40.0, 2.1), Some((2.1, 3.4)));
+        assert_eq!(range_label(2.1, 3.4), "2.1 to 3.4 s");
+    }
+
+    #[test]
     fn tick_step_and_decision_span_math() {
         assert_eq!(choose_tick_step(1.0, 600.0), 0.25);
         assert_eq!(choose_tick_step(18.0, 600.0), 5.0);
@@ -1975,12 +2541,16 @@ mod tests {
         let lanes = pack_lanes(&[(0.0, 4.5), (2.0, 8.5), (4.0, 14.5), (9.0, 18.0)]);
         assert_eq!(lanes, vec![vec![0, 3], vec![1], vec![2]]);
         // Rows shrink a density step at a time until they fit.
-        assert_eq!(plan_rows(216.0, true, 1, 1).lane_h, 44.0);
-        assert_eq!(plan_rows(216.0, false, 4, 1).lane_h, 36.0);
+        use RowGroup::{Film, Lanes, Sounds};
+        assert_eq!(plan_rows(216.0, &[Film, Lanes(1), Sounds(1)]).lane_h, 44.0);
+        assert_eq!(plan_rows(216.0, &[Lanes(4), Sounds(1)]).lane_h, 36.0);
         // The tightest step still shows a film row, four layer lanes and the sound row.
-        let tight = plan_rows(184.0, true, 4, 1);
+        let tight = plan_rows(184.0, &[Film, Lanes(4), Sounds(1)]);
         assert_eq!(tight.lane_h, 24.0);
-        assert!(tight.total(true, 4, 1) <= 184.0);
+        assert!(tight.total(&[Film, Lanes(4), Sounds(1)]) <= 184.0);
+        // Voice, captions and music rows take room only when they are shown.
+        let more = [Film, Lanes(1), Lanes(1), Lanes(1), Sounds(1), Sounds(1)];
+        assert!(plan_rows(216.0, &more).lane_h < 44.0);
 
         let (start, dur) = visible_time_window(20.0, 10.0, 2.0);
         assert!((start - 5.0).abs() < 1e-6);

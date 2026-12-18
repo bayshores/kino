@@ -17,9 +17,9 @@ use crate::components::{
 use crate::input::{FOCUS_RING, input_border_color, render_editable_line};
 use crate::motion::{MotionSpec, mix, tween_on};
 use crate::state::{
-    AppState, CloseOverlay, GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences,
-    GoYourVideo, OverlayState, ProjectMeta, ShareLinkItem, StartRender, ToggleFollowAgent,
-    ToggleShortcuts, ToggleTheme, format_short_time,
+    AppState, CloseOverlay, GoProjects, GoSettings, GoStudioReferences, GoYourVideo, OpenTools,
+    OverlayState, ProjectMeta, ShareLinkItem, StartRender, ToggleFollowAgent, ToggleShortcuts,
+    ToggleTheme, format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hexa};
 
@@ -90,9 +90,9 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
             keys: Some("F3"),
         },
         PaletteCommand {
-            id: "library",
-            words: "library",
-            hint: "Looks, moves, and tools the agent can use",
+            id: "tools",
+            words: "tools",
+            hint: "Add a tool to your note",
             keys: Some("F4"),
         },
         PaletteCommand {
@@ -216,6 +216,14 @@ pub fn filter_palette_commands(state: &AppState, query: &str) -> Vec<PaletteComm
         .collect()
 }
 
+/// The note in a typed "hold <note>" command ("hold keep the logo"), if the words are one.
+pub fn hold_note(typed: &str) -> Option<String> {
+    let typed = typed.trim().trim_start_matches(':').trim_start();
+    let (word, rest) = typed.split_once(char::is_whitespace)?;
+    let note = rest.trim();
+    (word.eq_ignore_ascii_case("hold") && !note.is_empty()).then(|| note.to_string())
+}
+
 /// Interactive events emitted by active utility overlays.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OverlayEvent {
@@ -312,12 +320,14 @@ pub fn render_overlay(
                 window.dispatch_action(Box::new(GoYourVideo), cx);
             }
             OverlayEvent::AllProjects => window.dispatch_action(Box::new(GoProjects), cx),
-            OverlayEvent::OpenStudio => window.dispatch_action(Box::new(GoStudioLibrary), cx),
+            OverlayEvent::OpenStudio => {
+                window.dispatch_action(Box::new(GoStudioReferences), cx);
+            }
             OverlayEvent::StartExport(_) => window.dispatch_action(Box::new(StartRender), cx),
             OverlayEvent::RunCommand(cmd) => match cmd.as_str() {
                 "theme" => window.dispatch_action(Box::new(ToggleTheme), cx),
                 "projects" => window.dispatch_action(Box::new(GoProjects), cx),
-                "library" => window.dispatch_action(Box::new(GoStudioLibrary), cx),
+                "tools" => window.dispatch_action(Box::new(OpenTools), cx),
                 "references" => window.dispatch_action(Box::new(GoStudioReferences), cx),
                 "settings" | "agents" => window.dispatch_action(Box::new(GoSettings), cx),
                 "shortcuts" => window.dispatch_action(Box::new(ToggleShortcuts), cx),
@@ -748,6 +758,8 @@ where
                 ("Toggle safe area", "s"),
                 ("Toggle alignment grid", "g"),
                 ("Toggle layer bounds", "b"),
+                ("Previous or next scene", "{ / }"),
+                ("Full quality frame", "o"),
             ],
         ),
         (
@@ -758,6 +770,10 @@ where
                 ("Focus timeline", "3"),
                 ("Raw tool calls", "t"),
                 ("Mark timeline changes seen", "l"),
+                ("Review older or newer turn", "[ / ]"),
+                ("Zoom or restore stage", "+ / _"),
+                ("Filter the log", "/"),
+                ("Zoom the timeline", "< / >"),
             ],
         ),
         (
@@ -766,7 +782,7 @@ where
                 ("Return to your video", "F1"),
                 ("Agents", "F2"),
                 ("Studio references", "F3"),
-                ("Studio library", "F4"),
+                ("Add a tool", "F4"),
                 ("Command palette", "Cmd+K / :"),
             ],
         ),
@@ -1403,7 +1419,7 @@ where
         .child(switcher_action_row(
             "switcher-studio",
             "Studio",
-            Some("F4"),
+            Some("F3"),
             theme,
             fonts,
             move |w, cx| on_studio(OverlayEvent::OpenStudio, w, cx),
@@ -1416,7 +1432,9 @@ where
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             on_backdrop(OverlayEvent::Close, window, cx);
         })
-        .child(
+        // The menu unfolds from its top left corner, under the control that opened it.
+        .child(crate::motion::unfold(
+            "switcher-unfold",
             overlay_glass_sheet(theme, 18.0, travel_y)
                 .absolute()
                 .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
@@ -1426,7 +1444,7 @@ where
                 .child(list)
                 .child(div().mx(px(12.0)).h(px(1.0)).bg(theme.line_soft))
                 .child(footer),
-        )
+        ))
 }
 
 fn switcher_action_row<F>(
@@ -1551,14 +1569,19 @@ where
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             on_backdrop(OverlayEvent::Close, window, cx);
         })
+        // The Export menu unfolds from its top right corner, under the Export button.
         .child(
-            overlay_glass_sheet(theme, 18.0, travel_y)
-                .absolute()
-                .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
-                .right(px(right_edge))
-                .w(px(pop_w))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(list),
+            crate::motion::unfold(
+                "render-menu-unfold",
+                overlay_glass_sheet(theme, 18.0, travel_y)
+                    .absolute()
+                    .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
+                    .right(px(right_edge))
+                    .w(px(pop_w))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(list),
+            )
+            .corner(crate::motion::MenuCorner::TopRight),
         )
 }
 
@@ -1713,5 +1736,18 @@ mod tests {
         let held_cmds = palette_commands(&held_state);
         let hold_cmd = held_cmds.iter().find(|c| c.id == "hold").expect("hold cmd");
         assert_eq!(hold_cmd.words, "release");
+    }
+
+    #[test]
+    fn hold_with_a_note_is_typed_after_the_word_hold() {
+        // No command matches, so Enter runs the words as typed and the note goes with the hold.
+        let state = AppState::demo_populated();
+        assert!(filter_palette_commands(&state, "hold keep the logo").is_empty());
+        assert_eq!(
+            hold_note(":Hold  keep the logo "),
+            Some("keep the logo".to_string())
+        );
+        assert_eq!(hold_note("hold"), None);
+        assert_eq!(hold_note("holder thing"), None);
     }
 }

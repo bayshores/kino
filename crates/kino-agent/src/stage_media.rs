@@ -1,0 +1,767 @@
+//! The pictures, clips and uploaded fonts a project plays, read from the media folder and handed
+//! to the renderer. `look`, `render`, the server's frame route and the app's stage all draw
+//! through one of these.
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+
+use kino_audio::DecodedClipCache;
+use kino_audio::dsp::{AudioMixer, MixerConfig, SceneMix};
+use kino_render_gpu::ffmpeg_pipe::{FfmpegPipeDecoder, PipeDecodeOptions, probe_media};
+use kino_render_gpu::fit;
+use kino_render_gpu::gif_codec::GifDecoder;
+use kino_render_gpu::raster_cache::decode_image_to_rgba;
+use kino_render_gpu::{
+    ExternalLayerSource, ExternalRgbaFrame, FfmpegPipeConfig, GpuCompositor, LineArtDrawing,
+    RenderError, ScriptFrameAsk,
+};
+use kino_schema::{Document, Layer, LayerType, Scene};
+use kino_store::{MediaLibrary, document_media_ids, parse_media_source};
+use kino_text::{FontRegistrationMetadata, FontRegistry};
+use lru::LruCache;
+
+/// Decoded pictures kept in memory, oldest use dropped first. Keyed by file, its size and
+/// modified time, and the drawn size.
+const PICTURE_CACHE_BYTES: usize = 192 * 1024 * 1024;
+/// Open clip decoders. Each is one FFmpeg process that waits while nobody asks for a frame.
+const MAX_OPEN_CLIPS: usize = 8;
+/// A clip nobody asked for in this long gives its decoder back when another one opens.
+const IDLE_CLIP: Duration = Duration::from_secs(5);
+/// Decoded frames one clip keeps, so a held frame, a step back and reverse playback are cheap.
+const CLIP_RING_BYTES: usize = 64 * 1024 * 1024;
+/// Reading this many seconds forward is faster than starting the decoder again.
+const READ_AHEAD_SECONDS: f64 = 2.0;
+/// Frame lookups accept 1 ms of drift, like the engine's playback clock.
+const SAMPLE_TOLERANCE: f64 = 0.001;
+
+/// A file as it was when it was read: a changed file is read again.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct FileStamp {
+    id: String,
+    size: u64,
+    modified: Option<SystemTime>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct PictureKey {
+    file: FileStamp,
+    /// The drawn size, or (0, 0) for the whole picture as stored.
+    size: (u32, u32),
+    frame: usize,
+}
+
+struct PictureCache {
+    entries: LruCache<PictureKey, ExternalRgbaFrame>,
+    bytes: usize,
+}
+
+impl PictureCache {
+    fn put(&mut self, key: PictureKey, frame: &ExternalRgbaFrame) {
+        self.bytes += frame.rgba.len();
+        if let Some((_, old)) = self.entries.push(key, frame.clone()) {
+            self.bytes -= old.rgba.len();
+        }
+        while self.bytes > PICTURE_CACHE_BYTES
+            && let Some((_, old)) = self.entries.pop_lru()
+        {
+            self.bytes -= old.rgba.len();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ClipFacts {
+    size: (u32, u32),
+    fps: f64,
+    last_frame: usize,
+    decoder: Option<&'static str>,
+    see_through: bool,
+}
+
+struct OpenClip {
+    layer_id: String,
+    file: FileStamp,
+    size: (u32, u32),
+    decoder: FfmpegPipeDecoder,
+    next_frame: usize,
+    ring: VecDeque<(usize, Arc<Vec<u8>>)>,
+    asked: usize,
+    used: Instant,
+}
+
+struct Opened {
+    pictures: PictureCache,
+    gifs: LruCache<FileStamp, GifDecoder>,
+    facts: HashMap<FileStamp, ClipFacts>,
+    clips: Vec<OpenClip>,
+    problems: BTreeSet<String>,
+    /// Layer names by id, for what `problems` says.
+    names: HashMap<String, String>,
+    /// Line art side files by src, read once (or `None`, its problem noted); emptied when the
+    /// document changes (`prepare`) and past LINE_FILES.
+    lines: HashMap<String, Option<Arc<crate::line_art::LineArtFile>>>,
+    /// Script layers' inputs, files and hidden stretches by id, read in `prepare`.
+    scripts: HashMap<String, Arc<crate::script_frames::ScriptLayer>>,
+}
+
+/// Line art side files one stage keeps open.
+const LINE_FILES: usize = 8;
+
+/// Reads a project's media for the renderer. Keep one for as long as the same frames are drawn:
+/// it holds the decoded pictures and the open clips.
+pub struct StageMedia {
+    library: MediaLibrary,
+    ffmpeg: FfmpegPipeConfig,
+    opened: Mutex<Opened>,
+}
+
+impl StageMedia {
+    pub fn new(library: &MediaLibrary) -> Self {
+        let entries = |n| std::num::NonZeroUsize::new(n).expect("not zero");
+        Self {
+            library: library.clone(),
+            ffmpeg: FfmpegPipeConfig::default(),
+            opened: Mutex::new(Opened {
+                pictures: PictureCache {
+                    entries: LruCache::new(entries(256)),
+                    bytes: 0,
+                },
+                gifs: LruCache::new(entries(8)),
+                facts: HashMap::new(),
+                clips: Vec::new(),
+                problems: BTreeSet::new(),
+                names: HashMap::new(),
+                lines: HashMap::new(),
+                scripts: HashMap::new(),
+            }),
+        }
+    }
+
+    fn opened(&self) -> MutexGuard<'_, Opened> {
+        self.opened.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What could not be drawn so far, one plain sentence each.
+    pub fn problems(&self) -> Vec<String> {
+        self.opened().problems.iter().cloned().collect()
+    }
+
+    /// Starts the list of problems again, for a document that changed.
+    pub fn forget_problems(&self) {
+        self.opened().problems.clear();
+    }
+
+    /// Closes every open clip: the stage is hidden or stands still.
+    pub fn close_clips(&self) {
+        self.opened().clips.clear();
+    }
+
+    /// A renderer that knows the fonts and LUTs `doc` uses. Draw with `Some(self)` as its media source.
+    pub fn compositor(&self, doc: &Document) -> Result<GpuCompositor, RenderError> {
+        let mut compositor = GpuCompositor::new()?;
+        self.prepare(&mut compositor, doc);
+        Ok(compositor)
+    }
+
+    /// Adds the uploaded fonts and LUTs `doc` uses to a renderer that is kept between frames.
+    pub fn prepare(&self, compositor: &mut GpuCompositor, doc: &Document) {
+        self.register_fonts(compositor.fonts_mut(), doc);
+        self.opened().lines.clear();
+        self.opened().names = doc
+            .scenes
+            .iter()
+            .flat_map(|scene| &scene.layers)
+            .map(|layer| (layer.id.clone(), layer.name.clone()))
+            .collect();
+        self.opened().scripts = doc
+            .scenes
+            .iter()
+            .flat_map(|scene| scene.layers.iter().map(move |layer| (scene, layer)))
+            .filter(|(_, layer)| layer.layer_type == LayerType::Script)
+            .map(|(scene, layer)| {
+                let script = crate::script_frames::ScriptLayer::of(layer, scene, &self.library);
+                (layer.id.clone(), Arc::new(script))
+            })
+            .collect();
+        for id in document_media_ids(doc) {
+            if !id.ends_with(".cube") {
+                continue;
+            }
+            let src = format!("/api/media/{id}");
+            let path = self.library.media_path(&id);
+            if let Err(error) = compositor
+                .lut_cache_mut()
+                .register_cube_file(src.as_str(), &path)
+            {
+                self.note_problem(format!("{src} could not be read: {error}"));
+            }
+        }
+    }
+
+    /// Adds the uploaded fonts `doc` uses. Only the files it names are read, and a family with
+    /// no file of its own is looked up by name in the library.
+    pub fn register_fonts(&self, fonts: &mut FontRegistry, doc: &Document) {
+        let mut sources = BTreeSet::new();
+        let mut families = BTreeSet::new();
+        for layer in doc.scenes.iter().flat_map(|s| &s.layers) {
+            collect_fonts(layer, &mut sources, &mut families);
+        }
+        let catalog: BTreeSet<String> = sources
+            .iter()
+            .filter(|source| source.starts_with("/api/fonts/fs-"))
+            .cloned()
+            .collect();
+        if let Some(data_dir) = self.library.media_root().parent() {
+            crate::font_catalog::register_kept(fonts, data_dir, &BTreeSet::new(), &catalog);
+            crate::glyph_fallback::register_kept(fonts, data_dir, doc);
+        }
+        for source in &sources {
+            let Some(media) = parse_media_source(source) else {
+                continue;
+            };
+            let name = self
+                .library
+                .read_record(&media.id)
+                .ok()
+                .flatten()
+                .and_then(|record| record.name);
+            self.register_font(fonts, &media.id, name.as_deref());
+        }
+        self.register_families(fonts, families);
+    }
+
+    /// Adds the uploaded files of `families`, looked up by name in the library, then the faces of
+    /// kino's font catalog kept on this computer (`crate::font_catalog`).
+    pub fn register_families(&self, fonts: &mut FontRegistry, mut families: BTreeSet<String>) {
+        let known = |fonts: &FontRegistry, family: &str| {
+            fonts.entries().iter().any(|entry| {
+                std::iter::once(&entry.family)
+                    .chain(&entry.aliases)
+                    .any(|name| name.eq_ignore_ascii_case(family))
+            })
+        };
+        families.retain(|family| !known(fonts, family));
+        if families.is_empty() {
+            return;
+        }
+        for record in self.library.read_all_records().unwrap_or_default() {
+            if record
+                .mime
+                .as_deref()
+                .is_some_and(|m| m.starts_with("font/"))
+            {
+                self.register_font(fonts, &record.id, record.name.as_deref());
+            }
+        }
+        families.retain(|family| !known(fonts, family));
+        if let Some(data_dir) = self.library.media_root().parent() {
+            crate::font_catalog::register_kept(fonts, data_dir, &families, &BTreeSet::new());
+        }
+    }
+
+    /// Adds every font file of the media library (the project's imported fonts) and answers
+    /// their paths.
+    pub(crate) fn register_library_fonts(&self, fonts: &mut FontRegistry) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for record in self.library.read_all_records().unwrap_or_default() {
+            if record
+                .mime
+                .as_deref()
+                .is_some_and(|m| m.starts_with("font/"))
+            {
+                self.register_font(fonts, &record.id, record.name.as_deref());
+                paths.push(self.library.media_path(&record.id));
+            }
+        }
+        paths
+    }
+
+    fn register_font(&self, fonts: &mut FontRegistry, id: &str, file_name: Option<&str>) {
+        let stem = file_name
+            .and_then(|name| Path::new(name).file_stem())
+            .map(|stem| stem.to_string_lossy().trim().to_string())
+            .filter(|stem| !stem.is_empty());
+        let metadata = |family: Option<String>| FontRegistrationMetadata {
+            id: Some(id.to_string()),
+            source: Some(format!("/api/media/{id}")),
+            aliases: stem.iter().cloned().collect(),
+            family,
+            ..FontRegistrationMetadata::default()
+        };
+        let path = self.library.media_path(id);
+        let added = fonts
+            .register_file(&path, metadata(None))
+            .or_else(|_| fonts.register_file(&path, metadata(stem.clone())));
+        if let Err(error) = added {
+            self.opened().problems.insert(format!(
+                "The font {} could not be read: {error}",
+                file_name.unwrap_or(id)
+            ));
+        }
+    }
+
+    fn file(&self, src: &str) -> Result<(FileStamp, PathBuf, Option<u32>), String> {
+        let media = parse_media_source(src)
+            .ok_or_else(|| format!("\"{src}\" is not a file in kino's media library"))?;
+        let path = self.library.media_path(&media.id);
+        let facts = std::fs::metadata(&path)
+            .map_err(|_| format!("{src} is missing from kino's media library"))?;
+        let stamp = FileStamp {
+            id: media.id,
+            size: facts.len(),
+            modified: facts.modified().ok(),
+        };
+        Ok((stamp, path, media.frame))
+    }
+
+    fn picture(&self, src: &str, time: f64, size: (u32, u32)) -> Result<ExternalRgbaFrame, String> {
+        let (file, path, fixed_frame) = self.file(src)?;
+        let unreadable = |e: &dyn std::fmt::Display| format!("{src} could not be read: {e}");
+        let mut opened = self.opened();
+        let opened = &mut *opened;
+
+        let is_gif = file.id.ends_with(".gif");
+        let mut frame = 0;
+        if is_gif {
+            if !opened.gifs.contains(&file) {
+                let gif = GifDecoder::from_file(&path).map_err(|e| unreadable(&e))?;
+                opened.gifs.put(file.clone(), gif);
+            }
+            let gif = opened.gifs.get(&file).expect("just opened");
+            frame = fixed_frame.map_or_else(|| gif.frame_index_at_time(time), |n| n as usize);
+        }
+        let key = |size| PictureKey {
+            file: file.clone(),
+            size,
+            frame,
+        };
+        if let Some(done) = opened.pictures.entries.get(&key(size)) {
+            return Ok(done.clone());
+        }
+        let mut fitted = if file.id.ends_with(".svg") {
+            let markup = std::fs::read_to_string(&path).map_err(|e| unreadable(&e))?;
+            fit::svg_cover(&markup, size.0, size.1).map_err(|e| unreadable(&e))?
+        } else {
+            let whole = if is_gif {
+                let gif = opened.gifs.get_mut(&file).expect("opened above");
+                let picture = gif.decode_frame(frame).map_err(|e| unreadable(&e))?;
+                ExternalRgbaFrame {
+                    width: picture.width,
+                    height: picture.height,
+                    rgba: Arc::new(picture.data.clone()),
+                    premultiplied: false,
+                    content_hash: 0,
+                }
+            } else if let Some(whole) = opened.pictures.entries.get(&key((0, 0))) {
+                whole.clone()
+            } else {
+                let bytes = std::fs::read(&path).map_err(|e| unreadable(&e))?;
+                let whole = decode_image_to_rgba(&bytes).map_err(|e| unreadable(&e))?;
+                opened.pictures.put(key((0, 0)), &whole);
+                whole
+            };
+            fit::cover(&whole, size.0, size.1).ok_or_else(|| unreadable(&"its size is wrong"))?
+        };
+        fitted.content_hash = hash_of(&(&file, size, frame));
+        opened.pictures.put(key(size), &fitted);
+        Ok(fitted)
+    }
+
+    fn clip_facts(
+        &self,
+        opened: &mut Opened,
+        file: &FileStamp,
+        path: &Path,
+    ) -> Result<ClipFacts, RenderError> {
+        if let Some(facts) = opened.facts.get(file) {
+            return Ok(facts.clone());
+        }
+        let probe = probe_media(&self.ffmpeg, path)?;
+        let (Some(width), Some(height)) = (probe.width, probe.height) else {
+            return Err(RenderError::Render("it has no picture".to_string()));
+        };
+        let fps = probe.fps.unwrap_or(30.0).clamp(1.0, 60.0);
+        let facts = ClipFacts {
+            size: (width, height),
+            fps,
+            last_frame: probe.duration_secs.map_or(usize::MAX, |d| {
+                ((d * fps).round() as usize).saturating_sub(1)
+            }),
+            // FFmpeg's own VP8 and VP9 decoders drop the alpha channel.
+            decoder: match probe.video_codec.as_deref() {
+                Some("vp9") if probe.has_alpha => Some("libvpx-vp9"),
+                Some("vp8") if probe.has_alpha => Some("libvpx"),
+                _ => None,
+            },
+            see_through: probe.has_alpha,
+        };
+        if opened.facts.len() >= 512 {
+            opened.facts.clear();
+        }
+        opened.facts.insert(file.clone(), facts.clone());
+        Ok(facts)
+    }
+
+    fn clip_frame(
+        &self,
+        layer_id: &str,
+        src: &str,
+        time: f64,
+        size: (u32, u32),
+    ) -> Result<ExternalRgbaFrame, String> {
+        let (file, path, _) = self.file(src)?;
+        let unreadable = |e: RenderError| format!("{src} could not be read: {e}");
+        let mut opened = self.opened();
+        let facts = self
+            .clip_facts(&mut opened, &file, &path)
+            .map_err(unreadable)?;
+        let wanted =
+            (((time.max(0.0) + SAMPLE_TOLERANCE) * facts.fps) as usize).min(facts.last_frame);
+        let need = fit::contain_size(facts.size, size.0, size.1);
+
+        let at = opened.clips.iter().position(|clip| {
+            clip.layer_id == layer_id
+                && clip.file == file
+                && big_enough(clip.size, need, facts.size)
+        });
+        let ready = at.filter(|&i| {
+            let clip = &opened.clips[i];
+            let ahead = (facts.fps * READ_AHEAD_SECONDS) as usize;
+            clip.ring.iter().any(|(n, _)| *n == wanted)
+                || (wanted >= clip.next_frame && wanted - clip.next_frame <= ahead)
+        });
+        let index = match ready {
+            Some(index) => index,
+            None => {
+                // A short step back is reverse playback or scrubbing: start a little earlier, so
+                // the frames before this one are already decoded.
+                let room = ring_frames(need);
+                let back = at
+                    .map(|i| opened.clips[i].asked)
+                    .filter(|&asked| wanted < asked && asked - wanted <= room)
+                    .map_or(0, |_| room - 1);
+                let start = wanted.saturating_sub(back);
+                opened
+                    .clips
+                    .retain(|c| c.layer_id != layer_id && c.used.elapsed() < IDLE_CLIP);
+                while opened.clips.len() >= MAX_OPEN_CLIPS {
+                    let oldest = (0..opened.clips.len()).min_by_key(|&i| opened.clips[i].used);
+                    opened.clips.swap_remove(oldest.expect("not empty"));
+                }
+                let options = PipeDecodeOptions {
+                    width: Some(need.0),
+                    height: Some(need.1),
+                    start_secs: Some(start as f64 / facts.fps),
+                    fps: Some(facts.fps),
+                    on_grid: true,
+                    decoder: facts.decoder.map(str::to_string),
+                    ..PipeDecodeOptions::default()
+                };
+                let decoder =
+                    FfmpegPipeDecoder::open(&self.ffmpeg, &path, &options).map_err(unreadable)?;
+                opened.clips.push(OpenClip {
+                    layer_id: layer_id.to_string(),
+                    file: file.clone(),
+                    size: need,
+                    decoder,
+                    next_frame: start,
+                    ring: VecDeque::new(),
+                    asked: wanted,
+                    used: Instant::now(),
+                });
+                opened.clips.len() - 1
+            }
+        };
+        let clip = &mut opened.clips[index];
+        (clip.asked, clip.used) = (wanted, Instant::now());
+        let room = ring_frames(clip.size);
+        while clip.next_frame <= wanted {
+            let Some(frame) = clip.decoder.read_next_frame().map_err(unreadable)? else {
+                opened.clips.swap_remove(index);
+                return Err(format!("{src} has no picture at {time:.2}s"));
+            };
+            if clip.ring.len() >= room {
+                clip.ring.pop_front();
+            }
+            clip.ring.push_back((clip.next_frame, Arc::new(frame.data)));
+            clip.next_frame += 1;
+        }
+        let rgba = clip.ring.iter().find(|(n, _)| *n == wanted);
+        let Some((_, rgba)) = rgba else {
+            return Err(format!("{src} has no picture at {time:.2}s"));
+        };
+        let frame = ExternalRgbaFrame {
+            width: clip.size.0,
+            height: clip.size.1,
+            rgba: Arc::clone(rgba),
+            premultiplied: !facts.see_through,
+            content_hash: 0,
+        };
+        drop(opened);
+        let mut frame = fit::contain(frame, size.0, size.1);
+        frame.content_hash = hash_of(&(&file, wanted, frame.width, frame.height));
+        Ok(frame)
+    }
+
+    fn note_problem(&self, reason: String) {
+        let mut opened = self.opened();
+        if opened.problems.len() < 20 {
+            opened.problems.insert(reason);
+        }
+    }
+
+    /// Keeps the reason when a layer cannot be drawn, so the caller can say it.
+    fn noted<T>(&self, layer_id: &str, made: Result<T, String>) -> Option<T> {
+        let named = |reason| {
+            let opened = self.opened();
+            let name = opened.names.get(layer_id).map_or(layer_id, String::as_str);
+            format!("\"{name}\": {reason}")
+        };
+        made.map_err(|reason| self.note_problem(named(reason))).ok()
+    }
+}
+
+impl ExternalLayerSource for StageMedia {
+    /// The drawing a traced line art layer shows at its clip's `source_time`: the side file is
+    /// parsed once and kept, so a frame costs a lookup and a binary search.
+    fn line_art(&self, src: &str, source_time: f64) -> Option<LineArtDrawing> {
+        let file = {
+            let mut opened = self.opened();
+            match opened.lines.get(src) {
+                Some(known) => known.clone(),
+                None => {
+                    let read = crate::line_art::read_line_art(&self.library.media_path(""), src);
+                    let file = read.map_err(|problem| opened.problems.insert(problem)).ok();
+                    if opened.lines.len() >= LINE_FILES {
+                        opened.lines.clear();
+                    }
+                    opened.lines.insert(src.to_string(), file.clone());
+                    file
+                }
+            }
+        }?;
+        let index = kino_blocks::line_trace::drawing_at(&file.times, source_time)?;
+        let mut hasher = DefaultHasher::new();
+        (src, index).hash(&mut hasher);
+        Some(LineArtDrawing {
+            d: file.paths.get(index)?.clone(),
+            width: file.width,
+            height: file.height,
+            content_hash: hasher.finish(),
+        })
+    }
+
+    fn video_frame(
+        &self,
+        layer_id: &str,
+        src: &str,
+        source_time: f64,
+        width: u32,
+        height: u32,
+    ) -> Option<ExternalRgbaFrame> {
+        if src.is_empty() {
+            return None;
+        }
+        self.noted(
+            layer_id,
+            self.clip_frame(layer_id, src, source_time, (width, height)),
+        )
+    }
+
+    fn image_frame(
+        &self,
+        layer_id: &str,
+        src: &str,
+        source_time: f64,
+        width: u32,
+        height: u32,
+    ) -> Option<ExternalRgbaFrame> {
+        if src.is_empty() {
+            return None;
+        }
+        self.noted(layer_id, self.picture(src, source_time, (width, height)))
+    }
+
+    /// A script layer's picture at the frame's time, drawn by the shared script host and kept in
+    /// its frame cache (script_frames.rs).
+    fn script_frame(&self, ask: &ScriptFrameAsk<'_>) -> Option<ExternalRgbaFrame> {
+        if ask.script.trim().is_empty() {
+            return None;
+        }
+        let layer = self.opened().scripts.get(ask.layer_id).cloned();
+        let layer = layer.unwrap_or_default();
+        crate::script_frames::draw(&layer, ask)
+            .map_err(|reason| {
+                let name = self.opened().names.get(ask.layer_id).cloned();
+                let name = name.unwrap_or_else(|| ask.layer_id.to_string());
+                self.note_problem(format!("script layer \"{name}\": {reason}"));
+            })
+            .ok()
+    }
+}
+
+/// What a scene sounds like: every audible layer with its timing, volume moves and filters.
+pub fn scene_sound(library: &MediaLibrary, scene: &Scene, cache: &DecodedClipCache) -> SceneMix {
+    let find = |src: &str| {
+        let path = library.media_path(&parse_media_source(src)?.id);
+        path.is_file().then_some(path)
+    };
+    AudioMixer::from_scene(scene, find, cache, MixerConfig::default())
+}
+
+/// A decoder made for a slightly different size still fits: a layer that grows or shrinks over
+/// time does not start a new one on every frame.
+fn big_enough(have: (u32, u32), need: (u32, u32), source: (u32, u32)) -> bool {
+    have == source && need.0 * 2 > have.0
+        || (f64::from(have.0) >= f64::from(need.0) * 0.95
+            && f64::from(have.0) <= f64::from(need.0) * 1.6)
+}
+
+fn ring_frames(size: (u32, u32)) -> usize {
+    let bytes = (size.0 as usize * size.1 as usize * 4).max(1);
+    (CLIP_RING_BYTES / bytes).clamp(2, 30)
+}
+
+fn hash_of(value: &impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn collect_fonts(layer: &Layer, sources: &mut BTreeSet<String>, families: &mut BTreeSet<String>) {
+    if layer.layer_type != LayerType::Text {
+        return;
+    }
+    let mut note = |source: Option<&str>, family: Option<&str>| {
+        match source.filter(|s| !s.is_empty()) {
+            Some(source) => sources.insert(source.to_string()),
+            None => family.is_some_and(|f| families.insert(f.to_string())),
+        };
+    };
+    note(Some(&layer.font_source), Some(&layer.font_family));
+    for style in layer.text_style_ranges.iter().flatten() {
+        note(
+            style.style.font_source.as_deref(),
+            style.style.font_family.as_deref(),
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use kino_render_gpu::RenderFrameOptions;
+
+    #[tokio::test]
+    async fn a_library_picture_is_drawn_and_a_missing_one_is_named() {
+        let root = std::env::temp_dir().join(format!("kino-stage-{}", uuid::Uuid::new_v4()));
+        let library = MediaLibrary::open(root.join("media")).unwrap();
+        let red = root.join("red.svg");
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#f00"/></svg>"##;
+        std::fs::write(&red, svg).unwrap();
+        let made = crate::media_import::import_media_file(&library, &red, None, None)
+            .await
+            .unwrap();
+
+        let mut document = kino_schema::create_document();
+        let scene = &mut document.scenes[0];
+        (scene.width, scene.height) = (64.0, 64.0);
+        let mut picture = kino_schema::create_layer(LayerType::Image);
+        (picture.x, picture.y, picture.width, picture.height) = (0.0, 0.0, 64.0, 64.0);
+        picture.src = made.record.src.clone().unwrap();
+        let mut gone = picture.clone();
+        (gone.id, gone.name) = ("gone".to_string(), "Photo".to_string());
+        gone.src = "/api/media/00000000-0000-4000-8000-000000000000.png".to_string();
+        scene.layers = vec![gone, picture];
+        let scene_id = scene.id.clone();
+
+        let media = StageMedia::new(&library);
+        let mut compositor = media.compositor(&document).unwrap();
+        let frame = compositor
+            .render_frame_rgba(
+                &document,
+                &scene_id,
+                0.0,
+                &RenderFrameOptions::default(),
+                Some(&media),
+            )
+            .unwrap();
+        let center = &frame[(32 * 64 + 32) * 4..][..3];
+        assert!(center[0] > 200 && center[1] < 60, "{center:?}");
+        let problems = media.problems();
+        assert!(
+            problems.len() == 1 && problems[0].contains("Photo"),
+            "{problems:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A Canvas2D script whose color follows `progress` and a random number, so a host that did
+    /// not fix its random numbers per frame would draw two different pictures for one time.
+    pub(crate) const PROGRESS_SCRIPT: &str = "export default function setup(layer) {\n  const g = layer.canvas.getContext('2d');\n  return (frame) => {\n    const noise = Math.floor(Math.random() * 40);\n    g.fillStyle = `rgb(${noise} 220 ${Math.round(frame.progress * 255)})`;\n    g.fillRect(0, 0, layer.width, layer.height);\n  };\n}\n";
+
+    /// A 64 by 64, 4 s scene filled by one script layer; `None` (and a line saying so) when
+    /// this build has no `kino-script-host` to run it.
+    pub(crate) fn script_scene(name: &str) -> Option<Document> {
+        if kino_platform::WkWebViewScriptHost::discover_binary(None).is_none() {
+            eprintln!("skipped: this build has no kino-script-host");
+            return None;
+        }
+        let mut document = kino_schema::create_document();
+        let scene = &mut document.scenes[0];
+        (scene.width, scene.height, scene.duration) = (64.0, 64.0, 4.0);
+        let mut script = kino_schema::create_layer(LayerType::Script);
+        (script.x, script.y, script.width, script.height) = (0.0, 0.0, 64.0, 64.0);
+        script.name = name.to_string();
+        script.script = Some(PROGRESS_SCRIPT.to_string());
+        scene.layers = vec![script];
+        Some(document)
+    }
+
+    #[test]
+    fn a_script_layer_draws_the_same_picture_for_the_same_time() {
+        let Some(document) = script_scene("Progress") else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("kino-stage-{}", uuid::Uuid::new_v4()));
+        let library = MediaLibrary::open(root.join("media")).unwrap();
+        let media = StageMedia::new(&library);
+        let at = |document: &Document, time: f64| {
+            let mut compositor = media.compositor(document).unwrap();
+            let frame = compositor
+                .render_frame_rgba(
+                    document,
+                    &document.scenes[0].id,
+                    time,
+                    &RenderFrameOptions::default(),
+                    Some(&media),
+                )
+                .unwrap();
+            frame[(32 * 64 + 32) * 4..][..3].to_vec()
+        };
+        let start = at(&document, 0.0);
+        let middle = at(&document, 2.0);
+        assert!(start[1] > 200 && start[2] < 10, "{start:?}");
+        assert!((120..=135).contains(&middle[2]), "{middle:?}");
+        // Renamed, the layer is mounted and drawn again (no cached frame): the same pixels.
+        let mut renamed = document.clone();
+        renamed.scenes[0].layers[0].name = "Progress again".to_string();
+        assert_eq!(at(&renamed, 2.0), middle);
+        assert!(media.problems().is_empty(), "{:?}", media.problems());
+        // A script that throws is named with its words, time and phase.
+        let mut broken = document.clone();
+        broken.scenes[0].layers[0].script = Some(PROGRESS_SCRIPT.replace("g.fillRect", "nope"));
+        at(&broken, 1.0);
+        assert_eq!(
+            media.problems(),
+            [
+                r#"script layer "Progress": ReferenceError: Can't find variable: nope at 1.00 s (draw)"#
+            ]
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

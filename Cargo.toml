@@ -27,6 +27,8 @@ members = [
 ]
 
 [workspace.package]
+# The one version of kino: the app, the CLI and the update feed all read it.
+version = "0.2.0"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false
@@ -85,6 +87,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 regex-lite = "0.1"
+regex = "1"
 thiserror = "2"
 rayon = "1"
 sha2 = "0.10"
@@ -102,6 +105,7 @@ unicode-segmentation = "1"
 unicode-normalization = "0.1"
 unicode-script = "0.5"
 flate2 = "1"
+wuff = "0.2.10"
 lru = "0.19"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "process", "fs", "net", "signal"] }
 objc2 = "0.6"
@@ -113,6 +117,8 @@ objc2-core-video = { version = "0.3", features = ["objc2-io-surface"] }
 objc2-av-foundation = { version = "0.3", features = ["objc2-core-media"] }
 objc2-metal = { version = "0.3", features = ["objc2-io-surface"] }
 objc2-io-surface = "0.3"
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationSettings", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSound", "UNNotificationTrigger"] }
+block2 = "0.6"
 
 [profile.dev]
 debug = "line-tables-only"
@@ -124,6 +130,12 @@ debug = false
 opt-level = 2
 
 [profile.dev.package.resvg]
+opt-level = 2
+
+[profile.dev.package.brotli-decompressor]
+opt-level = 2
+
+[profile.dev.package.wuff]
 opt-level = 2
 
 [profile.dev.package.symphonia]

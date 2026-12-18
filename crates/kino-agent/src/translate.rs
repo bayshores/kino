@@ -8,13 +8,40 @@
 
 use std::collections::BTreeMap;
 
+use kino_anim::effects::{effect_definition, effects};
+use kino_anim::{PRESETS, preset_definitions};
 use kino_ops::ENGINE_OPERATION_TYPES;
 use kino_schema::{Document, EasingSpec};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::blocks_bridge::{BLOCK_OP_TYPES, is_block_op};
+use crate::doc_ops::DOC_OP_TYPES;
+use crate::op_fields::{
+    LAYER_PROPERTY_NAMES, expand_outline_glow, layer_property_problem, op_field_problem,
+};
 use crate::refs::{RefKind, RefResolver, closest};
+use crate::scene_ops::{self, SCENE_OP_TYPES, is_scene_op};
+
+/// A refusal for layer properties kino has no field for.
+fn unknown_properties_error(
+    index: usize,
+    op_type: &str,
+    message: String,
+    suggestions: Vec<String>,
+) -> TranslationError {
+    TranslationError {
+        index,
+        op_type: Some(op_type.to_string()),
+        message,
+        fix_hint: Some(
+            "Use a name from `library {topic:\"op\", name:\"add_layer\"}`. Nothing was saved."
+                .to_string(),
+        ),
+        suggestions,
+        example: None,
+    }
+}
 
 /// Error returned when an operation cannot be auto-repaired.
 #[derive(Debug, Clone)]
@@ -29,7 +56,8 @@ pub struct TranslationError {
 
 impl std::fmt::Display for TranslationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "op {}: {}", self.index + 1, self.message)?;
+        // Counted from 0, the number a `fix` key uses.
+        write!(f, "Operation {}: {}", self.index, self.message)?;
         if let Some(hint) = &self.fix_hint {
             write!(f, " fix: {hint}")?;
         }
@@ -43,6 +71,9 @@ pub struct TranslationResult {
     pub operations: Vec<Value>,
     pub fixes: Vec<String>,
     pub notes: Vec<String>,
+    /// For each operation in `operations`, the number (from 0) of the op the agent sent that it
+    /// came from, so a failure can name the op a `fix` key refers to.
+    pub sources: Vec<usize>,
     pub reserved_codes: BTreeMap<String, String>,
 }
 
@@ -69,6 +100,10 @@ const ONE_LAYER_OPS: &[&str] = &[
 
 const LIST_LAYER_OPS: &[&str] = &[
     "place",
+    "align",
+    "distribute",
+    "stack",
+    "fit",
     "align_layers",
     "group_layers",
     "create_mask",
@@ -82,6 +117,11 @@ fn all_known_ops() -> Vec<String> {
     let mut ops: Vec<String> = ENGINE_OPERATION_TYPES
         .iter()
         .chain(BLOCK_OP_TYPES.iter())
+        .chain(DOC_OP_TYPES.iter())
+        .chain(SCENE_OP_TYPES.iter())
+        .chain(crate::reach_ops::REACH_OP_TYPES.iter())
+        .chain(crate::kit_ops::KIT_OP_TYPES.iter())
+        .chain(crate::track_op::FOOTAGE_OP_TYPES.iter())
         .map(|s| (*s).to_string())
         .collect();
     ops.sort();
@@ -139,7 +179,6 @@ fn op_alias(snake: &str) -> Option<(&'static str, Option<&'static str>)> {
         "edit_scene" | "set_scene" => Some(("update_scene", None)),
         "generate_captions" | "auto_captions" | "add_subtitles" => Some(("add_captions", None)),
         "duplicate_layer" | "duplicate" | "copy_layer" => Some(("duplicate_layers", None)),
-        "align" => Some(("align_layers", None)),
         "group" => Some(("group_layers", None)),
         "ungroup" => Some(("ungroup_layer", None)),
         _ => None,
@@ -417,6 +456,69 @@ pub fn fix_layer_properties(props: &mut Map<String, Value>, fixes: &mut Vec<Stri
         }
     }
 
+    // CSS and snake_case spellings: font-size, font_size -> fontSize; left, top -> x, y.
+    let spelled: Vec<String> = props
+        .keys()
+        .filter(|k| k.contains('-') || k.contains('_'))
+        .cloned()
+        .collect();
+    for key in spelled {
+        let mut camel = String::with_capacity(key.len());
+        let mut upper = false;
+        for ch in key.chars() {
+            if ch == '-' || ch == '_' {
+                upper = !camel.is_empty();
+            } else if upper {
+                camel.extend(ch.to_uppercase());
+                upper = false;
+            } else {
+                camel.push(ch);
+            }
+        }
+        if camel != key
+            && (LAYER_PROPERTY_NAMES.contains(&camel.as_str())
+                || layer_prop_alias(&camel).is_some())
+            && !props.contains_key(&camel)
+            && let Some(val) = props.remove(&key)
+        {
+            props.insert(camel.clone(), val);
+            fixes.push(format!("{key} -> {camel}"));
+        }
+    }
+    for (word, field) in [("left", "x"), ("top", "y")] {
+        if !props.contains_key(field)
+            && let Some(val) = props.remove(word)
+        {
+            props.insert(field.to_string(), val);
+            fixes.push(format!("{word} -> {field}"));
+        }
+    }
+
+    // A clip speed written "0.5x" or "2x".
+    if let Some(Value::String(text)) = props.get("mediaSpeed")
+        && let Some(n) = text
+            .trim()
+            .trim_end_matches(['x', 'X', '\u{d7}'])
+            .parse::<f64>()
+            .ok()
+            .filter(|n| *n > 0.0)
+    {
+        let raw = text.clone();
+        props.insert("mediaSpeed".to_string(), json!(n));
+        fixes.push(format!("mediaSpeed \"{raw}\" -> {n}"));
+    }
+
+    // CSS-style corner radii: one number is `radius`, four are `cornerRadii`.
+    for css in ["cornerRadius", "borderRadius", "radius"] {
+        if props.get(css).is_some_and(Value::is_array)
+            && !props.contains_key("cornerRadii")
+            && let Some(list) = props.remove(css)
+        {
+            props.insert("cornerRadii".to_string(), list);
+            fixes.push(format!("{css} list -> cornerRadii"));
+        }
+    }
+
     // Rename known property aliases.
     let keys: Vec<String> = props.keys().cloned().collect();
     for key in keys {
@@ -498,10 +600,7 @@ pub fn fix_layer_properties(props: &mut Map<String, Value>, fixes: &mut Vec<Stri
 /// Normalize an animation payload (`kind`, `start`, `duration`, `easing`, `preset`, `from`, `to`).
 fn fix_animation_object(anim: &mut Map<String, Value>, fixes: &mut Vec<String>) {
     if !anim.contains_key("id") {
-        anim.insert(
-            "id".to_string(),
-            Value::String(format!("anim-{}", &Uuid::new_v4().to_string()[..8])),
-        );
+        anim.insert("id".to_string(), Value::String(new_animation_id()));
     }
 
     let raw_preset = anim
@@ -628,12 +727,245 @@ fn fix_animation_object(anim: &mut Map<String, Value>, fixes: &mut Vec<String>) 
     }
 }
 
+/// The preset id and mode that an everyday name stands for: `"pop"` is `preset-grow`,
+/// `"slide-out"` is `preset-slide` with mode `out`. `None` when no preset has that name.
+fn preset_from_word(word: &str) -> Option<(String, Option<&'static str>)> {
+    let kebab = to_snake_case(word.trim())
+        .replace(['_', ' '], "-")
+        .trim_matches('-')
+        .to_string();
+    let in_catalog = |id: &str| preset_definitions().iter().any(|d| d.id == id);
+    if PRESETS.iter().any(|(id, _, _)| *id == kebab)
+        || kebab.strip_prefix("preset-").is_some_and(in_catalog)
+    {
+        return Some((kebab, None));
+    }
+    if in_catalog(&kebab) {
+        return Some((format!("preset-{kebab}"), None));
+    }
+    let known = match kebab.as_str() {
+        "fade-up" | "fade-in-up" => Some(("slide-up", None)),
+        "fade-down" | "fade-in-down" => Some(("slide-down", None)),
+        "zoom" | "zoom-in" | "pop" | "pop-in" | "scale-in" | "scale-up" => {
+            Some(("preset-grow", None))
+        }
+        "zoom-out" | "scale-out" | "pop-out" => Some(("shrink-out", None)),
+        "reveal" | "mask-in" => Some(("preset-mask", None)),
+        "type-on" | "typewriter" => Some(("preset-custom-text", None)),
+        "spin" => Some(("rotate", None)),
+        "spin-in" => Some(("rotate-in", None)),
+        "trim-path" | "trim-paths" | "draw-on" | "line-draw" | "stroke-draw" | "write-on" => {
+            Some(("trim", None))
+        }
+        "repeater" | "repeat-copies" | "burst" => Some(("repeat", None)),
+        _ => None,
+    };
+    if let Some((id, mode)) = known {
+        return Some((id.to_string(), mode));
+    }
+    for (ending, mode) in [("-in", "in"), ("-out", "out")] {
+        if let Some(base) = kebab.strip_suffix(ending)
+            && in_catalog(base)
+        {
+            return Some((format!("preset-{base}"), Some(mode)));
+        }
+    }
+    None
+}
+
+/// The kind of animation that `preset` makes with this `mode`.
+fn preset_kind(preset: &str, mode: Option<&str>) -> &'static str {
+    PRESETS
+        .iter()
+        .find(|(id, _, _)| *id == preset)
+        .map(|(_, _, kind)| *kind)
+        .unwrap_or(if mode == Some("out") { "out" } else { "in" })
+}
+
+/// Shape the fields of one `add_animation` (or one entry of `add_layer {animations:[...]}`).
+///
+/// A named preset or effect stays as named, so the engine builds it with its own movement,
+/// length and easing. Values given by hand (`from`, `to`, `keys`, or an `animation` object)
+/// become an `animation` object. Returns the kind the operation will make.
+fn shape_animation_fields(
+    obj: &mut Map<String, Value>,
+    fixes: &mut Vec<String>,
+) -> Result<String, (String, Vec<String>)> {
+    if let Some(Value::Object(mut anim)) = obj.remove("animation") {
+        fix_animation_object(&mut anim, fixes);
+        let kind = anim.get("kind").and_then(Value::as_str).unwrap_or("in");
+        let kind = kind.to_string();
+        obj.insert("animation".to_string(), Value::Object(anim));
+        return Ok(kind);
+    }
+
+    if let Some(at) = obj.remove("at")
+        && !obj.contains_key("start")
+    {
+        obj.insert("start".to_string(), at);
+    }
+    if let Some(key) = obj
+        .get("preset")
+        .and_then(Value::as_str)
+        .and_then(|p| p.strip_prefix("effect:"))
+        .map(String::from)
+    {
+        obj.remove("preset");
+        obj.insert("effect".to_string(), Value::String(key));
+    }
+
+    let by_hand = ["from", "to", "keys"].iter().any(|k| obj.contains_key(*k));
+    let effect = obj.get("effect").and_then(Value::as_str).map(String::from);
+    let preset = obj.get("preset").and_then(Value::as_str).map(String::from);
+
+    let kind = if let Some(effect) = effect {
+        if effect_definition(&effect).is_err() {
+            let keys: Vec<String> = effects().iter().map(|d| d.key.clone()).collect();
+            let near = closest(&effect, &keys, 3);
+            return Err((
+                format!(
+                    "Unknown effect \"{effect}\". Did you mean {}?",
+                    near.join(", ")
+                ),
+                near,
+            ));
+        }
+        obj.remove("kind");
+        // `to` is what an effect calls its settings.
+        if let Some(to) = obj.remove("to")
+            && !obj.contains_key("parameters")
+        {
+            obj.insert("parameters".to_string(), to);
+        }
+        "effect"
+    } else if let Some(given) = preset {
+        let Some((id, word_mode)) = preset_from_word(&given) else {
+            let names: Vec<String> = PRESETS
+                .iter()
+                .map(|(id, _, _)| id.to_string())
+                .chain(preset_definitions().iter().map(|d| d.id.clone()))
+                .collect();
+            let near = closest(&given, &names, 3);
+            return Err((
+                format!(
+                    "Unknown animation preset \"{given}\". Did you mean {}?",
+                    near.join(", ")
+                ),
+                near,
+            ));
+        };
+        let kind_mode = obj
+            .remove("kind")
+            .and_then(|k| k.as_str().map(String::from))
+            .filter(|k| k == "in" || k == "out");
+        let mode = obj
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .or_else(|| word_mode.map(String::from))
+            .or(kind_mode);
+        let kind = preset_kind(&id, mode.as_deref());
+        if by_hand {
+            // The values are the animation; the preset only said which property they belong to.
+            obj.remove("preset");
+            obj.remove("mode");
+            obj.insert("kind".to_string(), Value::String(kind.to_string()));
+            if !obj.contains_key("name") {
+                obj.insert("name".to_string(), Value::String(given));
+            }
+            return shape_by_hand(obj, fixes);
+        }
+        if id != given {
+            fixes.push(format!("preset \"{given}\" -> \"{id}\""));
+            obj.insert("preset".to_string(), Value::String(id.clone()));
+        }
+        // Only a catalog preset has a mode; a property preset (move, scale) always has one kind.
+        if id.starts_with("preset-")
+            && let Some(mode) = mode
+        {
+            obj.insert("mode".to_string(), Value::String(mode));
+        }
+        kind
+    } else if by_hand || obj.contains_key("kind") || obj.contains_key("preset") {
+        return shape_by_hand(obj, fixes);
+    } else {
+        "in"
+    };
+
+    for field in ["start", "duration"] {
+        if let Some(text) = obj.get(field).filter(|v| v.is_string())
+            && let Some(seconds) = time_from_text(text)
+        {
+            fixes.push(format!("animation {field} -> {seconds}"));
+            obj.insert(field.to_string(), json!(seconds));
+        }
+    }
+    if let Some(given) = obj.get("easing").cloned()
+        && let Ok(easing) = EasingSpec::from_value(&given)
+    {
+        let next = easing.to_value();
+        if next != given {
+            fixes.push(format!("easing -> {next}"));
+            obj.insert("easing".to_string(), next);
+        }
+    }
+    if !obj.contains_key("id") {
+        obj.insert("id".to_string(), Value::String(new_animation_id()));
+    }
+    Ok(kind.to_string())
+}
+
+/// Move the fields of an animation written by hand into its `animation` object.
+fn shape_by_hand(
+    obj: &mut Map<String, Value>,
+    fixes: &mut Vec<String>,
+) -> Result<String, (String, Vec<String>)> {
+    let mut anim = Map::new();
+    for key in [
+        "id", "name", "kind", "preset", "start", "duration", "easing", "from", "to", "keys",
+        "text", "enabled",
+    ] {
+        if let Some(value) = obj.remove(key) {
+            anim.insert(key.to_string(), value);
+        }
+    }
+    obj.insert("animation".to_string(), Value::Object(anim));
+    shape_animation_fields(obj, fixes)
+}
+
+/// The id, name and effect an `add_animation` op declares, for later references to it.
+fn declared_animation(obj: &Map<String, Value>) -> (String, String, Option<String>) {
+    let field = |key: &str| {
+        obj.get("animation")
+            .and_then(|a| a.get(key))
+            .or_else(|| obj.get(key))
+            .and_then(Value::as_str)
+            .map(String::from)
+    };
+    (
+        field("id").unwrap_or_default(),
+        field("name").unwrap_or_default(),
+        field("effect"),
+    )
+}
+
+fn new_animation_id() -> String {
+    format!("anim-{}", &Uuid::new_v4().to_string()[..8])
+}
+
 /// Reshape one raw agent op (aliases, nested `layer:{...}`, fanout over `layers:[...]`).
 fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Value> {
     let Some(orig) = raw.as_object() else {
         return vec![raw.clone()];
     };
     let mut obj = orig.clone();
+
+    // `compose {type}` is the kind of video; the op's own name takes `type`.
+    if obj.get("op").and_then(Value::as_str) == Some("compose")
+        && let Some(kind) = obj.remove("type")
+    {
+        obj.entry("videoType").or_insert(kind);
+    }
 
     // Normalize `op` -> `type`.
     if let Some(op_val) = obj.remove("op")
@@ -671,6 +1003,16 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
             );
             fixes.push("op move_layer -> update_layer".to_string());
         }
+    }
+
+    // `align {layers, align}` is the older spelling of align_layers (to the selection's box);
+    // `align {layers, to, within?}` is the layout op.
+    if obj.get("type").and_then(Value::as_str) == Some("align")
+        && obj.contains_key("align")
+        && !obj.contains_key("to")
+    {
+        obj.insert("type".to_string(), json!("align_layers"));
+        fixes.push("op align {align} -> align_layers".to_string());
     }
 
     let op_type = obj
@@ -798,6 +1140,144 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
     vec![Value::Object(obj)]
 }
 
+/// A saved layer by name, code or id.
+fn layer_named<'a>(
+    doc: &'a Document,
+    resolver: &RefResolver,
+    name: &str,
+) -> Option<&'a kino_schema::Layer> {
+    let id = resolver
+        .resolve(name, RefKind::Layer)
+        .unwrap_or_else(|_| name.to_string());
+    doc.scenes
+        .iter()
+        .flat_map(|scene| scene.layers.iter())
+        .find(|layer| layer.id == id || layer.name == name)
+}
+
+/// The font size of a named text layer, for shorthands that scale with it.
+fn layer_font_size(doc: &Document, resolver: &RefResolver, name: &str) -> Option<f64> {
+    layer_named(doc, resolver, name).map(|layer| layer.font_size)
+}
+
+/// `splatter` (and its other spelling `generate:"splatter"`) draws a paint splat as the path of a
+/// path layer (`kino_blocks::splatter`). On add_layer the layer becomes a path; on update_layer
+/// the splat fills the path layer's own box.
+fn splatter_shorthand(
+    doc: &Document,
+    resolver: &RefResolver,
+    op_type: &str,
+    obj: &mut Map<String, Value>,
+    props: &mut Map<String, Value>,
+    fixes: &mut Vec<String>,
+) -> Result<(), String> {
+    if let Some(generate) = props.remove("generate") {
+        if generate != json!("splatter") {
+            return Err("generate makes \"splatter\" only; for other shapes use layerType rectangle, ellipse, star or path.".into());
+        }
+        props.entry("splatter").or_insert(Value::Bool(true));
+    }
+    if matches!(
+        props.get("splatter"),
+        None | Some(Value::Null) | Some(Value::Bool(false))
+    ) {
+        props.remove("splatter");
+        return Ok(());
+    }
+    if op_type == "add_layer" {
+        let kind = obj
+            .get("layerType")
+            .and_then(Value::as_str)
+            .unwrap_or("rectangle")
+            .to_string();
+        if kind != "path" {
+            fixes.push(format!("layerType {kind} -> path (splatter)"));
+            obj.insert("layerType".into(), json!("path"));
+        }
+        return kino_blocks::splatter::with_splatter(props, None, true);
+    }
+    let name = ["layerId", "layer"]
+        .iter()
+        .find_map(|k| obj.get(*k).and_then(Value::as_str))
+        .unwrap_or_default();
+    let layer = layer_named(doc, resolver, name);
+    if let Some(layer) = layer
+        && layer.layer_type.as_str() != "path"
+    {
+        return Err(format!(
+            "splatter draws a path layer; {name} is a {}. Add one: add_layer {{layerType:\"path\", properties:{{splatter:true}}}}.",
+            layer.layer_type.as_str()
+        ));
+    }
+    kino_blocks::splatter::with_splatter(props, layer.map(|l| (l.width, l.height)), false)
+}
+
+/// The size an outlineGlow on an update_layer scales for: the layer's own, else 100.
+fn outline_glow_size(doc: &Document, resolver: &RefResolver, obj: &Map<String, Value>) -> f64 {
+    ["layerId", "layer"]
+        .iter()
+        .filter_map(|key| obj.get(*key).and_then(Value::as_str))
+        .find_map(|name| layer_font_size(doc, resolver, name))
+        .unwrap_or(100.0)
+}
+
+/// The layer names an update_layers names.
+fn obj_layer_names(obj: &Map<String, Value>) -> Vec<String> {
+    ["layerIds", "layers"]
+        .iter()
+        .filter_map(|key| obj.get(*key).and_then(Value::as_array))
+        .flatten()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect()
+}
+
+/// The speech ops' short fields (`translate.mjs` applyAliases): place_broll {clips:{layer: words}}
+/// becomes layerIds and about; add_captions and place_broll {speech} and add_captions {song}
+/// become speechId; keep_line {duck} becomes duckId ("none" or false: duckNone); sync_clips {to}
+/// becomes toId (duck_audio's `to` is a volume).
+fn speech_aliases(op_type: &str, obj: &mut Map<String, Value>) {
+    if op_type == "place_broll"
+        && !obj.contains_key("layerIds")
+        && let Some(Value::Object(clips)) = obj.get("clips").cloned()
+    {
+        obj.remove("clips");
+        obj.insert(
+            "layerIds".into(),
+            Value::Array(clips.keys().cloned().map(Value::String).collect()),
+        );
+        obj.insert(
+            "about".into(),
+            Value::Array(clips.values().cloned().collect()),
+        );
+    }
+    let mut rename = |short: &str, full: &str| {
+        if !obj.contains_key(full)
+            && let Some(value) = obj.remove(short)
+        {
+            obj.insert(full.into(), value);
+        }
+    };
+    if matches!(op_type, "add_captions" | "place_broll") {
+        rename("speech", "speechId");
+    }
+    if op_type == "add_captions" {
+        rename("song", "speechId");
+    }
+    if op_type == "sync_clips" {
+        rename("to", "toId");
+    }
+    if op_type == "keep_line"
+        && !obj.contains_key("duckId")
+        && let Some(duck) = obj.remove("duck")
+    {
+        if duck == Value::Bool(false) || duck.as_str() == Some("none") {
+            obj.insert("duckNone".into(), Value::Bool(true));
+        } else {
+            obj.insert("duckId".into(), duck);
+        }
+    }
+}
+
 /// Translate a list of ergonomic agent operations into canonical `kino_ops` (and block) operations.
 #[allow(clippy::result_large_err)]
 pub fn translate_operations(
@@ -810,6 +1290,9 @@ pub fn translate_operations(
     let mut out_ops = Vec::new();
     let mut fixes = Vec::new();
     let notes = Vec::new();
+    let mut sources: Vec<usize> = Vec::new();
+    // The cut_outs of this edit so far, so a move reuses one instead of cutting the same clip twice.
+    let mut cutouts = crate::move_cutout::EditCutouts::default();
 
     for (raw_idx, raw_op) in raw_ops.iter().enumerate() {
         let shaped_list = reshape_raw(raw_op, &mut fixes, &known);
@@ -891,12 +1374,60 @@ pub fn translate_operations(
                     obj.insert(full.to_string(), val);
                 }
             }
+            speech_aliases(&op_type, &mut obj);
             if op_type != "add_animation"
                 && obj.get("animation").is_some_and(Value::is_string)
                 && !obj.contains_key("animationId")
                 && let Some(val) = obj.remove("animation")
             {
                 obj.insert("animationId".to_string(), val);
+            }
+
+            if crate::reach_ops::is_reach_op(&op_type) {
+                crate::reach_ops::prepare(&mut obj, resolver, default_scene_id).map_err(
+                    |message| TranslationError {
+                        index: raw_idx,
+                        op_type: Some(op_type.clone()),
+                        message,
+                        fix_hint: Some(
+                            "Run `status` or `inspect` to see layer and animation codes."
+                                .to_string(),
+                        ),
+                        suggestions: Vec::new(),
+                        example: None,
+                    },
+                )?;
+                if op_type == "cut_out" {
+                    cutouts.cut(&obj);
+                }
+                out_ops.push(Value::Object(obj));
+                continue;
+            }
+
+            if is_scene_op(&op_type) {
+                let refused = |(message, suggestions): (String, Vec<String>)| TranslationError {
+                    index: raw_idx,
+                    op_type: Some(op_type.clone()),
+                    message,
+                    fix_hint: None,
+                    suggestions,
+                    example: None,
+                };
+                scene_ops::prepare(&mut obj, doc, resolver, default_scene_id).map_err(refused)?;
+                // A move that needs a subject cut-out gets it made (or reused) right before it.
+                if op_type == "move" {
+                    let cuts = crate::move_cutout::move_cutouts(
+                        &mut obj,
+                        doc,
+                        resolver,
+                        default_scene_id,
+                        &mut cutouts,
+                    )
+                    .map_err(|message| refused((message, Vec::new())))?;
+                    out_ops.extend(cuts.into_iter().map(Value::Object));
+                }
+                out_ops.push(Value::Object(obj));
+                continue;
             }
 
             // Lift top-level scene properties on `add_scene` / `update_scene`.
@@ -980,23 +1511,56 @@ pub fn translate_operations(
                         } else {
                             ""
                         };
+                        let names: Vec<String> = LAYER_PROPERTY_NAMES
+                            .iter()
+                            .map(|n| (*n).to_string())
+                            .collect();
+                        let near = closest(&k, &names, 3);
+                        let did_you_mean = if near.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" Did you mean {}?", near.join(", "))
+                        };
                         return Err(TranslationError {
                             index: raw_idx,
                             op_type: Some(op_type.clone()),
                             message: format!(
-                                "\"{k}\" is not a valid field of {op_type}.{timed_hint}"
+                                "\"{k}\" is not a valid field of {op_type}.{timed_hint}{did_you_mean}"
                             ),
                             fix_hint: Some(
                                 "Move layer properties into \"properties\" or remove unknown keys."
                                     .to_string(),
                             ),
-                            suggestions: Vec::new(),
+                            suggestions: near,
                             example: None,
                         });
                     }
                 }
 
+                let glow_size = if op_type == "add_layer" {
+                    48.0
+                } else {
+                    outline_glow_size(doc, resolver, &obj)
+                };
+                if let Err(message) = expand_outline_glow(&mut props, glow_size).and_then(|()| {
+                    splatter_shorthand(doc, resolver, &op_type, &mut obj, &mut props, &mut fixes)
+                }) {
+                    return Err(unknown_properties_error(
+                        raw_idx,
+                        &op_type,
+                        message,
+                        Vec::new(),
+                    ));
+                }
                 fix_layer_properties(&mut props, &mut fixes);
+                if let Some((message, suggestions)) = layer_property_problem(&props) {
+                    return Err(unknown_properties_error(
+                        raw_idx,
+                        &op_type,
+                        message,
+                        suggestions,
+                    ));
+                }
 
                 if op_type == "add_layer" {
                     if let Some(Value::Array(anims)) = obj.remove("animations") {
@@ -1019,9 +1583,91 @@ pub fn translate_operations(
                 obj.insert("properties".to_string(), Value::Object(props));
             }
 
+            // `update_layers` carries the same layer properties as `update_layer`.
+            let update_names = obj_layer_names(&obj);
+            if op_type == "update_layers"
+                && let Some(Value::Object(props)) = obj.get_mut("properties")
+            {
+                if props.contains_key("outlineGlow") {
+                    let size = update_names
+                        .iter()
+                        .find_map(|name| layer_font_size(doc, resolver, name))
+                        .unwrap_or(100.0);
+                    if let Err(message) = expand_outline_glow(props, size) {
+                        return Err(unknown_properties_error(
+                            raw_idx,
+                            &op_type,
+                            message,
+                            Vec::new(),
+                        ));
+                    }
+                }
+                fix_layer_properties(props, &mut fixes);
+                if let Some((message, suggestions)) = layer_property_problem(props) {
+                    return Err(unknown_properties_error(
+                        raw_idx,
+                        &op_type,
+                        message,
+                        suggestions,
+                    ));
+                }
+            }
+
+            // Fields the op does not have would be dropped without a word: refuse them by name.
+            if let Some((message, suggestions)) = op_field_problem(&op_type, &obj) {
+                return Err(TranslationError {
+                    index: raw_idx,
+                    op_type: Some(op_type.clone()),
+                    message,
+                    fix_hint: Some("Nothing was saved. Remove or rename the field.".to_string()),
+                    suggestions,
+                    example: None,
+                });
+            }
+
             // Resolve layer references first (so we can infer `sceneId` from the layer when omitted).
             let mut inferred_scene: Option<String> = None;
-            for field in ["layerId", "referenceId", "parentId", "maskLayerId"] {
+            if op_type == "duck_audio"
+                && let Some(one) = obj.get("under").filter(|v| v.is_string()).cloned()
+            {
+                obj.insert("under".into(), Value::Array(vec![one]));
+            }
+            if op_type == "duck_audio"
+                && let Some(under) = obj.get("under").and_then(Value::as_array).cloned()
+            {
+                let mut ids = Vec::with_capacity(under.len());
+                for entry in under {
+                    match entry.as_str() {
+                        Some(raw) => {
+                            let id = resolver.resolve(raw, RefKind::Layer).map_err(|e| {
+                                TranslationError {
+                                    index: raw_idx,
+                                    op_type: Some(op_type.clone()),
+                                    message: e.message,
+                                    fix_hint: Some(
+                                        "Run `inspect` or `status` to see layer short codes (L1, L2)."
+                                            .to_string(),
+                                    ),
+                                    suggestions: e.suggestions,
+                                    example: None,
+                                }
+                            })?;
+                            ids.push(Value::String(id));
+                        }
+                        None => ids.push(entry),
+                    }
+                }
+                obj.insert("under".into(), Value::Array(ids));
+            }
+            for field in [
+                "layerId",
+                "referenceId",
+                "parentId",
+                "maskLayerId",
+                "speechId",
+                "toId",
+                "duckId",
+            ] {
                 if let Some(raw_ref) = obj.get(field).and_then(Value::as_str).map(String::from) {
                     let resolved = resolver.resolve(&raw_ref, RefKind::Layer).map_err(|e| {
                         TranslationError {
@@ -1145,52 +1791,44 @@ pub fn translate_operations(
                 obj.insert("sceneId".to_string(), Value::String(fallback));
             }
 
+            // align, distribute, stack and fit: their fields, and within/into as a slot or a layer.
+            if crate::layout_ops::is_layout_op(&op_type) {
+                crate::layout_ops::prepare(&mut obj, resolver).map_err(|message| {
+                    TranslationError {
+                        index: raw_idx,
+                        op_type: Some(op_type.clone()),
+                        message,
+                        fix_hint: Some(format!(
+                            "library {{topic:\"op\", name:\"{op_type}\"}} gives its fields."
+                        )),
+                        suggestions: Vec::new(),
+                        example: None,
+                    }
+                })?;
+            }
+
             // Fix animation payload on `add_animation` / `update_animation`.
             if op_type == "add_animation" {
-                let mut anim_map = if let Some(Value::Object(a)) = obj.remove("animation") {
-                    a
-                } else {
-                    let mut a = Map::new();
-                    for k in [
-                        "id", "name", "kind", "preset", "effect", "start", "duration", "easing",
-                        "from", "to", "keys", "text", "enabled",
-                    ] {
-                        if let Some(v) = obj.remove(k) {
-                            a.insert(k.to_string(), v);
-                        }
-                    }
-                    a
-                };
-                fix_animation_object(&mut anim_map, &mut fixes);
+                let akind = shape_animation_fields(&mut obj, &mut fixes).map_err(
+                    |(message, suggestions)| TranslationError {
+                        index: raw_idx,
+                        op_type: Some(op_type.clone()),
+                        message,
+                        fix_hint: None,
+                        suggestions,
+                        example: None,
+                    },
+                )?;
                 let sid = obj
                     .get("sceneId")
                     .and_then(Value::as_str)
                     .unwrap_or(default_scene_id)
                     .to_string();
                 let lid = obj.get("layerId").and_then(Value::as_str).map(String::from);
-                let aid = anim_map
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let akind = anim_map
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or("in")
-                    .to_string();
-                let aname = anim_map
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let aeffect = anim_map
-                    .get("effect")
-                    .and_then(Value::as_str)
-                    .map(String::from);
+                let (aid, aname, aeffect) = declared_animation(&obj);
                 if !aid.is_empty() {
                     resolver.declare_animation(aid, sid, lid, akind, aname, aeffect);
                 }
-                obj.insert("animation".to_string(), Value::Object(anim_map));
             }
 
             // Track batch creations, renames, and removals inside `resolver`.
@@ -1241,30 +1879,24 @@ pub fn translate_operations(
                     if !lid.is_empty() {
                         resolver.declare_layer(lid.clone(), sid.clone(), lname);
                     }
+                    if let Some(kind) = obj.get("layerType").and_then(Value::as_str) {
+                        cutouts.added(&lid, kind);
+                    }
                     out_ops.push(Value::Object(obj));
                     // Emit any inline `animations: [...]` as follow-up `add_animation` ops.
                     for raw_anim in trailing_animations {
                         if let Value::Object(mut anim_map) = raw_anim {
-                            fix_animation_object(&mut anim_map, &mut fixes);
-                            let aid = anim_map
-                                .get("id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let akind = anim_map
-                                .get("kind")
-                                .and_then(Value::as_str)
-                                .unwrap_or("in")
-                                .to_string();
-                            let aname = anim_map
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let aeffect = anim_map
-                                .get("effect")
-                                .and_then(Value::as_str)
-                                .map(String::from);
+                            let akind = shape_animation_fields(&mut anim_map, &mut fixes).map_err(
+                                |(message, suggestions)| TranslationError {
+                                    index: raw_idx,
+                                    op_type: Some(op_type.clone()),
+                                    message,
+                                    fix_hint: None,
+                                    suggestions,
+                                    example: None,
+                                },
+                            )?;
+                            let (aid, aname, aeffect) = declared_animation(&anim_map);
                             if !aid.is_empty() {
                                 resolver.declare_animation(
                                     aid,
@@ -1275,15 +1907,26 @@ pub fn translate_operations(
                                     aeffect,
                                 );
                             }
-                            out_ops.push(json!({
-                                "type": "add_animation",
-                                "sceneId": sid,
-                                "layerId": lid,
-                                "animation": Value::Object(anim_map),
-                            }));
+                            anim_map.insert("type".to_string(), json!("add_animation"));
+                            anim_map.insert("sceneId".to_string(), json!(sid));
+                            anim_map.insert("layerId".to_string(), json!(lid));
+                            out_ops.push(Value::Object(anim_map));
                         }
                     }
                     continue;
+                }
+                // A group made with its ID (compose {footage} names it: shot-1) can be used by
+                // later operations of the same edit, as the original declares it.
+                "group_layers" | "create_mask" | "trace_image" => {
+                    if let Some(gid) = obj.get("groupId").and_then(Value::as_str) {
+                        let sid = obj
+                            .get("sceneId")
+                            .and_then(Value::as_str)
+                            .unwrap_or(default_scene_id)
+                            .to_string();
+                        let name = obj.get("name").and_then(Value::as_str).unwrap_or("Group");
+                        resolver.declare_layer(gid.to_string(), sid, name.to_string());
+                    }
                 }
                 "update_layer" => {
                     if let (Some(lid), Some(new_name)) = (
@@ -1327,12 +1970,49 @@ pub fn translate_operations(
 
             out_ops.push(Value::Object(obj));
         }
+        sources.resize(out_ops.len(), raw_idx);
     }
 
     Ok(TranslationResult {
         operations: out_ops,
         fixes,
         notes,
+        sources,
         reserved_codes: resolver.reserved_codes().clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Shaped = (Map<String, Value>, Result<String, (String, Vec<String>)>);
+
+    fn shaped(fields: Value) -> Shaped {
+        let mut obj = fields.as_object().cloned().expect("an object");
+        let kind = shape_animation_fields(&mut obj, &mut Vec::new());
+        (obj, kind)
+    }
+
+    #[test]
+    fn named_presets_and_effects_are_left_for_the_engine_to_build() {
+        let (op, kind) = shaped(json!({ "preset": "slide-out", "start": "0.5s" }));
+        assert_eq!(kind.as_deref(), Ok("out"));
+        assert_eq!(op["preset"], "preset-slide");
+        assert_eq!(op["mode"], "out");
+        assert_eq!(op["start"], 0.5);
+        assert!(!op.contains_key("animation"));
+
+        let (op, kind) = shaped(json!({ "effect": "glow", "to": { "intensity": 2 } }));
+        assert_eq!(kind.as_deref(), Ok("effect"));
+        assert_eq!(op["parameters"]["intensity"], 2);
+        assert!(!op.contains_key("duration"), "the engine picks the length");
+
+        let (op, kind) = shaped(json!({ "preset": "move", "to": { "x": 10 } }));
+        assert_eq!(kind.as_deref(), Ok("custom"));
+        assert_eq!(op["animation"]["to"]["x"], 10);
+
+        let (_, refused) = shaped(json!({ "preset": "slidee-up" }));
+        assert!(refused.unwrap_err().1.contains(&"slide-up".to_string()));
+    }
 }

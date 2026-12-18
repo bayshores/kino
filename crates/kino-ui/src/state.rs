@@ -21,15 +21,31 @@ actions!(
         StepBack,
         StepForward,
         UndoTurn,
+        RedoTurn,
         StartRender,
         OpenPalette,
         ToggleShortcuts,
         GoYourVideo,
         GoProjects,
-        GoStudioLibrary,
+        OpenTools,
         GoStudioReferences,
         GoSettings,
+        CheckForUpdates,
+        AboutKino,
+        HideApp,
+        HideOtherApps,
+        ShowAllApps,
+        MinimizeWindow,
+        ZoomWindow,
+        ToggleFullScreen,
+        OpenReleaseNotes,
+        OpenProjectPage,
         CloseOverlay,
+        OpenLicenses,
+        CutText,
+        CopyText,
+        PasteText,
+        CloseWindow,
     ]
 );
 
@@ -41,27 +57,10 @@ pub enum AppScreen {
     YourVideo,
     /// Secondary Screen 1: Projects grid (Active / Trash).
     Projects,
-    /// Secondary Screen 2: Studio (Library | References).
-    Studio(StudioTab),
+    /// Secondary Screen 2: Studio (saved references, music and sounds).
+    Studio,
     /// Secondary Screen 3: Settings (6 left-nav sections).
     Settings(SettingsSection),
-}
-
-/// Two-item segmented switcher inside the `Studio` screen.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum StudioTab {
-    #[default]
-    Library,
-    References,
-}
-
-impl StudioTab {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Library => "Library",
-            Self::References => "References",
-        }
-    }
 }
 
 /// Ten left-nav sections inside `Settings` matching Electron's full Settings screen.
@@ -148,6 +147,10 @@ pub enum ProjectsFilter {
     Trash,
 }
 
+/// A mark made while playing starts this long before the press: people mark a moment 1 to 6 s
+/// after it passed.
+pub const REACTION_MARK_LAG_SECS: f64 = 3.0;
+
 /// Good or Bad reaction mark placed on the stage scrub bar (`m` / `Shift+M`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ReactionKind {
@@ -161,6 +164,9 @@ pub struct ReactionMark {
     pub time_secs: f64,
     pub end_secs: Option<f64>,
     pub kind: ReactionKind,
+    /// The scene the mark was made in (empty: the only scene).
+    #[serde(default)]
+    pub scene_id: String,
 }
 
 /// Spatially-pinned note marker on the main stage canvas.
@@ -178,6 +184,31 @@ pub struct PinnedStageNote {
     pub urgent: bool,
 }
 
+/// Whether kino may show system notifications.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotifyState {
+    /// macOS has not asked the person yet: an Allow button asks.
+    #[default]
+    Ask,
+    Allowed,
+    /// The person said no: only System Settings can change it.
+    Denied,
+    /// A build outside the app bundle cannot show them.
+    Unavailable,
+}
+
+impl NotifyState {
+    pub fn from_platform(permission: kino_platform::notify::NotifyPermission) -> Self {
+        use kino_platform::notify::NotifyPermission as P;
+        match permission {
+            P::Allowed => Self::Allowed,
+            P::Denied => Self::Denied,
+            P::Unavailable => Self::Unavailable,
+            P::NotAsked | P::Unknown => Self::Ask,
+        }
+    }
+}
+
 /// Waiting item surfaced in the Topbar NeedsBar and Drawer NeedsYouCard.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NeedsItem {
@@ -187,6 +218,99 @@ pub struct NeedsItem {
     pub kind: String,
     pub project_id: String,
     pub elsewhere: bool,
+}
+
+/// Where a frame note stands: queued until the agent's next call takes it (sent when it was
+/// handed to an agent channel), working once it read it, fixed when it replied, done when the
+/// person said it looks good.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoteStatus {
+    Queued,
+    Sent,
+    Working,
+    Fixed,
+    Done,
+}
+
+impl NoteStatus {
+    /// The note's stored status as the person sees it.
+    pub fn of(status: Option<&str>, handed_over: bool) -> Self {
+        match status {
+            Some("resolved") => Self::Done,
+            Some("addressed") => Self::Fixed,
+            Some("seen") => Self::Working,
+            _ if handed_over => Self::Sent,
+            _ => Self::Queued,
+        }
+    }
+
+    /// One plain word for the note's line.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Sent => "sent",
+            Self::Working => "working",
+            Self::Fixed => "fixed",
+            Self::Done => "done",
+        }
+    }
+}
+
+/// A frame note's lifecycle, shown on its chat message (`message_id`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NoteRow {
+    pub id: String,
+    pub message_id: String,
+    pub status: NoteStatus,
+    /// The note holds for every later edit.
+    pub always: bool,
+}
+
+/// An agent edit stopped because it would remove what an always note keeps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoppedEdit {
+    pub id: String,
+    /// What the agent tried, such as "delete Logo".
+    pub summary: String,
+    /// The agent's name for the "Let ..." answer.
+    pub agent: String,
+    /// The always note that stopped it.
+    pub note_text: Option<String>,
+}
+
+/// One ready answer to a material need.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NeedOption {
+    /// 1-based, as the agent numbered it.
+    pub number: usize,
+    pub label: String,
+    pub cost: String,
+    pub recommended: bool,
+}
+
+/// What the material cannot give the video: a question with ready answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterialNeed {
+    pub id: String,
+    pub ask: String,
+    /// The recommended option first.
+    pub options: Vec<NeedOption>,
+    /// `None` while open; otherwise the chip for the answer ("you have it", the picked option).
+    pub answered: Option<String>,
+}
+
+/// The notes lifecycle shown in the chat view: note states, stopped edits and material needs.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NotesView {
+    pub notes: Vec<NoteRow>,
+    pub stopped: Vec<StoppedEdit>,
+    pub needs: Vec<MaterialNeed>,
+}
+
+impl NotesView {
+    pub fn note_for(&self, message_id: &str) -> Option<&NoteRow> {
+        self.notes.iter().find(|n| n.message_id == message_id)
+    }
 }
 
 /// Multi-scene summary entry for the Stage scene switcher (`{` / `}`).
@@ -560,6 +684,9 @@ pub struct ProjectMeta {
     pub updated_label: String,
     pub aspect_label: String,
     pub trashed: bool,
+    /// The folder the video sits in on the Projects screen (its name), set by agents.
+    #[serde(default)]
+    pub folder: Option<String>,
 }
 
 impl Default for ProjectMeta {
@@ -575,6 +702,7 @@ impl Default for ProjectMeta {
             updated_label: "Just now".to_string(),
             aspect_label: "16:9 1080p".to_string(),
             trashed: false,
+            folder: None,
         }
     }
 }
@@ -603,6 +731,13 @@ pub struct TimelineLayer {
     pub muted: bool,
     /// When `Some(idx)`, highlights this row with the `idx`-th active agent's color.
     pub active_agent_index: Option<usize>,
+    /// The agent changed this layer since the person last looked, or in the turn under review.
+    #[serde(default)]
+    pub changed: bool,
+    /// The layer's box on the frame as fractions of the scene (left, top, width, height), from
+    /// its saved position and size; `None` when it has no box of its own (sound, a grouped child).
+    #[serde(default)]
+    pub frame_box: Option<[f32; 4]>,
 }
 
 /// Under-stage voice line state locked strictly to the video frame's left and right edges.
@@ -621,6 +756,52 @@ pub struct ActiveRender {
     pub format_label: String,
     pub progress_pct: u8,
     pub eta_label: String,
+}
+
+/// The card a finished render leaves on the stage: open the file, show it in Finder, its size
+/// and its length.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RenderDoneCard {
+    pub path: String,
+    /// "4.2 MB"; empty when the size is unknown.
+    pub size_label: String,
+    /// "0:12"; empty when the length is unknown.
+    pub length_label: String,
+}
+
+impl RenderDoneCard {
+    pub fn new(path: String, bytes: Option<u64>, duration_secs: Option<f64>) -> Self {
+        let bytes = bytes.or_else(|| std::fs::metadata(&path).ok().map(|m| m.len()));
+        Self {
+            size_label: bytes.map(format_file_size).unwrap_or_default(),
+            length_label: duration_secs
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .map(format_short_time)
+                .unwrap_or_default(),
+            path,
+        }
+    }
+
+    /// The file's name, shown on the card.
+    pub fn file_name(&self) -> &str {
+        std::path::Path::new(&self.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&self.path)
+    }
+}
+
+/// "812 KB", "4.2 MB", "1.3 GB".
+pub fn format_file_size(bytes: u64) -> String {
+    const KB: f64 = 1000.0;
+    let b = bytes as f64;
+    if b < KB * KB {
+        format!("{} KB", (b / KB).round().max(1.0) as u64)
+    } else if b < KB * KB * KB {
+        format!("{:.1} MB", b / (KB * KB))
+    } else {
+        format!("{:.1} GB", b / (KB * KB * KB))
+    }
 }
 
 /// Collapsible step summary rendered inside an agent `Chat` message.
@@ -663,6 +844,9 @@ pub struct InspectedFrame {
     pub label: String,
     pub time_secs: f64,
     pub note: String,
+    /// The scene the frame was rendered from (the timeline marks frames of the shown scene).
+    #[serde(default)]
+    pub scene_id: String,
 }
 
 /// Chronological edit turn grouping tool calls inside `Activity`.
@@ -675,10 +859,23 @@ pub struct ActivityTurn {
     pub expanded: bool,
     pub can_undo: bool,
     pub calls: Vec<ToolCallItem>,
+    /// The turn changed the video and is not undone: the person may revert it, newest or not.
+    #[serde(default)]
+    pub can_revert: bool,
+    /// Layers the turn's saves added or changed.
+    #[serde(default)]
+    pub changed_layer_ids: Vec<String>,
+    /// The version the turn's last save made (0 when it saved nothing).
+    #[serde(default)]
+    pub after_rev: u64,
+    /// Frames the agent rendered to look at during the turn.
+    #[serde(default)]
+    pub looked: Vec<InspectedFrame>,
 }
 
-/// Active agent session. Multi-agent Crew controls only appear when `crew.len() >= 2`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Active agent session. Its card shows for one agent too; the multi-agent controls (watch,
+/// pause, stop) only appear when `crew.len() >= 2`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CrewMember {
     pub id: String,
     pub index: usize,
@@ -687,6 +884,64 @@ pub struct CrewMember {
     pub held: bool,
     pub watched: bool,
     pub task_summary: String,
+    /// The app the agent runs in ("Claude Code", "Codex"); empty when it did not say.
+    #[serde(default)]
+    pub app: String,
+    /// Its recent finished calls, newest first (at most `CREW_RECENT_SHOWN`).
+    #[serde(default)]
+    pub recent: Vec<CrewCallChip>,
+}
+
+/// Recent calls shown on an agent's card.
+pub const CREW_RECENT_SHOWN: usize = 4;
+
+/// One recent call on an agent's card: the tool, whether it worked, and the agent's reason.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrewCallChip {
+    pub verb: String,
+    pub ok: bool,
+    #[serde(default)]
+    pub why: String,
+}
+
+/// What the agent studies now: references this turn's inspire calls found, and the project's
+/// saved references with their frame strips and what each lends the video.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StudyingView {
+    pub found: Vec<FoundRef>,
+    pub saved: Vec<SavedRefView>,
+}
+
+impl StudyingView {
+    pub fn is_empty(&self) -> bool {
+        self.found.is_empty() && self.saved.is_empty()
+    }
+}
+
+/// A reference an inspire search of the current turn found.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FoundRef {
+    pub id: String,
+    pub title: String,
+    pub maker: String,
+    pub length_label: String,
+    /// A measured sound effect: the person can mark it use or no.
+    #[serde(default)]
+    pub sound: bool,
+    /// The person's mark on a sound: `Some(true)` use, `Some(false)` no.
+    #[serde(default)]
+    pub taste: Option<bool>,
+}
+
+/// A reference saved to the project: its name, its take and a strip of its frames.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedRefView {
+    pub id: String,
+    pub title: String,
+    pub take: String,
+    /// A strip picture on this Mac (6 frames side by side), when the reference has one.
+    pub strip_path: Option<String>,
+    pub studied: bool,
 }
 
 /// Quality check surfaced in Drawer -> `Project` (and count badge on tab).
@@ -778,6 +1033,12 @@ pub struct ReferencePayload {
     pub waveform_peaks: Vec<f32>,
     /// Normalized beat marker positions in `0.0..=1.0`.
     pub beat_markers: Vec<f32>,
+    /// The media file the waveform, tempo and beats are measured from.
+    #[serde(default)]
+    pub media_id: String,
+    /// The file was measured: empty peaks then mean it has no sound.
+    #[serde(default)]
+    pub measured: bool,
 }
 
 /// Shot tile inside Morphing Stage -> `Storyboard` mode.
@@ -791,17 +1052,7 @@ pub struct StoryboardShot {
     pub selected: bool,
 }
 
-/// Searchable item in `Studio -> Library`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StudioLibraryItem {
-    pub id: String,
-    pub title: String,
-    pub category: String,
-    pub summary: String,
-    pub starter_prompt: String,
-}
-
-/// Saved reference or sound item in `Studio -> References`.
+/// Saved reference or sound item on the `Studio` screen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StudioReferenceItem {
     pub id: String,
@@ -840,6 +1091,9 @@ pub struct SettingsState {
     // Agents
     pub selected_agent_app: String,
     pub agent_tools_read: bool,
+    /// The model chosen per agent app (`claude-code`, `codex`, `agy`); absent means Default.
+    #[serde(default)]
+    pub agent_models: std::collections::BTreeMap<String, String>,
     pub channels_enabled: bool,
     pub web_media_search: bool,
     pub freesound_key: String,
@@ -885,7 +1139,8 @@ pub struct SettingsState {
     pub engine_ready: bool,
     // Notify
     pub notify_quiet: bool,
-    pub notify_allowed: bool,
+    /// What macOS lets kino show, read from the system.
+    pub notify_permission: NotifyState,
     // Storage & caches
     pub storage_path: String,
     pub storage_used_label: String,
@@ -898,7 +1153,7 @@ pub struct SettingsState {
     pub frame_cache_used_bytes: u64,
     // Updates & sharing
     pub auto_check_updates: bool,
-    pub update_status: String,
+    pub update_status: kino_platform::UpdateStatus,
     pub update_progress_pct: u8,
     pub update_error: Option<String>,
     pub update_ready_version: Option<String>,
@@ -924,6 +1179,7 @@ impl Default for SettingsState {
             reduce_transparency: false,
             selected_agent_app: "Auto".to_string(),
             agent_tools_read: false,
+            agent_models: std::collections::BTreeMap::new(),
             channels_enabled: false,
             web_media_search: true,
             freesound_key: String::new(),
@@ -964,7 +1220,7 @@ impl Default for SettingsState {
             screen_rec_ok: true,
             engine_ready: true,
             notify_quiet: true,
-            notify_allowed: true,
+            notify_permission: NotifyState::Allowed,
             storage_path: "~/Library/Application Support/kino".to_string(),
             storage_used_label: "420 MB".to_string(),
             render_cache_mb: 2048,
@@ -975,7 +1231,7 @@ impl Default for SettingsState {
             frame_cache_mb: 512,
             frame_cache_used_bytes: 0,
             auto_check_updates: true,
-            update_status: "idle".to_string(),
+            update_status: kino_platform::UpdateStatus::Idle,
             update_progress_pct: 0,
             update_error: None,
             update_ready_version: None,
@@ -988,6 +1244,8 @@ impl Default for SettingsState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AppState {
     pub app_version: String,
+    /// The agents and the `kino` command on this Mac; `None` until the first look.
+    pub connections: Option<kino_agent::connections::Connections>,
     pub screen: AppScreen,
     pub stage_mode: StageMode,
     pub drawer_tab: DrawerTab,
@@ -999,6 +1257,8 @@ pub struct AppState {
     pub playing: bool,
     pub playhead_secs: f64,
     pub held: bool,
+    /// The agent app (its name) the open video's last note did not find: nothing works on it.
+    pub agent_missing: Option<String>,
     pub recording: bool,
     pub chat_notes_only: bool,
     pub activity_raw_calls: bool,
@@ -1010,10 +1270,21 @@ pub struct AppState {
     pub brief_summary: String,
     pub plan_steps: Vec<String>,
     pub layers: Vec<TimelineLayer>,
+    /// The open video's spoken sentences (every scene), from the voices' kept transcripts.
+    #[serde(default)]
+    pub spoken: Vec<crate::lanes::SpokenLine>,
+    /// The parts of the video the agents hold now (crew locks).
+    #[serde(default)]
+    pub held_parts: Vec<crate::lanes::HeldPart>,
+    /// The shown scene's voice, captions, music and agent lanes, built with `layers`.
+    #[serde(default)]
+    pub lanes: crate::lanes::TimelineLanes,
     pub voice: VoiceState,
     pub chat_messages: Vec<ChatMessage>,
     pub activity_turns: Vec<ActivityTurn>,
     pub crew: Vec<CrewMember>,
+    /// What the agent studies now (found and saved references), shown in the activity view.
+    pub studying: StudyingView,
     pub checks: Vec<QualityCheck>,
     pub stops: Vec<StopCheckpoint>,
     pub media: Vec<MediaItem>,
@@ -1032,6 +1303,10 @@ pub struct AppState {
     pub new_video_fps: u32,
     pub new_video_selected_starter: Option<usize>,
     pub new_video_popover: NewVideoPopover,
+    /// Each agent app's own models as (id, name), asked from the app (`provider_models`).
+    pub agent_model_lists: std::collections::BTreeMap<String, Vec<(String, String)>>,
+    /// The agent app (its label) whose model list shows in the agent menu.
+    pub new_video_model_app: Option<String>,
     pub new_video_attachments: Vec<String>,
     pub stage_unlock_banner: Option<String>,
     pub last_stage_edition_id: Option<String>,
@@ -1052,31 +1327,72 @@ pub struct AppState {
     #[serde(default)]
     pub home_vault_open: bool,
     pub needs_items: Vec<NeedsItem>,
+    /// Note states, stopped edits and material needs in the chat view.
+    #[serde(default)]
+    pub notes_view: NotesView,
     pub viewer_comments: Vec<ViewerComment>,
     pub unread_changes_count: usize,
+    /// The version the person last marked seen: later turns mark what they changed.
+    #[serde(default)]
+    pub seen_rev: u64,
+    /// The turn the person is reviewing (`[` and `]` step through turns).
+    #[serde(default)]
+    pub reviewed_turn: Option<String>,
+    /// The newest version follow mode already moved to.
+    #[serde(default)]
+    pub followed_rev: u64,
+    /// Times in the shown scene the agent rendered to look at (reviewed or newest turn).
+    #[serde(default)]
+    pub looked_times: Vec<f64>,
 
     // Secondary screens & overlays parity state
     pub projects: Vec<ProjectMeta>,
+    /// Folder names in the order agents made them; videos in one folder sit together.
+    #[serde(default)]
+    pub folders: Vec<String>,
+    /// "Open when done" is ticked on the running render: its file opens when it finishes.
+    #[serde(default)]
+    pub render_open_when_done: bool,
+    /// The card of the render that just finished (hides itself after a while).
+    #[serde(default)]
+    pub render_done: Option<RenderDoneCard>,
+    /// The time range the person pointed at on the timeline (start, end seconds); a note sent
+    /// while it is up is about that range.
+    #[serde(default)]
+    pub pointed_range: Option<(f64, f64)>,
+    /// The spot the person clicked on the frame while writing a frame note (0..1 of the
+    /// picture's width and height); the note is pinned there.
+    #[serde(default)]
+    pub pointed_spot: Option<(f32, f32)>,
     pub projects_filter: ProjectsFilter,
     pub projects_query: String,
     pub selected_project_index: usize,
     pub studio_query: String,
-    pub studio_in_video_only: bool,
+    /// Words the Activity log is narrowed to (`/` puts the caret in it); empty shows every turn.
     #[serde(default)]
-    pub studio_category: String,
-    #[serde(default)]
-    pub studio_selected_id: Option<String>,
-    #[serde(default)]
-    pub studio_speed_pct: u16,
-    pub studio_picks: Vec<String>,
-    pub studio_picker_open: bool,
-    pub studio_library: Vec<StudioLibraryItem>,
+    pub activity_filter: String,
     pub studio_references: Vec<StudioReferenceItem>,
+    /// Tools added to the note being written, in the order they were added (ids from
+    /// `tool_browser::STUDIO_TOOLS`).
+    #[serde(default)]
+    pub chat_tools: Vec<String>,
+    /// The tool browser over the chat box is open.
+    #[serde(default)]
+    pub tools_open: bool,
+    #[serde(default)]
+    pub tool_query: String,
     pub palette_selected_index: usize,
     pub share_role: String,
     pub share_last_created_url: Option<String>,
     pub settings: SettingsState,
     pub status_flash: Option<String>,
+    /// The crash log kino wrote after it last closed unexpectedly, told once at the next launch
+    /// until the person shows or dismisses it.
+    #[serde(default)]
+    pub crash_log: Option<std::path::PathBuf>,
+    /// Home shows the What's new card (whats_new.rs) until the person closes it.
+    #[serde(default)]
+    pub whats_new_card: bool,
 }
 
 /// Alias used by headless snapshot harnesses and backend projections.
@@ -1142,10 +1458,12 @@ impl AppState {
             updated_label: "Just now".to_string(),
             aspect_label: "16:9 1080p".to_string(),
             trashed: false,
+            folder: None,
         };
 
         Self {
             app_version: "0.9".to_string(),
+            connections: None,
             screen: AppScreen::YourVideo,
             stage_mode: StageMode::Live,
             drawer_tab: DrawerTab::Chat,
@@ -1157,6 +1475,7 @@ impl AppState {
             playing: false,
             playhead_secs: 0.0,
             held: false,
+            agent_missing: None,
             recording: false,
             chat_notes_only: false,
             activity_raw_calls: false,
@@ -1166,6 +1485,9 @@ impl AppState {
             brief_summary: String::new(),
             plan_steps: Vec::new(),
             layers: Vec::new(),
+            spoken: Vec::new(),
+            held_parts: Vec::new(),
+            lanes: Default::default(),
             voice: VoiceState {
                 working: false,
                 headline: "Ready when you are.".to_string(),
@@ -1176,6 +1498,7 @@ impl AppState {
             chat_messages: Vec::new(),
             activity_turns: Vec::new(),
             crew: Vec::new(),
+            studying: StudyingView::default(),
             checks: Vec::new(),
             stops: Vec::new(),
             media: Vec::new(),
@@ -1190,6 +1513,8 @@ impl AppState {
             new_video_fps: 30,
             new_video_selected_starter: None,
             new_video_popover: NewVideoPopover::None,
+            agent_model_lists: std::collections::BTreeMap::new(),
+            new_video_model_app: None,
             new_video_attachments: Vec::new(),
             stage_unlock_banner: None,
             last_stage_edition_id: None,
@@ -1209,26 +1534,35 @@ impl AppState {
             redo_popover_open: false,
             home_vault_open: false,
             needs_items: Vec::new(),
+            notes_view: NotesView::default(),
             viewer_comments: Vec::new(),
             unread_changes_count: 0,
+            seen_rev: 0,
+            reviewed_turn: None,
+            followed_rev: 0,
+            looked_times: Vec::new(),
             projects: vec![project],
+            folders: Vec::new(),
+            render_open_when_done: false,
+            render_done: None,
+            pointed_range: None,
+            pointed_spot: None,
             projects_filter: ProjectsFilter::Mine,
             projects_query: String::new(),
             selected_project_index: 0,
             studio_query: String::new(),
-            studio_in_video_only: false,
-            studio_category: "All".to_string(),
-            studio_selected_id: Some("lib-3d".to_string()),
-            studio_speed_pct: 100,
-            studio_picks: Vec::new(),
-            studio_picker_open: false,
-            studio_library: default_studio_library(),
+            activity_filter: String::new(),
             studio_references: Vec::new(),
+            chat_tools: Vec::new(),
+            tools_open: false,
+            tool_query: String::new(),
             palette_selected_index: 0,
             share_role: "Watch".to_string(),
             share_last_created_url: None,
             settings: SettingsState::default(),
             status_flash: None,
+            crash_log: None,
+            whats_new_card: false,
         }
     }
 
@@ -1245,6 +1579,7 @@ impl AppState {
             updated_label: "2 min ago".to_string(),
             aspect_label: "16:9 1080p".to_string(),
             trashed: false,
+            folder: None,
         };
 
         let mut state = Self::demo_empty_1s();
@@ -1276,6 +1611,8 @@ impl AppState {
                 selected: true,
                 muted: false,
                 active_agent_index: Some(0),
+                changed: false,
+                frame_box: None,
             },
             TimelineLayer {
                 id: "l-rig".to_string(),
@@ -1286,6 +1623,8 @@ impl AppState {
                 selected: false,
                 muted: false,
                 active_agent_index: None,
+                changed: false,
+                frame_box: None,
             },
             TimelineLayer {
                 id: "l-3d".to_string(),
@@ -1296,6 +1635,8 @@ impl AppState {
                 selected: false,
                 muted: false,
                 active_agent_index: Some(1),
+                changed: false,
+                frame_box: None,
             },
             TimelineLayer {
                 id: "l-grade".to_string(),
@@ -1306,6 +1647,8 @@ impl AppState {
                 selected: false,
                 muted: false,
                 active_agent_index: None,
+                changed: false,
+                frame_box: None,
             },
             TimelineLayer {
                 id: "l-audio".to_string(),
@@ -1316,6 +1659,8 @@ impl AppState {
                 selected: false,
                 muted: false,
                 active_agent_index: None,
+                changed: false,
+                frame_box: None,
             },
         ];
         state.chat_messages = vec![
@@ -1384,11 +1729,13 @@ impl AppState {
                             label: "Before".to_string(),
                             time_secs: 4.2,
                             note: "Title enters slightly after beat".to_string(),
+                            scene_id: String::new(),
                         },
                         InspectedFrame {
                             label: "After".to_string(),
                             time_secs: 4.07,
                             note: "Title locks onto snare transient".to_string(),
+                            scene_id: String::new(),
                         },
                     ],
                 },
@@ -1404,6 +1751,10 @@ impl AppState {
                     inspected_frames: Vec::new(),
                 },
             ],
+            can_revert: true,
+            changed_layer_ids: vec!["l-title".to_string()],
+            after_rev: 14,
+            looked: Vec::new(),
         }];
         state.crew = vec![
             CrewMember {
@@ -1414,6 +1765,15 @@ impl AppState {
                 held: false,
                 watched: true,
                 task_summary: "Timing typography to beat".to_string(),
+                app: "Claude Code".to_string(),
+                recent: ["edit", "look", "check"]
+                    .iter()
+                    .map(|verb| CrewCallChip {
+                        verb: verb.to_string(),
+                        ok: true,
+                        why: String::new(),
+                    })
+                    .collect(),
             },
             CrewMember {
                 id: "agent-2".to_string(),
@@ -1423,6 +1783,12 @@ impl AppState {
                 held: false,
                 watched: false,
                 task_summary: "Adjusting rim light angle".to_string(),
+                app: "Codex".to_string(),
+                recent: vec![CrewCallChip {
+                    verb: "inspect".to_string(),
+                    ok: true,
+                    why: String::new(),
+                }],
             },
         ];
         state.checks = vec![
@@ -1518,6 +1884,7 @@ impl AppState {
                 updated_label: "Yesterday".to_string(),
                 aspect_label: "16:9 1080p".to_string(),
                 trashed: false,
+                folder: None,
             },
             ProjectMeta {
                 id: "vertical-cut".to_string(),
@@ -1530,6 +1897,7 @@ impl AppState {
                 updated_label: "3 days ago".to_string(),
                 aspect_label: "9:16 Vertical".to_string(),
                 trashed: false,
+                folder: None,
             },
         ];
         state.studio_references = vec![
@@ -1647,120 +2015,29 @@ impl AppState {
                 0.40, 0.32, 0.25, 0.16,
             ],
             beat_markers: vec![0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875],
+            media_id: String::new(),
+            measured: true,
         });
         state
     }
 }
 
-pub(crate) fn default_studio_library() -> Vec<StudioLibraryItem> {
-    vec![
-        StudioLibraryItem {
-            id: "lib-3d".to_string(),
-            title: "3D scene".to_string(),
-            category: "Motion".to_string(),
-            summary: "Interactive 3D scenes, camera moves, lighting, and 3D models (.glb)."
-                .to_string(),
-            starter_prompt: "Build a lit 3D scene for: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-hand-drawn".to_string(),
-            title: "Hand-drawn frame".to_string(),
-            category: "Illustration".to_string(),
-            summary: "Paper grain, chalk ink strokes, boiling line art, and stop-motion feel."
-                .to_string(),
-            starter_prompt: "Create a hand-drawn ink animation for: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-screen-rec".to_string(),
-            title: "Screen recording".to_string(),
-            category: "Product".to_string(),
-            summary: "App demo framing, cursor spotlight zooms, callout pills, and clean pacing."
-                .to_string(),
-            starter_prompt: "Turn a product screen recording into a tight demo for: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-cutout".to_string(),
-            title: "Subject cut-out".to_string(),
-            category: "Footage".to_string(),
-            summary: "Isolate a person or product from the background to layer typography behind."
-                .to_string(),
-            starter_prompt: "Cut out the main subject and place titles behind: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-vector-rig".to_string(),
-            title: "Animated vector".to_string(),
-            category: "Vector rig".to_string(),
-            summary: "Rigged vector characters, state machines, and interactive motion (.riv)."
-                .to_string(),
-            starter_prompt: "Build around a rigged animated vector for: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-kinetic-type".to_string(),
-            title: "Kinetic typography".to_string(),
-            category: "Type".to_string(),
-            summary:
-                "Beat-synced display headlines, variable-font weight reveals, and tight lockups."
-                    .to_string(),
-            starter_prompt: "Build a kinetic typography opener for: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-captions".to_string(),
-            title: "Word-by-word captions".to_string(),
-            category: "Type".to_string(),
-            summary: "Timed subtitles with active word highlight tuned for vertical or widescreen."
-                .to_string(),
-            starter_prompt: "Add crisp timed captions with active word highlight for: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-color".to_string(),
-            title: "Color finish".to_string(),
-            category: "Look".to_string(),
-            summary:
-                "Color looks, hue adjustments, color grades (.cube), halation, and film grain."
-                    .to_string(),
-            starter_prompt: "Apply a color finish and subtle film grain to match: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-beat-sync".to_string(),
-            title: "Music beat cut".to_string(),
-            category: "Audio".to_string(),
-            summary:
-                "Detect beats and lock cuts, scale hits, and title entrances onto the downbeat."
-                    .to_string(),
-            starter_prompt: "Cut and sync scene transitions to the beat of: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-shader-bg".to_string(),
-            title: "Ambient backdrop".to_string(),
-            category: "Look".to_string(),
-            summary:
-                "Looping optical caustics, rain glass, film darkroom, or paper grain canvases."
-                    .to_string(),
-            starter_prompt: "Set a looping ambient visual backdrop for: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-data-card".to_string(),
-            title: "Animated chart".to_string(),
-            category: "Motion".to_string(),
-            summary: "Smooth spring-driven stat counters, sparklines, and comparison bars."
-                .to_string(),
-            starter_prompt: "Animate clean stat callouts and charts showing: ".to_string(),
-        },
-        StudioLibraryItem {
-            id: "lib-transitions".to_string(),
-            title: "Optical transitions".to_string(),
-            category: "Motion".to_string(),
-            summary:
-                "Whip pans, match cuts, iris wipes, and light-leak bridge cuts between scenes."
-                    .to_string(),
-            starter_prompt: "Connect the scenes with crisp optical transitions for: ".to_string(),
-        },
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finished_render_card_names_the_file_its_size_and_length() {
+        let card = RenderDoneCard::new("/x/launch-final.mp4".into(), Some(4_200_000), Some(72.0));
+        assert_eq!(card.file_name(), "launch-final.mp4");
+        assert_eq!(card.size_label, "4.2 MB");
+        assert_eq!(card.length_label, "1:12");
+        assert_eq!(format_file_size(812_000), "812 KB");
+        assert_eq!(format_file_size(1_300_000_000), "1.3 GB");
+        // A missing file and no length leave the chips empty rather than wrong.
+        let bare = RenderDoneCard::new("/no/such/kino-render.gif".into(), None, None);
+        assert!(bare.size_label.is_empty() && bare.length_label.is_empty());
+    }
 
     #[test]
     fn agent_labels_use_plain_names_and_crew_threshold() {

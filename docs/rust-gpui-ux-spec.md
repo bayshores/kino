@@ -46,8 +46,8 @@ The old Electron dashboard accumulated **14 secondary screens + 7 drawer tabs + 
 | 7 | `board` (`BoardScreen`) | **Morphing Stage -> `Storyboard` mode** | In-stage proportional filmstrip + shot selector (`j`/`k`) + `c` shot note, sharing the stage frame and topbar without jumping to an isolated full screen. |
 | 8 | `try` (`TryScreen`: SketchRound, ClipRound, QuestionRound) | **Morphing Stage -> `Decision Overlay` (Sketch / Clip / Question modes)** | Preserves the owner-approved Round 4 layout verbatim: question on top in the agent's yellow line, lettered A/B/C options with individual `"Pick A"` buttons, watched sketch large on left and others stacked right, yellow span bar over timeline. |
 | 9 | `crew` (`CrewScreen`, `F2`) | **Drawer -> `Activity` (auto `Crew` mode when 2+ agents) + `Settings > Agents`** | Owner asked: *"I never use the crew page what is it even for?"* Daily multi-agent controls (Watch, Hold, Stop, message-to) appear automatically in `Activity` only when 2+ agents run; rarely used start-helper, timers, and budget limits move to `Settings > Agents`. |
-| 10 | `inspire` (`InspireScreen` + `inspireLive.jsx`, `F3`) | **Morphing Stage -> `Reference` mode (live) + Secondary Screen 2: `Studio` (`References` tab)** | Live agent reading takes the stage automatically when Follow agent is on (cuts or waveform + words, never a stock thumbnail). Browsing saved references, music, sounds, and agent ideas lives in `Studio -> References`. |
-| 11 | `library` (`LibraryScreen`, `F4`) | **Secondary Screen 2: `Studio` (`Library` tab)** | Unified with `References` inside one searchable `Studio` screen with a clean 2-item segmented switcher (`Library` | `References`). Looping preview + `"Ask for this"` composer preserved. |
+| 10 | `inspire` (`InspireScreen` + `inspireLive.jsx`, `F3`) | **Morphing Stage -> `Reference` mode (live) + Secondary Screen 2: `Studio`** | Live agent reading takes the stage automatically when Follow agent is on (cuts or waveform + words, never a stock thumbnail). Browsing saved references, music, sounds, and agent ideas lives in `Studio`. |
+| 11 | `library` (`LibraryScreen`, `F4`) | **Tool browser over the chat box (`tool_browser.rs`)** | The `"+"` button (or `F4`) opens 12 cards with search; each plays a clip kino made with that tool. A click adds the tool to the note as a removable chip. |
 | 12 | `brief` (`BriefScreen`) | **Drawer -> `Project` tab** | Eliminates the confusing duplication between `SessionPane` and `BriefScreen`. One live `Project` view shows Brief, Plan, Checks, Stops, Media, and Renders, omitting every empty section. `"Add files"` sits on the facts line; no second Render button. |
 | 13 | `help` (`HelpScreen`) | **Utility Overlay: `?` Shortcuts Sheet** | Lightweight centered overlay (`?` toggles, `Esc` closes) so checking a key never navigates away from your video. |
 | 14 | `transcript` (`TranscriptScreen`) | **Drawer -> `Activity` (`Details` toggle)** | Power-user raw tool call log becomes a `Details` toggle under an open turn inside `Activity` (`t` shortcut opens `Activity` in raw mode), removing a whole screen most users never touch. |
@@ -58,7 +58,7 @@ The old Electron dashboard accumulated **14 secondary screens + 7 drawer tabs + 
 
 | # | Old Tab (`agentPane.jsx`) | Consolidated Drawer View | Consolidation Rationale |
 |---|---|---|---|
-| 1 | `chat` (`ChatView`) | **`Chat`** (Default View 1) | Keeps chronological conversation, inline collapsible work steps, active agent header (`Stop` / `Sign in`), `"+"` Studio Picker, and `"Comment on frame"` button. |
+| 1 | `chat` (`ChatView`) | **`Chat`** (Default View 1) | Keeps chronological conversation, inline collapsible work steps, active agent header (`Stop` / `Sign in`), `"+"` tool browser, and `"Comment on frame"` button. |
 | 2 | `notes` (`LogPane` notes) | **Merged into `Chat`** | Frame-pinned notes and share-link comments appear inline in `Chat` with clickable `0:04` timestamp chips and filter chip (`All` / `Frame notes`). Zero split between "chat" and "notes". |
 | 3 | `agent` (`AgentView` / `CrewView`) | **`Activity`** (View 2) | Live tool calls with hover `See` and `Undo`, expandable facts, and automatic multi-agent `Crew` bar when 2+ agents work. |
 | 4 | `log` (`LogPane` edits/turns) | **Merged into `Activity`** | Turns group calls chronologically inside `Activity` with expandable diff preview and 1-click `Undo`. |
@@ -77,7 +77,7 @@ The old Electron dashboard accumulated **14 secondary screens + 7 drawer tabs + 
 | 3 | `JudgeBox` (blind 2-frame) | **Morphing Stage -> `Decision Overlay` (Blind Compare mode)** | Uses the unified decision shell (`1`, `2`, `=`, `s`, `Esc`), revealing which frame is yours vs reference at completion. |
 | 4 | `PickBox` (blind dual-video) | **Morphing Stage -> `Decision Overlay` (Blind Sync Video mode)** | Uses the unified decision shell on one synced clock (`Space`, `1`, `2`, `=`, `0`, `a`/`b` solo sound, `Esc`, optional word chips + note). |
 | 5 | `ShareBox` | **Anchored Share Popover** | Stays anchored under the topbar Share icon (`Watch` / `Comment` segmented role, label input, copy-on-create URL, revoke list). |
-| 6 | Anchored Popovers (`ProjectSwitcher`, `RenderMenu`, PromptBox 3 pickers, Chat `"+"` Studio Picker) + `Tooltip` + `DropTargetOverlay` | **Shared GPUI `AnchoredPopover`, `Tooltip`, and `DropOverlay`** | One viewport-clamped popover primitive (`gap: 4px`, `edge: 8px`, auto-flip above/below). `ProjectSwitcher` lists recent 6 projects + `New video`, `All projects`, `Studio` (`F4`). (`Brief & files` moves to the `Project` drawer tab so the switcher stays lean.) |
+| 6 | Anchored Popovers (`ProjectSwitcher`, `RenderMenu`, PromptBox 3 pickers, Chat `"+"` tool browser) + `Tooltip` + `DropTargetOverlay` | **Shared GPUI `AnchoredPopover`, `Tooltip`, and `DropOverlay`** | One viewport-clamped popover primitive (`gap: 4px`, `edge: 8px`, auto-flip above/below). `ProjectSwitcher` lists recent 6 projects + `New video`, `All projects`, `Studio` (`F3`). (`Brief & files` moves to the `Project` drawer tab so the switcher stays lean.) |
 
 ### 1D. Seamless Legacy Compatibility (`F1` to `F4`, `:commands`, `Cmd+K`)
 
@@ -87,8 +87,8 @@ Zero muscle memory is broken, and zero tab words appear in the topbar:
 |---|---|
 | `F1` | Returns to **Morphing Stage ("Your video")** from any secondary screen or overlay. |
 | `F2` | If 2+ agents are active: opens `Your video` with Drawer on **`Activity` (Crew mode)**. If 0 or 1 agent: opens **`Settings > Agents`** (where helper limits, timers, and start-helper live). |
-| `F3` | Opens **`Studio`** on the **`References`** segmented view. |
-| `F4` | Opens **`Studio`** on the **`Library`** segmented view. |
+| `F3` | Opens **`Studio`** (saved references). |
+| `F4` | Opens or closes the tool browser over the chat box. |
 | `Cmd+K` / `:` | Opens **Command Palette** with all 23 catalog commands + typed arguments. |
 | `?` | Toggles **Shortcuts Overlay** without leaving the current screen. |
 | `1`, `2`, `3` | Focuses Stage (`1`), toggles/focuses Drawer (`2`), focuses Timeline (`3`). |
@@ -98,7 +98,7 @@ Zero muscle memory is broken, and zero tab words appear in the topbar:
 | `:turn T3` | Opens Drawer -> **`Activity`** expanded on Turn `T3` with before/after visual diff + `u` undo. |
 | `:variants`, `:picks`, `:try` | Opens Morphing Stage -> **`Decision Overlay`** in the matching mode. |
 | `:board`, `:storyboard` | Switches Morphing Stage -> **`Storyboard`** mode. |
-| `:projects` (`:p`), `:settings` (`:s`), `:inspire`, `:library` (`:lib`), `:crew` | Opens `Projects`, `Settings`, `Studio (References)`, `Studio (Library)`, or `F2` destination respectively. |
+| `:projects` (`:p`), `:settings` (`:s`), `:references`, `:tools`, `:crew` | Opens `Projects`, `Settings`, `Studio`, the tool browser, or `F2` destination respectively. |
 | `:theme [dark\|light]`, `:dark`, `:light` | Switches theme with 600ms circular reveal (0ms under Reduce Motion). |
 | `:render`, `:export [draft\|final] [mp4\|webm\|mov\|gif]`, `:cancel`, `:hold [note]`, `:release`, `:follow`, `:shares`, `:safe`, `:grid`, `:boxes`, `:mark seen`, `:note <text>`, `:open <id>` | Dispatches the exact same GPUI `Action`s with zero behavior changes. |
 

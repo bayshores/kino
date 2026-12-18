@@ -8,7 +8,7 @@ use kino_schema::{
     LayerType, Paint, Scene, TextCase, VideoType, VisibilityAnimation, create_document,
     create_layer, create_scene,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::auto_fix::{fix_ops_for, keep_layouts};
 use crate::catalog::{
@@ -23,9 +23,10 @@ use crate::signatures::{
 };
 use crate::techniques::{TECHNIQUES, technique_counts, techniques_line, techniques_used};
 use crate::types::{
-    CheckContext, CheckOptions, Finding, FixSpec, HouseMemoryEntry, HouseMoment, MediaSize,
-    QualityError, ReferenceFingerprint, ReferenceSpec, ScriptIssue, Severity, StyleContext,
-    StyleSpineBeat,
+    AskItem, AudioLevelsData, CheckContext, CheckOptions, ClipLineSpec, DeckCard, DeckSpec,
+    Finding, FixSpec, HouseMemoryEntry, HouseMoment, MediaSize, QualityError, ReferenceFingerprint,
+    ReferenceSpec, ScriptIssue, SeenRefMoment, Severity, SpeechEntry, StyleContext, StyleLine,
+    StyleSpineBeat, TextEntrances,
 };
 use crate::waivers::{stale_waivers, waiver_for};
 
@@ -594,6 +595,306 @@ fn pixel_script_layer_and_reference_range() {
     .unwrap();
     assert!(rep.findings.iter().any(|f| f.rule == "script_layer_error"));
     assert!(rep.findings.iter().any(|f| f.rule == "reference_range"));
+
+    // reference_drift's craft rows, as the original's compareFingerprints: a scene without text
+    // against a reference full of big type; the word-by-word row waits for 3 entrances a side.
+    ctx.references = vec![ReferenceSpec {
+        id: "ref1".to_string(),
+        fingerprint: Some(ReferenceFingerprint {
+            text_share: Some(0.6),
+            big_share: Some(0.5),
+            entrances: Some(TextEntrances { total: 4, words: 3 }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }];
+    let drift_opts = CheckOptions {
+        codes: Some(vec!["reference_drift".to_string()]),
+        pixels: true,
+        sample_fps: Some(15.0),
+        reuse_still: true,
+    };
+    let rep = check_scene(&doc, &scene, &drift_opts, &ctx).unwrap();
+    let drift = rep
+        .findings
+        .iter()
+        .find(|f| f.rule == "reference_drift")
+        .expect("drift");
+    assert_eq!(
+        drift.message,
+        "Main is far from its references (ref1): OFF text on screen 0% (reference 60%); OFF big type on screen 0% (reference 50%)."
+    );
+    assert_eq!(
+        drift.measured.as_deref(),
+        Some("text on screen 0% (reference 60%); big type on screen 0% (reference 50%)")
+    );
+    // Its motion rows (textOnly, still, camera, hold), from flow on pairs of frames 1/12 s apart
+    // every half second: a reader that sees no motion makes the 2 s scene's 4 pairs all still.
+    struct NoFlow;
+    struct NoFlowRun(usize);
+    impl crate::flow::FlowReader for NoFlow {
+        fn session(&self, _: u32, _: u32) -> Option<Box<dyn crate::flow::FlowSession>> {
+            Some(Box::new(NoFlowRun(0)))
+        }
+    }
+    impl crate::flow::FlowSession for NoFlowRun {
+        fn pair(&mut self, _: &[u8], _: &[u8]) -> bool {
+            self.0 += 1;
+            true
+        }
+        fn finish(self: Box<Self>) -> Option<Vec<Option<crate::flow::FlowGrid>>> {
+            let grid = crate::flow::FlowGrid {
+                cols: 16,
+                rows: 9,
+                u: vec![0.0; 144],
+                v: vec![0.0; 144],
+            };
+            Some(vec![Some(grid); self.0])
+        }
+    }
+    static NO_FLOW: NoFlow = NoFlow;
+    ctx.flow_reader = Some(&NO_FLOW);
+    if let Some(fp) = ctx.references[0].fingerprint.as_mut() {
+        fp.only_share = Some(0.2);
+        fp.still_share = Some(0.3);
+        fp.camera_moving = Some(0.6);
+        fp.longest_still = Some(0.5);
+    }
+    let rep = check_scene(&doc, &scene, &drift_opts, &ctx).unwrap();
+    let drift = rep.findings.iter().find(|f| f.rule == "reference_drift");
+    assert_eq!(
+        drift.expect("drift").message,
+        "Main is far from its references (ref1): OFF text on screen 0% (reference 60%); OFF big type on screen 0% (reference 50%); text alone on a plain frame 0% (reference 20%; twice is off); OFF camera still 100% (reference 30%) (advice); OFF camera moving 0% (reference 60%) (advice); OFF longest still hold 1.6 s (reference 0.5 s) (advice)."
+    );
+    ctx.flow_reader = None;
+    ctx.references.clear();
+
+    // The voice row, as the original: both references have a voice before their loudest change,
+    // and the clip's own words start after the song's (song-intro is not the change).
+    let mut talk = create_layer(LayerType::Audio);
+    talk.id = "talk".to_string();
+    talk.name = "talk".to_string();
+    talk.src = "/api/media/talk.wav".to_string();
+    scene.layers.push(talk);
+    doc.scenes = vec![scene.clone()];
+    let marker = |name: &str, time: f64, weight: f64| -> Cue {
+        serde_json::from_value(
+            json!({"name": name, "time": time, "kind": "marker", "weight": weight}),
+        )
+        .unwrap()
+    };
+    doc.cues = Some(vec![
+        marker("song-intro-0", 0.1, 2.0),
+        marker("song-drop-1", 1.2, 0.9),
+    ]);
+    let heard = |voice: serde_json::Value, at: f64| {
+        serde_json::from_value(json!({"voice": voice, "change": {"at": at}})).ok()
+    };
+    ctx.range_refs[0].heard = heard(json!([[3.2, 5.0], [0.44, 1.0]]), 4.0);
+    ctx.range_refs[1].heard = heard(json!([[2.0, 3.0]]), 2.5);
+    ctx.speech = vec![SpeechEntry {
+        layer_id: "talk".to_string(),
+        src: "/api/media/talk.wav".to_string(),
+        music: false,
+        transcript: serde_json::from_value(
+            json!({"words": [{"text": "Second", "start": 1.95, "end": 2.0}]}),
+        )
+        .ok(),
+        missing: None,
+        loudness: None,
+        levels: None,
+        change: None,
+    }];
+    let line = |text: &str, from: f64, to: f64, slowed: bool| ClipLineSpec {
+        layer: "talk".to_string(),
+        text: text.to_string(),
+        from,
+        to,
+        slowed,
+    };
+    ctx.clip_lines = vec![
+        line("We \"go\" now", 1.5, 1.9, true),
+        line("Second line", 1.95, 2.0, false),
+    ];
+    let opts = CheckOptions {
+        codes: Some(vec!["reference_range".to_string()]),
+        pixels: true,
+        sample_fps: Some(15.0),
+        reuse_still: true,
+    };
+    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    let voice = rep
+        .findings
+        .iter()
+        .find(|f| f.severity == Severity::Info)
+        .expect("the voice row");
+    assert_eq!(
+        voice.message,
+        "Main: no clip's own speech plays before the loudest change at 1.2 s; 2 of 2 saved references have a voice there (whisper hears singing and speech alike)."
+    );
+    assert_eq!(
+        (voice.at, voice.required.as_deref()),
+        (
+            Some(1.2),
+            Some("2 of 2 references have a voice there (sung or spoken; ref1 at 0.4 s)")
+        )
+    );
+    assert_eq!(
+        voice.fix,
+        Some(FixSpec::hint(
+            "Your clips say talk \"We 'go' now\" 1.5-1.9 s (slowed) \u{b7} talk \"Second line\" 1.95-2 s: keep one before 1.2 s, edit {ops:[{op:\"keep_line\", layer:\"talk\", line:\"Second line\"}]}, or keep the song alone: waive_check {code:\"reference_range\", target:\"Main\", reason}."
+        ))
+    );
+
+    // A reference still measuring its voice: a note instead of the row.
+    ctx.range_refs[1].heard_pending = true;
+    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    assert!(!rep.findings.iter().any(|f| f.severity == Severity::Info));
+    assert!(rep.notes.contains(&"reference_range: 1 saved reference is not measured yet for a voice before the loudest change (measuring in the background); the next check includes it.".to_string()));
+
+    // No frame renders: the picture rows are skipped, the text and voice rows still speak.
+    ctx.range_refs[1].heard_pending = false;
+    for (reference, rate) in ctx.range_refs.iter_mut().zip([20.0, 25.0]) {
+        reference
+            .fingerprint
+            .as_mut()
+            .unwrap()
+            .text_entrances_per_10s = Some(rate);
+    }
+    let blank = FnFrameProvider {
+        func: |_sid, _t, _w, _h| Err(QualityError::Render("no adapter".to_string())),
+    };
+    ctx.frame_provider = Some(&blank);
+    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    let messages: Vec<&str> = rep.findings.iter().map(|f| f.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "Main brings in 0 texts per 10 s; its saved references (ref1, ref2) bring in 20 to 25.",
+            voice.message.as_str()
+        ]
+    );
+    assert_eq!(
+        rep.findings[0].fix,
+        Some(FixSpec::hint(
+            "Add the words the story needs, or keep the count: waive_check {code:\"reference_range\", target:\"Main\", reason}."
+        ))
+    );
+}
+
+/// `voice_under_bed` as the original (`soundMix.js voiceUnderBed`): a whole line under the song,
+/// and two words of a clear line buried. The expected text is the original's on the same scene.
+#[test]
+fn voice_under_bed_hears_lines_and_buried_words_as_the_original() {
+    let (mut doc, mut scene) = make_doc_and_scene(8.0);
+    let audio = |id: &str, name: &str| {
+        let mut layer = create_layer(LayerType::Audio);
+        layer.id = id.to_string();
+        layer.name = name.to_string();
+        layer.src = format!("/api/media/{id}.wav");
+        layer.volume = 1.0;
+        layer
+    };
+    scene.layers = vec![audio("voice", "Voice"), audio("song", "Song")];
+    doc.scenes = vec![scene.clone()];
+    let curve = |at: fn(f64) -> f64| AudioLevelsData {
+        duration: 8.0,
+        step: 0.1,
+        lufs: (0..80).map(|i| at(i as f64 * 0.1)).collect(),
+        integrated: None,
+    };
+    let words = [
+        ("The", 0.5, 0.8),
+        ("night", 0.8, 1.2),
+        ("is", 1.2, 1.4),
+        ("loud.", 1.4, 1.9),
+        ("We", 3.0, 3.3),
+        ("keep", 3.3, 3.7),
+        ("going", 3.7, 4.2),
+        ("anyway.", 4.2, 4.8),
+    ];
+    let transcript: kino_audio_plan::speech::Transcript = serde_json::from_value(json!({
+        "words": words.iter().map(|(text, start, end)| json!({"text": text, "start": start, "end": end})).collect::<Vec<_>>()
+    }))
+    .unwrap();
+    let entry = |id: &str, music: bool, levels: AudioLevelsData| SpeechEntry {
+        layer_id: id.to_string(),
+        src: format!("/api/media/{id}.wav"),
+        music,
+        transcript: None,
+        missing: None,
+        loudness: None,
+        levels: Some(levels),
+        change: None,
+    };
+    let mut ctx = CheckContext::new();
+    ctx.speech = vec![
+        SpeechEntry {
+            transcript: Some(transcript),
+            ..entry(
+                "voice",
+                false,
+                curve(|t| {
+                    if (3.7..4.8).contains(&t) {
+                        -32.0
+                    } else {
+                        -20.0
+                    }
+                }),
+            )
+        },
+        entry("song", true, curve(|t| if t < 2.5 { -14.0 } else { -25.0 })),
+    ];
+    let opts = CheckOptions {
+        codes: Some(vec!["voice_under_bed".to_string()]),
+        ..CheckOptions::data_only()
+    };
+    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    let found: Vec<&Finding> = rep
+        .findings
+        .iter()
+        .filter(|f| f.rule == "voice_under_bed")
+        .collect();
+    assert_eq!(found.len(), 2, "{found:#?}");
+    let (line, pair) = (found[0], found[1]);
+    assert_eq!(
+        line.message,
+        "\"The night is loud.\" (Voice) is only -0.5 LU over Song under it: the words are hard to follow."
+    );
+    assert_eq!(
+        line.measured.as_deref(),
+        Some("voice -14.5 LUFS, beds -14 LUFS as heard (Voice leveled, volumes and ducks applied)")
+    );
+    assert_eq!(
+        line.required.as_deref(),
+        Some(
+            "the voice 6 LU or more over the beds: duck_audio them under the voice without to (it dips 9 LU under the measured voice)"
+        )
+    );
+    assert_eq!(
+        (line.layer_id.as_deref(), line.at, line.until),
+        (Some("voice"), Some(0.5), Some(1.9))
+    );
+    assert!(line.fix.is_none());
+    assert_eq!(
+        pair.message,
+        "\"going anyway.\" in \"We keep going anyway.\" (Voice) is buried: only -1.5 LU over Song under it."
+    );
+    assert_eq!(
+        pair.measured.as_deref(),
+        Some("those words -26.5 LUFS, beds -25 LUFS as heard; the whole line 7.8 LU over them")
+    );
+    assert_eq!(
+        pair.required.as_deref(),
+        Some("every 2 words in a row 3 LU or more over the beds")
+    );
+    assert_eq!((pair.at, pair.until), (Some(3.7), Some(4.8)));
+    assert_eq!(
+        pair.fix,
+        Some(FixSpec::hint(
+            "Lift \"going anyway.\": a volume ramp on Voice up 4.5 dB from 3.6 to 4.8 s, or dip Song under those words."
+        ))
+    );
 }
 
 // ---------------------------------------------------------------- 4. Core data rules & auto-fix
@@ -710,6 +1011,469 @@ fn data_rules_and_auto_fix_op_generation() {
     assert!(fake_finding[0].fix.as_ref().unwrap().is_auto());
 }
 
+/// `default_font` on one text in `family` (`rules/look.js`): the findings' messages and hints.
+fn default_font_on(family: &str, ctx: &CheckContext<'_>) -> Vec<(String, String)> {
+    let (mut doc, mut scene) = make_doc_and_scene(4.0);
+    let mut title = make_text_layer("title", "Night drive", 200.0, 300.0, 96.0, 0.0, 4.0, 4.0);
+    title.font_family = family.to_string();
+    scene.layers = vec![title];
+    doc.scenes = vec![scene.clone()];
+    let opts = CheckOptions {
+        codes: Some(vec!["default_font".to_string()]),
+        ..CheckOptions::data_only()
+    };
+    let rep = check_scene(&doc, &scene, &opts, ctx).unwrap();
+    rep.findings
+        .iter()
+        .filter(|f| f.rule == "default_font")
+        .map(|f| match &f.fix {
+            Some(FixSpec::Hint { text, .. }) => (f.message.clone(), text.clone()),
+            _ => (f.message.clone(), String::new()),
+        })
+        .collect()
+}
+
+#[test]
+fn default_font_names_kino_own_fonts_once_references_are_saved() {
+    // No saved reference: one of kino's own families says nothing; a common default still does.
+    let mut ctx = CheckContext::new();
+    assert!(default_font_on("Syne", &ctx).is_empty());
+    let inter = default_font_on("Inter", &ctx);
+    assert_eq!(
+        inter[0].0,
+        "1 text layer (\"title\") uses Inter, a common default font that no reference, style spec or brand chose."
+    );
+    assert_eq!(
+        inter[0].1,
+        "Take the typeface from your references (notes brief: style fonts), or set Inter there if a reference or the brand chose it."
+    );
+    // A saved reference: kino's own family is named, with the fonts search and the like call.
+    ctx.saved_ref_ids = vec!["r1".to_string()];
+    ctx.saved_ref_count = 1;
+    let own = default_font_on("Syne", &ctx);
+    assert_eq!(
+        own[0].0,
+        "1 text layer (\"title\") uses Syne from kino's own fonts; no reference or your words chose it."
+    );
+    assert_eq!(
+        own[0].1,
+        "library {topic:\"fonts\", search:\"<the type your reference strip shows, e.g. condensed bold sans>\"}, then set_font {layerIds, family, weight}; to keep Syne: notes {action:\"brief\", fields:{style:{lines:[{text:\"Syne titles\", ref:\"<saved reference id>\", at:<seconds>}]}}} (a line at a moment of a saved reference that shows it). library {topic:\"fonts\", like:\"<saved reference id>\", t:<seconds>, region:[x,y,w,h]} ranks faces by the lettering at that moment."
+    );
+    // A face outside kino's own and the common defaults is never flagged.
+    assert!(default_font_on("Playfair Display", &ctx).is_empty());
+}
+
+#[test]
+fn default_font_counts_only_a_saved_reference_line_or_the_persons_fonts_for_kino_own() {
+    let line = |reference: &str| StyleLine {
+        text: "Syne titles, as in the opener".to_string(),
+        r#ref: Some(reference.to_string()),
+        at: Some(2.0),
+        tags: Vec::new(),
+    };
+    let mut ctx = CheckContext::new();
+    ctx.saved_ref_ids = vec!["r1".to_string()];
+    ctx.saved_ref_count = 1;
+    // A line at a reference that is not saved chooses nothing; one at a saved reference does.
+    ctx.style = Some(StyleContext {
+        reference_lines: vec![line("r2")],
+        ..Default::default()
+    });
+    assert_eq!(default_font_on("Syne", &ctx).len(), 1);
+    ctx.style = Some(StyleContext {
+        reference_lines: vec![line(" r1@12s")],
+        ..Default::default()
+    });
+    assert!(default_font_on("Syne", &ctx).is_empty());
+    // The spec's fonts choose only when they are the person's own (fontsBacked).
+    let fonts: BTreeMap<String, serde_json::Value> =
+        [("display".to_string(), json!({"family": "Syne"}))].into();
+    ctx.style = Some(StyleContext {
+        fonts: fonts.clone(),
+        ..Default::default()
+    });
+    assert_eq!(default_font_on("Syne", &ctx).len(), 1);
+    ctx.style = Some(StyleContext {
+        fonts,
+        fonts_backed: true,
+        ..Default::default()
+    });
+    assert!(default_font_on("Syne", &ctx).is_empty());
+    // The person's words name it unless they refuse it.
+    ctx.style = None;
+    ctx.asks = vec![AskItem {
+        field: "look_sound".to_string(),
+        text: "big type, not Syne".to_string(),
+        by: None,
+    }];
+    assert_eq!(default_font_on("Syne", &ctx).len(), 1);
+    ctx.asks[0].text = "Syne titles, not Inter".to_string();
+    assert!(default_font_on("Syne", &ctx).is_empty());
+    // namesFamily's own match steps: a match takes the comma after it, so the next "anton" is not seen.
+    use crate::rules::typography::names_family;
+    assert!(names_family("use Anton, not Mono", "Anton"));
+    assert!(!names_family(
+        "heavy condensed, not Space Mono",
+        "Space Mono"
+    ));
+    assert!(!names_family("no anton,anton", "Anton"));
+}
+
+#[test]
+fn role_font_drift_holds_display_text_to_the_style_bibles_face() {
+    let (mut doc, mut scene) = make_doc_and_scene(4.0);
+    let mut one = make_text_layer("one", "Night drive", 200.0, 200.0, 96.0, 0.0, 2.0, 4.0);
+    let mut two = make_text_layer("two", "Day break", 200.0, 600.0, 96.0, 2.0, 4.0, 4.0);
+    one.font_family = "Space Grotesk".to_string();
+    two.font_family = "Space Grotesk".to_string();
+    scene.layers = vec![one, two];
+    doc.scenes = vec![scene.clone()];
+    let opts = CheckOptions {
+        codes: Some(vec!["role_font_drift".to_string()]),
+        ..CheckOptions::data_only()
+    };
+    let drift = |ctx: &CheckContext<'_>| {
+        check_scene(&doc, &scene, &opts, ctx)
+            .unwrap()
+            .findings
+            .into_iter()
+            .filter(|f| f.rule == "role_font_drift")
+            .collect::<Vec<_>>()
+    };
+    // One family and no bible: nothing to hold.
+    let mut ctx = CheckContext::new();
+    assert!(drift(&ctx).is_empty());
+    // The bible's display face differs from the one on screen: both texts go back to it.
+    ctx.style = Some(StyleContext {
+        fonts: [("display".to_string(), json!({ "family": "Anton" }))].into(),
+        ..Default::default()
+    });
+    let found = drift(&ctx);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].message,
+        "display text uses 1 families: \"one\", \"two\" differ from Anton. One family per role keeps the video one voice."
+    );
+    assert_eq!(
+        found[0].measured.as_deref(),
+        Some("display in Space Grotesk ×2")
+    );
+    assert_eq!(
+        found[0].required.as_deref(),
+        Some("the style bible's Anton for display text")
+    );
+    match &found[0].fix {
+        Some(FixSpec::Font {
+            item_ids,
+            family,
+            nearest,
+            auto,
+            ..
+        }) => {
+            assert_eq!(item_ids, &vec!["one".to_string(), "two".to_string()]);
+            assert_eq!(family, "Anton");
+            assert!(*nearest && *auto);
+        }
+        other => panic!("{other:?}"),
+    }
+    // A bible size the person did not give is a guess: display off it is information only.
+    let sized = |backed: bool| StyleContext {
+        fonts: [(
+            "display".to_string(),
+            json!({ "family": "Space Grotesk", "size": 120 }),
+        )]
+        .into(),
+        fonts_backed: backed,
+        quote: Some("titles at 120 px".to_string()),
+        ..Default::default()
+    };
+    ctx.style = Some(sized(false));
+    let found = drift(&ctx);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].severity, Severity::Info);
+    assert_eq!(
+        found[0].message,
+        "\"one\", \"two\" are display text at another size than the style says (display 120 px). Information only: 120 px is the agent's guess (the person did not give it), so the size on screen stands unless it reads wrong."
+    );
+    assert_eq!(
+        found[0].required.as_deref(),
+        Some("the style bible's 120 px (a guess) for display text (within 15%)")
+    );
+    // The person's words name 120: it warns and says how to set it.
+    ctx.style = Some(sized(true));
+    let found = drift(&ctx);
+    assert_eq!(found[0].severity, Severity::Warn);
+    assert_eq!(found[0].measured.as_deref(), Some("display at 96 px"));
+    match &found[0].fix {
+        Some(FixSpec::Hint { text, .. }) => assert_eq!(
+            text,
+            "Set fontSize 120 on \"one\", \"two\" (update_layer), or change style.fonts.display.size (notes brief), or give a title the role headline."
+        ),
+        other => panic!("{other:?}"),
+    }
+    // Captions keep one size: the most used, the first seen on a tie.
+    let mut first = make_text_layer(
+        "c1",
+        "We drove all night long",
+        200.0,
+        800.0,
+        40.0,
+        0.0,
+        2.0,
+        4.0,
+    );
+    let mut second = make_text_layer(
+        "c2",
+        "and saw the sun come up",
+        200.0,
+        800.0,
+        56.0,
+        2.0,
+        4.0,
+        4.0,
+    );
+    first.role = Some(LayerRole::Caption);
+    second.role = Some(LayerRole::Caption);
+    scene.layers = vec![first, second];
+    doc.scenes = vec![scene.clone()];
+    let found = check_scene(&doc, &scene, &opts, &CheckContext::new())
+        .unwrap()
+        .findings;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].message,
+        "\"c2\" is caption text at another size than the others (40 px)."
+    );
+}
+
+#[test]
+fn default_font_fix_points_at_the_first_moment_labeled_type() {
+    let mut ctx = CheckContext::new();
+    ctx.saved_ref_ids = vec!["r1".to_string()];
+    ctx.saved_ref_count = 1;
+    let moment = |at: f64, words: &str| SeenRefMoment {
+        at,
+        kinds: vec!["type".to_string()],
+        label: None,
+        words: Some(words.to_string()),
+    };
+    ctx.seen_refs = vec![ReferenceSpec {
+        id: "r1".to_string(),
+        seen: vec![
+            moment(9.0, "thin serif"),
+            moment(2.5, "condensed, bold sans!"),
+        ],
+        ..Default::default()
+    }];
+    let (mut doc, mut scene) = make_doc_and_scene(4.0);
+    let mut title = make_text_layer("title", "Night drive", 200.0, 300.0, 96.0, 0.0, 4.0, 4.0);
+    title.font_family = "Inter".to_string();
+    scene.layers = vec![title];
+    doc.scenes = vec![scene.clone()];
+    let opts = CheckOptions {
+        codes: Some(vec!["default_font".to_string()]),
+        ..CheckOptions::data_only()
+    };
+    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    let Some(FixSpec::Hint { text, call }) = &rep.findings[0].fix else {
+        panic!("default_font gives a hint");
+    };
+    assert_eq!(
+        text,
+        "library {topic:\"fonts\", search:\"condensed bold sans\"}, then set_font {layerIds, family, weight}; to keep Inter: notes {action:\"brief\", fields:{style:{lines:[{text:\"Inter titles\", ref:\"<saved reference id>\", at:<seconds>}]}}} (a line at a moment of a saved reference that shows it). library {topic:\"fonts\", like:\"r1\", t:2.5, region:[x,y,w,h]} ranks faces by the lettering there."
+    );
+    assert_eq!(
+        call,
+        &Some(
+            json!({"tool": "library", "input": {"topic": "fonts", "search": "condensed bold sans"}})
+        )
+    );
+    // A moment of type to measure: unchosen_font stays quiet.
+    let opts = CheckOptions {
+        codes: Some(vec!["unchosen_font".to_string()]),
+        ..CheckOptions::data_only()
+    };
+    assert!(
+        check_scene(&doc, &scene, &opts, &ctx)
+            .unwrap()
+            .findings
+            .is_empty()
+    );
+}
+
+#[test]
+fn unchosen_font_offers_faces_for_the_briefs_words_and_deck_unused_names_its_cards() {
+    use crate::rules::typography::{tone_classes, type_offers};
+    // typeClasses.js: "bold hype trailer" points to condensed, heavy, extended; no word, neutral.
+    assert_eq!(
+        tone_classes(&["a bold hype trailer"]),
+        ["condensed", "heavy", "extended"]
+    );
+    assert_eq!(tone_classes(&[]), ["grotesk", "editorial-serif", "mono"]);
+    let kinds = tone_classes(&["calm and minimal"]);
+    assert_eq!(
+        type_offers(&kinds, &["Apfel Grotezk".to_string()]),
+        [
+            ("Ronzino".to_string(), "grotesk".to_string()),
+            ("Ribes".to_string(), "geometric".to_string()),
+            ("Mazius Display".to_string(), "editorial-serif".to_string())
+        ]
+    );
+    let (mut doc, mut scene) = make_doc_and_scene(10.0);
+    let mut title = make_text_layer("title", "Night drive", 200.0, 300.0, 96.0, 0.0, 10.0, 10.0);
+    title.font_family = "Inter".to_string();
+    scene.layers = vec![title];
+    doc.scenes = vec![scene.clone()];
+    let mut ctx = CheckContext::new();
+    ctx.deck = Some(DeckSpec {
+        seed: Some(json!(42)),
+        cards: ["match_cut", "whip_pan"]
+            .iter()
+            .map(|tag| DeckCard {
+                tag: tag.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    });
+    let opts = CheckOptions {
+        codes: Some(vec!["unchosen_font".to_string(), "deck_unused".to_string()]),
+        ..CheckOptions::data_only()
+    };
+    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    let font = rep
+        .findings
+        .iter()
+        .find(|f| f.rule == "unchosen_font")
+        .unwrap();
+    assert!(
+        font.message.ends_with(
+            "faces to try: Apfel Grotezk (grotesk), Mazius Display (editorial-serif), Departure Mono (mono)."
+        ),
+        "{}",
+        font.message
+    );
+    assert_eq!(font.kinds, ["grotesk", "editorial-serif", "mono"]);
+    let deck = rep
+        .findings
+        .iter()
+        .find(|f| f.rule == "deck_unused")
+        .unwrap();
+    assert_eq!(deck.unused, ["match_cut", "whip_pan"]);
+    assert!(
+        deck.message
+            .ends_with("leaves match_cut, whip_pan of the deck (seed 42) unused, so it drifts back to the default edit."),
+        "{}",
+        deck.message
+    );
+}
+
+/// The `madeShare` and `madeTime` tests in engine/qualityRules.test.js: made time and area,
+/// footage and a caption never made, a cut-out over its own clip not made, and the line's parts.
+#[test]
+fn made_line_counts_designed_time_and_area_but_not_footage_or_captions() {
+    use crate::made_share::{DeckUse, made_line, made_time, reference_made};
+    let footage = |id: &str| {
+        let mut clip = create_layer(LayerType::Video);
+        (clip.id, clip.name) = (id.to_string(), id.to_string());
+        clip.src = format!("/api/media/{id}.mp4");
+        (clip.x, clip.y, clip.width, clip.height) = (0.0, 0.0, 1920.0, 1080.0);
+        (clip.media_source_duration, clip.media_duration) = (20.0, 4.0);
+        clip
+    };
+    let made_of = |layers: Vec<Layer>| {
+        let (mut doc, mut scene) = make_doc_and_scene(4.0);
+        scene.layers = layers;
+        doc.scenes = vec![scene.clone()];
+        made_time(&create_check_view(&doc, &scene.id, &CheckViewOptions::default()).unwrap())
+    };
+    // A 600x400 box for the first 2 s, then a 200x168 title: all the time, about 7% of the area.
+    let mut box_layer = create_layer(LayerType::Rectangle);
+    (box_layer.id, box_layer.name) = ("box".to_string(), "box".to_string());
+    (box_layer.x, box_layer.y, box_layer.width, box_layer.height) = (100.0, 100.0, 600.0, 400.0);
+    box_layer.fill = Paint::solid("#3a5a40");
+    box_layer.animations = make_show_hide("box", 0.0, 2.0, 4.0);
+    let title = make_text_layer("title", "Go", 200.0, 200.0, 120.0, 2.0, 4.0, 4.0);
+    let mut designed = made_of(vec![footage("a"), box_layer, title]);
+    let refs = vec![
+        ReferenceSpec {
+            id: "r1".to_string(),
+            seen: ["made", "type"]
+                .iter()
+                .enumerate()
+                .map(|(at, kind)| SeenRefMoment {
+                    at: at as f64 + 1.0,
+                    kinds: vec![kind.to_string()],
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        },
+        ReferenceSpec {
+            id: "r2".to_string(),
+            ..Default::default()
+        },
+    ];
+    designed.refs = reference_made(&refs, false);
+    assert_eq!(
+        designed.refs.len(),
+        1,
+        "only a reference with labels counts"
+    );
+    let deck = DeckSpec {
+        cards: ["punch-in", "speed-lines", "grain"]
+            .iter()
+            .map(|tag| DeckCard {
+                tag: tag.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let (used, unused) = crate::rules::style::deck_use(&deck, None, |tag| tag == "punch-in");
+    designed.deck = Some(DeckUse { used, unused });
+    assert_eq!(
+        made_line(&designed),
+        "made: 100% of the time, 7% of the frame area (121 frames at 30 fps; footage and found clips never count; by time: type 50%, graphic 50%) · deck: 2 of 3 cards unused (speed-lines, grain) · your 1 reference's made labels by eye: 1 of 2 moments (50%) (a time share, no area)"
+    );
+    // A 120 px caption over the footage: no made time, its own share beside (5% here, where the
+    // original reads 3%: this view has no font registry, so the text box is the fallback estimate).
+    let mut caption = make_text_layer("sub", "she walks in", 200.0, 200.0, 120.0, 0.0, 4.0, 4.0);
+    caption.font_family = "Noto Serif".to_string();
+    caption.text_resize = kino_schema::TextResize::WidthHeight;
+    caption.role = Some(LayerRole::Caption);
+    assert_eq!(
+        made_line(&made_of(vec![footage("a"), caption])),
+        "made: 0% of the time, 0% of the frame area (121 frames at 30 fps; footage and found clips never count; no lettering, drawn graphic, cut-out on a new plate, particle or matte) · captions (not made): 100% of the time, 5% of the area"
+    );
+    // A cut-out over its own clip restores the same pixels: not made.
+    let mut cut = footage("cut");
+    cut.extra.insert("cutoutOf".to_string(), json!("a"));
+    assert_eq!(made_of(vec![footage("a"), cut]).time, 0.0);
+    // check measures it only for the scene asked (CheckContext.measure_made).
+    let (mut doc, mut scene) = make_doc_and_scene(4.0);
+    scene.layers = vec![make_text_layer(
+        "t", "Go", 200.0, 200.0, 120.0, 0.0, 4.0, 4.0,
+    )];
+    doc.scenes = vec![scene.clone()];
+    let mut ctx = CheckContext::new();
+    let opts = CheckOptions::data_only();
+    assert!(
+        check_scene(&doc, &scene, &opts, &ctx)
+            .unwrap()
+            .made
+            .is_none()
+    );
+    ctx.measure_made = true;
+    ctx.deck = Some(deck);
+    let made = check_scene(&doc, &scene, &opts, &ctx)
+        .unwrap()
+        .made
+        .unwrap();
+    assert_eq!((made.frames, made.kinds[0]), (121, 1.0));
+    assert_eq!(made.deck.unwrap().unused.len(), 3);
+}
+
 /// The same clip and numbers as the `damaged_clip` test in engine/qualityRules.test.js.
 #[test]
 fn damaged_clip_names_the_damaged_part_on_screen() {
@@ -821,6 +1585,14 @@ fn lopsided_names_what_is_almost_symmetric() {
     assert_eq!(shift(&solo[0]), vec![(-18.0, 0.0)]);
     assert!(lopsided(vec![tile("solo", 720.0, 300.0)]).0.is_empty());
     assert!(lopsided(vec![tile("solo", 200.0, 300.0)]).0.is_empty());
+    // Centered at rest, then a slow drift to 18 px right: meant.
+    let mut drifts = tile("solo", 720.0, 300.0);
+    drifts.animations = serde_json::from_value(json!([{
+        "kind": "custom", "id": "drift", "name": "Drift", "start": 0.6, "duration": 1.2,
+        "easing": "linear", "from": { "x": 720.0 }, "to": { "x": 738.0 },
+    }]))
+    .unwrap();
+    assert!(lopsided(vec![drifts]).0.is_empty());
 
     // A pair with one 12 px lower and the row 20 px left of center: one layer moves up, then
     // both move right (one edit for each layer).
@@ -1254,4 +2026,459 @@ fn ask_only_source_jump_skipped_by_default_and_runs_when_requested() {
     )
     .unwrap();
     let _ = rep_ask;
+}
+
+/// `held_static` offers the original's motions (`rules/polishStatic.js`): a slow push on the
+/// picture held mid-video, a push on the whole end card, both auto; a silent dead end is cut.
+#[test]
+fn held_static_offers_hold_motions_and_the_end_card_push() {
+    let held_with = |duration: f64, creep: bool, extra: Vec<Animation>| {
+        let (mut doc, mut scene) = make_doc_and_scene(duration);
+        let mut photo = create_layer(LayerType::Image);
+        photo.id = "photo".to_string();
+        photo.name = "Photo".to_string();
+        photo.src = "/api/media/photo.png".to_string();
+        photo.width = 1920.0;
+        photo.height = 1080.0;
+        photo.animations = extra;
+        if creep {
+            photo.animations.push(make_timed_anim(
+                "push", "scaleX", 1.0, 1.06, 4.0, duration, "linear",
+            ));
+            photo.animations.push(make_timed_anim(
+                "push_y", "scaleY", 1.0, 1.06, 4.0, duration, "linear",
+            ));
+        }
+        let mut title = make_text_layer(
+            "title",
+            "Ship faster",
+            660.0,
+            480.0,
+            96.0,
+            0.0,
+            duration,
+            duration,
+        );
+        title.animations.push(make_timed_anim(
+            "a1", "x", 560.0, 660.0, 0.0, 0.8, "easeOut",
+        ));
+        title.animations.push(make_timed_anim(
+            "a2", "y", 520.0, 480.0, 3.5, 4.0, "easeOut",
+        ));
+        scene.layers = vec![photo, title];
+        doc.scenes = vec![scene.clone()];
+        let rep = check_scene(
+            &doc,
+            &scene,
+            &CheckOptions::data_only(),
+            &CheckContext::new(),
+        )
+        .unwrap();
+        let ops: Vec<serde_json::Value> = rep
+            .auto_fixes
+            .iter()
+            .filter(|fix| fix.rule == "held_static")
+            .flat_map(|fix| fix.ops.clone())
+            .collect();
+        let found: Vec<(Severity, String, Option<FixSpec>)> = rep
+            .findings
+            .into_iter()
+            .filter(|f| f.rule == "held_static")
+            .map(|f| (f.severity, f.message, f.fix))
+            .collect();
+        (found, ops)
+    };
+    let held = |duration: f64, creep: bool| held_with(duration, creep, Vec::new());
+    let hold = "Nothing moves on screen at 0.9s for 2.6s; at the longest, \"Photo\" just sits there. A held frame reads as a slide.";
+    let push_why = |found: &(Severity, String, Option<FixSpec>)| match &found.2 {
+        Some(FixSpec::Group {
+            auto: true,
+            why: Some(why),
+            changes,
+            ..
+        }) => (why.clone(), changes.len()),
+        other => panic!("not an auto group: {other:?}"),
+    };
+
+    // A 3.83 s silent end card: a warning with a slow push on everything shown, both auto.
+    let (found, ops) = held(8.0, false);
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].0, Severity::Warn);
+    assert_eq!(
+        found[1].1,
+        "Nothing moves from 4.17s to the end (3.83s) and nothing is heard: the video stalls on a frozen card. End the scene at 6.67s, or add a slow push (scale 1 to 1.04) on the whole end card at 4.17s; a song ending under it also carries it."
+    );
+    assert_eq!(
+        push_why(&found[1]),
+        (
+            "a slow push (scale 1 to 1.04) on the whole end card at 4.17s".to_string(),
+            2
+        )
+    );
+    assert_eq!(found[0].1, hold);
+    assert_eq!(
+        push_why(&found[0]),
+        ("a slow push on \"Photo\" at 0.9s".to_string(), 1)
+    );
+    assert_eq!(ops.len(), 3, "{ops:?}");
+
+    // Over 5 s silent: an error whose fix ends the scene, never applied by itself.
+    let (found, _) = held(10.0, false);
+    assert_eq!(found[0].0, Severity::Error);
+    assert!(
+        found[0]
+            .1
+            .contains("the video dies on a frozen card. End the scene at 6.67s")
+    );
+    assert!(
+        matches!(&found[0].2, Some(FixSpec::Scene { auto: false, properties }) if properties["duration"] == json!(6.67))
+    );
+
+    // Only a slow push under 0.01 of the diagonal a second to the end: a creeping end.
+    let (found, _) = held(10.0, true);
+    assert_eq!(found[0].0, Severity::Error);
+    assert_eq!(
+        found[0].1,
+        "From 4.17s to the end (5.83s) only a slow push or drift moves and nothing is heard: it reads as a frozen card."
+    );
+    assert_eq!(found[1].1, hold);
+
+    // A scale move after the hold starts from the pushed scale (the original's `later`).
+    let late = make_timed_anim("late", "scaleX", 1.0, 1.02, 3.5, 4.0, "linear");
+    let (_, ops) = held_with(8.0, false, vec![late]);
+    assert_eq!(
+        ops[1],
+        json!({"op": "update_animation", "animationId": "late", "properties": {"from": {"scaleX": 1.02}}})
+    );
+
+    // The original's ops on a nested layer (a group turned 90 degrees at scale 2) that already
+    // has a scale move over the end card: the card push retargets it, a push without a move adds
+    // one, and a keyed animation after it gets the new start on its first key.
+    let (mut doc, mut scene) = make_doc_and_scene(8.0);
+    let mut card = create_layer(LayerType::Group);
+    card.id = "card".to_string();
+    card.name = "Card".to_string();
+    card.x = 200.0;
+    card.y = 100.0;
+    card.width = 800.0;
+    card.height = 600.0;
+    card.scale_x = 2.0;
+    card.scale_y = 2.0;
+    card.rotation = 90.0;
+    let mut logo = make_text_layer("logo", "kino", 120.0, 80.0, 64.0, 0.0, 8.0, 8.0);
+    logo.parent_id = Some("card".to_string());
+    logo.animations.push(
+        serde_json::from_value(
+            json!({"id": "zoom", "name": "Zoom", "kind": "custom", "start": 3.0,
+            "duration": 5.0, "easing": "linear", "from": {"scaleX": 1.1, "scaleY": 1.1},
+            "to": {"scaleX": 1.2, "scaleY": 1.2}}),
+        )
+        .unwrap(),
+    );
+    logo.animations.push(
+        serde_json::from_value(json!({"id": "exit", "name": "Exit", "kind": "custom", "start": 8.0,
+            "duration": 1.0, "easing": "linear", "from": {"x": 120.0, "scaleX": 1.2}, "to": {"x": 0.0, "scaleX": 1.0},
+            "keys": [{"t": 0.0, "value": {"x": 120.0, "scaleX": 1.2}}, {"t": 0.5, "value": {"x": 60.0, "scaleX": 1.1}},
+                {"t": 1.0, "value": {"x": 0.0, "scaleX": 1.0}}]}))
+        .unwrap(),
+    );
+    scene.layers = vec![card, logo];
+    doc.scenes = vec![scene.clone()];
+    let view = create_check_view(&doc, &scene.id, &CheckViewOptions::default()).unwrap();
+    let push = |card: bool, dx: f64| FixSpec::Motion {
+        technique: "slow-push".to_string(),
+        item_id: "logo".to_string(),
+        start: 4.0,
+        duration: 4.0,
+        easing: json!("smooth"),
+        scale: Some(1.04),
+        dx: Some(dx),
+        dy: Some(0.0),
+        spacing: None,
+        card,
+        auto: true,
+        why: None,
+    };
+    let finding = Finding::new("held_static", Severity::Warn, "still").with_item("logo");
+    let exit = |scale: f64| {
+        json!({"op": "update_animation", "animationId": "exit", "properties": {"keys": [
+            {"t": 0.0, "value": {"scaleX": scale, "x": 120.0}}, {"t": 0.5, "value": {"scaleX": 1.1, "x": 60.0}},
+            {"t": 1.0, "value": {"scaleX": 1.0, "x": 0.0}}]}})
+    };
+    assert_eq!(
+        fix_ops_for(&push(true, 10.0), &finding, &view, &doc).ops,
+        [
+            json!({"op": "update_animation", "animationId": "zoom", "properties": {"easing": "smooth",
+                "from": {"x": 120.0, "y": 80.0, "scaleX": 1.1, "scaleY": 1.1},
+                "to": {"scaleX": 1.144, "scaleY": 1.144, "x": 120.0, "y": 75.0}}}),
+            exit(1.144)
+        ]
+    );
+    assert_eq!(
+        fix_ops_for(&push(false, 0.0), &finding, &view, &doc).ops,
+        [
+            json!({"op": "add_animation", "layerId": "logo", "animation": {"id": "logo.hold", "kind": "custom",
+                "name": "Slow push", "start": 4.0, "duration": 4.0, "easing": "smooth",
+                "from": {"scaleX": 1.12, "scaleY": 1.12}, "to": {"scaleX": 1.165, "scaleY": 1.165}}}),
+            exit(1.248)
+        ]
+    );
+    let drift = FixSpec::Motion {
+        technique: "drift".to_string(),
+        item_id: "logo".to_string(),
+        start: 0.5,
+        duration: 2.0,
+        easing: json!("smooth"),
+        scale: None,
+        dx: Some(10.0),
+        dy: None,
+        spacing: None,
+        card: false,
+        auto: true,
+        why: None,
+    };
+    // Across the screen is along the turned group's y: the layer's own x stays.
+    assert_eq!(
+        fix_ops_for(&drift, &finding, &view, &doc).ops[0]["animation"]["to"],
+        json!({"x": 120.0})
+    );
+}
+
+// ---------------------------------------------------------------- variety (engine/quality/variety.test.js)
+
+/// A clip layer: edit time `at` for `dur` seconds, playing `src` from file second `from`.
+fn variety_clip(name: &str, src: &str, at: f64, dur: f64, from: f64, anims: &[Value]) -> Layer {
+    let mut layer = create_layer(LayerType::Video);
+    layer.id = name.to_string();
+    layer.name = name.to_string();
+    layer.src = src.to_string();
+    layer.media_start = at;
+    layer.media_duration = dur;
+    layer.media_offset = from;
+    layer.animations = anims
+        .iter()
+        .enumerate()
+        .map(|(index, anim)| {
+            let mut anim = anim.clone();
+            anim["id"] = json!(format!("{name}-{index}"));
+            anim["name"] = json!("");
+            anim["easing"] = json!("linear");
+            serde_json::from_value(anim).expect("animation")
+        })
+        .collect();
+    layer
+}
+
+fn variety_scene(layers: Vec<Layer>) -> Scene {
+    let mut scene = create_scene();
+    scene.id = "s".to_string();
+    scene.duration = 20.0;
+    scene.height = 1080.0;
+    scene.layers = layers;
+    scene
+}
+
+fn variety_name(src: &str) -> String {
+    src.replace("/api/media/", "")
+}
+
+#[test]
+fn variety_counts_sources_runs_and_reshown_file_time() {
+    use crate::variety::{variety_facts, variety_line};
+    let none = |_: &str| None;
+    let clip = |name: &str, file: &str, at: f64, from: f64| {
+        variety_clip(name, &format!("/api/media/{file}"), at, 2.0, from, &[])
+    };
+    let facts = variety_facts(
+        &variety_scene(vec![
+            clip("a1", "a", 0.0, 0.0),
+            clip("a2", "a", 2.0, 50.0),
+            clip("a3", "a", 4.0, 90.0),
+            clip("b1", "b", 6.0, 0.0),
+        ]),
+        &[],
+        &none,
+    );
+    let breadth = facts.breadth.as_ref().expect("breadth");
+    assert_eq!(
+        (
+            facts.shots,
+            facts.files,
+            breadth.files[0].share,
+            breadth.run.shots
+        ),
+        (4, 2, 0.75, 3)
+    );
+    assert!((breadth.effective - 1.0 / (0.75f64.powi(2) + 0.25f64.powi(2))).abs() < 1e-9);
+    // Two layers of one file on screen together are one shot, not two.
+    let twins = variety_scene(vec![clip("x", "a", 0.0, 0.0), clip("y", "a", 0.0, 0.0)]);
+    assert_eq!(variety_facts(&twins, &[], &none).shots, 1);
+    // A later shot that plays file time an earlier one played is reshown; a gap in the file is not.
+    let facts = variety_facts(
+        &variety_scene(vec![
+            clip("a1", "a", 0.0, 10.0),
+            clip("a2", "a", 3.0, 11.0),
+            clip("a3", "a", 6.0, 40.0),
+            clip("b1", "b", 9.0, 10.0),
+        ]),
+        &[],
+        &none,
+    );
+    assert_eq!(facts.reshown.shots, 1);
+    assert!(variety_line(&facts, &variety_name, &[]).contains(
+        "reshown: 1 shot show 1 s again (a2 repeats 1 s of a, file 11-12 s, first shown at 0 s)"
+    ));
+    // Starts within SAME_SHOT count as the same footage.
+    let crop = variety_scene(vec![clip("a1", "a", 0.0, 10.0), clip("a2", "a", 3.0, 10.3)]);
+    assert_eq!(variety_facts(&crop, &[], &none).reshown.shots, 1);
+}
+
+#[test]
+fn variety_names_a_stack_its_declared_motif_and_offers_unused_scanned_shots() {
+    use crate::variety::{variety_facts, variety_line, variety_narrow};
+    let layers: Vec<Layer> = (0..7)
+        .map(|index| {
+            let turn = if index % 2 == 1 { 1.2 } else { -1.2 };
+            variety_clip(
+                &format!("c{index}"),
+                &format!("/api/media/f{}", index % 4),
+                f64::from(index) * 2.0,
+                2.0,
+                f64::from(index) * 9.0,
+                &[
+                    json!({"kind": "show", "start": f64::from(index) * 2.0}),
+                    json!({"kind": "effect", "effect": "zoom-blur", "start": 0, "duration": 0.3}),
+                    json!({"kind": "custom", "start": 0, "duration": 0.4, "from": {"x": 0, "rotation": 0}, "to": {"x": -40, "rotation": turn}}),
+                ],
+            )
+        })
+        .collect();
+    let facts = variety_facts(
+        &variety_scene(layers),
+        &["motion-blur".to_string()],
+        &|_| None,
+    );
+    let stacks = facts.stacks.as_ref().expect("stacks");
+    assert_eq!((stacks.distinct, stacks.top.count), (1, 7));
+    assert_eq!(
+        stacks.top.kinds,
+        ["effect:zoom-blur", "move:place", "move:turn"]
+    );
+    let line = variety_line(&facts, &variety_name, &[]);
+    assert!(line.contains("1 distinct stack, the commonest on 7 of 7 shots (effect:zoom-blur, move:place, move:turn; declared motif: effect:zoom-blur; not declared: move:place, move:turn)"), "{line}");
+    assert_eq!(variety_narrow(&facts), ["stack"]);
+    assert!(line.contains("no other scanned material: notes {action:\"needs\"}"));
+    let offered = variety_line(&facts, &variety_name, &["gs shot 4".to_string()]);
+    assert!(
+        offered
+            .contains("offer (advice, never a gate): unused scanned shots to try first: gs shot 4")
+    );
+    // A color grade on every shot is not a stack.
+    let graded: Vec<Layer> = (0..7)
+        .map(|index| {
+            let grade =
+                |name: &str| json!({"kind": "effect", "effect": name, "start": 0, "duration": 0.3});
+            variety_clip(
+                &format!("g{index}"),
+                &format!("/api/media/g{index}"),
+                f64::from(index) * 2.0,
+                2.0,
+                0.0,
+                &[
+                    grade("curves"),
+                    grade("hue-saturation"),
+                    grade("color_look"),
+                    grade("LUT"),
+                ],
+            )
+        })
+        .collect();
+    let facts = variety_facts(&variety_scene(graded), &[], &|_| None);
+    assert!(variety_narrow(&facts).is_empty());
+    assert!(variety_line(&facts, &variety_name, &[]).contains(
+        "1 distinct stack, the commonest on 7 of 7 shots (no animation; no declared motif)"
+    ));
+}
+
+#[test]
+fn variety_joins_files_cut_from_one_video_and_counts_card_styles() {
+    use crate::variety::{Origin, variety_facts, variety_line, variety_narrow};
+    let mut layers: Vec<Layer> = ["p", "q", "r", "s", "t", "u"]
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            variety_clip(
+                name,
+                &format!("/api/media/{name}"),
+                index as f64 * 2.0,
+                2.0,
+                0.0,
+                &[],
+            )
+        })
+        .collect();
+    layers.push(variety_clip("o", "/api/media/o", 12.0, 2.0, 0.0, &[]));
+    let origin_of = |src: &str| {
+        let offset = match src.chars().last()? {
+            'p' => 100.0,
+            'q' => 200.0,
+            'r' => 100.5,
+            's' => 300.0,
+            't' => 400.0,
+            'u' => 500.0,
+            _ => return None,
+        };
+        Some(Origin {
+            id: "clip:v".to_string(),
+            title: Some("Found Video".to_string()),
+            offset: Some(offset),
+        })
+    };
+    let facts = variety_facts(&variety_scene(layers.clone()), &[], &origin_of);
+    assert_eq!((facts.files, facts.file_count), (2, 7));
+    let line = variety_line(&facts, &variety_name, &[]);
+    assert!(
+        line.contains("7 shots from 2 sources (7 files, some cut from the same video; "),
+        "{line}"
+    );
+    assert!(
+        line.contains(
+            "longest run 6 from Found Video; most time: Found Video 6 shots, 86%, o 1 shot, 14%)"
+        ),
+        "{line}"
+    );
+    assert!(
+        line.contains("r repeats 1.5 s of Found Video, video 100.5-102 s"),
+        "{line}"
+    );
+    let one = variety_facts(&variety_scene(layers[..6].to_vec()), &[], &origin_of);
+    assert_eq!(variety_narrow(&one), ["file"]);
+    assert!(variety_line(&one, &variety_name, &[]).contains("offer (advice, never a gate): every shot comes from one video (Found Video): notes {action:\"needs\"} asks for other footage, and library {topic:\"footage\", search} finds other sources"));
+    // Card styles per role, with the share in the commonest style.
+    let text = |name: &str, family: &str, role: LayerRole, size: f64| {
+        let mut layer = create_layer(LayerType::Text);
+        (layer.id, layer.name, layer.text) = (name.to_string(), name.to_string(), name.to_string());
+        (layer.font_family, layer.font_size, layer.role) = (family.to_string(), size, Some(role));
+        layer.animations.clear();
+        layer
+    };
+    let cards = variety_scene(vec![
+        text("t1", "Inter", LayerRole::Headline, 200.0),
+        text("t2", "Inter", LayerRole::Headline, 200.0),
+        text("t3", "Lora", LayerRole::Headline, 200.0),
+        text("c1", "Inter", LayerRole::Caption, 30.0),
+        text("solo", "Inter", LayerRole::Cta, 200.0),
+    ]);
+    assert_eq!(
+        variety_line(&variety_facts(&cards, &[], &|_| None), &variety_name, &[]),
+        "variety: cards: headline 3 texts, 2 styles (2 of 3 in Inter regular display, cut in)"
+    );
+    assert_eq!(
+        variety_line(
+            &variety_facts(&variety_scene(Vec::new()), &[], &|_| None),
+            &variety_name,
+            &[]
+        ),
+        ""
+    );
 }

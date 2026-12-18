@@ -1,0 +1,199 @@
+//! The person approves some agent calls first (plan D3; backend/agent/service-live.mjs
+//! approvalFor): deleting a project or folder, a share link, and the like. The call answers
+//! `awaiting_approval`; when the person allows it in the app, the stored call runs again with that
+//! approval (`run_approved`), so it goes through.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::str::FromStr;
+
+use kino_store::{
+    ApprovalDecision, ApprovalKindSpec, ApprovalRecord, ApprovalRequest, ApprovedRunReply,
+    ShareLinkPayload,
+};
+use serde_json::{Value, json};
+
+use crate::AgentService;
+use crate::types::{AgentError, CallerContext, ToolResponse, ToolVerb};
+
+/// What an allowed approval covers when its call runs again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Approved {
+    pub id: String,
+    pub kinds: Vec<String>,
+    pub targets: BTreeMap<String, Vec<String>>,
+    pub rev: Option<u64>,
+}
+
+/// One thing the person is asked to allow.
+pub fn ask(
+    kind: &str,
+    summary: impl Into<String>,
+    targets: Option<Vec<String>>,
+) -> ApprovalKindSpec {
+    ApprovalKindSpec {
+        kind: kind.to_string(),
+        summary: summary.into(),
+        targets,
+        spec: None,
+    }
+}
+
+/// Calls from an agent ask; the person's own calls (the app, the dashboard) and tests do not.
+fn asks_person(caller: &CallerContext) -> bool {
+    matches!(caller.channel.as_str(), "mcp" | "cli" | "http")
+}
+
+/// None when the call may go ahead; otherwise the answer to give (waiting for the person).
+pub async fn approval_for(
+    svc: &AgentService,
+    caller: &CallerContext,
+    asks: Vec<ApprovalKindSpec>,
+    project_id: Option<&str>,
+    verb: ToolVerb,
+    input: &Value,
+    rev: Option<u64>,
+) -> Result<Option<ToolResponse>, AgentError> {
+    let approved = caller.approved.as_ref();
+    let changed =
+        matches!((rev, approved.and_then(|a| a.rev)), (Some(now), Some(then)) if now != then);
+    let covered = |entry: &ApprovalKindSpec| {
+        let Some(a) = approved.filter(|_| !changed) else {
+            return false;
+        };
+        if !a.kinds.contains(&entry.kind) {
+            return false;
+        }
+        let seen = a.targets.get(&entry.kind);
+        entry
+            .targets
+            .as_ref()
+            .is_none_or(|ids| ids.iter().all(|id| seen.is_some_and(|s| s.contains(id))))
+    };
+    let needed: Vec<ApprovalKindSpec> = asks.into_iter().filter(|a| !covered(a)).collect();
+    if needed.is_empty() || (approved.is_none() && !asks_person(caller)) {
+        return Ok(None);
+    }
+    let decision = svc
+        .dashboard_state()
+        .request_approval(ApprovalRequest {
+            kinds: needed,
+            project_id: project_id.map(ToString::to_string),
+            verb: verb.to_string(),
+            input: input.clone(),
+            client: caller.client.clone(),
+            agent: caller
+                .agent_name
+                .as_ref()
+                .map(|name| json!({ "name": name })),
+            rev,
+        })
+        .await?;
+    match decision {
+        ApprovalDecision::Allowed { .. } => Ok(None),
+        ApprovalDecision::Denied { kind, summary } => {
+            let mut refused = ToolResponse::error(
+                "denied",
+                format!("The person's approval rules deny {summary}."),
+            )
+            .with_next("Do not retry. Leave a note (notes add) if you need it.");
+            if let Some(data) = refused.data.as_object_mut() {
+                data.insert("kind".into(), json!(kind));
+            }
+            Ok(Some(refused))
+        }
+        ApprovalDecision::Pending {
+            id,
+            summary,
+            rev,
+            replaced,
+        } => {
+            svc.emit_event(json!({ "type": "approval_requested", "projectId": project_id, "id": id, "summary": summary }));
+            let renders = rev.map_or(String::new(), |r| {
+                format!("Allowing it renders rev {r}; after an edit it asks again. ")
+            });
+            let next = format!(
+                "Ask the person in the chat now, in one line (what it is, and \"allow it?\"): they answer it in the kino app or in the chat (record a chat answer with notes {{action:\"answer\", id:\"{id}\", words:\"<their words>\", read_as:\"approve\"}}). {renders}Keep working or end your turn; the answer arrives in your inbox."
+            );
+            let text = match approved {
+                None => format!("awaiting_approval {id}: {summary}"),
+                Some(a) if changed => format!(
+                    "Not run: the project changed since {} (rev {}, now rev {}), so it asks again as {id}: {summary}",
+                    a.id,
+                    a.rev.unwrap_or_default(),
+                    rev.unwrap_or_default()
+                ),
+                Some(_) => format!(
+                    "Not run: it would now do more than the approval named, so it asks again as {id}: {summary}"
+                ),
+            };
+            let mut data = json!({ "status": "awaiting_approval", "id": id, "summary": summary });
+            if let Some(r) = rev {
+                data["rev"] = json!(r);
+            }
+            if let Some(old) = replaced {
+                data["replaced"] = json!(old);
+            }
+            Ok(Some(ToolResponse::ok(data, text).with_next(next)))
+        }
+    }
+}
+
+/// Runs an allowed approval's stored call again, covered by that approval.
+pub fn run_approved(
+    svc: &AgentService,
+    entry: ApprovalRecord,
+) -> Pin<Box<dyn Future<Output = ApprovedRunReply> + Send + '_>> {
+    // Boxed: the notes verb answers approvals, and the call it runs goes through the service again.
+    Box::pin(async move {
+        let failed = |text: String| ApprovedRunReply {
+            text,
+            is_error: true,
+            job: None,
+            share_link: None,
+        };
+        let verb = match ToolVerb::from_str(&entry.verb) {
+            Ok(verb) => verb,
+            Err(err) => return failed(err.to_string()),
+        };
+        let mut caller = CallerContext::for_channel("approved");
+        caller.project_id = entry.project_id.clone();
+        caller.client = entry.client.clone();
+        caller.approved = Some(Approved {
+            id: entry.id.clone(),
+            kinds: if entry.kinds.is_empty() {
+                vec![entry.kind.clone()]
+            } else {
+                entry.kinds.clone()
+            },
+            targets: entry.targets.clone().unwrap_or_default(),
+            rev: entry.rev,
+        });
+        match svc
+            .call(verb, entry.input.unwrap_or_else(|| json!({})), caller)
+            .await
+        {
+            Ok(reply) => ApprovedRunReply {
+                // A share link's URL stays in memory for the app (dashboard_state take_share_link).
+                share_link: reply
+                    .data
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .filter(|_| reply.ok)
+                    .map(|url| ShareLinkPayload {
+                        url: url.to_string(),
+                        desktop_url: None,
+                    }),
+                text: reply.text,
+                is_error: !reply.ok,
+                job: reply
+                    .data
+                    .get("job")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            },
+            Err(err) => failed(err.to_string()),
+        }
+    })
+}

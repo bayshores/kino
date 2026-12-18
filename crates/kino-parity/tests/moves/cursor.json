@@ -1,0 +1,13 @@
+[
+  ["cursor", {"to": "card-panel", "point": [20, 80]}, {"at": 0.3}],
+  ["cursor", {"to": ["prompt-field", [900, 500]], "click": false, "hold": 1}, {"at": 0.2}],
+  ["cursor", {"to": [{"layer": "phone", "point": [30, 70]}, "prompt-field"], "state": "hand", "size": 80, "from": [100, 100]}, {"at": 0.3}],
+  ["cursor", {"to": [[1200, 500]], "drag": "app-card"}, {"at": 0.3}],
+  ["cursor", {"to": ["prompt-field", [1300, 700]], "drag": "phone", "state": "grab", "hold": 0.2}, {"at": 0.3}],
+  ["cursor", {"to": "zoomed-card", "from": "prompt-field"}, {"at": 0.2, "add": [{"type": "group", "id": "zoomed", "name": "zoomed", "x": 50, "y": 50, "width": 800, "height": 500, "scaleX": 1.5, "scaleY": 1.2}, {"type": "image", "id": "zoomed-card", "name": "zoomed-card", "parentId": "zoomed", "src": "/api/media/shot-a", "x": 100, "y": 80, "width": 300, "height": 200, "scaleX": 0.8}]}],
+  ["cursor", {"to": [[400, 300]], "drag": "zoomed-card"}, {"at": 0.2, "add": [{"type": "group", "id": "zoomed", "name": "zoomed", "x": 50, "y": 50, "width": 800, "height": 500, "scaleX": 1.5, "scaleY": 1.2}, {"type": "image", "id": "zoomed-card", "name": "zoomed-card", "parentId": "zoomed", "src": "/api/media/shot-a", "x": 100, "y": 80, "width": 300, "height": 200}, {"type": "image", "id": "zoomed-other", "name": "zoomed-other", "parentId": "zoomed", "src": "/api/media/shot-b", "x": 200, "y": 150, "width": 300, "height": 200}]}],
+  ["cursor", {"to": "leaver"}, {"refuses": true}],
+  ["cursor", {"to": "prompt-field"}, {"at": 5.5, "refuses": true}],
+  ["cursor", {"to": "missing"}, {"refuses": true}],
+  ["cursor", {"to": "tilted"}, {"at": 0.2, "refuses": true, "add": [{"type": "image", "id": "tilted", "name": "tilted", "src": "/api/media/shot-a", "x": 100, "y": 100, "width": 300, "height": 200, "rotation": 30}]}]
+]

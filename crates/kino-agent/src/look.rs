@@ -1,50 +1,55 @@
-//! `look` verb handler covering all 18 visual & audio inspection modes:
-//! `sheet`, `frame`, `zoom`, `strip`, `compare`/`diff`, `board`, `review`, `filmstrip`,
-//! `motion`, `grid`, `safe`, `alpha`, `bounds`, `palette`, `audio`/`waveform`, `shots`,
-//! `poster`, and `proxy`.
+//! `look` verb handler. The modes that draw moments of the video (`sheet`, `frame`, `frames`,
+//! `zoom`, `strip`, `compare`, `changed`, `variants`, `source`) are in `look_frames`; the others
+//! (`board`, `review`, `filmstrip`, `motion`, `grid`, `safe`, `alpha`, `bounds`, `palette`,
+//! `audio`, `shots`, `poster`, `proxy`) are here.
 //!
 //! Backed by `kino_render_gpu::look` + `GpuCompositor` with bounded LRU cache pruning under
 //! `<data_dir>/cache/look` via `kino_store::CachePruner`.
 
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use base64::Engine as _;
 use chrono::Utc;
 use kino_anim::evaluate_scene;
 use kino_audio::{decode_file, extract_waveform_peaks_default};
 use kino_blocks::safe_area;
-use kino_render_gpu::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer, write_still_image};
+use kino_render_gpu::ffmpeg_pipe::{RgbaFrameBuffer, write_still_image};
 use kino_render_gpu::look::{
-    BoardRowInput, CheckProxyManager, ComparisonPair, CropRect, LookCanvas, LookTile,
-    POSTER_CACHE_BYTES, POSTER_SAMPLES, POSTER_WIDTH, PosterGenerator, ReviewEntry, SHEET_FRAMES,
-    STRIP_TILES, TILE_LONG_EDGE, VERSUS_EDGE, ZOOM_EDGE, ZoomGridSpec, build_review_thumb,
-    changed_pixels, compose_board_image, compose_review_pages, compose_sheet, compose_strip,
-    compose_zoom, even_times, middle_times, render_single_frame, sheet_times, tile_size,
+    CheckProxyManager, CropRect, LookCanvas, LookTile, POSTER_CACHE_BYTES, POSTER_SAMPLES,
+    POSTER_WIDTH, PosterGenerator, TILE_LONG_EDGE, ZOOM_EDGE, ZoomGridSpec, compose_sheet,
+    compose_strip, compose_zoom, even_times, middle_times, render_single_frame, tile_size,
 };
 use kino_render_gpu::shot_detect::{ShotDetectionOptions, StreamingShotDetector};
-use kino_render_gpu::{
-    CompositorFrameRenderer, FfmpegPipeConfig, GpuCompositor, RenderError, RenderFrameOptions,
-};
-use kino_schema::{Document, LayerType, Paint, Scene};
-use kino_store::{CHECK_PROXY_LIMIT_BYTES, CachePruner};
+use kino_render_gpu::{CompositorFrameRenderer, FfmpegPipeConfig, RenderError, RenderFrameOptions};
+use kino_schema::{Document, LayerType, Scene};
+use kino_store::{AgentCodes, AgentState, CHECK_PROXY_LIMIT_BYTES, CachePruner};
 use serde_json::{Value, json};
 
 use crate::AgentService;
-use crate::reactions::reactions_at_time;
+use crate::look_frames::{FRAME_MODES, LookAt, Looked, earlier_look};
+use crate::refs::{RefKind, RefResolver, assign_codes};
+use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
-/// All 18 canonical `look` modes.
-pub const LOOK_MODES: [&str; 18] = [
+/// Every `look` mode this app has.
+pub const LOOK_MODES: [&str; 29] = [
     "sheet",
     "frame",
+    "frames",
     "zoom",
     "strip",
     "compare",
+    "changed",
+    "variants",
+    "source",
     "board",
     "review",
     "filmstrip",
     "motion",
+    "sound",
     "grid",
     "safe",
     "alpha",
@@ -54,9 +59,15 @@ pub const LOOK_MODES: [&str; 18] = [
     "shots",
     "poster",
     "proxy",
+    "viewer",
+    "critique",
+    "reference",
+    "versus",
+    "try",
+    "heroes",
 ];
 
-fn resolve_project_id(
+pub(crate) fn resolve_project_id(
     svc: &AgentService,
     input: &Value,
     caller: &CallerContext,
@@ -77,91 +88,47 @@ fn resolve_project_id(
         })
 }
 
-fn select_scene<'a>(doc: &'a Document, input: &Value) -> Result<&'a Scene, AgentError> {
-    if let Some(wanted) = input
-        .get("scene")
-        .or_else(|| input.get("sceneId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if let Some(s) = doc
-            .scenes
-            .iter()
-            .find(|s| s.id == wanted || s.name.eq_ignore_ascii_case(wanted))
-        {
-            return Ok(s);
-        }
-        if let Some(rest) = wanted.strip_prefix('s')
-            && let Ok(idx) = rest.parse::<usize>()
-            && idx >= 1
-            && idx <= doc.scenes.len()
-        {
-            return Ok(&doc.scenes[idx - 1]);
-        }
-        return Err(AgentError::NotFound(format!(
-            "Scene \"{wanted}\" not found."
-        )));
-    }
+/// The scene asked for by name or code, else the one the agent works on, else the first.
+pub(crate) fn select_scene<'a>(
+    doc: &'a Document,
+    codes: &AgentCodes,
+    state: &AgentState,
+    input: &Value,
+) -> Result<&'a Scene, AgentError> {
+    let asked = ["scene", "sceneId"].iter().find_map(|key| {
+        input[*key]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    });
+    let wanted = match asked {
+        Some(raw) => Some(
+            RefResolver::new(doc, codes)
+                .resolve(raw, RefKind::Scene)
+                .map_err(|e| AgentError::NotFound(e.message))?,
+        ),
+        None => state
+            .extra
+            .get("focus")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+    };
     doc.scenes
-        .first()
+        .iter()
+        .find(|scene| Some(&scene.id) == wanted.as_ref())
+        .or_else(|| doc.scenes.first())
         .ok_or_else(|| AgentError::NotFound("Project has no scenes.".to_string()))
 }
 
-fn parse_solid_rgba(paint: &Paint) -> [u8; 4] {
-    let hex = match paint {
-        Paint::Solid(s) => s.trim().trim_start_matches('#'),
-        _ => "181a20",
-    };
-    if hex.len() == 6
-        && let (Ok(r), Ok(g), Ok(b)) = (
-            u8::from_str_radix(&hex[0..2], 16),
-            u8::from_str_radix(&hex[2..4], 16),
-            u8::from_str_radix(&hex[4..6], 16),
-        )
-    {
-        return [r, g, b, 255];
-    }
-    [24, 26, 32, 255]
-}
-
-/// Fallback frame renderer used only when no GPU adapter is available (headless CI without Metal/Vulkan).
-struct SoftwareFallbackRenderer {
-    bg: [u8; 4],
-    layer_count: usize,
-}
-
-impl FrameRenderer for SoftwareFallbackRenderer {
-    fn render_frame(
-        &mut self,
-        time_secs: f64,
-        width: u32,
-        height: u32,
-    ) -> Result<RgbaFrameBuffer, RenderError> {
-        let mut canvas = LookCanvas::new(width.max(2), height.max(2), self.bg)?;
-        let bar_w =
-            ((width as f64 * (time_secs.fract().max(0.05))) as f32).clamp(4.0, width as f32);
-        canvas.fill_rect(
-            0.0,
-            height.saturating_sub(4) as f32,
-            bar_w,
-            4.0,
-            [0x2e, 0xc4, 0xb6, 0xff],
-        );
-        let label = format!("t={:.2}s ({} layers)", time_secs, self.layer_count);
-        canvas.draw_text(&label, 8, 8, 1, [0xff, 0xff, 0xff, 0xff]);
-        Ok(canvas.into_rgba())
-    }
-}
-
-/// Render a list of `(time_secs)` samples using `GpuCompositor`, falling back cleanly if GPU init fails.
-fn render_times(
+/// Render a list of `(time_secs)` samples using `GpuCompositor`.
+pub(crate) fn render_times(
+    media: &StageMedia,
     doc: &Document,
     scene: &Scene,
     times: &[f64],
     long_edge: u32,
     transparent: bool,
-) -> Result<(Vec<RgbaFrameBuffer>, u32, u32, bool), RenderError> {
+) -> Result<(Vec<RgbaFrameBuffer>, u32, u32), RenderError> {
     let (w, h, _) = tile_size(scene.width, scene.height, long_edge);
     let opts = RenderFrameOptions {
         fps: doc.fps.map(|r| r.as_f64()).unwrap_or(30.0),
@@ -169,37 +136,104 @@ fn render_times(
         ..RenderFrameOptions::default()
     };
 
-    if let Ok(mut comp) = GpuCompositor::new() {
-        let mut renderer =
-            CompositorFrameRenderer::new(&mut comp, doc, scene.id.clone(), opts, None);
-        let mut frames = Vec::with_capacity(times.len());
-        for &t in times {
-            frames.push(render_single_frame(
-                &mut renderer,
-                t,
-                scene.width,
-                scene.height,
-                long_edge,
-            )?);
-        }
-        return Ok((frames, w, h, true));
-    }
-
-    let bg = if transparent {
-        [0, 0, 0, 0]
-    } else {
-        parse_solid_rgba(&scene.background)
-    };
-    let mut fallback = SoftwareFallbackRenderer {
-        bg,
-        layer_count: scene.layers.len(),
-    };
-    let mut frames = Vec::with_capacity(times.len());
-    for &t in times {
-        frames.push(fallback.render_frame(t, w, h)?);
-    }
-    Ok((frames, w, h, false))
+    let mut comp = media.compositor(doc)?;
+    let mut renderer =
+        CompositorFrameRenderer::new(&mut comp, doc, scene.id.clone(), opts, Some(media));
+    let frames = times
+        .iter()
+        .map(|&t| render_single_frame(&mut renderer, t, scene.width, scene.height, long_edge))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((frames, w, h))
 }
+
+/// Each `(time, long edge)` drawn in order with one renderer (look versus draws its rows at the
+/// tile size and again at 640 px for the softness and accent lines).
+pub(crate) fn render_sized(
+    media: &StageMedia,
+    doc: &Document,
+    scene: &Scene,
+    wanted: &[(f64, u32)],
+) -> Result<Vec<RgbaFrameBuffer>, RenderError> {
+    let opts = RenderFrameOptions {
+        fps: doc.fps.map(|r| r.as_f64()).unwrap_or(30.0),
+        ..RenderFrameOptions::default()
+    };
+    let mut comp = media.compositor(doc)?;
+    let mut renderer =
+        CompositorFrameRenderer::new(&mut comp, doc, scene.id.clone(), opts, Some(media));
+    wanted
+        .iter()
+        .map(|&(t, edge)| render_single_frame(&mut renderer, t, scene.width, scene.height, edge))
+        .collect()
+}
+
+/// What the app shows for a sound or video reference: its real waveform, tempo and beats.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeardMedia {
+    pub duration: f64,
+    /// Peaks in `0.0..=1.0`, at most 160.
+    pub peaks: Vec<f32>,
+    pub bpm: Option<f64>,
+    /// Beat times as a share of the duration (`0.0..=1.0`).
+    pub beats: Vec<f32>,
+}
+
+/// Decodes one media file and measures its waveform, tempo and beats, and keeps the file's
+/// `.peaks` from the same decode when none are kept. A media file never changes under its id,
+/// so the last 16 answers are kept by id. `None`: no such file, or no sound in it.
+pub async fn hear_media(svc: &AgentService, media_id: &str) -> Option<HeardMedia> {
+    static HEARD: std::sync::Mutex<Vec<(String, HeardMedia)>> = std::sync::Mutex::new(Vec::new());
+    if let Some((_, kept)) = HEARD.lock().ok()?.iter().find(|(id, _)| id == media_id) {
+        return Some(kept.clone());
+    }
+    let path = svc.media().media_path(media_id);
+    if !kino_store::is_valid_media_id(media_id) || !path.is_file() {
+        return None;
+    }
+    let heard = tokio::task::spawn_blocking(move || {
+        let stereo = decode_file(&path, Some(22_050)).ok()?;
+        let rate = f64::from(stereo.sample_rate.max(1));
+        let duration = stereo.left.len() as f64 / rate;
+        if duration <= 0.0 {
+            return None;
+        }
+        // The file's waveform peaks for the cut list, the timeline and the level checks, from
+        // this decode when none are kept yet.
+        crate::audio_peaks::keep_decoded(&path, &stereo.left, &stereo.right, stereo.sample_rate);
+        let mono: Vec<f32> = stereo
+            .left
+            .iter()
+            .zip(&stereo.right)
+            .map(|(l, r)| (l + r) * 0.5)
+            .collect();
+        let peaks = kino_audio::extract_waveform_peaks(&stereo, 8, 160).peaks;
+        let beats = kino_audio_plan::beats::analyze_beats(&mono, rate);
+        Some(HeardMedia {
+            duration,
+            peaks,
+            bpm: beats.bpm.filter(|bpm| bpm.is_finite() && *bpm > 0.0),
+            beats: beats
+                .beats
+                .iter()
+                .map(|t| (t / duration).clamp(0.0, 1.0) as f32)
+                .collect(),
+        })
+    })
+    .await
+    .ok()??;
+    if let Ok(mut kept) = HEARD.lock() {
+        if kept.len() >= 16 {
+            kept.remove(0);
+        }
+        kept.push((media_id.to_string(), heard.clone()));
+    }
+    Some(heard)
+}
+
+/// Part of every list picture's file name. Raise it when the frames a picture is made from
+/// change (pictures made before drew image layers as plain blocks), so kept pictures are made
+/// again; the old files leave with the poster cache's size limit.
+const LIST_POSTER_VERSION: u32 = 2;
 
 /// The picture of a video in the app's videos list: one 320 px JPEG per project revision in
 /// the posters cache (16 MiB, oldest files deleted first). The cached file is returned when
@@ -221,7 +255,10 @@ pub async fn list_poster(
         .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
     let pruner = CachePruner::new(&svc.config().data_dir);
     let generator = PosterGenerator::new(pruner.posters_dir(), POSTER_CACHE_BYTES);
-    let key = format!("list-r{}-{project_id}", entry.revision);
+    let key = format!(
+        "list-v{LIST_POSTER_VERSION}-r{}-{project_id}",
+        entry.revision
+    );
     let cached = generator.poster_path(&key);
     if std::fs::metadata(&cached).is_ok_and(|m| m.is_file() && m.len() > 0) {
         return Ok(Some(cached));
@@ -230,13 +267,14 @@ pub async fn list_poster(
     let Some(scene) = doc.scenes.first().cloned() else {
         return Ok(None);
     };
+    let media = StageMedia::new(svc.media());
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("kino-list-poster".to_string())
         .spawn(move || {
             lower_thread_priority();
             let times = middle_times(scene.duration.max(0.1), POSTER_SAMPLES);
-            let made = render_times(&doc, &scene, &times, POSTER_WIDTH, false)
+            let made = render_times(&media, &doc, &scene, &times, POSTER_WIDTH, false)
                 .and_then(|(frames, ..)| {
                     let candidates: Vec<(f64, RgbaFrameBuffer)> =
                         times.iter().copied().zip(frames).collect();
@@ -259,7 +297,10 @@ fn lower_thread_priority() {
     }
 }
 
-fn cache_png(
+/// High enough that small text stays readable; keeps sheets of footage from growing like PNG.
+const LOOK_JPEG_QUALITY: u8 = 85;
+
+pub(crate) fn cache_picture(
     data_dir: &Path,
     project_id: &str,
     mode: &str,
@@ -269,8 +310,8 @@ fn cache_png(
     let pruner = CachePruner::new(data_dir);
     let dir = pruner.look_dir().join(project_id);
     let stamp = Utc::now().timestamp_millis();
-    let path = dir.join(format!("{mode}-r{rev}-{stamp}.png"));
-    write_still_image(frame, &path, None)?;
+    let path = dir.join(format!("{mode}-r{rev}-{stamp}.jpg"));
+    write_still_image(frame, &path, Some(LOOK_JPEG_QUALITY))?;
     let _ = pruner.prune_look(None, None, stamp.max(0) as u64);
     Ok(path)
 }
@@ -279,13 +320,18 @@ fn normalize_mode(raw: &str) -> &str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "" | "sheet" | "contact" => "sheet",
         "frame" | "still" => "frame",
+        "frames" => "frames",
         "zoom" | "crop" => "zoom",
         "strip" => "strip",
-        "compare" | "diff" | "versus" => "compare",
+        "compare" | "diff" => "compare",
+        "changed" => "changed",
+        "variants" => "variants",
+        "source" => "source",
         "board" | "storyboard" => "board",
         "review" => "review",
         "filmstrip" => "filmstrip",
         "motion" => "motion",
+        "sound" => "sound",
         "grid" => "grid",
         "safe" | "safe-area" => "safe",
         "alpha" | "matte" => "alpha",
@@ -299,7 +345,7 @@ fn normalize_mode(raw: &str) -> &str {
     }
 }
 
-/// Dispatch all 18 `look` modes and write bounded preview images under `data_dir`.
+/// Run one `look` mode and write bounded preview images under `data_dir`.
 pub async fn handle_look(
     svc: &AgentService,
     input: &Value,
@@ -307,8 +353,6 @@ pub async fn handle_look(
 ) -> Result<ToolResponse, AgentError> {
     let raw_mode = input.get("mode").and_then(Value::as_str).unwrap_or("sheet");
     let mode = normalize_mode(raw_mode);
-    let is_diff = raw_mode.eq_ignore_ascii_case("diff");
-
     if !LOOK_MODES.contains(&mode) {
         return Err(AgentError::InvalidInput(format!(
             "Unknown look mode \"{raw_mode}\". Valid modes: {}.",
@@ -324,232 +368,708 @@ pub async fn handle_look(
         .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
     let doc = Arc::clone(&entry.document);
     let rev = entry.revision;
-    let scene = select_scene(&doc, input)?.clone();
+    let state = svc.agent_state().read(&project_id).await?;
+    let codes = assign_codes(&state.codes, &doc, &Default::default());
+    let scene = select_scene(&doc, &codes, &state, input)?.clone();
     let data_dir = svc.config().data_dir.clone();
 
     if mode == "proxy" {
         return mode_proxy(svc, &scene, input, &data_dir).await;
     }
+    if mode == "viewer" || mode == "critique" {
+        let packet = crate::viewer::PacketLook {
+            svc,
+            project_id: &project_id,
+            rev,
+            doc,
+            scene,
+            codes,
+            state,
+            input,
+        };
+        return if mode == "viewer" {
+            Box::pin(crate::viewer::look_viewer(packet)).await
+        } else {
+            Box::pin(crate::critique::look_critique(packet)).await
+        };
+    }
+    if mode == "reference" || mode == "versus" {
+        let mut answer = if mode == "reference" {
+            Box::pin(crate::references::look_reference(
+                svc,
+                caller,
+                &project_id,
+                rev,
+                &state,
+                input,
+            ))
+            .await?
+        } else {
+            let look = crate::references::VersusLook {
+                svc,
+                project_id: &project_id,
+                rev,
+                doc,
+                state: &state,
+            };
+            let answer = Box::pin(crate::references::look_versus(look)).await?;
+            crate::references::record_versus(svc, &project_id, rev).await?;
+            answer
+        };
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
+    if mode == "try" {
+        let mut answer = Box::pin(crate::try_clips::look_try(
+            svc,
+            &project_id,
+            rev,
+            &state,
+            input,
+        ))
+        .await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
+    if mode == "heroes" {
+        let mut answer = Box::pin(crate::heroes::look_heroes(
+            svc,
+            &project_id,
+            rev,
+            &doc,
+            &state,
+            input,
+        ))
+        .await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
+    if mode == "review" {
+        let look = crate::review::ReviewLook {
+            svc,
+            project_id: &project_id,
+            rev,
+            doc,
+            scene,
+            codes: &codes,
+            state: &state,
+            input,
+            cli: caller.client.as_deref() == Some("cli"),
+        };
+        let mut answer = Box::pin(crate::review::look_review(look)).await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
+    if mode == "board" {
+        let mut answer = Box::pin(crate::board_look::look_board(
+            svc,
+            &project_id,
+            rev,
+            &doc,
+            &state,
+            input,
+        ))
+        .await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
+    let asked_ref = input.get("ref").and_then(Value::as_str);
+    if mode == "motion" && asked_ref == Some("lines") {
+        return Box::pin(crate::lines_heard::look_lines(
+            svc, rev, &doc, &scene, &codes, &state,
+        ))
+        .await;
+    }
+    if mode == "sound" || (mode == "motion" && asked_ref == Some("sound")) {
+        let mut answer = Box::pin(crate::sound_map::look_sound(
+            svc,
+            &project_id,
+            rev,
+            &doc,
+            &scene,
+            &codes,
+            &state,
+            mode,
+        ))
+        .await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
+    if mode == "motion" {
+        let mut answer = mode_motion(svc, &project_id, rev, &doc, &scene, &codes, &state, input)?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
     if mode == "audio" {
-        return mode_audio(svc, &project_id, rev, &scene, &data_dir).await;
+        let mut answer = mode_audio(svc, &project_id, rev, &scene, &data_dir).await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
     }
 
-    let state = if mode == "review" {
-        Some(svc.agent_state().read(&project_id).await?)
+    let asked = input["scene"].is_string() || input["sceneId"].is_string();
+    let older_rev = match mode {
+        "compare" => input["rev"].as_u64(),
+        "changed" => earlier_look(&state, &doc, &scene, asked)
+            .and_then(|(_, look)| look["rev"].as_u64())
+            .filter(|seen| *seen != rev),
+        _ => None,
+    };
+    let older = match older_rev {
+        Some(older) => svc.store().get_project_revision(&project_id, older).await?,
+        None => None,
+    };
+
+    // The heroes lines (kept moments only, never a measure): look source of every clip lists the
+    // candidates (page 1 of the board says where the picks are in the edit, in board_look).
+    let every_clip = mode == "source" && !input["layer"].is_string();
+    let records = if mode == "source" {
+        svc.media().read_all_records()?
     } else {
-        None
+        Vec::new()
+    };
+    // Before them, the shortest lines the clips say, from saved transcripts only.
+    let (heard_shown, heard_line) = if every_clip {
+        every_clip_heard(
+            svc,
+            &doc,
+            state.brief.as_ref(),
+            &records,
+            &project_id,
+            state.extra.get("footage"),
+        )
+    } else {
+        (Vec::new(), None)
+    };
+    let heroes = if every_clip {
+        let lines = crate::heroes::heroes_lines(svc, &doc, &state, &records, false);
+        heard_line
+            .into_iter()
+            .chain(Box::pin(lines).await)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    // What a video's own sound says (clipSoundLine), read before drawing: its `sound:` line and
+    // the lines heard, for one layer or one file.
+    let source_sound = match source_clip(&doc, &codes, &records, &project_id, mode, input) {
+        Some((src, muted)) => {
+            let sound = Box::pin(clip_sound_line(svc, &doc, state.brief.as_ref(), &src)).await;
+            Some((sound, muted))
+        }
+        None => None,
     };
 
     let input_owned = input.clone();
     let mode_str = mode.to_string();
     let pid_owned = project_id.clone();
 
-    tokio::task::spawn_blocking(move || {
-        run_visual_look(
-            &data_dir,
-            &pid_owned,
-            rev,
-            &doc,
-            &scene,
-            &mode_str,
-            is_diff,
-            &input_owned,
-            state.as_ref(),
-        )
+    let media = StageMedia::new(svc.media());
+    let (answer, seen) = tokio::task::spawn_blocking(move || {
+        let mode = mode_str.as_str();
+        let looked = if FRAME_MODES.contains(&mode) {
+            LookAt {
+                media: &media,
+                data_dir: &data_dir,
+                project_id: &pid_owned,
+                doc: &doc,
+                rev,
+                scene: &scene,
+                codes: &codes,
+                state: &state,
+                input: &input_owned,
+                older: older.as_ref(),
+                records: &records,
+                heroes: &heroes,
+            }
+            .run(mode)?
+        } else {
+            let answer = run_visual_look(
+                &media,
+                &data_dir,
+                &pid_owned,
+                rev,
+                &doc,
+                &scene,
+                mode,
+                &input_owned,
+            )?;
+            Looked { answer, seen: None }
+        };
+        let Looked { mut answer, seen } = looked;
+        attach_pictures(&mut answer, &input_owned)?;
+        let missing = media.problems();
+        if !missing.is_empty() {
+            answer.text = format!("{}\nNot drawn: {}.", answer.text, missing.join("; "));
+        }
+        Ok::<_, AgentError>((answer, seen))
     })
     .await
-    .map_err(|e| AgentError::Internal(format!("look worker failed: {e}")))?
+    .map_err(|e| AgentError::Internal(format!("look worker failed: {e}")))??;
+    let mut answer = answer;
+    if let Some(((said, text), muted)) = source_sound {
+        with_clip_sound(&mut answer, &said, &text, muted);
+    }
+    if !heard_shown.is_empty()
+        && !input["ref"].is_string()
+        && let Some(data) = answer.data.as_object_mut()
+    {
+        data.insert("heard".to_string(), Value::Array(heard_shown));
+    }
+
+    if let Some(seen) = seen {
+        // When it looked, so the app can show which turn rendered these frames.
+        let mut value = seen.value;
+        value["at"] = json!(Utc::now().timestamp_millis());
+        svc.agent_state()
+            .update(&project_id, |draft| {
+                draft.extra.insert("lastLook".to_string(), json!(seen.key));
+                draft.looks.insert(seen.key, value);
+            })
+            .await?;
+    }
+    Ok(answer)
+}
+
+/// The video `look source` reads the sound of, with "muted here" (its layer plays at volume 0 in
+/// the layer view): the asked layer's file, else a file named by `layer`. None for every clip, a
+/// picture or a footage sheet.
+fn source_clip(
+    doc: &Document,
+    codes: &AgentCodes,
+    records: &[kino_store::MediaRecord],
+    project_id: &str,
+    mode: &str,
+    input: &Value,
+) -> Option<(String, bool)> {
+    let raw = input["layer"].as_str().filter(|_| mode == "source")?;
+    if let Ok(id) = RefResolver::new(doc, codes).resolve(raw, RefKind::Layer) {
+        let layer = doc
+            .scenes
+            .iter()
+            .flat_map(|scene| &scene.layers)
+            .find(|layer| layer.id == id)?;
+        let muted = layer.volume == 0.0 && input["times"].is_null();
+        return (layer.layer_type == LayerType::Video).then(|| (layer.src.clone(), muted));
+    }
+    let record = crate::look_frames::record_named(records, project_id, raw)?;
+    let video = record
+        .mime
+        .as_deref()
+        .is_some_and(|m| m.starts_with("video/"));
+    record.src.clone().filter(|_| video).map(|src| (src, false))
+}
+
+/// What a video file says and how loud it is, as look source writes it (clipSoundLine): the
+/// lines heard (the 3 first, read once with whisper in the clip's own language when it has sound
+/// and no transcript yet) and the text, "" for a song or a silent file with no saved line.
+async fn clip_sound_line(
+    svc: &AgentService,
+    doc: &Document,
+    brief: Option<&Value>,
+    src: &str,
+) -> (Vec<kino_audio_plan::speech::ClipLine>, String) {
+    use kino_audio_plan::speech::{clip_lines, clip_lines_text, clip_sound_text, read_clip_sound};
+    let Some(id) = kino_store::parse_media_source(src)
+        .map(|source| source.id)
+        .filter(|id| kino_store::is_valid_media_id(id))
+    else {
+        return (Vec::new(), String::new());
+    };
+    let file = svc.media().media_path(&id);
+    if !file.is_file() || crate::timeline_ops::music_beats(&file).is_some() {
+        return (Vec::new(), String::new());
+    }
+    let level = file.clone();
+    let lufs = tokio::task::spawn_blocking(move || crate::ref_heard::file_lufs(&level))
+        .await
+        .ok()
+        .flatten();
+    // A transcript heard before the brief's names changed still says what the clip says.
+    let saved = crate::transcripts::saved(&file, doc, brief, src, true);
+    // savedLinesOf with make: a clip with sound and no language check is heard in its own
+    // language once (offline, never fetching the model).
+    let said = match saved.clone() {
+        Some(saved) if saved.language.is_some() => saved,
+        _ if lufs.is_none() => saved.unwrap_or_default(),
+        saved => {
+            let english = match saved {
+                Some(saved) => Ok(saved),
+                None => crate::transcripts::get(&file, doc, brief, src).await,
+            };
+            match english {
+                Ok(english) if crate::inspire::is_offline(svc) => {
+                    crate::transcripts::hear_in_own_language(&file, &[], english).await
+                }
+                Ok(english) => {
+                    Box::pin(crate::transcripts::heard(&file, doc, brief, src, english)).await
+                }
+                Err(_) => Default::default(),
+            }
+        }
+    };
+    let transcript = said;
+    let said = clip_lines(&transcript, 3);
+    let Some(lufs) = lufs else {
+        let text = clip_lines_text(&said, 3);
+        return (said, text);
+    };
+    // clipSoundOf: the level, the voice whisper heard but could not read, and other sounds.
+    let summary = read_clip_sound(&transcript);
+    let sounds = crate::clip_sounds::clip_sounds(
+        &file,
+        svc.config().repo_root.clone(),
+        kino_audio_plan::speech::SOUND_SURE,
+    )
+    .await
+    .ok();
+    let summary = kino_audio_plan::speech::ClipSoundSummary {
+        lines: said.clone(),
+        ..summary
+    };
+    let text = clip_sound_text(Some(lufs), &summary, sounds.as_ref(), 3);
+    (said, text)
+}
+
+/// The most lines heard look source of every clip names (the original's `heardShown`).
+const HEARD_SHOWN: usize = 4;
+
+/// A found clip's shot code (`F1.3`, or `F1` without a shot number), from its record's `footage`
+/// and the project's found videos (`footage` in the agent state), as the original's foundClipTag
+/// label; `None` for a clip of the person's own.
+pub(crate) fn found_clip_label(
+    record: &kino_store::MediaRecord,
+    footage: Option<&Value>,
+) -> Option<String> {
+    let extra = record.extra.get("footage").filter(|f| f.is_object())?;
+    // JS `String(value)` for a string or a number; `??` skips only null and missing.
+    let text = |value: &Value| match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    };
+    let said = ["code", "candidate", "id"]
+        .iter()
+        .find_map(|key| {
+            extra
+                .get(*key)
+                .filter(|v| !v.is_null())
+                .map(|v| text(v).unwrap_or_default())
+        })
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let candidate = extra
+        .get("candidate")
+        .and_then(&text)
+        .filter(|c| !c.is_empty());
+    let list: &[Value] = footage
+        .and_then(|f| f["candidates"].as_array())
+        .map_or(&[], Vec::as_slice);
+    let code_of = |each: &Value| each["code"].as_str().map(str::to_string);
+    let id_of = |each: &Value| each["id"].as_str().map(str::to_string);
+    // The video's id first: a clip another project cut keeps that project's code, which may name
+    // another video here (found-shared).
+    let clash = candidate.as_ref().is_some_and(|c| {
+        list.iter().any(|each| {
+            code_of(each).as_deref() == Some(said.as_str()) && id_of(each).as_ref() != Some(c)
+        })
+    });
+    let entry = candidate
+        .as_ref()
+        .and_then(|c| list.iter().find(|each| id_of(each).as_ref() == Some(c)))
+        .or_else(|| {
+            (!said.is_empty() && !clash)
+                .then(|| {
+                    list.iter().find(|each| {
+                        code_of(each).as_deref() == Some(said.as_str())
+                            || id_of(each).as_deref() == Some(said.as_str())
+                    })
+                })
+                .flatten()
+        });
+    let found_code = |code: &str| {
+        code.strip_prefix('F')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let group = match entry.and_then(code_of) {
+        Some(code) => code,
+        None if clash => {
+            let candidate = candidate.unwrap_or_default();
+            candidate
+                .strip_prefix("clip:")
+                .unwrap_or(&candidate)
+                .to_string()
+        }
+        None if found_code(&said) => said.clone(),
+        None => match said.strip_prefix("clip:").unwrap_or(&said) {
+            "" => "found".to_string(),
+            rest => rest.to_string(),
+        },
+    };
+    let shot = match &extra["shot"] {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) if !text.trim().is_empty() => text.trim().parse::<f64>().ok(),
+        Value::Bool(flag) => Some(f64::from(u8::from(*flag))),
+        _ => None,
+    }
+    .filter(|n| n.is_finite());
+    Some(match shot {
+        Some(n) if n.fract() == 0.0 => format!("{group}.{}", n as i64),
+        Some(n) => format!("{group}.{n}"),
+        None => group,
+    })
+}
+
+/// look source of every clip: each video's shortest saved line (savedLinesOf, most 1, nothing
+/// heard anew; songs and missing files say nothing), the 4 shortest first, and their line.
+fn every_clip_heard(
+    svc: &AgentService,
+    doc: &Document,
+    brief: Option<&Value>,
+    records: &[kino_store::MediaRecord],
+    project_id: &str,
+    footage: Option<&Value>,
+) -> (Vec<Value>, Option<String>) {
+    let used: std::collections::HashSet<&str> = doc
+        .scenes
+        .iter()
+        .flat_map(|scene| &scene.layers)
+        .filter(|l| {
+            matches!(
+                l.layer_type,
+                kino_schema::LayerType::Video | kino_schema::LayerType::Image
+            )
+        })
+        .map(|l| l.src.as_str())
+        .collect();
+    let mut heard: Vec<(String, kino_audio_plan::speech::ClipLine)> = Vec::new();
+    for record in records {
+        let Some(src) = record.src.as_deref() else {
+            continue;
+        };
+        let duration = record.extra.get("duration").and_then(Value::as_f64);
+        let video = record
+            .mime
+            .as_deref()
+            .is_some_and(|mime| mime.starts_with("video/"))
+            && duration.is_some_and(|d| d > 0.0);
+        if !video || !(kino_store::media_allowed_in(record, project_id) || used.contains(src)) {
+            continue;
+        }
+        let Some(id) = kino_store::parse_media_source(src)
+            .map(|source| source.id)
+            .filter(|id| kino_store::is_valid_media_id(id))
+        else {
+            continue;
+        };
+        let file = svc.media().media_path(&id);
+        if !file.is_file() || crate::timeline_ops::music_beats(&file).is_some() {
+            continue;
+        }
+        let Some(saved) = crate::transcripts::saved(&file, doc, brief, src, true) else {
+            continue;
+        };
+        // A found clip by its shot code, else by its file name (`clip.tag?.label ?? clip.name`).
+        let name = found_clip_label(record, footage)
+            .or_else(|| record.name.clone())
+            .unwrap_or_else(|| record.id.clone());
+        for line in kino_audio_plan::speech::clip_lines(&saved, 1) {
+            heard.push((name.clone(), line));
+        }
+    }
+    // In the sheet's order (by name), then shortest first.
+    heard.sort_by_key(|(name, _)| name.to_lowercase());
+    heard.sort_by(|(_, a), (_, b)| (a.end - a.start).total_cmp(&(b.end - b.start)));
+    heard.truncate(HEARD_SHOWN);
+    if heard.is_empty() {
+        return (Vec::new(), None);
+    }
+    let words: Vec<String> = heard
+        .iter()
+        .map(|(clip, line)| {
+            format!(
+                "{clip} \"{}\" {:.1}-{:.1} s",
+                line.text.replace('"', "'"),
+                line.start,
+                line.end
+            )
+        })
+        .collect();
+    let data = heard
+        .iter()
+        .map(|(clip, line)| {
+            let mut one = json!({ "clip": clip });
+            if let (Some(one), Value::Object(line)) = (one.as_object_mut(), json!(line)) {
+                one.extend(line);
+            }
+            one
+        })
+        .collect();
+    (
+        data,
+        Some(format!("heard (shortest first): {}", words.join(" · "))),
+    )
+}
+
+/// Adds the clip's `sound:` line (with " (muted here)" on a layer at volume 0) before the
+/// answer's last "Exact frames" line, else at its end, and the lines heard as `heard`.
+fn with_clip_sound(
+    answer: &mut ToolResponse,
+    said: &[kino_audio_plan::speech::ClipLine],
+    text: &str,
+    muted: bool,
+) {
+    if !text.is_empty() {
+        let line = format!(
+            "sound: {text} (file s){}",
+            if muted { " (muted here)" } else { "" }
+        );
+        let mut lines: Vec<String> = answer.text.lines().map(str::to_string).collect();
+        match lines.iter().rposition(|l| l.starts_with("Exact frames:")) {
+            Some(at) => lines.insert(at, line),
+            None => lines.push(line),
+        }
+        answer.text = lines.join("\n");
+    }
+    if !said.is_empty()
+        && let Some(data) = answer.data.as_object_mut()
+    {
+        data.insert("heard".to_string(), json!(said));
+    }
+}
+
+/// `look {mode:"motion", scene?, from?, to?}` (`motionLook`): how the scene moves, from the
+/// quality model at its sample rate (no rendering): a graph and a text trace, one line a 0.5 s
+/// step, with cuts, beats, cues and check findings marked.
+#[allow(clippy::too_many_arguments)]
+fn mode_motion(
+    svc: &AgentService,
+    project_id: &str,
+    rev: u64,
+    doc: &Document,
+    scene: &Scene,
+    codes: &AgentCodes,
+    state: &AgentState,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let (from, to) = crate::review::stretch(input, scene)?.unwrap_or((0.0, scene.duration));
+    let media = StageMedia::new(svc.media());
+    let mut fonts = kino_text::FontRegistry::with_bundled();
+    media.register_fonts(&mut fonts, doc);
+    let facts = crate::check_facts::gather(svc, project_id, doc, state, Some(&fonts));
+    let report = svc.cached_data_check(project_id, rev, doc, scene, None, &facts)?;
+    let options = kino_quality::check_view::CheckViewOptions {
+        fonts: Some(&fonts),
+        fps: None,
+        reuse: true,
+    };
+    let view =
+        kino_quality::check_view::create_check_view(doc, &scene.id, &options).map_err(|e| {
+            AgentError::Internal(format!("the motion trace could not read the scene: {e}"))
+        })?;
+    let scene_ref = crate::refs::ref_name(&scene.id, codes);
+    let (text, trace, marks, camera) = crate::motion_trace::motion_look(
+        &view,
+        doc,
+        &scene_ref,
+        (from, to),
+        &report.findings,
+        codes,
+    );
+    let img = crate::motion_trace::motion_graph_image(&trace, &marks, &camera)?;
+    let path = cache_picture(&svc.config().data_dir, project_id, "motion", rev, &img)?;
+    let text = format!("{text}\nimage {}", path.display());
+    Ok(ToolResponse::ok(
+        json!({ "rev": rev, "mode": "motion", "path": path }),
+        text,
+    ))
+}
+
+/// Put the saved pictures in the answer, so an agent sees them without reading a file.
+/// `inline: false` (the `kino` command) says where they are instead.
+pub(crate) fn attach_pictures(answer: &mut ToolResponse, input: &Value) -> Result<(), AgentError> {
+    let inline = input.get("inline").and_then(Value::as_bool) != Some(false);
+    let saved = match answer.data.get("pages").and_then(Value::as_array) {
+        Some(pages) => pages.clone(),
+        None => answer.data.get("path").cloned().into_iter().collect(),
+    };
+    let mut images = Vec::with_capacity(saved.len());
+    for path in saved.iter().filter_map(Value::as_str) {
+        let mut image = json!({ "path": path, "mime": "image/jpeg" });
+        if inline {
+            let data = base64::engine::general_purpose::STANDARD.encode(fs::read(path)?);
+            image["data"] = Value::String(data);
+        } else if !answer.text.contains(path) {
+            answer.text.push_str(&format!("\nimage {path}"));
+        }
+        images.push(image);
+    }
+    if !images.is_empty() {
+        answer.data["images"] = Value::Array(images);
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 fn run_visual_look(
+    media: &StageMedia,
     data_dir: &Path,
     project_id: &str,
     rev: u64,
     doc: &Document,
     scene: &Scene,
     mode: &str,
-    is_diff: bool,
     input: &Value,
-    state: Option<&kino_store::AgentState>,
 ) -> Result<ToolResponse, AgentError> {
     let dur = scene.duration.max(0.1);
     let at = input
-        .get("at")
+        .get("t")
+        .or_else(|| input.get("at"))
         .or_else(|| input.get("time"))
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
         .clamp(0.0, dur);
 
     match mode {
-        "sheet" => {
-            let count = input
-                .get("count")
-                .and_then(Value::as_u64)
-                .map(|c| c as usize)
-                .unwrap_or(SHEET_FRAMES)
-                .clamp(1, 24);
-            let cols = input
-                .get("columns")
-                .and_then(Value::as_u64)
-                .map(|c| c as usize)
-                .unwrap_or(4)
-                .clamp(1, 6);
-            let times = sheet_times(dur, count);
-            let (frames, w, h, gpu) = render_times(doc, scene, &times, TILE_LONG_EDGE, false)?;
-            let tiles: Vec<LookTile> = frames
-                .into_iter()
-                .zip(times.iter())
-                .map(|(frame, t)| LookTile {
-                    frame,
-                    label: format!("{t:.2}s"),
-                    crop: None,
-                })
-                .collect();
-            let img = compose_sheet(&tiles, cols, w, h)?;
-            let path = cache_png(data_dir, project_id, "sheet", rev, &img)?;
-            Ok(ToolResponse::ok(
-                json!({
-                    "mode": "sheet",
-                    "path": path,
-                    "width": img.width,
-                    "height": img.height,
-                    "times": times,
-                    "gpu": gpu,
-                }),
-                format!(
-                    "Contact sheet ({} frames, {}x{}) saved to {}",
-                    times.len(),
-                    img.width,
-                    img.height,
-                    path.display()
-                ),
-            ))
-        }
-        "frame" => {
-            let edge = input
-                .get("size")
-                .or_else(|| input.get("longEdge"))
-                .and_then(Value::as_u64)
-                .map(|v| v as u32)
-                .unwrap_or(ZOOM_EDGE)
-                .clamp(128, 2048);
-            let (frames, _, _, gpu) = render_times(doc, scene, &[at], edge, false)?;
-            let img = &frames[0];
-            let path = cache_png(data_dir, project_id, "frame", rev, img)?;
-            Ok(ToolResponse::ok(
-                json!({
-                    "mode": "frame",
-                    "at": at,
-                    "path": path,
-                    "width": img.width,
-                    "height": img.height,
-                    "gpu": gpu,
-                }),
-                format!(
-                    "Frame at {:.2}s ({}x{}) saved to {}",
-                    at,
-                    img.width,
-                    img.height,
-                    path.display()
-                ),
-            ))
-        }
-        "zoom" | "grid" => {
-            let edge = input
-                .get("size")
-                .and_then(Value::as_u64)
-                .map(|v| v as u32)
-                .unwrap_or(ZOOM_EDGE)
-                .clamp(256, 2048);
-            let (frames, _, _, gpu) = render_times(doc, scene, &[at], edge, false)?;
+        "grid" => {
+            let (frames, _, _) = render_times(media, doc, scene, &[at], ZOOM_EDGE, false)?;
             let frame = &frames[0];
-            let crop = if mode == "grid" {
-                CropRect {
-                    x: 0,
-                    y: 0,
-                    width: frame.width,
-                    height: frame.height,
-                }
-            } else {
-                let cx = input
-                    .get("x")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.25)
-                    .clamp(0.0, 0.95);
-                let cy = input
-                    .get("y")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.25)
-                    .clamp(0.0, 0.95);
-                let cw = input
-                    .get("w")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.5)
-                    .clamp(0.05, 1.0 - cx);
-                let ch = input
-                    .get("h")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.5)
-                    .clamp(0.05, 1.0 - cy);
-                CropRect {
-                    x: (cx * frame.width as f64).round() as u32,
-                    y: (cy * frame.height as f64).round() as u32,
-                    width: ((cw * frame.width as f64).round() as u32).max(2),
-                    height: ((ch * frame.height as f64).round() as u32).max(2),
-                }
+            let whole = CropRect {
+                x: 0,
+                y: 0,
+                width: frame.width,
+                height: frame.height,
             };
-            let show_grid =
-                mode == "grid" || input.get("grid").and_then(Value::as_bool).unwrap_or(false);
-            let grid = show_grid.then_some(ZoomGridSpec {
-                columns: input.get("columns").and_then(Value::as_u64).unwrap_or(6) as usize,
-                rows: input.get("rows").and_then(Value::as_u64).unwrap_or(6) as usize,
-            });
-            let img = compose_zoom(frame, crop, edge, grid)?;
-            let path = cache_png(data_dir, project_id, mode, rev, &img)?;
+            let cells = |key| input.get(key).and_then(Value::as_u64).unwrap_or(6) as usize;
+            let grid = ZoomGridSpec {
+                columns: cells("columns"),
+                rows: cells("rows"),
+            };
+            let img = compose_zoom(frame, whole, ZOOM_EDGE, Some(grid))?;
+            let path = cache_picture(data_dir, project_id, mode, rev, &img)?;
             Ok(ToolResponse::ok(
                 json!({
                     "mode": mode,
                     "at": at,
-                    "crop": crop,
-                    "grid": show_grid,
                     "path": path,
                     "width": img.width,
                     "height": img.height,
-                    "gpu": gpu,
                 }),
-                format!(
-                    "{mode} at {:.2}s ({}x{}) saved to {}",
-                    at,
-                    img.width,
-                    img.height,
-                    path.display()
-                ),
+                format!("grid at {at:.2}s ({}x{})", img.width, img.height),
             ))
         }
-        "strip" | "filmstrip" => {
-            let default_n = if mode == "filmstrip" { 8 } else { STRIP_TILES };
-            let count = input
-                .get("count")
-                .and_then(Value::as_u64)
-                .map(|c| c as usize)
-                .unwrap_or(default_n)
-                .clamp(2, 16);
-            let from = input
-                .get("from")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0)
-                .clamp(0.0, dur);
-            let to = input
-                .get("to")
-                .and_then(Value::as_f64)
-                .unwrap_or(dur)
-                .clamp(from, dur);
-            let times = even_times(from, to, count);
-            let (frames, w, h, gpu) = render_times(doc, scene, &times, TILE_LONG_EDGE, false)?;
+        "filmstrip" => {
+            let number = |key| input.get(key).and_then(Value::as_f64);
+            let count = input.get("count").and_then(Value::as_u64).unwrap_or(8);
+            let from = number("from").unwrap_or(0.0).clamp(0.0, dur);
+            let to = number("to").unwrap_or(dur).clamp(from, dur);
+            let times = even_times(from, to, count.clamp(2, 16) as usize);
+            let (frames, w, h) = render_times(media, doc, scene, &times, TILE_LONG_EDGE, false)?;
             let tiles: Vec<LookTile> = frames
                 .into_iter()
-                .zip(times.iter())
+                .zip(&times)
                 .map(|(frame, t)| LookTile {
                     frame,
                     label: format!("{t:.2}s"),
@@ -557,228 +1077,20 @@ fn run_visual_look(
                 })
                 .collect();
             let img = compose_strip(&tiles, w, h)?;
-            let path = cache_png(data_dir, project_id, mode, rev, &img)?;
+            let path = cache_picture(data_dir, project_id, mode, rev, &img)?;
             Ok(ToolResponse::ok(
                 json!({
                     "mode": mode,
-                    "from": from,
-                    "to": to,
                     "times": times,
                     "path": path,
                     "width": img.width,
                     "height": img.height,
-                    "gpu": gpu,
                 }),
-                format!(
-                    "{mode} ({} tiles, {:.2}s..{:.2}s) saved to {}",
-                    times.len(),
-                    from,
-                    to,
-                    path.display()
-                ),
-            ))
-        }
-        "compare" => {
-            let t_a = input
-                .get("from")
-                .or_else(|| input.get("a"))
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0)
-                .clamp(0.0, dur);
-            let t_b = input
-                .get("to")
-                .or_else(|| input.get("b"))
-                .and_then(Value::as_f64)
-                .unwrap_or((dur * 0.5).max(t_a))
-                .clamp(0.0, dur);
-            let (frames, w, h, gpu) = render_times(doc, scene, &[t_a, t_b], VERSUS_EDGE, false)?;
-            let left = frames[0].clone();
-            let right = if is_diff {
-                build_diff_heatmap(&frames[0], &frames[1])?
-            } else {
-                frames[1].clone()
-            };
-            let pair = ComparisonPair {
-                left,
-                right,
-                left_label: format!("{t_a:.2}s"),
-                right_label: if is_diff {
-                    format!("diff {t_b:.2}s")
-                } else {
-                    format!("{t_b:.2}s")
-                },
-            };
-            let res = kino_render_gpu::look::compose_side_by_side(&[pair], w, h)?;
-            let changed = changed_pixels(&frames[0], &frames[1]);
-            let total_px = (w as usize * h as usize).max(1);
-            let pct = (changed as f64 / total_px as f64) * 100.0;
-            let label = if is_diff { "diff" } else { "compare" };
-            let path = cache_png(data_dir, project_id, label, rev, &res.image)?;
-            Ok(ToolResponse::ok(
-                json!({
-                    "mode": label,
-                    "a": t_a,
-                    "b": t_b,
-                    "changedPixels": changed,
-                    "changedPercent": (pct * 100.0).round() / 100.0,
-                    "path": path,
-                    "gpu": gpu,
-                }),
-                format!(
-                    "{label} ({t_a:.2}s vs {t_b:.2}s, {pct:.1}% pixels changed) saved to {}",
-                    path.display()
-                ),
-            ))
-        }
-        "board" => {
-            let count = input
-                .get("count")
-                .and_then(Value::as_u64)
-                .map(|c| c as usize)
-                .unwrap_or(4)
-                .clamp(1, 8);
-            let times = sheet_times(dur, count);
-            let (frames, _, _, gpu) = render_times(doc, scene, &times, 320, false)?;
-            let rows: Vec<BoardRowInput> = frames
-                .into_iter()
-                .zip(times.iter())
-                .enumerate()
-                .map(|(idx, (frame, t))| BoardRowInput {
-                    header: format!("Shot {} @ {:.2}s ({})", idx + 1, t, scene.name),
-                    source_frame: None,
-                    no_footage_note: Some("generated canvas".to_string()),
-                    still_frame: frame,
-                    quad_pct: None,
-                    boxes: Vec::new(),
-                    eyes: None,
-                    covered: None,
-                    lines: vec![
-                        (
-                            format!(
-                                "Scene: {} ({:.0}x{:.0})",
-                                scene.name, scene.width, scene.height
-                            ),
-                            "line".to_string(),
-                        ),
-                        (format!("Layers: {}", scene.layers.len()), "why".to_string()),
-                    ],
-                })
-                .collect();
-            let img = compose_board_image(&rows)?;
-            let path = cache_png(data_dir, project_id, "board", rev, &img)?;
-            Ok(ToolResponse::ok(
-                json!({
-                    "mode": "board",
-                    "rows": rows.len(),
-                    "times": times,
-                    "path": path,
-                    "width": img.width,
-                    "height": img.height,
-                    "gpu": gpu,
-                }),
-                format!(
-                    "Storyboard ({} rows) saved to {}",
-                    rows.len(),
-                    path.display()
-                ),
-            ))
-        }
-        "review" => {
-            let count = input
-                .get("count")
-                .and_then(Value::as_u64)
-                .map(|c| c as usize)
-                .unwrap_or(6)
-                .clamp(1, 12);
-            let times = sheet_times(dur, count);
-            let (frames, _, _, gpu) = render_times(doc, scene, &times, 640, false)?;
-            let mut entries = Vec::with_capacity(frames.len());
-            let mut digests = Vec::with_capacity(frames.len());
-            for (frame, &t) in frames.into_iter().zip(times.iter()) {
-                let (_, digest) = build_review_thumb(&frame)?;
-                digests.push(digest);
-                let notes = state
-                    .map(|st| reactions_at_time(st, &scene.id, t, 1.0))
-                    .unwrap_or_default();
-                entries.push(ReviewEntry {
-                    time: t,
-                    label: format!("{:.2}s {}", t, scene.name),
-                    notes,
-                    frame,
-                });
-            }
-            let pages = compose_review_pages(&entries, scene.width, scene.height, 640, 2)?;
-            let mut paths = Vec::with_capacity(pages.len());
-            for (idx, page) in pages.iter().enumerate() {
-                paths.push(cache_png(
-                    data_dir,
-                    project_id,
-                    &format!("review-p{}", idx + 1),
-                    rev,
-                    page,
-                )?);
-            }
-            Ok(ToolResponse::ok(
-                json!({
-                    "mode": "review",
-                    "pages": paths,
-                    "times": times,
-                    "digests": digests,
-                    "gpu": gpu,
-                }),
-                format!(
-                    "Review grid ({} page(s), {} frames) saved.",
-                    paths.len(),
-                    times.len()
-                ),
-            ))
-        }
-        "motion" => {
-            let count = input
-                .get("count")
-                .and_then(Value::as_u64)
-                .map(|c| c as usize)
-                .unwrap_or(8)
-                .clamp(2, 16);
-            let times = even_times(0.0, dur, count);
-            let (frames, w, h, gpu) = render_times(doc, scene, &times, TILE_LONG_EDGE, false)?;
-            let total_px = (w as usize * h as usize).max(1) as f64;
-            let mut deltas = Vec::new();
-            let mut tiles = Vec::new();
-            for i in 0..frames.len() {
-                let pct = if i == 0 {
-                    0.0
-                } else {
-                    (changed_pixels(&frames[i - 1], &frames[i]) as f64 / total_px) * 100.0
-                };
-                deltas.push(json!({
-                    "time": times[i],
-                    "deltaPercent": (pct * 100.0).round() / 100.0,
-                }));
-                tiles.push(LookTile {
-                    frame: frames[i].clone(),
-                    label: format!("{:.2}s {:+.0}%", times[i], pct),
-                    crop: None,
-                });
-            }
-            let img = compose_strip(&tiles, w, h)?;
-            let path = cache_png(data_dir, project_id, "motion", rev, &img)?;
-            Ok(ToolResponse::ok(
-                json!({
-                    "mode": "motion",
-                    "deltas": deltas,
-                    "path": path,
-                    "gpu": gpu,
-                }),
-                format!(
-                    "Motion strip ({} samples) saved to {}",
-                    times.len(),
-                    path.display()
-                ),
+                format!("filmstrip: {} frames, {from:.2}-{to:.2}s", times.len()),
             ))
         }
         "safe" => {
-            let (frames, _, _, gpu) = render_times(doc, scene, &[at], 720, false)?;
+            let (frames, _, _) = render_times(media, doc, scene, &[at], 720, false)?;
             let frame = &frames[0];
             let mut canvas = LookCanvas::dark(frame.width, frame.height)?;
             canvas.draw_rgba(frame, None, 0, 0, frame.width, frame.height)?;
@@ -803,14 +1115,13 @@ fn run_visual_look(
                 [0xff, 0xd2, 0x3f, 0xff],
             );
             let img = canvas.into_rgba();
-            let path = cache_png(data_dir, project_id, "safe", rev, &img)?;
+            let path = cache_picture(data_dir, project_id, "safe", rev, &img)?;
             Ok(ToolResponse::ok(
                 json!({
                     "mode": "safe",
                     "at": at,
                     "safeRect": { "x": area.x, "y": area.y, "width": area.width, "height": area.height },
                     "path": path,
-                    "gpu": gpu,
                 }),
                 format!(
                     "Safe-area overlay at {:.2}s saved to {}",
@@ -820,7 +1131,7 @@ fn run_visual_look(
             ))
         }
         "alpha" => {
-            let (frames, _, _, gpu) = render_times(doc, scene, &[at], 720, true)?;
+            let (frames, _, _) = render_times(media, doc, scene, &[at], 720, true)?;
             let src = &frames[0];
             let mut out = vec![0u8; src.data.len()];
             let mut opaque_px = 0usize;
@@ -838,7 +1149,7 @@ fn run_visual_look(
                 *out_px = [a, a, a, 255];
             }
             let alpha_img = RgbaFrameBuffer::new(src.width, src.height, out)?;
-            let path = cache_png(data_dir, project_id, "alpha", rev, &alpha_img)?;
+            let path = cache_picture(data_dir, project_id, "alpha", rev, &alpha_img)?;
             let total = (src.width as usize * src.height as usize).max(1);
             let coverage = (opaque_px as f64 / total as f64) * 100.0;
             Ok(ToolResponse::ok(
@@ -847,7 +1158,6 @@ fn run_visual_look(
                     "at": at,
                     "opaquePercent": (coverage * 100.0).round() / 100.0,
                     "path": path,
-                    "gpu": gpu,
                 }),
                 format!(
                     "Alpha matte at {:.2}s ({:.1}% non-transparent) saved to {}",
@@ -858,7 +1168,7 @@ fn run_visual_look(
             ))
         }
         "bounds" => {
-            let (frames, _, _, gpu) = render_times(doc, scene, &[at], 720, false)?;
+            let (frames, _, _) = render_times(media, doc, scene, &[at], 720, false)?;
             let frame = &frames[0];
             let sx = frame.width as f32 / scene.width.max(1.0) as f32;
             let sy = frame.height as f32 / scene.height.max(1.0) as f32;
@@ -893,14 +1203,13 @@ fn run_visual_look(
                 }));
             }
             let img = canvas.into_rgba();
-            let path = cache_png(data_dir, project_id, "bounds", rev, &img)?;
+            let path = cache_picture(data_dir, project_id, "bounds", rev, &img)?;
             Ok(ToolResponse::ok(
                 json!({
                     "mode": "bounds",
                     "at": at,
                     "boxes": boxes,
                     "path": path,
-                    "gpu": gpu,
                 }),
                 format!(
                     "Layer bounds ({} visible) at {:.2}s saved to {}",
@@ -911,7 +1220,7 @@ fn run_visual_look(
             ))
         }
         "palette" => {
-            let (frames, _, _, gpu) = render_times(doc, scene, &[at], 320, false)?;
+            let (frames, _, _) = render_times(media, doc, scene, &[at], 320, false)?;
             let swatches = extract_palette(&frames[0], 6);
             let sw_w = 96u32;
             let sw_h = 84u32;
@@ -936,7 +1245,7 @@ fn run_visual_look(
                 );
             }
             let img = canvas.into_rgba();
-            let path = cache_png(data_dir, project_id, "palette", rev, &img)?;
+            let path = cache_picture(data_dir, project_id, "palette", rev, &img)?;
             let colors: Vec<Value> = swatches
                 .iter()
                 .map(|(hex, _, share)| json!({ "hex": hex, "share": (share * 1000.0).round() / 1000.0 }))
@@ -947,7 +1256,6 @@ fn run_visual_look(
                     "at": at,
                     "colors": colors,
                     "path": path,
-                    "gpu": gpu,
                 }),
                 format!(
                     "Extracted {} palette color(s) at {:.2}s -> {}",
@@ -965,7 +1273,7 @@ fn run_visual_look(
                 .unwrap_or(16)
                 .clamp(4, 32);
             let times = even_times(0.0, dur, sample_n);
-            let (frames, w, h, gpu) = render_times(doc, scene, &times, 160, false)?;
+            let (frames, w, h) = render_times(media, doc, scene, &times, 160, false)?;
             let mut det = StreamingShotDetector::new(sample_n);
             for (frame, &t) in frames.iter().zip(times.iter()) {
                 let _ = det.push_rgba_frame(t, &frame.data, frame.width, frame.height);
@@ -1002,14 +1310,13 @@ fn run_visual_look(
                 });
             }
             let sheet = compose_sheet(&tiles, 4, w, h)?;
-            let path = cache_png(data_dir, project_id, "shots", rev, &sheet)?;
+            let path = cache_picture(data_dir, project_id, "shots", rev, &sheet)?;
             Ok(ToolResponse::ok(
                 json!({
                     "mode": "shots",
                     "shotCount": result.shots.len(),
                     "shots": result.shots,
                     "path": path,
-                    "gpu": gpu,
                 }),
                 format!(
                     "Detected {} shot(s); overview saved to {}",
@@ -1020,7 +1327,7 @@ fn run_visual_look(
         }
         "poster" => {
             let times = middle_times(dur, POSTER_SAMPLES);
-            let (frames, _, _, gpu) = render_times(doc, scene, &times, 320, false)?;
+            let (frames, _, _) = render_times(media, doc, scene, &times, 320, false)?;
             let candidates: Vec<(f64, RgbaFrameBuffer)> =
                 times.iter().copied().zip(frames).collect();
             let pruner = CachePruner::new(data_dir);
@@ -1032,7 +1339,6 @@ fn run_visual_look(
                     "mode": "poster",
                     "path": poster_path,
                     "times": times,
-                    "gpu": gpu,
                 }),
                 match &poster_path {
                     Some(p) => format!("Poster saved to {}", p.display()),
@@ -1044,32 +1350,6 @@ fn run_visual_look(
             "Unsupported look mode \"{mode}\"."
         ))),
     }
-}
-
-fn build_diff_heatmap(
-    a: &RgbaFrameBuffer,
-    b: &RgbaFrameBuffer,
-) -> Result<RgbaFrameBuffer, RenderError> {
-    if a.width != b.width || a.height != b.height {
-        return Ok(b.clone());
-    }
-    let mut out = vec![0u8; a.data.len()];
-    for ((pa, pb), dst) in a
-        .data
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(b.data.as_chunks::<4>().0.iter())
-        .zip(out.as_chunks_mut::<4>().0.iter_mut())
-    {
-        let diff = pa[0]
-            .abs_diff(pb[0])
-            .max(pa[1].abs_diff(pb[1]))
-            .max(pa[2].abs_diff(pb[2]));
-        let boost = diff.saturating_mul(2);
-        *dst = [boost, diff / 2, 255u8.saturating_sub(boost), 255];
-    }
-    RgbaFrameBuffer::new(a.width, a.height, out)
 }
 
 fn extract_palette(frame: &RgbaFrameBuffer, count: usize) -> Vec<(String, [u8; 3], f64)> {
@@ -1162,7 +1442,7 @@ async fn mode_audio(
         [0xff, 0xff, 0xff, 0xff],
     );
     let img = canvas.into_rgba();
-    let path = cache_png(data_dir, project_id, "waveform", rev, &img)?;
+    let path = cache_picture(data_dir, project_id, "waveform", rev, &img)?;
 
     Ok(ToolResponse::ok(
         json!({

@@ -1,0 +1,20 @@
+# What's new in kino
+
+Short lines for people who use the app, newest day first. Each `##` heading is the day the
+changes reached main (YYYY-MM-DD). The app shows the newest day once on Home after an update,
+and every day in Settings > Updates. One line per change, under 54 characters (one line on the card), about something
+people can see or do. Programmers' notes go in CHANGELOG.md.
+
+## 2026-12-18
+- Your agent starts even when kino opens from Finder.
+- Notes say No agent, with Try again and Set up.
+- Check findings read as rows; Ask to fix on hover.
+- Videos open by growing out of their card.
+- Pick each agent app's model in the agent menu.
+
+## 2026-12-17
+- Start lights up and glows once you type a prompt.
+- Clearer icons for Follow edits, Lock and Redo beat.
+- The Videos page shows each video's real frames.
+- Timeline rows for voice, captions, music and sounds.
+- Activity lists found sounds, with Use and No.

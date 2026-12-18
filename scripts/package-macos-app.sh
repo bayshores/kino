@@ -113,15 +113,17 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 PLIST_SRC="${REPO_ROOT}/packaging/Info.plist"
+ENTITLEMENTS_SRC="${REPO_ROOT}/packaging/entitlements.plist"
 MCPB_SRC="${REPO_ROOT}/packaging/mcpb-manifest.json"
 NOTICES_SRC="${REPO_ROOT}/THIRD_PARTY_NOTICES.md"
 ICON_SRC="${REPO_ROOT}/assets/kino-icon.icns"
 FONTS_SRC="${REPO_ROOT}/assets/fonts"
 UI_FONTS_SRC="${REPO_ROOT}/crates/kino-ui/fonts"
 THEMES_SRC="${REPO_ROOT}/assets/stage-themes"
+SKILL_SRC="${REPO_ROOT}/skills/kino"
 SCRIPT_HOST_SRC="${REPO_ROOT}/crates/kino-platform/swift/kino-script-host.swift"
 
-for required in "${PLIST_SRC}" "${NOTICES_SRC}" "${ICON_SRC}"; do
+for required in "${PLIST_SRC}" "${NOTICES_SRC}" "${ICON_SRC}" "${SKILL_SRC}/SKILL.md"; do
   if [[ ! -f "${required}" ]]; then
     echo "error: required file not found: ${required}" >&2
     exit 1
@@ -144,12 +146,12 @@ if [[ ! -x "${APP_BIN}" ]]; then
   exit 1
 fi
 
-# Resolve bundle version from --version or crates/kino-app/Cargo.toml.
+# Resolve bundle version from --version or the workspace Cargo.toml.
 if [[ -n "${VERSION_OVERRIDE}" ]]; then
   BUNDLE_VERSION="${VERSION_OVERRIDE}"
 else
-  BUNDLE_VERSION="$(awk -F'"' '/^version[[:space:]]*=[[:space:]]*"/ { print $2; exit }' "${REPO_ROOT}/crates/kino-app/Cargo.toml")"
-  BUNDLE_VERSION="${BUNDLE_VERSION:-0.1.0}"
+  BUNDLE_VERSION="$(awk -F'"' '/^version[[:space:]]*=[[:space:]]*"/ { print $2; exit }' "${REPO_ROOT}/Cargo.toml")"
+  BUNDLE_VERSION="${BUNDLE_VERSION:-0.0.0}"
 fi
 
 CONTENTS_DIR="${OUT_PATH}/Contents"
@@ -175,6 +177,8 @@ chmod 755 "${MACOS_DIR}/kino"
 
 # 3. Resources: icon, fonts, stage themes, legal notices, licenses, MCPB manifest
 cp "${ICON_SRC}" "${RESOURCES_DIR}/kino-icon.icns"
+# The PNG the Claude Desktop extension carries (Settings, Agents, Claude Desktop, Extension).
+cp "${REPO_ROOT}/assets/kino-icon.png" "${RESOURCES_DIR}/kino-icon.png"
 
 if [[ -d "${FONTS_SRC}" ]]; then
   mkdir -p "${RESOURCES_DIR}/fonts"
@@ -186,6 +190,17 @@ if [[ -d "${THEMES_SRC}" ]]; then
   mkdir -p "${RESOURCES_DIR}/stage-themes"
   cp -R "${THEMES_SRC}/." "${RESOURCES_DIR}/stage-themes/"
 fi
+
+# The catalogs library and place_sounds read (kino_platform::discover_asset, AssetCatalogs): the
+# sound library (each sound downloads on first use), fonts, moves and the label and lane vectors.
+for catalog in sound-library.json foundry-fonts.json hero-prompt-vectors.json sound-label-vectors.json move-bank.json; do
+  cp "${REPO_ROOT}/assets/${catalog}" "${RESOURCES_DIR}/${catalog}"
+done
+cp "${REPO_ROOT}/backend/music-lane-vectors.json" "${RESOURCES_DIR}/music-lane-vectors.json"
+
+# The instructions kino copies into each agent's skill folder (Settings > Agents, kino setup)
+mkdir -p "${RESOURCES_DIR}/skills/kino"
+cp -R "${SKILL_SRC}/." "${RESOURCES_DIR}/skills/kino/"
 
 cp "${NOTICES_SRC}" "${RESOURCES_DIR}/THIRD_PARTY_NOTICES.md"
 
@@ -239,6 +254,20 @@ if [[ "${SKIP_SCRIPT_HOST}" -eq 0 ]]; then
 
   if [[ -x "${SCRIPT_HOST_DST}" ]]; then
     ln -sf "../../Helpers/kino-script-host" "${RES_BIN_DIR}/kino-script-host"
+  fi
+
+  # The libraries a script layer may import (three.js, its model loader, rive.js), with their
+  # licenses. Canvas2D scripts run without them; 3D and Rive layers need them.
+  SCRIPT_LIBS_SRC="${REPO_ROOT}/dist/script-libraries"
+  if [[ ! -f "${SCRIPT_LIBS_SRC}/three.js" ]] && [[ -d "${REPO_ROOT}/node_modules/three" ]] && command -v node >/dev/null 2>&1; then
+    echo "==> Building the script libraries..."
+    (cd "${REPO_ROOT}" && node backend/script-libraries.mjs)
+  fi
+  if [[ -f "${SCRIPT_LIBS_SRC}/three.js" ]]; then
+    rm -rf "${RESOURCES_DIR}/script-libraries"
+    cp -R "${SCRIPT_LIBS_SRC}" "${RESOURCES_DIR}/script-libraries"
+  else
+    echo "warning: dist/script-libraries missing (npm install, then npm run build); 3D and Rive script layers will not draw" >&2
   fi
 fi
 
@@ -295,9 +324,9 @@ sign_item() {
   local deep_flag="${2:-}"
   if [[ "${SIGN_IDENTITY}" != "-" ]]; then
     if [[ -n "${deep_flag}" ]]; then
-      codesign --force --deep --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${target}"
+      codesign --force --deep --options runtime --timestamp --entitlements "${ENTITLEMENTS_SRC}" --sign "${SIGN_IDENTITY}" "${target}"
     else
-      codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${target}"
+      codesign --force --options runtime --timestamp --entitlements "${ENTITLEMENTS_SRC}" --sign "${SIGN_IDENTITY}" "${target}"
     fi
   else
     if [[ -n "${deep_flag}" ]]; then

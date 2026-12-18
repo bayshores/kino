@@ -1,7 +1,7 @@
 //! Full `/api/*`, `/api/dashboard/*`, `/api/share/*`, `/api/stage-themes/*`,
 //! `/collaboration` WebSocket, and `/s/*` Share Viewer router.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -15,18 +15,20 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
+use kino_agent::media_import::{extension_for_mime, import_media_file, mime_for_file_name};
+use kino_agent::stage_media::StageMedia;
 use kino_agent::{CallerContext, ToolVerb};
 use kino_ops::{OperationContext, apply_operations};
-use kino_render_gpu::{GpuCompositor, RenderFrameOptions};
+use kino_render_gpu::RenderFrameOptions;
 use kino_schema::{
-    Document, MAX_UPLOAD_BYTES, Paint, PieceCanvas, PieceKind, create_document, load_settings,
+    Document, MAX_UPLOAD_BYTES, PieceCanvas, PieceKind, create_document, load_settings,
     parse_document_value,
 };
 use kino_store::{
-    Access, AccessRole, ApplyOperationsInput, ApprovalAnswer, ApprovedRunReply, CommentActor,
-    CommentPatch, MediaRecord, NewCommentInput, SavePieceInput, UpdateProjectOptions,
-    comment_inbox_line, comment_key_hash, ensure_private_dir, is_valid_media_id,
-    percent_encode_component, public_comments,
+    Access, AccessRole, ApplyOperationsInput, ApprovalAnswer, CommentActor, CommentPatch,
+    MediaRecord, NewCommentInput, SavePieceInput, UpdateProjectOptions, comment_inbox_line,
+    comment_key_hash, is_valid_media_id, percent_decode_component, percent_encode_component,
+    public_comments,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -642,7 +644,7 @@ async fn permanent_delete_project_handler(
             "Confirmation does not match the project name.",
         ));
     }
-    let deleted_id = state.service.store().delete_project_forever(&id).await?;
+    let (deleted_id, _) = state.service.delete_project_forever(&id).await?;
     state.ws.project_unavailable(&id, "deleted").await;
     state.sse.publish(
         json!({ "type": "lifecycle", "projectId": id, "state": "deleted" }),
@@ -1088,29 +1090,6 @@ async fn allowed_media_ids(
     Ok(state.service.media().allowed_media(access, doc)?)
 }
 
-fn extension_for_mime(mime: &str) -> Option<&'static str> {
-    match mime {
-        "image/png" => Some("png"),
-        "image/jpeg" => Some("jpg"),
-        "image/webp" => Some("webp"),
-        "image/gif" => Some("gif"),
-        "image/svg+xml" => Some("svg"),
-        "video/mp4" => Some("mp4"),
-        "video/webm" => Some("webm"),
-        "video/quicktime" => Some("mov"),
-        "audio/mpeg" => Some("mp3"),
-        "audio/mp4" | "audio/x-m4a" => Some("m4a"),
-        "audio/wav" | "audio/x-wav" => Some("wav"),
-        "audio/ogg" => Some("ogg"),
-        "audio/flac" => Some("flac"),
-        "font/ttf" => Some("ttf"),
-        "font/otf" => Some("otf"),
-        "font/woff" => Some("woff"),
-        "font/woff2" => Some("woff2"),
-        _ => None,
-    }
-}
-
 #[derive(Debug, Default, Deserialize)]
 struct MediaUploadQuery {
     share: Option<String>,
@@ -1164,41 +1143,42 @@ async fn upload_media_handler(
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    let ext = extension_for_mime(&raw_ct).ok_or_else(|| {
-        ApiError::bad_request(
-            "This media type is not supported. Use an image, video, audio, or font file.",
-        )
-    })?;
-
-    let id = format!("{}.{ext}", Uuid::new_v4());
-    let file_path = state.service.media().media_path(&id);
-    if let Some(parent) = file_path.parent() {
-        ensure_private_dir(parent).map_err(|e| ApiError::internal(e.to_string()))?;
-    }
-    fs::write(&file_path, &body).map_err(|e| ApiError::internal(e.to_string()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&file_path, fs::Permissions::from_mode(0o600));
-    }
-
+    // The name as sent, percent-decoded (kept literal when it does not decode).
     let file_name = headers
         .get("x-file-name")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.chars().take(200).collect::<String>())
-        .unwrap_or_else(|| id.clone());
-
-    let record = MediaRecord {
-        id: id.clone(),
-        src: Some(format!("/api/media/{id}")),
-        name: Some(file_name),
-        mime: Some(raw_ct),
-        size: Some(body.len() as u64),
-        project_id,
-        used_in_projects: None,
-        extra: BTreeMap::new(),
+        .filter(|name| !name.is_empty())
+        .map(|name| percent_decode_component(name).unwrap_or_else(|| name.to_string()));
+    // A browser sends a .glb, .riv or .cube with no type: its name's ending tells.
+    let mime = match raw_ct.as_str() {
+        "" | "application/octet-stream" => file_name
+            .as_deref()
+            .and_then(mime_for_file_name)
+            .unwrap_or(&raw_ct),
+        _ => &raw_ct,
     };
-    state.service.media().write_record(&id, &record).await?;
+    let ext = extension_for_mime(mime).ok_or_else(|| {
+        ApiError::bad_request(
+            "This media type is not supported. Use an image, video, audio file, font, .cube LUT, .glb model or .riv file.",
+        )
+    })?;
+
+    // The bytes wait in the private media folder until the import has read and copied them.
+    let library = state.service.media();
+    let arrived = tempfile::Builder::new()
+        .prefix(".upload-")
+        .suffix(&format!(".{ext}"))
+        .tempfile_in(library.media_root())
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    fs::write(arrived.path(), &body).map_err(|e| ApiError::internal(e.to_string()))?;
+    // A refused file (a .glb with Draco, a .riv of another format) answers the check's own words.
+    let record = import_media_file(library, arrived.path(), file_name.as_deref(), project_id)
+        .await
+        .map_err(|error| match error {
+            kino_agent::AgentError::InvalidInput(said) => ApiError::bad_request(said),
+            other => ApiError::from(other),
+        })?
+        .record;
     Ok((StatusCode::CREATED, Json(record)).into_response())
 }
 
@@ -1563,7 +1543,13 @@ async fn share_frame_handler(
         .filter(|e| e.trashed_at.is_none())
         .ok_or_else(|| ApiError::forbidden("This shared file is unavailable."))?;
 
-    render_frame_response(entry.document, q, false).await
+    render_frame_response(
+        StageMedia::new(state.service.media()),
+        entry.document,
+        q,
+        false,
+    )
+    .await
 }
 
 async fn list_share_comments_handler(
@@ -1826,41 +1812,7 @@ async fn answer_approval_inner(
                 via: payload.via,
                 words: payload.words,
             },
-            move |entry| async move {
-                match ToolVerb::from_str(&entry.verb) {
-                    Ok(verb) => {
-                        let mut caller = CallerContext::for_channel("dashboard");
-                        caller.project_id = entry.project_id.clone();
-                        match service
-                            .call(verb, entry.input.unwrap_or_else(|| json!({})), caller)
-                            .await
-                        {
-                            Ok(reply) => ApprovedRunReply {
-                                text: reply.text,
-                                is_error: !reply.ok,
-                                job: reply
-                                    .data
-                                    .get("job")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_string),
-                                share_link: None,
-                            },
-                            Err(err) => ApprovedRunReply {
-                                text: err.to_string(),
-                                is_error: true,
-                                job: None,
-                                share_link: None,
-                            },
-                        }
-                    }
-                    Err(err) => ApprovedRunReply {
-                        text: err.to_string(),
-                        is_error: true,
-                        job: None,
-                        share_link: None,
-                    },
-                }
-            },
+            move |entry| async move { kino_agent::approvals::run_approved(&service, entry).await },
         )
         .await?;
 
@@ -2179,10 +2131,17 @@ async fn dashboard_frame_handler(
         .get_project_readonly(&project_id)
         .await?
         .ok_or_else(|| ApiError::not_found("This project could not be found."))?;
-    render_frame_response(entry.document, q, method == Method::HEAD).await
+    render_frame_response(
+        StageMedia::new(state.service.media()),
+        entry.document,
+        q,
+        method == Method::HEAD,
+    )
+    .await
 }
 
 async fn render_frame_response(
+    media: StageMedia,
     doc: Arc<Document>,
     q: FrameQuery,
     is_head: bool,
@@ -2211,10 +2170,9 @@ async fn render_frame_response(
         9.0 / 16.0
     };
     let target_h = ((target_w as f64) * aspect).round().clamp(36.0, 1080.0) as u32;
-    let bg_rgba = scene_background_rgba(&scene.background);
 
     let png_bytes = tokio::task::spawn_blocking(move || {
-        render_png_with_gpu_or_fallback(&doc, &scene_id, time, target_w, target_h, bg_rgba)
+        render_frame_png(&media, &doc, &scene_id, time, target_w, target_h)
     })
     .await
     .map_err(|e| ApiError::internal(format!("Frame render task failed: {e}")))??;
@@ -2242,40 +2200,13 @@ async fn render_frame_response(
     Ok(resp)
 }
 
-fn scene_background_rgba(bg: &Paint) -> [u8; 4] {
-    if let Paint::Solid(hex) = bg
-        && let Some(rgb) = parse_hex_color(hex)
-    {
-        return rgb;
-    }
-    [0x10, 0x10, 0x12, 0xff]
-}
-
-fn parse_hex_color(raw: &str) -> Option<[u8; 4]> {
-    let s = raw.trim().strip_prefix('#')?;
-    if s.len() == 6 {
-        let r = u8::from_str_radix(&s[0..2], 16).ok()?;
-        let g = u8::from_str_radix(&s[2..4], 16).ok()?;
-        let b = u8::from_str_radix(&s[4..6], 16).ok()?;
-        Some([r, g, b, 255])
-    } else if s.len() == 8 {
-        let r = u8::from_str_radix(&s[0..2], 16).ok()?;
-        let g = u8::from_str_radix(&s[2..4], 16).ok()?;
-        let b = u8::from_str_radix(&s[4..6], 16).ok()?;
-        let a = u8::from_str_radix(&s[6..8], 16).ok()?;
-        Some([r, g, b, a])
-    } else {
-        None
-    }
-}
-
-fn render_png_with_gpu_or_fallback(
+fn render_frame_png(
+    media: &StageMedia,
     doc: &Document,
     scene_id: &str,
     time: f64,
     width: u32,
     height: u32,
-    fallback_bg: [u8; 4],
 ) -> Result<Vec<u8>, ApiError> {
     let opts = RenderFrameOptions {
         width: Some(width),
@@ -2283,18 +2214,10 @@ fn render_png_with_gpu_or_fallback(
         fps: doc.fps.map(|f| f.as_f64()).unwrap_or(30.0),
         ..RenderFrameOptions::default()
     };
-    let rgba = match GpuCompositor::new()
-        .and_then(|mut comp| comp.render_frame_rgba(doc, scene_id, time, &opts, None))
-    {
-        Ok(pixels) if pixels.len() == (width as usize) * (height as usize) * 4 => pixels,
-        _ => {
-            let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
-            for chunk in pixels.as_chunks_mut::<4>().0 {
-                chunk.copy_from_slice(&fallback_bg);
-            }
-            pixels
-        }
-    };
+    let rgba = media
+        .compositor(doc)
+        .and_then(|mut comp| comp.render_frame_rgba(doc, scene_id, time, &opts, Some(media)))
+        .map_err(|e| ApiError::internal(format!("This frame could not be drawn: {e}")))?;
 
     let mut out = Vec::new();
     {

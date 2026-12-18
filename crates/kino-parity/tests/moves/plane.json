@@ -1,0 +1,18 @@
+[
+  ["ui-plane", {"layer": "shot-b", "flat": 2.6}, {"at": 0}],
+  ["ui-plane", {"layer": "shot-b"}, {"at": 0.5, "dur": 3}],
+  ["ui-plane", {"layer": "shot-b", "angle": "soft", "void": "#0b0"}, {"at": 0, "facts": {"sizes": {"/api/media/shot-b": {"width": 1280, "height": 720}}}}],
+  ["ui-plane", {"layer": "shot-b", "flat": 3}, {"at": 0.5, "dur": 4, "facts": {"sizes": {"/api/media/shot-b": {"width": 960, "height": 540}}}}],
+  ["ui-plane", {"layer": "app-card", "angle": "flat", "flat": 2}, {"at": 1, "dur": 3}],
+  ["ui-plane", {"layer": "split"}, {"at": 0.4, "facts": {"sizes": {"/api/media/piece-a": {"width": 800, "height": 600}, "/api/media/piece-b": {"width": 400, "height": 300}}}, "add": [
+    {"type": "group", "id": "split", "name": "split", "x": 0, "y": 0, "width": 1600, "height": 900},
+    {"type": "image", "id": "piece-a", "name": "piece-a", "parentId": "split", "src": "/api/media/piece-a", "x": 0, "y": 0, "width": 800, "height": 900},
+    {"type": "group", "id": "inner", "name": "inner", "parentId": "split", "x": 800, "y": 0, "width": 800, "height": 900, "scaleX": 1.2, "scaleY": 1.2},
+    {"type": "image", "id": "piece-b", "name": "piece-b", "parentId": "inner", "src": "/api/media/piece-b", "x": 0, "y": 0, "width": 800, "height": 900}]}],
+  ["ui-plane", {"layer": "leaver"}, {"at": 0.5, "dur": 2}],
+  ["ui-plane", {"layer": "pic", "flat": 1.5}, {"at": 0, "dur": 3, "add": [
+    {"type": "image", "id": "pic", "name": "pic", "src": "screen-a", "x": 100, "y": 100, "width": 1200, "height": 750}]}],
+  ["ui-plane", {"layer": "shot-b", "void": "black"}, {"at": 0, "refuses": true}],
+  ["ui-plane", {"layer": "shot-b", "flat": 0.2}, {"at": 0, "refuses": true}],
+  ["ui-plane", {"layer": "shot-b", "flat": 5.9}, {"at": 0, "refuses": true}]
+]

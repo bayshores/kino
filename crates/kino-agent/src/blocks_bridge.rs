@@ -1,35 +1,26 @@
-//! Bridge from high-level agent editing ops (`move`, `recipe`, `transition`, `apply_look`,
-//! `compose`, `compose_footage`, `deal_deck`, `place`, procedural draw ops) to `kino_blocks`
-//! and canonical `kino_ops` JSON operations.
-
-use std::collections::BTreeMap;
+//! Bridge from high-level agent editing ops (`compose_footage`, `deal_deck`, `place`,
+//! procedural draw ops) to `kino_blocks` and canonical `kino_ops` JSON operations. The ops that
+//! build scenes from recipes are in `scene_ops`.
 
 use kino_blocks::{
-    ALL_MOVE_NAMES, ALL_RECIPE_NAMES, CompositionInput, DealOptions, DoodleOptions, DrawPoint,
-    FootagePlanInput, HatchOptions, LOOK_NAMES, MoveContext, PenOptions, PenSample, RecipeContext,
-    SplatterOptions, TRANSITION_NAMES, apply_transition, backdrop_layers, compose, compose_footage,
-    deal_deck, deck_line, doodle_path, hatch_path, pen_path, place_move_ops, project_seed,
-    remove_move_ops, resolve_move_name, run_move, run_recipe, safe_area, slot_box, splatter_path,
-    style_for,
+    DealOptions, DoodleOptions, DrawPoint, FootagePlanInput, HatchOptions, PenOptions, PenSample,
+    SplatterOptions, compose_footage, deal_deck, deck_line, doodle_path, hatch_path, pen_path,
+    project_seed, safe_area, slot_box, splatter_path,
 };
 use kino_schema::{Document, Scene};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::refs::closest;
-
-/// All high-level block operation types handled by [`expand_block_op`].
+/// All high-level block operation types: [`expand_block_op`] expands them, except the layout
+/// ops (`align`, `distribute`, `stack`, `fit`), which `crate::layout_ops` applies directly.
 pub const BLOCK_OP_TYPES: &[&str] = &[
-    "move",
-    "place_move",
-    "remove_move",
-    "recipe",
-    "transition",
-    "apply_look",
-    "compose",
     "compose_footage",
     "deal_deck",
     "place",
+    "align",
+    "distribute",
+    "stack",
+    "fit",
     "doodle",
     "splatter",
     "hatch",
@@ -54,27 +45,6 @@ fn scene_or_first<'a>(doc: &'a Document, scene_id: &str) -> Option<&'a Scene> {
         .iter()
         .find(|s| s.id == scene_id)
         .or_else(|| doc.scenes.first())
-}
-
-fn params_from_op(op: &Map<String, Value>, skip: &[&str]) -> BTreeMap<String, Value> {
-    let mut out = BTreeMap::new();
-    if let Some(nested) = op.get("params").and_then(Value::as_object) {
-        for (k, v) in nested {
-            out.insert(k.clone(), v.clone());
-        }
-    }
-    if let Some(nested) = op.get("settings").and_then(Value::as_object) {
-        for (k, v) in nested {
-            out.insert(k.clone(), v.clone());
-        }
-    }
-    for (k, v) in op {
-        if skip.contains(&k.as_str()) {
-            continue;
-        }
-        out.entry(k.clone()).or_insert_with(|| v.clone());
-    }
-    out
 }
 
 fn resolve_seed(doc: &Document, op: &Map<String, Value>, fallback: u32) -> u32 {
@@ -113,12 +83,6 @@ pub fn expand_block_op(
     let seed = resolve_seed(doc, obj, seed_hint);
 
     match op_type {
-        "move" | "place_move" => expand_move(doc, scene, obj, seed, op_type == "place_move"),
-        "remove_move" => expand_remove_move(scene, obj),
-        "recipe" => expand_recipe(scene, obj, seed),
-        "transition" => expand_transition(scene, obj, seed),
-        "apply_look" => expand_apply_look(scene, obj, seed),
-        "compose" => expand_compose(scene, obj, seed),
         "compose_footage" => expand_compose_footage(scene, obj),
         "deal_deck" => expand_deal_deck(doc, obj, seed),
         "place" => expand_place(scene, obj),
@@ -128,337 +92,6 @@ pub fn expand_block_op(
         "pen" => expand_pen(scene, obj),
         other => Err(format!("Unsupported block operation \"{other}\".")),
     }
-}
-
-fn expand_move(
-    doc: &Document,
-    scene: &Scene,
-    obj: &Map<String, Value>,
-    seed: u32,
-    replace_existing: bool,
-) -> Result<BlockExpansion, String> {
-    let name = obj
-        .get("name")
-        .or_else(|| obj.get("move"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            "move requires \"name\" (for example: {\"op\":\"move\",\"name\":\"headline-write\",\"text\":\"Hello\"}).".to_string()
-        })?;
-
-    if resolve_move_name(name).is_none() {
-        let choices: Vec<String> = ALL_MOVE_NAMES.iter().map(|s| (*s).to_string()).collect();
-        let near = closest(name, &choices, 3);
-        let hint = if near.is_empty() {
-            String::new()
-        } else {
-            format!(" Did you mean {}?", near.join(", "))
-        };
-        return Err(format!("Unknown move \"{name}\".{hint}"));
-    }
-
-    let look = obj.get("look").and_then(Value::as_str);
-    let mut ctx = MoveContext::default_for(&scene.id, scene.width, scene.height, look, seed)
-        .map_err(|e| e.to_string())?;
-    ctx.scene_duration = scene.duration;
-    ctx.fps = doc.fps.map(|f| f.as_f64()).unwrap_or(30.0);
-    ctx.start = obj
-        .get("start")
-        .or_else(|| obj.get("at"))
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    ctx.duration = obj.get("duration").and_then(Value::as_f64);
-    ctx.slot = obj.get("slot").and_then(Value::as_str).map(String::from);
-    ctx.move_id = obj
-        .get("id")
-        .or_else(|| obj.get("moveId"))
-        .and_then(Value::as_str)
-        .map(String::from);
-    ctx.rhythm = doc.rhythm.clone();
-    ctx.cues = doc.cues.clone().unwrap_or_default();
-
-    let params = params_from_op(
-        obj,
-        &[
-            "type", "op", "sceneId", "scene", "name", "move", "look", "start", "at", "duration",
-            "slot", "seed", "id", "moveId", "params", "settings",
-        ],
-    );
-
-    if replace_existing || ctx.move_id.is_some() {
-        let (result, ops) =
-            place_move_ops(scene, name, &params, &ctx).map_err(|e| e.to_string())?;
-        Ok(BlockExpansion {
-            operations: ops,
-            notes: vec![format!(
-                "move {} ({}) placed {} layers",
-                result.name,
-                result.id,
-                result.layers.len()
-            )],
-            metadata: Some(json!({
-                "moveId": result.id,
-                "move": result.name,
-                "start": result.start,
-                "end": result.end,
-            })),
-        })
-    } else {
-        let result = run_move(name, &params, &ctx).map_err(|e| e.to_string())?;
-        let mut ops = result.operations.clone();
-        let mut next_moves = scene.moves.clone().unwrap_or_default();
-        next_moves.push(result.record.clone());
-        ops.push(json!({
-            "type": "update_scene",
-            "sceneId": scene.id,
-            "properties": { "moves": next_moves }
-        }));
-        Ok(BlockExpansion {
-            operations: ops,
-            notes: vec![format!(
-                "move {} ({}) added {} layers",
-                result.name,
-                result.id,
-                result.layers.len()
-            )],
-            metadata: Some(json!({
-                "moveId": result.id,
-                "move": result.name,
-                "start": result.start,
-                "end": result.end,
-            })),
-        })
-    }
-}
-
-fn expand_remove_move(scene: &Scene, obj: &Map<String, Value>) -> Result<BlockExpansion, String> {
-    let move_id = obj
-        .get("id")
-        .or_else(|| obj.get("moveId"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| "remove_move requires \"id\" or \"moveId\".".to_string())?;
-    let ops = remove_move_ops(scene, move_id);
-    if ops.is_empty() {
-        return Err(format!(
-            "No layers or move record found for move \"{move_id}\" in scene \"{}\".",
-            scene.id
-        ));
-    }
-    Ok(BlockExpansion {
-        operations: ops,
-        notes: vec![format!("removed move {move_id}")],
-        metadata: Some(json!({ "removedMoveId": move_id })),
-    })
-}
-
-fn expand_recipe(
-    scene: &Scene,
-    obj: &Map<String, Value>,
-    seed: u32,
-) -> Result<BlockExpansion, String> {
-    let name = obj
-        .get("name")
-        .or_else(|| obj.get("recipe"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            "recipe requires \"name\" (for example: {\"op\":\"recipe\",\"name\":\"headline-reveal\",\"title\":\"Hello\"}).".to_string()
-        })?;
-    let look = obj.get("look").and_then(Value::as_str);
-    let mut ctx = RecipeContext::default_for(&scene.id, scene.width, scene.height, look, seed)
-        .map_err(|e| e.to_string())?;
-    ctx.start = obj
-        .get("start")
-        .or_else(|| obj.get("at"))
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    ctx.duration = obj.get("duration").and_then(Value::as_f64);
-    ctx.slot = obj.get("slot").and_then(Value::as_str).map(String::from);
-    if let Some(prefix) = obj.get("prefix").and_then(Value::as_str) {
-        ctx.prefix = prefix.to_string();
-    }
-
-    let params = params_from_op(
-        obj,
-        &[
-            "type", "op", "sceneId", "scene", "name", "recipe", "look", "start", "at", "duration",
-            "slot", "seed", "prefix", "params", "settings",
-        ],
-    );
-
-    let res = run_recipe(name, &params, &ctx).map_err(|e| {
-        let choices: Vec<String> = ALL_RECIPE_NAMES.iter().map(|s| (*s).to_string()).collect();
-        let near = closest(name, &choices, 3);
-        let hint = if near.is_empty() {
-            String::new()
-        } else {
-            format!(" Did you mean {}?", near.join(", "))
-        };
-        format!("{e}{hint}")
-    })?;
-
-    Ok(BlockExpansion {
-        operations: res.operations,
-        notes: vec![format!(
-            "recipe {} added {} layers ({:.2}s to {:.2}s)",
-            res.name,
-            res.layers.len(),
-            res.start,
-            res.end
-        )],
-        metadata: Some(json!({
-            "recipe": res.name,
-            "start": res.start,
-            "end": res.end,
-        })),
-    })
-}
-
-fn expand_transition(
-    scene: &Scene,
-    obj: &Map<String, Value>,
-    seed: u32,
-) -> Result<BlockExpansion, String> {
-    let name = obj
-        .get("name")
-        .or_else(|| obj.get("transition"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            format!(
-                "transition requires \"name\" (one of {}).",
-                TRANSITION_NAMES.join(", ")
-            )
-        })?;
-    let look = obj.get("look").and_then(Value::as_str);
-    let mut ctx = RecipeContext::default_for(&scene.id, scene.width, scene.height, look, seed)
-        .map_err(|e| e.to_string())?;
-    ctx.start = obj
-        .get("at")
-        .or_else(|| obj.get("start"))
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    ctx.duration = obj.get("duration").and_then(Value::as_f64);
-    let params = params_from_op(
-        obj,
-        &[
-            "type",
-            "op",
-            "sceneId",
-            "scene",
-            "name",
-            "transition",
-            "look",
-            "start",
-            "at",
-            "duration",
-            "seed",
-            "params",
-            "settings",
-        ],
-    );
-    let res = apply_transition(name, &params, &ctx).map_err(|e| e.to_string())?;
-    Ok(BlockExpansion {
-        operations: res.operations,
-        notes: vec![format!("transition {} at {:.2}s", res.name, res.start)],
-        metadata: Some(json!({ "transition": res.name, "at": res.start })),
-    })
-}
-
-fn expand_apply_look(
-    scene: &Scene,
-    obj: &Map<String, Value>,
-    seed: u32,
-) -> Result<BlockExpansion, String> {
-    let name = obj
-        .get("look")
-        .or_else(|| obj.get("name"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            format!(
-                "apply_look requires \"look\" (one of {}).",
-                LOOK_NAMES.join(", ")
-            )
-        })?;
-    let style = style_for(Some(name), None, scene.width, scene.height, seed).map_err(|e| {
-        let choices: Vec<String> = LOOK_NAMES.iter().map(|s| (*s).to_string()).collect();
-        let near = closest(name, &choices, 3);
-        let hint = if near.is_empty() {
-            String::new()
-        } else {
-            format!(" Did you mean {}?", near.join(", "))
-        };
-        format!("{e}{hint}")
-    })?;
-
-    let mut ops = vec![json!({
-        "type": "update_scene",
-        "sceneId": scene.id,
-        "properties": {
-            "background": style.palette.bg,
-            "backgroundEnabled": true,
-        }
-    })];
-
-    let include_backdrop = obj
-        .get("backdrop")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if include_backdrop {
-        let prefix = format!("look-{}-{seed}", style.look);
-        for layer in backdrop_layers(&style, scene.width, scene.height, &prefix) {
-            let layer_type = layer
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("rectangle")
-                .to_string();
-            ops.push(json!({
-                "type": "add_layer",
-                "sceneId": scene.id,
-                "layerType": layer_type,
-                "properties": layer,
-            }));
-        }
-    }
-
-    Ok(BlockExpansion {
-        operations: ops,
-        notes: vec![format!("applied look \"{}\"", style.look)],
-        metadata: Some(json!({
-            "look": style.look,
-            "bg": style.palette.bg,
-            "accent": style.palette.accent,
-        })),
-    })
-}
-
-fn expand_compose(
-    scene: &Scene,
-    obj: &Map<String, Value>,
-    seed: u32,
-) -> Result<BlockExpansion, String> {
-    let mut input: CompositionInput =
-        serde_json::from_value(Value::Object(obj.clone())).map_err(|e| {
-            format!("compose input is invalid: {e}. Pass videoFormat or beats: [{{recipe, ...}}].")
-        })?;
-    if input.scene_id.is_none() {
-        input.scene_id = Some(scene.id.clone());
-    }
-    if input.seed.is_none() {
-        input.seed = Some(seed);
-    }
-    let res = compose(&input).map_err(|e| e.to_string())?;
-    Ok(BlockExpansion {
-        operations: res.operations,
-        notes: vec![format!(
-            "composed {} beats ({:.2}s, {} layers)",
-            res.beats.len(),
-            res.duration,
-            res.layers.len()
-        )],
-        metadata: Some(json!({
-            "sceneId": res.scene_id,
-            "duration": res.duration,
-            "beats": res.beats.len(),
-        })),
-    })
 }
 
 fn expand_compose_footage(

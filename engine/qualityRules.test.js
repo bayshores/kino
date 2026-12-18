@@ -1017,6 +1017,9 @@ test("lopsided: what is almost centered, level or evenly spaced is exactly so", 
   assert.deepEqual([solo.fix.dx, solo.fix.auto], [-18, true]);
   await silent("lopsided", scene({ layers: [tile("solo", 720)] }));
   await silent("lopsided", scene({ layers: [tile("solo", 200)] }));
+  // Centered at rest, then a slow drift to 18 px right: meant.
+  const drift = { kind: "custom", id: "drift", name: "Drift", start: 0.6, duration: 1.2, easing: "linear", from: { x: 720 }, to: { x: 738 } };
+  await silent("lopsided", scene({ layers: [{ ...tile("solo", 720), animations: [drift] }] }));
   // Bad: a pair with one 12 px lower and the row 20 px left of center. Good: level and centered.
   const pair = await fires("lopsided", scene({ layers: [tile("left", 420), tile("right", 980, 312)] }));
   assert.deepEqual(pair.map((finding) => [finding.itemId, finding.fix.kind, finding.fix.dy ?? finding.fix.changes.map((change) => [change.itemId, change.dx])]),

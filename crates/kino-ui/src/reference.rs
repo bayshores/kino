@@ -77,8 +77,10 @@ pub fn render_reference(
             .into_any_element();
     };
 
-    let status_phrase = if reference.waveform_peaks.is_empty() {
-        "Agent is checking..."
+    let status_phrase = if reference.waveform_peaks.is_empty() && reference.measured {
+        "No sound in"
+    } else if reference.waveform_peaks.is_empty() {
+        "Measuring..."
     } else {
         "Agent is listening to..."
     };

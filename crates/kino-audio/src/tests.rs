@@ -13,8 +13,8 @@ use crate::analyze::{
     extract_waveform_peaks_default, plan_loudness_gain,
 };
 use crate::decode::{
-    ClipCacheKey, DecodedClipCache, StereoAudio, decode_bytes, probe_audio_source,
-    resample_planar_stereo,
+    ClipCacheKey, DecodedClipCache, StereoAudio, decode_bytes, decode_media_sound,
+    probe_audio_source, resample_planar_stereo,
 };
 use crate::dsp::{
     AudioMixer, BusCompressor, BusCompressorConfig, LevelLine, MixerConfig, MixerTrack,
@@ -791,8 +791,19 @@ fn scene_mixer_evaluates_animated_volume_media_timing_and_scrub_reset() {
     scene.layers.push(audio_layer);
 
     let cache = DecodedClipCache::default_budget();
-    let mut mixer =
-        AudioMixer::from_scene(&scene, &dir, &cache, MixerConfig::default()).expect("from_scene");
+    let mut gone = create_layer(LayerType::Audio);
+    (gone.name, gone.src) = ("Horn".to_string(), "/media/gone.wav".to_string());
+    scene.layers.push(gone);
+    let find = |src: &str| {
+        let path = dir.join(src.trim_start_matches("/media/"));
+        path.is_file().then_some(path)
+    };
+    let mix = AudioMixer::from_scene(&scene, find, &cache, MixerConfig::default());
+    assert_eq!(
+        mix.problems,
+        ["the sound of \"Horn\" is missing: its file is gone"]
+    );
+    let mut mixer = mix.mixer;
     assert_eq!(mixer.tracks().len(), 1);
 
     let full = mixer.render_all(1.0);
@@ -857,4 +868,28 @@ fn realtime_256_frame_pull_blocks_respect_limiter_ceiling() {
         tp <= -1.0,
         "realtime pulled blocks exceeded -1.0 dBTP: {tp:.3}"
     );
+}
+
+#[test]
+fn a_file_the_built_in_decoder_cannot_read_is_heard_through_ffmpeg() {
+    let dir = std::env::temp_dir().join(format!("kino-opus-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let make = |name: &str, args: &[&str]| {
+        let path = dir.join(name);
+        let made = std::process::Command::new(kino_schema::tools::media_tool("ffmpeg"))
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .args(args)
+            .arg(&path)
+            .status()
+            .expect("FFmpeg is installed");
+        assert!(made.success());
+        path
+    };
+    let opus = make("tone.ogg", &["sine=440:duration=0.5", "-c:a", "libopus"]);
+    let sound = decode_media_sound(&opus, 48_000).unwrap().unwrap();
+    assert!(sound.left.len() > 20_000 && sound.left.iter().any(|s| s.abs() > 0.05));
+
+    let silent = make("mute.mp4", &["color=red:s=64x64:d=0.2"]);
+    assert!(decode_media_sound(&silent, 48_000).unwrap().is_none());
+    std::fs::remove_dir_all(dir).unwrap();
 }

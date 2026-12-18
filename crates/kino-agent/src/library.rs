@@ -4,10 +4,12 @@
 //! `luts`, `techniques`, `rules`, and `inspire` (plus `footage` search delegation).
 
 use kino_anim::{EASINGS, EFFECT_GROUPS, PRESETS, effect_presets, effects, preset_definitions};
+use kino_blocks::scene::recipes::{RECIPES, describe, recipe_names, recipe_of};
+use kino_blocks::scene::transitions::{TRANSITIONS, transition_names};
+use kino_blocks::scene::video_formats::{VIDEO_FORMATS, video_formats_text};
 use kino_blocks::{
-    DOODLE_KINDS, FORMATS, LOOK_NAMES, NAMED_SLOTS, TECHNIQUES as DECK_TECHNIQUES,
-    TRANSITION_NAMES, VIDEO_ASPECTS, VIDEO_FORMATS, VIDEO_RESOLUTIONS, list_moves, list_recipes,
-    look_of, move_info, recipe_info,
+    DOODLE_KINDS, FORMATS, LOOK_NAMES, NAMED_SLOTS, TECHNIQUES as DECK_TECHNIQUES, VIDEO_ASPECTS,
+    VIDEO_RESOLUTIONS, look_of,
 };
 use kino_ml::{AssetCatalogs, MUSIC_LANES};
 use kino_ops::ENGINE_OPERATION_TYPES;
@@ -18,11 +20,21 @@ use serde_json::{Value, json};
 use crate::AgentService;
 use crate::blocks_bridge::BLOCK_OP_TYPES;
 use crate::inspire::{handle_footage_search, handle_inspire};
+use crate::scene_ops::{SCENE_OP_TYPES, moves_library_text, scene_op_help};
 use crate::types::{AgentError, CallerContext, ToolResponse};
+use kino_blocks::scene::moves::fields::SHEETS;
+use kino_blocks::scene::moves::sheet_named;
 
 /// All 20 canonical `library` topics.
-pub const LIBRARY_TOPICS: [&str; 20] = [
+pub const LIBRARY_TOPICS: [&str; 27] = [
     "summary",
+    "guide",
+    "search",
+    "op",
+    "blocks",
+    "easings",
+    "text_effects",
+    "footage",
     "looks",
     "moves",
     "recipes",
@@ -105,13 +117,20 @@ pub fn describe_media_kind(name_or_mime: &str) -> &'static str {
     }
 }
 
+/// kino's six bundled catalogs: the checkout's `assets/` (and `backend/`) when kino runs from one,
+/// else the folder `kino_platform::discover_asset` finds them in (the app bundle's `Resources/`,
+/// where scripts/package-macos-app.sh copies every one).
 fn load_catalogs(svc: &AgentService) -> Option<AssetCatalogs> {
-    if let Some(root) = svc.config().repo_root.as_deref()
+    let root = svc.config().repo_root.as_deref();
+    if let Some(root) = root
         && let Ok(cat) = AssetCatalogs::load_from_repo_root(root)
     {
         return Some(cat);
     }
-    None
+    let folder = kino_platform::discover_asset("sound-library.json", root)?
+        .parent()?
+        .to_path_buf();
+    AssetCatalogs::load_from_dirs(&folder, None).ok()
 }
 
 fn normalize_topic(raw: &str) -> String {
@@ -195,19 +214,54 @@ pub async fn handle_library(
         "transitions" => topic_transitions(search),
         "effects" => topic_effects(name, search),
         "presets" => topic_presets(name, search),
+        "fonts" if input.get("like").is_some_and(|like| !like.is_null()) => {
+            crate::font_like::fonts_like(svc, input, caller).await
+        }
+        // One character: the fonts that really draw it (fontsLibraryText).
+        "fonts" if kino_text::grapheme_spans(search).len() == 1 => {
+            Ok(crate::font_help::one_character_fonts(svc, search).await)
+        }
         "fonts" => topic_fonts(svc, search),
-        "media" => topic_media(svc, search),
+        "media" => crate::library_media::topic_media(svc, input, search).await,
         "pieces" => topic_pieces(svc, search),
         "templates" => topic_templates(svc, caller, search).await,
-        "formats" => topic_formats(search),
+        "formats" => topic_formats(name, search),
         "stage_themes" => topic_stage_themes(name, search),
         "music" => topic_music(svc, search),
+        // name:"openverse" searches Openverse instead (sound_search.rs), only with the Settings switch on.
+        "sfx" if name == Some("openverse") => {
+            let max_seconds = input
+                .get("max_seconds")
+                .or_else(|| input.get("maxSeconds"))
+                .and_then(Value::as_f64)
+                .or_else(|| {
+                    (input.get("full").and_then(Value::as_bool) == Some(true))
+                        .then_some(crate::sound_search::MAX_SECONDS)
+                });
+            let words = if search.is_empty() {
+                "openverse"
+            } else {
+                search
+            };
+            let found = crate::sound_search::search(svc, words, max_seconds).await?;
+            let mut data = crate::sound_search::sounds_data(&found);
+            data["topic"] = json!("sfx");
+            Ok(ToolResponse::ok(
+                data,
+                crate::sound_search::sounds_text(&found),
+            ))
+        }
         "sfx" => topic_sfx(svc, search),
         "stickers" => topic_stickers(svc, search),
         "luts" => topic_luts(search),
         "techniques" => topic_techniques(name, search),
         "rules" => topic_rules(input, name, search),
-        "inspire" => handle_inspire(svc, input, search).await,
+        "inspire" => handle_inspire(svc, caller, input, search).await,
+        "footage" if crate::footage_finder::handles(input) => {
+            let mut answer = crate::footage_finder::handle(svc, input, caller).await?;
+            crate::ref_said::add_to_scan(svc, input, caller, &mut answer).await;
+            Ok(answer)
+        }
         "footage" => handle_footage_search(svc, input, search).await,
         other => {
             let hint = closest_topic(other)
@@ -241,9 +295,9 @@ fn topic_summary(svc: &AgentService) -> Result<ToolResponse, AgentError> {
 
     let counts = json!({
         "looks": LOOK_NAMES.len(),
-        "moves": list_moves().len(),
-        "recipes": list_recipes().len(),
-        "transitions": TRANSITION_NAMES.len(),
+        "moves": SHEETS.len(),
+        "recipes": RECIPES.len(),
+        "transitions": TRANSITIONS.len(),
         "effects": effects().len(),
         "presets": PRESETS.len(),
         "fonts": fonts_count,
@@ -263,9 +317,9 @@ fn topic_summary(svc: &AgentService) -> Result<ToolResponse, AgentError> {
         "Library topics ({}): looks ({}), moves ({}), recipes ({}), transitions ({}), effects ({}), presets ({}), stage_themes ({}), techniques ({}), rules ({}), media ({}), pieces ({}).",
         LIBRARY_TOPICS.len(),
         LOOK_NAMES.len(),
-        list_moves().len(),
-        list_recipes().len(),
-        TRANSITION_NAMES.len(),
+        SHEETS.len(),
+        RECIPES.len(),
+        TRANSITIONS.len(),
         effects().len(),
         PRESETS.len(),
         themes_count,
@@ -314,47 +368,30 @@ fn topic_moves(
     name: Option<&str>,
     search: &str,
 ) -> Result<ToolResponse, AgentError> {
-    if let Some(wanted) = name {
-        if let Some(info) = move_info(wanted) {
-            return Ok(ToolResponse::ok(
-                json!({
-                    "topic": "moves",
-                    "move": {
-                        "name": info.name,
-                        "category": info.category,
-                        "description": info.description,
-                        "tags": info.tags,
-                        "defaultLength": info.default_length,
-                    }
-                }),
-                format!(
-                    "Move {} [{}]: {}",
-                    info.name, info.category, info.description
-                ),
-            ));
-        }
-        return Err(AgentError::NotFound(format!("Unknown move \"{wanted}\".")));
+    if name.is_some() || search.trim().is_empty() {
+        let text = moves_library_text(name).map_err(|(message, near)| {
+            AgentError::NotFound(match near.as_slice() {
+                [] => message,
+                near => format!("{message} Did you mean {}?", near.join(", ")),
+            })
+        })?;
+        let data = match name.and_then(sheet_named) {
+            Some(sheet) => json!({ "topic": "moves", "move": sheet.name }),
+            None => json!({ "topic": "moves", "count": SHEETS.len() }),
+        };
+        return Ok(ToolResponse::ok(data, text));
     }
 
     let q = search.to_ascii_lowercase();
-    let builtin: Vec<Value> = list_moves()
+    let builtin: Vec<Value> = SHEETS
         .iter()
         .filter(|m| {
-            q.is_empty()
-                || m.name.to_ascii_lowercase().contains(&q)
-                || m.category.to_ascii_lowercase().contains(&q)
-                || m.description.to_ascii_lowercase().contains(&q)
+            m.name.to_ascii_lowercase().contains(&q)
+                || m.about.to_ascii_lowercase().contains(&q)
+                || m.fits.to_ascii_lowercase().contains(&q)
                 || m.tags.iter().any(|t| t.to_ascii_lowercase().contains(&q))
         })
-        .map(|m| {
-            json!({
-                "name": m.name,
-                "category": m.category,
-                "description": m.description,
-                "tags": m.tags,
-                "defaultLength": m.default_length,
-            })
-        })
+        .map(|m| json!({ "name": m.name, "tags": m.tags, "about": m.about, "fits": m.fits }))
         .collect();
 
     let bank_hits: Vec<Value> = if !q.is_empty() {
@@ -404,82 +441,77 @@ fn topic_moves(
 }
 
 fn topic_recipes(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
-    if let Some(wanted) = name {
-        if let Some(info) = recipe_info(wanted) {
-            return Ok(ToolResponse::ok(
-                json!({
-                    "topic": "recipes",
-                    "recipe": {
-                        "name": info.name,
-                        "category": info.category,
-                        "kind": info.kind,
-                        "description": info.description,
-                        "defaultSlot": info.default_slot,
-                        "defaultDuration": info.default_duration,
-                    }
-                }),
-                format!(
-                    "Recipe {} [{}]: {} (slot {}, {}s)",
-                    info.name,
-                    info.category,
-                    info.description,
-                    info.default_slot,
-                    info.default_duration
-                ),
+    if let Some(wanted) = name.filter(|name| !transition_names().contains(name)) {
+        let recipe = recipe_of(wanted).map_err(|e| AgentError::NotFound(e.to_string()))?;
+        let about = describe(recipe);
+        let mut lines = vec![format!(
+            "recipe {} ({}): {}",
+            recipe.name, recipe.group, recipe.about
+        )];
+        let copy = about.get("copy").and_then(Value::as_object);
+        for (key, says) in copy.into_iter().flatten() {
+            lines.push(format!("  {key}: {}", says.as_str().unwrap_or_default()));
+        }
+        if let Some(media) = about.get("media").and_then(Value::as_str) {
+            lines.push(format!(
+                "  media: {media}; an imported picture or video by name"
             ));
         }
-        return Err(AgentError::NotFound(format!(
-            "Unknown recipe \"{wanted}\"."
-        )));
+        return Ok(ToolResponse::ok(
+            json!({ "topic": "recipes", "recipe": about }),
+            lines.join("\n"),
+        ));
     }
-
     let q = search.to_ascii_lowercase();
-    let items: Vec<Value> = list_recipes()
+    let found = |words: &[&str]| {
+        q.is_empty()
+            || words
+                .iter()
+                .any(|word| word.to_ascii_lowercase().contains(&q))
+    };
+    let items: Vec<Value> = RECIPES
         .iter()
-        .filter(|r| {
-            q.is_empty()
-                || r.name.to_ascii_lowercase().contains(&q)
-                || r.category.to_ascii_lowercase().contains(&q)
-                || r.description.to_ascii_lowercase().contains(&q)
-        })
-        .map(|r| {
-            json!({
-                "name": r.name,
-                "category": r.category,
-                "kind": r.kind,
-                "description": r.description,
-                "defaultSlot": r.default_slot,
-                "defaultDuration": r.default_duration,
-            })
+        .filter(|recipe| found(&[recipe.name, recipe.group, recipe.about]))
+        .map(|recipe| Value::Object(describe(recipe)))
+        .collect();
+    let lines: Vec<String> = items
+        .iter()
+        .map(|item| {
+            let copy = item["copy"].as_object().into_iter().flatten();
+            let copy: Vec<&str> = copy.map(|(key, _)| key.as_str()).collect();
+            let word = |key: &str| item[key].as_str().unwrap_or_default().to_string();
+            format!(
+                "{} {{{}}}: {}",
+                word("name"),
+                copy.join(", "),
+                word("about")
+            )
         })
         .collect();
     Ok(ToolResponse::ok(
         json!({ "topic": "recipes", "recipes": items }),
-        format!("{} recipe(s).", items.len()),
+        format!("{} recipe(s).\n{}", items.len(), lines.join("\n")),
     ))
 }
 
 fn topic_transitions(search: &str) -> Result<ToolResponse, AgentError> {
     let q = search.to_ascii_lowercase();
-    let items: Vec<Value> = TRANSITION_NAMES
+    let found: Vec<(&str, &str)> = TRANSITIONS
         .iter()
-        .filter(|t| q.is_empty() || t.to_ascii_lowercase().contains(&q))
-        .map(|t| {
-            let desc = TECHNIQUES
-                .iter()
-                .find(|tech| tech.tag == *t)
-                .map(|tech| tech.line)
-                .unwrap_or("Scene transition");
-            json!({ "name": t, "description": desc })
-        })
+        .copied()
+        .filter(|(name, _)| q.is_empty() || name.contains(&q))
+        .collect();
+    let items: Vec<Value> = found
+        .iter()
+        .map(|(name, about)| json!({ "name": name, "description": about }))
+        .collect();
+    let lines: Vec<String> = found
+        .iter()
+        .map(|(n, about)| format!("{n}: {about}"))
         .collect();
     Ok(ToolResponse::ok(
         json!({ "topic": "transitions", "transitions": items }),
-        format!(
-            "{} transition(s): {}",
-            items.len(),
-            TRANSITION_NAMES.join(", ")
-        ),
+        format!("{} transition(s).\n{}", items.len(), lines.join("\n")),
     ))
 }
 
@@ -584,7 +616,7 @@ fn topic_fonts(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentEr
         return Ok(ToolResponse::ok(
             json!({ "topic": "fonts", "fonts": items, "total": cat.foundry_fonts.families.len() }),
             format!(
-                "{} font family match(es) (of {} in foundry catalog).",
+                "{} font family match(es) (of {} in foundry catalog).\nset_font {{layerIds, family, weight}} downloads a catalog font when needed.",
                 items.len(),
                 cat.foundry_fonts.families.len()
             ),
@@ -603,40 +635,6 @@ fn topic_fonts(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentEr
     Ok(ToolResponse::ok(
         json!({ "topic": "fonts", "fonts": items }),
         format!("{} built-in font family match(es).", items.len()),
-    ))
-}
-
-fn topic_media(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentError> {
-    let q = search.to_ascii_lowercase();
-    let records = svc.media().read_all_records()?;
-    let items: Vec<Value> = records
-        .iter()
-        .filter(|r| {
-            q.is_empty()
-                || r.id.to_ascii_lowercase().contains(&q)
-                || r.name
-                    .as_deref()
-                    .is_some_and(|n| n.to_ascii_lowercase().contains(&q))
-                || r.mime
-                    .as_deref()
-                    .is_some_and(|m| m.to_ascii_lowercase().contains(&q))
-        })
-        .take(60)
-        .map(|r| {
-            let probe = r.name.as_deref().or(r.mime.as_deref()).unwrap_or(&r.id);
-            json!({
-                "id": r.id,
-                "name": r.name,
-                "kind": describe_media_kind(probe),
-                "mime": r.mime,
-                "size": r.size,
-                "src": r.src,
-            })
-        })
-        .collect();
-    Ok(ToolResponse::ok(
-        json!({ "topic": "media", "media": items, "total": records.len() }),
-        format!("{} media item(s) in workspace library.", items.len()),
     ))
 }
 
@@ -676,18 +674,11 @@ async fn topic_templates(
     let q = search.to_ascii_lowercase();
     let blueprints: Vec<Value> = VIDEO_FORMATS
         .iter()
-        .filter(|f| {
-            q.is_empty()
-                || f.name.to_ascii_lowercase().contains(&q)
-                || f.default_look.to_ascii_lowercase().contains(&q)
-        })
+        .filter(|f| q.is_empty() || f.name.contains(&q) || f.look.contains(&q))
         .map(|f| {
             json!({
-                "name": f.name,
-                "defaultFrame": f.default_frame,
-                "defaultLook": f.default_look,
-                "defaultTransition": f.default_transition,
-                "recipes": f.recipes,
+                "name": f.name, "title": f.title, "aspects": f.aspects, "length": f.length,
+                "look": f.look, "about": f.about,
             })
         })
         .collect();
@@ -725,7 +716,14 @@ async fn topic_templates(
     ))
 }
 
-fn topic_formats(search: &str) -> Result<ToolResponse, AgentError> {
+fn topic_formats(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
+    let videos = video_formats_text(name).map_err(AgentError::NotFound)?;
+    if let Some(name) = name {
+        return Ok(ToolResponse::ok(
+            json!({ "topic": "formats", "format": name }),
+            videos,
+        ));
+    }
     let q = search.to_ascii_lowercase();
     let presets: Vec<Value> = FORMATS
         .iter()
@@ -768,7 +766,7 @@ fn topic_formats(search: &str) -> Result<ToolResponse, AgentError> {
             "slots": slots,
         }),
         format!(
-            "{} format preset(s), {} aspect ratio(s), {} slot(s).",
+            "{videos}\n{} frame size(s), {} aspect ratio(s), {} slot(s).",
             presets.len(),
             aspects.len(),
             slots.len()
@@ -1108,6 +1106,10 @@ fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError
     let mut all_ops: Vec<&'static str> = ENGINE_OPERATION_TYPES
         .iter()
         .chain(BLOCK_OP_TYPES.iter())
+        .chain(SCENE_OP_TYPES.iter())
+        .chain(crate::reach_ops::REACH_OP_TYPES.iter())
+        .chain(crate::kit_ops::KIT_OP_TYPES.iter())
+        .chain(crate::track_op::FOOTAGE_OP_TYPES.iter())
         .copied()
         .collect();
     all_ops.sort_unstable();
@@ -1116,11 +1118,17 @@ fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError
     if let Some(wanted) = name {
         let lower = wanted.to_ascii_lowercase().replace('-', "_");
         if let Some(&matched) = all_ops.iter().find(|op| op.eq_ignore_ascii_case(&lower)) {
-            let is_block = BLOCK_OP_TYPES.contains(&matched);
+            let help = scene_op_help(matched)
+                .or_else(|| crate::reach_ops::help(matched))
+                .or_else(|| crate::layout_ops::help(matched));
+            let is_block = BLOCK_OP_TYPES.contains(&matched) || help.is_some();
             let kind = if is_block { "block" } else { "engine" };
-            let text = format!(
-                "op {matched} ({kind}): send inside edit {{ops:[{{op:\"{matched}\", ...}}]}}."
-            );
+            let text = match help {
+                Some(help) => help.to_string(),
+                None => format!(
+                    "op {matched} ({kind}): send inside edit {{ops:[{{op:\"{matched}\", ...}}]}}."
+                ),
+            };
             return Ok(ToolResponse::ok(
                 json!({
                     "topic": "op",
@@ -1153,14 +1161,13 @@ fn topic_blocks(search: &str) -> Result<ToolResponse, AgentError> {
         .copied()
         .filter(|n| q.is_empty() || n.to_ascii_lowercase().contains(&q))
         .collect();
-    let recipes: Vec<String> = list_recipes()
-        .iter()
-        .map(|r| r.name.to_string())
+    let recipes: Vec<&str> = recipe_names()
+        .into_iter()
         .filter(|n| q.is_empty() || n.to_ascii_lowercase().contains(&q))
         .collect();
-    let moves: Vec<String> = list_moves()
+    let moves: Vec<String> = SHEETS
         .iter()
-        .map(|m| m.name.to_string())
+        .map(|m| m.name.clone())
         .filter(|n| q.is_empty() || n.to_ascii_lowercase().contains(&q))
         .collect();
     Ok(ToolResponse::ok(
@@ -1169,14 +1176,14 @@ fn topic_blocks(search: &str) -> Result<ToolResponse, AgentError> {
             "looks": looks,
             "recipes": recipes,
             "moves": moves,
-            "transitions": TRANSITION_NAMES,
+            "transitions": transition_names(),
         }),
         format!(
             "Blocks: {} look(s), {} recipe(s), {} move(s), {} transition(s).",
             looks.len(),
             recipes.len(),
             moves.len(),
-            TRANSITION_NAMES.len()
+            TRANSITIONS.len()
         ),
     ))
 }
@@ -1236,6 +1243,7 @@ fn topic_search(search: &str) -> Result<ToolResponse, AgentError> {
     let ops: Vec<&str> = ENGINE_OPERATION_TYPES
         .iter()
         .chain(BLOCK_OP_TYPES.iter())
+        .chain(SCENE_OP_TYPES.iter())
         .copied()
         .filter(|s| q.is_empty() || s.to_ascii_lowercase().contains(&q))
         .take(15)

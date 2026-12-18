@@ -8,6 +8,7 @@
 //!   in-process `AgentService`, background loopback `kino-server`, and macOS `NSWorkspace`
 //!   accessibility integration (Reduce Motion / Reduce Transparency).
 
+mod crash;
 mod dispatch;
 mod runtime;
 
@@ -15,24 +16,27 @@ use std::fs;
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, point,
-    prelude::*, px, size,
+    App, Bounds, Menu, MenuItem, OsAction, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions, actions, point, prelude::*, px, size,
 };
 use kino_platform::{InstanceLock, parse_desktop_link, set_dock_badge, sync_gpui_reduce_motion};
 use kino_ui::live_bridge::build_clean_empty_state;
 use kino_ui::{
-    AppScreen, AppState, DockLayout, DrawerTab, Geometry, GoProjects, GoSettings, GoStudioLibrary,
-    GoStudioReferences, GoYourVideo, KinoWorkspaceView, OpenPalette, OverlayState, SettingsSection,
-    StageMode, StartRender, StepBack, StepForward, StudioTab, ThemeMode, ThemePreference,
-    ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
-    UndoTurn, capture_workspace_png, register_bundled_fonts, register_workspace_keybindings,
+    AboutKino, AppScreen, AppState, BundledFonts, CheckForUpdates, CloseWindow, CopyText, CutText,
+    DockLayout, DrawerTab, Geometry, GoProjects, GoSettings, GoStudioReferences, GoYourVideo,
+    HideApp, HideOtherApps, KinoWorkspaceView, MinimizeWindow, OpenLicenses, OpenPalette,
+    OpenProjectPage, OpenReleaseNotes, OpenTools, OverlayState, PasteText, RedoTurn,
+    SettingsSection, ShowAllApps, StageMode, StartRender, StepBack, StepForward, ThemeMode,
+    ThemePreference, ToggleDrawer, ToggleFollowAgent, ToggleFullScreen, TogglePlay,
+    ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn, ZoomWindow, capture_workspace_png,
+    register_bundled_fonts, register_workspace_keybindings,
 };
 
 actions!(kino_app, [QuitApp]);
 
 struct DesktopSessionGuard {
     _instance_lock: Option<InstanceLock>,
-    _runtime: Option<Arc<DesktopRuntime>>,
+    runtime: Option<Arc<DesktopRuntime>>,
 }
 
 impl gpui::Global for DesktopSessionGuard {}
@@ -40,8 +44,35 @@ impl gpui::Global for DesktopSessionGuard {}
 use crate::dispatch::{DesktopOptions, LaunchMode, SnapshotOptions, parse_launch_mode};
 use crate::runtime::DesktopRuntime;
 
+/// The `kino` command is a link to this program. Run through it, the program would look for its
+/// helpers and fonts beside the link, so it starts again from its real place; with no words
+/// after `kino` it opens the app the way the Dock does, so a second window never starts.
+fn leave_command_link(args: &[String]) {
+    use std::os::unix::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if !exe.is_symlink() {
+        return;
+    }
+    let Ok(real) = exe.canonicalize() else {
+        return;
+    };
+    let app = real
+        .ancestors()
+        .nth(3)
+        .filter(|folder| folder.extension().is_some_and(|ext| ext == "app") && args.is_empty());
+    let err = match app {
+        Some(app) => std::process::Command::new("open").arg(app).exec(),
+        None => std::process::Command::new(&real).args(args).exec(),
+    };
+    eprintln!("kino could not start from {}: {err}", real.display());
+    std::process::exit(1);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    leave_command_link(&args);
     let mode = match parse_launch_mode(&args) {
         Ok(mode) => mode,
         Err(err) => {
@@ -59,6 +90,7 @@ fn main() {
 
 fn run_cli(args: &[String]) {
     let rt = match tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(kino_agent::WORKER_STACK)
         .enable_all()
         .build()
     {
@@ -75,6 +107,8 @@ fn run_cli(args: &[String]) {
 }
 
 fn run_snapshot(opts: SnapshotOptions) {
+    kino_platform::notify::disable_notifications();
+    kino_platform::disable_media_keys();
     if let Some(script_path) = &opts.drive {
         return run_drive(&opts, script_path);
     }
@@ -174,6 +208,11 @@ fn run_drive(opts: &SnapshotOptions, script_path: &std::path::Path) {
         ThemeMode::Dark => ThemePreference::Dark,
         ThemeMode::Light => ThemePreference::Light,
     };
+    // The folder's crash notice shows as it would at launch; the drive records no launch.
+    state.crash_log = opts
+        .data_dir
+        .as_deref()
+        .and_then(crash::newest_since_last_launch);
     let bridge = runtime.as_ref().map(|rt| rt.live_bridge.clone());
     let played = kino_ui::drive_workspace_with(
         state,
@@ -185,6 +224,8 @@ fn run_drive(opts: &SnapshotOptions, script_path: &std::path::Path) {
             if let Some(doc) = active_doc {
                 view.set_active_document(doc);
             }
+            // The folder's saved theme syncs in after the first frame; the asked one stays.
+            view.keep_theme(theme_mode);
             if let Some(bridge) = bridge {
                 view.attach_live_bridge(bridge, cx);
             }
@@ -216,19 +257,77 @@ fn build_fixture(name: &str) -> AppState {
             s.screen = AppScreen::Projects;
             s
         }
-        "studio" | "library" => {
+        "studio" | "references" => {
             let mut s = AppState::demo_populated();
-            s.screen = AppScreen::Studio(StudioTab::Library);
-            s
-        }
-        "references" => {
-            let mut s = AppState::demo_populated();
-            s.screen = AppScreen::Studio(StudioTab::References);
+            s.screen = AppScreen::Studio;
             s
         }
         "settings" => {
             let mut s = AppState::demo_populated();
             s.screen = AppScreen::Settings(SettingsSection::Appearance);
+            s
+        }
+        // Activity with two found sounds to mark use or no.
+        "studying" => {
+            use kino_ui::state::FoundRef;
+            let mut s = AppState::demo_populated();
+            s.drawer_open = true;
+            s.drawer_tab = kino_ui::DrawerTab::Activity;
+            s.studying.found = ["Whoosh", "Paper swish"]
+                .into_iter()
+                .map(|title| FoundRef {
+                    id: format!("fixture:{title}"),
+                    title: title.to_string(),
+                    length_label: "0:02".to_string(),
+                    sound: true,
+                    ..FoundRef::default()
+                })
+                .collect();
+            s
+        }
+        // Project with several open check findings, for the findings list's hover and focus.
+        "checks" => {
+            use kino_ui::state::{CheckSeverity, QualityCheck};
+            let mut s = AppState::demo_populated();
+            s.drawer_open = true;
+            s.drawer_tab = kino_ui::DrawerTab::Project;
+            let finding = |id: &str, severity, title: &str, detail: &str, at| QualityCheck {
+                id: id.to_string(),
+                severity,
+                title: title.to_string(),
+                detail: detail.to_string(),
+                frame_time_secs: at,
+            };
+            s.checks = vec![
+                finding(
+                    "chk-duration",
+                    CheckSeverity::Warning,
+                    "Duration band",
+                    "Moving circle takes 2s to move; for its size that is slow (standard: 0.3-1.1s).",
+                    0.0,
+                ),
+                finding(
+                    "chk-font",
+                    CheckSeverity::Warning,
+                    "Default font",
+                    "1 text layer (Scene label) uses Inter, a common default font that no reference, style spec or brand chose.",
+                    0.0,
+                ),
+                finding(
+                    "chk-type",
+                    CheckSeverity::Error,
+                    "Type min",
+                    "Scene label is 14px tall; text this small is hard to read.",
+                    1.5,
+                ),
+                finding(
+                    "chk-margins",
+                    CheckSeverity::Ok,
+                    "Safe title margins clear",
+                    "All headlines stay inside title-safe bounds.",
+                    2.0,
+                ),
+            ];
             s
         }
         _ => AppState::demo_populated(),
@@ -309,7 +408,7 @@ fn build_snapshot_jobs(
         ));
 
         let mut studio = AppState::demo_populated();
-        studio.screen = AppScreen::Studio(StudioTab::Library);
+        studio.screen = AppScreen::Studio;
         jobs.push((format!("studio-{tag}.png"), with_mode(studio), 1280, 800));
 
         let mut settings = AppState::demo_populated();
@@ -378,7 +477,14 @@ fn build_app_menus() -> Vec<Menu> {
         Menu {
             name: "kino".into(),
             items: vec![
+                MenuItem::action("About kino", AboutKino),
+                MenuItem::action("Check for Updates...", CheckForUpdates),
+                MenuItem::separator(),
                 MenuItem::action("Settings...", GoSettings),
+                MenuItem::separator(),
+                MenuItem::action("Hide kino", HideApp),
+                MenuItem::action("Hide Others", HideOtherApps),
+                MenuItem::action("Show All", ShowAllApps),
                 MenuItem::separator(),
                 MenuItem::action("Quit kino", QuitApp),
             ],
@@ -390,6 +496,8 @@ fn build_app_menus() -> Vec<Menu> {
                 MenuItem::action("All Projects", GoProjects),
                 MenuItem::separator(),
                 MenuItem::action("Render / Export", StartRender),
+                MenuItem::separator(),
+                MenuItem::action("Close Window", CloseWindow),
             ],
             disabled: false,
         },
@@ -397,6 +505,11 @@ fn build_app_menus() -> Vec<Menu> {
             name: "Edit".into(),
             items: vec![
                 MenuItem::action("Undo Last Edit", UndoTurn),
+                MenuItem::action("Redo", RedoTurn),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", CutText, OsAction::Cut),
+                MenuItem::os_action("Copy", CopyText, OsAction::Copy),
+                MenuItem::os_action("Paste", PasteText, OsAction::Paste),
                 MenuItem::separator(),
                 MenuItem::action("Command Palette...", OpenPalette),
             ],
@@ -406,14 +519,16 @@ fn build_app_menus() -> Vec<Menu> {
             name: "View".into(),
             items: vec![
                 MenuItem::action("Your Video", GoYourVideo),
-                MenuItem::action("Studio Library", GoStudioLibrary),
-                MenuItem::action("Studio References", GoStudioReferences),
+                MenuItem::action("Studio", GoStudioReferences),
+                MenuItem::action("Add a Tool", OpenTools),
                 MenuItem::separator(),
                 MenuItem::action("Toggle Timeline", ToggleTimeline),
                 MenuItem::action("Toggle Drawer", ToggleDrawer),
                 MenuItem::action("Toggle Dark / Light Theme", ToggleTheme),
                 MenuItem::separator(),
                 MenuItem::action("Keyboard Shortcuts", ToggleShortcuts),
+                MenuItem::separator(),
+                MenuItem::action("Enter or Exit Full Screen", ToggleFullScreen),
             ],
             disabled: false,
         },
@@ -428,6 +543,26 @@ fn build_app_menus() -> Vec<Menu> {
             ],
             disabled: false,
         },
+        Menu {
+            name: "Window".into(),
+            items: vec![
+                MenuItem::action("Minimize", MinimizeWindow),
+                MenuItem::action("Zoom", ZoomWindow),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Help".into(),
+            items: vec![
+                MenuItem::action("Keyboard Shortcuts", ToggleShortcuts),
+                MenuItem::separator(),
+                MenuItem::action("Release Notes", OpenReleaseNotes),
+                MenuItem::action("kino on GitHub", OpenProjectPage),
+                MenuItem::separator(),
+                MenuItem::action("Licenses", OpenLicenses),
+            ],
+            disabled: false,
+        },
     ]
 }
 
@@ -436,6 +571,12 @@ fn run_desktop(opts: DesktopOptions) {
         .data_dir
         .unwrap_or_else(kino_cli::client::default_data_dir);
     let data_dir_label = data_dir.display().to_string();
+    // A crash log from the last session shows as a notice; from now on panics leave one.
+    crash::keep_notice(crash::check_at_launch(
+        &data_dir,
+        std::time::SystemTime::now(),
+    ));
+    crash::install(&data_dir);
 
     // Acquire single-instance advisory lock (keeps .kino.lock held for app lifetime).
     let _instance_lock = match InstanceLock::acquire(&data_dir) {
@@ -465,6 +606,15 @@ fn run_desktop(opts: DesktopOptions) {
             }
         }
     });
+    // Cmd+W and the red button close the window; kino keeps running (its agents still reach
+    // it), and a click on the Dock icon opens the window again.
+    app.on_reopen(|cx| {
+        if workspace_window(cx).is_none()
+            && let Some(launch) = cx.try_global::<WindowLaunch>().cloned()
+        {
+            open_workspace_window(cx, &launch).detach();
+        }
+    });
 
     app.run(move |cx: &mut App| {
         let fonts = register_bundled_fonts(cx);
@@ -473,28 +623,11 @@ fn run_desktop(opts: DesktopOptions) {
         cx.on_action(|_: &QuitApp, cx| cx.quit());
         cx.set_menus(build_app_menus());
 
-        let a11y = sync_gpui_reduce_motion(cx);
-        let window_background = a11y.window_background_appearance(true);
-
-        let (initial_state, active_doc) = match &desktop_runtime {
-            Some(rt) => rt.build_initial_state(a11y, opts.theme),
-            None => (
-                build_clean_empty_state(&a11y, opts.theme, data_dir_label.clone()),
-                None,
-            ),
-        };
-
-        let needs_count = u32::try_from(initial_state.needs_items.len()).unwrap_or(999);
-        set_dock_badge((needs_count > 0).then_some(needs_count));
-
-        let agent_service = desktop_runtime.as_ref().map(|rt| Arc::clone(&rt.service));
-        let live_bridge = desktop_runtime.as_ref().map(|rt| rt.live_bridge.clone());
-
         // Keep the single-instance lock, loopback HTTP server (runtime.json), and Tokio
         // runtime powering LiveDesktopBridge alive for the full lifetime of the app.
         cx.set_global(DesktopSessionGuard {
             _instance_lock,
-            _runtime: desktop_runtime,
+            runtime: desktop_runtime,
         });
         cx.on_app_quit(|cx| {
             if cx.has_global::<DesktopSessionGuard>() {
@@ -503,62 +636,60 @@ fn run_desktop(opts: DesktopOptions) {
             async {}
         })
         .detach();
+        kino_platform::notify::refresh_notification_permission();
 
-        let bounds = Bounds {
-            origin: point(px(60.0), px(60.0)),
-            size: size(px(opts.width.max(640.0)), px(opts.height.max(520.0))),
+        let launch = WindowLaunch {
+            fonts,
+            width: opts.width,
+            height: opts.height,
+            theme: opts.theme,
+            data_dir_label,
         };
-        let (tl_x, tl_y) = Geometry::MAC_TRAFFIC_LIGHT_POS;
+        let opened = open_workspace_window(cx, &launch);
+        cx.set_global(launch.clone());
+
+        // The keyboard's play/pause keys reach the open window; Now Playing names its video.
+        let (key_tx, mut key_rx) =
+            tokio::sync::mpsc::unbounded_channel::<kino_platform::MediaKeyAction>();
+        if kino_platform::start_media_keys(move |action| {
+            let _ = key_tx.send(action);
+        }) {
+            cx.spawn(async move |cx| {
+                while let Some(action) = key_rx.recv().await {
+                    if let Some(window_handle) = cx.update(workspace_window) {
+                        cx.update(|cx| {
+                            let _ = window_handle.update(cx, |view, _window, cx| {
+                                view.handle_media_key(action, cx);
+                            });
+                        });
+                    }
+                }
+            })
+            .detach();
+        }
 
         let incoming_links_rx = link_rx.lock().ok().and_then(|mut slot| slot.take());
-
-        let opened = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(640.0), px(520.0))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("kino".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(tl_x), px(tl_y))),
-                }),
-                window_background,
-                ..Default::default()
-            },
-            move |_window, cx| {
-                cx.new(|cx| {
-                    let mut view = KinoWorkspaceView::new(
-                        initial_state.clone(),
-                        fonts.clone(),
-                        agent_service.clone(),
-                        cx,
-                    );
-                    if let Some(doc) = active_doc.clone() {
-                        view.set_active_document(doc);
-                    }
-                    if let Some(bridge) = live_bridge.clone() {
-                        view.attach_live_bridge(bridge, cx);
-                    }
-                    view
-                })
-            },
-        );
-
         cx.spawn(async move |cx| {
-            let window_handle = match opened.await {
-                Ok(handle) => handle,
-                Err(err) => {
-                    eprintln!("kino-app: open window failed: {err}");
-                    return;
-                }
-            };
+            if let Err(err) = opened.await {
+                eprintln!("kino-app: open window failed: {err}");
+                return;
+            }
 
             let Some(mut rx) = incoming_links_rx else {
                 return;
             };
 
             // Deliver any `kino://` links queued during launch and stay subscribed (zero-poll)
-            // for every link arriving while the desktop window stays open.
+            // for every link arriving while kino runs, opening the window again if it was closed.
             while let Some(link) = rx.recv().await {
+                let shown = cx.update(workspace_window);
+                let window_handle = match shown {
+                    Some(handle) => handle,
+                    None => match cx.update(|cx| open_workspace_window(cx, &launch)).await {
+                        Ok(handle) => handle,
+                        Err(_) => continue,
+                    },
+                };
                 cx.update(|cx| {
                     cx.activate(true);
                     let _ = window_handle.update(cx, |view, window, cx| {
@@ -570,4 +701,88 @@ fn run_desktop(opts: DesktopOptions) {
         })
         .detach();
     });
+}
+
+/// What a workspace window is opened with, at launch and again after it was closed.
+#[derive(Clone)]
+struct WindowLaunch {
+    fonts: BundledFonts,
+    width: f32,
+    height: f32,
+    theme: Option<ThemeMode>,
+    data_dir_label: String,
+}
+
+impl gpui::Global for WindowLaunch {}
+
+/// The open workspace window, if there is one.
+fn workspace_window(cx: &mut App) -> Option<WindowHandle<KinoWorkspaceView>> {
+    cx.windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<KinoWorkspaceView>())
+}
+
+/// Opens the workspace window on the engine's current state.
+fn open_workspace_window(
+    cx: &mut App,
+    launch: &WindowLaunch,
+) -> gpui::Task<gpui::Result<WindowHandle<KinoWorkspaceView>>> {
+    let a11y = sync_gpui_reduce_motion(cx);
+    let window_background = a11y.window_background_appearance(true);
+    let runtime = cx
+        .try_global::<DesktopSessionGuard>()
+        .and_then(|guard| guard.runtime.clone());
+
+    let (mut initial_state, active_doc) = match &runtime {
+        Some(rt) => rt.build_initial_state(a11y, launch.theme),
+        None => (
+            build_clean_empty_state(&a11y, launch.theme, launch.data_dir_label.clone()),
+            None,
+        ),
+    };
+    initial_state.crash_log = crash::take_notice();
+
+    let needs_count = u32::try_from(initial_state.needs_items.len()).unwrap_or(999);
+    set_dock_badge((needs_count > 0).then_some(needs_count));
+
+    let agent_service = runtime.as_ref().map(|rt| Arc::clone(&rt.service));
+    let live_bridge = runtime.as_ref().map(|rt| rt.live_bridge.clone());
+    let fonts = launch.fonts.clone();
+    let theme = launch.theme;
+
+    let bounds = Bounds {
+        origin: point(px(60.0), px(60.0)),
+        size: size(px(launch.width.max(640.0)), px(launch.height.max(520.0))),
+    };
+    let (tl_x, tl_y) = Geometry::MAC_TRAFFIC_LIGHT_POS;
+
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(640.0), px(520.0))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("kino".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(tl_x), px(tl_y))),
+            }),
+            window_background,
+            ..Default::default()
+        },
+        move |_window, cx| {
+            cx.new(|cx| {
+                let mut view = KinoWorkspaceView::new(initial_state, fonts, agent_service, cx);
+                if let Some(doc) = active_doc {
+                    view.set_active_document(doc);
+                }
+                if let Some(theme) = theme {
+                    view.keep_theme(theme);
+                }
+                if let Some(bridge) = live_bridge {
+                    view.attach_live_bridge(bridge, cx);
+                    view.turn_on_sound();
+                }
+                view
+            })
+        },
+    )
 }

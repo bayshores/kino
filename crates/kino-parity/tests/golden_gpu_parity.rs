@@ -127,7 +127,7 @@ fn make_ext_frame(width: u32, height: u32, rgba: Vec<u8>, tag: u64) -> ExternalR
     ExternalRgbaFrame {
         width,
         height,
-        rgba,
+        rgba: Arc::new(rgba),
         premultiplied: true,
         content_hash: hasher.finish(),
     }

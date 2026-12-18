@@ -81,10 +81,10 @@ pub fn empty_codes() -> AgentCodes {
     }
 }
 
-/// Return the compact display reference for an entity ID: its short code if the ID looks like a
-/// UUID, or the readable ID itself.
+/// Return the compact display reference for an entity ID: its short code if the ID was generated,
+/// or the readable ID itself.
 pub fn ref_name(id: &str, codes: &AgentCodes) -> String {
-    if is_uuid_like(id) {
+    if is_uuid_like(id) || is_generated(id) {
         if let Some(code) = codes.by_id.get(id) {
             return code.clone();
         }
@@ -113,6 +113,14 @@ pub fn is_uuid_like(id: &str) -> bool {
         && bytes[8] == b'-'
         && bytes[13] == b'-'
         && bytes[..8].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Check whether an ID is one an edit made up: `layer-53b04e31` or `anim-41bb1968`.
+fn is_generated(id: &str) -> bool {
+    ["layer-", "anim-"]
+        .iter()
+        .find_map(|kind| id.strip_prefix(kind))
+        .is_some_and(|rest| rest.len() == 8 && rest.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Return the closest candidate strings by optimal string alignment (Damerau-Levenshtein) distance.
@@ -371,6 +379,8 @@ pub struct RefResolver {
     removed: HashMap<RefKind, HashSet<String>>,  // removed IDs in current batch
     scene_order: Vec<String>,
     layer_order: Vec<String>,
+    move_ids: HashSet<String>,             // move ids taken in this batch
+    layer_prefixes: Vec<(String, String)>, // <move id>- -> scene_id
 }
 
 impl RefResolver {
@@ -449,7 +459,26 @@ impl RefResolver {
             removed: HashMap::new(),
             scene_order,
             layer_order,
+            move_ids: HashSet::new(),
+            layer_prefixes: Vec::new(),
         }
+    }
+
+    /// Mark a move id as taken in the current batch.
+    pub fn take_move(&mut self, id: &str) {
+        self.move_ids.insert(id.to_string());
+    }
+
+    /// Whether an earlier op of this batch took the move id.
+    pub fn move_taken(&self, id: &str) -> bool {
+        self.move_ids.contains(id)
+    }
+
+    /// A move of this batch makes its layers as `<prefix><part>`; later ops may name them.
+    pub fn declare_layer_prefix(&mut self, prefix: String, scene_id: String) {
+        self.layer_prefixes
+            .retain(|(known, _)| !known.eq_ignore_ascii_case(&prefix));
+        self.layer_prefixes.push((prefix, scene_id));
     }
 
     /// Register media/asset entries so `A<n>` / `M<n>` or filename lookups work.
@@ -571,9 +600,50 @@ impl RefResolver {
         &self.reserved
     }
 
+    /// A layer's name, if the layer is known and not removed in this batch.
+    pub fn layer_name(&self, id: &str) -> Option<&str> {
+        self.layers
+            .get(id)
+            .filter(|_| !self.is_removed(RefKind::Layer, id))
+            .map(|(_, name)| name.as_str())
+    }
+
+    /// The scenes still there, in order, with their names.
+    pub fn scenes(&self) -> Vec<(&str, &str)> {
+        self.scene_order
+            .iter()
+            .filter(|id| !self.is_removed(RefKind::Scene, id))
+            .filter_map(|id| Some((id.as_str(), self.scenes.get(id)?.as_str())))
+            .collect()
+    }
+
+    /// Whether a layer that is still there has this exact name.
+    pub fn layer_name_taken(&self, name: &str) -> bool {
+        self.layers
+            .iter()
+            .any(|(id, (_, n))| n == name && !self.is_removed(RefKind::Layer, id))
+    }
+
     /// Return the owning scene ID of a layer, if known.
     pub fn scene_of_layer(&self, layer_id: &str) -> Option<&str> {
-        self.layers.get(layer_id).map(|(sid, _)| sid.as_str())
+        self.layers
+            .get(layer_id)
+            .map(|(sid, _)| sid.as_str())
+            .or_else(|| self.part_prefix(layer_id).map(|(_, scene)| scene.as_str()))
+    }
+
+    // The move-of-this-batch prefix a layer id is a part of (<move id>-<part>).
+    fn part_prefix(&self, raw: &str) -> Option<&(String, String)> {
+        let lower = raw.to_ascii_lowercase();
+        self.layer_prefixes.iter().find(|(prefix, _)| {
+            let key = prefix.to_ascii_lowercase();
+            lower.strip_prefix(&key).is_some_and(|part| {
+                let mut chars = part.chars();
+                chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+                    && part.len() <= 41
+                    && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            })
+        })
     }
 
     /// Return the owning `(scene_id, layer_id)` of an animation, if known.
@@ -704,6 +774,14 @@ impl RefResolver {
             });
         }
 
+        // 6. A layer a move of this edit makes (<move id>-<part>): its parts are known only
+        // when the move runs, so any part name is taken and checked then.
+        if kind == RefKind::Layer
+            && let Some((prefix, _)) = self.part_prefix(trimmed)
+        {
+            return Ok(format!("{prefix}{}", &lower[prefix.len()..]));
+        }
+
         Err(self.missing_error(trimmed, kind))
     }
 
@@ -730,7 +808,7 @@ impl RefResolver {
         code
     }
 
-    fn display_id(&self, id: &str) -> String {
+    pub(crate) fn display_id(&self, id: &str) -> String {
         if is_uuid_like(id)
             && let Some(code) = self.codes_by_id.get(id)
         {

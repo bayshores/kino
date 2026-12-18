@@ -6,11 +6,15 @@
 pub mod auto_fix;
 pub mod catalog;
 pub mod check_view;
+pub mod flow;
+pub mod made_share;
 pub mod pixels;
 pub mod rules;
+pub mod script_motion;
 pub mod signatures;
 pub mod techniques;
 pub mod types;
+pub mod variety;
 pub mod waivers;
 
 #[cfg(test)]
@@ -23,7 +27,11 @@ pub use catalog::{
     run_quality, taste_notes,
 };
 pub use check_view::{
-    CheckView, CheckViewOptions, DEFAULT_FPS, MAX_EVALUATIONS, create_check_view,
+    CheckView, CheckViewOptions, DEFAULT_FPS, MAX_EVALUATIONS, create_check_view, has_text_changes,
+    shown_text_at,
+};
+pub use made_share::{
+    DeckUse, MADE_KINDS, MadeShare, ReferenceMade, made_line, made_share, made_time, reference_made,
 };
 pub use pixels::{
     CachedFrameProvider, FrameProvider, RenderFrameRequest, RgbaFrame, brightness, content_share,
@@ -44,15 +52,18 @@ pub use techniques::{
 };
 pub use types::{
     AskItem, AudioLevelsData, AudioLoudnessData, AutoFixSuggestion, BurnedTextData, CheckContext,
-    CheckOptions, CheckReport, DeckCard, DeckSpec, DoodleFrom, DrawnInfo, FadeChange, Finding,
-    FixSpec, FontFacts, HouseMemoryEntry, HouseMoment, ItemSamples, ItemShadow, ItemSource,
-    ItemStroke, LengthSpec, MediaHolds, MediaSize, PeopleData, PeopleSample, PersistentRefText,
-    QualityError, Rect, ReferenceFingerprint, ReferenceSpec, SampleRun, SceneMeta, ScriptIssue,
-    SeenRefMoment, Severity, SeverityCounts, SignatureRange, SongBandHits, SongChange,
-    SourceShotSpan, SpeechEntry, StyleAccentSpec, StyleContext, StyleLine, StyleLogoSpec,
-    StyleMoment, StyleSignatureSpec, StyleSpineBeat, SubjectSamples, TextLineInfo, TweenChange,
-    TweenSource, ViewBehavior, ViewEffect, ViewMove, ViewRetime, ViewTween, WrapWidths, quote_text,
-    role_str,
+    CheckOptions, CheckReport, ClipLineSpec, DeckCard, DeckSetPiece, DeckSpec, DoodleFrom,
+    DrawnInfo, FadeChange, Finding, FixSpec, FontFacts, HeardChange, HouseMemoryEntry, HouseMoment,
+    ItemSamples, ItemShadow, ItemSource, ItemStroke, LengthSpec, MediaHolds, MediaSize, PeopleData,
+    PeopleSample, PersistentRefText, QualityError, Rect, ReferenceFingerprint, ReferenceHeard,
+    ReferenceSpec, SampleRun, SceneMeta, ScriptIssue, SeenRefMoment, Severity, SeverityCounts,
+    SignatureRange, SongBandHits, SongChange, SourceShotSpan, SpeechEntry, StyleAccentSpec,
+    StyleContext, StyleLine, StyleLogoSpec, StyleMoment, StyleSignatureSpec, StyleSpineBeat,
+    SubjectSamples, TextEntrances, TextLineInfo, TweenChange, TweenSource, ViewBehavior,
+    ViewEffect, ViewMove, ViewRetime, ViewTween, WrapWidths, quote_text, role_str,
+};
+pub use variety::{
+    Origin, VarietyFacts, shots_changed, variety_facts, variety_line, variety_narrow,
 };
 pub use waivers::{
     DRAWN_HOLD_SECONDS, EITHER_LAYER_WAIVERS, is_drawn_hold_waiver, range_row_of, range_rows_of,

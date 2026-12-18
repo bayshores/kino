@@ -2,6 +2,7 @@
 //! glyph outlines, OpenType color font tables, counters, and text-change scheduling for kino.
 
 pub mod bidi;
+mod bundled;
 pub mod color_font;
 pub mod counter;
 pub mod easing;
@@ -14,6 +15,8 @@ pub mod utf16;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use bundled::bundled_font_files;
 
 pub use bidi::{BidiContext, BidiLine, BidiPart, BidiRun, TextDirection};
 pub use color_font::{

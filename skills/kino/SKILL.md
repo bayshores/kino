@@ -36,7 +36,7 @@ Every answer ends with `next:` (long ones open with it): send as is, filling `<s
 | `library` | Exact rules: `{topic:"op", name}` (fields), presets, fonts, blocks. |
 | `history` | Your turns; `{action:"revert", turn:"T3"}` undoes one. |
 | `notes` | `brief`, stops, plan, notes, `try` sketches, `helper`, `ask` in app. |
-| `project` | `create`, `open`, `import`, `share`, `manage`. |
+| `project` | `create`, `open`, `import`, `share`, `record`, `manage`. |
 
 ## The loop
 

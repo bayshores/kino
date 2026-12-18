@@ -1,0 +1,14 @@
+[
+  ["build-in", {"layers": ["prompt-field", "app-card", "phone", "clip"], "order": "left-right", "stagger": 0.3, "each": 0.6}, {"at": 0.5}],
+  ["build-in", {"layers": ["phone", "prompt", "card-title", "card-panel"], "order": "given", "finish": "fade", "empty": 1}, {"at": 0.5}],
+  ["build-in", {"layers": ["card-title", "card-panel", "prompt-field", "prompt"], "stagger": 0, "each": 0.2}, {"at": 1}],
+  ["build-in", {"layers": ["shot-a"]}, {"at": 2, "align": "center"}],
+  ["build-in", {"layers": ["phone", "clip", "underline"], "stagger": 0.5}, {"at": 5, "align": "end"}],
+  ["build-in", {"layers": ["prompt-field", "prompt"], "order": "left-right"}, {"at": 1.2, "dur": 2}],
+  ["build-in", {"layers": ["prompt-field", "prompt", "app-card", "phone"], "empty": 0.6}, {"at": 0.3, "add": [{"type": "image", "id": "blurred", "name": "blurred", "src": "screen-a", "x": 300, "y": 300, "width": 200, "height": 100, "blur": 4, "opacity": 0.5}]}],
+  ["build-in", {"layers": ["blurred", "prompt"]}, {"at": 1, "add": [{"type": "image", "id": "blurred", "name": "blurred", "src": "screen-a", "x": 300, "y": 300, "width": 200, "height": 100, "blur": 4, "opacity": 0.5}]}],
+  ["build-in", {"layers": ["missing"]}, {"at": 1, "refuses": true}],
+  ["build-in", {"layers": ["prompt", "prompt"]}, {"at": 1, "refuses": true}],
+  ["build-in", {"layers": ["song"]}, {"at": 1, "refuses": true, "add": [{"type": "audio", "id": "song", "name": "song", "src": "screen-a"}]}],
+  ["build-in", {"layers": ["phone", "prompt", "app-card", "clip"], "stagger": 2, "each": 2}, {"at": 1, "refuses": true}]
+]

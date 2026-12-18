@@ -142,6 +142,27 @@ fn default_next(verb: ToolVerb, ok: bool) -> Option<String> {
     }
 }
 
+/// Settles the project's waiting stop against the project as it is now (settleWaiting) and
+/// returns the agent state after, or None when the project or the state cannot be read.
+async fn settle_before_gate(svc: &AgentService, pid: &str) -> Option<kino_store::AgentState> {
+    let entry = svc.store().get_project_readonly(pid).await.ok()??;
+    let settings = svc.dashboard_state().settings();
+    let work = crate::stops::work_print(&entry.document);
+    svc.agent_state()
+        .update(pid, |state| {
+            crate::stops::settle_waiting(
+                state,
+                &settings,
+                Some(&entry.document),
+                entry.revision,
+                Some(&work),
+            );
+            state.clone()
+        })
+        .await
+        .ok()
+}
+
 /// Execute the complete agent dispatch pipeline for `AgentService::call`.
 pub async fn dispatch(
     svc: &AgentService,
@@ -169,6 +190,7 @@ pub async fn dispatch(
         .or_else(|| input.get("layerId"))
         .and_then(Value::as_str);
     let time_hint = input.get("at").and_then(Value::as_f64);
+    let why_hint = input.get("why").and_then(Value::as_str);
     svc.crew().presence_start(
         svc,
         &member,
@@ -177,16 +199,26 @@ pub async fn dispatch(
         scene_hint,
         layer_hint,
         time_hint,
+        why_hint,
     );
 
     // 2. Enforce hold and checkpoint stop gates on mutating calls.
     if is_mutating_call(verb, &input) {
         let hold = svc.dashboard_state().hold();
-        let state_for_gate = if let Some(pid) = &project_id {
+        let mut state_for_gate = if let Some(pid) = &project_id {
             svc.agent_state().read(pid).await.unwrap_or_default()
         } else {
             Default::default()
         };
+        // A stop about to block the write settles first: a round whose work moved on, that the
+        // video no longer has, or that the settings now allow no longer blocks (settleWaiting).
+        if let (Some(pid), Err(AgentError::Stopped(_))) = (
+            &project_id,
+            check_write_gate(&state_for_gate, &hold, &caller),
+        ) && let Some(settled) = Box::pin(settle_before_gate(svc, pid)).await
+        {
+            state_for_gate = settled;
+        }
         if let Err(gate_err) = check_write_gate(&state_for_gate, &hold, &caller) {
             svc.crew().presence_done(
                 svc,
@@ -224,6 +256,13 @@ pub async fn dispatch(
         layer_hint,
         time_hint,
     );
+    svc.crew().record_call(
+        &member,
+        project_id.as_deref(),
+        verb.as_str(),
+        why_hint,
+        result.as_ref().is_ok_and(|r| r.ok),
+    );
 
     let mut resp = result?;
 
@@ -248,12 +287,50 @@ pub async fn dispatch(
             .and_then(Value::as_str)
             .map(String::from);
         let ok_flag = resp.ok;
+        let drains_inbox = caller.channel != "desktop";
+        // References an inspire search found, kept on the turn for the app's live view.
+        let inspire_found = if matches!(verb, ToolVerb::Library) {
+            crate::inspire::found_entry(&input, &resp.data)
+        } else {
+            None
+        };
+        // An agent's inspire search or read, kept for the compare step (the person's are not).
+        let keeps_compare = matches!(verb, ToolVerb::Library)
+            && resp.ok
+            && caller.channel != "desktop"
+            && resp.data.get("topic").and_then(Value::as_str) == Some("inspire");
+        // A full check's record (check.rs), saved here so the call writes its state once.
+        let checked = resp
+            .data
+            .as_object_mut()
+            .and_then(|data| data.remove(crate::check::CHECKED_KEY));
+        // A deck status dealt (deck_notes.rs deck_for), saved in the same write.
+        let dealt = resp
+            .data
+            .as_object_mut()
+            .and_then(|data| data.remove(crate::deck_notes::DEALT_KEY));
+        // A look at a layer's source (stop_lines.rs), written down in the same write.
+        let source_look = resp
+            .data
+            .as_object_mut()
+            .and_then(|data| data.remove(crate::stop_lines::SOURCE_LOOK_KEY));
+        // The origin search a brief save ran (origin.rs), kept in the same write.
+        let origin = resp
+            .data
+            .as_object_mut()
+            .and_then(|data| data.remove(crate::origin::ORIGIN_KEY));
 
         if let Ok(inbox) = svc
             .agent_state()
             .update(pid, |draft| {
                 let turn = current_turn(draft, now_ms);
                 turn.calls += 1;
+                if let Some(found) = &inspire_found {
+                    crate::inspire::remember_found(turn, found.clone());
+                }
+                if keeps_compare {
+                    crate::inspire::keep_for_compare(draft, &input, &resp.data);
+                }
 
                 // Update compact step log counter per verb.
                 let step_log = draft
@@ -270,7 +347,40 @@ pub async fn dispatch(
                 if let Some(fid) = &focus_update {
                     draft.extra.insert("focus".to_string(), json!(fid));
                 }
+                if let Some(record) = &checked {
+                    draft.checked = Some(record.clone());
+                }
+                if let Some(deck) = &dealt {
+                    draft.deck = Some(deck.clone());
+                }
+                if let Some(seen) = &source_look {
+                    crate::stop_lines::record_source_look(&mut draft.extra, seen);
+                }
+                if let Some(found) = &origin {
+                    crate::origin::keep(draft, found);
+                }
 
+                // The inbox is for agents: the person's own calls from the app leave it for them.
+                if !drains_inbox {
+                    return Vec::new();
+                }
+                // A note the agent now reads is being worked on (shown as "working" in the app).
+                let read_notes: Vec<String> = draft
+                    .inbox
+                    .iter()
+                    .filter_map(|item| item.get("noteId").and_then(Value::as_str))
+                    .map(ToString::to_string)
+                    .collect();
+                for note in draft.notes.iter_mut() {
+                    let id = note.get("id").and_then(Value::as_str).unwrap_or("");
+                    let open = matches!(
+                        note.get("status").and_then(Value::as_str),
+                        Some("open" | "new") | None
+                    );
+                    if open && read_notes.iter().any(|n| n.eq_ignore_ascii_case(id)) {
+                        note["status"] = json!("seen");
+                    }
+                }
                 std::mem::take(&mut draft.inbox)
             })
             .await

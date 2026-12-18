@@ -34,6 +34,12 @@ for (const file of named) {
   }
 }
 let files = named.length ? named : listTestFiles();
+// KINO_TEST_SKIP (a regular expression) leaves out the files it matches from a whole run. CI uses
+// it to leave out the old JavaScript dashboard's browser tests: the native app replaced that dashboard.
+if (process.env.KINO_TEST_SKIP && !named.length) {
+  const skip = new RegExp(process.env.KINO_TEST_SKIP);
+  files = files.filter((file) => !skip.test(file));
+}
 if (!files.length) {
   console.error("No test files found.");
   process.exit(1);

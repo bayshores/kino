@@ -518,6 +518,70 @@ pub async fn record_judge_pair(
     }))
 }
 
+/// How a question was answered (the original's questionAnswer).
+fn question_answer(round: &Value) -> String {
+    let pick = round["pick"].as_str().unwrap_or("");
+    if pick == "yours" {
+        return "your call".to_string();
+    }
+    if pick == "other" {
+        return format!("\"{}\"", round["words"].as_str().unwrap_or(""));
+    }
+    round["options"]
+        .as_array()
+        .and_then(|options| options.iter().find(|option| option["letter"] == pick))
+        .map_or_else(
+            || pick.to_string(),
+            |option| format!("{pick} ({})", option["name"].as_str().unwrap_or("")),
+        )
+}
+
+/// Takes back question `id` while it waits (the original's tries.withdraw): the app stops showing
+/// it. Answers the id now first in the app, or None; Err holds (not_found, words) or (bad_input,
+/// words) for another round or one already answered.
+pub(crate) fn withdraw_question(
+    state: &mut AgentState,
+    id: &str,
+) -> Result<Option<String>, (&'static str, String)> {
+    let mut rounds = list_tries(state);
+    let Some(found) = rounds.iter_mut().find(|round| round["id"] == id) else {
+        return Err((
+            "not_found",
+            format!("No question {id} (asked with notes {{action:\"ask\"}})."),
+        ));
+    };
+    if found["kind"] != "question" {
+        return Err((
+            "bad_input",
+            format!(
+                "{id} is a round of versions, not a question: only questions asked with notes {{action:\"ask\"}} are withdrawn."
+            ),
+        ));
+    }
+    if found["status"] != "waiting" {
+        let what = if found["status"] == "withdrawn" {
+            "already withdrawn".to_string()
+        } else {
+            format!("answered ({})", question_answer(found))
+        };
+        return Err((
+            "bad_input",
+            format!("question {id} is {what}, not waiting."),
+        ));
+    }
+    found["status"] = json!("withdrawn");
+    found["withdrawnAt"] = json!(Utc::now().to_rfc3339());
+    let next = rounds
+        .iter()
+        .find(|round| round["kind"] == "question" && round["status"] == "waiting")
+        .and_then(|round| round["id"].as_str())
+        .map(str::to_string);
+    state
+        .extra
+        .insert("tries".to_string(), Value::Array(rounds));
+    Ok(next)
+}
+
 /// Produce short human-readable summary lines for waiting/recent try rounds.
 pub fn summary_lines(state: &AgentState) -> Vec<String> {
     let rounds = list_tries(state);

@@ -5,7 +5,7 @@
 **An open-source motion design engine that coding agents drive.**<br>
 Claude Code, Codex, Antigravity or any MCP client makes the video. You watch, approve, undo and leave notes.
 
-[![Alpha v0.1.2](https://img.shields.io/badge/alpha-v0.1.2-FF6B4A?style=flat-square&labelColor=111111)](https://github.com/bayshores/kino/releases/tag/v0.1.2)
+[![Alpha v0.2.0](https://img.shields.io/badge/alpha-v0.2.0-FF6B4A?style=flat-square&labelColor=111111)](https://github.com/bayshores/kino/releases/tag/v0.1.2)
 [![CI](https://github.com/bayshores/kino/actions/workflows/ci.yml/badge.svg)](https://github.com/bayshores/kino/actions/workflows/ci.yml)
 ![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-FF6B4A?style=flat-square&labelColor=111111)
 ![macOS arm64](https://img.shields.io/badge/macOS-arm64-FF6B4A?style=flat-square&labelColor=111111)
@@ -111,8 +111,8 @@ in the way you already are there (your own subscription), with kino's tools for 
 kino has no login of its own and reads no token. Details and limits:
 [docs/connect-an-agent.md](docs/connect-an-agent.md#in-the-kino-app).
 
-**From the agent's own app** (a plugin or an MCP server entry). Start kino first. Then, in this
-folder:
+**From the agent's own app** (a plugin or an MCP server entry). In the Mac app, open Settings,
+Agents and click **Connect**. Or start kino and, in this folder:
 
 ```sh
 node bin/kino.mjs setup      # add --dry-run to see the plan without changing anything
@@ -170,7 +170,7 @@ More: [docs/testing.md](docs/testing.md). Every feature and its evidence: [COMPA
 
 ## Status
 
-kino is in **alpha** (`v0.1.2`).
+kino is in **alpha** (`v0.2.0`).
 
 Built: the agent tools, checker, building blocks, dashboard, fast rendering, audio and captions,
 the brief from the chat, stops and the storyboard, and live agent presence. The plan and what is

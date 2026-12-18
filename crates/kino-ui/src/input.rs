@@ -1,7 +1,7 @@
 //! Interactive keyboard text input state, `KeyDownEvent` handling, and focused caret rendering.
 //!
 //! Used by `KinoWorkspaceView` across every editable surface (`NewVideoPrompt`, `ChatComposer`,
-//! `PaletteQuery`, `StudioSearch`, `ShareLabel`, `ShotNote`). When any field is active, the root
+//! `PaletteQuery`, `StudioSearch`, `ToolSearch`, `ShareLabel`, `ShotNote`). When any field is active, the root
 //! workspace switches its GPUI key context away from single-letter transport shortcuts so typing
 //! characters such as `space`, `r`, `f`, `u`, `2`, `3`, `:`, or `?` enters text cleanly.
 
@@ -27,6 +27,7 @@ pub enum ActiveTextField {
     ChatComposer,
     PaletteQuery,
     StudioSearch,
+    ToolSearch,
     ShareLabel,
     ShotNote,
     DecisionNote,
@@ -35,6 +36,8 @@ pub enum ActiveTextField {
     SettingsPackPath,
     SettingsExportFolder,
     SettingsFreesoundKey,
+    /// The words the Activity log is narrowed to (`/`).
+    ActivityFilter,
 }
 
 impl ActiveTextField {
@@ -49,12 +52,14 @@ impl ActiveTextField {
             self,
             Self::PaletteQuery
                 | Self::StudioSearch
+                | Self::ToolSearch
                 | Self::ShareLabel
                 | Self::ShotNote
                 | Self::ProjectsSearch
                 | Self::SettingsPackPath
                 | Self::SettingsExportFolder
                 | Self::SettingsFreesoundKey
+                | Self::ActivityFilter
         )
     }
 }
@@ -179,7 +184,7 @@ pub fn apply_key_down(
     TextKeyOutcome::Ignored
 }
 
-fn sanitize_pasted_text(raw: &str, single_line: bool) -> String {
+pub(crate) fn sanitize_pasted_text(raw: &str, single_line: bool) -> String {
     let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
     if single_line {
         normalized

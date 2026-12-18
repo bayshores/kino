@@ -267,6 +267,10 @@ pub struct SoundsSettings {
 pub struct AgentsSettings {
     pub app: String,
     pub tools: AgentTools,
+    /// The model chosen for each agent app (`claude-code`, `codex`, `agy`), as the app names it;
+    /// an absent app uses its own default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -276,6 +280,7 @@ impl Default for AgentsSettings {
         Self {
             app: String::new(),
             tools: AgentTools::Kino,
+            models: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -768,6 +773,27 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                                 dropped.push("agents.tools: must be kino or read".to_string())
                             }
                         },
+                        "models" => {
+                            let Some(models) = field_val.as_object() else {
+                                dropped.push("agents.models: not an object of models".to_string());
+                                continue;
+                            };
+                            for (app, model) in models {
+                                let ok = model.as_str().filter(|m| {
+                                    !m.is_empty()
+                                        && m.len() <= 128
+                                        && !m.chars().any(|c| c.is_whitespace() || c.is_control())
+                                });
+                                match ok {
+                                    Some(m) if AGENT_APP_KINDS.contains(&app.as_str()) => {
+                                        settings.agents.models.insert(app.clone(), m.to_string());
+                                    }
+                                    _ => {
+                                        dropped.push(format!("agents.models.{app}: invalid model"))
+                                    }
+                                }
+                            }
+                        }
                         _ => dropped.push(format!(
                             "agents.{field}: not a setting this version of kino knows"
                         )),

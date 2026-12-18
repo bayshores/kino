@@ -3575,40 +3575,60 @@ pub fn animates_speed(layer: &Layer) -> bool {
 
 /// Evaluates clip speed in `0.0..=MAX_MEDIA_SPEED` at layer clock `time`.
 pub fn speed_at(layer: &Layer, time: f64) -> f64 {
-    let rest = layer
-        .media_speed
-        .filter(|v| v.is_finite())
-        .unwrap_or(1.0)
-        .clamp(0.0, MAX_MEDIA_SPEED);
-    if !animates_speed(layer) {
-        return rest;
+    SpeedCurve::new(layer).at(layer, time)
+}
+
+/// `speed_at` for many times on one layer: sorts the layer's animations once.
+pub(crate) struct SpeedCurve {
+    rest: f64,
+    ordered: Option<Vec<OrderedAnim>>,
+}
+
+impl SpeedCurve {
+    pub(crate) fn new(layer: &Layer) -> Self {
+        let rest = layer
+            .media_speed
+            .filter(|v| v.is_finite())
+            .unwrap_or(1.0)
+            .clamp(0.0, MAX_MEDIA_SPEED);
+        let ordered = if animates_speed(layer) {
+            enabled_animations(&layer.animations)
+                .ok()
+                .map(ordered_animations)
+        } else {
+            None
+        };
+        Self { rest, ordered }
     }
-    let Ok(enabled) = enabled_animations(&layer.animations) else {
-        return rest;
-    };
-    let ordered = ordered_animations(enabled);
-    let mut state = Map::new();
-    state.insert("speed".to_string(), json!(rest));
-    let layer_map = state.clone();
-    let mut inits = HashMap::new();
-    apply_operations(
-        &mut state,
-        layer,
-        &layer_map,
-        &ordered,
-        time,
-        &EvalContext::layer_default(),
-        Some(&["speed"]),
-        true,
-        &mut inits,
-        None,
-        None,
-    );
-    state
-        .get("speed")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(rest)
-        .clamp(0.0, MAX_MEDIA_SPEED)
+
+    pub(crate) fn at(&self, layer: &Layer, time: f64) -> f64 {
+        let rest = self.rest;
+        let Some(ordered) = &self.ordered else {
+            return rest;
+        };
+        let mut state = Map::new();
+        state.insert("speed".to_string(), json!(rest));
+        let layer_map = state.clone();
+        let mut inits = HashMap::new();
+        apply_operations(
+            &mut state,
+            layer,
+            &layer_map,
+            ordered,
+            time,
+            &EvalContext::layer_default(),
+            Some(&["speed"]),
+            true,
+            &mut inits,
+            None,
+            None,
+        );
+        state
+            .get("speed")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(rest)
+            .clamp(0.0, MAX_MEDIA_SPEED)
+    }
 }
 
 // ---- Stagger planning (`engine/stagger.js`) ----

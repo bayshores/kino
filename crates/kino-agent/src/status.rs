@@ -66,6 +66,115 @@ fn plural(count: usize, singular: &str) -> String {
     }
 }
 
+/// What status says comes next (the original's statusMove): its direction line, its step and the
+/// exact call for the step (none when the step is building). Before any stop round they are the
+/// brief's (`brief_save::next_move`), whose step names the board stop once the brief is settled;
+/// after, they follow the latest round. A critique round counts only while it waits. Not ported:
+/// the other stops of the plan (rough, color, sound), an earlier stop that opened again and a
+/// storyboard approval that lapsed.
+pub(crate) fn status_move(
+    state: &kino_store::AgentState,
+    video: &crate::brief_save::Video,
+    stop: Option<&str>,
+) -> (String, String, Option<Value>) {
+    use crate::brief_save::{direction_line, next_move, reply_count};
+    let latest = state
+        .stops
+        .iter()
+        .rev()
+        .find(|round| round["kind"] != "critique" || round["status"] == "waiting");
+    let Some(round) = latest else {
+        let (step, call) = next_move(state, video, stop);
+        return (direction_line(state), step, call);
+    };
+    let (count, _, _, _) = reply_count(state);
+    let kind = round["kind"].as_str().unwrap_or("");
+    let ask =
+        |kind: &str| json!({ "tool": "notes", "input": { "action": "checkpoint", "id": kind } });
+    let is_board = kind == "board";
+    let (check_first, check_then) = if is_board {
+        ("", "")
+    } else {
+        ("check, ", "check, then ")
+    };
+    let check_then_ask = || {
+        let call = if is_board {
+            ask(kind)
+        } else {
+            json!({ "tool": "check", "input": { "fix": "auto" } })
+        };
+        (format!("{check_then}ask {kind} again"), Some(call))
+    };
+    let onward = || {
+        if stop == Some("board") {
+            (
+                "ask board, then follow the plan".to_string(),
+                Some(ask("board")),
+            )
+        } else {
+            next_move(state, video, None)
+        }
+    };
+    let status = round["status"].as_str().unwrap_or("");
+    // The original's answer object, or this app's flat readAs (stop_answer.rs).
+    let read = round["answer"]["read_as"]
+        .as_str()
+        .or_else(|| round["readAs"].as_str());
+    let (words, (step, call)) = match status {
+        "waiting" => {
+            let at: String = round["askedAt"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .skip(11)
+                .take(5)
+                .collect();
+            let answer = json!({ "tool": "notes", "input": { "action": "answer", "id": round["id"], "rev": round["rev"], "words": "<their reply, word for word>", "read_as": "approve" } });
+            (
+                format!("waiting since {at}"),
+                ("end your turn until they answer".to_string(), Some(answer)),
+            )
+        }
+        "lapsed" => ("lapsed".to_string(), check_then_ask()),
+        // A redo (this app stores it as rejected).
+        "rejected" | "answered" if status == "rejected" || read == Some("redo") => {
+            let fix = json!({ "tool": "edit", "input": { "ops": [{ "op": "update_layer", "layer": "<the layer they named>", "properties": { "<field>": "<new value>" } }] } });
+            (
+                "redo".to_string(),
+                (
+                    format!("fix what they named, {check_first}ask {kind} again"),
+                    Some(fix),
+                ),
+            )
+        }
+        // Reopened by the person (this app stores it as cleared).
+        "reopened" | "cleared" => ("reopened".to_string(), check_then_ask()),
+        _ => {
+            let words = if status == "allowed" {
+                if round["allowedBy"] == "chat" {
+                    "allowed in chat"
+                } else {
+                    "allowed"
+                }
+            } else {
+                match read {
+                    Some("stop asking") => "allowed in chat",
+                    Some("approve with notes") => "approved (notes)",
+                    _ if status == "approved_with_notes" => "approved (notes)",
+                    _ => "approved",
+                }
+            };
+            (words.to_string(), onward())
+        }
+    };
+    let id = round["id"].as_str().unwrap_or("");
+    let direction = format!(
+        "direction: {id} {kind} {words} \u{b7} replies {count}/{}",
+        crate::brief::REPLY_LIMIT
+    );
+    (direction, step, call)
+}
+
 /// Execute the `status` verb (strictly read-only on `store.json`).
 pub async fn handle_status(
     svc: &AgentService,
@@ -104,8 +213,9 @@ pub async fn handle_status(
     let full = input.get("full").and_then(Value::as_bool).unwrap_or(false);
 
     // Quick data-only quality summary cached by (project_id, revision, scene_id).
+    let facts = crate::check_facts::gather(svc, &project_id, doc, &state, None);
     let report = svc
-        .cached_data_check(&project_id, entry.revision, doc, focus, None)
+        .cached_data_check(&project_id, entry.revision, doc, focus, None, &facts)
         .ok();
     let (err_count, warn_count) = report
         .as_ref()
@@ -262,6 +372,40 @@ pub async fn handle_status(
         }
     }
 
+    // What to do next (the original's directionLines and nextMove): the brief's questions and
+    // playback, then the idea before the template (the order: their message, the references and
+    // their study, treatments), then the board stop and the build. Building before the order is
+    // done is refused (order_needed).
+    let settings = svc.dashboard_state().settings();
+    let stop = crate::order::board_gate(&state, &settings, caller, doc, doc.board.is_some())
+        .map(|_| "board");
+    let picture = crate::order::ProjectFiles {
+        svc,
+        project_id: &project_id,
+    };
+    let video = crate::brief_save::Video {
+        doc: Some(doc.as_ref()),
+        picture: &picture,
+    };
+    let (direction, step, call) = status_move(&state, &video, stop);
+    lines.push(direction);
+    lines.push(format!("step: {step}"));
+    // Past the build: every gate left before the final render (service-check.mjs status toFinal).
+    if let Some(line) = crate::final_gates::status_to_final_line(
+        svc,
+        &project_id,
+        entry.revision,
+        doc,
+        (&state, &settings),
+        &facts,
+    ) {
+        lines.push(line);
+    }
+    // The deck (service-deck.mjs deckFor): dealt here when due, saved by the service's one write.
+    let deck = crate::deck_notes::deck_for(svc, &project_id, doc, &state).await;
+    if let Some(deck) = &deck {
+        lines.push(crate::deck_notes::deck_status_line(&deck.deck, &deck.basis));
+    }
     let next = if hold.on {
         "Wait for the person to release hold, or run `inspect` / `check`.".to_string()
     } else if let Some(stop) = &waiting {
@@ -270,15 +414,17 @@ pub async fn handle_status(
             stop.id,
             stop.kind.as_str()
         )
+    } else if let Some(call) = &call {
+        crate::brief_save::call_text(call)
     } else if focus.layers.is_empty() {
         "edit {ops:[{op:\"recipe\", name:\"headline-reveal\", title:\"Hello\"}]}".to_string()
     } else if err_count > 0 {
-        "check {autoFix:true} to fix quality errors".to_string()
+        "check {fix:\"auto\"} to fix quality errors".to_string()
     } else {
         "look {mode:\"sheet\"} or render {format:\"mp4\"}".to_string()
     };
 
-    let data = json!({
+    let mut data = json!({
         "project": doc.id,
         "name": doc.name,
         "rev": entry.revision,
@@ -297,12 +443,16 @@ pub async fn handle_status(
         },
         "held": hold.on,
         "waitingStop": waiting.as_ref().map(|s| &s.id),
+        "step": step,
         "brief": brief_check,
         "board": board_pace,
         "page": clamped_page,
         "totalPages": total_pages,
         "recentRenders": active_renders,
     });
+    if let Some(deck) = deck.filter(|deck| deck.fresh) {
+        data[crate::deck_notes::DEALT_KEY] = deck.deck;
+    }
 
     Ok(ToolResponse::ok(data, lines.join("\n")).with_next(next))
 }

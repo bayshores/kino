@@ -13,9 +13,9 @@ use std::time::Duration;
 use std::time::Instant;
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, HeadlessAppContext, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, point,
-    px, size,
+    AnyWindowHandle, App, AppContext, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
+    ScrollEvent, point, px, size,
 };
 
 use crate::shell::{KinoWorkspaceView, register_workspace_keybindings};
@@ -113,7 +113,9 @@ pub fn drive_workspace_with(
         gpui_platform::current_headless_renderer()
     });
     let window: AnyWindowHandle = cx
-        .open_window(size(px(width), px(height)), move |_, cx: &mut App| {
+        .open_window(size(px(width), px(height)), move |window, cx: &mut App| {
+            // A script plays a person at the app, so its window is the active one.
+            window.activate_window();
             let fonts = register_bundled_fonts(cx);
             cx.new(|cx| {
                 register_workspace_keybindings(cx);
@@ -177,8 +179,7 @@ pub fn drive_workspace_with(
                 }
             }
             DriveStep::Wait(ms) => {
-                sleep(Duration::from_millis(*ms));
-                draw(&mut cx, window)?;
+                pass(&mut cx, window, *ms)?;
             }
             DriveStep::Shot(name) => {
                 written.push(save(&mut cx, window, out_dir, name)?);
@@ -195,7 +196,7 @@ pub fn drive_workspace_with(
                 let mut held = Vec::new();
                 for frame in 0..*frames {
                     if frame > 0 {
-                        sleep(Duration::from_millis(*every_ms));
+                        pass(&mut cx, window, *every_ms)?;
                     }
                     draw(&mut cx, window)?;
                     let at_ms = began.elapsed().as_millis();
@@ -263,10 +264,33 @@ fn press(
     keystroke: Keystroke,
 ) -> Result<(), String> {
     cx.update_window(window, |_, window, cx| {
-        window.dispatch_keystroke(keystroke, cx);
+        press_and_release(window, keystroke, cx)
     })
     .map_err(|err| format!("send key: {err}"))?;
     draw(cx, window)
+}
+
+/// One key pressed and let go, as a person types it: gpui presses a focused button on the key's
+/// release (enter or space), so a key down alone never clicks it.
+fn press_and_release(window: &mut gpui::Window, keystroke: Keystroke, cx: &mut App) {
+    window.dispatch_keystroke(keystroke.clone(), cx);
+    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+}
+
+/// Lets `ms` go by as it does in a real window: timers fire and the window is drawn 60 times a
+/// second, so a playing video moves on.
+fn pass(cx: &mut HeadlessAppContext, window: AnyWindowHandle, ms: u64) -> Result<(), String> {
+    let began = Instant::now();
+    let whole = Duration::from_millis(ms);
+    let mut told = Duration::ZERO;
+    while told < whole {
+        sleep(Duration::from_millis(16).min(whole.saturating_sub(began.elapsed())));
+        let gone = began.elapsed().min(whole);
+        cx.advance_clock(gone - told);
+        told = gone;
+        draw(cx, window)?;
+    }
+    Ok(())
 }
 
 fn draw(cx: &mut HeadlessAppContext, window: AnyWindowHandle) -> Result<(), String> {
@@ -320,5 +344,39 @@ mod tests {
                 .unwrap_err()
                 .contains("line 1")
         );
+    }
+
+    #[gpui::test]
+    fn keys_enter_presses_the_focused_button(cx: &mut gpui::TestAppContext) {
+        use gpui::prelude::*;
+        use std::cell::Cell;
+        use std::rc::Rc;
+        struct Host(gpui::FocusHandle, Rc<Cell<u32>>);
+        impl gpui::Render for Host {
+            fn render(
+                &mut self,
+                _window: &mut gpui::Window,
+                _cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                let clicks = Rc::clone(&self.1);
+                gpui::div()
+                    .id("button")
+                    .size(px(50.0))
+                    .track_focus(&self.0)
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+            }
+        }
+        let clicks = Rc::new(Cell::new(0));
+        let held = Rc::clone(&clicks);
+        let (host, cx) = cx.add_window_view(|_, cx| Host(cx.focus_handle(), held));
+        cx.update(|window, cx| {
+            let focus = host.read(cx).0.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let enter = Keystroke::parse("enter").expect("enter");
+        cx.update(|window, cx| press_and_release(window, enter, cx));
+        assert_eq!(clicks.get(), 1);
     }
 }

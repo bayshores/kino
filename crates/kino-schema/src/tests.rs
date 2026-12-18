@@ -1013,8 +1013,17 @@ fn piece_settings_and_store_schemas() {
             "unlockedStages": ["angel-hour", "angel-hour", "late-night-cut"],
             "disabledStages": ["concrete"]
         },
+        "agents": { "models": { "codex": "gpt-a", "agy": "two words", "other": "x" } },
         "unknownTopKey": 123
     }));
+    // A model per agent app is kept; a bad id or an unknown app is dropped.
+    assert_eq!(settings.agents.models.len(), 1);
+    assert_eq!(settings.agents.models["codex"], "gpt-a");
+    assert!(
+        dropped
+            .iter()
+            .any(|d| d == "agents.models.agy: invalid model")
+    );
     assert_eq!(settings.exports.fps, FrameRate::FPS_29_97);
     assert_eq!(settings.exports.format, ExportFormat::Mov);
     assert_eq!(settings.exports.resolution, "4k");
@@ -1033,7 +1042,7 @@ fn piece_settings_and_store_schemas() {
         settings.appearance.disabled_stages,
         vec!["concrete".to_string()]
     );
-    assert_eq!(dropped.len(), 1);
+    assert_eq!(dropped.len(), 3);
     assert_eq!(SettingsBounds::FRAMES_AT_ONCE.max, 8);
     assert_eq!(SettingsBounds::SCRIM_OPACITY.max, 70);
 

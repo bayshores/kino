@@ -22,7 +22,7 @@ use crate::components::{
 use crate::motion::{key_fade, mix, presence, tween, tween_on};
 use crate::new_video::load_stage_theme_assets_by_id;
 use crate::state::{
-    ActiveRender, AppScreen, AppState, GoProjects, GoSettings, GoStudioLibrary, GoYourVideo,
+    ActiveRender, AppScreen, AppState, GoProjects, GoSettings, GoStudioReferences, GoYourVideo,
     OverlayState, StageBackgroundMode, StageMode, StartRender, ToggleDrawer, ToggleFollowAgent,
     ToggleTheme, ToggleTimeline,
 };
@@ -194,7 +194,7 @@ pub fn render_topbar_with_fullscreen(
             TopbarEvent::GoHome | TopbarEvent::ToggleProjectSwitcher => {
                 window.dispatch_action(Box::new(GoProjects), cx);
             }
-            TopbarEvent::OpenStudio => window.dispatch_action(Box::new(GoStudioLibrary), cx),
+            TopbarEvent::OpenStudio => window.dispatch_action(Box::new(GoStudioReferences), cx),
             TopbarEvent::ToggleTimeline => window.dispatch_action(Box::new(ToggleTimeline), cx),
             TopbarEvent::ToggleDrawer
             | TopbarEvent::OpenCrewActivity
@@ -319,7 +319,7 @@ where
 
     // Separate macOS Tahoe Liquid Glass traffic-light capsule behind native macOS window controls.
     // It starts on the page margin, so it lines up with the panels below it.
-    if !fullscreen && !crate::theme::matte_look() {
+    if !fullscreen {
         bar = bar.child(
             palette
                 .pod(theme, "pod-traffic")
@@ -365,7 +365,7 @@ where
         }
         AppScreen::YourVideo => state.project.title.clone(),
         AppScreen::Projects => "Videos".to_string(),
-        AppScreen::Studio(_) => "Studio".to_string(),
+        AppScreen::Studio => "Studio".to_string(),
         AppScreen::Settings(_) => "Settings".to_string(),
     };
 
@@ -581,7 +581,7 @@ where
     let timeline_label = if state.timeline_open {
         "Hide timeline"
     } else {
-        "Open timeline"
+        "Show timeline"
     };
     let on_timeline_click = on_event.clone();
     let on_timeline_hover = on_event.clone();

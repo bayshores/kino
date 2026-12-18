@@ -11,25 +11,26 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use kino_audio::{AudioMixer, MixerTrack, WavSampleFormat, decode_file, stream_mixer_to_wav};
+use kino_audio::{DecodedClipCache, WavSampleFormat, stream_mixer_to_wav};
 use kino_render_gpu::export::{
     ExportCancellation, ExportJob, ExportOptions, ExportOutputFormat, ExportRuntime,
     PlaybackDirection, RenderQualityTier, run_export_job,
 };
 use kino_render_gpu::ffmpeg_pipe::{
     AudioMuxInput, FinishedJobSample, FrameRenderer, RgbaFrameBuffer, SegmentCache, estimate_words,
-    render_estimate,
+    render_estimate, sidecar_path,
 };
-use kino_render_gpu::look::LookCanvas;
-use kino_render_gpu::{
-    CompositorFrameRenderer, FfmpegPipeConfig, GpuCompositor, RenderError, RenderFrameOptions,
-};
-use kino_schema::{Document, LayerType, Paint, Scene, VideoEncoder, VideoQuality};
+use kino_render_gpu::{CompositorFrameRenderer, FfmpegPipeConfig, RenderError, RenderFrameOptions};
+use kino_schema::{Document, LayerType, Scene, VideoEncoder, VideoQuality};
 use kino_store::{CachePruner, DraftRenderPruneOptions};
+use kino_text::FontRegistry;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::AgentService;
+use crate::check::final_render_blockers;
+use crate::publish::{Sources, credits_text, plays_on_words, publish_line, sources_of};
+use crate::stage_media::{StageMedia, scene_sound};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// All 9 supported `render` output format names.
@@ -129,6 +130,111 @@ fn parse_format(input: &Value) -> Result<(ExportOutputFormat, &'static str), Age
     }
 }
 
+/// The shutter and dither a render draws with (`render-quality.mjs` normalizeRenderQuality and
+/// `export-batches.mjs` sceneOptions): `motionBlur` (0 to 1 of a frame, beside quality or in
+/// options) or `options.shutterAngle` (degrees), `options.motionSamples` and `dither`. A final
+/// draws at motionBlur 0.5 with dither; a draft at 0 without; the scene's own shutter angle
+/// replaces either default; preview:"fast" never blurs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FrameQuality {
+    pub motion_blur: f64,
+    pub motion_samples: Option<u32>,
+    pub dither: bool,
+}
+
+const MAX_MOTION_SAMPLES: u64 = 16;
+
+pub(crate) fn frame_quality(
+    input: &Value,
+    final_quality: bool,
+    preview_fast: bool,
+    project_shutter: Option<f64>,
+) -> Result<FrameQuality, AgentError> {
+    let options = input.get("options").filter(|o| o.is_object());
+    let field = |key: &str| {
+        input
+            .get(key)
+            .filter(|v| !v.is_null())
+            .or_else(|| options.and_then(|o| o.get(key)).filter(|v| !v.is_null()))
+    };
+    let bad = |words: &str| AgentError::InvalidInput(words.to_string());
+    let motion_blur = match field("motionBlur") {
+        None => None,
+        Some(value) => {
+            let blur = value
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| bad("Motion blur must be a finite number between 0 and 1."))?;
+            if !(0.0..=1.0).contains(&blur) {
+                return Err(bad("Motion blur must be between 0 and 1."));
+            }
+            Some(blur)
+        }
+    };
+    let from_angle = match field("shutterAngle") {
+        None => None,
+        Some(value) => {
+            let angle = value
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| bad("Shutter angle must be a number of degrees from 0 to 360."))?;
+            if !(0.0..=360.0).contains(&angle) {
+                return Err(bad(
+                    "Shutter angle must be from 0 to 360 degrees (180 is the film look).",
+                ));
+            }
+            if let Some(blur) = motion_blur
+                && (angle / 360.0 - blur).abs() > 1e-9
+            {
+                return Err(AgentError::InvalidInput(format!(
+                    "Give shutterAngle or motionBlur, not both: shutterAngle {angle} is motionBlur {}.",
+                    (angle / 360.0 * 10_000.0).round() / 10_000.0
+                )));
+            }
+            Some(angle / 360.0)
+        }
+    };
+    let motion_samples = match field("motionSamples") {
+        None => None,
+        Some(value) => {
+            let samples = value
+                .as_u64()
+                .filter(|_| value.as_f64().is_some_and(|f| f.fract() == 0.0))
+                .ok_or_else(|| {
+                    AgentError::InvalidInput(format!(
+                        "Motion samples must be a whole number from 2 to {MAX_MOTION_SAMPLES}."
+                    ))
+                })?;
+            if !(2..=MAX_MOTION_SAMPLES).contains(&samples) {
+                return Err(AgentError::InvalidInput(format!(
+                    "Motion samples must be from 2 to {MAX_MOTION_SAMPLES}."
+                )));
+            }
+            Some(samples as u32)
+        }
+    };
+    let dither = match field("dither") {
+        None => final_quality,
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| bad("Dither must be a boolean."))?,
+    };
+    let default_blur = if final_quality { 0.5 } else { 0.0 };
+    let motion_blur = if preview_fast {
+        0.0
+    } else {
+        motion_blur
+            .or(from_angle)
+            .or(project_shutter.map(|deg| deg.clamp(0.0, 360.0) / 360.0))
+            .unwrap_or(default_blur)
+    };
+    Ok(FrameQuality {
+        motion_blur,
+        motion_samples,
+        dither: dither && !preview_fast,
+    })
+}
+
 /// Dispatch `render` verb actions (`queue`, `status`, `wait`, `cancel`, `list`).
 pub async fn handle_render(
     svc: &AgentService,
@@ -152,6 +258,23 @@ pub async fn handle_render(
             "Unknown render action \"{other}\". Valid actions: queue, status, wait, cancel, list."
         ))),
     }
+}
+
+/// A final render's refusal with every gate still open after its own words (withOpenGates).
+async fn open_gates(
+    svc: &AgentService,
+    project_id: &str,
+    rev: u64,
+    doc: &kino_schema::Document,
+    caller: &CallerContext,
+    still: bool,
+    refused: ToolResponse,
+) -> Result<ToolResponse, AgentError> {
+    let state = svc.agent_state().read(project_id).await?;
+    let settings = svc.dashboard_state().settings();
+    Ok(crate::final_gates::with_open_gates(
+        svc, project_id, rev, doc, &state, &settings, caller, still, refused,
+    ))
 }
 
 async fn action_list(svc: &AgentService) -> Result<ToolResponse, AgentError> {
@@ -212,10 +335,7 @@ async fn action_wait(svc: &AgentService, input: &Value) -> Result<ToolResponse, 
         if let Some(job) = svc.render_jobs().read().await.get(job_id).cloned() {
             let status = job.get("status").and_then(Value::as_str).unwrap_or("");
             if matches!(status, "completed" | "failed" | "cancelled") {
-                return Ok(ToolResponse::ok(
-                    json!({ "job": job }),
-                    format!("Render job {job_id} finished with status {status}."),
-                ));
+                return Ok(ended_job_response(job_id, job));
             }
         } else {
             return Err(AgentError::NotFound(format!(
@@ -329,6 +449,115 @@ async fn action_queue(
         "draft"
     };
 
+    // A draft waits for the storyboard too (never asked), for the agent's calls only.
+    if quality_tier == RenderQualityTier::Draft {
+        let state = svc.agent_state().read(&project_id).await?;
+        let settings = svc.dashboard_state().settings();
+        if let Some(refused) =
+            crate::order::refuse_draft_before_board(&state, &settings, caller, &doc)
+        {
+            return Ok(refused);
+        }
+    }
+    // A final render waits for the video's open stops (board, rough, color, sound): never asked,
+    // waiting, a redo or a lapsed approval.
+    if quality_tier == RenderQualityTier::Final {
+        let state = svc.agent_state().read(&project_id).await?;
+        let settings = svc.dashboard_state().settings();
+        if let Some(refused) =
+            crate::order::refuse_final_while_stops_open(&state, &settings, caller, &doc)
+        {
+            let still = format.is_still();
+            return open_gates(svc, &project_id, rev, &doc, caller, still, refused).await;
+        }
+    }
+    // The gate judges at the render's own rate when it asks one other than the project's.
+    let project_fps = doc.fps.map_or(30.0, |r| r.as_f64());
+    let gate_fps = input
+        .get("fps")
+        .and_then(Value::as_f64)
+        .filter(|fps| (fps - project_fps).abs() > 1e-6);
+    if quality_tier == RenderQualityTier::Final
+        && let Some(words) = final_render_blockers(
+            svc,
+            &project_id,
+            rev,
+            &doc,
+            &scene,
+            format.is_still(),
+            gate_fps,
+        )
+        .await?
+    {
+        let refused = ToolResponse::error("check_failed", words).with_next(
+            "check {fix:\"auto\"} applies the safe fixes; fix the rest with edit. A draft render is allowed now.",
+        );
+        let still = format.is_still();
+        return open_gates(svc, &project_id, rev, &doc, caller, still, refused).await;
+    }
+
+    // What a final render no longer waits on, said on its receipt: the review, viewer and critic passes
+    // still open, and critic lines about something deleted since (render's fold, run 8).
+    let mut open_notes = if quality_tier == RenderQualityTier::Final {
+        final_open_notes(
+            svc,
+            caller,
+            &project_id,
+            rev,
+            &doc,
+            &scene,
+            format.is_still(),
+            input.get("duration").and_then(Value::as_f64),
+        )
+        .await?
+    } else {
+        String::new()
+    };
+    // A final render's receipt says how many findings the agent called fine (waivedNote).
+    if quality_tier == RenderQualityTier::Final {
+        let state = svc.agent_state().read(&project_id).await?;
+        let waived = crate::final_gates::waived_note_for(svc, &project_id, rev, &doc, &state);
+        open_notes.insert_str(0, &waived);
+    }
+    // The needs gate, before the reference gate as the original's: what the person was asked
+    // for and not answered, sent or made yet.
+    if quality_tier == RenderQualityTier::Final {
+        let state = svc.agent_state().read(&project_id).await?;
+        if let Some(refusal) = crate::needs::needs_gate(
+            &state,
+            caller,
+            &doc,
+            &scene,
+            format.is_still(),
+            input.get("duration").and_then(Value::as_f64),
+        ) {
+            let still = format.is_still();
+            return open_gates(svc, &project_id, rev, &doc, caller, still, refusal).await;
+        }
+    }
+    // The reference gate runs last, as the original's does: a refusal of its own, or the lines
+    // of the look versus it ran for this revision.
+    if quality_tier == RenderQualityTier::Final {
+        let gate = Box::pin(crate::references::reference_gate(
+            svc,
+            caller,
+            &project_id,
+            rev,
+            &doc,
+            &scene,
+            format.is_still(),
+            input.get("duration").and_then(Value::as_f64),
+        ))
+        .await?;
+        match gate {
+            Ok(versus) => open_notes.push_str(&versus),
+            Err(refusal) => {
+                let still = format.is_still();
+                return open_gates(svc, &project_id, rev, &doc, caller, still, refusal).await;
+            }
+        }
+    }
+
     let job_id = format!("R-{}", &Uuid::new_v4().simple().to_string()[..10]);
     let pruner = CachePruner::new(&svc.config().data_dir);
     let renders_dir = pruner.renders_dir();
@@ -345,6 +574,20 @@ async fn action_queue(
             ))
         });
 
+    let loudness_choice = crate::loudness::choice_of(input).map_err(AgentError::InvalidInput)?;
+    // "auto" follows the saved references' measured loudness, as the original's render.
+    let reference_loudness = if loudness_choice == crate::loudness::Choice::Auto {
+        let state = svc.agent_state().read(&project_id).await?;
+        crate::references::saved_loudness(&svc.config().data_dir, &state)
+    } else {
+        Vec::new()
+    };
+    let frame_quality = frame_quality(
+        input,
+        quality_tier == RenderQualityTier::Final,
+        preview_fast,
+        scene.shutter_angle.or(doc.shutter_angle),
+    )?;
     let seg_cache_dir = svc.config().data_dir.join("cache").join("segments");
     let _ = SegmentCache::new(&seg_cache_dir, 512 * 1024 * 1024);
 
@@ -352,6 +595,9 @@ async fn action_queue(
     options.format = format;
     options.preview_fast = preview_fast;
     options.render_quality = quality_tier;
+    options.motion_blur = Some(frame_quality.motion_blur);
+    options.motion_samples = frame_quality.motion_samples;
+    options.dither = frame_quality.dither;
     options.width = input.get("width").and_then(Value::as_u64).map(|v| v as u32);
     options.height = input
         .get("height")
@@ -372,14 +618,52 @@ async fn action_queue(
         .get("transparent")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    // Captions in the scene go into .srt and .vtt files beside a video (caption-export.mjs);
+    // `captions:false` leaves them out.
     options.write_captions = input
         .get("captions")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(true);
+    // Every render of one picture or video file lists the credits of what it plays in a
+    // .credits.json beside it, so importing the file into another project brings them along;
+    // a final video also gets a .credits.txt to paste (publish.mjs).
+    // A final render of any format says the publish line, read from the same sources.
+    let is_final = quality_tier == RenderQualityTier::Final;
+    let facts = (is_final || credited(format)).then(|| credit_sources(svc, &doc, &scene, &options));
+    if credited(format)
+        && let Some(facts) = &facts
+    {
+        options.credits = facts.sources.clone();
+    }
+    let credits_txt = facts
+        .as_ref()
+        .filter(|_| is_final && format.is_video())
+        .map(|facts| {
+            (
+                sidecar_path(&output_path, ".credits.txt"),
+                credits_text(facts),
+            )
+        });
+    // The original's publishLine: "publish: <sources>. ... " or "" when nothing found plays.
+    let publish = match facts.as_ref().filter(|_| is_final) {
+        Some(facts) => {
+            let state = svc.agent_state().read(&project_id).await?;
+            let credits_name = credits_txt
+                .as_ref()
+                .and_then(|(path, _)| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            publish_line(facts, &plays_on_words(&state), &credits_name)
+        }
+        None => String::new(),
+    };
     options.project_name = Some(doc.name.clone());
     options.revision = Some(rev);
     options.segment_cache_dir = Some(seg_cache_dir);
     options.video_encoder = VideoEncoder::Auto;
+    // A final video is decoded again and compared with the frames it should hold
+    // (export.mjs auditFrames).
+    options.audit_final_output = quality_tier == RenderQualityTier::Final;
     options.video_quality = if quality_tier == RenderQualityTier::Final {
         VideoQuality::High
     } else {
@@ -391,6 +675,63 @@ async fn action_queue(
             "ping-pong" | "pingpong" => PlaybackDirection::PingPong,
             _ => PlaybackDirection::Normal,
         };
+    }
+
+    // The person's approval (D3): a final render over the frame limit, or one over a file.
+    let mut asks = Vec::new();
+    if quality_tier == RenderQualityTier::Final {
+        let fps = options.fps.unwrap_or(30.0).max(1.0);
+        let shown = match (options.from_secs, options.to_secs) {
+            (from, Some(to)) => to - from.unwrap_or(0.0),
+            (Some(from), None) => scene.duration - from,
+            (None, None) => scene.duration,
+        };
+        let mut seconds = options.duration.unwrap_or(shown).max(0.0);
+        if options.playback_direction == PlaybackDirection::PingPong {
+            seconds *= 2.0;
+        }
+        let frames = if format.is_still() {
+            1
+        } else {
+            (seconds * fps).ceil() as u64
+        };
+        let limit = svc.dashboard_state().settings().limits.final_render_frames;
+        if frames > limit {
+            let mut final_ask = crate::approvals::ask(
+                "final-render",
+                format!(
+                    "a final {format_label} of {} at rev {rev} ({frames} frames, over {limit})",
+                    scene.name
+                ),
+                None,
+            );
+            final_ask.spec = Some(json!({
+                "seconds": (frames as f64 / fps * 100.0).round() / 100.0, "frames": frames, "fps": fps,
+                "format": format_label, "width": scene.width, "height": scene.height, "scenes": 1,
+            }));
+            asks.push(final_ask);
+        }
+    }
+    if output_path.exists() {
+        asks.push(crate::approvals::ask(
+            "overwrite-export",
+            format!("overwriting {} with rev {rev}", output_path.display()),
+            None,
+        ));
+    }
+    if !asks.is_empty()
+        && let Some(waiting) = crate::approvals::approval_for(
+            svc,
+            caller,
+            asks,
+            Some(&project_id),
+            crate::types::ToolVerb::Render,
+            input,
+            Some(rev),
+        )
+        .await?
+    {
+        return Ok(waiting);
     }
 
     // Compute ETA estimate from recent finished samples.
@@ -427,7 +768,7 @@ async fn action_queue(
     );
 
     let now_iso = Utc::now().to_rfc3339();
-    let initial_record = json!({
+    let mut initial_record = json!({
         "id": job_id,
         "projectId": project_id,
         "sceneId": scene.id,
@@ -441,6 +782,10 @@ async fn action_queue(
         "etaWords": estimate_words(estimate.seconds),
         "queuedAt": now_iso,
     });
+    // The finished job says the publish line again with its credits file (renderText).
+    if !publish.is_empty() {
+        initial_record["publish"] = json!({ "line": publish });
+    }
     svc.render_jobs()
         .write()
         .await
@@ -471,6 +816,8 @@ async fn action_queue(
     let job_id_bg = job_id.clone();
     let project_id_bg = project_id.clone();
     let quality_owned = quality_str.to_string();
+    let lottie_quality = matches!(format, ExportOutputFormat::Lottie)
+        && (frame_quality.motion_blur > 0.0 || frame_quality.dither);
     let scene_clone = scene.clone();
 
     let wait_now = input.get("wait").and_then(Value::as_bool).unwrap_or(false);
@@ -483,37 +830,66 @@ async fn action_queue(
             map.insert("startedAt".to_string(), json!(Utc::now().to_rfc3339()));
         }
 
-        // Pre-mix audio layers into a temporary WAV if any video/audio track exists for video formats.
-        let mut temp_audio_wav: Option<PathBuf> = None;
-        let mut job_with_audio = export_job;
-        if job_with_audio.options.format.is_video() {
-            let wav_path = svc_bg
-                .config()
-                .data_dir
-                .join("cache")
-                .join(format!("mix-{job_id_bg}.wav"));
-            if mix_scene_audio(&svc_bg, &scene_clone, &wav_path).unwrap_or(false) {
-                job_with_audio.options.audio = Some(AudioMuxInput {
-                    path: wav_path.clone(),
+        let mut job = export_job;
+        let wav_path = svc_bg
+            .config()
+            .data_dir
+            .join("cache")
+            .join(format!("mix-{job_id_bg}.wav"));
+        let wav_for_job = wav_path.clone();
+        let svc_job = svc_bg.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let media = StageMedia::new(svc_job.media());
+            let mut loudness = None;
+            if job.options.format.is_video()
+                && let Some(leveled) = mix_scene_audio(
+                    &svc_job,
+                    &scene_clone,
+                    &wav_for_job,
+                    &loudness_choice,
+                    &reference_loudness,
+                    None,
+                )
+                .map_err(|e| RenderError::Render(e.to_string()))?
+            {
+                loudness = leveled;
+                job.options.audio = Some(AudioMuxInput {
+                    path: wav_for_job,
                     bitrate_kbps: 192,
+                    start_secs: 0.0,
                 });
-                temp_audio_wav = Some(wav_path);
             }
-        }
-
-        let result =
-            tokio::task::spawn_blocking(move || execute_export_job(&job_with_audio, &scene_clone))
-                .await
-                .map_err(|e| RenderError::Render(format!("render worker panicked: {e}")))
-                .and_then(|r| r);
-
-        if let Some(wav) = temp_audio_wav {
-            let _ = fs::remove_file(wav);
-        }
+            let has_audio = job.options.audio.is_some();
+            let artifact = execute_export_job(&job, &media)?;
+            let mut validation =
+                crate::render_checks::check_render_file(&artifact, has_audio, loudness.as_ref());
+            if let (Some(v), Some(l)) = (validation.as_mut(), loudness) {
+                v["facts"]["loudness"] = l;
+            }
+            Ok((artifact, validation))
+        })
+        .await
+        .map_err(|e| RenderError::Render(format!("render worker panicked: {e}")))
+        .and_then(|r| r);
+        let _ = fs::remove_file(wav_path);
 
         let finished_ms = Utc::now().timestamp_millis().max(0) as u64;
         match result {
-            Ok(artifact) => {
+            Ok((mut artifact, validation)) => {
+                if lottie_quality {
+                    artifact.warnings.push(
+                        "Lottie keeps editable vector animation; motion blur and dither apply to raster formats only."
+                            .to_string(),
+                    );
+                }
+                if let Some((path, text)) = credits_txt {
+                    match write_private(&path, &text) {
+                        Ok(()) => artifact.sidecars.push(path),
+                        Err(e) => artifact
+                            .warnings
+                            .push(format!("credits file not written: {e}")),
+                    }
+                }
                 if let Ok(mut hist) = finished_samples().lock() {
                     hist.push(FinishedJobSample {
                         project_id: project_id_bg.clone(),
@@ -537,6 +913,9 @@ async fn action_queue(
                     map.insert("status".to_string(), json!("completed"));
                     map.insert("finishedAt".to_string(), json!(Utc::now().to_rfc3339()));
                     map.insert("artifact".to_string(), json!(artifact));
+                    if let Some(validation) = validation {
+                        map.insert("validation".to_string(), validation);
+                    }
                 }
                 let pruner = CachePruner::new(&svc_bg.config().data_dir);
                 let _ = pruner
@@ -546,6 +925,9 @@ async fn action_queue(
                     "jobId": job_id_bg,
                     "projectId": project_id_bg,
                     "outputPath": artifact.output_path,
+                    // The file's size and length, for the card the app shows when it is done.
+                    "bytes": artifact.size_bytes,
+                    "durationSecs": artifact.duration_secs,
                 }));
             }
             Err(err) => {
@@ -576,143 +958,421 @@ async fn action_queue(
     if wait_now {
         let _ = handle.await;
         let final_job = svc.render_jobs().read().await.get(&job_id).cloned();
-        let st = final_job
-            .as_ref()
-            .and_then(|j| j.get("status"))
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
-        return Ok(ToolResponse::ok(
-            json!({ "job": final_job }),
-            format!("Render job {job_id} ({format_label}) finished: {st}."),
-        )
-        .with_events(vec![queued_event]));
+        let mut reply = ended_job_response(&job_id, final_job.unwrap_or_default());
+        // Said once: a finished job's answer already carries the publish line.
+        if !publish.is_empty() && !reply.text.contains(&publish) {
+            reply.text.push(' ');
+            reply.text.push_str(&publish);
+        }
+        reply.text.push_str(&open_notes);
+        return Ok(reply.with_events(vec![queued_event]));
     }
 
     Ok(ToolResponse::ok(
         json!({ "job": initial_record }),
         format!(
-            "Queued render job {job_id} ({format_label}, {}, eta ~{}).",
+            "Queued render job {job_id} ({format_label}, {}, eta ~{}).{}{open_notes}",
             if preview_fast {
                 "preview=fast 640px/15fps"
             } else {
                 quality_str
             },
-            estimate_words(estimate.seconds)
+            estimate_words(estimate.seconds),
+            if publish.is_empty() {
+                String::new()
+            } else {
+                format!(" {publish}")
+            }
         ),
     )
     .with_events(vec![queued_event]))
 }
 
-struct FallbackExportRenderer {
-    bg: [u8; 4],
+/// A gate's words as its open note: the first sentence, without its period, at most 200 letters.
+fn first_sentence(message: &str) -> String {
+    let cut = message
+        .char_indices()
+        .find(|&(i, c)| {
+            c == '.'
+                && message[i + 1..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_whitespace)
+        })
+        .map_or(message, |(i, _)| &message[..i]);
+    cut.strip_suffix('.')
+        .unwrap_or(cut)
+        .chars()
+        .take(200)
+        .collect()
 }
 
-impl FrameRenderer for FallbackExportRenderer {
+/// The final render's receipt line for the review, viewer and critic passes it no longer waits
+/// on: "\nOpen notes (not gates; ...): review: 3 of 9 moments ... · viewer: ...", or "". The
+/// person's own calls skip them; stills and cut-short renders skip the passes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn final_open_notes(
+    svc: &AgentService,
+    caller: &CallerContext,
+    project_id: &str,
+    rev: u64,
+    doc: &Document,
+    scene: &Scene,
+    still: bool,
+    duration: Option<f64>,
+) -> Result<String, AgentError> {
+    if caller.channel == "desktop" || caller.approved.is_some() {
+        return Ok(String::new());
+    }
+    let state = svc.agent_state().read(project_id).await?;
+    let codes = crate::refs::assign_codes(&state.codes, doc, &Default::default());
+    let mut notes = Vec::new();
+    // The review folds in first, as the original's refuseUnreviewed does.
+    let shape = (still, duration);
+    if let Some(words) = crate::review::review_open(svc, &state, doc, scene, &codes, shape) {
+        notes.push(format!("review: {}", first_sentence(&words)));
+    }
+    let cut_short = duration.is_some_and(|d| d < scene.duration - 0.01);
+    if !still && !cut_short {
+        let heard = || crate::transcripts::saved_scene_words(svc, doc, state.brief.as_ref(), scene);
+        if let Some(words) = crate::viewer::viewer_open(&state, doc, scene, rev, &codes, heard) {
+            notes.push(format!("viewer: {}", first_sentence(&words)));
+        }
+        if let Some((kind, words)) = crate::critique::critique_open(&state, doc, scene, rev, &codes)
+        {
+            notes.push(format!("{kind}: {}", first_sentence(&words)));
+        }
+    }
+    notes.extend(crate::critique::stale_critic_notes(&state, scene));
+    Ok(if notes.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nOpen notes (not gates; fix what you agree with and render again): {}.",
+            notes.join(" · ")
+        )
+    })
+}
+
+/// Draws an export's frames and stops at the first one with a picture, clip or font missing: a
+/// finished file never has a silent hole in it.
+struct CompleteFrames<'a> {
+    inner: CompositorFrameRenderer<'a>,
+    media: &'a StageMedia,
+}
+
+impl FrameRenderer for CompleteFrames<'_> {
     fn render_frame(
         &mut self,
         time_secs: f64,
         width: u32,
         height: u32,
     ) -> Result<RgbaFrameBuffer, RenderError> {
-        let mut canvas = LookCanvas::new(width.max(2), height.max(2), self.bg)?;
-        canvas.draw_text(
-            &format!("t={time_secs:.2}s"),
-            8,
-            8,
-            1,
-            [0xff, 0xff, 0xff, 0xff],
-        );
-        Ok(canvas.into_rgba())
+        let frame = self.inner.render_frame(time_secs, width, height)?;
+        let missing = self.media.problems();
+        if missing.is_empty() {
+            return Ok(frame);
+        }
+        Err(RenderError::Render(format!(
+            "the video needs something kino cannot draw: {}",
+            missing.join("; ")
+        )))
     }
 }
 
 fn execute_export_job(
     job: &ExportJob,
-    scene: &Scene,
+    media: &StageMedia,
 ) -> Result<kino_render_gpu::export::ExportArtifact, RenderError> {
+    let mut fonts = FontRegistry::with_bundled();
+    media.register_fonts(&mut fonts, &job.document);
     let runtime = ExportRuntime {
         ffmpeg: FfmpegPipeConfig::default(),
-        fonts: None,
+        fonts: Some(&fonts),
         lottie_images: HashMap::new(),
     };
+    // Motion blur off draws each frame once, as before; on, only frames that move are drawn
+    // more than once (the compositor's auto sample count).
+    let blur = job.options.motion_blur.unwrap_or(0.0);
     let opts = RenderFrameOptions {
         transparent_background: job.options.transparent,
         fps: job.options.fps.unwrap_or(30.0),
+        shutter_angle: Some(blur * 360.0),
+        shutter_samples: if blur > 0.0 {
+            job.options.motion_samples.unwrap_or(0)
+        } else {
+            1
+        },
+        dither: if job.options.dither {
+            kino_render_gpu::DitherMode::Ordered
+        } else {
+            kino_render_gpu::DitherMode::None
+        },
         ..RenderFrameOptions::default()
     };
 
-    if let Ok(mut comp) = GpuCompositor::new() {
-        let mut renderer = CompositorFrameRenderer::new(
+    let mut comp = media.compositor(&job.document)?;
+    let mut renderer = CompleteFrames {
+        inner: CompositorFrameRenderer::new(
             &mut comp,
             &job.document,
             job.scene_id.clone(),
             opts,
-            None,
-        );
-        return run_export_job(job, &runtime, &mut renderer);
-    }
-
-    let bg = match &scene.background {
-        Paint::Solid(s) if s.len() == 7 && s.starts_with('#') => {
-            let r = u8::from_str_radix(&s[1..3], 16).unwrap_or(20);
-            let g = u8::from_str_radix(&s[3..5], 16).unwrap_or(22);
-            let b = u8::from_str_radix(&s[5..7], 16).unwrap_or(28);
-            [r, g, b, 255]
-        }
-        _ => [20, 22, 28, 255],
+            Some(media),
+        ),
+        media,
     };
-    let mut fallback = FallbackExportRenderer { bg };
-    run_export_job(job, &runtime, &mut fallback)
+    run_export_job(job, &runtime, &mut renderer)
 }
 
-fn mix_scene_audio(svc: &AgentService, scene: &Scene, wav_out: &Path) -> Result<bool, AgentError> {
-    let mut mixer = AudioMixer::default_48k();
-    let mut added = 0usize;
-
-    for layer in &scene.layers {
-        if !layer.visible || layer.volume <= 0.001 || layer.src.is_empty() {
-            continue;
+/// The answer for a job that has ended: where the file is, or why there is none.
+fn ended_job_response(job_id: &str, job: Value) -> ToolResponse {
+    let field = |key: &str| job.get(key).and_then(Value::as_str).unwrap_or("");
+    match field("status") {
+        "completed" => {
+            let path = job["artifact"]["outputPath"].as_str().unwrap_or("");
+            let beside: Vec<&str> = job["artifact"]["sidecars"]
+                .as_array()
+                .map(|list| list.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let mut text = format!("Rendered {path} (job {job_id}).");
+            if job["validation"].is_object() {
+                text.push_str(&format!(
+                    " {}.",
+                    crate::render_checks::checks_words(&job["validation"])
+                ));
+            }
+            if !beside.is_empty() {
+                text.push_str(&format!(" Beside it: {}.", beside.join(", ")));
+            }
+            // A final render's publish line, with the credits file to paste (renderText).
+            if let Some(line) = job["publish"]["line"].as_str() {
+                text.push(' ');
+                text.push_str(line);
+                let credits: Vec<&str> = beside
+                    .iter()
+                    .copied()
+                    .filter(|path| path.ends_with(".credits.txt"))
+                    .collect();
+                if !credits.is_empty() {
+                    text.push_str(&format!(" Credits file: {}.", credits.join(", ")));
+                }
+            }
+            ToolResponse::ok(json!({ "job": job }), text)
         }
-        if !matches!(layer.layer_type, LayerType::Audio | LayerType::Video) {
-            continue;
+        "failed" => {
+            let text = format!("Render {job_id} failed: {}", field("error"));
+            let mut reply = ToolResponse::error("render_failed", text);
+            reply.data["job"] = job;
+            reply
         }
-        let path = kino_store::parse_media_source(&layer.src)
-            .map(|p| svc.media().media_path(&p.id))
-            .filter(|p| p.is_file())
-            .or_else(|| {
-                let p = PathBuf::from(&layer.src);
-                p.is_file().then_some(p)
-            });
-        let Some(file_path) = path else {
-            continue;
-        };
-        let Ok(stereo) = decode_file(&file_path, Some(48_000)) else {
-            continue;
-        };
-        let mut track = MixerTrack::new(layer.name.clone(), Arc::new(stereo));
-        track.start_seconds = if layer.media_start.is_finite() {
-            layer.media_start.max(0.0)
-        } else {
-            0.0
-        };
-        track.offset_seconds = if layer.media_offset.is_finite() {
-            layer.media_offset.max(0.0)
-        } else {
-            0.0
-        };
-        if layer.media_duration.is_finite() && layer.media_duration > 0.0 {
-            track.duration_seconds = layer.media_duration;
+        status => {
+            let text = format!("Render {job_id}: {status}.");
+            ToolResponse::ok(json!({ "job": job }), text)
         }
-        track.volume = layer.volume;
-        track.speed = layer.media_speed.unwrap_or(1.0).max(0.1);
-        track.reverse = layer.media_reverse.unwrap_or(false);
-        mixer.add_track(track);
-        added += 1;
     }
+}
 
-    if added == 0 {
-        return Ok(false);
+/// Whether a render of this format is one picture or video file that gets a `.credits.json`.
+fn credited(format: ExportOutputFormat) -> bool {
+    format.is_video()
+        || matches!(
+            format,
+            ExportOutputFormat::Gif
+                | ExportOutputFormat::Apng
+                | ExportOutputFormat::Png
+                | ExportOutputFormat::Jpeg
+        )
+}
+
+/// The sources a render plays, for its credits files and publish line: only its scene and, for
+/// a from/to stretch, what plays inside it.
+fn credit_sources(
+    svc: &AgentService,
+    doc: &Document,
+    scene: &Scene,
+    options: &ExportOptions,
+) -> Sources {
+    let plays = scene.layers.iter().any(|layer| {
+        !layer.src.is_empty()
+            && matches!(
+                layer.layer_type,
+                LayerType::Audio | LayerType::Video | LayerType::Image
+            )
+    });
+    let media = if plays {
+        svc.media().read_all_records().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let range = (options.from_secs.is_some() || options.to_secs.is_some()).then(|| {
+        (
+            options.from_secs.unwrap_or(0.0),
+            options.to_secs.unwrap_or(scene.duration),
+        )
+    });
+    sources_of(doc, &media, &[scene.id.as_str()], range)
+}
+
+/// Write a file only its owner can read (a credits file names what the video plays).
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(text.as_bytes())
+}
+
+/// The long side of a draft clip, in pixels (960 x 540 for a 16:9 scene), and its frame rate.
+pub(crate) const DRAFT_LONG_SIDE: f64 = 960.0;
+pub(crate) const DRAFT_FPS: f64 = 30.0;
+
+/// The draft size for a scene: its long side `DRAFT_LONG_SIDE` (never larger than the scene),
+/// both sides even.
+pub(crate) fn draft_size(scene: &Scene) -> (u32, u32) {
+    let scale = (DRAFT_LONG_SIDE / scene.width.max(scene.height).max(1.0)).min(1.0);
+    let even = |value: f64| ((value * scale / 2.0).round() * 2.0).max(2.0) as u32;
+    (even(scene.width), even(scene.height))
+}
+
+/// Writes `from` to `to` seconds of a scene as an mp4 at the draft size and frame rate, drawn as
+/// playback draws it: silent unless `sound` (a try round's clips; a sketch keeps its sound),
+/// leveled by "auto", which follows the saved references' loudness in `sound` as a render does
+/// (a try round's quieter sketch is then brought to the loudest one's level by
+/// [`level_stretch`]). Answers the leveling's facts (`target`, `targetLufs`, `gainDb`, ...) when
+/// its sound was heard. Blocking: the caller runs it on a worker thread, one clip at a time.
+pub(crate) fn render_stretch(
+    svc: &AgentService,
+    doc: Arc<Document>,
+    scene_id: &str,
+    (from, to): (f64, f64),
+    output: &Path,
+    sound: Option<&[crate::loudness::RefLoudness]>,
+) -> Result<Option<Value>, String> {
+    let scene = doc
+        .scenes
+        .iter()
+        .find(|scene| scene.id == scene_id)
+        .cloned()
+        .ok_or_else(|| format!("scene {scene_id} is not in this project"))?;
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
+    let (width, height) = draft_size(&scene);
+    let mut options = ExportOptions::mp4(output);
+    options.width = Some(width);
+    options.height = Some(height);
+    options.fps = Some(DRAFT_FPS);
+    options.from_secs = Some(from);
+    options.to_secs = Some(to);
+    options.video_quality = VideoQuality::Small;
+    let wav = output.with_extension("wav");
+    let mut leveled = None;
+    let choice = crate::loudness::Choice::Auto;
+    if let Some(refs) = sound
+        && let Some(facts) = mix_scene_audio(svc, &scene, &wav, &choice, refs, Some((from, to)))
+            .map_err(|e| e.to_string())?
+    {
+        leveled = facts;
+        options.audio = Some(AudioMuxInput {
+            path: wav.clone(),
+            bitrate_kbps: 192,
+            start_secs: 0.0,
+        });
+    }
+    let job = ExportJob::new(format!("try-{}", Uuid::new_v4()), doc, scene.id, options);
+    let made = execute_export_job(&job, &StageMedia::new(svc.media()));
+    let _ = fs::remove_file(&wav);
+    made.map(|_| leveled).map_err(|e| e.to_string())
+}
+
+/// Brings a clip [`render_stretch`] wrote to `level` LUFS by replacing only its sound, as the
+/// original's levelClip (remuxSceneSound): the scene's sound mixed again at that level (measured
+/// over the stretch alone, as [`render_stretch`] measures it) and muxed
+/// beside a copy of the clip's video stream (`-c:v copy`), so no frame is drawn or encoded again.
+/// The sound is laid as `render_stretch` lays it. Answers the leveling's facts, `None` when the
+/// scene is silent (the clip is left as it is). Blocking, like `render_stretch`.
+pub(crate) fn level_stretch(
+    svc: &AgentService,
+    doc: &Document,
+    scene_id: &str,
+    (from, to): (f64, f64),
+    clip: &Path,
+    refs: &[crate::loudness::RefLoudness],
+    level: f64,
+) -> Result<Option<Value>, String> {
+    let scene = doc
+        .scenes
+        .iter()
+        .find(|scene| scene.id == scene_id)
+        .ok_or_else(|| format!("scene {scene_id} is not in this project"))?;
+    let wav = clip.with_extension("wav");
+    let choice = crate::loudness::Choice::Fixed("asked".to_string(), level);
+    let Some(leveled) = mix_scene_audio(svc, scene, &wav, &choice, refs, Some((from, to)))
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    let remuxed = clip.with_extension("leveled.mp4");
+    let seconds = (to - from).max(1.0 / DRAFT_FPS);
+    let ran = std::process::Command::new(FfmpegPipeConfig::default().ffmpeg_path)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+        .arg(clip)
+        // The mix holds the scene's sound from 0 s: it starts at the stretch's start.
+        .args(["-ss", &format!("{:.6}", from.max(0.0)), "-i"])
+        .arg(&wav)
+        .args(["-t", &format!("{seconds:.6}")])
+        .args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"])
+        .args(["-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k"])
+        .args(["-movflags", "+faststart", "-f", "mp4"])
+        .arg(&remuxed)
+        .stdin(std::process::Stdio::null())
+        .output();
+    let _ = fs::remove_file(&wav);
+    let failed = |why: String| {
+        let _ = fs::remove_file(&remuxed);
+        Err(format!("the sound could not be leveled: {why}"))
+    };
+    match ran {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => return failed(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+        Err(e) => return failed(e.to_string()),
+    }
+    fs::rename(&remuxed, clip).map_err(|e| e.to_string())?;
+    Ok(leveled)
+}
+
+/// Mixes the scene's sound into `wav_out`, leveled for `choice`. `None` when the scene is silent;
+/// otherwise the loudness facts (`None` inside for loudness off or a silent mix). "auto" follows
+/// `refs`, the saved references' loudness, when one is measured. The level is measured over
+/// `window` (`(from, to)` seconds: a try sketch's stretch, as the original's levelClip), else over
+/// the whole scene; the file always holds the whole scene's sound.
+fn mix_scene_audio(
+    svc: &AgentService,
+    scene: &Scene,
+    wav_out: &Path,
+    choice: &crate::loudness::Choice,
+    refs: &[crate::loudness::RefLoudness],
+    window: Option<(f64, f64)>,
+) -> Result<Option<Option<Value>>, AgentError> {
+    let mix = scene_sound(svc.media(), scene, &DecodedClipCache::default_budget());
+    if !mix.problems.is_empty() {
+        return Err(AgentError::Internal(mix.problems.join("; ")));
+    }
+    let mut mixer = mix.mixer;
+    if mixer.tracks().is_empty() {
+        return Ok(None);
+    }
+    let duration = scene.duration.max(0.1);
+    let window = window.map_or((0.0, duration), |(from, to)| {
+        let from = from.clamp(0.0, duration);
+        (from, to.clamp(from, duration))
+    });
+    let loudness = crate::loudness::level_mix(svc.media(), &mut mixer, window, choice, refs);
 
     if let Some(parent) = wav_out.parent()
         && !parent.as_os_str().is_empty()
@@ -721,12 +1381,94 @@ fn mix_scene_audio(svc: &AgentService, scene: &Scene, wav_out: &Path) -> Result<
     }
     let file = File::create(wav_out)?;
     let mut writer = BufWriter::new(file);
-    stream_mixer_to_wav(
-        &mut mixer,
-        scene.duration.max(0.1),
-        WavSampleFormat::Pcm16,
-        &mut writer,
-    )
-    .map_err(|e| AgentError::Internal(format!("audio mix export failed: {e}")))?;
-    Ok(true)
+    stream_mixer_to_wav(&mut mixer, duration, WavSampleFormat::Pcm16, &mut writer)
+        .map_err(|e| AgentError::Internal(format!("audio mix export failed: {e}")))?;
+    Ok(Some(loudness))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_open_gate_folds_into_its_first_sentence() {
+        assert_eq!(
+            first_sentence(
+                "s1: rev 3's viewer report has 1 open story bug: @2.5s beat 1 missed. A final render needs a report."
+            ),
+            "s1: rev 3's viewer report has 1 open story bug: @2.5s beat 1 missed"
+        );
+        assert_eq!(
+            first_sentence("s1 has had no critic round."),
+            "s1 has had no critic round"
+        );
+        assert_eq!(first_sentence(&"a".repeat(300)).len(), 200);
+    }
+
+    #[test]
+    fn motion_blur_and_dither_follow_the_quality_and_the_scene() {
+        let q = |input: Value, last: bool, fast: bool, scene: Option<f64>| {
+            frame_quality(&input, last, fast, scene)
+        };
+        let ok = |blur: f64, samples: Option<u32>, dither: bool| FrameQuality {
+            motion_blur: blur,
+            motion_samples: samples,
+            dither,
+        };
+        // A final blurs half a frame and dithers; a draft neither; the scene's angle wins.
+        assert_eq!(
+            q(json!({}), true, false, None).unwrap(),
+            ok(0.5, None, true)
+        );
+        assert_eq!(
+            q(json!({}), false, false, None).unwrap(),
+            ok(0.0, None, false)
+        );
+        assert_eq!(
+            q(json!({}), false, false, Some(90.0)).unwrap(),
+            ok(0.25, None, false)
+        );
+        // What the agent asks wins, in a draft too; preview:"fast" never blurs or dithers.
+        let asked =
+            json!({ "motionBlur": 0.75, "dither": true, "options": { "motionSamples": 4 } });
+        assert_eq!(
+            q(asked.clone(), false, false, Some(90.0)).unwrap(),
+            ok(0.75, Some(4), true)
+        );
+        assert_eq!(q(asked, true, true, None).unwrap(), ok(0.0, Some(4), false));
+        let angle = json!({ "options": { "shutterAngle": 360 } });
+        assert_eq!(q(angle, false, false, None).unwrap().motion_blur, 1.0);
+        // Refusals in the original's words.
+        let refused = |input: Value| q(input, true, false, None).unwrap_err().to_string();
+        assert!(refused(json!({ "motionBlur": 2 })).contains("between 0 and 1"));
+        assert!(refused(json!({ "motionBlur": "lots" })).contains("finite number"));
+        assert!(refused(json!({ "dither": "yes" })).contains("Dither must be a boolean"));
+        assert!(
+            refused(json!({ "motionBlur": 0.5, "options": { "shutterAngle": 90 } }))
+                .contains("not both")
+        );
+        assert!(refused(json!({ "options": { "motionSamples": 40 } })).contains("2 to 16"));
+    }
+
+    #[test]
+    fn an_export_draws_its_script_layers() {
+        let Some(document) = crate::stage_media::tests::script_scene("Exported") else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("kino-script-export-{}", Uuid::new_v4()));
+        let library = kino_store::MediaLibrary::open(root.join("media")).unwrap();
+        let mut options = ExportOptions::mp4(root.join("still.png"));
+        options.format = kino_render_gpu::export::ExportOutputFormat::Png;
+        options.still_time = Some(2.0);
+        let scene_id = document.scenes[0].id.clone();
+        let job = ExportJob::new("script-still", document.into(), scene_id, options);
+        execute_export_job(&job, &StageMedia::new(&library)).unwrap();
+        let still = image::open(root.join("still.png")).unwrap().to_rgba8();
+        let center = still.get_pixel(still.width() / 2, still.height() / 2).0;
+        assert!(
+            center[1] > 200 && (120..=135).contains(&center[2]),
+            "{center:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

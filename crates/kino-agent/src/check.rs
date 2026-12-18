@@ -3,18 +3,24 @@
 //!
 //! Strictly read-only on `store.json` unless `autoFix: true` is passed and produces safe fix ops.
 
+use std::sync::Arc;
+
+use kino_audio_plan::peaks;
 use kino_ops::{OperationContext, apply_operations};
 use kino_quality::{
-    CheckContext, CheckOptions, CheckReport, CheckViewOptions, Finding, Severity, check_document,
+    CheckContext, CheckOptions, CheckReport, CheckViewOptions, Finding, Severity, blocks_final,
     check_scene, create_check_view, fix_ops_for,
 };
 use kino_render_gpu::GpuFrameProvider;
-use kino_schema::Document;
+use kino_schema::{CheckWaiver, Document, Scene};
 use kino_store::UpdateProjectOptions;
+use kino_text::FontRegistry;
 use serde_json::{Value, json};
 
 use crate::AgentService;
-use crate::refs::{RefKind, RefResolver, assign_codes, code_of};
+use crate::check_facts::{self, CheckFacts};
+use crate::refs::{RefKind, RefResolver, assign_codes, code_of, ref_name};
+use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 fn resolve_project_id(
@@ -37,56 +43,1331 @@ fn resolve_project_id(
         })
 }
 
-fn format_finding(f: &Finding, codes: &kino_store::AgentCodes) -> Value {
+fn format_finding(entry: &Entry<'_>, codes: &kino_store::AgentCodes) -> Value {
+    let f = entry.finding;
     let target = f
         .item_id
         .as_deref()
         .or(f.layer_id.as_deref())
         .map(|id| code_of(id, codes).unwrap_or(id).to_string());
-    json!({
+    let mut value = json!({
         "rule": f.rule,
         "severity": f.severity.as_str(),
         "target": target,
+        "ref": entry.reference,
         "at": f.at,
         "message": f.message,
         "measured": f.measured,
         "required": f.required,
         "hasFix": f.fix.is_some(),
         "finalGate": f.final_gate,
-    })
+    });
+    if let Some(fix) = &entry.fix_value {
+        value["fix"] = fix.clone();
+    }
+    if entry.auto {
+        value["auto"] = json!(true);
+    }
+    value
 }
 
-fn run_reports(
+// ---------------------------------------------------------------- the answer (checks.mjs)
+
+/// At most this many findings are listed (checks.mjs MAX_FINDINGS).
+const MAX_FINDINGS: usize = 10;
+/// At most this many findings of one rule are listed, so the list shows many rules.
+const PER_RULE: usize = 2;
+/// Agents read the first lines of an answer (service-help.mjs FIRST_LINES).
+const FIRST_LINES: usize = 8;
+/// Warnings about what the person asked for, listed right after the gates (BRIEF_RULES).
+const BRIEF_RULES: [&str; 9] = [
+    "style_avoided",
+    "style_wanted",
+    "off_brand_font",
+    "own_words",
+    "deck_unused",
+    "brand_consistency",
+    "vocabulary_budget",
+    "role_font_drift",
+    "busy_edit",
+];
+/// The rules line (checks.mjs CHECK_RULES), word for word.
+pub(crate) const CHECK_RULES: &str = "Rules: render checks (missing_media, empty_text, off_canvas, past_scene_end, missing_font, missing_glyphs), gates that block a final render (linear_motion, reading_time, type_min, overlap, safe_zone, contrast, flashing, luma_jump, frozen_picture, assertions, spring_on_fade, same_motion, promo_basics; av_offset after it), and warnings (in a real edit, a brief and 30+ layers, each also blocks a final render until fixed or waived, but a taste one: restraint, off_beat, jump_cut, end_on_fade and the like ride on its receipt as open notes); advice (info) never blocks. library {topic:\"rules\", name:\"quality\"} explains each.";
+/// Projects whose check has shown its rules line since kino started (most 256, oldest dropped).
+static RULES_SHOWN: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+const RULES_SHOWN_MAX: usize = 256;
+
+/// One open finding as the answer names it: its ref, and its fix as text (an instruction, or the
+/// ops as compact JSON) with whether check {fix:"auto"} applies it.
+pub(crate) struct Entry<'a> {
+    finding: &'a Finding,
+    reference: String,
+    fix: Option<String>,
+    fix_value: Option<Value>,
+    auto: bool,
+}
+
+/// Seconds to the hundredth, printed as the original's numbers are ("1.5", "2").
+fn sec(value: f64) -> String {
+    format!("{}", (value * 100.0).round() / 100.0)
+}
+
+/// How a finding's item is named (quality-fixes.mjs refOfItem): its layer's name or code, the
+/// scene's background as "<scene>.background", the scene itself when it names no layer.
+fn finding_ref(f: &Finding, scene_id: &str, codes: &kino_store::AgentCodes) -> String {
+    match f.item_id.as_deref().or(f.layer_id.as_deref()) {
+        Some(kino_anim::BACKGROUND_OWNER_ID) => {
+            format!("{}.background", ref_name(scene_id, codes))
+        }
+        Some(id) => ref_name(id, codes),
+        None => ref_name(scene_id, codes),
+    }
+}
+
+/// A fix op with its ids as the agent names them (refName), as fixOps writes them.
+fn named_op(op: &Value, codes: &kino_store::AgentCodes) -> Value {
+    let mut op = op.clone();
+    if let Some(map) = op.as_object_mut() {
+        for key in ["layerId", "animationId", "sceneId", "referenceId"] {
+            if let Some(Value::String(id)) = map.get_mut(key) {
+                *id = ref_name(id, codes);
+            }
+        }
+        if let Some(Value::Array(ids)) = map.get_mut("layerIds") {
+            for id in ids.iter_mut() {
+                if let Value::String(text) = id {
+                    *text = ref_name(text, codes);
+                }
+            }
+        }
+    }
+    op
+}
+
+fn empty_container(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        _ => false,
+    }
+}
+
+/// JSON in one line as service-help.mjs compact writes it: empty objects and lists left out,
+/// whole numbers without ".0", and an op's name first.
+fn compact(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map
+                .keys()
+                .filter(|key| !empty_container(&map[*key]))
+                .collect();
+            keys.sort_by_key(|key| key.as_str() != "op");
+            let parts: Vec<String> = keys
+                .iter()
+                .map(|key| format!("{}:{}", Value::String((*key).clone()), compact(&map[*key])))
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        Value::Array(items) => {
+            let parts: Vec<String> = items
+                .iter()
+                .map(|item| {
+                    if empty_container(item) {
+                        "null".to_string()
+                    } else {
+                        compact(item)
+                    }
+                })
+                .collect();
+            format!("[{}]", parts.join(","))
+        }
+        Value::Number(number)
+            if number.is_f64()
+                && number
+                    .as_f64()
+                    .is_some_and(|f| f.fract() == 0.0 && f.abs() < 1e15) =>
+        {
+            format!("{}", number.as_f64().unwrap_or_default() as i64)
+        }
+        other => other.to_string(),
+    }
+}
+
+/// The open findings of `report` with their refs and fixes. The report's fix suggestions come
+/// in the same order as its findings with a fix (catalog.rs), each for its rule and item.
+pub(crate) fn entries<'a>(
+    report: &'a CheckReport,
+    codes: &kino_store::AgentCodes,
+) -> Vec<Entry<'a>> {
+    let mut suggestions = report.auto_fixes.iter().peekable();
+    report
+        .findings
+        .iter()
+        .map(|f| {
+            let suggestion = if f.fix.is_some() {
+                suggestions.next_if(|s| s.rule == f.rule && s.item_id == f.item_id)
+            } else {
+                None
+            };
+            let (fix, fix_value, auto) = match suggestion {
+                Some(s) if !s.ops.is_empty() => {
+                    let ops: Vec<Value> = s.ops.iter().map(|op| named_op(op, codes)).collect();
+                    let value = if ops.len() == 1 {
+                        ops[0].clone()
+                    } else {
+                        Value::Array(ops)
+                    };
+                    (Some(compact(&value)), Some(value), s.auto)
+                }
+                Some(s) => match &s.hint {
+                    Some(text) => (Some(text.clone()), Some(json!(text)), false),
+                    None => (None, None, false),
+                },
+                None => (None, None, false),
+            };
+            Entry {
+                finding: f,
+                reference: finding_ref(f, &report.scene_id, codes),
+                fix,
+                fix_value,
+                auto,
+            }
+        })
+        .collect()
+}
+
+/// The ops of the first error in `report` that blocks a final render and has ops as its fix
+/// (finalGates' `fixable`), as the edit call sends them; None when no such error has them.
+pub(crate) fn first_fixable_error(
+    report: &CheckReport,
+    codes: &kino_store::AgentCodes,
+    real: bool,
+) -> Option<Vec<Value>> {
+    entries(report, codes)
+        .into_iter()
+        .filter(|e| kino_quality::blocks_final(e.finding, real))
+        .filter(|e| matches!(e.finding.severity, Severity::Error))
+        .find_map(|e| match e.fix_value {
+            Some(Value::Array(ops)) => Some(ops),
+            Some(op @ Value::Object(_)) => Some(vec![op]),
+            _ => None,
+        })
+}
+
+/// One finding's line (service-check.mjs findingLines): "E rule ref @at: message fix(auto): ...".
+fn finding_line(entry: &Entry<'_>) -> String {
+    let f = entry.finding;
+    let severity = match f.severity {
+        Severity::Error => "E",
+        Severity::Info => "I",
+        Severity::Warn => "W",
+    };
+    let at = f.at.map(|t| format!(" @{}", sec(t))).unwrap_or_default();
+    let fix = entry
+        .fix
+        .as_ref()
+        .map(|text| format!(" fix{}: {text}", if entry.auto { "(auto)" } else { "" }))
+        .unwrap_or_default();
+    format!(
+        "{severity} {} {}{at}: {}{fix}",
+        f.rule, entry.reference, f.message
+    )
+}
+
+/// The findings to list (checks.mjs triageFindings): gates first, then warnings tied to the
+/// brief, then the rest, at most PER_RULE of a rule, up to `limit`. Returns the listed ones in
+/// order, how many are left, and the rest by rule ("held_static 30, hold 20").
+fn triage<'a, 'b>(shown: &[&'b Entry<'a>], limit: usize) -> (Vec<&'b Entry<'a>>, usize, String) {
+    let tier = |entry: &Entry<'_>| match entry.finding.severity {
+        Severity::Error => 0,
+        _ if BRIEF_RULES.contains(&entry.finding.rule.as_str()) => 1,
+        _ => 2,
+    };
+    let mut ordered: Vec<&'b Entry<'a>> = shown.to_vec();
+    ordered.sort_by_key(|entry| tier(entry));
+    let mut listed: Vec<usize> = Vec::new();
+    for level in 0..3 {
+        let in_tier: Vec<usize> = (0..ordered.len())
+            .filter(|&at| tier(ordered[at]) == level)
+            .collect();
+        let mut per_rule: std::collections::HashMap<&str, usize> = Default::default();
+        for &at in &in_tier {
+            let rule = ordered[at].finding.rule.as_str();
+            if listed.len() >= limit || per_rule.get(rule).copied().unwrap_or(0) >= PER_RULE {
+                continue;
+            }
+            *per_rule.entry(rule).or_default() += 1;
+            listed.push(at);
+        }
+        for &at in &in_tier {
+            if listed.len() < limit && !listed.contains(&at) {
+                listed.push(at);
+            }
+        }
+    }
+    listed.sort_unstable();
+    let mut left: Vec<(&str, usize)> = Vec::new();
+    for (at, entry) in ordered.iter().enumerate() {
+        if listed.contains(&at) {
+            continue;
+        }
+        let rule = entry.finding.rule.as_str();
+        match left.iter_mut().find(|(name, _)| *name == rule) {
+            Some(row) => row.1 += 1,
+            None => left.push((rule, 1)),
+        }
+    }
+    left.sort_by_key(|(rule, count)| (!BRIEF_RULES.contains(rule), std::cmp::Reverse(*count)));
+    let mut text = left
+        .iter()
+        .take(8)
+        .map(|(rule, count)| format!("{rule} {count}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if left.len() > 8 {
+        text.push_str(&format!(", +{} rules", left.len() - 8));
+    }
+    let more = shown.len() - listed.len();
+    (
+        listed.into_iter().map(|at| ordered[at]).collect(),
+        more,
+        text,
+    )
+}
+
+/// At most this many unused deck cards are named in the advice line (SHOWN_CARDS).
+const SHOWN_CARDS: usize = 6;
+
+/// Advice (info findings) in one line, "busy_edit x2, pacing_jump" (checks.mjs adviceLine); a
+/// missing reference kind names its place, a default sans the faces to try, deck_unused its cards.
+fn advice_line(entries: &[Entry<'_>]) -> String {
+    let mut rows: Vec<(&str, Vec<&Finding>)> = Vec::new();
+    for entry in entries
+        .iter()
+        .filter(|e| matches!(e.finding.severity, Severity::Info))
+    {
+        let rule = entry.finding.rule.as_str();
+        match rows.iter_mut().find(|(name, _)| *name == rule) {
+            Some(row) => row.1.push(entry.finding),
+            None => rows.push((rule, vec![entry.finding])),
+        }
+    }
+    rows.sort_by_key(|(_, found)| std::cmp::Reverse(found.len()));
+    rows.iter()
+        .map(|(rule, found)| {
+            let count = if found.len() > 1 {
+                format!(" x{}", found.len())
+            } else {
+                String::new()
+            };
+            let mut detail = String::new();
+            if *rule == "reference_kinds" {
+                let places: Vec<String> = found
+                    .iter()
+                    .filter(|f| {
+                        f.measured
+                            .as_deref()
+                            .is_some_and(|m| m.contains(" at 0 of "))
+                    })
+                    .take(2)
+                    .map(|f| {
+                        let measured = f.measured.as_deref().unwrap_or_default();
+                        let measured = measured.strip_suffix(" moments").unwrap_or(measured);
+                        let at =
+                            f.at.map(|t| format!(", free moment {} s", sec(t)))
+                                .unwrap_or_default();
+                        format!("{measured}{at}")
+                    })
+                    .collect();
+                if !places.is_empty() {
+                    detail = format!(" ({})", places.join("; "));
+                }
+            }
+            // A default sans nothing chose: the face, and 3 faces by kind that fit the brief's
+            // words, in the line itself.
+            if *rule == "unchosen_font" {
+                let first = found[0];
+                if !first.offers.is_empty() {
+                    let offers: Vec<String> = first
+                        .offers
+                        .iter()
+                        .map(|(family, kind)| format!("{family} ({kind})"))
+                        .collect();
+                    detail = format!(
+                        " ({} on display text; try {}; library {{topic:\"fonts\", search:\"{}\"}} lists more)",
+                        first.measured.as_deref().unwrap_or("undefined"),
+                        offers.join(", "),
+                        first.kinds.first().map(String::as_str).unwrap_or("grotesk")
+                    );
+                }
+            }
+            // The deck cards the video leaves unused.
+            if *rule == "deck_unused" {
+                let mut cards: Vec<&str> = Vec::new();
+                for card in found.iter().flat_map(|f| f.unused.iter()) {
+                    if !cards.contains(&card.as_str()) {
+                        cards.push(card);
+                    }
+                }
+                if !cards.is_empty() {
+                    detail = format!(
+                        " (unused cards: {}{})",
+                        cards[..cards.len().min(SHOWN_CARDS)].join(", "),
+                        if cards.len() > SHOWN_CARDS { ", …" } else { "" }
+                    );
+                }
+            }
+            format!("{rule}{count}{detail}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The warnings that would stop a final render right now (checks.mjs stopsNote), or "".
+fn stops_note(entries: &[Entry<'_>], real: bool) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for entry in entries {
+        let f = entry.finding;
+        if !matches!(f.severity, Severity::Warn) || !blocks_final(f, real) {
+            continue;
+        }
+        match counts.iter_mut().find(|(rule, _)| *rule == f.rule) {
+            Some(row) => row.1 += 1,
+            None => counts.push((f.rule.as_str(), 1)),
+        }
+    }
+    let total: usize = counts.iter().map(|(_, count)| count).sum();
+    if total == 0 {
+        return String::new();
+    }
+    let names: Vec<String> = counts
+        .iter()
+        .map(|(rule, count)| {
+            if *count > 1 {
+                format!("{rule} x{count}")
+            } else {
+                rule.to_string()
+            }
+        })
+        .collect();
+    let more = if names.len() > 4 {
+        format!(", +{}", names.len() - 4)
+    } else {
+        String::new()
+    };
+    format!(
+        "{total} warn stop{} a final render ({}{more})",
+        if total == 1 { "s" } else { "" },
+        names.iter().take(4).cloned().collect::<Vec<_>>().join(", ")
+    )
+}
+
+/// True the first time `project_id` is checked since kino started (the rules line comes with it).
+fn first_check(project_id: &str, record: bool) -> bool {
+    let Ok(mut shown) = RULES_SHOWN.lock() else {
+        return false;
+    };
+    if shown.iter().any(|id| id == project_id) {
+        return false;
+    }
+    if record {
+        shown.push_back(project_id.to_string());
+        while shown.len() > RULES_SHOWN_MAX {
+            shown.pop_front();
+        }
+    }
+    true
+}
+
+/// The scenes' reports and, for `ends`, the likeness of its first and last picture.
+type PixelReports = (Vec<CheckReport>, Option<f64>);
+
+/// The scenes' reports with the pixel rules on rendered frames, worked out on a big stack (the
+/// renderer's pipelines validate their shaders recursively). `Ok(Err(why))` when no graphics
+/// adapter can draw them.
+fn pixel_reports(
     doc: &Document,
     scene_id: Option<&str>,
     options: &CheckOptions,
+    fonts: &FontRegistry,
+    media: &Arc<StageMedia>,
+    facts: &CheckFacts,
+    ends: Option<&Scene>,
+) -> Result<Result<PixelReports, String>, AgentError> {
+    crate::shot_fix_ops::on_big_stack(|| {
+        let compositor = match media.compositor(doc) {
+            Ok(compositor) => compositor,
+            Err(err) => return Ok(Err(err.to_string())),
+        };
+        let provider = GpuFrameProvider::with_compositor(doc.clone(), compositor)
+            .with_external(Arc::clone(media) as _);
+        let reports = run_reports(doc, scene_id, options, fonts, Some(&provider), facts)?;
+        // The returns scene's first and last picture, drawn by the same renderer.
+        let likeness = ends.and_then(|scene| ends_likeness(&provider, scene));
+        Ok(Ok((reports, likeness)))
+    })
+}
+
+/// The scene check's returns line reads: the checked scene, else the video scene.
+fn returns_scene_of<'a>(doc: &'a Document, target: Option<&str>) -> Option<&'a Scene> {
+    match target {
+        Some(sid) => doc.scenes.iter().find(|scene| scene.id == sid),
+        None => check_facts::video_scene(doc),
+    }
+}
+
+/// look's endsLikeness: how alike the scene's first frame (0 s) and last frame (0.05 s before its
+/// end) are, as the share of pixels of two small frames (the look tile's size) that did not change
+/// past the threshold look changed uses: 1 is the same picture. `None` when a frame will not draw.
+fn ends_likeness(provider: &GpuFrameProvider, scene: &Scene) -> Option<f64> {
+    use kino_quality::FrameProvider;
+    use kino_render_gpu::ffmpeg_pipe::RgbaFrameBuffer;
+    use kino_render_gpu::look::{TILE_LONG_EDGE, changed_pixels, tile_size};
+    let (width, height, _) = tile_size(scene.width, scene.height, TILE_LONG_EDGE);
+    let draw = |time: f64| {
+        provider
+            .render_rgba(&scene.id, time, width, height)
+            .ok()
+            .map(|frame| RgbaFrameBuffer {
+                width: frame.width,
+                height: frame.height,
+                data: frame.pixels,
+            })
+    };
+    let first = draw(0.0)?;
+    let last = draw((scene.duration - 0.05).max(0.0))?;
+    let total = (width as usize) * (height as usize);
+    let changed = changed_pixels(&first, &last).min(total);
+    Some(((1.0 - changed as f64 / total as f64) * 100.0).round() / 100.0)
+}
+
+/// The likeness drawn for a revision of a scene, so a check of one revision draws its two frames
+/// once (service-look.mjs returnsLineFor): `(project, revision, scene)`, the newest
+/// `ENDS_KEPT_MOST`, the oldest out first.
+type EndsKey = (String, u64, String);
+static ENDS_KEPT: std::sync::Mutex<Vec<(EndsKey, f64)>> = std::sync::Mutex::new(Vec::new());
+const ENDS_KEPT_MOST: usize = 64;
+
+fn keep_ends(key: EndsKey, likeness: f64) {
+    if let Ok(mut kept) = ENDS_KEPT.lock() {
+        kept.retain(|(at, _)| *at != key);
+        kept.push((key, likeness));
+        let over = kept.len().saturating_sub(ENDS_KEPT_MOST);
+        kept.drain(..over);
+    }
+}
+
+fn kept_ends(key: &EndsKey) -> Option<f64> {
+    let kept = ENDS_KEPT.lock().ok()?;
+    kept.iter()
+        .find(|(at, _)| at == key)
+        .map(|(_, value)| *value)
+}
+
+/// The likeness of `scene` at this revision: kept, else drawn now on its own renderer (a check
+/// whose reports were kept from an earlier call of another scene). `None` without a GPU.
+fn ends_likeness_for(
+    doc: &Document,
+    scene: &Scene,
+    media: &Arc<StageMedia>,
+    key: EndsKey,
+) -> Option<f64> {
+    if let Some(kept) = kept_ends(&key) {
+        return Some(kept);
+    }
+    let drawn = crate::shot_fix_ops::on_big_stack(|| {
+        let compositor = media.compositor(doc).ok()?;
+        let provider = GpuFrameProvider::with_compositor(doc.clone(), compositor)
+            .with_external(Arc::clone(media) as _);
+        ends_likeness(&provider, scene)
+    })?;
+    keep_ends(key, drawn);
+    Some(drawn)
+}
+
+pub(crate) fn run_reports(
+    doc: &Document,
+    scene_id: Option<&str>,
+    options: &CheckOptions,
+    fonts: &FontRegistry,
     gpu_provider: Option<&GpuFrameProvider>,
+    facts: &CheckFacts,
 ) -> Result<Vec<CheckReport>, AgentError> {
     let mut ctx = CheckContext {
         output_fps: doc.fps.map(|f| f.as_f64()).unwrap_or(30.0),
         real_edit: doc.scenes.iter().any(|s| !s.layers.is_empty()),
+        fonts: Some(fonts),
         ..CheckContext::default()
     };
     if let Some(provider) = gpu_provider {
         ctx.frame_provider = Some(provider);
     }
+    ctx.script_pictures = facts.script_pictures();
+    ctx.flow_reader = facts.flow_reader();
 
-    if let Some(sid) = scene_id {
-        let scene = doc
-            .scenes
+    let scenes: Vec<&Scene> = match scene_id {
+        Some(sid) => vec![
+            doc.scenes
+                .iter()
+                .find(|s| s.id == sid)
+                .ok_or_else(|| AgentError::NotFound(format!("Scene \"{sid}\" not found.")))?,
+        ],
+        None => doc.scenes.iter().collect(),
+    };
+    // The facts are per scene: the brief's length, deck and asks belong to the video scene only.
+    scenes
+        .into_iter()
+        .map(|scene| {
+            facts.apply(&mut ctx, &scene.id);
+            // The made cards and moves the scene holds: deck_unused counts them as used.
+            if let Some(deck) = ctx.deck.as_mut() {
+                deck.moves_used = crate::board_pace::edit_uses(Some(scene), None);
+            }
+            let mut report = check_scene(doc, scene, options, &ctx)
+                .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))?;
+            crate::font_help::add_glyph_findings(
+                &mut report,
+                doc,
+                scene,
+                fonts,
+                (options.codes.as_deref(), ctx.real_edit),
+            );
+            Ok(report)
+        })
+        .collect()
+}
+
+/// Most fixes tried in one `autoFix` call (each trial is one data check of the scene).
+const MAX_FIX_TRIALS: usize = 12;
+
+/// What a finding is: its rule and the thing it is about.
+fn finding_key(f: &Finding) -> (String, Option<String>) {
+    (
+        f.rule.clone(),
+        f.item_id.clone().or_else(|| f.layer_id.clone()),
+    )
+}
+
+fn severity_rank(severity: Severity) -> u8 {
+    match severity {
+        Severity::Error => 0,
+        Severity::Warn => 1,
+        Severity::Info => 2,
+    }
+}
+
+/// A fix op with its `op` name also under `type` and the scene it fixes under `sceneId`
+/// (what `kino_ops::apply_operations` reads).
+fn canonical_fix_op(op: &Value, scene_id: &str) -> Value {
+    let mut op = op.clone();
+    if let Some(map) = op.as_object_mut() {
+        if !map.contains_key("type")
+            && let Some(name) = map.get("op").cloned()
+        {
+            map.insert("type".to_string(), name);
+        }
+        map.entry("sceneId").or_insert_with(|| json!(scene_id));
+    }
+    op
+}
+
+/// The document after the fixes that held up, how many ops those fixes hold, and each kept
+/// fix's rule and the thing it was about.
+pub(crate) struct FixTrial {
+    pub document: Document,
+    pub kept_ops: usize,
+    pub kept: Vec<(String, Option<String>)>,
+    /// Each fix tried and left out: its rule and thing, and why (check's "not applied" lines).
+    pub dropped: Vec<(String, Option<String>, DropWhy)>,
+    /// The last scene's data check of `document` as it ends.
+    pub report: Option<CheckReport>,
+}
+
+/// Why a tried fix was left out (service-check.mjs autoFix's dropped lines).
+pub(crate) enum DropWhy {
+    /// The edit refused its ops, with the refusal.
+    Refused(String),
+    /// Its own finding was still there after it.
+    NotCleared,
+    /// It brought a new finding as bad or worse: that finding's rule and thing.
+    WouldAdd(String, Option<String>),
+}
+
+/// The "not applied" lines of `dropped`, named as the agent names things (each `rule ref: why`).
+pub(crate) fn dropped_lines(
+    dropped: &[(String, Option<String>, DropWhy)],
+    name_of: impl Fn(Option<&str>) -> String,
+) -> Vec<String> {
+    dropped
+        .iter()
+        .map(|(rule, id, why)| {
+            let reason = match why {
+                DropWhy::Refused(message) => {
+                    format!(
+                        "refused ({})",
+                        message.chars().take(120).collect::<String>()
+                    )
+                }
+                DropWhy::NotCleared => "it did not clear the finding".to_string(),
+                DropWhy::WouldAdd(cause, on) => {
+                    format!("it would add {cause} on {}", name_of(on.as_deref()))
+                }
+            };
+            format!("{rule} {}: {reason}", name_of(id.as_deref()))
+        })
+        .collect()
+}
+
+/// The applied line (appliedLine): each fix's rule and layer, and the mix's places by second
+/// (each one's layers and factors are on its "fixed mix" line). A mix line that is not one place
+/// is not counted as a fix of its own.
+fn applied_line(fixed: &[String], rev: u64) -> String {
+    let is_place = |line: &str| {
+        line.strip_prefix("mix ")
+            .and_then(|rest| rest.split_once(" s ("))
+            .is_some_and(|(at, _)| {
+                !at.is_empty() && at.chars().all(|c| c.is_ascii_digit() || c == '.')
+            })
+    };
+    let places: Vec<&str> = fixed
+        .iter()
+        .filter(|line| is_place(line))
+        .filter_map(|line| line.split(' ').nth(1))
+        .collect();
+    let others: Vec<&str> = fixed
+        .iter()
+        .filter(|line| !line.starts_with("mix "))
+        .map(|line| line.split(':').next().unwrap_or_default())
+        .collect();
+    let count = places.len() + others.len();
+    let mut named: Vec<String> = others.iter().take(6).map(|s| s.to_string()).collect();
+    if others.len() > 6 {
+        named.push(format!("+{} more", others.len() - 6));
+    }
+    if !places.is_empty() {
+        let at: Vec<String> = places.iter().map(|at| format!("{at} s")).collect();
+        named.push(format!("mix at {}", at.join(", ")));
+    }
+    format!(
+        "applied {count} auto {} in one edit (now rev {rev}): {}; each under fixed below; history can undo it.",
+        if count == 1 { "fix" } else { "fixes" },
+        named.join(", ")
+    )
+}
+
+/// The checked scene, or the video's main scene on a whole check.
+fn checked_scene<'a>(doc: &'a Document, scene_id: Option<&str>) -> Option<&'a Scene> {
+    match scene_id {
+        Some(sid) => doc.scenes.iter().find(|scene| scene.id == sid),
+        None => check_facts::video_scene(doc),
+    }
+}
+
+/// The ids of `scene`'s layers that `after` holds changed (another fix of this check touched them).
+fn changed_layers(scene: &Scene, after: &Document) -> Vec<String> {
+    let Some(now) = after.scenes.iter().find(|item| item.id == scene.id) else {
+        return Vec::new();
+    };
+    scene
+        .layers
+        .iter()
+        .filter(|layer| {
+            now.layers
+                .iter()
+                .find(|item| item.id == layer.id)
+                .is_none_or(|item| item != *layer)
+        })
+        .map(|layer| layer.id.clone())
+        .collect()
+}
+
+/// The `applied.mix` line (describeMixFix): the mix before and after the fix's trims, with the
+/// one call that clears the places left. A place nothing changed at keeps the layers' own peaks
+/// measured before.
+fn mix_fix_line(
+    svc: &AgentService,
+    doc: &Document,
+    state: &kino_store::AgentState,
+    scene: &Scene,
+    before: &peaks::MixPeaks,
+    after: &peaks::MixPeaks,
+    trimmed: &[kino_audio_plan::music::PeakTrimPlaceSummary],
+) -> String {
+    let playing_key = |place: &peaks::LimiterPlace| -> Vec<(String, u64)> {
+        place
+            .playing
             .iter()
-            .find(|s| s.id == sid)
-            .ok_or_else(|| AgentError::NotFound(format!("Scene \"{sid}\" not found.")))?;
-        let report = check_scene(doc, scene, options, &ctx)
-            .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))?;
-        Ok(vec![report])
+            .map(|clip| (clip.layer_id.clone(), clip.volume.to_bits()))
+            .collect()
+    };
+    let left: Vec<peaks::LimiterPlace> = after
+        .places
+        .iter()
+        .map(|place| {
+            let measured = before
+                .places
+                .iter()
+                .find(|item| item.at == place.at && playing_key(item) == playing_key(place));
+            match measured {
+                Some(old) => peaks::LimiterPlace {
+                    playing: old.playing.clone(),
+                    rest_dbfs: old.rest_dbfs.clone(),
+                    ..place.clone()
+                },
+                None => place.clone(),
+            }
+        })
+        .collect();
+    let rest_call = if left.is_empty() {
+        String::new()
     } else {
-        check_document(doc, options, &ctx)
-            .map_err(|e| AgentError::Internal(format!("Quality check failed: {e}")))
+        let places: Vec<_> = left.iter().map(peaks::trim_place).collect();
+        let plan = kino_audio_plan::music::peak_trims(scene, &places);
+        let beds = crate::mix_peaks::bed_ids(svc, doc, state.brief.as_ref(), scene);
+        peaks::rest_call_for(
+            &left,
+            Some(&plan),
+            &scene.layers,
+            |layer| beds.contains(&layer.id),
+            scene.duration,
+        )
+    };
+    peaks::describe_mix_fix(before, after, trimmed, &rest_call)
+}
+
+/// The check's "mix:" line: where the mix passes the limiter, what check {fix:"auto"} would turn
+/// down (peak_trims planned on the places as measured; its own run measures each layer alone
+/// first, so it may pick fewer layers and other factors) and the one call for the rest.
+fn mix_line(
+    svc: &AgentService,
+    doc: &Document,
+    state: &kino_store::AgentState,
+    scene: &Scene,
+    mix: &peaks::MixPeaks,
+) -> String {
+    let mut tail = String::new();
+    if !mix.places.is_empty() && !mix.auto_clears() {
+        let places: Vec<_> = mix.places.iter().map(peaks::trim_place).collect();
+        let plan = kino_audio_plan::music::peak_trims(scene, &places);
+        let mut wholes: Vec<String> = Vec::new();
+        for layer in plan.trimmed.iter().flat_map(|place| &place.layers) {
+            let name: String = layer.name.chars().take(24).collect();
+            if layer.whole && !wholes.contains(&name) {
+                wholes.push(name);
+            }
+        }
+        let count = mix.places.len();
+        tail = format!(
+            "; check {{fix:\"auto\"}} turns down {} of {count} {}",
+            plan.trimmed.len(),
+            if count == 1 { "place" } else { "places" }
+        );
+        if !wholes.is_empty() {
+            let named: Vec<String> = wholes.iter().map(|name| format!("{name} whole")).collect();
+            tail.push_str(&format!(
+                " ({}: its dips would churn or meet a fade; the fix sizes it from each layer measured alone)",
+                named.join(", ")
+            ));
+        }
+        // The places the fix leaves (a line keep_line leveled, a fade): the one call that clears
+        // the worst of them.
+        let rest: Vec<peaks::LimiterPlace> = mix
+            .places
+            .iter()
+            .filter(|place| !plan.trimmed.iter().any(|done| done.at == place.at))
+            .cloned()
+            .collect();
+        let beds = crate::mix_peaks::bed_ids(svc, doc, state.brief.as_ref(), scene);
+        let rest = peaks::rest_call_for(
+            &rest,
+            None,
+            &scene.layers,
+            |layer| beds.contains(&layer.id),
+            scene.duration,
+        );
+        if !rest.is_empty() {
+            tail.push_str(&format!("; the rest: {rest}"));
+        }
+    }
+    peaks::describe_mix_peaks(
+        mix,
+        3,
+        "; all of them: look {mode:\"motion\", ref:\"sound\"}",
+        "mix",
+    ) + &tail
+}
+
+/// One group of fix lines: its (rule, reason) key (None for a line kept as it is), its refs, and
+/// the first line.
+type FixGroup = (Option<(String, String)>, Vec<String>, String);
+
+/// Fix lines with the same rule and reason in one line, "rule a, b, c +2: why" (groupFixLines).
+pub(crate) fn group_fix_lines(lines: &[String], shown: usize) -> Vec<String> {
+    // (rule, reason) -> refs; a line that is not "rule ref[: reason]" stays as it is.
+    let mut groups: Vec<FixGroup> = Vec::new();
+    for line in lines {
+        let parsed = line.split_once(' ').and_then(|(rule, rest)| {
+            if rule.is_empty() {
+                return None;
+            }
+            let (target, reason) = match rest.split_once(": ") {
+                Some((target, reason)) => (target, reason),
+                None => (rest, ""),
+            };
+            (!target.is_empty() && !target.contains(' '))
+                .then(|| (rule.to_string(), target.to_string(), reason.to_string()))
+        });
+        let key = parsed
+            .as_ref()
+            .map(|(rule, _, reason)| (rule.clone(), reason.clone()));
+        let at = groups
+            .iter()
+            .position(|(seen, _, whole)| match (&key, seen) {
+                (Some(key), Some(seen)) => key == seen,
+                (None, None) => whole == line,
+                _ => false,
+            });
+        let at = at.unwrap_or_else(|| {
+            groups.push((key, Vec::new(), line.clone()));
+            groups.len() - 1
+        });
+        if let Some((_, target, _)) = &parsed
+            && !groups[at].1.contains(target)
+        {
+            groups[at].1.push(target.clone());
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(key, refs, line)| match key {
+            None => line,
+            Some((rule, reason)) => format!(
+                "{rule} {}{}{}",
+                refs[..refs.len().min(shown)].join(", "),
+                if refs.len() > shown {
+                    format!(" +{}", refs.len() - shown)
+                } else {
+                    String::new()
+                },
+                if reason.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {reason}")
+                }
+            ),
+        })
+        .collect()
+}
+
+/// Try each safe auto-fix on a copy of `doc`. A fix is kept only when its finding is gone and
+/// no new finding as bad or worse appeared (`backend/agent/quality-fixes.mjs`). A fix whose ops
+/// include one named in `skip_ops` is not tried (compose {footage, match:false} keeps the
+/// footage's own exposure, so match_references is left alone).
+pub(crate) fn trial_fixes(
+    doc: &Document,
+    scene_ids: &[String],
+    sample_fps: Option<f64>,
+    fonts: &FontRegistry,
+    facts: &CheckFacts,
+    skip_ops: &[&str],
+) -> FixTrial {
+    let options = CheckOptions {
+        codes: None,
+        pixels: false,
+        sample_fps,
+        reuse_still: true,
+    };
+    let view_opts = CheckViewOptions {
+        fps: sample_fps,
+        reuse: true,
+        fonts: Some(fonts),
+    };
+    let op_ctx = OperationContext::default();
+    let mut current = doc.clone();
+    let mut kept_ops = 0usize;
+    let mut kept = Vec::new();
+    let mut dropped = Vec::new();
+    let mut report = None;
+    let mut tried = 0usize;
+    for scene_id in scene_ids {
+        let Ok(mut base) = run_reports(&current, Some(scene_id), &options, fonts, None, facts)
+        else {
+            continue;
+        };
+        let mut view = None;
+        let Some(mut base) = base.pop() else {
+            continue;
+        };
+        for finding in base.findings.clone() {
+            if tried >= MAX_FIX_TRIALS {
+                break;
+            }
+            let Some(spec) = &finding.fix else {
+                continue;
+            };
+            // One view of the scene per version of it: a view takes about as long as a check.
+            if view.is_none() {
+                view = create_check_view(&current, scene_id, &view_opts).ok();
+            }
+            let Some(seen) = view.as_ref() else {
+                continue;
+            };
+            let suggestion = fix_ops_for(spec, &finding, seen, &current);
+            let skipped = suggestion.ops.iter().any(|op| {
+                ["op", "type"].iter().any(|key| {
+                    op.get(*key)
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| skip_ops.contains(&name))
+                })
+            });
+            if !suggestion.auto || suggestion.ops.is_empty() || skipped {
+                continue;
+            }
+            tried += 1;
+            // The fix writes `op`; the document engine reads `type`.
+            let ops: Vec<Value> = suggestion
+                .ops
+                .iter()
+                .map(|op| canonical_fix_op(op, scene_id))
+                .collect();
+            let applied = match apply_operations(&current, &ops, &op_ctx) {
+                Ok(applied) => applied,
+                Err(err) => {
+                    let (rule, id) = finding_key(&finding);
+                    dropped.push((rule, id, DropWhy::Refused(err.to_string())));
+                    continue;
+                }
+            };
+            let Ok(mut next) = run_reports(
+                &applied.document,
+                Some(scene_id),
+                &options,
+                fonts,
+                None,
+                facts,
+            ) else {
+                continue;
+            };
+            let Some(next) = next.pop() else {
+                continue;
+            };
+            let before = base
+                .findings
+                .iter()
+                .filter(|f| finding_key(f) == finding_key(&finding))
+                .count();
+            let after = next
+                .findings
+                .iter()
+                .filter(|f| finding_key(f) == finding_key(&finding))
+                .count();
+            let known: Vec<_> = base.findings.iter().map(finding_key).collect();
+            let worse = next.findings.iter().find(|f| {
+                !known.contains(&finding_key(f))
+                    && severity_rank(f.severity) <= severity_rank(finding.severity)
+            });
+            if after < before && worse.is_none() {
+                current = applied.document;
+                view = None;
+                kept_ops += suggestion.ops.len();
+                kept.push(finding_key(&finding));
+                base = next;
+            } else {
+                let (rule, id) = finding_key(&finding);
+                let why = match worse {
+                    Some(cause) => {
+                        let (cause_rule, on) = finding_key(cause);
+                        DropWhy::WouldAdd(cause_rule, on)
+                    }
+                    None => DropWhy::NotCleared,
+                };
+                dropped.push((rule, id, why));
+            }
+        }
+        report = Some(base);
+    }
+    FixTrial {
+        document: current,
+        kept_ops,
+        kept,
+        dropped,
+        report,
     }
 }
 
 /// Execute the `check` verb.
+/// The final-render gate (service-render.mjs): no final render while a finding is open in the
+/// scene: an error not fixed or waived, and in a real edit a warning that is not taste. A still
+/// is held as a sketch is, by errors only. `fps` is the render's own rate when it is not the
+/// project's (the original's outputFps): judder is judged on the grid the file plays at. The words
+/// of the refusal, or `None` when nothing holds.
+pub(crate) async fn final_render_blockers(
+    svc: &AgentService,
+    project_id: &str,
+    rev: u64,
+    doc: &Document,
+    scene: &Scene,
+    still: bool,
+    fps: Option<f64>,
+) -> Result<Option<String>, AgentError> {
+    let state = svc.agent_state().read(project_id).await?;
+    let codes = assign_codes(&state.codes, doc, &Default::default());
+    let media = StageMedia::new(svc.media());
+    let mut fonts = FontRegistry::with_bundled();
+    media.register_fonts(&mut fonts, doc);
+    let facts = check_facts::gather(svc, project_id, doc, &state, Some(&fonts));
+    // The original's gate reads the full check (pixels on) of this revision: the one `check`
+    // kept, or a full check of the scene now. Without a graphics adapter, the data rules alone.
+    let report = match svc.cached_full_check(project_id, rev, &scene.id, fps, &facts) {
+        Some(report) => report,
+        None => {
+            let options = CheckOptions {
+                codes: None,
+                pixels: true,
+                sample_fps: fps,
+                reuse_still: true,
+            };
+            let media = Arc::new(media);
+            match pixel_reports(doc, Some(&scene.id), &options, &fonts, &media, &facts, None)? {
+                Ok((mut reports, _)) if !reports.is_empty() => {
+                    let report = reports.remove(0);
+                    svc.keep_full_check(project_id, rev, fps, &facts, &report);
+                    report
+                }
+                _ => svc.cached_data_check(project_id, rev, doc, scene, fps, &facts)?,
+            }
+        }
+    };
+    // A real edit (brief-direction.mjs realEdit): a brief, and more layers than a rough pass.
+    let real = !still && crate::critique::real_edit(&state, doc);
+    let mut blocking: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| blocks_final(f, real))
+        .collect();
+    if blocking.is_empty() {
+        return Ok(None);
+    }
+    blocking.sort_by_key(|f| severity_rank(f.severity));
+    let scene_name = code_of(&scene.id, &codes).unwrap_or(&scene.id).to_string();
+    let count = blocking.len();
+    let mut lines = vec![format!(
+        "{count} open finding{} in {scene_name} block a final render (fix each):",
+        if count == 1 { "" } else { "s" }
+    )];
+    for f in blocking.iter().take(12) {
+        let target = f
+            .item_id
+            .as_deref()
+            .or(f.layer_id.as_deref())
+            .map(|id| format!(" [{}]", code_of(id, &codes).unwrap_or(id)))
+            .unwrap_or_default();
+        lines.push(format!(
+            "  {} {}{target}: {}",
+            f.severity.as_str(),
+            f.rule,
+            f.message
+        ));
+    }
+    if count > 12 {
+        lines.push(format!("  +{} more", count - 12));
+    }
+    Ok(Some(lines.join("\n")))
+}
+
+/// One scene's reference findings for look versus, as the original's findingsFor reads them.
+pub(crate) struct VersusFindings {
+    pub scene_id: String,
+    /// reference_drift in the full check kept for this revision; `None` when none is kept.
+    pub drift: Option<Vec<Finding>>,
+    /// reference_range with pixels on (the kept full check's, else a check of that rule alone);
+    /// `None` when fewer than 2 references are measured or no graphics adapter can draw it.
+    pub range: Option<Vec<Finding>>,
+}
+
+/// The reference findings of each scene for look versus. `measured` is how many saved references
+/// have a measured look (the original's savedFingerprints with a brightness; reference_range needs
+/// 2). The drift rows come from the full check kept for this revision (the agent state's
+/// `checked` names it), read as it was kept: no font registry and no check facts. Only a scene
+/// with no kept check and 2 or more measured references runs reference_range alone, as the
+/// original's versusLook does.
+pub(crate) fn versus_findings(
+    svc: &AgentService,
+    project_id: &str,
+    rev: u64,
+    doc: &Document,
+    state: &kino_store::AgentState,
+    scenes: &[&Scene],
+    measured: usize,
+) -> Result<Vec<VersusFindings>, AgentError> {
+    let checked_rev = state
+        .checked
+        .as_ref()
+        .and_then(|checked| checked["rev"].as_u64());
+    let of_rule = |report: &CheckReport, rule: &str| -> Vec<Finding> {
+        report
+            .findings
+            .iter()
+            .filter(|f| f.rule == rule)
+            .cloned()
+            .collect()
+    };
+    // Built once, only for a range check of a scene with no kept check.
+    let mut alone: Option<(FontRegistry, Arc<StageMedia>, check_facts::CheckFacts)> = None;
+    let mut out = Vec::new();
+    for scene in scenes {
+        let kept = (checked_rev == Some(rev))
+            .then(|| svc.kept_full_check(project_id, rev, &scene.id))
+            .flatten();
+        let drift = kept
+            .as_ref()
+            .map(|report| of_rule(report, "reference_drift"));
+        let range = if measured < 2 {
+            None
+        } else if let Some(report) = &kept {
+            Some(of_rule(report, "reference_range"))
+        } else {
+            let options = CheckOptions {
+                codes: Some(vec!["reference_range".to_string()]),
+                pixels: true,
+                sample_fps: None,
+                reuse_still: true,
+            };
+            let (fonts, media, facts) = alone.get_or_insert_with(|| {
+                let media = Arc::new(StageMedia::new(svc.media()));
+                let mut fonts = FontRegistry::with_bundled();
+                media.register_fonts(&mut fonts, doc);
+                let facts = check_facts::gather(svc, project_id, doc, state, Some(&fonts));
+                (fonts, media, facts)
+            });
+            match pixel_reports(doc, Some(&scene.id), &options, fonts, media, facts, None)? {
+                Ok((reports, _)) => Some(
+                    reports
+                        .iter()
+                        .flat_map(|report| of_rule(report, "reference_range"))
+                        .collect(),
+                ),
+                Err(_) => None,
+            }
+        };
+        out.push(VersusFindings {
+            scene_id: scene.id.clone(),
+            drift,
+            range,
+        });
+    }
+    Ok(out)
+}
+
+/// checks.mjs `explainMissingGlyphs`: each missing_glyphs warning (up to MAX_FINDINGS) names the
+/// layer by its ref, then the fonts that have its characters (glyphs checked; a catalog subset may
+/// be fetched), and its fix becomes the update_layer op that draws just those characters in the
+/// first of them, which check {fix:"auto"} applies. A warning already explained is left as it is.
+async fn explain_missing_glyphs(
+    svc: &AgentService,
+    reports: &mut [CheckReport],
+    doc: &Document,
+    fonts: &mut FontRegistry,
+    codes: &kino_store::AgentCodes,
+) {
+    use crate::font_help::GLYPHS_RULE;
+    let mut explained = 0usize;
+    for report in reports.iter_mut() {
+        for at in 0..report.findings.len() {
+            let finding = &report.findings[at];
+            if finding.rule != GLYPHS_RULE || finding.waived {
+                continue;
+            }
+            let Some(id) = finding.item_id.clone() else {
+                continue;
+            };
+            let named = ref_name(&id, codes);
+            let prefix = format!("{id} has characters");
+            if named != id && finding.message.starts_with(&prefix) {
+                let rest = finding.message[id.len()..].to_string();
+                report.findings[at].message = format!("{named}{rest}");
+            }
+            let Some(fix_at) = report
+                .auto_fixes
+                .iter()
+                .position(|s| s.rule == GLYPHS_RULE && s.item_id.as_deref() == Some(id.as_str()))
+            else {
+                continue;
+            };
+            let fix = &report.auto_fixes[fix_at];
+            let fresh =
+                fix.ops.is_empty() && fix.hint.as_deref() == Some(crate::font_help::GLYPHS_FIX);
+            if !fresh || explained >= MAX_FINDINGS {
+                continue;
+            }
+            explained += 1;
+            let Some(layer) = doc
+                .scenes
+                .iter()
+                .flat_map(|scene| scene.layers.iter())
+                .find(|layer| layer.id == id)
+            else {
+                continue;
+            };
+            let mut characters = crate::font_help::layer_glyph_problems(layer, fonts);
+            let mut seen = std::collections::HashSet::new();
+            characters.retain(|text| seen.insert(text.clone()));
+            if characters.is_empty() {
+                continue;
+            }
+            let help = crate::font_help::missing_glyphs_help(svc, layer, &characters, fonts).await;
+            if !help.message.is_empty() {
+                let message = &mut report.findings[at].message;
+                *message = format!("{message} {}", help.message);
+            }
+            let fix = &mut report.auto_fixes[fix_at];
+            match help.fix {
+                Ok(op) => {
+                    fix.ops = vec![op];
+                    fix.auto = true;
+                    fix.hint = None;
+                }
+                Err(text) => fix.hint = Some(text),
+            }
+        }
+    }
+}
+
+/// The explained missing_glyphs fixes applied to `doc`, before the other safe fixes are tried.
+struct GlyphFixes {
+    document: Document,
+    ops: usize,
+    kept: Vec<(String, Option<String>)>,
+}
+
+fn glyph_fixes(reports: &[CheckReport], doc: &Document) -> GlyphFixes {
+    let mut fixes = GlyphFixes {
+        document: doc.clone(),
+        ops: 0,
+        kept: Vec::new(),
+    };
+    let op_ctx = OperationContext::default();
+    for report in reports {
+        for fix in &report.auto_fixes {
+            if fix.rule != crate::font_help::GLYPHS_RULE || !fix.auto || fix.ops.is_empty() {
+                continue;
+            }
+            let ops: Vec<Value> = fix
+                .ops
+                .iter()
+                .map(|op| canonical_fix_op(op, &report.scene_id))
+                .collect();
+            if let Ok(applied) = apply_operations(&fixes.document, &ops, &op_ctx) {
+                fixes.document = applied.document;
+                fixes.ops += ops.len();
+                fixes.kept.push((fix.rule.clone(), fix.item_id.clone()));
+            }
+        }
+    }
+    fixes
+}
+
 pub async fn handle_check(
     svc: &AgentService,
     input: &Value,
@@ -105,16 +1386,23 @@ pub async fn handle_check(
     let codes = assign_codes(&state.codes, &doc, &Default::default());
     let resolver = RefResolver::new(&doc, &codes);
 
-    let scope = input
-        .get("scope")
-        .and_then(Value::as_str)
-        .unwrap_or("scene")
-        .trim()
-        .to_ascii_lowercase();
+    let started = std::time::Instant::now();
     let requested_scene = input
         .get("scene")
         .or_else(|| input.get("sceneId"))
         .and_then(Value::as_str);
+    // Like the original, a check without a scene checks every scene; scope:"scene" (this app's
+    // own word) checks the open one.
+    let scope = input
+        .get("scope")
+        .and_then(Value::as_str)
+        .unwrap_or(if requested_scene.is_some() {
+            "scene"
+        } else {
+            "all"
+        })
+        .trim()
+        .to_ascii_lowercase();
 
     let target_scene_id = if scope == "all" || scope == "document" || scope == "project" {
         None
@@ -155,10 +1443,27 @@ pub async fn handle_check(
             _ => None,
         });
 
-    let want_pixels = input
-        .get("pixels")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    // Pixels on unless turned off, as the original (contrast, flashing, luma_jump, frozen_picture
+    // need rendered frames).
+    let want_pixels = input.get("pixels").and_then(Value::as_bool) != Some(false);
+    // listen: the original's full check transcribes and measures sound and people a file has none
+    // of yet; listen:false reads only the saved ones. This check makes only the missing waveform
+    // peaks (a full check with pixels, as the original's loudnessOf); transcripts, loudness and
+    // people are read from the saved ones, and listen:true says so.
+    let listen = input.get("listen").and_then(Value::as_bool) != Some(false);
+    let listen_note = match input.get("listen") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(
+            "listen:true measured only missing waveform peaks: this check reads saved transcripts, loudness and people (no whisper, loudness or people decodes)."
+                .to_string(),
+        ),
+        Some(_) => {
+            return Err(AgentError::InvalidInput(
+                "listen is true or false (false: only saved transcripts, peaks, loudness and people), or left out.".to_string(),
+            ));
+        }
+    };
+    let rules_asked = input.get("rules") == Some(&Value::Bool(true));
     let auto_fix = input
         .get("autoFix")
         .or_else(|| input.get("auto_fix"))
@@ -174,91 +1479,322 @@ pub async fn handle_check(
         .unwrap_or(25)
         .clamp(1, 100) as usize;
 
-    let mut pixel_note: Option<String> = None;
-    let gpu_provider = if want_pixels {
-        match GpuFrameProvider::new(doc.clone()) {
-            Ok(p) => Some(p),
-            Err(err) => {
-                pixel_note = Some(format!(
-                    "pixel checks skipped (GPU adapter unavailable: {err})"
-                ));
-                None
-            }
-        }
-    } else {
-        None
+    let media = Arc::new(StageMedia::new(svc.media()));
+    let mut fonts = FontRegistry::with_bundled();
+    media.register_fonts(&mut fonts, &doc);
+    // A full check queues the later measures of saved references (ref_heard.rs): the sound when
+    // it listens (heardPending until kept), the text of ones studied before text was kept.
+    if want_pixels {
+        let later = crate::ref_heard::Later::of(svc, listen);
+        crate::ref_heard::measure_later(&svc.config().data_dir, &state, &later);
+    }
+    // The saved references' loudness, which the "mix:" line's "auto" follows as a render does:
+    // read from the state already read, once, and only when a mix is measured.
+    let mix_refs = std::sync::OnceLock::new();
+    let refs_of = || {
+        mix_refs
+            .get_or_init(|| crate::references::saved_loudness(&svc.config().data_dir, &state))
+            .as_slice()
     };
-
-    let options = CheckOptions {
+    let mut facts = check_facts::gather(svc, &project_id, &doc, &state, Some(&fonts)); // A settled brief has a deck by the time the video is checked (deck_unused counts it), and a
+    // picked deck variant's deck becomes the project's (service-check.mjs deckFor). A new deal is
+    // saved in the call's one bookkeeping write (service.rs).
+    let dealt = crate::deck_notes::deck_for(svc, &project_id, &doc, &state)
+        .await
+        .filter(|deck| deck.fresh)
+        .map(|deck| deck.deck);
+    if let Some(deck) = &dealt {
+        facts.deck = check_facts::deck_spec(deck);
+    }
+    let deck_now = dealt.as_ref().or(state.deck.as_ref());
+    // check {scene} on a scene that is not the video measures that scene's made share too.
+    facts.made_scene = target_scene_id
+        .clone()
+        .filter(|sid| facts.video_scene.as_ref() != Some(sid));
+    let mut pixel_note: Option<String> = None;
+    let mut options = CheckOptions {
         codes: rule_filter.clone(),
-        pixels: gpu_provider.is_some(),
+        pixels: want_pixels,
         sample_fps: input.get("fps").and_then(Value::as_f64),
         reuse_still: true,
     };
-
-    let mut reports = if !options.pixels
-        && options.codes.is_none()
-        && let Some(sid) = target_scene_id.as_deref()
-        && let Some(scene) = doc.scenes.iter().find(|s| s.id == sid)
-    {
-        vec![svc.cached_data_check(&project_id, rev, &doc, scene, options.sample_fps)?]
-    } else {
-        run_reports(
-            &doc,
-            target_scene_id.as_deref(),
-            &options,
-            gpu_provider.as_ref(),
-        )?
+    let checked_scenes: Vec<&Scene> = match target_scene_id.as_deref() {
+        Some(sid) => doc.scenes.iter().filter(|s| s.id == sid).collect(),
+        None => doc.scenes.iter().collect(),
     };
+    // A full check hears each cut: the checked scenes' sound files get their waveform peaks
+    // (`<file>.peaks`) when none are kept yet, for inspect cuts and the app's timeline.
+    // A full check hears each file too: its loudness in LUFS (`<file>.lufs`) when none is kept.
+    // What each scene's heard layers say and how loud they are (gather read the kept ones) is
+    // read again after, the same for every scene as status, look and review read it.
+    if want_pixels && listen {
+        crate::audio_peaks::fill_scene_peaks(svc, &checked_scenes).await;
+        crate::heard_speech::measure_scene_levels(svc, &checked_scenes).await;
+        let scenes: Vec<&Scene> = doc.scenes.iter().collect();
+        facts.speech = crate::heard_speech::scene_speech(svc, &doc, state.brief.as_ref(), &scenes);
+    }
 
-    // Optional `autoFix`: collect safe auto-fix ops and apply them atomically.
-    let mut applied_fixes = 0usize;
-    if auto_fix {
-        let mut fix_ops: Vec<Value> = Vec::new();
-        for report in &reports {
-            let view_opts = CheckViewOptions {
-                fps: options.sample_fps,
-                reuse: true,
-                fonts: None,
-            };
-            if let Ok(view) = create_check_view(&doc, &report.scene_id, &view_opts) {
-                for finding in &report.findings {
-                    if let Some(fix_spec) = &finding.fix {
-                        let suggestion = fix_ops_for(fix_spec, finding, &view, &doc);
-                        if suggestion.auto && !suggestion.ops.is_empty() {
-                            fix_ops.extend(suggestion.ops);
-                        }
+    // Every rule: each scene's report is kept by revision (data rules, or the full check with
+    // pixels that the final-render gate reads), so the same check again costs nothing.
+    let mut reports = Vec::new();
+    if options.codes.is_none() && !options.pixels {
+        for scene in &checked_scenes {
+            reports.push(svc.cached_data_check(
+                &project_id,
+                rev,
+                &doc,
+                scene,
+                options.sample_fps,
+                &facts,
+            )?);
+        }
+    } else if options.codes.is_none() {
+        let kept: Vec<Option<CheckReport>> = checked_scenes
+            .iter()
+            .map(|scene| {
+                svc.cached_full_check(&project_id, rev, &scene.id, options.sample_fps, &facts)
+            })
+            .collect();
+        if kept.iter().all(Option::is_some) {
+            reports = kept.into_iter().flatten().collect();
+        }
+    }
+    if reports.is_empty() {
+        reports = if options.pixels {
+            let ends = returns_scene_of(&doc, target_scene_id.as_deref());
+            match pixel_reports(
+                &doc,
+                target_scene_id.as_deref(),
+                &options,
+                &fonts,
+                &media,
+                &facts,
+                ends,
+            )? {
+                Ok((reports, likeness)) => {
+                    if let (Some(scene), Some(likeness)) = (ends, likeness) {
+                        keep_ends((project_id.clone(), rev, scene.id.clone()), likeness);
                     }
+                    reports
+                }
+                Err(err) => {
+                    pixel_note = Some(format!(
+                        "pixel checks skipped (GPU adapter unavailable: {err})"
+                    ));
+                    options.pixels = false;
+                    run_reports(
+                        &doc,
+                        target_scene_id.as_deref(),
+                        &options,
+                        &fonts,
+                        None,
+                        &facts,
+                    )?
                 }
             }
-        }
-
-        if !fix_ops.is_empty() {
-            let op_ctx = OperationContext::default();
-            if let Ok(applied) = apply_operations(&doc, &fix_ops, &op_ctx) {
-                applied_fixes = fix_ops.len();
-                let updated = svc
-                    .store()
-                    .update_project(
-                        &project_id,
-                        applied.document,
-                        rev,
-                        UpdateProjectOptions::with_ops_merge(),
-                    )
-                    .await?;
-                doc = updated.entry.document;
-                rev = updated.entry.revision;
-                // Re-run data checks after auto-fix to show remaining issues.
-                let rerun_opts = CheckOptions {
-                    codes: rule_filter,
-                    pixels: false,
-                    sample_fps: options.sample_fps,
-                    reuse_still: true,
-                };
-                reports = run_reports(&doc, target_scene_id.as_deref(), &rerun_opts, None)?;
+        } else {
+            run_reports(
+                &doc,
+                target_scene_id.as_deref(),
+                &options,
+                &fonts,
+                None,
+                &facts,
+            )?
+        };
+        if options.pixels && options.codes.is_none() {
+            for report in &reports {
+                svc.keep_full_check(&project_id, rev, options.sample_fps, &facts, report);
             }
         }
     }
+
+    // Optional `autoFix`: try each safe fix on a copy first and keep only the ones that remove
+    // a finding without adding a worse one, then save the kept fixes in one revision.
+    let mut applied_fixes = 0usize;
+    let mut fixed: Vec<String> = Vec::new();
+    let mut not_applied: Vec<String> = Vec::new();
+    // The mix before check {fix:"auto"} turned its limiter places down, what it turned down, and
+    // the line on the places before and after.
+    let mut mix_before: Option<Arc<peaks::MixPeaks>> = None;
+    let mut mix_trimmed: Option<Vec<kino_audio_plan::music::PeakTrimPlaceSummary>> = None;
+    let mut applied_mix: Option<String> = None;
+    let mut applied_data: Option<Value> = None;
+    if auto_fix {
+        let scene_ids: Vec<String> = reports.iter().map(|r| r.scene_id.clone()).collect();
+        // The missing_glyphs fix (a range in a font that has the characters) is worked out first
+        // so it can be applied.
+        explain_missing_glyphs(svc, &mut reports, &doc, &mut fonts, &codes).await;
+        let glyphs = glyph_fixes(&reports, &doc);
+        let trial = trial_fixes(
+            &glyphs.document,
+            &scene_ids,
+            options.sample_fps,
+            &fonts,
+            &facts,
+            &[],
+        );
+        let scene_of = scene_ids.first().cloned().unwrap_or_default();
+        let name_of = |id: Option<&str>| match id {
+            Some(kino_anim::BACKGROUND_OWNER_ID) => {
+                format!("{}.background", ref_name(&scene_of, &codes))
+            }
+            Some(id) => ref_name(id, &codes),
+            None => ref_name(&scene_of, &codes),
+        };
+        let mut dropped = dropped_lines(&trial.dropped, name_of);
+        fixed = glyphs
+            .kept
+            .iter()
+            .chain(&trial.kept)
+            .map(|(rule, id)| format!("{rule} {}", name_of(id.as_deref())))
+            .collect();
+        let mut fixed_doc = trial.document;
+        let mut fix_ops = glyphs.ops + trial.kept_ops;
+        // The mix's limiter places (the "mix:" line): each place's xN on the layers playing there,
+        // over its span (peak_trims). Layers another fix of this check changes wait for the next
+        // one; rules limits it too (only without rules or with "mix" among them).
+        let mix_rule = rule_filter
+            .as_ref()
+            .is_none_or(|rules| rules.iter().any(|rule| rule == "mix"));
+        let mix_scene = if listen && mix_rule {
+            checked_scene(&doc, target_scene_id.as_deref()).cloned()
+        } else {
+            None
+        };
+        if let Some(scene) = &mix_scene {
+            mix_before = crate::mix_peaks::mix_peaks_of(svc, scene, true, refs_of()).await;
+        }
+        if let (Some(scene), Some(before)) = (&mix_scene, mix_before.as_deref())
+            && !before.places.is_empty()
+        {
+            if before.auto_clears() {
+                dropped.push(format!(
+                    "mix: loudness \"auto\" (the render default) adds {} dB first, so the limiter never works; the xN on the \"mix:\" line are for loudness \"off\"",
+                    before.auto.as_ref().map_or(0.0, |auto| auto.gain_db)
+                ));
+            } else {
+                let places: Vec<_> = before.places.iter().map(peaks::trim_place).collect();
+                let trim = kino_audio_plan::music::peak_trims(scene, &places);
+                let touched = changed_layers(scene, &fixed_doc);
+                let on_touched = trim.ops.iter().any(|op| {
+                    op.get("layerId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| touched.iter().any(|t| t == id))
+                });
+                if on_touched {
+                    dropped.push("mix: another fix changes those layers; check {fix:\"auto\"} again turns the peaks down".to_string());
+                } else if !trim.ops.is_empty() {
+                    let ops: Vec<Value> = trim
+                        .ops
+                        .iter()
+                        .map(|op| canonical_fix_op(op, &scene.id))
+                        .collect();
+                    match apply_operations(&fixed_doc, &ops, &OperationContext::default()) {
+                        Ok(applied) => {
+                            fixed_doc = applied.document;
+                            fix_ops += trim.ops.len();
+                            fixed.extend(trim.fixed.iter().cloned());
+                            mix_trimmed = Some(trim.trimmed.clone());
+                        }
+                        Err(err) => dropped.push(format!(
+                            "mix: refused ({})",
+                            err.to_string().chars().take(120).collect::<String>()
+                        )),
+                    }
+                }
+                dropped.extend(trim.dropped.iter().cloned());
+            }
+        }
+        not_applied = group_fix_lines(&dropped, 4);
+        if fix_ops == 0 {
+            fixed.clear();
+        }
+        if fix_ops > 0 {
+            applied_fixes = fix_ops;
+            let updated = svc
+                .store()
+                .update_project(
+                    &project_id,
+                    fixed_doc,
+                    rev,
+                    UpdateProjectOptions::with_ops_merge(),
+                )
+                .await?;
+            doc = updated.entry.document;
+            rev = updated.entry.revision;
+            // The check again on the fixed revision, with the same options (pixels too).
+            // The media and the brief do not change with a fix; the video's length can.
+            facts.remeasure_video(&doc);
+            let pixels_again = if options.pixels {
+                let ends = returns_scene_of(&doc, target_scene_id.as_deref());
+                pixel_reports(
+                    &doc,
+                    target_scene_id.as_deref(),
+                    &options,
+                    &fonts,
+                    &media,
+                    &facts,
+                    ends,
+                )?
+                .ok()
+                .map(|(again, likeness)| {
+                    if let (Some(scene), Some(likeness)) = (ends, likeness) {
+                        keep_ends((project_id.clone(), rev, scene.id.clone()), likeness);
+                    }
+                    again
+                })
+            } else {
+                None
+            };
+            reports = match pixels_again {
+                Some(again) => again,
+                None => run_reports(
+                    &doc,
+                    target_scene_id.as_deref(),
+                    &CheckOptions {
+                        codes: options.codes.clone(),
+                        pixels: false,
+                        sample_fps: options.sample_fps,
+                        reuse_still: true,
+                    },
+                    &fonts,
+                    None,
+                    &facts,
+                )?,
+            };
+            if options.pixels && options.codes.is_none() {
+                for report in &reports {
+                    svc.keep_full_check(&project_id, rev, options.sample_fps, &facts, report);
+                }
+            }
+            // The mix measured again: the places before and after, and the one call that clears
+            // the places left (another check {fix:"auto"}, or one edit).
+            let after_scene = mix_scene
+                .as_ref()
+                .and_then(|scene| doc.scenes.iter().find(|item| item.id == scene.id));
+            if let (Some(trimmed), Some(before), Some(scene)) =
+                (&mix_trimmed, mix_before.as_deref(), after_scene)
+                && let Some(after) =
+                    crate::mix_peaks::mix_peaks_of(svc, scene, false, refs_of()).await
+            {
+                applied_mix = Some(mix_fix_line(
+                    svc, &doc, &state, scene, before, &after, trimmed,
+                ));
+            }
+        }
+        // The answer's data.applied, as the original's: what was saved and what was left.
+        let mut data = json!({ "ops": fix_ops, "fixed": fixed, "dropped": dropped });
+        if fix_ops > 0 {
+            data["rev"] = json!(rev);
+        }
+        if let Some(mix) = &applied_mix {
+            data["mix"] = json!(mix);
+        }
+        applied_data = Some(data);
+    }
+    // Each missing_glyphs warning names the fonts that have its characters, and its fix.
+    explain_missing_glyphs(svc, &mut reports, &doc, &mut fonts, &codes).await;
 
     let total_errors: usize = reports.iter().map(|r| r.counts.error).sum();
     let total_warns: usize = reports.iter().map(|r| r.counts.warn).sum();
@@ -266,64 +1802,287 @@ pub async fn handle_check(
     let total_waived: usize = reports.iter().map(|r| r.counts.waived).sum();
     let final_blocked = reports.iter().any(|r| r.final_render_blocked);
 
-    let mut all_findings: Vec<&Finding> = reports.iter().flat_map(|r| r.findings.iter()).collect();
-    all_findings.sort_by_key(|f| match f.severity {
-        Severity::Error => 0,
-        Severity::Warn => 1,
-        Severity::Info => 2,
-    });
+    // Every open finding with its ref and fix, errors first, then warnings, then info (mergeFindings).
+    let mut all: Vec<Entry<'_>> = reports.iter().flat_map(|r| entries(r, &codes)).collect();
+    all.sort_by_key(|e| severity_rank(e.finding.severity));
+    let all_findings: Vec<&Finding> = all.iter().map(|e| e.finding).collect();
 
-    let mut lines = Vec::new();
-    let fix_note = if applied_fixes > 0 {
-        format!(" | auto-fixed {applied_fixes} op(s), now rev {rev}")
+    // The answer, as service-check.mjs check writes it: the counts, the first errors, what decides
+    // the next call, the other findings, then the long tail.
+    let real = crate::critique::real_edit(&state, &doc);
+    let stops = stops_note(&all, real);
+    let scene_only = target_scene_id
+        .as_deref()
+        .map(|sid| format!(" · {} only", ref_name(sid, &codes)))
+        .unwrap_or_default();
+    // What a final render needs beyond the counted findings (finalNeedsNote), on a whole check.
+    let final_note = if target_scene_id.is_none() && crate::final_gates::has_layers(&doc) {
+        let settings = svc.dashboard_state().settings();
+        crate::final_gates::final_needs_note(
+            svc,
+            &project_id,
+            rev,
+            &doc,
+            (&state, &settings),
+            (&all_findings, &codes),
+        )
     } else {
         String::new()
     };
-    lines.push(format!(
-        "check {} (rev {}): {} error(s), {} warning(s), {} info, {} waived{fix_note}",
-        doc.id, rev, total_errors, total_warns, total_infos, total_waived
-    ));
+    let final_note = if final_note.is_empty() {
+        final_note
+    } else {
+        format!(" · {final_note}")
+    };
+    let mut lines = vec![format!(
+        "rev {rev} · {total_errors} err · {total_warns} warn{}{}{}{final_note}{scene_only}{} · {} ms",
+        if stops.is_empty() {
+            String::new()
+        } else {
+            format!(" · {stops}")
+        },
+        if total_infos > 0 {
+            format!(" · {total_infos} info")
+        } else {
+            String::new()
+        },
+        if total_waived > 0 {
+            format!(" · {total_waived} waived")
+        } else {
+            String::new()
+        },
+        if options.pixels { "" } else { " · pixels off" },
+        started.elapsed().as_millis()
+    )];
     if let Some(note) = &pixel_note {
-        lines.push(format!("  note: {note}"));
+        lines.push(format!("note: {note}"));
     }
-    for f in all_findings.iter().take(limit) {
-        let target = f
-            .item_id
-            .as_deref()
-            .or(f.layer_id.as_deref())
-            .map(|id| format!(" [{}]", code_of(id, &codes).unwrap_or(id)))
-            .unwrap_or_default();
-        let at_str = f.at.map(|t| format!(" @{t:.2}s")).unwrap_or_default();
-        lines.push(format!(
-            "  {} {}{target}{at_str}: {}",
-            f.severity.as_str(),
-            f.rule,
-            f.message
+    // A rule waived over and over is likely kino's mistake, not taste; a waiver nothing is left to
+    // waive is stale. Right after the counts, so an agent that reads the first lines sees them.
+    let stale = if listen && target_scene_id.is_none() && rule_filter.is_none() {
+        stale_everywhere(&reports)
+    } else {
+        Vec::new()
+    };
+    let live: Vec<&CheckWaiver> = doc
+        .check_waivers
+        .iter()
+        .flatten()
+        .filter(|waiver| !stale.iter().any(|old| same_waiver(old, waiver)))
+        .collect();
+    for note in waiver_notes(&live) {
+        lines.push(format!("note: {note}"));
+    }
+    if let Some(line) = stale_waiver_line(&stale, |id| {
+        if id == "*" {
+            "*".to_string()
+        } else {
+            ref_name(id, &codes)
+        }
+    }) {
+        lines.push(line);
+    }
+    if auto_fix {
+        lines.push(if fixed.is_empty() {
+            "No auto fixes to apply.".to_string()
+        } else {
+            applied_line(&fixed, rev)
+        });
+        if let Some(line) = &applied_mix {
+            lines.push(line.clone());
+        }
+        // Why an auto fix was not applied explains the finding still open, so it stays under
+        // the applied line; the fixed lines go to the tail.
+        for line in &not_applied {
+            lines.push(format!("  not applied {line}"));
+        }
+    }
+    // The findings an agent should read: not info (advice), unless the check named its rules.
+    let shown: Vec<&Entry<'_>> = all
+        .iter()
+        .filter(|e| rule_filter.is_some() || !matches!(e.finding.severity, Severity::Info))
+        .collect();
+    let (listed, more, left) = triage(&shown, MAX_FINDINGS);
+    let auto_fixes = shown.iter().filter(|e| e.auto).count();
+    let advice = advice_line(&all);
+    let finding_lines: Vec<String> = listed.iter().map(|e| finding_line(e)).collect();
+    let mut summary = Vec::new();
+    if !advice.is_empty() {
+        summary.push(format!(
+            "advice (does not block): {advice}. check {{rules:[code]}} lists one."
+        ));
+        // The deck's unused cards by name, with one ready call for the first.
+        if let Some(unused) = all
+            .iter()
+            .map(|e| &e.finding.unused)
+            .find(|unused| !unused.is_empty())
+        {
+            let slots = deck_now
+                .and_then(|deck| deck.get("facts"))
+                .and_then(|facts| facts.get("slots"));
+            summary.push(format!(
+                "deck unused: {}; first: {}",
+                unused.join(", "),
+                crate::deck_notes::card_call(&unused[0], slots)
+            ));
+        }
+    }
+    if total_errors == 0 && total_warns == 0 {
+        summary.push("Nothing to fix.".to_string());
+    } else if !auto_fix && auto_fixes > 0 {
+        summary.push(format!(
+            "check {{fix:\"auto\"}} applies the {auto_fixes} {} marked auto.",
+            if auto_fixes == 1 { "fix" } else { "fixes" }
         ));
     }
-    if all_findings.len() > limit {
-        lines.push(format!("  +{} more finding(s)", all_findings.len() - limit));
+    let error_count = listed
+        .iter()
+        .filter(|e| matches!(e.finding.severity, Severity::Error))
+        .count();
+    // One slot of the first 8 lines is kept for the short next line.
+    let room = FIRST_LINES.saturating_sub(lines.len() + summary.len() + 1);
+    let before_summary = error_count.min(room.max(1));
+    lines.extend(finding_lines.iter().take(before_summary).cloned());
+    let early_at = lines.len() + summary.len();
+    lines.extend(summary);
+    lines.extend(finding_lines.iter().skip(before_summary).cloned());
+    if more > 0 {
+        lines.push(format!(
+            "+{more} more: {left}. Fix these first, or check {{scene}} or {{rules}}."
+        ));
+    }
+    let mut waived: Vec<String> = reports
+        .iter()
+        .flat_map(|r| {
+            r.waived
+                .iter()
+                .map(|f| format!("{} {}", f.rule, finding_ref(f, &r.scene_id, &codes)))
+        })
+        .collect();
+    waived.sort();
+    waived.dedup();
+    if !waived.is_empty() {
+        lines.push(format!(
+            "waived: {}{}",
+            waived
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "),
+            if waived.len() > 5 { ", …" } else { "" }
+        ));
+    }
+    for line in &fixed {
+        lines.push(format!("  fixed {line}"));
+    }
+    // What the video uses, and whose style the style rules follow.
+    let techniques = merged_techniques(&reports);
+    let spec = state
+        .brief
+        .as_ref()
+        .is_some_and(|brief| crate::brief_save::truthy(&brief["style"]));
+    lines.push(format!(
+        "techniques: {} · style: {}",
+        kino_quality::techniques_line(&techniques, 8),
+        if spec { "spec" } else { "kino default" }
+    ));
+    // What comes back in the checked (or main) scene: a fact beside techniques, never a finding.
+    let returns_scene = returns_scene_of(&doc, target_scene_id.as_deref());
+    if let Some(scene) = returns_scene {
+        // With pixels, how alike its first and last picture are (returnsLineFor).
+        let likeness = options.pixels.then(|| {
+            ends_likeness_for(
+                &doc,
+                scene,
+                &media,
+                (project_id.clone(), rev, scene.id.clone()),
+            )
+        });
+        lines.push(crate::returns::with_likeness(
+            crate::returns::scene_returns_line(scene, &doc.scenes),
+            likeness.flatten(),
+        ));
+        // Where the background shows between shots, and the full-frame pictures that leave a
+        // strip uncovered (bareGapLines, bareStripLines).
+        lines.extend(svc.bare_lines(&project_id, rev, scene, &codes));
+        // And how much of it is designed, with the deck's unused cards and the references' own
+        // share (madeLine): a fact, never a finding.
+        let made = reports
+            .iter()
+            .find(|report| report.scene_id == scene.id)
+            .and_then(|report| report.made.as_ref())
+            .map(kino_quality::made_line)
+            .unwrap_or_default();
+        if !made.is_empty() {
+            lines.push(made);
+        }
+        // And how much it repeats itself (files, reshown stretches, move stacks, card styles):
+        // facts and an offer, never a finding (varietyLineFor).
+        let variety = crate::footage_scans::variety_line_for(svc, &doc, &state, scene, false);
+        if !variety.is_empty() {
+            lines.push(variety);
+        }
+        // What plays on the song's drop and section starts, and whether it was shown before:
+        // facts (sceneCueLinesFor).
+        lines.extend(crate::scene_cues::scene_cue_lines_for(
+            svc,
+            &doc,
+            &state,
+            scene,
+            &techniques,
+        ));
+    }
+    // Where the mix passes the limiter, measured without a render: a fact line when the scene has
+    // sound.
+    if let Some(scene) = returns_scene.filter(|_| listen)
+        && let Some(mix) = crate::mix_peaks::mix_peaks_of(svc, scene, false, refs_of()).await
+    {
+        // The drop and section cues, the ending and the song's time under half volume, measured
+        // from the same windows (mixReadoutFor).
+        let readout = crate::mix_readout::mix_readout_for(svc, &doc, scene, &mix);
+        lines.push(mix_line(svc, &doc, &state, scene, &mix) + &readout.quiet);
+        lines.extend(readout.lines);
+    }
+    let mut notes: Vec<&String> = Vec::new();
+    for note in reports.iter().flat_map(|r| r.notes.iter()) {
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    for note in notes {
+        lines.push(format!("note: {note}"));
+    }
+    if let Some(note) = &listen_note {
+        lines.push(format!("note: {note}"));
+    }
+    // The rules line comes with the agent's first check of a project since kino started, and
+    // with {rules:true}. The person's own checks (the dashboard) do not count.
+    let by_you = caller.channel == "desktop" && caller.approved.is_none();
+    if first_check(&project_id, !by_you) || rules_asked {
+        lines.push(CHECK_RULES.to_string());
     }
 
     let next = if total_errors > 0 {
-        "Fix errors with `edit` or run `check {autoFix:true}`.".to_string()
+        "Fix errors with `edit` or run `check {fix:\"auto\"}`.".to_string()
     } else if total_warns > 0 {
         "Review warnings or inspect with `look {mode:\"sheet\"}`.".to_string()
     } else {
         "Checks clean. Preview with `look {mode:\"sheet\"}` or export with `render`.".to_string()
     };
 
-    let compact_findings: Vec<Value> = all_findings
+    let compact_findings: Vec<Value> = all
         .iter()
         .take(limit)
-        .map(|f| format_finding(f, &codes))
+        .map(|e| format_finding(e, &codes))
         .collect();
 
-    let data = json!({
+    let mut data = json!({
         "project": doc.id,
         "rev": rev,
         "scope": scope,
-        "pixels": gpu_provider.is_some(),
+        "pixels": options.pixels,
+        "autoFixes": auto_fixes,
         "appliedFixes": applied_fixes,
         "finalRenderBlocked": final_blocked,
         "counts": {
@@ -335,7 +2094,246 @@ pub async fn handle_check(
         "findings": compact_findings,
         "totalFindings": all_findings.len(),
         "note": pixel_note,
+        "techniques": techniques
+            .iter()
+            .map(|(tag, count)| (tag.clone(), json!(count)))
+            .collect::<serde_json::Map<String, Value>>(),
     });
+    if let Some(applied) = applied_data {
+        data["applied"] = applied;
+    }
 
-    Ok(ToolResponse::ok(data, lines.join("\n")).with_next(next))
+    // The same check again from the same agent session, on the same revision, with the same
+    // findings, within 15 minutes: one line instead of the findings again.
+    let repeat = if applied_fixes > 0 || by_you || auto_fix || rules_asked {
+        None
+    } else {
+        repeated_check(&project_id, input, rev, &lines, caller)
+    };
+    let (text, mut data) = match repeat {
+        Some(line) => (
+            format!("{}\n{line}", lines[0]),
+            json!({ "rev": rev, "errors": total_errors, "warnings": total_warns, "unchanged": true }),
+        ),
+        None => {
+            // An answer of 8 lines or more carries the short next line right after what decides
+            // it (the original's early next), so an agent that reads the first lines still sees
+            // it. The CLI writes its own on line 2.
+            if lines.len() >= FIRST_LINES && caller.client.as_deref() != Some("cli") {
+                lines.insert(early_at.min(lines.len()), format!("next: {next}"));
+            }
+            (lines.join("\n"), data)
+        }
+    };
+
+    // A full check by the agent (every scene and rule, pixels not turned off; the original's
+    // `!scene && !rules && options.pixels`) is what a stop shows and what makes a video built: it
+    // is saved for this revision, after any auto fixes, in the call's one bookkeeping write
+    // (service.rs). The person's own checks are not. Its reports are what the final gate reads.
+    let full = target_scene_id.is_none() && rule_filter.is_none() && !rules_asked && want_pixels;
+    if full && (caller.channel != "desktop" || caller.approved.is_some()) {
+        let mut record = checked_record(rev, total_errors, total_warns, &all_findings, caller);
+        // The stop asks' crop and ask lines for the revision checked (saveChecked keeps them
+        // only when they say something).
+        let (crops, ask) =
+            crate::stop_lines::check_lines(svc, &doc, &state, &facts.media_sizes, &codes);
+        if !crops.is_empty() {
+            record["cropLine"] = json!(crops);
+        }
+        if !ask.is_empty() {
+            record["askLine"] = json!(ask);
+        }
+        data[CHECKED_KEY] = record;
+    }
+    if let Some(deck) = dealt {
+        data[crate::deck_notes::DEALT_KEY] = deck;
+    }
+    Ok(ToolResponse::ok(data, text).with_next(next))
+}
+
+/// The waivers no rule used in any checked scene (each scene's report judges its own).
+pub(crate) fn stale_everywhere(reports: &[CheckReport]) -> Vec<CheckWaiver> {
+    let Some((first, rest)) = reports.split_first() else {
+        return Vec::new();
+    };
+    first
+        .stale_waivers
+        .iter()
+        .filter(|waiver| {
+            rest.iter()
+                .all(|report| report.stale_waivers.iter().any(|w| same_waiver(w, waiver)))
+        })
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn same_waiver(a: &CheckWaiver, b: &CheckWaiver) -> bool {
+    a.code == b.code && a.target == b.target && a.reason == b.reason
+}
+
+/// More waivers of one rule than this in a project make a note (WAIVER_LIMIT).
+const WAIVER_LIMIT: usize = 5;
+/// The crop rules: each waiver keeps a crop kino cannot see into (CROP_WAIVERS).
+const CROP_WAIVERS: [&str; 3] = ["narrow_window", "head_cut_off", "crop_no_subject"];
+
+/// A note for each rule waived more than WAIVER_LIMIT times here (waiverNotes), in the order the
+/// rules are first waived.
+fn waiver_notes(waivers: &[&CheckWaiver]) -> Vec<String> {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for waiver in waivers.iter().filter(|waiver| !waiver.code.is_empty()) {
+        match counts.iter_mut().find(|(code, _)| *code == waiver.code) {
+            Some(entry) => entry.1 += 1,
+            None => counts.push((&waiver.code, 1)),
+        }
+    }
+    counts
+        .into_iter()
+        .filter(|(_, count)| *count > WAIVER_LIMIT)
+        .map(|(code, count)| if CROP_WAIVERS.contains(&code) {
+            format!("{code} is waived {count} times here: each keeps a crop kino cannot see into; a mark after look {{mode:\"source\"}} clears it, and every stop shows the count.")
+        } else {
+            format!("{code} is waived {count} times here: likely a kino false positive, not taste. Tell the kino maintainers what it flagged and why it was right.")
+        })
+        .collect()
+}
+
+/// "stale waivers (nothing left to waive): ... Drop each: edit unwaive_check {...}." (staleWaiverLine)
+fn stale_waiver_line(stale: &[CheckWaiver], name_of: impl Fn(&str) -> String) -> Option<String> {
+    let first = stale.first()?;
+    let named: Vec<String> = stale
+        .iter()
+        .map(|waiver| format!("{} {}", waiver.code, name_of(&waiver.target)))
+        .collect();
+    let more = if named.len() > 4 {
+        format!(" +{}", named.len() - 4)
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "stale waivers (nothing left to waive): {}{more}. Drop each: edit unwaive_check {{code:\"{}\", target:\"{}\"}}.",
+        named[..named.len().min(4)].join(", "),
+        first.code,
+        name_of(&first.target)
+    ))
+}
+
+/// Each technique tag over every checked scene, most used first, then by tag.
+fn merged_techniques(reports: &[CheckReport]) -> Vec<(String, usize)> {
+    let mut merged: Vec<(String, usize)> = Vec::new();
+    for (tag, count) in reports.iter().flat_map(|report| report.techniques.iter()) {
+        match merged.iter_mut().find(|(seen, _)| seen == tag) {
+            Some(entry) => entry.1 += count,
+            None => merged.push((tag.clone(), *count)),
+        }
+    }
+    merged.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    merged
+}
+
+/// A repeated check within this long answers in one line.
+const REPEAT_CHECK: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// The last check per project, client and session: (ask, rev, body, since).
+type LastCheck = (String, u64, String, std::time::Instant);
+static LAST_CHECKS: std::sync::Mutex<Vec<(String, LastCheck)>> = std::sync::Mutex::new(Vec::new());
+const LAST_CHECKS_MAX: usize = 200;
+
+/// repeatedCheck: the same ask (without why and next) from the same client and session, on the
+/// same revision, with the same answer (its time left out), within 15 minutes of the first such
+/// check, answers "Unchanged since ...". CLI calls always answer in full.
+fn repeated_check(
+    project_id: &str,
+    input: &Value,
+    rev: u64,
+    lines: &[String],
+    caller: &CallerContext,
+) -> Option<String> {
+    if caller.client.as_deref() == Some("cli") {
+        return None;
+    }
+    let key = format!(
+        "{project_id}|{}|{}",
+        caller.client.as_deref().unwrap_or(""),
+        caller.session_id.as_deref().unwrap_or("")
+    );
+    let mut asked = input.clone();
+    if let Some(map) = asked.as_object_mut() {
+        map.remove("why");
+        map.remove("next");
+    }
+    let ask = asked.to_string();
+    let head = lines.first().map(String::as_str).unwrap_or("");
+    let head = match head.rfind(" · ") {
+        Some(at) if head[at + " · ".len()..].ends_with(" ms") => &head[..at],
+        _ => head,
+    };
+    let body = std::iter::once(head)
+        .chain(
+            lines
+                .iter()
+                .skip(1)
+                .map(String::as_str)
+                .filter(|line| !line.starts_with("Rules")),
+        )
+        .collect::<Vec<_>>()
+        .join("\n");
+    let now = std::time::Instant::now();
+    let mut kept = LAST_CHECKS.lock().ok()?;
+    let last = kept
+        .iter()
+        .position(|(seen, _)| *seen == key)
+        .map(|at| kept.remove(at).1);
+    let same = last
+        .as_ref()
+        .is_some_and(|(a, r, b, _)| *a == ask && *r == rev && *b == body);
+    let since = match &last {
+        Some((_, _, _, at)) if same => *at,
+        _ => now,
+    };
+    kept.push((key, (ask, rev, body, since)));
+    if kept.len() > LAST_CHECKS_MAX {
+        kept.remove(0);
+    }
+    let elapsed = now.duration_since(since);
+    if !same || elapsed > REPEAT_CHECK {
+        return None;
+    }
+    Some(format!(
+        "Unchanged since your same check {} s ago at this rev: the same findings. check {{rules:true}} lists them again.",
+        (elapsed.as_secs_f64().round() as u64).max(1)
+    ))
+}
+
+/// The data key that carries a full check's record to the call's bookkeeping write, which takes
+/// it out of the answer and saves it as the agent state's `checked`.
+pub(crate) const CHECKED_KEY: &str = "checkedState";
+
+/// What a full check saves (the original's saveChecked): its revision, open errors and warnings,
+/// when, which client, and the 3 rules with the most open findings (`top`, left out when none).
+fn checked_record(
+    rev: u64,
+    errors: usize,
+    warnings: usize,
+    findings: &[&Finding],
+    caller: &CallerContext,
+) -> Value {
+    let mut by_rule: std::collections::BTreeMap<&str, usize> = Default::default();
+    for finding in findings.iter().filter(|f| !f.waived) {
+        if matches!(finding.severity, Severity::Error | Severity::Warn) {
+            *by_rule.entry(finding.rule.as_str()).or_default() += 1;
+        }
+    }
+    let mut top: Vec<(&str, usize)> = by_rule.into_iter().collect();
+    top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    top.truncate(3);
+    let mut record = json!({
+        "rev": rev,
+        "errors": errors,
+        "warnings": warnings,
+        "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "client": caller.client,
+    });
+    if !top.is_empty() {
+        record["top"] = json!(top);
+    }
+    record
 }

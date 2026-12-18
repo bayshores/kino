@@ -214,6 +214,90 @@ fn world_delta_to_local(layer: &Layer, scene: &Scene, dx: f64, dy: f64) -> (f64,
     }
 }
 
+type Values = BTreeMap<String, Value>;
+
+/// What a hold motion changes in the starting values of an animation after it
+/// (quality-fixes.mjs layerFix motion `change`): scale times `scale`, x and y plus `offset`,
+/// letter spacing plus `spacing`.
+#[derive(Default)]
+struct HoldChange {
+    scale: Option<f64>,
+    offset: Option<(f64, f64)>,
+    spacing: Option<f64>,
+}
+
+impl HoldChange {
+    fn apply(&self, values: &Values) -> Values {
+        let mut out = values.clone();
+        let mut set = |key: &str, at: &dyn Fn(f64) -> f64| {
+            if let Some(v) = values.get(key).and_then(Value::as_f64) {
+                out.insert(key.to_string(), json!(round3(at(v))));
+            }
+        };
+        if let Some(s) = self.scale {
+            set("scaleX", &|v| v * s);
+            set("scaleY", &|v| v * s);
+        }
+        if let Some((dx, dy)) = self.offset {
+            set("x", &|v| v + dx);
+            set("y", &|v| v + dy);
+        }
+        if let Some(add) = self.spacing {
+            set("letterSpacing", &|v| v + add);
+        }
+        out
+    }
+}
+
+/// An animation's start, starting values and keys, for one that has starting values.
+fn starting_values(
+    animation: &Animation,
+) -> Option<(f64, &Values, Option<&Vec<kino_schema::AnimationKey>>)> {
+    match animation {
+        Animation::In(m) | Animation::Out(m) | Animation::Custom(m) => {
+            Some((m.start, &m.from, m.keys.as_ref()))
+        }
+        Animation::Effect(e) => e.from.as_ref().map(|from| (e.start, from, None)),
+        _ => None,
+    }
+}
+
+/// Whether two value sets say the same (numbers by value, as the original's JSON compare).
+fn same_values(a: &Values, b: &Values) -> bool {
+    a.len() == b.len()
+        && a.iter().all(|(key, value)| {
+            b.get(key)
+                .is_some_and(|other| match (value.as_f64(), other.as_f64()) {
+                    (Some(x), Some(y)) => x == y,
+                    _ => value == other,
+                })
+        })
+}
+
+/// New starting values as update_animation properties: a keyed animation gets them on its first
+/// key, as its `from` is not what plays (overridden-values.mjs keyedProperties).
+fn keyed_properties(keys: Option<&Vec<kino_schema::AnimationKey>>, from: Values) -> Value {
+    let Some(keys) = keys.filter(|keys| !keys.is_empty()) else {
+        return json!({ "from": from });
+    };
+    let keys: Vec<kino_schema::AnimationKey> = keys
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let mut entry = entry.clone();
+            if index == 0 {
+                for (key, value) in entry.value.iter_mut() {
+                    if let Some(sent) = from.get(key) {
+                        *value = sent.clone();
+                    }
+                }
+            }
+            entry
+        })
+        .collect();
+    json!({ "keys": keys })
+}
+
 /// Translates a `FixSpec` on `finding` into concrete `kino_ops` JSON operations.
 pub fn fix_ops_for(
     fix: &FixSpec,
@@ -657,6 +741,7 @@ fn translate_fix(
             dx,
             dy,
             spacing,
+            card,
             auto,
             ..
         } => {
@@ -669,47 +754,164 @@ fn translate_fix(
             };
             let state = evaluate_layer(layer, *start, &EvalContext::layer_default())
                 .unwrap_or_else(|_| layer.clone());
-            let mut from = Map::new();
-            let mut to = Map::new();
-            let anim_name = match technique.as_str() {
+            let sf = scene_field(&scene.id);
+            let end = start + duration;
+            let (fix_dx, fix_dy) = (dx.unwrap_or(0.0), dy.unwrap_or(0.0));
+            let moved = fix_dx != 0.0 || fix_dy != 0.0;
+            // The layer's own move for a move seen on screen (a nested layer's parent turns it).
+            let local = || {
+                let (x, y) = world_delta_to_local(layer, scene, fix_dx, fix_dy);
+                (x - layer.x, y - layer.y)
+            };
+            let mut from = Values::new();
+            let mut to = Values::new();
+            // What the hold changes in a later animation's starting values.
+            let mut change = HoldChange::default();
+            match technique.as_str() {
                 "slow-push" => {
                     let s = scale.unwrap_or(1.04);
-                    let sx = round3(state.scale_x);
-                    let sy = round3(state.scale_y);
-                    from.insert("scaleX".to_string(), json!(sx));
-                    from.insert("scaleY".to_string(), json!(sy));
-                    to.insert("scaleX".to_string(), json!(round3(sx * s)));
-                    to.insert("scaleY".to_string(), json!(round3(sy * s)));
-                    if dx.unwrap_or(0.0) != 0.0 || dy.unwrap_or(0.0) != 0.0 {
-                        from.insert("x".to_string(), json!(round3(state.x)));
-                        from.insert("y".to_string(), json!(round3(state.y)));
-                        to.insert("x".to_string(), json!(round3(state.x + dx.unwrap_or(0.0))));
-                        to.insert("y".to_string(), json!(round3(state.y + dy.unwrap_or(0.0))));
+                    let (sx, sy) = (round3(state.scale_x), round3(state.scale_y));
+                    from.insert("scaleX".into(), json!(sx));
+                    from.insert("scaleY".into(), json!(sy));
+                    to.insert("scaleX".into(), json!(round3(sx * s)));
+                    to.insert("scaleY".into(), json!(round3(sy * s)));
+                    change.scale = Some(s);
+                    if moved {
+                        let (ldx, ldy) = local();
+                        let (x, y) = (round3(state.x), round3(state.y));
+                        from.insert("x".into(), json!(x));
+                        from.insert("y".into(), json!(y));
+                        to.insert("x".into(), json!(round3(x + ldx)));
+                        to.insert("y".into(), json!(round3(y + ldy)));
+                        change.offset = Some((ldx, ldy));
                     }
-                    "Slow push"
                 }
                 "type-kinetic" => {
+                    let add = spacing.unwrap_or(4.0);
                     let ls = round3(state.letter_spacing);
-                    from.insert("letterSpacing".to_string(), json!(ls));
-                    to.insert(
-                        "letterSpacing".to_string(),
-                        json!(round3(ls + spacing.unwrap_or(4.0))),
-                    );
-                    "Letters spread"
+                    from.insert("letterSpacing".into(), json!(ls));
+                    to.insert("letterSpacing".into(), json!(round3(ls + add)));
+                    change.spacing = Some(add);
                 }
                 _ => {
-                    if let Some(d) = dx.filter(|&v| v != 0.0) {
-                        from.insert("x".to_string(), json!(round3(state.x)));
-                        to.insert("x".to_string(), json!(round3(state.x + d)));
+                    let (ldx, ldy) = local();
+                    if fix_dx != 0.0 {
+                        let x = round3(state.x);
+                        from.insert("x".into(), json!(x));
+                        to.insert("x".into(), json!(round3(x + ldx)));
                     }
-                    if let Some(d) = dy.filter(|&v| v != 0.0) {
-                        from.insert("y".to_string(), json!(round3(state.y)));
-                        to.insert("y".to_string(), json!(round3(state.y + d)));
+                    if fix_dy != 0.0 {
+                        let y = round3(state.y);
+                        from.insert("y".into(), json!(y));
+                        to.insert("y".into(), json!(round3(y + ldy)));
                     }
-                    "Drift"
+                    change.offset = Some((ldx, ldy));
                 }
+            }
+            let anim_name = match technique.as_str() {
+                "slow-push" => "Slow push",
+                "type-kinetic" => "Letters spread",
+                "drift" => "Drift",
+                _ => "Hold motion",
             };
-            let op = json!({
+            let update = |id: &str, properties: Value| {
+                let mut op = json!({ "op": "update_animation", "animationId": id, "properties": properties });
+                if let Some(sid) = &sf {
+                    op["sceneId"] = json!(sid);
+                }
+                op
+            };
+            // A slow push that moves, or one on the end card, retargets a scale move already
+            // there over most of the hold, in place of a second one on top.
+            let held = (technique == "slow-push" && (moved || *card))
+                .then(|| {
+                    layer
+                        .animations
+                        .iter()
+                        .find_map(|animation| match animation {
+                            Animation::Custom(m)
+                                if m.keys.is_none()
+                                    && m.to.contains_key("scaleX")
+                                    && end.min(m.start + m.duration) - start.max(m.start)
+                                        >= 0.6 * duration =>
+                            {
+                                Some(m)
+                            }
+                            _ => None,
+                        })
+                })
+                .flatten();
+            if let Some(held) = held {
+                let s = scale.unwrap_or(1.04);
+                let mut first: Values = [
+                    ("x".to_string(), json!(layer.x)),
+                    ("y".to_string(), json!(layer.y)),
+                    ("scaleX".to_string(), json!(1)),
+                    ("scaleY".to_string(), json!(1)),
+                ]
+                .into_iter()
+                .collect();
+                first.extend(held.from.clone());
+                let num = |values: &Values, key: &str| values.get(key).and_then(Value::as_f64);
+                let mut next = held.to.clone();
+                let delta =
+                    |key: &str| num(&to, key).unwrap_or(0.0) - num(&from, key).unwrap_or(0.0);
+                next.insert(
+                    "scaleX".into(),
+                    json!(round3(num(&first, "scaleX").unwrap_or(1.0) * s)),
+                );
+                next.insert(
+                    "scaleY".into(),
+                    json!(round3(num(&first, "scaleY").unwrap_or(1.0) * s)),
+                );
+                next.insert(
+                    "x".into(),
+                    json!(round3(num(&first, "x").unwrap_or(0.0) + delta("x"))),
+                );
+                next.insert(
+                    "y".into(),
+                    json!(round3(num(&first, "y").unwrap_or(0.0) + delta("y"))),
+                );
+                let mut old = first.clone();
+                old.extend(held.to.clone());
+                let held_end = held.start + held.duration;
+                let shift = |values: &Values| -> Values {
+                    values
+                        .iter()
+                        .map(|(key, value)| {
+                            let moved = match (value.as_f64(), num(&next, key), num(&old, key)) {
+                                (Some(v), Some(n), Some(o)) if key.starts_with("scale") => {
+                                    Some(round3(v * (n / if o == 0.0 { 1.0 } else { o })))
+                                }
+                                (Some(v), Some(n), Some(o)) => Some(round3(v + n - o)),
+                                _ => None,
+                            };
+                            (
+                                key.clone(),
+                                moved.map_or_else(|| value.clone(), |v| json!(v)),
+                            )
+                        })
+                        .collect()
+                };
+                let mut ops = vec![update(
+                    &held.id,
+                    json!({ "easing": easing, "from": first, "to": next }),
+                )];
+                for animation in &layer.animations {
+                    let Some((start, values, keys)) = starting_values(animation) else {
+                        continue;
+                    };
+                    if animation.id() == held.id || start < held_end - 1e-3 {
+                        continue;
+                    }
+                    let shifted = shift(values);
+                    if !same_values(&shifted, values) {
+                        ops.push(update(animation.id(), keyed_properties(keys, shifted)));
+                    }
+                }
+                return (ops, *auto, None);
+            }
+            let mut add = json!({
                 "op": "add_animation",
                 "layerId": layer.id,
                 "animation": {
@@ -723,7 +925,24 @@ fn translate_fix(
                     "to": to
                 }
             });
-            (vec![op], *auto, None)
+            if let Some(sid) = &sf {
+                add["sceneId"] = json!(sid);
+            }
+            let mut ops = vec![add];
+            // Animations after the hold start where it ends, not where the layer was.
+            for animation in &layer.animations {
+                let Some((start, values, keys)) = starting_values(animation) else {
+                    continue;
+                };
+                if start < end - 1e-3 {
+                    continue;
+                }
+                let changed = change.apply(values);
+                if !same_values(&changed, values) {
+                    ops.push(update(animation.id(), keyed_properties(keys, changed)));
+                }
+            }
+            (ops, *auto, None)
         }
 
         FixSpec::Smear {

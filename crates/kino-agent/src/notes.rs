@@ -1,13 +1,11 @@
-//! `notes` verb handler covering all 23 actions:
-//! `list`, `add`, `reply`, `resolve`, `reopen`, `dismiss`, `delete`, `pin`, `unpin`,
-//! `hold`, `unhold`, `approve`, `reject`, `stop`, `clear_stop`, `board`, `brief`,
-//! `tries`, `pick`, `judge`, `inbox`, `ack`, and `summary` (plus `reactions` batch intake).
+//! `notes` verb handler covering the actions in `NOTES_ACTIONS` (plus `reactions` batch intake).
+//! `answer` records the person's chat reply (stop_answer.rs), `publish` answers the platform
+//! facts (publish.rs) and `deck` deals and swaps the project's hand (deck_notes.rs). `helper` and
+//! `judge {videos}` are refused with the reason: this app has no helper launcher or blind picks
+//! screen yet.
 
 use chrono::Utc;
-use kino_store::{
-    ApprovalAnswer, ApprovedRunReply, CommentActor, MAX_BOARDS, MAX_NOTES, MAX_STOPS,
-    NewCommentInput,
-};
+use kino_store::{ApprovalAnswer, CommentActor, MAX_BOARDS, MAX_NOTES, MAX_STOPS, NewCommentInput};
 use serde_json::{Value, json};
 
 use crate::AgentService;
@@ -17,8 +15,8 @@ use crate::tries::{
 };
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
-/// All 23 canonical `notes` actions.
-pub const NOTES_ACTIONS: [&str; 23] = [
+/// All 34 canonical `notes` actions.
+pub const NOTES_ACTIONS: [&str; 34] = [
     "list",
     "add",
     "reply",
@@ -42,6 +40,17 @@ pub const NOTES_ACTIONS: [&str; 23] = [
     "inbox",
     "ack",
     "summary",
+    "intents",
+    "viewer",
+    "critique",
+    "verdict",
+    "answer",
+    "withdraw",
+    "plan_done",
+    "helper",
+    "release",
+    "publish",
+    "deck",
 ];
 
 fn resolve_project_id(
@@ -99,7 +108,11 @@ fn author_name(input: &Value, caller: &CallerContext) -> String {
         .unwrap_or_else(|| caller.channel.clone())
 }
 
-async fn emit_project_event(svc: &AgentService, project_id: &str, event: Value) -> Value {
+pub(crate) async fn emit_project_event(
+    svc: &AgentService,
+    project_id: &str,
+    event: Value,
+) -> Value {
     svc.emit_event(event.clone());
     let _ = svc
         .agent_state()
@@ -108,7 +121,7 @@ async fn emit_project_event(svc: &AgentService, project_id: &str, event: Value) 
     event
 }
 
-/// Dispatch all 23 `notes` actions persisted via `kino_store` agent/dashboard state.
+/// Dispatch all 27 `notes` actions persisted via `kino_store` agent/dashboard state.
 pub async fn handle_notes(
     svc: &AgentService,
     input: &Value,
@@ -128,28 +141,65 @@ pub async fn handle_notes(
     if raw_action == "unhold" {
         return action_hold(svc, input, false).await;
     }
+    // The original's blind picks (picks.mjs): pairs of videos the person picks between in its app.
+    if raw_action == "judge" && (input.get("videos").is_some() || input.get("pair_id").is_some()) {
+        return Ok(ToolResponse::error(
+            "unavailable",
+            "This kino has no blind picks screen: judge {videos} cannot queue pairs here. Show the versions with notes {action:\"try\"} instead.",
+        ));
+    }
 
     let project_id = resolve_project_id(svc, input, caller)?;
 
     match raw_action.as_str() {
         "list" | "get" => action_list(svc, &project_id, input).await,
-        "set_plan" | "set-plan" | "plan" => action_set_plan(svc, &project_id, input).await,
+        "set_plan" | "set-plan" | "plan" | "plan_done" => {
+            action_set_plan(svc, &project_id, input).await
+        }
+        "answer" => {
+            Box::pin(crate::stop_answer::notes_answer(
+                svc,
+                &project_id,
+                input,
+                caller,
+            ))
+            .await
+        }
+        "withdraw" => action_withdraw(svc, &project_id, input).await,
+        "helper" | "release" => action_crew(svc, &project_id, input, caller, &raw_action),
+        "publish" => crate::publish::notes_publish(svc, &project_id, input).await,
+        "deck" => Box::pin(crate::deck_notes::notes_deck(svc, &project_id, input)).await,
         "add" => action_add(svc, &project_id, input, caller).await,
         "reply" => action_reply(svc, &project_id, input, caller).await,
-        "resolve" => action_resolve(svc, &project_id, input).await,
-        "reopen" => action_status_change(svc, &project_id, input, "open", "note_reopened").await,
+        "resolve" => action_resolve(svc, &project_id, input, caller).await,
+        "reopen" => action_reopen(svc, &project_id, input, caller).await,
+        "always" => action_always(svc, &project_id, input, caller).await,
+        "keep" => action_keep(svc, &project_id, input, caller).await,
+        "stopped" => action_stopped(svc, &project_id, input, caller).await,
+        "needs" => action_needs(svc, &project_id, input, caller).await,
         "dismiss" => {
-            action_status_change(svc, &project_id, input, "dismissed", "note_dismissed").await
+            action_status_change(
+                svc,
+                &project_id,
+                input,
+                "dismissed",
+                "note_dismissed",
+                false,
+            )
+            .await
         }
         "delete" => action_delete(svc, &project_id, input).await,
         "pin" => action_pin(svc, &project_id, input, true).await,
         "unpin" => action_pin(svc, &project_id, input, false).await,
         "approve" => action_approval_decision(svc, &project_id, input, true).await,
         "reject" => action_approval_decision(svc, &project_id, input, false).await,
+        "stop" | "checkpoint" if asks_for_board(input) => {
+            crate::board_ask::notes_checkpoint(svc, &project_id, input, caller).await
+        }
         "stop" | "checkpoint" => action_stop(svc, &project_id, input, caller).await,
         "clear_stop" | "clear-stop" => action_clear_stop(svc, &project_id, input).await,
         "board" => action_board(svc, &project_id, input).await,
-        "brief" => action_brief(svc, &project_id, input).await,
+        "brief" => action_brief(svc, &project_id, input, caller).await,
         "tries" | "try" | "ask" => action_tries(svc, &project_id, input).await,
         "pick" => action_pick(svc, &project_id, input).await,
         "judge" => action_judge(svc, &project_id, input).await,
@@ -157,6 +207,17 @@ pub async fn handle_notes(
         "ack" => action_ack(svc, &project_id, input).await,
         "summary" => action_summary(svc, &project_id).await,
         "reactions" => action_reactions(svc, &project_id, input).await,
+        "intents" => Box::pin(crate::viewer::notes_intents(svc, &project_id, input)).await,
+        "viewer" => Box::pin(crate::viewer::notes_viewer(svc, &project_id, input)).await,
+        "critique" => Box::pin(crate::critique::notes_critique(svc, &project_id, input)).await,
+        "verdict" => {
+            let by = if caller.channel == "desktop" {
+                "you"
+            } else {
+                "agent"
+            };
+            Box::pin(crate::viewer::notes_verdict(svc, &project_id, input, by)).await
+        }
         other => {
             let hint = closest_action(other)
                 .map(|a| format!(" Did you mean \"{a}\"?"))
@@ -211,7 +272,8 @@ async fn action_list(
             ""
         };
         let text = n.get("text").and_then(Value::as_str).unwrap_or("");
-        lines.push(format!("- {id} ({st}){pin}: {text}"));
+        let spot = n.get("area").map(area_words).unwrap_or_default();
+        lines.push(format!("- {id} ({st}){pin}{spot}: {text}"));
     }
 
     Ok(ToolResponse::ok(
@@ -246,11 +308,15 @@ async fn action_add(
         .or_else(|| input.get("always"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let time = input
-        .get("time")
-        .or_else(|| input.get("at"))
-        .or_else(|| input.get("t"))
-        .and_then(Value::as_f64);
+    // range: the stretch of time the note is about ("from 2.1 to 3.4 s"); it starts at time.
+    let range = note_range(input.get("range"))?;
+    let time = range.map(|(start, _)| start).or_else(|| {
+        input
+            .get("time")
+            .or_else(|| input.get("at"))
+            .or_else(|| input.get("t"))
+            .and_then(Value::as_f64)
+    });
     let scene_id = input
         .get("scene")
         .or_else(|| input.get("sceneId"))
@@ -262,6 +328,10 @@ async fn action_add(
         .and_then(Value::as_str)
         .map(ToString::to_string);
     let tags = input.get("tags").cloned().unwrap_or_else(|| json!([]));
+    // area: the part of the frame the note points at, in scene pixels; point: the clicked spot.
+    let area = note_area(input.get("area"))?;
+    let point =
+        note_point(input.get("point"))?.or_else(|| area.map(|[x, y, w, h]| [x + w / 2, y + h / 2]));
 
     let note = svc
         .agent_state()
@@ -269,7 +339,7 @@ async fn action_add(
             let id = format!("N{}", state.next_note);
             state.next_note += 1;
             let now = Utc::now().to_rfc3339();
-            let item = json!({
+            let mut item = json!({
                 "id": id,
                 "status": "open",
                 "pinned": pinned,
@@ -284,6 +354,15 @@ async fn action_add(
                 "createdAt": now,
                 "updatedAt": now,
             });
+            if let Some((start, end)) = range {
+                item["range"] = json!([start, end]);
+            }
+            if let Some([x, y, width, height]) = area {
+                item["area"] = json!({ "x": x, "y": y, "width": width, "height": height });
+            }
+            if let Some([x, y]) = point {
+                item["point"] = json!({ "x": x, "y": y });
+            }
             state.notes.push(item.clone());
             if state.notes.len() > MAX_NOTES {
                 let drop_n = state.notes.len() - MAX_NOTES;
@@ -316,11 +395,90 @@ async fn action_add(
     )
     .await;
     let id = note.get("id").and_then(Value::as_str).unwrap_or("?");
+    let mut place = range
+        .map(|(start, end)| format!(" @{}-{}", trim_secs(start), trim_secs(end)))
+        .unwrap_or_default();
+    if let Some(area) = note.get("area") {
+        place.push_str(&area_words(area));
+    }
     Ok(ToolResponse::ok(
         json!({ "projectId": project_id, "note": note }),
-        format!("Added note {id}: \"{text}\""),
+        format!("Added note {id}{place}: \"{text}\""),
     )
     .with_events(vec![event]))
+}
+
+/// A note's `range`: [start, end] seconds, start before end.
+fn note_range(value: Option<&Value>) -> Result<Option<(f64, f64)>, AgentError> {
+    let Some(value) = value.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let pair = value.as_array().and_then(|items| match items.as_slice() {
+        [a, b] => Some((a.as_f64()?, b.as_f64()?)),
+        _ => None,
+    });
+    match pair {
+        Some((start, end))
+            if start.is_finite() && end.is_finite() && start >= 0.0 && end > start =>
+        {
+            Ok(Some((start, end)))
+        }
+        _ => Err(AgentError::InvalidInput(
+            "range is [start, end] in seconds, start before end.".to_string(),
+        )),
+    }
+}
+
+/// A note's `area`: {x, y, width, height} in scene pixels, whole numbers, at least 1×1.
+fn note_area(value: Option<&Value>) -> Result<Option<[i64; 4]>, AgentError> {
+    let Some(value) = value.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let num = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+            .map(|n| n.round() as i64)
+    };
+    match (num("x"), num("y"), num("width"), num("height")) {
+        (Some(x), Some(y), Some(w), Some(h)) if w >= 1 && h >= 1 => Ok(Some([x, y, w, h])),
+        _ => Err(AgentError::InvalidInput(
+            "area is {x, y, width, height} in scene pixels.".to_string(),
+        )),
+    }
+}
+
+/// A note's `point`: the {x, y} spot on the frame, in scene pixels.
+fn note_point(value: Option<&Value>) -> Result<Option<[i64; 2]>, AgentError> {
+    let Some(value) = value.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let num = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+            .map(|n| n.round() as i64)
+    };
+    match (num("x"), num("y")) {
+        (Some(x), Some(y)) => Ok(Some([x, y])),
+        _ => Err(AgentError::InvalidInput(
+            "point is {x, y} in scene pixels.".to_string(),
+        )),
+    }
+}
+
+/// " area 640,360 1×1": where on the frame a note points, for the agent's lines.
+fn area_words(area: &Value) -> String {
+    let n = |key: &str| area.get(key).and_then(Value::as_i64).unwrap_or(0);
+    format!(" area {},{} {}×{}", n("x"), n("y"), n("width"), n("height"))
+}
+
+/// 2.1 stays 2.1, 3.0 reads 3.
+fn trim_secs(secs: f64) -> String {
+    let rounded = (secs * 100.0).round() / 100.0;
+    format!("{rounded}")
 }
 
 async fn action_reply(
@@ -338,6 +496,7 @@ async fn action_reply(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AgentError::InvalidInput("reply requires non-empty text.".to_string()))?;
     let author = author_name(input, caller);
+    let from_agent = !by_person(caller);
 
     let updated = svc
         .agent_state()
@@ -349,6 +508,11 @@ async fn action_reply(
             })?;
             let now = Utc::now().to_rfc3339();
             let reply = json!({ "author": author, "text": text, "at": now });
+            // The agent's reply says it fixed the note; the person then looks (Looks good / Not yet).
+            let resolved = note.get("status").and_then(Value::as_str) == Some("resolved");
+            if from_agent && !resolved {
+                note["status"] = json!("addressed");
+            }
             if let Some(map) = note.as_object_mut() {
                 if let Some(arr) = map
                     .entry("replies".to_string())
@@ -381,6 +545,7 @@ async fn action_resolve(
     svc: &AgentService,
     project_id: &str,
     input: &Value,
+    caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
     let id = require_id(input, "resolve")?;
     if id.eq_ignore_ascii_case("reactions") {
@@ -400,7 +565,15 @@ async fn action_resolve(
         )
         .with_events(vec![event]));
     }
-    action_status_change(svc, project_id, input, "resolved", "note_resolved").await
+    action_status_change(
+        svc,
+        project_id,
+        input,
+        "resolved",
+        "note_resolved",
+        by_person(caller),
+    )
+    .await
 }
 
 async fn action_status_change(
@@ -409,6 +582,7 @@ async fn action_status_change(
     input: &Value,
     new_status: &str,
     event_type: &str,
+    person: bool,
 ) -> Result<ToolResponse, AgentError> {
     let id = require_id(input, new_status)?;
     let reason = input
@@ -431,6 +605,12 @@ async fn action_status_change(
             if let Some(map) = note.as_object_mut() {
                 map.insert("status".to_string(), json!(new_status));
                 map.insert("updatedAt".to_string(), json!(now));
+                // Closing a note ends it, also one that held for the whole video.
+                if new_status == "resolved" && person {
+                    map.insert("always".to_string(), json!(false));
+                    map.insert("pinned".to_string(), json!(false));
+                    map.remove("keep");
+                }
                 if let Some(ref r) = reason {
                     map.insert("resolution".to_string(), json!(r));
                 }
@@ -528,6 +708,706 @@ async fn action_pin(
     .with_events(vec![event]))
 }
 
+/// The person, in the kino app (the native bridge's caller). Only they answer these.
+fn by_person(caller: &CallerContext) -> bool {
+    caller.channel == "desktop"
+}
+
+fn person_only(caller: &CallerContext, what: &str) -> Result<(), AgentError> {
+    if by_person(caller) {
+        Ok(())
+    } else {
+        Err(AgentError::InvalidInput(format!(
+            "Only the person can {what} (in the kino app)."
+        )))
+    }
+}
+
+pub(crate) fn inbox_entry(kind: &str, text: String) -> Value {
+    json!({
+        "id": format!("inbox-{}", Utc::now().timestamp_millis()),
+        "kind": kind,
+        "text": text,
+        "at": Utc::now().to_rfc3339(),
+    })
+}
+
+fn find_note<'a>(notes: &'a mut [Value], id: &str) -> Option<&'a mut Value> {
+    notes.iter_mut().find(|n| {
+        n.get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|nid| nid.eq_ignore_ascii_case(id))
+    })
+}
+
+/// `reopen {id, text?}` (you): "not fixed yet", the note is new again and the agent hears it.
+async fn action_reopen(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let id = require_id(input, "reopen")?;
+    let text = input
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let person = by_person(caller);
+    let updated = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let note = find_note(&mut state.notes, id)?;
+            let now = Utc::now().to_rfc3339();
+            note["status"] = json!("open");
+            note["updatedAt"] = json!(now);
+            if let Some(ref words) = text
+                && let Some(replies) = note.get_mut("replies").and_then(Value::as_array_mut)
+            {
+                replies.push(json!({ "author": "You", "text": words, "at": now }));
+            }
+            let note = note.clone();
+            if person {
+                let nid = note.get("id").and_then(Value::as_str).unwrap_or(id);
+                let said = text
+                    .as_deref()
+                    .map(|t| format!(": {t}"))
+                    .unwrap_or_default();
+                let mut entry = inbox_entry("note", format!("{nid} not fixed yet{said}"));
+                entry["noteId"] = json!(nid);
+                state.inbox.push(entry);
+                state.turn_break = Some(true);
+            }
+            Some(note)
+        })
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("No note \"{id}\".")))?;
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "note_reopened", "projectId": project_id, "note": updated }),
+    )
+    .await;
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "note": updated }),
+        format!("{id} is new again."),
+    )
+    .with_events(vec![event]))
+}
+
+/// `always {id, on}` (you): the note holds for every later edit, or is a one-time note again.
+async fn action_always(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    person_only(caller, "turn always on or off for a note")?;
+    let id = require_id(input, "always")?;
+    let on = input
+        .get("on")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| AgentError::InvalidInput("always needs on: true or false.".to_string()))?;
+    let updated = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let note = find_note(&mut state.notes, id)?;
+            note["always"] = json!(on);
+            note["pinned"] = json!(on);
+            note["updatedAt"] = json!(Utc::now().to_rfc3339());
+            let note = note.clone();
+            let nid = note.get("id").and_then(Value::as_str).unwrap_or(id);
+            let words = note.get("text").and_then(Value::as_str).unwrap_or("");
+            let said = if on {
+                format!(
+                    "{nid} \"{words}\" now holds for the whole video. Link layers to keep: notes {{action:\"keep\", id:\"{nid}\", layers:[\"L2\"]}}"
+                )
+            } else {
+                format!("{nid} \"{words}\" no longer holds for the whole video")
+            };
+            state.inbox.push(inbox_entry("note", said));
+            state.turn_break = Some(true);
+            Some(note)
+        })
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("No note \"{id}\".")))?;
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "note_always", "projectId": project_id, "note": updated }),
+    )
+    .await;
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "note": updated }),
+        if on {
+            format!("{id} holds for the whole video.")
+        } else {
+            format!("{id} is a one-time note again.")
+        },
+    )
+    .with_events(vec![event]))
+}
+
+/// Layer ids as the person reads them: "L2 Logo" with codes, the plain name without.
+fn kept_names(
+    ids: &[String],
+    doc: &kino_schema::Document,
+    codes: Option<&kino_store::AgentCodes>,
+) -> String {
+    ids.iter()
+        .map(|id| {
+            let name = doc
+                .scenes
+                .iter()
+                .flat_map(|s| s.layers.iter())
+                .find(|l| &l.id == id)
+                .map(|l| l.name.as_str())
+                .filter(|n| !n.is_empty());
+            match codes {
+                None => name.unwrap_or(id).to_string(),
+                Some(codes) => {
+                    let code = crate::refs::code_of(id, codes).unwrap_or(id);
+                    match name {
+                        Some(name) if name != code => format!("{code} {name}"),
+                        _ => code.to_string(),
+                    }
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `keep {id, layers}` (agent): links layers to an always note; an agent edit that would remove
+/// one is stopped (kept_layers_check) and waits in state.stopped for the person.
+async fn action_keep(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    if by_person(caller) {
+        return Err(AgentError::InvalidInput(
+            "The agent links the layers an always note keeps.".to_string(),
+        ));
+    }
+    let id = input
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AgentError::InvalidInput("keep needs id (such as N2).".to_string()))?
+        .to_ascii_uppercase();
+    let raw: Vec<String> = match input.get("layers").or_else(|| input.get("layer")) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| match v {
+                Value::String(s) => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Some(Value::String(s)) if !s.is_empty() => vec![s.clone()],
+        _ => Vec::new(),
+    };
+    if raw.is_empty() {
+        return Err(AgentError::InvalidInput(
+            "keep needs layers, such as notes {action:\"keep\", id:\"N2\", layers:[\"logo\"]}."
+                .to_string(),
+        ));
+    }
+    let entry = svc
+        .store()
+        .get_project_readonly(project_id)
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
+    let state = svc.agent_state().read(project_id).await?;
+    let codes = crate::refs::assign_codes(&state.codes, &entry.document, &Default::default());
+    let resolver = crate::refs::RefResolver::new(&entry.document, &codes);
+    let layer_ids = raw
+        .iter()
+        .map(|r| {
+            resolver
+                .resolve(r, crate::refs::RefKind::Layer)
+                .map_err(|e| AgentError::InvalidInput(e.message))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let outcome = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let note = find_note(&mut state.notes, &id)?;
+            if note.get("always").and_then(Value::as_bool) != Some(true) {
+                return Some(Err(()));
+            }
+            let mut kept: Vec<String> = note
+                .get("keep")
+                .and_then(Value::as_array)
+                .map(|l| {
+                    l.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for layer in &layer_ids {
+                if !kept.contains(layer) {
+                    kept.push(layer.clone());
+                }
+            }
+            note["keep"] = json!(kept);
+            note["updatedAt"] = json!(Utc::now().to_rfc3339());
+            Some(Ok(note.clone()))
+        })
+        .await?;
+    let note = match outcome {
+        None => return Err(AgentError::NotFound(format!("No note \"{id}\"."))),
+        Some(Err(())) => {
+            return Err(AgentError::InvalidInput(format!(
+                "{id} does not hold for the whole video: only the person turns \"always\" on."
+            )));
+        }
+        Some(Ok(note)) => note,
+    };
+    let kept: Vec<String> = note["keep"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(ToString::to_string)
+        .collect();
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "note", "projectId": project_id, "note": note }),
+    )
+    .await;
+    let nid = note["id"].as_str().unwrap_or(&id).to_string();
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "note": note }),
+        format!(
+            "{nid} keeps {}",
+            kept_names(&kept, &entry.document, Some(&codes))
+        ),
+    )
+    .with_events(vec![event]))
+}
+
+/// Before an agent edit is saved: the layers it removes that an always note keeps. Answers the
+/// refusal (code "kept", nothing saved) and records a stopped item the person answers in the app;
+/// a dry run only refuses. The person's own edits are never stopped. `notes` are the state's
+/// notes the edit already read.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn kept_layers_check(
+    svc: &AgentService,
+    caller: &CallerContext,
+    project_id: &str,
+    notes: &[Value],
+    before: &kino_schema::Document,
+    after: &kino_schema::Document,
+    codes: &kino_store::AgentCodes,
+    dry_run: bool,
+) -> Result<Option<ToolResponse>, AgentError> {
+    if by_person(caller) || caller.approved.is_some() {
+        return Ok(None);
+    }
+    let has = |doc: &kino_schema::Document, id: &str| {
+        doc.scenes
+            .iter()
+            .any(|s| s.layers.iter().any(|l| l.id == id))
+    };
+    for note in notes {
+        if note.get("always").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        let gone: Vec<String> = note
+            .get("keep")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|id| !has(after, id) && has(before, id))
+            .map(ToString::to_string)
+            .collect();
+        if gone.is_empty() {
+            continue;
+        }
+        let note_id = note["id"].as_str().unwrap_or("").to_string();
+        let note_text = note["text"].as_str().unwrap_or("").to_string();
+        let names = kept_names(&gone, before, Some(codes));
+        let mut stopped_id = None;
+        let mut events = Vec::new();
+        if !dry_run {
+            let summary = format!("delete {}", kept_names(&gone, before, None));
+            let agent = caller.agent_name.clone();
+            let (item_id, left) = svc
+                .agent_state()
+                .update(project_id, |draft| {
+                    let joined = gone.join(",");
+                    let same = draft.stopped.iter().find(|e| {
+                        e["noteId"] == note_id.as_str()
+                            && e["layers"]
+                                .as_array()
+                                .map(|l| {
+                                    l.iter()
+                                        .filter_map(Value::as_str)
+                                        .collect::<Vec<_>>()
+                                        .join(",")
+                                })
+                                .as_deref()
+                                == Some(joined.as_str())
+                    });
+                    if let Some(same) = same {
+                        let sid = same["id"].as_str().unwrap_or("").to_string();
+                        return (sid, draft.stopped.clone());
+                    }
+                    let sid = format!("S{}", draft.next_stopped.max(1));
+                    let mut item = json!({
+                        "id": sid, "noteId": note_id, "layers": gone, "summary": summary,
+                        "at": Utc::now().to_rfc3339(),
+                    });
+                    if let Some(agent) = agent.as_deref().filter(|a| !a.is_empty()) {
+                        item["agent"] = json!(agent);
+                    }
+                    draft.next_stopped = draft.next_stopped.max(1) + 1;
+                    draft.stopped.push(item);
+                    (sid, draft.stopped.clone())
+                })
+                .await?;
+            events.push(
+                emit_project_event(
+                    svc,
+                    project_id,
+                    json!({ "type": "stopped", "projectId": project_id, "stopped": left }),
+                )
+                .await,
+            );
+            stopped_id = Some(item_id);
+        }
+        let asked = stopped_id
+            .as_deref()
+            .map(|sid| format!(" The person was asked ({sid}); keep working on other things, the answer arrives in your inbox."))
+            .unwrap_or_default();
+        let text = format!(
+            "Not saved: {names} {} kept by {note_id} \"{note_text}\", which holds for the whole video.{asked}",
+            if gone.len() == 1 { "is" } else { "are" }
+        );
+        let mut refused = ToolResponse::error("kept", text);
+        refused.data["note"] = json!(note_id);
+        refused.data["layers"] = json!(
+            gone.iter()
+                .map(|id| crate::refs::ref_name(id, codes))
+                .collect::<Vec<_>>()
+        );
+        if let Some(sid) = stopped_id {
+            refused.data["stopped"] = json!(sid);
+        }
+        refused.data["safeToRetry"] = json!(false);
+        return Ok(Some(refused.with_events(events)));
+    }
+    Ok(None)
+}
+
+/// `stopped {id:"S1", answer:"keep"|"let"}` (you): answers an edit that was stopped because it
+/// would remove what an always note keeps.
+async fn action_stopped(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    person_only(caller, "answer a stopped edit")?;
+    let id = require_id(input, "stopped")?.to_ascii_uppercase();
+    let answer = input.get("answer").and_then(Value::as_str).unwrap_or("");
+    let keep = match answer {
+        "keep" => true,
+        "let" => false,
+        _ => {
+            return Err(AgentError::InvalidInput(
+                "answer is \"keep\" or \"let\".".to_string(),
+            ));
+        }
+    };
+    // The layers as the person reads them ("L2 Logo"), as the stopped item named them.
+    let saved_codes = svc.agent_state().read(project_id).await?.codes;
+    let named = svc
+        .store()
+        .get_project_readonly(project_id)
+        .await?
+        .map(|entry| {
+            let codes =
+                crate::refs::assign_codes(&saved_codes, &entry.document, &Default::default());
+            (entry.document, codes)
+        });
+    let outcome = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let pos = state.stopped.iter().position(|e| {
+                e.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|sid| sid.eq_ignore_ascii_case(&id))
+            })?;
+            let item = state.stopped.remove(pos);
+            let layers: Vec<String> = item
+                .get("layers")
+                .and_then(Value::as_array)
+                .map(|l| {
+                    l.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let names = match (&named, layers.is_empty()) {
+                (_, true) => "it".to_string(),
+                (Some((doc, codes)), false) => kept_names(&layers, doc, Some(codes)),
+                (None, false) => layers.join(", "),
+            };
+            if !keep
+                && let Some(note_id) = item.get("noteId").and_then(Value::as_str)
+                && let Some(note) = find_note(&mut state.notes, note_id)
+                && let Some(kept) = note.get_mut("keep").and_then(Value::as_array_mut)
+            {
+                kept.retain(|l| l.as_str().is_none_or(|l| !layers.iter().any(|g| g == l)));
+            }
+            let said = if keep {
+                format!("you asked to keep {names}: leave them")
+            } else {
+                format!("the person let you remove {names}: send the edit again")
+            };
+            state.inbox.push(inbox_entry("stopped", said));
+            state.turn_break = Some(true);
+            Some((item, state.stopped.clone()))
+        })
+        .await?;
+    let Some((item, left)) = outcome else {
+        return Err(AgentError::NotFound(format!("No stopped edit {id}.")));
+    };
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "stopped", "projectId": project_id, "stopped": left }),
+    )
+    .await;
+    let sid = item.get("id").and_then(Value::as_str).unwrap_or(&id);
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "stopped": left }),
+        format!("{sid} {}", if keep { "kept" } else { "let go" }),
+    )
+    .with_events(vec![event]))
+}
+
+/// `needs {items}` (agent): what the material cannot give, as questions with ready answers.
+/// `needs {id, answer}` (you): "have", "option N", "drop" or "your call".
+async fn action_needs(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let now = Utc::now().to_rfc3339();
+    if let Some(answer) = input.get("answer").and_then(Value::as_str) {
+        person_only(caller, "answer a material need")?;
+        let id = require_id(input, "needs")?;
+        let answered = svc
+            .agent_state()
+            .update(project_id, |state| {
+                let need = crate::needs::answer_need(state, id, answer, &now)?;
+                let mut entry = inbox_entry("needs", crate::needs::answer_words(&need));
+                entry["needId"] = need.get("id").cloned().unwrap_or(Value::Null);
+                state.inbox.push(entry);
+                state.turn_break = Some(true);
+                Ok::<Value, String>(need)
+            })
+            .await?
+            .map_err(AgentError::InvalidInput)?;
+        let event = emit_project_event(
+            svc,
+            project_id,
+            json!({ "type": "need_answered", "projectId": project_id, "need": answered }),
+        )
+        .await;
+        let text = crate::needs::answer_words(&answered);
+        return Ok(
+            ToolResponse::ok(json!({ "projectId": project_id, "need": answered }), text)
+                .with_events(vec![event]),
+        );
+    }
+    if input.get("id").is_some() && input.get("items").is_none() {
+        return finish_need(svc, project_id, input, &now).await;
+    }
+    let Some(items) = input.get("items") else {
+        let state = svc.agent_state().read(project_id).await?;
+        let open = crate::needs::open_needs(&state);
+        let lines: Vec<String> = open
+            .iter()
+            .map(|n| {
+                format!(
+                    "{} {} \"{}\"",
+                    n.get("id").and_then(Value::as_str).unwrap_or("M?"),
+                    n.get("status").and_then(Value::as_str).unwrap_or("open"),
+                    n.get("ask").and_then(Value::as_str).unwrap_or("")
+                )
+            })
+            .collect();
+        let text = if lines.is_empty() {
+            "No open needs.".to_string()
+        } else {
+            lines.join("\n")
+        };
+        return Ok(ToolResponse::ok(
+            json!({ "projectId": project_id, "needs": open }),
+            text,
+        ));
+    };
+    let parsed = crate::needs::parse_need_items(items).map_err(AgentError::InvalidInput)?;
+    let rev = svc
+        .store()
+        .get_project(project_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|p| p.revision)
+        .unwrap_or(0);
+    let added = svc
+        .agent_state()
+        .update(project_id, |state| {
+            crate::needs::add_needs(state, parsed, rev, &now)
+        })
+        .await?
+        .map_err(AgentError::InvalidInput)?;
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "needs", "projectId": project_id, "needs": added }),
+    )
+    .await;
+    let text = if added.is_empty() {
+        "The material is enough.".to_string()
+    } else {
+        let ids: Vec<&str> = added
+            .iter()
+            .filter_map(|n| n.get("id").and_then(Value::as_str))
+            .collect();
+        format!(
+            "{} asked in the kino app; the answer arrives in your inbox.",
+            ids.join(", ")
+        )
+    };
+    Ok(
+        ToolResponse::ok(json!({ "projectId": project_id, "needs": added }), text)
+            .with_events(vec![event]),
+    )
+}
+
+/// `needs {id, status:"made", layers}` or `{id, status:"sent", media|layers}`: marks a need done
+/// with what does it, as the original's finishNeed. The receipt says how many are left.
+async fn finish_need(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    now: &str,
+) -> Result<ToolResponse, AgentError> {
+    let id = require_id(input, "needs")?;
+    let status = input.get("status").and_then(Value::as_str).unwrap_or("");
+    let refs: Vec<String> = ["layers", "layer"]
+        .iter()
+        .filter_map(|key| input.get(*key))
+        .flat_map(|value| match value {
+            Value::Array(list) => list.clone(),
+            other => vec![other.clone()],
+        })
+        .filter_map(|value| match value {
+            Value::String(s) => Some(s),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+        .collect();
+    let state = svc.agent_state().read(project_id).await?;
+    let mut codes = state.codes.clone();
+    let mut layers = Vec::new();
+    if !refs.is_empty() {
+        let entry = svc
+            .store()
+            .get_project_readonly(project_id)
+            .await?
+            .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
+        codes = crate::refs::assign_codes(&state.codes, &entry.document, &Default::default());
+        let resolver = crate::refs::RefResolver::new(&entry.document, &codes);
+        layers = refs
+            .iter()
+            .filter_map(|r| resolver.resolve(r, crate::refs::RefKind::Layer).ok())
+            .collect();
+        if layers.is_empty() {
+            return Err(AgentError::InvalidInput(format!(
+                "None of {} is a layer of this project: layers names the layers that use it (names or codes).",
+                refs.join(", ")
+            )));
+        }
+    }
+    let media = match input.get("media").filter(|v| !v.is_null()) {
+        None => None,
+        Some(value) => {
+            let src = value
+                .as_str()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| value.to_string());
+            let in_library = kino_store::parse_media_source(&src)
+                .map(|source| source.id)
+                .filter(|id| kino_store::is_valid_media_id(id))
+                .is_some_and(|id| svc.media().media_path(&id).is_file());
+            if !in_library {
+                return Err(AgentError::InvalidInput(format!(
+                    "media is the src project {{action:\"import\"}} returned (/api/media/...); {src} is not in kino's media library."
+                )));
+            }
+            Some(src)
+        }
+    };
+    let (need, left) = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let need = crate::needs::finish_need(state, id, status, layers, media, now)?;
+            Ok::<_, AgentError>((need, crate::needs::open_needs(state)))
+        })
+        .await??;
+    let how = if let Some(list) = need["layers"].as_array() {
+        let names: Vec<String> = list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|layer| crate::refs::ref_name(layer, &codes))
+            .collect();
+        format!(" ({})", names.join(", "))
+    } else if let Some(src) = need["media"].as_str() {
+        format!(" ({src})")
+    } else {
+        String::new()
+    };
+    let rest = if left.is_empty() {
+        " · all needs done".to_string()
+    } else {
+        format!(
+            " · {} not finished",
+            crate::viewer::plural(left.len(), "need")
+        )
+    };
+    let need_id = need["id"].as_str().unwrap_or(id);
+    let text = format!("{need_id} {status}{how}{rest}");
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "need_done", "projectId": project_id, "need": need }),
+    )
+    .await;
+    let mut answer = ToolResponse::ok(json!({ "projectId": project_id, "need": need }), text)
+        .with_events(vec![event]);
+    if let Some(next) = left.first() {
+        answer = answer.with_next(crate::needs::need_next_call(next));
+    }
+    Ok(answer)
+}
+
 async fn action_hold(
     svc: &AgentService,
     input: &Value,
@@ -589,13 +1469,8 @@ async fn action_approval_decision(
         };
         let record = svc
             .dashboard_state()
-            .answer_approval(id, answer, |_| async {
-                ApprovedRunReply {
-                    text: "Approved via notes verb.".to_string(),
-                    is_error: false,
-                    job: None,
-                    share_link: None,
-                }
+            .answer_approval(id, answer, |entry| {
+                crate::approvals::run_approved(svc, entry)
             })
             .await?;
         let event = emit_project_event(
@@ -656,6 +1531,16 @@ async fn action_approval_decision(
         format!("Stop {id} {status_val}."),
     )
     .with_events(vec![event]))
+}
+
+/// A checkpoint for the storyboard stop (id or kind "board" or "storyboard").
+fn asks_for_board(input: &Value) -> bool {
+    ["id", "kind"].iter().any(|key| {
+        input[*key]
+            .as_str()
+            .map(|value| value.trim().to_lowercase())
+            .is_some_and(|value| value == "board" || value == "storyboard")
+    })
 }
 
 async fn action_stop(
@@ -816,51 +1701,94 @@ async fn action_brief(
     svc: &AgentService,
     project_id: &str,
     input: &Value,
+    caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let incoming = input.get("brief").or_else(|| input.get("fields"));
-    if let Some(patch) = incoming {
-        let brief = svc
-            .agent_state()
-            .update(project_id, |state| {
-                let mut current = state.brief.clone().unwrap_or_else(|| json!({}));
-                if let (Some(dst), Some(src)) = (current.as_object_mut(), patch.as_object()) {
-                    for (k, v) in src {
-                        if v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()) {
-                            dst.remove(k);
-                        } else {
-                            dst.insert(k.clone(), v.clone());
-                        }
-                    }
-                    dst.insert("updatedAt".to_string(), json!(Utc::now().to_rfc3339()));
-                } else {
-                    current = patch.clone();
-                }
-                state.brief = Some(current.clone());
-                current
-            })
-            .await?;
-        let event = emit_project_event(
-            svc,
-            project_id,
-            json!({ "type": "brief_updated", "projectId": project_id, "brief": brief }),
-        )
-        .await;
-        return Ok(ToolResponse::ok(
-            json!({ "projectId": project_id, "brief": brief }),
-            "Updated project brief.".to_string(),
-        )
-        .with_events(vec![event]));
+    use crate::brief_save::{Video, brief_data, brief_text, call_text, next_move, saved_text};
+    if let Some(refused) = crate::brief_save::unknown_keys(input) {
+        return Ok(refusal_response(refused));
     }
+    let saving = ["fields", "log", "no_playback"]
+        .iter()
+        .any(|key| input.get(*key).is_some_and(|value| !value.is_null()));
+    // The video facts the next step reads: one read-only parse of the project.
+    let entry = svc.store().get_project_readonly(project_id).await?;
+    let doc = entry.as_ref().map(|entry| entry.document.as_ref());
+    let settings = svc.dashboard_state().settings();
+    let picture = crate::order::ProjectFiles { svc, project_id };
+    let video = Video {
+        doc,
+        picture: &picture,
+    };
+    let answer = |state: &kino_store::AgentState| {
+        let stop = doc.and_then(|doc| {
+            crate::order::board_gate(state, &settings, caller, doc, doc.board.is_some())
+                .map(|_| "board")
+        });
+        let (step, call) = next_move(state, &video, stop);
+        let next = call.as_ref().map_or_else(|| step.clone(), call_text);
+        let mut data = brief_data(state, &step);
+        data["projectId"] = json!(project_id);
+        (step, next, data)
+    };
+    if !saving {
+        let mut state = svc.agent_state().read(project_id).await?;
+        // A settled brief reads back with its deck (service-stops.mjs notesBrief): one dealt now is
+        // saved in the call's one bookkeeping write (service.rs, DEALT_KEY).
+        let dealt = match doc {
+            Some(doc) => crate::deck_notes::deck_for(svc, project_id, doc, &state)
+                .await
+                .filter(|deck| deck.fresh)
+                .map(|deck| deck.deck),
+            None => None,
+        };
+        if let Some(deck) = &dealt {
+            state.deck = Some(deck.clone());
+        }
+        let (step, next, mut data) = answer(&state);
+        if let Some(deck) = dealt {
+            data[crate::deck_notes::DEALT_KEY] = deck;
+        }
+        return Ok(ToolResponse::ok(data, brief_text(&state, &step)).with_next(next));
+    }
+    let client = caller.client.clone();
+    let saved = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let changes = crate::brief::apply_brief_patch(state, input, client.as_deref(), doc)?;
+            let (step, next, data) = answer(state);
+            let text = saved_text(state, &changes, &step, &video);
+            let origin = state.extra.get("origin").cloned();
+            Ok::<_, crate::brief_save::Refusal>((text, next, data, state.brief.clone(), origin))
+        })
+        .await?;
+    let (text, next, mut data, brief, origin) = match saved {
+        Ok(saved) => saved,
+        Err(refused) => return Ok(refusal_response(refused)),
+    };
+    // The origin search for the about line (findOrigin): kept by the call's bookkeeping write.
+    if let Some(found) =
+        crate::origin::find_origin(svc, project_id, brief.as_ref(), origin.as_ref()).await
+    {
+        data[crate::origin::ORIGIN_KEY] = found;
+    }
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "brief_updated", "projectId": project_id, "brief": brief }),
+    )
+    .await;
+    Ok(ToolResponse::ok(data, text)
+        .with_next(next)
+        .with_events(vec![event]))
+}
 
-    let state = svc.agent_state().read(project_id).await?;
-    Ok(ToolResponse::ok(
-        json!({ "projectId": project_id, "brief": state.brief }),
-        if state.brief.is_some() {
-            "Loaded project brief.".to_string()
-        } else {
-            "No brief recorded yet.".to_string()
-        },
-    ))
+/// A refused brief save, with the original's code and details (closest, lines, example).
+pub(crate) fn refusal_response(refused: crate::brief_save::Refusal) -> ToolResponse {
+    let mut response = ToolResponse::error(&refused.code, &refused.message);
+    for (key, value) in refused.details {
+        response.data[key] = value;
+    }
+    response
 }
 
 async fn action_tries(
@@ -869,13 +1797,33 @@ async fn action_tries(
     input: &Value,
 ) -> Result<ToolResponse, AgentError> {
     if input.get("options").is_some() || input.get("variants").is_some() {
+        // A try or sketch round: every option's ops are tried on a copy first, so a refused
+        // option refuses the whole round and nothing is kept; the clips render in the background.
+        let prepared = Box::pin(crate::try_clips::prepare_round(svc, project_id, input)).await?;
         let mut round_res: Result<Value, AgentError> = Ok(Value::Null);
         svc.agent_state()
             .update(project_id, |state| {
                 round_res = create_try_round(state, input);
+                if let (Ok(round), Some(prepared)) = (&mut round_res, &prepared) {
+                    crate::try_clips::mark_rendering(round, prepared);
+                    let id = round["id"].clone();
+                    if let Some(kept) = state
+                        .extra
+                        .get_mut("tries")
+                        .and_then(Value::as_array_mut)
+                        .and_then(|rounds| rounds.iter_mut().find(|r| r["id"] == id))
+                    {
+                        *kept = round.clone();
+                    }
+                }
             })
             .await?;
         let round = round_res?;
+        let rendering = prepared.is_some();
+        if let Some(prepared) = prepared {
+            let id = round["id"].as_str().unwrap_or_default().to_string();
+            crate::try_clips::spawn_render(svc, project_id.to_string(), id, prepared);
+        }
         let event = emit_project_event(
             svc,
             project_id,
@@ -886,7 +1834,13 @@ async fn action_tries(
         let q = round.get("question").and_then(Value::as_str).unwrap_or("");
         return Ok(ToolResponse::ok(
             json!({ "projectId": project_id, "round": round }),
-            format!("Created try round {id}: {q}"),
+            if rendering {
+                format!(
+                    "Created try round {id}: {q} Its clips render one after another; look {{mode:\"try\"}} shows them once ready."
+                )
+            } else {
+                format!("Created try round {id}: {q}")
+            },
         )
         .with_events(vec![event]));
     }
@@ -1098,6 +2052,129 @@ async fn action_reactions(
     .with_events(vec![event]))
 }
 
+/// The first `limit` characters of `text`.
+fn chars_upto(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+/// The plan's steps from `steps` (strings or {text, done}; one string is split on newlines,
+/// commas and semicolons) or, with only `done`, the saved steps (the original's notesSetPlan).
+fn plan_steps(saved: &[Value], input: &Value) -> Result<Vec<Value>, AgentError> {
+    let bad = |message: &str| Err(AgentError::InvalidInput(message.to_string()));
+    let steps_given = input.get("steps").is_some_and(|steps| !steps.is_null());
+    // step:"brief" (plan_done {step}) is the one saved step whose text holds that word; step:2 is done:[2].
+    let done = match input.get("done").filter(|done| !done.is_null()) {
+        Some(done) => Some(done.clone()),
+        None if steps_given => None,
+        None => match input.get("step") {
+            Some(Value::String(word)) => {
+                let word = word.trim().to_lowercase();
+                let found: Vec<usize> = saved
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, step)| {
+                        step["text"]
+                            .as_str()
+                            .is_some_and(|text| text.to_lowercase().contains(&word))
+                    })
+                    .map(|(index, _)| index + 1)
+                    .collect();
+                if found.len() != 1 {
+                    let why = if found.is_empty() {
+                        "is not a step of the plan"
+                    } else {
+                        "matches several steps"
+                    };
+                    return Err(AgentError::InvalidInput(format!(
+                        "step \"{}\" {why}: tick one by number, notes {{action:\"set_plan\", done:[1]}}.",
+                        input["step"].as_str().unwrap_or("")
+                    )));
+                }
+                Some(json!(found))
+            }
+            Some(step) if step.is_number() => Some(json!([step])),
+            _ => None,
+        },
+    };
+    let marked: Option<Vec<Value>> = done.map(|done| match done {
+        Value::Array(list) => list,
+        one => vec![one],
+    });
+    let numbers = |count: usize| -> Result<Vec<usize>, AgentError> {
+        let list = marked.as_deref().unwrap_or_default();
+        list.iter()
+            .map(|number| {
+                number
+                    .as_u64()
+                    .map(|n| n as usize)
+                    .filter(|n| (1..=count).contains(n))
+                    .ok_or_else(|| {
+                        AgentError::InvalidInput(format!(
+                            "done lists step numbers from 1 to {count}, such as notes {{action:\"set_plan\", done:[1]}}."
+                        ))
+                    })
+            })
+            .collect()
+    };
+    if marked.is_some() && !steps_given {
+        if saved.is_empty() {
+            return bad(
+                "There is no plan yet: send notes {action:\"set_plan\", steps:[\"Build the scene\", \"Check\", \"Render\"]} first.",
+            );
+        }
+        let ticked = numbers(saved.len())?;
+        return Ok(saved
+            .iter()
+            .enumerate()
+            .map(|(index, step)| {
+                json!({
+                    "text": step["text"],
+                    "done": step["done"] == true || ticked.contains(&(index + 1)),
+                })
+            })
+            .collect());
+    }
+    // "build, check, render" is a list of three steps.
+    let given: Vec<Value> = match input.get("steps") {
+        Some(Value::Array(list)) => list.clone(),
+        Some(Value::String(text)) => text
+            .split(['\n', ',', ';'])
+            .map(str::trim)
+            .filter(|step| !step.is_empty())
+            .map(|step| json!(step))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if given.is_empty() || given.len() > 12 {
+        return bad(
+            "steps lists 1 to 12 steps: strings, or {text, done}, such as notes {action:\"set_plan\", steps:[\"Build the scene\", \"Check\", \"Render\"]}.",
+        );
+    }
+    let mut plan: Vec<Value> = given
+        .iter()
+        .map(|step| match step {
+            Value::String(text) => json!({ "text": chars_upto(text, 120), "done": false }),
+            other => {
+                let text = match &other["text"] {
+                    Value::Null => String::new(),
+                    Value::String(text) => text.clone(),
+                    value => value.to_string(),
+                };
+                json!({ "text": chars_upto(&text, 120), "done": other["done"] == true })
+            }
+        })
+        .collect();
+    if plan.iter().any(|step| step["text"] == "") {
+        return bad("Every step needs text.");
+    }
+    if marked.is_some() {
+        for number in numbers(plan.len())? {
+            plan[number - 1]["done"] = json!(true);
+        }
+    }
+    Ok(plan)
+}
+
 async fn action_set_plan(
     svc: &AgentService,
     project_id: &str,
@@ -1106,59 +2183,19 @@ async fn action_set_plan(
     let plan = svc
         .agent_state()
         .update(project_id, |state| {
-            let mut steps: Vec<Value> = if let Some(arr) =
-                input.get("steps").and_then(Value::as_array)
-            {
-                arr.iter()
-                    .take(12)
-                    .filter_map(|item| match item {
-                        Value::String(s) if !s.trim().is_empty() => {
-                            Some(json!({ "text": s.trim(), "done": false }))
-                        }
-                        Value::Object(map) => {
-                            let text = map.get("text").and_then(Value::as_str)?.trim();
-                            if text.is_empty() {
-                                return None;
-                            }
-                            let done = map.get("done").and_then(Value::as_bool).unwrap_or(false);
-                            Some(json!({ "text": text, "done": done }))
-                        }
-                        _ => None,
-                    })
-                    .collect()
-            } else {
-                state.plan.steps.clone()
-            };
-
-            if let Some(done_val) = input.get("done") {
-                let indices: Vec<usize> = match done_val {
-                    Value::Number(n) => n.as_u64().map(|v| vec![v as usize]).unwrap_or_default(),
-                    Value::Array(arr) => arr
-                        .iter()
-                        .filter_map(Value::as_u64)
-                        .map(|v| v as usize)
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                for one_based in indices {
-                    if let Some(idx) = one_based.checked_sub(1)
-                        && let Some(step) = steps.get_mut(idx).and_then(Value::as_object_mut)
-                    {
-                        step.insert("done".to_string(), json!(true));
-                    }
-                }
-            }
-
-            state.plan.steps = steps.clone();
+            let plan = plan_steps(&state.plan.steps, input)?;
+            state.plan.steps = plan.clone();
             state.plan.updated_at = Some(Utc::now().to_rfc3339());
-            steps
+            Ok::<_, AgentError>(plan)
         })
-        .await?;
+        .await??;
 
-    let done_count = plan
+    let finished = plan.iter().filter(|step| step["done"] == true).count();
+    let now = plan
         .iter()
-        .filter(|s| s.get("done").and_then(Value::as_bool).unwrap_or(false))
-        .count();
+        .find(|step| step["done"] != true)
+        .map(|step| format!(" \u{b7} now: {}", step["text"].as_str().unwrap_or("")))
+        .unwrap_or_default();
     let event = emit_project_event(
         svc,
         project_id,
@@ -1167,7 +2204,92 @@ async fn action_set_plan(
     .await;
     Ok(ToolResponse::ok(
         json!({ "projectId": project_id, "plan": plan }),
-        format!("Plan updated: {done_count}/{} step(s) done.", plan.len()),
+        format!("plan saved: {finished}/{} done{now}", plan.len()),
     )
     .with_events(vec![event]))
+}
+
+/// `withdraw {id}`: the agent takes back a question it asked (notes ask) while it waits.
+async fn action_withdraw(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let id = input["id"]
+        .as_str()
+        .map(|id| id.trim().to_uppercase())
+        .unwrap_or_default();
+    if id.is_empty() {
+        return Err(AgentError::InvalidInput(
+            "withdraw needs id, the question to take back: notes {action:\"withdraw\", id:\"T3\"}."
+                .to_string(),
+        ));
+    }
+    let made = svc
+        .agent_state()
+        .update(project_id, |state| {
+            crate::tries::withdraw_question(state, &id)
+        })
+        .await?;
+    let next = match made {
+        Ok(next) => next,
+        Err((code, words)) => return Ok(ToolResponse::error(code, words)),
+    };
+    let then = next.as_ref().map_or_else(
+        || " No question waits in the app now.".to_string(),
+        |next| format!(" {next} is now first in the app."),
+    );
+    let mut data = json!({ "id": id, "status": "withdrawn" });
+    if let Some(next) = &next {
+        data["next"] = json!(next);
+    }
+    let event = json!({ "type": "question_withdrawn", "projectId": project_id, "id": id });
+    svc.emit_event(event.clone());
+    Ok(ToolResponse::ok(
+        data,
+        format!("{id} withdrawn: the app no longer shows it, and a wait on it returns.{then}"),
+    )
+    .with_events(vec![event]))
+}
+
+/// `helper` and `release` (the original's notesCrew). This app starts no helper agents, so a
+/// helper is refused as the original refuses without a crew; release frees the parts of this
+/// project the caller holds.
+fn action_crew(
+    svc: &AgentService,
+    project_id: &str,
+    _input: &Value,
+    caller: &CallerContext,
+    action: &str,
+) -> Result<ToolResponse, AgentError> {
+    let helper = action == "helper";
+    if by_person(caller) {
+        return Err(AgentError::InvalidInput(
+            if helper {
+                "You start agents on the dashboard's crew screen."
+            } else {
+                "You free a held part on the dashboard's crew screen."
+            }
+            .to_string(),
+        ));
+    }
+    if helper {
+        return Ok(ToolResponse::error(
+            "unavailable",
+            "This kino has no crew: agents cannot be started from here.",
+        ));
+    }
+    // The holder an edit claims parts as (edit.rs).
+    let holder = caller
+        .agent_name
+        .as_deref()
+        .or(caller.agent_id.as_deref())
+        .unwrap_or("Agent");
+    let freed = svc.crew().release_locks(holder, Some(project_id));
+    let text = if freed.is_empty() {
+        "You hold no part of this project.".to_string()
+    } else {
+        format!("released {}", freed.join(", "))
+    };
+    Ok(ToolResponse::ok(json!({ "released": freed }), text))
 }

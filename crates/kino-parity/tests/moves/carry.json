@@ -1,0 +1,35 @@
+[
+  ["carry", {"from": "app-card", "to": "phone", "toRect": [6, 12, 88, 40]}, {"at": 0.5}],
+  ["carry", {"from": "prompt-field", "to": "underline"}, {"at": 1}],
+  ["carry", {"from": "prompt-field", "to": "pill"}, {"at": 1, "dur": 0.8, "add": [
+    {"type": "rectangle", "id": "pill", "name": "pill", "x": 900, "y": 300, "width": 300, "height": 120, "fill": "#FF4D94", "radius": 60, "rotation": 8}]}],
+  ["carry", {"from": "phone", "fromRect": [10, 10, 80, 30], "to": "shot-b"}, {"at": 0.4}],
+  ["carry", {"from": "prompt-field", "to": "pill", "toRect": [10, 10, 80, 80]}, {"at": 2, "add": [
+    {"type": "rectangle", "id": "pill", "name": "pill", "x": 900, "y": 300, "width": 300, "height": 120, "fill": "#FF4D94", "radius": 60, "animations": [
+      {"id": "pill.hide", "name": "Hide", "kind": "hide", "start": 2.2, "duration": 0.001}]}]}],
+  ["carry", {"from": "prompt-field", "to": "pill"}, {"at": 2, "add": [
+    {"type": "rectangle", "id": "chip", "name": "chip", "x": 400, "y": 670, "width": 120, "height": 60, "fill": "#17171A", "animations": [
+      {"id": "old.from-carry", "name": "Carry", "kind": "custom", "start": 0.5, "duration": 0.5, "easing": [0.2, 0, 0, 1], "from": {"x": 300}, "to": {"x": 400}}]},
+    {"type": "ellipse", "id": "pill", "name": "pill", "x": 900, "y": 300, "width": 200, "height": 200, "fill": "#3C7CFF"}]}],
+  ["carry", {"from": "prompt-field", "to": "pill", "toRect": [0, 0, 50, 50]}, {"at": 2, "add": [
+    {"type": "rectangle", "id": "chip", "name": "chip", "x": 400, "y": 670, "width": 120, "height": 60, "fill": "#17171A", "animations": [
+      {"id": "old.from-carry", "name": "Carry", "kind": "custom", "start": 0.5, "duration": 0.5, "easing": [0.2, 0, 0, 1], "from": {"x": 300}, "to": {"x": 400}},
+      {"id": "chip.hide", "name": "Hide", "kind": "hide", "start": 2.3, "duration": 0.001}]},
+    {"type": "ellipse", "id": "pill", "name": "pill", "x": 900, "y": 300, "width": 200, "height": 200, "fill": "#3C7CFF"}]}],
+  ["carry", {"from": "prompt-field", "to": "piece"}, {"at": 1, "add": [
+    {"type": "group", "id": "board", "name": "board", "x": 200, "y": 100, "width": 800, "height": 600},
+    {"type": "group", "id": "piece", "name": "piece", "parentId": "board", "x": 100, "y": 50, "width": 300, "height": 200, "clipContent": true},
+    {"type": "group", "id": "piece-2", "name": "piece-2", "parentId": "board", "x": 420, "y": 50, "width": 300, "height": 200, "clipContent": true}]}],
+  ["carry", {"from": "prompt-field", "to": "piece"}, {"at": 1, "refuses": true, "add": [
+    {"type": "group", "id": "board", "name": "board", "x": 200, "y": 100, "width": 800, "height": 600, "animations": [
+      {"id": "board.drift", "name": "Drift", "kind": "custom", "start": 0, "duration": 4, "easing": [0.4, 0, 0.6, 1], "from": {"x": 200}, "to": {"x": 260}}]},
+    {"type": "group", "id": "piece", "name": "piece", "parentId": "board", "x": 100, "y": 50, "width": 300, "height": 200, "clipContent": true},
+    {"type": "group", "id": "piece-2", "name": "piece-2", "parentId": "board", "x": 420, "y": 50, "width": 300, "height": 200, "clipContent": true}]}],
+  ["carry", {"from": "prompt-field", "to": "piece"}, {"at": 1, "refuses": true, "add": [
+    {"type": "group", "id": "board", "name": "board", "x": 200, "y": 100, "width": 800, "height": 600, "scaleX": 0.9},
+    {"type": "group", "id": "piece", "name": "piece", "parentId": "board", "x": 100, "y": 50, "width": 300, "height": 200, "clipContent": true},
+    {"type": "group", "id": "piece-2", "name": "piece-2", "parentId": "board", "x": 420, "y": 50, "width": 300, "height": 200, "clipContent": true}]}],
+  ["carry", {"from": "prompt-field", "to": "card-title"}, {"at": 1, "refuses": true}],
+  ["carry", {"from": "prompt-field", "to": "prompt-field"}, {"at": 1, "refuses": true}],
+  ["carry", {"from": "prompt-field", "to": "nowhere"}, {"at": 1, "refuses": true}]
+]

@@ -1,0 +1,65 @@
+[
+  ["zoom-blur", {"from": "shot-a", "to": "shot-b"}, {}],
+  ["zoom-blur", {"from": "leaver", "to": "clip", "point": [30, 70], "punch": 1.6, "blur": 0.4, "settle": 1.3, "ease": "settle", "speed": 1.7}, {"align": "center", "at": 2}],
+  ["zoom-blur", {"from": "shot-a", "to": "clip", "blur": 0}, {"align": "end", "at": 3.5, "dur": 0.5}],
+  ["zoom-blur", {"from": "shot-a", "to": "shot-b"}, {"align": "land", "at": 2}],
+  ["zoom-blur", {"from": "shot-a", "to": "shot-a"}, {"refuses": true}],
+
+  ["flash", {"from": "shot-a", "to": "shot-b"}, {"at": 2}],
+  ["flash", {"from": "leaver", "to": "clip", "color": "#FF3300", "ease": "accelerate", "speed": 2}, {"align": "end", "at": 3}],
+  ["flash", {"from": "shot-a", "to": "shot-b", "color": "auto"}, {"align": "land", "facts": {"colors": {"shot-b": {"h": 200, "s": 0.5, "l": 0.4}}}}],
+  ["flash", {"from": "shot-a", "to": "shot-b", "color": "auto"}, {}],
+  ["flash", {"from": "shot-a", "to": "shot-b", "frames": 1}, {"at": 0}],
+  ["flash", {"from": "shot-a", "to": "shot-b", "frames": 3, "color": "auto", "ease": "settle"}, {"at": 1.1, "align": "land", "facts": {"colors": {"shot-b": {"h": 10, "s": 0.8, "l": 0.5}}}, "add": [
+    {"type": "rectangle", "id": "plate", "name": "plate", "x": 0, "y": 0, "width": 3000, "height": 3000, "fill": "#FFFFFF", "animations": [
+      {"id": "plate.hide0", "name": "Hide", "kind": "hide", "start": 0},
+      {"id": "plate.show", "name": "Show", "kind": "show", "start": 0.6},
+      {"id": "plate.hide", "name": "Hide", "kind": "hide", "start": 0.7},
+      {"id": "plate.show2", "name": "Show", "kind": "show", "start": 1.5},
+      {"id": "plate.hide2", "name": "Hide", "kind": "hide", "start": 1.55},
+      {"id": "plate.show3", "name": "Show", "kind": "show", "start": 1.8},
+      {"id": "plate.hide3", "name": "Hide", "kind": "hide", "start": 1.85}]}]}],
+  ["flash", {"from": "shot-a", "to": "clip", "frames": 12, "speed": 2}, {"at": 4}],
+  ["flash", {"from": "shot-a", "to": "shot-a"}, {"refuses": true}],
+  ["flash", {"from": "shot-a", "to": "shot-b", "frames": 20}, {"refuses": true}],
+
+  ["light-leak", {"from": "shot-a", "to": "shot-b"}, {}],
+  ["light-leak", {"from": "leaver", "to": "clip", "side": "right", "color": "#2266EE", "accent": "#EEFFFF", "ease": "settle", "speed": 1.5}, {"align": "center", "at": 2}],
+  ["light-leak", {"from": "shot-b", "to": "shot-a", "side": "left"}, {"align": "end", "at": 4}],
+  ["light-leak", {"from": "shot-a", "to": "shot-b"}, {"align": "land", "at": 3}],
+  ["light-leak", {"from": "shot-a", "to": "shot-a"}, {"refuses": true}],
+
+  ["slice", {"from": "shot-a", "to": "shot-b"}, {}],
+  ["slice", {"from": "leaver", "to": "clip", "count": 7, "axis": "down", "color": "#112233", "accent": "#FF4D94", "speed": 1.4}, {"align": "center", "at": 2}],
+  ["slice", {"from": "shot-a", "to": "shot-b", "count": 2, "ease": "drift"}, {"align": "end", "at": 3}],
+  ["slice", {"from": "shot-a", "to": "shot-b", "count": 3, "accent": "#00FF99"}, {"align": "land", "at": 2.5}],
+  ["slice", {"from": "shot-a", "to": "shot-a"}, {"refuses": true}],
+
+  ["glitch", {"from": "shot-a", "to": "shot-b"}, {}],
+  ["glitch", {"from": "shot-a", "to": "shot-b", "strength": 1, "angle": 45, "blocks": 3, "split": 0.3, "speed": 1.5}, {"align": "center", "at": 2}],
+  ["glitch", {"from": "clip", "to": "shot-b", "blocks": 2, "angle": 90}, {"at": 3.5}],
+  ["glitch", {"from": "shot-a", "to": "shot-b", "blocks": 4, "angle": 180, "strength": 0.2, "ease": "settle"}, {"align": "end", "at": 3}],
+  ["glitch", {"from": "app-card", "to": "shot-b", "blocks": 2}, {"at": 1.5}],
+  ["glitch", {"from": "leaver", "to": "shot-b", "blocks": 2, "strength": 0.8}, {"align": "land", "at": 2}],
+  ["glitch", {"from": "shot-a", "to": "shot-a"}, {"refuses": true}],
+
+  ["blur-dissolve", {"from": "shot-a", "to": "shot-b"}, {}],
+  ["blur-dissolve", {"from": "leaver", "to": "clip", "blur": 90, "overlap": 0.3, "ease": "drift", "speed": 1.8}, {"align": "center", "at": 2}],
+  ["blur-dissolve", {"from": "shot-a", "to": "shot-b", "blur": 0, "overlap": 0.9}, {"align": "end", "at": 3}],
+  ["blur-dissolve", {"from": "shot-a", "to": "clip"}, {"align": "land", "at": 2}],
+  ["blur-dissolve", {"from": "shot-a", "to": "shot-a"}, {"refuses": true}],
+
+  ["card-tilt", {"from": "shot-a", "to": "shot-b"}, {}],
+  ["card-tilt", {"from": "shot-a", "to": "shot-b", "direction": "up", "turn": 70, "shift": 0.5, "scale": 0.5, "speed": 1.6}, {"align": "center", "at": 2}],
+  ["card-tilt", {"from": "leaver", "to": "clip", "direction": "down", "ease": "settle"}, {"align": "end", "at": 3}],
+  ["card-tilt", {"from": "shot-a", "to": "shot-b", "direction": "right", "turn": 20, "shift": 0}, {"align": "land", "at": 2}],
+  ["card-tilt", {"from": "shot-a", "to": "shot-a"}, {"refuses": true}],
+
+  ["shape-wipe", {"from": "shot-a", "to": "shot-b"}, {}],
+  ["shape-wipe", {"from": "shot-b", "to": "shot-a", "shape": "rounded", "color": "#00AAFF", "point": [20, 80], "speed": 1.5}, {"align": "center", "at": 2}],
+  ["shape-wipe", {"from": "leaver", "to": "clip", "shape": "diamond", "edge": "brush", "ease": "settle"}, {"align": "end", "at": 3}],
+  ["shape-wipe", {"from": "shot-a", "to": "shot-b", "shape": "circle", "edge": "brush", "point": [90, 10]}, {"align": "land", "at": 2}],
+  ["shape-wipe", {"from": "shot-a", "to": "shot-b", "shape": "clock", "angle": 30, "point": [25, 60]}, {"at": 2}],
+  ["shape-wipe", {"from": "shot-b", "to": "shot-a", "shape": "clock", "speed": 1.6}, {"align": "end", "at": 3}],
+  ["shape-wipe", {"from": "shot-a", "to": "shot-a"}, {"refuses": true}]
+]

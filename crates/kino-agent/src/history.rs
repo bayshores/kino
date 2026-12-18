@@ -367,7 +367,12 @@ async fn handle_undo(
                     .extra
                     .insert("lastUndoRev".to_string(), json!(entry.revision));
             }
-            settle_board(draft, &updated.entry.document)
+            settle_board(
+                draft,
+                &entry.document,
+                &updated.entry.document,
+                updated.entry.revision,
+            )
         })
         .await?;
 
@@ -479,7 +484,12 @@ async fn handle_redo(
                 t.reverted = Some(false);
             }
             draft.extra.remove("lastUndoRev");
-            settle_board(draft, &updated.entry.document)
+            settle_board(
+                draft,
+                &entry.document,
+                &updated.entry.document,
+                updated.entry.revision,
+            )
         })
         .await?;
 
@@ -547,7 +557,12 @@ async fn handle_restore(
         .update(project_id, |draft| {
             draft.codes = codes.clone();
             draft.turn_break = Some(true);
-            settle_board(draft, &updated.entry.document)
+            settle_board(
+                draft,
+                &entry.document,
+                &updated.entry.document,
+                updated.entry.revision,
+            )
         })
         .await?;
 

@@ -527,6 +527,14 @@ fn mix_levels_ducking_and_readout_compute_accurate_lufs_and_envelopes() {
         .collect();
     let rise = cue_rise(&windows, 2.0, "drop", &[], Some(song_after));
     assert!(rise.rise.unwrap() > 5.0);
+    // Two kept lines as loud as each other: the first one is named, as the original's reduce.
+    let line = |name: &str| crate::mix::NamedLineSpan {
+        name: name.to_string(),
+        start: 1.0,
+        end: 3.0,
+    };
+    let loudest = cue_rise(&windows, 2.0, "drop", &[line("A"), line("B")], None).line;
+    assert_eq!(loudest.map(|l| l.name).as_deref(), Some("A"));
     let _ = (
         bed_loudness,
         duck_depth,
@@ -537,6 +545,40 @@ fn mix_levels_ducking_and_readout_compute_accurate_lufs_and_envelopes() {
         quiet_share,
         song_ending_readout,
         voice_leveling,
+    );
+}
+
+#[test]
+fn end_on_hit_ops_rings_a_late_hit_and_holds_the_shot_at_its_seam() {
+    // A hit 0.3 s after a 10 s end: the end moves to 10.6 s, the song plays on to it, the shot
+    // plays on only to its file's next shot change and holds that frame (`endOnHitOps`).
+    let (mut doc, _) = make_doc_with_scene(10.0);
+    let song = make_audio_layer("song", "Song", "media:song", 0.0, 10.0);
+    let mut shot = make_video_layer("shot", "Shot", "media:shot", 0.0, 10.0);
+    shot.media_offset = 2.0;
+    doc.scenes[0].layers = vec![song.clone(), shot];
+    let hit = crate::music::HitAround {
+        at: 10.3,
+        weight: 1.0,
+        line: None,
+        strongest: true,
+    };
+    let seams = HashMap::from([("shot".to_string(), vec![5.0, 12.2])]);
+    let call = crate::music::end_on_hit_ops(&doc.scenes[0], &song, &hit, 1.0, &seams);
+    assert_eq!(call.end, 10.6);
+    assert_eq!(
+        call.ops_text(),
+        concat!(
+            r#"[{"op":"update_scene","sceneId":"s1","properties":{"duration":10.6}},"#,
+            r#"{"op":"update_layer","layer":"Song","properties":{"mediaDuration":10.6}},"#,
+            r#"{"op":"update_layer","layer":"shot","properties":{"mediaDuration":10.166,"mediaFreeze":"both"}},"#,
+            r#"{"op":"add_animation","layer":"Song","animation":{"kind":"out","name":"Ring","start":10.34,"duration":0.26,"easing":"quart-out","from":{"volume":1},"to":{"volume":0}}},"#,
+            r#"{"op":"set_cues","cues":[{"name":"song-ring-1","time":10.3}]}]"#
+        )
+    );
+    assert_eq!(
+        crate::music::holds_text(&call.holds),
+        " (Shot plays to its file's next shot change (its saved shots) at 10.17 s, then holds that frame)"
     );
 }
 
@@ -789,6 +831,129 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
     let follow_anims = follow_dip(&layer_for_dip, &[(1.0, 1.5, 0.5)], 5.0).unwrap();
     assert!(!follow_anims.is_empty());
     let _ = (fade_length, apply_song_move_operation);
+
+    // The mix's limiter places (limiterPlaces): windows over the ceiling under 0.3 s apart are one
+    // place, at its loudest window, with the factor that clears it; "auto"'s gain shifts them.
+    use crate::peaks::{self, PeakWindow, RoomDip, RoomEntry};
+    let windows: Vec<PeakWindow> = [(0.0, -5.5), (0.1, 1.3), (0.2, 0.1), (0.3, -8.5), (1.0, 2.5)]
+        .iter()
+        .map(|&(t, peak)| PeakWindow { t, peak, m: -20.0 })
+        .collect();
+    let places = peaks::limiter_places(&windows, peaks::LIMITER_CEILING_DB);
+    assert_eq!(places.len(), 2);
+    assert_eq!(
+        (places[0].at, places[0].from, places[0].to),
+        (0.1, 0.1, 0.3)
+    );
+    assert_eq!((places[0].over_db, places[0].factor), (2.3, 0.76));
+    assert_eq!(peaks::peak_over(&windows, 0.1, 0.3), Some(1.3));
+    assert_eq!(
+        peaks::shifted_limiter_summary(&windows, -3.0),
+        (1, Some((1.0, 0.5)))
+    );
+    assert_eq!(
+        (peaks::signed(0.0), peaks::signed(1.5)),
+        ("0".to_string(), "+1.5".to_string())
+    );
+    let mix = peaks::MixPeaks {
+        integrated_lufs: Some(-12.0),
+        true_peak_dbtp: Some(2.5),
+        limited_lufs: None,
+        places,
+        auto: None,
+        windows,
+        heard: None,
+    };
+    assert_eq!(
+        peaks::describe_mix_peaks(&mix, 1, "; all of them: look", "mix"),
+        "mix: -12 LUFS, true peak +2.5 dBTP with render loudness \"off\"; the limiter (ceiling -1 dBFS) works at 2 places, worst 1: 1 s +2.5 dBTP, 3.5 dB over x0.66 (xN: multiply the volumes playing there by N to clear it); all of them: look"
+    );
+    // "auto" following the saved references says why after its target (describeMixPeaks); its own
+    // lead's why is left out.
+    let auto = |target: &str| peaks::AutoGain {
+        target: target.into(),
+        target_lufs: -10.6,
+        gain_db: 1.4,
+        held: false,
+        places: 0,
+        worst: None,
+        fitted: None,
+        why: Some("median of 2 saved references (r2 -12.25, r1 -9)".into()),
+    };
+    let quiet = peaks::MixPeaks {
+        places: Vec::new(),
+        auto: Some(auto("references")),
+        ..mix.clone()
+    };
+    assert!(
+        peaks::describe_mix_peaks(&quiet, 3, "", "mix").ends_with(
+            "never works; loudness \"auto\" (the render default, target -10.6 references: median of 2 saved references (r2 -12.25, r1 -9)) adds +1.4 dB first, then the limiter never works"
+        )
+    );
+    let own = peaks::MixPeaks {
+        auto: Some(auto("music")),
+        ..quiet
+    };
+    assert!(
+        peaks::describe_mix_peaks(&own, 3, "", "mix")
+            .contains("(the render default, target -10.6 music) adds")
+    );
+    // place_sounds' receipt clause for one effect (roomLine).
+    let entry = RoomEntry {
+        layer: "sfx-hit-1".into(),
+        at: 0.5,
+        own_dbfs: Some(-1.0),
+        rest_dbfs: Some(-26.0),
+        over_db: Some(25.0),
+        factor: 0.91,
+        volume: 0.91,
+        dip: Some(RoomDip {
+            db: 8.0,
+            seconds: 0.2,
+            from: 0.4,
+            to: 0.6,
+            layers: vec!["Bed".into()],
+        }),
+        why: Some("alone it passes the ceiling".into()),
+    };
+    assert_eq!(
+        peaks::room_line(&entry),
+        "sfx-hit-1 -1 dBFS, +25 dB over the rest of the mix (-26 dBFS) at 0.5 s: Bed dips 8 dB for 0.2 s (0.4-0.6 s), x0.91 -> volume 0.91 (alone it passes the ceiling)"
+    );
+    // keep_line's peak cap (capLinePeak): the line's share of the peak over the ceiling, none
+    // when the rest of the mix alone is over it; and its ways clause (linePeakText).
+    assert_eq!(peaks::line_peak_cut(-0.2, Some(-10.0), -1.0), Some(-1.3));
+    assert_eq!(peaks::line_peak_cut(0.4, None, -1.0), Some(-1.5));
+    assert_eq!(peaks::line_peak_cut(0.4, Some(-0.5), -1.0), None);
+    let capped = peaks::LinePeak {
+        peak_dbfs: -1.1,
+        auto_db: 0.0,
+        ceiling_dbfs: peaks::LIMITER_CEILING_DB,
+        lowered: Some(peaks::LineLowered {
+            db: -1.3,
+            from: 6.0,
+            to: 4.7,
+            before_dbfs: -0.2,
+        }),
+        rest: None,
+        limiter_db: None,
+    };
+    assert_eq!(
+        peaks::line_peak_text(&capped),
+        "peak at the line -1.1 dBFS, measured; limiter ceiling -1 dBFS; the lift sent it to -0.2 dBFS, so the line came down -1.3 dB (voiceLevel 6 -> 4.7)"
+    );
+    let kept = peaks::LinePeak {
+        peak_dbfs: -3.0,
+        auto_db: 2.5,
+        lowered: None,
+        rest: Some(-0.5),
+        limiter_db: Some(1.4),
+        ..capped
+    };
+    assert_eq!(
+        peaks::line_peak_text(&kept),
+        "peak at the line -3 dBFS (-0.5 after the render's \"auto\" +2.5 dB), measured; limiter ceiling -1 dBFS; the rest of the mix alone peaks -0.5 dBFS there; the gain stage stays, so the limiter takes about 1.4 dB there"
+    );
 }
 
 // ============================================================================

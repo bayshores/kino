@@ -397,6 +397,113 @@ fn test_gpu_shapes_gradients_and_blending() {
 }
 
 #[test]
+fn test_gpu_motion_blur_smears_only_a_moving_frame() {
+    // A white bar crosses 300 px in 0.25 s (40 px a frame at 30 fps), then stands still.
+    let mut scene = create_scene_with_id("scene-blur");
+    scene.width = 320.0;
+    scene.height = 40.0;
+    scene.duration = 1.0;
+    scene.background = Paint::solid("#000000");
+    let mut bar = create_layer_with_id(LayerType::Rectangle, "bar");
+    bar.y = 0.0;
+    bar.width = 20.0;
+    bar.height = 40.0;
+    bar.fill = Paint::solid("#ffffff");
+    bar.animations.push(
+        serde_json::from_value::<Animation>(json!({ "kind": "custom", "id": "mv", "name": "mv",
+            "start": 0.0, "duration": 0.25, "easing": "linear",
+            "from": { "x": 0.0 }, "to": { "x": 300.0 } }))
+        .expect("move"),
+    );
+    scene.layers = vec![bar];
+    let doc = doc_with_scene(scene);
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    let blurred = RenderFrameOptions {
+        shutter_angle: Some(180.0),
+        shutter_samples: 0,
+        ..RenderFrameOptions::default()
+    };
+    let grays = |rgba: &[u8]| {
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[0] > 20 && px[0] < 235)
+            .count()
+    };
+    let mut frame = |t: f64, opts: &RenderFrameOptions| {
+        comp.render_frame_rgba(&doc, "scene-blur", t, opts, None)
+            .expect("render blur frame")
+    };
+    let sharp_moving = frame(0.125, &RenderFrameOptions::default());
+    let blurred_moving = frame(0.125, &blurred);
+    // Half a frame of shutter spreads the bar's two edges over about 20 px each.
+    assert!(grays(&sharp_moving) <= 2 * 40, "{}", grays(&sharp_moving));
+    assert!(
+        grays(&blurred_moving) >= 20 * 40,
+        "{}",
+        grays(&blurred_moving)
+    );
+    // A frame where nothing moves is drawn once: the same pixels as without blur.
+    assert_eq!(
+        frame(0.5, &blurred),
+        frame(0.5, &RenderFrameOptions::default())
+    );
+}
+
+#[test]
+fn test_gpu_shape_modifiers_change_the_outline() {
+    // A square with round corners leaves its corner empty; an offset grows it past its box.
+    let draw = |props: &[(&str, Value)]| {
+        let mut scene = create_scene_with_id("scene-mods");
+        scene.width = 200.0;
+        scene.height = 200.0;
+        scene.background = Paint::solid("#000000");
+        let mut square = create_layer_with_id(LayerType::Rectangle, "square");
+        square.x = 50.0;
+        square.y = 50.0;
+        square.width = 100.0;
+        square.height = 100.0;
+        square.fill = Paint::solid("#ffffff");
+        for (key, value) in props {
+            square.extra.insert((*key).to_string(), value.clone());
+        }
+        scene.layers = vec![square];
+        let mut comp = GpuCompositor::new().expect("init GPU compositor");
+        comp.render_frame_rgba(
+            &doc_with_scene(scene),
+            "scene-mods",
+            0.0,
+            &RenderFrameOptions::default(),
+            None,
+        )
+        .expect("render modifiers frame")
+    };
+    let plain = draw(&[]);
+    let rounded = draw(&[("roundCorners", json!(45))]);
+    let grown = draw(&[("offsetAmount", json!(20))]);
+    assert!(
+        pixel_at(&plain, 200, 53, 53)[0] > 200,
+        "the plain corner is filled"
+    );
+    assert!(
+        pixel_at(&rounded, 200, 53, 53)[0] < 60,
+        "round corners leave the corner empty"
+    );
+    assert!(
+        pixel_at(&rounded, 200, 100, 100)[0] > 200,
+        "the middle stays filled"
+    );
+    assert!(
+        pixel_at(&plain, 200, 40, 100)[0] < 60,
+        "nothing outside the plain square"
+    );
+    assert!(
+        pixel_at(&grown, 200, 40, 100)[0] > 200,
+        "an offset grows past the box"
+    );
+}
+
+#[test]
 fn test_gpu_text_3d_tilt_and_glow() {
     let mut comp = GpuCompositor::new().expect("init GPU compositor");
     let family = register_system_font(&mut comp).unwrap_or_else(|| "sans-serif".to_string());

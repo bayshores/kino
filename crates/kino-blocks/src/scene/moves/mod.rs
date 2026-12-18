@@ -1,0 +1,137 @@
+//! The moves: designed set pieces that work on the scene's own layers.
+//!
+//! `fields` reads what each move is called and takes from `data/moves.json`, `runner` times a move,
+//! `making` and `stage` put what it makes in the scene, `kit`, `ink`, `subject` and `text` are what
+//! moves build with, and every other file holds the moves of one family.
+pub mod accent;
+pub mod backdrop;
+pub mod breakup;
+pub mod build_in;
+pub mod camera;
+pub mod carry;
+pub mod composite;
+pub mod crop;
+pub mod cursor;
+pub mod cuts;
+pub mod energy;
+pub mod fields;
+pub mod footage;
+pub mod freeze;
+pub mod hue_cycle;
+pub mod impact;
+pub mod ink;
+pub mod kit;
+pub mod launch;
+pub mod light;
+pub mod lines;
+mod making;
+pub mod mosaic;
+pub mod motives;
+pub mod music_time;
+pub mod plane;
+pub mod product;
+pub mod recording;
+pub mod roll;
+pub mod runner;
+pub mod setpieces;
+pub mod silhouette;
+pub mod split;
+pub mod stage;
+pub mod stream;
+pub mod subject;
+pub mod subject_ink;
+pub mod text;
+pub mod transitions;
+pub mod type_moves;
+pub mod typing;
+pub mod word_panel;
+
+use fields::{SHEETS, Sheet};
+use runner::{Behavior, MadeMove, MoveOptions};
+
+/// A move's sheet by its name; a name it had before still finds it.
+pub fn sheet_named(name: &str) -> Option<&'static Sheet> {
+    let name = match name {
+        "kicker-headline" => "headline-write",
+        name => name,
+    };
+    SHEETS.iter().find(|sheet| sheet.name == name)
+}
+
+/// The code of a move.
+pub fn behavior_of(name: &str) -> Option<Behavior> {
+    Some(match name {
+        "backdrop-flash" => backdrop::BACKDROP_FLASH,
+        "shatter" => breakup::SHATTER,
+        "smear" => breakup::SMEAR,
+        "build-in" => build_in::BUILD_IN,
+        "punch-in" => camera::PUNCH_IN,
+        "shake" => camera::SHAKE,
+        "picture-in-picture" => composite::PICTURE_IN_PICTURE,
+        "split-screen" => composite::SPLIT_SCREEN,
+        "cursor" => cursor::CURSOR,
+        "blur-dissolve" => cuts::BLUR_DISSOLVE,
+        "card-tilt" => cuts::CARD_TILT,
+        "flash" => cuts::FLASH_CUT,
+        "glitch" => cuts::GLITCH,
+        "light-leak" => cuts::LIGHT_LEAK,
+        "shape-wipe" => cuts::SHAPE_WIPE,
+        "slice" => cuts::SLICE,
+        "zoom-blur" => cuts::ZOOM_BLUR,
+        "energy-aura" => energy::ENERGY_AURA,
+        "hue-cycle" => hue_cycle::HUE_CYCLE,
+        "impact-accent" => impact::IMPACT_ACCENT,
+        "carry" => carry::CARRY,
+        "ui-plane" => plane::UI_PLANE,
+        "impact-silhouette" => silhouette::IMPACT_SILHOUETTE,
+        "word-panel" => word_panel::WORD_PANEL,
+        "freeze-shutter" => freeze::FREEZE_SHUTTER,
+        "masked-type" => freeze::MASKED_TYPE,
+        "perceive-insert" => footage::PERCEIVE_INSERT,
+        "voice-type" => footage::VOICE_TYPE,
+        "speed-ramp" => music_time::SPEED_RAMP,
+        "velocity" => music_time::VELOCITY,
+        "beat-repeat" => music_time::BEAT_REPEAT,
+        "headline-write" => launch::HEADLINE_WRITE,
+        "logo-settle" => launch::LOGO_SETTLE_MOVE,
+        "count-up" => launch::COUNT_UP,
+        "rgb-split-hit" => setpieces::RGB_SPLIT_HIT,
+        "parallax-stack" => setpieces::PARALLAX_STACK,
+        "logo-match-move" => setpieces::LOGO_MATCH_MOVE,
+        "speed-lines-phone" => setpieces::SPEED_LINES_PHONE,
+        "swipe-cards" => setpieces::SWIPE_CARDS,
+        "tile-ring" => setpieces::TILE_RING,
+        "caption-words" => type_moves::CAPTION_WORDS,
+        "status-line" => type_moves::STATUS_LINE,
+        "push-through-type" => type_moves::PUSH_THROUGH_TYPE,
+        "screen-recording" => recording::SCREEN_RECORDING,
+        "accent-hit" => accent::ACCENT_HIT,
+        "light-sweep" => accent::LIGHT_SWEEP,
+        "light-shape" => light::LIGHT_SHAPE,
+        "overexpose" => light::OVEREXPOSE,
+        "draw-on" => lines::DRAW_ON,
+        "mosaic-reveal" => mosaic::MOSAIC_REVEAL,
+        "card-into-device" => product::CARD_INTO_DEVICE,
+        "lift-focus" => product::LIFT_FOCUS,
+        "window-punch-in" => product::WINDOW_PUNCH_IN,
+        "roll" => roll::ROLL,
+        "split-fields" => split::SPLIT_FIELDS,
+        "assemble" => stream::ASSEMBLE,
+        "decode" => stream::DECODE,
+        "rewrite" => stream::REWRITE,
+        "stream" => stream::STREAM,
+        "mask-through-shape" => transitions::MASK_THROUGH_SHAPE,
+        "whip-pan" => transitions::WHIP_PAN,
+        "zoom-through" => transitions::ZOOM_THROUGH,
+        "type-on" => typing::TYPE_ON,
+        _ => return None,
+    })
+}
+
+/// Builds a move by name, without changing the scene.
+pub fn run_named(name: &str, options: &MoveOptions) -> Result<MadeMove, crate::BlocksError> {
+    let unknown = || crate::BlocksError::UnknownMove(name.to_string());
+    let sheet = sheet_named(name).ok_or_else(unknown)?;
+    let behavior = behavior_of(&sheet.name).ok_or_else(unknown)?;
+    runner::run_move(sheet, &behavior, options)
+}

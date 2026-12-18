@@ -113,6 +113,104 @@ console.log(JSON.stringify({
         .expect("155-rule catalog parity between engine/quality/index.js and kino-quality");
 }
 
+/// `default_font` (`rules/look.js`) over kino's own families and the common defaults, with and
+/// without saved references, reference lines, the person's fonts and words, and a type label.
+#[test]
+fn default_font_own_fonts_parity() {
+    let text = |id: &str, family: &str, y: f64| {
+        json!({"id": id, "type": "text", "name": id, "text": "Night drive", "fontFamily": family,
+               "fontSize": 96, "x": 200, "y": y, "width": 900, "height": 140, "fill": "#f2f4f8"})
+    };
+    let document = json!({"name": "Fonts", "scenes": [{"id": "s1", "name": "Main", "width": 1920,
+        "height": 1080, "duration": 4, "background": "#141821",
+        "layers": [text("one", "Syne", 100.0), text("two", "Inter", 400.0), text("three", "Syne", 700.0),
+                   text("four", "Playfair Display", 900.0)]}]});
+    let line =
+        json!({"text": "Syne titles, as in the opener", "ref": " r1@3", "at": 3, "tags": []});
+    let contexts = json!([
+        {},
+        {"savedRefCount": 1, "savedRefIds": ["r1"]},
+        {"savedRefCount": 1, "savedRefIds": ["r2"], "style": {"referenceLines": [line], "fonts": {"display": {"family": "Syne"}}, "fontsBacked": false}},
+        {"savedRefCount": 1, "savedRefIds": ["r1"], "style": {"referenceLines": [line], "fonts": {}, "fontsBacked": false}},
+        {"savedRefCount": 1, "savedRefIds": ["r9"], "style": {"referenceLines": [], "fonts": {"display": "Syne, serif"}, "fontsBacked": true}},
+        {"savedRefCount": 2, "savedRefIds": ["r1", "r2"], "asks": [{"field": "never", "text": "Inter"}, {"field": "message", "text": "no Syne, use Inter"}],
+         "seenRefs": [{"id": "r2", "seen": [{"at": 7.25, "kinds": ["type"], "words": "wide caps!"}, {"at": 1, "kinds": ["cut"], "words": "fast"}]}]},
+        {"seenRefs": [{"id": "r1", "seen": [{"at": 2, "kinds": ["type", "color"], "words": "condensed bold sans"}]}]},
+        {"brandFonts": ["Inter"], "savedRefCount": 1, "savedRefIds": ["r1"]},
+    ]);
+    let script = r#"
+import fs from "node:fs";
+import { FontRegistry } from "./engine/fonts.js";
+import { createDocument, createLayer, createScene, parseDocument } from "./engine/model.js";
+import { createCheckView, runDataQuality } from "./engine/quality/index.js";
+const input = JSON.parse(fs.readFileSync(0, "utf8"));
+const { layers, ...sceneFields } = input.document.scenes[0];
+const scene = createScene({ ...sceneFields, layers: layers.map(({ type, ...fields }) => createLayer(type, fields)) });
+const doc = parseDocument(JSON.stringify(createDocument({ name: input.document.name, scenes: [scene] })));
+const fonts = new FontRegistry();
+const bytes = fs.readFileSync("./assets/fonts/Inter-400.ttf");
+for (const family of ["Inter", "Syne", "Playfair Display"]) fonts.register(bytes, { family, weight: 400, style: "normal" });
+const view = createCheckView(doc, doc.scenes[0].id, { fonts });
+const out = input.contexts.map((context) => runDataQuality(view, { codes: ["default_font"], context }).findings
+  .filter((f) => f.rule === "default_font")
+  .map((f) => ({ itemIds: f.itemIds, measured: f.measured, message: f.message, fix: f.fix })));
+console.log(JSON.stringify({ document: doc, out }));
+"#;
+    let js =
+        eval_node_json_with_stdin(script, &json!({"document": document, "contexts": contexts}))
+            .expect("node runs default_font");
+    let doc: Document = parse_document_value(js["document"].clone()).expect("parse document");
+    let mut fonts = FontRegistry::new();
+    let inter = js_reference_root().join("assets/fonts/Inter-400.ttf");
+    for family in ["Inter", "Syne", "Playfair Display"] {
+        let metadata = FontRegistrationMetadata {
+            family: Some(family.to_string()),
+            weight: Some(400.0),
+            style: Some(FontStyle::Normal),
+            ..Default::default()
+        };
+        fonts.register_file(&inter, metadata).expect("load Inter");
+    }
+    let view_opts = CheckViewOptions {
+        fonts: Some(&fonts),
+        fps: None,
+        reuse: true,
+    };
+    let view = create_check_view(&doc, &doc.scenes[0].id, &view_opts).unwrap();
+    let mut native: Vec<Value> = Vec::new();
+    for context in contexts.as_array().unwrap() {
+        let mut ctx = CheckContext::new();
+        ctx.saved_ref_count = context["savedRefCount"].as_u64().unwrap_or(0) as usize;
+        ctx.saved_ref_ids =
+            serde_json::from_value(context["savedRefIds"].clone()).unwrap_or_default();
+        ctx.brand_fonts = serde_json::from_value(context["brandFonts"].clone()).unwrap_or_default();
+        ctx.asks = serde_json::from_value(context["asks"].clone()).unwrap_or_default();
+        ctx.seen_refs = serde_json::from_value(context["seenRefs"].clone()).unwrap_or_default();
+        ctx.style = serde_json::from_value(context["style"].clone()).ok();
+        let report = run_data_quality(&view, Some(vec!["default_font".to_string()]), &ctx, &[]);
+        let found: Vec<Value> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule == "default_font")
+            .map(|f| {
+                json!({"itemIds": f.item_ids, "measured": f.measured, "message": f.message, "fix": f.fix})
+            })
+            .collect();
+        native.push(json!(found));
+    }
+    assert_json_approx_eq(&json!(native), &js["out"], 0.0, "default_font").unwrap();
+    // The cases reach both messages and both quiet ways out.
+    let messages: Vec<usize> = native.iter().map(|f| f.as_array().unwrap().len()).collect();
+    assert_eq!(messages, [1, 2, 2, 1, 1, 1, 1, 1]);
+    assert!(
+        js["out"][1][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("from kino's own fonts")
+    );
+    assert!(js["out"][6][0]["fix"]["call"].is_object());
+}
+
 #[test]
 fn quality_golden_scenes_findings_signatures_and_techniques_parity() {
     let scene_names = vec![

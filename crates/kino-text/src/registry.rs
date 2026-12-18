@@ -236,6 +236,24 @@ impl Default for FontRegistry {
     }
 }
 
+/// A copy shares the parsed faces (`Arc`) and the `(path, size, mtime)` cache entries: no font
+/// is read or parsed again, so a kept registry can be handed out per call.
+impl Clone for FontRegistry {
+    fn clone(&self) -> Self {
+        let mut file_cache = LruCache::new(self.file_cache.cap());
+        for (key, face) in self.file_cache.iter().rev() {
+            file_cache.put(key.clone(), Arc::clone(face));
+        }
+        Self {
+            faces: self.faces.clone(),
+            file_cache,
+            version: self.version,
+            file_cache_hits: self.file_cache_hits,
+            file_loads: self.file_loads,
+        }
+    }
+}
+
 impl FontRegistry {
     /// Creates an empty font registry with a bounded 256-entry `(path, size, mtime)` cache.
     pub fn new() -> Self {
@@ -246,6 +264,23 @@ impl FontRegistry {
             file_cache_hits: 0,
             file_loads: 0,
         }
+    }
+
+    /// Creates a registry that already holds the fonts shipped with kino.
+    pub fn with_bundled() -> Self {
+        let mut registry = Self::new();
+        registry.faces = crate::bundled::bundled_faces().to_vec();
+        registry.version = registry.faces.len() as u64;
+        registry
+    }
+
+    /// A registry holding only the bundled faces that keeps this one's `(path, size, mtime)`
+    /// cache, so a file registered again is not read or parsed again.
+    pub fn bundled_keeping_cache(&self) -> Self {
+        let mut registry = self.clone();
+        registry.faces = crate::bundled::bundled_faces().to_vec();
+        registry.version = self.version + 1;
+        registry
     }
 
     /// Monotonically increasing version bumped whenever registered faces change.
@@ -268,7 +303,24 @@ impl FontRegistry {
         self.faces.iter().map(|f| f.entry.clone()).collect()
     }
 
-    /// Registers a font face from raw `.ttf`/`.otf` bytes.
+    /// The registered faces with their bytes, in registration order (font-like.mjs reads
+    /// `fonts.faces` to draw and measure each one).
+    pub fn faces(&self) -> &[Arc<RegisteredFace>] {
+        &self.faces
+    }
+
+    /// Removes the face with this id. Answers whether one was removed.
+    pub fn unregister(&mut self, id: &str) -> bool {
+        let before = self.faces.len();
+        self.faces.retain(|f| f.entry.id != id);
+        let removed = self.faces.len() != before;
+        if removed {
+            self.version += 1;
+        }
+        removed
+    }
+
+    /// Registers a font face from raw `.ttf`, `.otf`, `.woff` or `.woff2` bytes.
     pub fn register_bytes(
         &mut self,
         bytes: Vec<u8>,
@@ -578,10 +630,21 @@ fn matches_family(entry: &FontEntry, family: &str) -> bool {
         .any(|alias| family_key(alias) == target)
 }
 
-fn build_registered_face(
+/// Web fonts (WOFF and WOFF2) are unpacked to plain OpenType; other files pass through.
+fn unpack_web_font(bytes: Vec<u8>) -> Result<Vec<u8>, TextError> {
+    let unpacked = match bytes.get(..4) {
+        Some(b"wOF2") => wuff::decompress_woff2(&bytes),
+        Some(b"wOFF") => wuff::decompress_woff1(&bytes),
+        _ => return Ok(bytes),
+    };
+    unpacked.map_err(|e| TextError::Font(format!("unreadable web font: {e:?}")))
+}
+
+pub(crate) fn build_registered_face(
     bytes: Vec<u8>,
     metadata: FontRegistrationMetadata,
 ) -> Result<RegisteredFace, TextError> {
+    let bytes = unpack_web_font(bytes)?;
     let font =
         FontRef::new(&bytes).map_err(|e| TextError::Font(format!("unsupported font file: {e}")))?;
 

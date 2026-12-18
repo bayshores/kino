@@ -22,7 +22,9 @@ use crate::pixels::{
     check_render_artifact, check_script_layer_empty, check_script_layer_error,
     check_small_on_empty, check_source_jump, check_text_on_busy,
 };
-use crate::rules::{audio, direction, footage, layout, motion, style, tells, typography};
+use crate::rules::{
+    audio, direction, footage, layout, motion, style, tells, typography, voice_bed,
+};
 use crate::types::{
     AutoFixSuggestion, CheckContext, CheckOptions, CheckReport, Finding, QualityError, Severity,
     SeverityCounts,
@@ -714,8 +716,8 @@ pub static RULES: &[RuleSpec] = &[
     data_rule(
         "voice_under_bed",
         Severity::Warn,
-        audio::check_voice_under_bed,
-        "each spoken line sits >= 6 LU above beds under it",
+        voice_bed::check_voice_under_bed,
+        "each spoken line 6 LU or more over the beds under it, every 2 words in a row 3 LU",
         false,
         false,
     ),
@@ -1546,6 +1548,9 @@ fn run_spec(
         RuleEvaluator::Data(f) => f(view, ctx),
         RuleEvaluator::Pixel(f) => {
             if let Some(provider) = cached_frames {
+                if spec.code == "reference_range" {
+                    local_notes.extend(crate::pixels::reference_range_notes(view, ctx));
+                }
                 f(view, ctx, provider)
             } else {
                 Vec::new()
@@ -1739,6 +1744,12 @@ pub fn run_quality(
         })
         .collect();
 
+    let used = crate::techniques::techniques_used(view);
+    let made = ctx.measure_made.then(|| {
+        crate::made_share::made_share(view, ctx, |tag| {
+            used.get(tag).is_some_and(|list| !list.is_empty())
+        })
+    });
     CheckReport {
         scene_id: view.scene_id.clone(),
         scene_name: view.scene_name.clone(),
@@ -1751,7 +1762,9 @@ pub fn run_quality(
         taste_notes: taste,
         final_render_blocked: blocked,
         stale_waivers: stale,
+        techniques: crate::techniques::technique_counts(&used),
         ms: started.elapsed().as_millis() as u64,
+        made,
     }
 }
 
@@ -1783,7 +1796,10 @@ pub fn check_scene(
         reuse: options.reuse_still,
         fonts: ctx.fonts,
     };
-    let view = create_check_view(document, &scene.id, &view_opts)?;
+    let mut view = create_check_view(document, &scene.id, &view_opts)?;
+    if let Some(pictures) = ctx.script_pictures {
+        crate::script_motion::apply_script_motion(&mut view, pictures);
+    }
     let doc_waivers = document.check_waivers.as_deref().unwrap_or(&[]);
     Ok(run_quality(&view, options, ctx, doc_waivers))
 }

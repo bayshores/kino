@@ -21,8 +21,9 @@ pub const OUTPUT_CHANNELS: usize = 2;
 pub const DEFAULT_CACHE_BYTES: usize = 128 * 1024 * 1024;
 /// Standard true-peak brickwall ceiling in dBTP (`-1.0 dBTP`).
 pub const TRUE_PEAK_TARGET_DBTP: f64 = -1.0;
-/// Default pre-encode master limiter ceiling in dBFS (`-1.5 dBFS`).
-pub const LIMITER_CEILING_DB: f64 = -1.5;
+/// The master limiter's ceiling a render limits at: the true-peak ceiling (`-1.0`), which
+/// [`dsp::MixerConfig`]'s default uses.
+pub const LIMITER_CEILING_DB: f64 = TRUE_PEAK_TARGET_DBTP;
 /// Platform loudness target for web / social video (`-14.0 LUFS`).
 pub const LOUDNESS_WEB: f64 = -14.0;
 /// Platform loudness target for podcast / speech (`-16.0 LUFS`).
@@ -53,7 +54,8 @@ pub use analyze::{
 };
 pub use decode::{
     AudioProbeInfo, ClipCacheKey, ClipCacheStats, DecodedClipCache, StereoAudio, decode_bytes,
-    decode_file, decode_source, probe_audio_file, probe_audio_source, resample_planar_stereo,
+    decode_file, decode_media_sound, decode_source, probe_audio_file, probe_audio_source,
+    resample_planar_stereo,
 };
 pub use dsp::{
     AudioMixer, BiquadCoeffs, BiquadMode, BusCompressor, BusCompressorConfig, LevelLine,

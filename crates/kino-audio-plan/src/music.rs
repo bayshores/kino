@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::PI;
 
 use kino_anim::{
-    animates_speed, animates_volume, constant_speed, enabled_animations, is_remapped,
-    media_playback_range, volume_at,
+    animates_speed, animates_volume, constant_speed, enabled_animations, is_remapped, is_reversed,
+    media_playback_range, media_scene_time, media_sound_time, volume_at,
 };
 use kino_schema::{
     Animation, Cue, CueKind, Document, EasingSpec, Layer, LayerType, Rhythm, Scene,
@@ -3904,6 +3904,210 @@ pub fn hits_text(hits: &[HitAround]) -> String {
     )
 }
 
+/// What a picture plays over a later end (`endOnHitOps`' holds): held, it stops at its file's
+/// next shot change at scene second `from`; else it plays on in its file `file_from..file_to`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RingHold {
+    pub layer: String,
+    pub held: bool,
+    pub from: f64,
+    pub file_from: f64,
+    pub file_to: f64,
+}
+
+/// The one edit that ends the video on a hit (`endOnHitOps`): the new end, each op as JSON text
+/// in the original's key order, and what the pictures play over a later end.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EndOnHit {
+    pub end: f64,
+    pub ops: Vec<String>,
+    pub holds: Vec<RingHold>,
+}
+
+impl EndOnHit {
+    /// The ops as one JSON array (`JSON.stringify(call.ops)`).
+    pub fn ops_text(&self) -> String {
+        format!("[{}]", self.ops.join(","))
+    }
+}
+
+fn json_text(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_default()
+}
+
+fn display_name(layer: &Layer) -> &str {
+    if layer.name.is_empty() {
+        &layer.id
+    } else {
+        &layer.name
+    }
+}
+
+/// The ending on `hit` (`songEvents.js endOnHitOps`): the song's hit rings to the end (fit_music's
+/// ring), the end clamped to RING_MIN to RING_MAX after the hit; the pictures that end with the
+/// video play on to a later end, a video only up to its file's next shot change (`seams`: each
+/// video's saved shot starts, file seconds); the song's Volume moves past the hit go.
+pub fn end_on_hit_ops(
+    scene: &Scene,
+    song: &Layer,
+    hit: &HitAround,
+    volume: f64,
+    seams: &HashMap<String, Vec<f64>>,
+) -> EndOnHit {
+    if ringing_hit(song, std::slice::from_ref(hit), scene.duration).is_some() {
+        return EndOnHit {
+            end: scene.duration,
+            ops: Vec::new(),
+            holds: Vec::new(),
+        };
+    }
+    let end = round2((hit.at + RING_MAX).min((hit.at + RING_MIN).max(scene.duration)));
+    let layer = json_text(display_name(song));
+    let mut ops = Vec::new();
+    let mut holds = Vec::new();
+    if (end - scene.duration).abs() > 0.005 {
+        ops.push(format!(
+            r#"{{"op":"update_scene","sceneId":{},"properties":{{"duration":{end}}}}}"#,
+            json_text(&scene.id)
+        ));
+    }
+    if song.media_duration > 0.0 && song.media_start + song.media_duration < end - 0.005 {
+        ops.push(format!(
+            r#"{{"op":"update_layer","layer":{layer},"properties":{{"mediaDuration":{}}}}}"#,
+            round3(end - song.media_start)
+        ));
+    }
+    if end > scene.duration + 0.005 {
+        let at = |time: f64| (time - scene.duration).abs() <= 0.02;
+        for picture in &scene.layers {
+            if picture.id == song.id
+                || !matches!(picture.layer_type, LayerType::Video | LayerType::Image)
+            {
+                continue;
+            }
+            if picture.media_duration > 0.0 && at(picture.media_start + picture.media_duration) {
+                let speed = picture.media_speed.filter(|s| *s > 0.0).unwrap_or(1.0);
+                let file_at = picture.media_offset + picture.media_duration * speed;
+                let seam = if picture.layer_type == LayerType::Video {
+                    seams
+                        .get(&picture.id)
+                        .into_iter()
+                        .flatten()
+                        .copied()
+                        .filter(|time| *time > file_at + 0.001)
+                        .fold(f64::INFINITY, f64::min)
+                } else {
+                    f64::INFINITY
+                };
+                let room = if seam.is_finite() {
+                    ((seam - file_at) / speed - 0.034).max(0.0)
+                } else {
+                    f64::INFINITY
+                };
+                let plays = (end - picture.media_start).min(picture.media_duration + room);
+                let held = plays < end - picture.media_start - 0.005;
+                let freeze = if held
+                    && matches!(
+                        picture.media_freeze,
+                        kino_schema::MediaFreeze::None | kino_schema::MediaFreeze::First
+                    ) {
+                    r#","mediaFreeze":"both""#
+                } else {
+                    ""
+                };
+                if picture.layer_type == LayerType::Video {
+                    holds.push(RingHold {
+                        layer: display_name(picture).to_string(),
+                        held,
+                        from: round2(picture.media_start + plays),
+                        file_from: round2(file_at),
+                        file_to: round2(file_at + (plays - picture.media_duration) * speed),
+                    });
+                }
+                ops.push(format!(
+                    r#"{{"op":"update_layer","layer":{},"properties":{{"mediaDuration":{}{freeze}}}}}"#,
+                    json_text(&picture.id),
+                    round3(plays)
+                ));
+            }
+            for animation in &picture.animations {
+                if matches!(animation, Animation::Hide(_)) && at(animation.start()) {
+                    ops.push(format!(
+                        r#"{{"op":"update_animation","animation":{},"properties":{{"start":{end}}}}}"#,
+                        json_text(animation.id())
+                    ));
+                }
+            }
+        }
+    }
+    // Song Volume moves past the hit go, and so does a fade to silence at the old end when the
+    // end moves later (it would leave the song out before the hit).
+    let mut kept = song.clone();
+    kept.animations.clear();
+    for animation in &song.animations {
+        let (moves, fades_out) = match animation {
+            Animation::In(timed) | Animation::Out(timed) | Animation::Custom(timed) => {
+                let stops = timed.start + timed.duration;
+                let to = timed.to.get("volume").and_then(Value::as_f64);
+                (
+                    timed.from.contains_key("volume") || timed.to.contains_key("volume"),
+                    to.is_some_and(|v| v <= 0.02) && stops >= scene.duration - 0.02,
+                )
+            }
+            _ => (false, false),
+        };
+        let stops = animation.start() + anim_duration(animation);
+        if moves && (stops > hit.at + 0.005 || fades_out) {
+            ops.push(format!(
+                r#"{{"op":"delete_animation","layer":{layer},"animation":{}}}"#,
+                json_text(animation.id())
+            ));
+        } else {
+            kept.animations.push(animation.clone());
+        }
+    }
+    // The ring starts from the level the song plays at the hit once those are gone.
+    let from = if kept.animations.is_empty() {
+        volume
+    } else {
+        round3(volume_at(&kept, hit.at + RING_HOLD))
+    };
+    ops.push(format!(
+        r#"{{"op":"add_animation","layer":{layer},"animation":{{"kind":"out","name":"Ring","start":{},"duration":{},"easing":"{RING_EASE}","from":{{"volume":{from}}},"to":{{"volume":0}}}}}}"#,
+        round3(hit.at + RING_HOLD),
+        round3(end - hit.at - RING_HOLD)
+    ));
+    ops.push(format!(
+        r#"{{"op":"set_cues","cues":[{{"name":"song-ring-1","time":{}}}]}}"#,
+        round3(hit.at)
+    ));
+    EndOnHit { end, ops, holds }
+}
+
+/// What the pictures play over a later end (`holdsText`), or "".
+pub fn holds_text(holds: &[RingHold]) -> String {
+    if holds.is_empty() {
+        return String::new();
+    }
+    let each: Vec<String> = holds
+        .iter()
+        .map(|hold| {
+            if hold.held {
+                format!(
+                    "{} plays to its file's next shot change (its saved shots) at {} s, then holds that frame",
+                    hold.layer, hold.from
+                )
+            } else {
+                format!(
+                    "{} plays on in its file {}-{} s, no shot change saved there",
+                    hold.layer, hold.file_from, hold.file_to
+                )
+            }
+        })
+        .collect();
+    format!(" ({})", each.join("; "))
+}
+
 fn layer_edges(layer: &Layer) -> (Vec<f64>, Vec<f64>) {
     let mut starts = Vec::new();
     let mut ends = Vec::new();
@@ -4225,7 +4429,7 @@ pub fn snap_text(res: &SnapCutsResult) -> String {
     } else {
         res.moved
             .iter()
-            .map(|e| format!("{}->{} ({})", round2(e.from), round2(e.to), e.event))
+            .map(|e| format!("{}→{} ({})", round2(e.from), round2(e.to), e.event))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -4246,6 +4450,276 @@ pub fn snap_text(res: &SnapCutsResult) -> String {
         res.reach,
         res.reach_from
     )
+}
+
+// ---------------------------------------------------------------- songPlay.js
+
+/// One stretch of a song file the scene plays (`songPlay.js songPlays`): scene seconds
+/// `start..end` and file seconds `from..to`.
+#[derive(Debug, Clone)]
+pub struct SongPlay<'a> {
+    pub layer: &'a Layer,
+    pub start: f64,
+    pub end: f64,
+    pub from: f64,
+    pub to: f64,
+    /// The file second its fade in reaches full volume (`from` for a piece at the scene's start).
+    pub full: f64,
+    offset: f64,
+    speed: bool,
+}
+
+impl SongPlay<'_> {
+    /// The scene second of file second `time` inside `from..to`.
+    pub fn at(&self, time: f64) -> Option<f64> {
+        if self.speed {
+            media_scene_time(self.layer, time)
+        } else {
+            Some(self.start + (time - self.offset))
+        }
+    }
+}
+
+/// The stretches of file `src` the scene plays, in scene order: one per enabled audible audio
+/// or video layer with that src (sound effects, a song move's own slices and a piece played
+/// backwards are left out).
+pub fn song_plays<'a>(scene: &'a Scene, src: &str) -> Vec<SongPlay<'a>> {
+    if src.is_empty() {
+        return Vec::new();
+    }
+    let mut plays = Vec::new();
+    for layer in &scene.layers {
+        if !matches!(layer.layer_type, LayerType::Audio | LayerType::Video)
+            || layer.src != src
+            || !layer_enabled(layer)
+            || layer.id.starts_with("sfx-")
+            || is_move_layer(layer)
+            || layer.volume.is_nan()
+            || layer.volume <= 0.0
+            || is_reversed(layer)
+        {
+            continue;
+        }
+        let Some(range) = media_playback_range(layer, scene.duration) else {
+            continue;
+        };
+        let speed = range.remapped || animates_speed(layer);
+        let (a, b) = if speed {
+            (
+                media_sound_time(layer, range.start),
+                media_sound_time(layer, range.end),
+            )
+        } else {
+            (range.offset, range.offset + range.duration)
+        };
+        let (from, to) = (a.min(b), a.max(b));
+        if from.is_nan() || to.is_nan() || to <= from {
+            continue;
+        }
+        let fade_in = if range.start > 1e-3 {
+            fade_length(layer, range, 1)
+        } else {
+            0.0
+        };
+        let full = if fade_in > 0.0 {
+            to.min(from + fade_in * ((to - from) / (range.end - range.start)))
+        } else {
+            from
+        };
+        plays.push(SongPlay {
+            layer,
+            start: range.start,
+            end: range.end,
+            from,
+            to,
+            full,
+            offset: range.offset,
+            speed,
+        });
+    }
+    plays.sort_by(|x, y| x.start.total_cmp(&y.start).then(x.end.total_cmp(&y.end)));
+    plays
+}
+
+/// The scene seconds (earliest first) at which file second `time` is heard, once per piece that
+/// plays it, at the file's own second (`songPlay.js heardAt` with `fade: false`, for a beat or
+/// bar grid).
+pub fn heard_at_file(plays: &[SongPlay], time: f64) -> Vec<f64> {
+    let mut found: Vec<f64> = plays
+        .iter()
+        .filter(|play| time >= play.from - EPS && time < play.to - EPS)
+        .filter_map(|play| {
+            let at = play.at(time)?;
+            (at.is_finite() && at >= play.start - EPS && at <= play.end + EPS).then(|| round3(at))
+        })
+        .collect();
+    found.sort_by(f64::total_cmp);
+    found
+}
+
+/// The scene seconds (earliest first) at which file second `time` is heard at full volume: a
+/// change in a piece's fade in is heard where the fade ends (`songPlay.js heardAt`).
+pub fn heard_at(plays: &[SongPlay], time: f64) -> Vec<f64> {
+    let mut found: Vec<f64> = plays
+        .iter()
+        .filter(|play| time >= play.from - EPS && time < play.to - EPS)
+        .filter_map(|play| {
+            let at = play.at(time.max(play.full))?;
+            (at.is_finite() && at >= play.start - EPS && at <= play.end + EPS).then(|| round3(at))
+        })
+        .collect();
+    found.sort_by(f64::total_cmp);
+    found
+}
+
+/// The loudest change of a song as the scene plays it, `(scene time, kind)`, or `None`
+/// (`songPlay.js loudestPlayed`): the section start with the most weight that is heard (not the
+/// intro or outro, nor one the song starts in), through every piece of the file.
+pub fn loudest_played(scene: &Scene, src: &str, sections: &[SongSection]) -> Option<(f64, String)> {
+    let plays = song_plays(scene, src);
+    let first = plays.first()?;
+    let least = plays
+        .iter()
+        .map(|play| play.from)
+        .fold(f64::INFINITY, f64::min);
+    let mut heard: Vec<(f64, f64, &str)> = Vec::new();
+    for part in sections {
+        let Some(weight) = part.weight.filter(|w| w.is_finite()) else {
+            continue;
+        };
+        if part.kind == "intro" || part.kind == "outro" || !part.at.is_finite() {
+            continue;
+        }
+        for at in heard_at(&plays, part.at) {
+            if at > first.start + 1e-3 && part.at > least + EPS {
+                heard.push((at, weight, part.kind.as_str()));
+            }
+        }
+    }
+    // Earliest first, then the most weight; a tie keeps the earliest.
+    heard.sort_by(|x, y| x.0.total_cmp(&y.0));
+    heard
+        .into_iter()
+        .fold(None::<(f64, f64, &str)>, |best, part| match best {
+            Some(best) if part.1 <= best.1 => Some(best),
+            _ => Some(part),
+        })
+        .map(|(at, _, kind)| (round3(at), kind.to_string()))
+}
+
+/// The scene's song events in scene seconds (`service-soundtrack.mjs songGridFor`): onsets with
+/// their weights and beats from the song file's saved `.beats` (`beats`), bar and phrase lines
+/// (a phrase every 4 bars from the first drop) from its saved song shape (`shape`), each read
+/// through every piece of a song cut into pieces. `first` is the scene's song layer. `None` with
+/// neither reading (or a song played at another speed, which has no steady grid).
+pub fn song_event_grid(
+    scene: &Scene,
+    first: &Layer,
+    beats: Option<&Value>,
+    shape: Option<&Value>,
+) -> Option<SongEventGrid> {
+    let plays = song_plays(scene, &first.src);
+    let layer = plays
+        .iter()
+        .fold(None::<&SongPlay>, |last, play| match last {
+            Some(last) if play.end <= last.end => Some(last),
+            _ => Some(play),
+        })
+        .map_or(first, |play| play.layer);
+    let range = media_playback_range(layer, scene.duration)?;
+    if range.remapped {
+        return None;
+    }
+    let straight = |time: f64| round3(range.start + time - range.offset);
+    // The last piece's file plays on past the scene's end, so a time after the end counts.
+    let through = |time: f64| -> Vec<f64> {
+        if plays.is_empty() {
+            return vec![straight(time)];
+        }
+        let heard = heard_at_file(&plays, time);
+        if !heard.is_empty() || time < range.offset + range.duration {
+            heard
+        } else {
+            vec![straight(time)]
+        }
+    };
+    let numbers = |value: &Value| -> Vec<f64> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_f64)
+            .filter(|n| n.is_finite())
+            .collect()
+    };
+    let mut grid: Option<SongEventGrid> = None;
+    if let Some(beats) = beats.filter(|b| b.is_object()) {
+        let mut onsets: Vec<SongEventOnset> = beats["onsets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|onset| {
+                let time = onset["time"].as_f64().filter(|t| t.is_finite())?;
+                let weight = onset["weight"]
+                    .as_f64()
+                    .filter(|w| w.is_finite())
+                    .unwrap_or(0.0);
+                Some((time, weight))
+            })
+            .flat_map(|(time, weight)| {
+                through(time)
+                    .into_iter()
+                    .map(move |at| SongEventOnset { at, weight })
+            })
+            .filter(|onset| onset.at.is_finite())
+            .collect();
+        onsets.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let mut times: Vec<f64> = numbers(&beats["beats"])
+            .into_iter()
+            .flat_map(&through)
+            .collect();
+        times.sort_by(f64::total_cmp);
+        grid = Some(SongEventGrid {
+            onsets,
+            beats: times,
+            bars: Vec::new(),
+        });
+    }
+    let lines = shape
+        .map(|s| numbers(&s["bars"]["lines"]))
+        .unwrap_or_default();
+    if lines.len() >= 2 {
+        let drop_bar = shape
+            .and_then(|s| s["sections"].as_array())
+            .into_iter()
+            .flatten()
+            .find_map(|part| {
+                (part["kind"] == "drop")
+                    .then(|| part["bar"].as_i64())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        let mut bars: Vec<BarLineMark> = lines
+            .iter()
+            .enumerate()
+            .flat_map(|(index, &time)| {
+                let kind = if (index as i64 - drop_bar) % 4 == 0 {
+                    "phrase"
+                } else {
+                    "bar"
+                };
+                through(time).into_iter().map(move |at| BarLineMark {
+                    at,
+                    kind: kind.to_string(),
+                })
+            })
+            .collect();
+        bars.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let mut whole = grid.unwrap_or_default();
+        whole.bars = bars;
+        grid = Some(whole);
+    }
+    grid
 }
 
 // ---------------------------------------------------------------- songMoves.js

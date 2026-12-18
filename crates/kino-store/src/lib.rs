@@ -57,8 +57,8 @@ pub use media::{
 };
 pub use perf::{PerfCounters, PerfSnapshot, global_perf_counters};
 pub use pieces::{
-    ExportPieceResult, ImportPieceResult, PieceFileLimits, PieceStore, SavePieceInput, StoredPiece,
-    piece_line,
+    ExportPieceResult, ImportPieceResult, PieceFileLimits, PieceMediaCheck, PieceStore,
+    SavePieceInput, StoredPiece, piece_line,
 };
 pub use pruner::{
     CHECK_PROXY_LIMIT_BYTES, CachePruner, DraftRenderPruneOptions, FLOW_CACHE_LIMIT_BYTES,

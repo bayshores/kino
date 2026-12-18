@@ -1,0 +1,26 @@
+[
+  ["impact-silhouette", {"layer": "clip"}, {"at": 2, "facts": {"colors": {"clip": {"h": 210, "s": 0.5, "l": 0.4}}}}],
+  ["impact-silhouette", {"layer": "shot-a", "ink": "#FFEE00"}, {"at": 1}],
+  ["impact-silhouette", {"layer": "cut", "ticks": 24, "lines": 10}, {"at": 2.5, "facts": {"subjects": {"clip": [{"t": 3.1, "faces": [[0.4, 0.25, 0.1, 0.1]]}, {"t": 3.0, "people": [{"headBox": [0.42, 0.22, 0.08, 0.1]}]}]}}, "add": [
+    {"type": "video", "id": "cut", "name": "cut", "src": "/api/media/clip", "cutoutOf": "clip", "x": 0, "y": 0, "width": 1920, "height": 1080, "mediaStart": 1.5, "mediaOffset": 2.0, "mediaDuration": 2.5,
+     "subjectShapes": [[2.5, 0.3, 0.05], [3.0, 0.8, 0.1], [3.3, 0.25, 0.05]], "subjectPath": [[2.4, 0.3, 0.2, 0.6, 0.9], [2.6, 0.4, 0.25, 0.7, 0.95]]}]}],
+  ["impact-silhouette", {"layer": "cut", "rays": 6, "rayLength": 0.3}, {"at": 3.0, "add": [
+    {"type": "video", "id": "cut", "name": "cut", "src": "/api/media/clip", "cutoutOf": "clip", "x": 0, "y": 0, "width": 1920, "height": 1080, "mediaStart": 1.5, "mediaOffset": 2.0, "mediaDuration": 2.5,
+     "subjectShapes": [[2.5, 0.3, 0.05], [3.0, 0.8, 0.1], [3.3, 0.25, 0.05]], "subjectBox": [0.3, 0.2, 0.6, 0.9]}]}],
+  ["impact-silhouette", {"layer": "cut", "frames": 4, "tone": "two-tone", "ink": "#FF0000", "plate": "#101010", "seed": 7, "rays": 0, "lines": 3}, {"at": 3.95, "add": [
+    {"type": "video", "id": "cut", "name": "cut", "src": "/api/media/clip", "cutoutOf": "clip", "x": 0, "y": 0, "width": 1920, "height": 1080, "mediaStart": 1.5, "mediaOffset": 2.0, "mediaDuration": 2.5,
+     "subjectShapes": [[3.9, 0.3, 0.3]], "subjectPath": [[3.9, 0.3, 0.2, 0.6, 0.9]]}]}],
+  ["impact-silhouette", {"layer": "foot", "subject": "foot-cut", "frames": 1}, {"at": 1, "add": [
+    {"type": "video", "id": "foot", "name": "foot", "src": "/api/media/foot", "x": 0, "y": 0, "width": 1920, "height": 1080, "mediaOffset": 1.5,
+     "subjectBoxes": {"src": "/api/media/foot", "boxes": [{"at": 2.6, "part": "Face", "box": [80, 5, 10, 10]}]}},
+    {"type": "video", "id": "foot-cut", "name": "foot-cut", "src": "/api/media/foot", "cutoutOf": "foot", "x": 0, "y": 0, "width": 1920, "height": 1080, "mediaOffset": 1.5,
+     "subjectShapes": [[1.0, 0.3, 0.05], [2.0, 0.3, 0.05]], "subjectPath": [[1.0, 0.3, 0.2, 0.6, 0.9], [2.0, 0.3, 0.2, 0.6, 0.9]]}]}],
+  ["impact-silhouette", {"layer": "shot-a", "subject": "pic-cut", "ink": "auto", "plate": "auto"}, {"at": 0.5, "facts": {"colors": {"shot-a": {"h": 30, "s": 0.5, "l": 0.4}}}, "add": [
+    {"type": "image", "id": "pic-cut", "name": "pic-cut", "src": "/api/media/shot-a", "cutoutOf": "shot-a", "cutoutFor": "impact-silhouette", "x": 0, "y": 0, "width": 1920, "height": 1080,
+     "subjectShapes": [[0, 0.7, 0.5]], "subjectBox": [0.2, 0.1, 0.8, 0.95]}]}],
+  ["impact-silhouette", {"layer": "shot-a", "subject": "plain-cut"}, {"at": 0.5, "add": [
+    {"type": "image", "id": "plain-cut", "name": "plain-cut", "src": "/api/media/shot-a", "cutoutOf": "shot-a", "x": 0, "y": 0, "width": 1920, "height": 1080, "subjectBox": [0.2, 0.1, 0.8, 0.95]}]}],
+  ["impact-silhouette", {"layer": "shot-a", "subject": "bare-cut", "rays": 3}, {"at": 0.5, "add": [
+    {"type": "image", "id": "bare-cut", "name": "bare-cut", "src": "/api/media/shot-a", "x": 100, "y": 50, "width": 1600, "height": 900}]}],
+  ["impact-silhouette", {"layer": "clip", "subject": "shot-b"}, {"at": 2, "refuses": true}]
+]

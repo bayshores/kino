@@ -6,23 +6,26 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use gpui::{
-    App, Div, ElementId, FontWeight, ObjectFit, SharedString, Stateful, Window, canvas, div, img,
-    linear_color_stop, linear_gradient, prelude::*, px,
+    App, Div, ElementId, FontWeight, ObjectFit, Role, SharedString, Stateful, Toggled, Window,
+    canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
+use kino_agent::connections::{AgentLink, CommandLink};
+use kino_agent::setup::SingleClient;
 use kino_schema::CURATED_STAGE_PACKS;
 
 use crate::components::{
-    ChipTone, OpticalMaterial, badge_chip, compact_button, liquid_glass_stage_pod, machined_well,
-    optical_drop_shadows, optical_glass_slider_interactive, optical_glass_switch,
-    optical_surface_backdrop, segment_item, segmented_control, setting_row,
+    ChipTone, OpticalMaterial, badge_chip, compact_button, control_wash, liquid_glass_stage_pod,
+    machined_well, optical_drop_shadows, optical_glass_slider_interactive, optical_glass_switch,
+    segment_item, segmented_control, setting_row,
 };
-use crate::motion::{AnimatedChannelMap, MotionSpec, lerp, mix};
+use crate::motion::{AnimatedChannelMap, MotionSpec, lerp};
 use crate::new_video::load_stage_theme_assets_by_id;
 use crate::state::{
-    AppScreen, AppState, GoStudioLibrary, STAGE_THEMES, SettingsSection, StageBackgroundMode,
-    StageMotionMode, ToggleShortcuts, ToggleTheme,
+    AppScreen, AppState, STAGE_THEMES, SettingsSection, StageBackgroundMode, StageMotionMode,
+    ToggleShortcuts, ToggleTheme,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemePreference, hex, hexa};
+use crate::tool_browser::check_mark;
 
 thread_local! {
     static SETTINGS_SWITCH_ANIMS: RefCell<AnimatedChannelMap> =
@@ -36,8 +39,8 @@ pub enum SettingsEvent {
     SetThemePreference(ThemePreference),
     SetStageMode(StageBackgroundMode),
     SetStageMotion(StageMotionMode),
-    SelectStageTheme(String),
-    PinStageTheme(String),
+    /// Use this background on Home from now on.
+    PickBackground(String),
     ToggleEasterEggs,
     SetScrimPct(u8),
     ToggleReduceMotion,
@@ -52,18 +55,36 @@ pub enum SettingsEvent {
     ToggleChannels,
     ToggleWebMediaSearch,
     CopyMcpConfig,
+    /// Copy the block that adds kino to Claude Desktop's config; nothing is written there.
+    CopyClaudeDesktopConfig,
+    /// Save the Claude Desktop extension (`kino.mcpb`) to Downloads and show it in Finder.
+    SaveClaudeDesktopBundle,
+    /// Hand Cursor or VS Code (`app`) its link that adds kino's MCP server.
+    OpenMcpInstallLink {
+        app: &'static str,
+        link: String,
+    },
     OpenTerminalSignIn(String),
     OpenExternalInstall(String),
     RecheckReadiness,
+    /// Connect an agent to this kino, or bring it up to date.
+    ConnectAgent(SingleClient),
+    InstallCommand,
     SetMaxHelperAgents(u8),
     // Stops
     ToggleStopStoryboard,
     ToggleStopRoughCut,
     ToggleStopColor,
     ToggleStopSound,
-    StepSkipUnder { stop: String, delta: i32 },
+    StepSkipUnder {
+        stop: String,
+        delta: i32,
+    },
     // Approvals
-    SetApprovalPolicy { key: String, policy: String },
+    SetApprovalPolicy {
+        key: String,
+        policy: String,
+    },
     StepFinalRenderFrames(i32),
     StepImportMegabytes(i32),
     // Export
@@ -89,9 +110,11 @@ pub enum SettingsEvent {
     CopyStoragePath,
     ClearCache(String),
     TogglePreviewCache,
-    StepCacheLimitMb { kind: String, delta: i32 },
+    StepCacheLimitMb {
+        kind: String,
+        delta: i32,
+    },
     // Screens
-    OpenStudio,
     OpenReferences,
     OpenProjects,
     OpenAgentsActivity,
@@ -119,9 +142,6 @@ pub fn render_settings(
         |event, window, cx| match event {
             SettingsEvent::SetThemePreference(_) => {
                 window.dispatch_action(Box::new(ToggleTheme), cx);
-            }
-            SettingsEvent::OpenStudio => {
-                window.dispatch_action(Box::new(GoStudioLibrary), cx);
             }
             SettingsEvent::OpenShortcuts => {
                 window.dispatch_action(Box::new(ToggleShortcuts), cx);
@@ -598,8 +618,8 @@ where
     let (mode_seg_thumb, mode_seg_collector) = crate::components::sliding_selection(999.0, theme);
     mode_seg = mode_seg.child(mode_seg_thumb);
     for (mode, label) in [
-        (StageBackgroundMode::Rotate, "Rotate on return"),
-        (StageBackgroundMode::Pinned, "Pinned"),
+        (StageBackgroundMode::Rotate, "Change each visit"),
+        (StageBackgroundMode::Pinned, "Keep one"),
         (StageBackgroundMode::Plain, "Plain"),
     ] {
         let active = state.settings.stage_mode == mode;
@@ -639,6 +659,7 @@ where
     let on_motion_still = on_event.clone();
     let motion_row = div()
         .w_full()
+        .max_w(px(460.0))
         .flex()
         .flex_row()
         .items_center()
@@ -686,6 +707,7 @@ where
     let on_egg = on_event.clone();
     let easter_row = div()
         .w_full()
+        .max_w(px(460.0))
         .flex()
         .flex_row()
         .items_center()
@@ -696,7 +718,7 @@ where
                 .text_size(px(Geometry::TEXT_BODY))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.fg0)
-                .child("Hidden stage editions"),
+                .child("Secret backgrounds"),
         )
         .child(
             sapphire_switch(
@@ -710,6 +732,7 @@ where
             }),
         );
 
+    let is_plain = state.settings.stage_mode == StageBackgroundMode::Plain;
     let stage_bg_card = apr_card(theme)
         .child(
             div()
@@ -717,45 +740,48 @@ where
                 .text_size(px(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg0)
-                .child("Stage background"),
+                .child("Home background"),
         )
         .child(mode_seg)
-        .child(
-            div()
-                .w_full()
-                .max_w(px(460.0))
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(Geometry::TEXT_BODY))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg0)
-                                .child("Dark layer"),
-                        )
-                        .child(
-                            div()
-                                .font_family(fonts.display.clone())
-                                .text_size(px(12.5))
-                                .text_color(theme.fg_mid)
-                                .child(format!("{scrim_pct}%")),
-                        ),
-                )
-                .child(scrim_slider),
-        )
-        .child(motion_row)
+        // A plain background has no picture to darken or move.
+        .when(!is_plain, |card| {
+            card.child(
+                div()
+                    .w_full()
+                    .max_w(px(460.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(Geometry::TEXT_BODY))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.fg0)
+                                    .child("Dark layer"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(fonts.display.clone())
+                                    .text_size(px(12.5))
+                                    .text_color(theme.fg_mid)
+                                    .child(format!("{scrim_pct}%")),
+                            ),
+                    )
+                    .child(scrim_slider),
+            )
+            .child(motion_row)
+        })
         .child(easter_row);
 
-    // 4. Right column: Live Preview card
-    let preview_card = render_live_preview_card(state, theme, fonts, on_event.clone());
+    // 4. Right column: Home in small
+    let preview_card = render_live_preview(state, theme, fonts);
 
     let top_grid = if two_col {
         div()
@@ -786,9 +812,9 @@ where
             .child(stage_bg_card)
     };
 
-    // 5. Stage packs manager card (Built-in + Installed + Install from folder + Browse packs)
+    // 5. The backgrounds to pick from
     let packs_card =
-        render_stage_packs_card(state, window_w, browse_packs_open, theme, fonts, on_event);
+        render_backgrounds_card(state, window_w, browse_packs_open, theme, fonts, on_event);
 
     div()
         .w_full()
@@ -800,22 +826,8 @@ where
         .child(packs_card)
 }
 
-fn render_live_preview_card<F>(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
-where
-    F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let assets = load_stage_theme_assets_by_id(&state.settings.stage_theme_id);
-    let badge_label = match state.settings.stage_mode {
-        StageBackgroundMode::Plain => "Plain",
-        StageBackgroundMode::Pinned => "Pinned",
-        StageBackgroundMode::Rotate => "Rotating",
-    };
-
+/// Home in small, with the background, dark layer and mode as they are set now.
+fn render_live_preview(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
     // A new stage look or mode cross-fades over the old one instead of swapping in one frame.
     let look_key = (
         state.settings.stage_theme_id.clone(),
@@ -844,64 +856,7 @@ where
             }
         });
 
-    let on_pin = on_event;
-    let theme_id = state.settings.stage_theme_id.clone();
-
-    apr_card(theme)
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg0)
-                        .child("Preview"),
-                )
-                .child(badge_chip(badge_label, ChipTone::Neutral, theme, fonts)),
-        )
-        .child(stage_frame)
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg0)
-                                .child(crate::motion::text_swap("apr-preview-name", assets.name)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme.fg1)
-                                .child(format!("{}% dark layer", state.settings.scrim_pct)),
-                        ),
-                )
-                .child(
-                    action_pill_button("apr-preview-pin", "Pin", false, theme).on_click(
-                        move |_, window, cx| {
-                            on_pin(SettingsEvent::PinStageTheme(theme_id.clone()), window, cx);
-                        },
-                    ),
-                ),
-        )
+    apr_card(theme).child(stage_frame)
 }
 
 /// The small stage inside the Appearance preview: the backdrop of one stage look and mode,
@@ -935,11 +890,22 @@ fn preview_stage_frame(
             div()
                 .absolute()
                 .inset_0()
-                .child(img(poster).size_full().object_fit(ObjectFit::Cover)),
+                // gpui clips to a box, not to its round corners.
+                .child(
+                    img(poster)
+                        .size_full()
+                        .rounded(px(16.0))
+                        .object_fit(ObjectFit::Cover),
+                ),
         );
         if scrim_pct > 0 {
-            stage_frame =
-                stage_frame.child(div().absolute().inset_0().bg(theme.scrim_color(scrim_pct)));
+            stage_frame = stage_frame.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(16.0))
+                    .bg(theme.scrim_color(scrim_pct)),
+            );
         }
     }
 
@@ -973,11 +939,8 @@ fn preview_stage_frame(
         .items_center()
         .justify_between()
         .child(mini_pod("kino  Home".to_string()))
-        .child(mini_pod(if is_plain {
-            "Plain".to_string()
-        } else {
-            assets.name.clone()
-        }));
+        // As on Home: a plain background has no name to show.
+        .when(!is_plain, |top| top.child(mini_pod(assets.name.clone())));
 
     let mini_ink = if is_plain { theme.fg0 } else { hex(0xf2f4f8) };
     let mini_hero = div()
@@ -1074,7 +1037,7 @@ fn preview_stage_frame(
     stage_frame
 }
 
-fn render_stage_packs_card<F>(
+fn render_backgrounds_card<F>(
     state: &AppState,
     window_w: f32,
     browse_packs_open: bool,
@@ -1088,9 +1051,7 @@ where
     struct PackCardItem {
         id: String,
         name: String,
-        tagline: String,
         builtin: bool,
-        badge_label: String,
     }
 
     let mut packs: Vec<PackCardItem> = Vec::new();
@@ -1105,9 +1066,7 @@ where
         packs.push(PackCardItem {
             id: meta.id.to_string(),
             name: meta.name.to_string(),
-            tagline: meta.tagline.to_string(),
             builtin: true,
-            badge_label: "Built-in".to_string(),
         });
     }
     for custom in &state.settings.installed_stage_packs {
@@ -1117,13 +1076,7 @@ where
         packs.push(PackCardItem {
             id: custom.id.clone(),
             name: custom.name.clone(),
-            tagline: custom.tagline.clone(),
             builtin: custom.builtin,
-            badge_label: if custom.size_bytes > 0 {
-                format_bytes(custom.size_bytes)
-            } else {
-                "Installed".to_string()
-            },
         });
     }
 
@@ -1139,23 +1092,10 @@ where
         .gap(px(10.0))
         .child(
             div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg0)
-                        .child("Stage packs"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(theme.fg1)
-                        .child(format!("{} installed", packs.len())),
-                ),
+                .text_size(px(15.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.fg0)
+                .child("Choose a background"),
         )
         .child(
             div()
@@ -1163,7 +1103,7 @@ where
                 .flex_row()
                 .gap(px(8.0))
                 .child(
-                    action_pill_button("apr-install-folder", "Install from folder", false, theme)
+                    action_pill_button("apr-install-folder", "Add from folder", false, theme)
                         .on_click(move |_, window, cx| {
                             on_install_folder(SettingsEvent::InstallPackFromFolder, window, cx);
                         }),
@@ -1172,9 +1112,9 @@ where
                     action_pill_button(
                         "apr-browse-packs",
                         if browse_packs_open {
-                            "Hide pack browser"
+                            "Hide"
                         } else {
-                            "Browse packs"
+                            "Get more"
                         },
                         browse_packs_open,
                         theme,
@@ -1193,178 +1133,78 @@ where
         1
     };
 
-    let card_mat = OpticalMaterial::LiquidGlass {
-        sheet: false,
-        over_stage: false,
-    };
-
     let mut grid = div().w_full().flex().flex_col().gap(px(12.0));
     for chunk in packs.chunks(cols) {
         let mut row = div().w_full().flex().flex_row().gap(px(12.0));
         for item in chunk {
-            let is_preview = state.settings.stage_theme_id == item.id;
-            let is_pinned = state.settings.stage_mode == StageBackgroundMode::Pinned
+            let in_use = state.settings.stage_mode == StageBackgroundMode::Pinned
                 && state.settings.pinned_stage_id == item.id;
-            let assets = load_stage_theme_assets_by_id(&item.id);
+            let picture = background_picture(&item.id, in_use, theme);
 
-            let mut thumb = div()
+            let mut name_row = div()
                 .w_full()
-                .h(px(110.0))
-                .rounded(px(10.0))
-                .overflow_hidden()
-                .bg(hex(0x0b0e14))
-                .relative();
-            if let Some(poster) = assets.poster.clone() {
-                thumb = thumb.child(img(poster).size_full().object_fit(ObjectFit::Cover));
-            }
-            // The "Pinned" badge fades in and out instead of popping.
-            let pinned_pod = liquid_glass_stage_pod(theme, 999.0)
-                .absolute()
-                .top(px(6.0))
-                .right(px(6.0))
-                .h(px(22.0))
-                .px(px(8.0))
-                .text_size(px(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(hex(0xf4f8ff))
-                .child("Pinned");
-            thumb = thumb.child(crate::motion::presence(
-                SharedString::from(format!("pinned-badge-{}", item.id)),
-                is_pinned,
-                move |t| pinned_pod.opacity(t),
-            ));
-
-            let on_preview = on_event.clone();
-            let id_preview = item.id.clone();
-            let on_pin = on_event.clone();
-            let id_pin = item.id.clone();
-
-            let mut actions = div()
-                .w_full()
+                .h(px(Geometry::BTN_COMPACT_H))
                 .flex()
                 .flex_row()
-                .gap(px(6.0))
-                .child(
-                    action_pill_button(
-                        format!("pack-prev-{}", item.id),
-                        if is_preview { "Previewing" } else { "Preview" },
-                        is_preview,
-                        theme,
-                    )
-                    .flex_1()
-                    .on_click(move |_, window, cx| {
-                        on_preview(
-                            SettingsEvent::SelectStageTheme(id_preview.clone()),
-                            window,
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    action_pill_button(
-                        format!("pack-pin-{}", item.id),
-                        if is_pinned { "Pinned" } else { "Pin" },
-                        is_pinned,
-                        theme,
-                    )
-                    .flex_1()
-                    .on_click(move |_, window, cx| {
-                        on_pin(SettingsEvent::PinStageTheme(id_pin.clone()), window, cx);
-                    }),
-                );
-
-            if !item.builtin {
-                let on_rm = on_event.clone();
-                let id_rm = item.id.clone();
-                actions = actions.child(
-                    action_pill_button(format!("pack-rm-{}", item.id), "Remove", false, theme)
-                        .on_click(move |_, window, cx| {
-                            on_rm(SettingsEvent::UninstallPack(id_rm.clone()), window, cx);
-                        }),
-                );
-            }
-
-            let chosen = is_pinned || is_preview;
-            let matte = crate::theme::matte_look();
-            let card_shadow = optical_drop_shadows(card_mat, false, theme);
-            let card_backdrop = optical_surface_backdrop(card_mat, 16.0, theme);
-            let rim = theme.sapphire_rim;
-            let fill = theme.fg0.opacity(0.08);
-            let body = div()
-                .w_full()
-                .flex()
-                .flex_col()
+                .items_center()
+                .justify_between()
                 .gap(px(8.0))
-                .child(thumb)
                 .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg0)
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(item.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .px(px(7.0))
-                                .py(px(2.0))
-                                .rounded(px(999.0))
-                                .bg(theme.dock_pill_bg)
-                                .font_family(fonts.display.clone())
-                                .text_size(px(10.5))
-                                .text_color(theme.fg1)
-                                .child(item.badge_label.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.fg1)
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(item.tagline.clone()),
-                )
-                .child(actions);
-            // The chosen pack's outline (or matte fill) eases in and out.
-            row = row.child(crate::motion::tween_on(
-                SharedString::from(format!("pack-card-{}", item.id)),
-                chosen,
-                move |t| {
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .rounded(px(16.0))
-                        .relative()
-                        .shadow(card_shadow)
-                        .when(t > 0.001 && !matte, |el| {
-                            el.border_1().border_color(mix(rim.opacity(0.0), rim, t))
-                        })
-                        // Matte look: the chosen pack sits on a quiet fill instead of an outline.
-                        .when(t > 0.001 && matte, |el| {
-                            el.rounded(px(lerp(16.0, 10.0, t)))
-                                .bg(mix(fill.opacity(0.0), fill, t))
-                        })
-                        .p(px(11.0))
-                        .flex()
-                        .flex_col()
-                        .child(card_backdrop)
-                        .child(body)
-                },
-            ));
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg0)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(item.name.clone()),
+                );
+            if !item.builtin {
+                let on_rm = on_event.clone();
+                let id_rm = item.id.clone();
+                name_row = name_row.child(
+                    action_pill_button(
+                        format!("background-remove-{}", item.id),
+                        "Remove",
+                        false,
+                        theme,
+                    )
+                    .on_click(move |_, window, cx| {
+                        // The card under the button would pick the background being removed.
+                        cx.stop_propagation();
+                        on_rm(SettingsEvent::UninstallPack(id_rm.clone()), window, cx);
+                    }),
+                );
+            }
+
+            let on_pick = on_event.clone();
+            let id_pick = item.id.clone();
+            let selector = format!("background-{}", item.id);
+            row = row.child(
+                div()
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector)
+                    .role(Role::Button)
+                    .aria_label(item.name.clone())
+                    .aria_toggled(if in_use {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        on_pick(SettingsEvent::PickBackground(id_pick.clone()), window, cx);
+                    })
+                    .child(picture)
+                    .child(name_row),
+            );
         }
         // Pad partial final row so the 10th Stage Pack card keeps uniform 1/3 width.
         for _ in chunk.len()..cols {
@@ -1391,7 +1231,7 @@ where
                     .text_size(px(13.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.fg0)
-                    .child("Curated community packs (zero accounts, signed GitHub tags)"),
+                    .child("More backgrounds"),
             );
 
         for chunk in CURATED_STAGE_PACKS.chunks(cols) {
@@ -1489,6 +1329,55 @@ where
     card.child(grid)
 }
 
+/// One background in the list. The one in use has a ring and a check mark.
+fn background_picture(id: &str, in_use: bool, theme: &KinoTheme) -> Div {
+    const RADIUS: f32 = 10.0;
+    let (ink, paper) = (theme.fg0, theme.bg0);
+    div()
+        .w_full()
+        .h(px(118.0))
+        .relative()
+        .rounded(px(RADIUS))
+        .bg(hex(0x0b0e14))
+        .when_some(load_stage_theme_assets_by_id(id).poster, |el, poster| {
+            el.child(
+                img(poster)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .rounded(px(RADIUS))
+                    .object_fit(ObjectFit::Cover),
+            )
+        })
+        .child(control_wash(RADIUS, false, theme))
+        .child(crate::motion::presence(
+            SharedString::from(format!("background-in-use-{id}")),
+            in_use,
+            move |t| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(RADIUS))
+                    .border_2()
+                    .border_color(ink)
+                    .opacity(t)
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(7.0))
+                            .right(px(7.0))
+                            .size(px(24.0))
+                            .rounded_full()
+                            .bg(ink)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(check_mark(paper)),
+                    )
+            },
+        ))
+}
+
 // ============================================================================
 // 1. Agents
 // ============================================================================
@@ -1540,6 +1429,7 @@ where
         .collect();
     let helper_row = segmented_control(helper_items, theme);
 
+    let on_connect = on_event.clone();
     let on_read = on_event.clone();
     let on_channels = on_event.clone();
     let on_web = on_event.clone();
@@ -1553,6 +1443,7 @@ where
         .flex_col()
         .gap(px(16.0))
         .child(section_heading("Agents", theme, fonts))
+        .child(render_connections(state, theme, fonts, on_connect))
         .child(
             card_panel(theme, false)
                 .child(setting_row(
@@ -1660,6 +1551,169 @@ where
                     theme,
                 )),
         )
+}
+
+/// Each agent and the `kino` command: up to date, or the one button that makes it so.
+fn render_connections<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let chip = |label: &'static str, tone: ChipTone| {
+        badge_chip(label, tone, theme, fonts).into_any_element()
+    };
+    let button = |id: String, label: &'static str, primary: bool, event: SettingsEvent| {
+        let on_click = on_event.clone();
+        action_pill_button(id, label, primary, theme)
+            .on_click(move |_, window, cx| on_click(event.clone(), window, cx))
+            .into_any_element()
+    };
+
+    // Cursor, VS Code and Claude Desktop: their own links or a block to paste; kino writes
+    // nothing into those apps' files.
+    let program = kino_platform::own_program();
+    let editor_rows = |card: Div| {
+        let link_row = |card: Div, app: &'static str, id: &'static str, link: String| {
+            card.child(setting_row(
+                app,
+                None,
+                button(
+                    id.to_string(),
+                    "Add",
+                    false,
+                    SettingsEvent::OpenMcpInstallLink { app, link },
+                ),
+                theme,
+            ))
+        };
+        let card = link_row(
+            card,
+            "Cursor",
+            "connect-cursor",
+            kino_platform::cursor_install_link(program),
+        );
+        let card = link_row(
+            card,
+            "VS Code",
+            "connect-vscode",
+            kino_platform::vscode_install_link(program),
+        );
+        // The block "Copy" puts on the clipboard, on its own line so a long path wraps.
+        let snippet = format!("\"kino\": {{\"command\": \"{program}\", \"args\": [\"mcp\"]}}");
+        card.child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(setting_row(
+                    "Claude Desktop",
+                    Some("Paste in Settings, Developer, Edit Config.".into()),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .child(button(
+                            "connect-claude-desktop-extension".to_string(),
+                            "Extension",
+                            false,
+                            SettingsEvent::SaveClaudeDesktopBundle,
+                        ))
+                        .child(button(
+                            "connect-claude-desktop".to_string(),
+                            "Copy",
+                            false,
+                            SettingsEvent::CopyClaudeDesktopConfig,
+                        )),
+                    theme,
+                ))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .font_family(fonts.code_mono.clone())
+                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                        .text_color(theme.fg1)
+                        .child(snippet),
+                ),
+        )
+    };
+
+    let mut card = card_panel(theme, false);
+    let Some(links) = &state.connections else {
+        return editor_rows(card.child(setting_row(
+            "Agents on this Mac",
+            None,
+            chip("Checking", ChipTone::Neutral),
+            theme,
+        )));
+    };
+    for (client, link) in &links.agents {
+        let client = *client;
+        let id = format!("connect-{}", client.program());
+        let (note, control) = match link {
+            AgentLink::UpToDate => (None, chip("Up to date", ChipTone::Ok)),
+            AgentLink::NotInstalled => (
+                Some("Not on this Mac.".to_string()),
+                button(
+                    id,
+                    "Get",
+                    false,
+                    SettingsEvent::OpenExternalInstall(client.install_url().to_string()),
+                ),
+            ),
+            AgentLink::NotConnected => (
+                None,
+                button(id, "Connect", true, SettingsEvent::ConnectAgent(client)),
+            ),
+            AgentLink::NeedsUpdate { why, .. } => (
+                Some(why.clone()),
+                button(id, "Update", true, SettingsEvent::ConnectAgent(client)),
+            ),
+            AgentLink::Blocked(why) => (Some(why.clone()), chip("Needs a fix", ChipTone::Error)),
+        };
+        card = card.child(setting_row(
+            client.label(),
+            note.map(Into::into),
+            control,
+            theme,
+        ));
+    }
+    card = editor_rows(card);
+
+    let install = |label| {
+        button(
+            "connect-command".to_string(),
+            label,
+            true,
+            SettingsEvent::InstallCommand,
+        )
+    };
+    let (note, control) = match &links.command {
+        CommandLink::UpToDate(path) => {
+            (path.display().to_string(), chip("Up to date", ChipTone::Ok))
+        }
+        CommandLink::NotInstalled => (
+            "Use kino by typing \"kino\" in Terminal.".to_string(),
+            install("Install"),
+        ),
+        CommandLink::NeedsUpdate(_) => {
+            ("Runs another copy of kino.".to_string(), install("Update"))
+        }
+        CommandLink::Taken(path) => (
+            format!("Another program is at {}.", path.display()),
+            chip("Name taken", ChipTone::Neutral),
+        ),
+    };
+    card.child(setting_row(
+        "Terminal command",
+        Some(note.into()),
+        control,
+        theme,
+    ))
 }
 
 // ============================================================================
@@ -2410,10 +2464,23 @@ where
             card_panel(theme, false)
                 .child(setting_row(
                     "System notifications",
-                    Some("Show macOS notifications when renders finish or stops wait on you.".into()),
-                    if state.settings.notify_allowed {
+                    Some("Show macOS notifications when an agent needs you or a render fails.".into()),
+                    match state.settings.notify_permission {
+                    crate::state::NotifyState::Allowed => {
                         badge_chip("Allowed", ChipTone::Ok, theme, fonts).into_any_element()
-                    } else {
+                    }
+                    crate::state::NotifyState::Unavailable => {
+                        badge_chip("Needs kino.app", ChipTone::Neutral, theme, fonts).into_any_element()
+                    }
+                    crate::state::NotifyState::Ask => {
+                        let on_ask = on_perm.clone();
+                        action_pill_button("notify-allow", "Allow", false, theme)
+                            .on_click(move |_, window, cx| {
+                                on_ask(SettingsEvent::RequestNotifyPermission, window, cx);
+                            })
+                            .into_any_element()
+                    }
+                    crate::state::NotifyState::Denied => {
                         action_pill_button("notify-allow", "Notification Settings", false, theme)
                             .on_click(move |_, window, cx| {
                                 on_perm(
@@ -2426,6 +2493,7 @@ where
                                 );
                             })
                             .into_any_element()
+                    }
                     },
                     theme,
                 ))
@@ -2679,7 +2747,6 @@ where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let on_ref = on_event.clone();
-    let on_lib = on_event.clone();
     let on_proj = on_event.clone();
     let on_agents = on_event;
 
@@ -2698,16 +2765,6 @@ where
                         .on_click(move |_, window, cx| {
                             on_ref(SettingsEvent::OpenReferences, window, cx);
                         }),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Library",
-                    Some("Explore motion recipes, looks, effects, and studio tools.".into()),
-                    action_pill_button("screens-open-lib", "Open Library", false, theme).on_click(
-                        move |_, window, cx| {
-                            on_lib(SettingsEvent::OpenStudio, window, cx);
-                        },
-                    ),
                     theme,
                 ))
                 .child(setting_row(
@@ -2744,25 +2801,80 @@ fn render_updates_section<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    use kino_platform::UpdateStatus;
+
     let reduce_motion = state.settings.reduce_motion;
     let on_auto = on_event.clone();
-    let on_check = on_event.clone();
+    let on_action = on_event.clone();
     let on_release = on_event;
+    let settings = &state.settings;
+    let version = settings.update_ready_version.clone().unwrap_or_default();
+    let problem = settings.update_error.clone();
 
-    let mut actions = div().flex().flex_row().gap(px(8.0)).child(
-        action_pill_button("updates-check", "Check for updates", false, theme).on_click(
-            move |_, window, cx| {
-                on_check(SettingsEvent::CheckForUpdates, window, cx);
-            },
-        ),
+    // One line that says where the update is, and the one button that moves it on.
+    let check = (
+        "updates-check",
+        "Check for updates",
+        SettingsEvent::CheckForUpdates,
     );
-    if state.settings.update_ready_version.is_some() {
+    let (status_desc, action) = match settings.update_status {
+        UpdateStatus::Disabled => (problem.unwrap_or_default(), None),
+        UpdateStatus::Idle => (format!("kino {}", state.app_version), Some(check)),
+        UpdateStatus::Checking => ("Checking...".to_string(), None),
+        UpdateStatus::UpToDate => (
+            format!("kino {} is the newest version.", state.app_version),
+            Some(check),
+        ),
+        UpdateStatus::Available => (
+            format!("kino {version} is available."),
+            Some((
+                "updates-download",
+                "Download",
+                SettingsEvent::DownloadUpdate,
+            )),
+        ),
+        UpdateStatus::Downloading => (
+            format!(
+                "Downloading kino {version}: {}%",
+                settings.update_progress_pct
+            ),
+            None,
+        ),
+        UpdateStatus::ReadyToRestart => (
+            format!("kino {version} is downloaded."),
+            Some((
+                "updates-restart",
+                "Restart to update",
+                SettingsEvent::RestartToUpdate,
+            )),
+        ),
+        UpdateStatus::Error => (
+            problem.unwrap_or_else(|| "The update failed.".to_string()),
+            Some(check),
+        ),
+    };
+
+    let mut actions = div().flex().flex_row().gap(px(8.0));
+    if let Some((id, label, event)) = action {
+        let primary = !matches!(event, SettingsEvent::CheckForUpdates);
+        actions = actions.child(action_pill_button(id, label, primary, theme).on_click(
+            move |_, window, cx| {
+                on_action(event.clone(), window, cx);
+            },
+        ));
+    }
+    // The download page stays one click away when the app cannot finish the update itself.
+    if matches!(
+        settings.update_status,
+        UpdateStatus::Available | UpdateStatus::Error
+    ) && !version.is_empty()
+    {
         actions = actions.child(
-            action_pill_button("updates-open-release", "Open release", true, theme).on_click(
+            action_pill_button("updates-open-release", "Open release", false, theme).on_click(
                 move |_, window, cx| {
                     on_release(
                         SettingsEvent::OpenExternalInstall(
-                            "https://github.com/bayshores/kino/releases".to_string(),
+                            "https://github.com/bayshores/kino/releases/latest".to_string(),
                         ),
                         window,
                         cx,
@@ -2771,17 +2883,6 @@ where
             ),
         );
     }
-
-    let status_desc = if let Some(err) = &state.settings.update_error {
-        err.clone()
-    } else if let Some(ver) = &state.settings.update_ready_version {
-        format!("Version {ver} is available.")
-    } else {
-        format!(
-            "Current version: {} (status: {})",
-            state.app_version, state.settings.update_status
-        )
-    };
 
     div()
         .w_full()
@@ -2814,5 +2915,20 @@ where
                     actions,
                     theme,
                 )),
+        )
+        .child(
+            div()
+                .pt(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .text_size(px(Geometry::TEXT_ROW_TITLE))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg0)
+                        .child("What's new"),
+                )
+                .child(crate::whats_new::render_whats_new_list(theme)),
         )
 }

@@ -322,14 +322,14 @@ pub fn match_format_preset(width: u32, height: u32) -> Option<&'static FormatPre
         .find(|f| f.width == width && f.height == height)
 }
 
-/// True when the frame is taller than wide (`height > width`).
+/// True for a tall frame (9:16 and the like): at least 1.5 times as tall as wide.
 pub fn is_portrait_frame(width: f64, height: f64) -> bool {
-    height > width
+    height / width >= 1.5
 }
 
 /// Scale factor relative to 1080p short side (`min(w, h) / 1080`).
 pub fn frame_scale(width: f64, height: f64) -> f64 {
-    (width.min(height) / 1080.0).max(0.25)
+    width.min(height) / 1080.0
 }
 
 /// Safe zone descriptor for a frame.
@@ -344,24 +344,26 @@ pub fn safe_zone_for(width: f64, height: f64) -> SafeZone {
 /// Pixel safe-area rectangle for a frame.
 pub fn safe_area(width: f64, height: f64) -> RectBox {
     let z = safe_zone_for(width, height);
-    let x = (z.left * width).round();
-    let y = (z.top * height).round();
-    let w = (width * (1.0 - z.left - z.right)).round().max(1.0);
-    let h = (height * (1.0 - z.top - z.bottom)).round().max(1.0);
+    let x = (z.left * width).ceil();
+    let y = (z.top * height).ceil();
+    let w = (width * (1.0 - z.right)).floor() - x;
+    let h = (height * (1.0 - z.bottom)).floor() - y;
     RectBox::new(x, y, w, h)
 }
 
 /// Named 6x6 slot grid shorthands (`A1:F6`).
-pub const NAMED_SLOTS: [(&str, &str); 9] = [
+pub const NAMED_SLOTS: [(&str, &str); 11] = [
     ("full", "A1:F6"),
-    ("upper", "A1:F3"),
-    ("lower", "A4:F6"),
+    ("center", "B2:E5"),
+    ("top", "A1:F2"),
+    ("middle", "A3:F4"),
+    ("bottom", "A5:F6"),
     ("left", "A1:C6"),
     ("right", "D1:F6"),
-    ("center", "B2:E5"),
-    ("top-bar", "A1:F1"),
-    ("bottom-bar", "A6:F6"),
-    ("caption", "A5:F6"),
+    ("top-left", "A1:C3"),
+    ("top-right", "D1:F3"),
+    ("bottom-left", "A4:C6"),
+    ("bottom-right", "D4:F6"),
 ];
 
 /// Parsed 0-indexed inclusive range on the 6x6 safe-area grid (`col 0..=5`, `row 0..=5`).
@@ -455,7 +457,7 @@ pub fn split_rows(box_rect: RectBox, weights: &[f64], gap: f64) -> Vec<RectBox> 
     for &w in weights {
         let share = if total_weight > 0.0 { w.max(0.0) } else { 1.0 } / denom;
         let h = (avail * share).round();
-        out.push(RectBox::new(box_rect.x, y.round(), box_rect.width, h));
+        out.push(RectBox::new(box_rect.x, y, box_rect.width, h));
         y += h + gap;
     }
     out
@@ -479,7 +481,7 @@ pub fn split_columns(box_rect: RectBox, weights: &[f64], gap: f64) -> Vec<RectBo
     for &w in weights {
         let share = if total_weight > 0.0 { w.max(0.0) } else { 1.0 } / denom;
         let col_w = (avail * share).round();
-        out.push(RectBox::new(x.round(), box_rect.y, col_w, box_rect.height));
+        out.push(RectBox::new(x, box_rect.y, col_w, box_rect.height));
         x += col_w + gap;
     }
     out

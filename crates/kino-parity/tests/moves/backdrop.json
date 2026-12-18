@@ -1,0 +1,10 @@
+[
+  ["backdrop-flash", {"layer": "shot-a"}, {"facts": {"colors": {"shot-a": {"h": 147, "s": 0.5, "l": 0.4}}}}],
+  ["backdrop-flash", {"layer": "shot-a", "color": "#2266ee", "texture": "none", "frames": [0, 1, 0, 1, 1]}, {"at": 2}],
+  ["backdrop-flash", {"layer": "shot-b", "subject": "shot-a", "tone": "own", "punch": 1.2}, {}],
+  ["backdrop-flash", {"layer": "shot-b", "subject": "cut"}, {"add": [{"type": "image", "id": "cut", "name": "cut", "src": "/api/media/shot-b", "x": 0, "y": 0, "width": 900, "height": 900, "cutoutOf": "shot-b", "cutoutFor": "backdrop-flash"}]}],
+  ["backdrop-flash", {"layer": "toned", "subject": "cut", "tone": "own", "rim": false, "punch": 1}, {"at": 0, "add": [{"type": "image", "id": "toned", "name": "toned", "src": "/api/media/shot-b", "x": 0, "y": 0, "width": 900, "height": 900, "animations": [{"id": "toned.grade", "name": "Grade", "kind": "effect", "effect": "tritone", "start": 0, "duration": 6, "easing": [0, 0, 1, 1], "from": null, "to": {"shadowColor": "#101010", "midtoneColor": "#2FA866", "highlightColor": "#F0F0F0"}}]}, {"type": "image", "id": "cut", "name": "cut", "src": "/api/media/shot-b", "x": 0, "y": 0, "width": 900, "height": 900, "cutoutOf": "toned", "cutoutFor": "backdrop-flash"}]}],
+  ["backdrop-flash", {"layer": "shot-b", "subject": "missing"}, {}],
+  ["backdrop-flash", {"layer": "shot-a", "subject": "shot-b"}, {"refuses": true}],
+  ["backdrop-flash", {"layer": "shot-a", "frames": [0, 0]}, {"refuses": true}]
+]

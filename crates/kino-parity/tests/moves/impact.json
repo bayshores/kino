@@ -1,0 +1,40 @@
+[
+  ["impact-accent", {"kind": "flash"}, {"at": 1.02, "facts": {"cue": {"at": 1.02, "cues": [{"name": "song-drop-1", "kind": "marker", "time": 1, "fitted": true}], "events": []}}}],
+  ["impact-accent", {"kind": "flash", "layer": "shot-a"}, {"at": 1, "facts": {"cue": {"at": "cue:song-drop-1", "cues": [{"name": "song-drop-1", "kind": "marker", "time": 1, "fitted": true}], "events": []}}}],
+  ["impact-accent", {"kind": "flash"}, {"at": 1, "facts": {"cue": {"at": 1, "cues": [], "events": [{"kind": "light", "at": 1.05, "confidence": 0.7, "from": 0.98, "layer": "clip", "media": 3.5}]}}}],
+  ["impact-accent", {"kind": "flash"}, {"at": 1, "facts": {"cue": {"at": "f30", "cues": [{"name": "top", "kind": "accent", "time": 2, "rank": 1}], "events": []}}}],
+  ["impact-accent", {"kind": "flash"}, {"at": 1, "refuses": true, "facts": {"cue": {"at": "cue:mark", "cues": [{"name": "mark", "kind": "marker", "time": 1}], "events": [{"kind": "light", "at": 2, "confidence": 0.7, "layer": "clip", "media": 4}]}}}],
+  ["impact-accent", {"kind": "flash"}, {"at": 1, "refuses": true, "facts": {"cue": {"at": "cue:song-drop-1", "cues": [{"name": "song-drop-1", "kind": "marker", "time": 1}], "events": []}}}],
+  ["impact-accent", {"kind": "flash"}, {"at": 1, "refuses": true, "facts": {"cue": {"at": "cue:gone", "cues": [{"name": "top", "kind": "accent", "time": 2, "weight": 0.8}], "events": []}}}],
+  ["impact-accent", {"kind": "flash"}, {"at": 1.2, "refuses": true, "facts": {"cue": {"at": "cue:top+0.2", "cues": [{"name": "top", "kind": "accent", "time": 1, "weight": 0.8}], "events": []}}}],
+  ["impact-accent", {"kind": "flash"}, {"at": 1, "refuses": true, "facts": {"cue": {"at": "after:shot-a", "cues": [{"name": "beat-3", "kind": "beat", "time": 1}], "events": []}}}],
+  ["impact-accent", {"kind": "flash"}, {"at": 1, "refuses": true, "facts": {"cue": {"at": "cue:beat-3", "cues": [{"name": "beat-3", "kind": "beat", "time": 1}], "events": []}}}],
+  ["impact-accent", {"kind": "flash"}, {"at": 1, "dur": 0.5, "refuses": true, "facts": {"cue": {"at": "cue:top", "cues": [{"name": "top", "kind": "accent", "time": 1, "weight": 0.8}], "events": []}}}],
+
+  ["impact-accent", {"kind": "shake"}, {"at": 1, "facts": {"cue": {"at": "cue:song-return-2", "cues": [{"name": "song-return-2", "kind": "marker", "time": 1, "fitted": true}], "events": [{"kind": "impact", "at": 1.03, "confidence": 0.4, "how": "contact", "dir": "up-left", "layer": "clip", "media": 3}]}}}],
+  ["impact-accent", {"kind": "shake", "layer": "shot-a"}, {"at": 0.97, "facts": {"cue": {"at": "cue:top-0.03", "cues": [{"name": "top", "kind": "accent", "time": 1, "weight": 0.8}], "events": []}}}],
+  ["impact-accent", {"kind": "shake", "layer": "drift"}, {"at": 1, "refuses": "full motion", "facts": {"cue": {"at": 1, "cues": [], "events": []}}, "add": [
+    {"type": "image", "id": "drift", "name": "drift", "src": "/api/media/d", "x": 0, "y": 0, "width": 800, "height": 450, "animations": [
+      {"id": "pan", "name": "Pan", "kind": "custom", "start": 1.05, "duration": 1, "easing": "linear", "from": {"y": 0}, "to": {"y": -100}}]}]}],
+
+  ["impact-accent", {"kind": "impact-frame", "color": "#3A0A0A"}, {"at": 1, "facts": {"cue": {"at": 1, "cues": [], "events": [{"kind": "impact", "at": 1, "confidence": 0.9, "how": "contact", "dir": "right", "layer": "clip", "media": 3}]}}}],
+  ["impact-accent", {"kind": "impact-frame", "color": "red"}, {"at": 1, "refuses": true, "facts": {"cue": {"at": 1, "cues": [], "events": []}}}],
+  ["impact-accent", {"kind": "impact-frame"}, {"at": 1, "refuses": true, "facts": {"cue": {"at": "cue:hit-1", "cues": [{"name": "hit-1", "kind": "marker", "time": 1, "layer": "clip", "media": 3}], "events": [{"kind": "impact", "at": 1, "confidence": 0.9, "how": "frame", "frames": 2, "layer": "clip", "media": 3}]}}}],
+
+  ["impact-accent", {"kind": "dip"}, {"at": 1, "facts": {"cue": {"at": "cue:song-break-1", "cues": [{"name": "song-break-1", "kind": "marker", "time": 1, "fitted": true}, {"name": "song-return-1", "kind": "marker", "time": 2.2, "fitted": true}], "events": []}}}],
+  ["impact-accent", {"kind": "dip"}, {"at": 1, "refuses": true, "facts": {"cue": {"at": 1, "cues": [], "events": []}}}],
+  ["impact-accent", {"kind": "dip"}, {"at": 1, "refuses": true, "facts": {"cue": {"at": "cue:song-drop-1", "cues": [{"name": "song-drop-1", "kind": "marker", "time": 1, "fitted": true}], "events": []}}}],
+
+  ["impact-accent", {"kind": "strobe"}, {"at": 1.5, "facts": {"cue": {"at": "cue:beat-4", "cues": [{"name": "beat-4", "kind": "beat", "time": 1.5}, {"name": "onset-1", "kind": "onset", "time": 0.7}, {"name": "onset-2", "kind": "onset", "time": 0.85}, {"name": "onset-3", "kind": "onset", "time": 1}, {"name": "onset-4", "kind": "onset", "time": 1.15}, {"name": "onset-5", "kind": "onset", "time": 1.3}], "events": []}}}],
+  ["impact-accent", {"kind": "strobe"}, {"at": 1.5, "refuses": true, "facts": {"cue": {"at": "cue:beat-4", "cues": [{"name": "beat-4", "kind": "beat", "time": 1.5}, {"name": "onset-3", "kind": "onset", "time": 1}, {"name": "onset-4", "kind": "onset", "time": 1.05}, {"name": "onset-5", "kind": "onset", "time": 1.15}, {"name": "onset-6", "kind": "onset", "time": 1.35}], "events": []}}}],
+
+  ["impact-accent", {"kind": "hit"}, {"at": 1, "facts": {"colors": {"clip": {"h": 210, "s": 0.5, "l": 0.4, "tones": {"at": [0.2, 0.6], "gaps": [0.1, 0.06]}}}, "subjects": {"clip": [{"t": 1.5, "faces": [[0.5, 0.2, 0.2, 0.3]]}]}, "cue": {"at": "cue:song-drop-1", "cues": [{"name": "song-drop-1", "kind": "marker", "time": 1, "fitted": true}], "events": []}}}],
+  ["impact-accent", {"kind": "hit", "weight": 0.8, "particles": "bokeh"}, {"at": 1, "facts": {"colors": {"clip": {"h": 20, "s": 0.5, "l": 0.4, "tones": {"at": [0.3, 0.5]}}}, "subjects": {"clip": [{"t": 1.5, "faces": [[0.5, 0.2, 0.2, 0.3]]}]}, "cue": {"at": 1.01, "cues": [{"name": "soft", "kind": "accent", "time": 0.95, "weight": 0.4}], "events": [{"kind": "impact", "at": 0.95, "confidence": 0.35, "how": "contact", "dir": "down", "layer": "clip", "media": 1}]}}}],
+  ["impact-accent", {"kind": "hit", "parts": ["recolor", "particles", "strobe", "shake", "blur", "light"]}, {"at": 1, "facts": {"colors": {"clip": {"h": 20, "s": 0.5, "l": 0.4}}, "cue": {"at": 1, "cues": [], "events": []}}}],
+  ["impact-accent", {"kind": "hit"}, {"at": 1, "facts": {"cue": {"at": "cue:song-break-1", "cues": [{"name": "song-break-1", "kind": "marker", "time": 1, "fitted": true}], "events": []}}}],
+  ["impact-accent", {"kind": "hit"}, {"at": 1.5, "facts": {"cue": {"at": "cue:beat-4", "cues": [{"name": "beat-4", "kind": "beat", "time": 1.5}, {"name": "onset-1", "kind": "onset", "time": 0.8}, {"name": "onset-2", "kind": "onset", "time": 0.95}, {"name": "onset-3", "kind": "onset", "time": 1.1}, {"name": "onset-4", "kind": "onset", "time": 1.3}], "events": []}}}],
+  ["impact-accent", {"kind": "hit"}, {"at": 1, "facts": {"cue": {"at": "cue:beat-4", "cues": [{"name": "beat-4", "kind": "beat", "time": 1}], "events": []}}}],
+  ["impact-accent", {"kind": "hit"}, {"at": 1, "facts": {"cue": {"at": "cue:mine", "cues": [{"name": "mine", "kind": "marker", "time": 1, "layer": "clip", "media": 2}], "events": [{"kind": "light", "at": 1, "confidence": 0.5, "layer": "clip", "media": 2}]}}}],
+  ["impact-accent", {"kind": "hit"}, {"at": 1, "refuses": true, "facts": {"cue": {"at": "cue:gone", "cues": [], "events": []}}}],
+  ["impact-accent", {"kind": "hit"}, {"at": 1.2, "refuses": true, "facts": {"cue": {"at": "cue:mine + 0.2", "cues": [{"name": "mine", "kind": "marker", "time": 1}], "events": []}}}]
+]

@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kino_schema::Document;
+use kino_schema::{Animation, Document};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -31,7 +31,13 @@ pub const MEDIA_SIDECAR_SUFFIXES: [&str; 10] = [
 ];
 
 /// Dynamic sidecar suffix prefixes (such as `.footage-v2`, `.loudness-v1`, `.lang-base`, `.words-base`).
-const DYNAMIC_SIDECAR_PREFIXES: [&str; 4] = [".footage-v", ".loudness-v", ".lang-", ".words-"];
+const DYNAMIC_SIDECAR_PREFIXES: [&str; 5] = [
+    ".footage-v",
+    ".loudness-v",
+    ".heroes-v",
+    ".lang-",
+    ".words-",
+];
 
 /// Parsed `/api/media/...` reference from a document layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,6 +210,32 @@ fn collect_media_ids_from_value(val: &Value, ids: &mut BTreeSet<String>) {
     }
 }
 
+/// Media an animation reads: a LUT effect's `.cube` file, a picture used as a fill.
+fn collect_media_ids_from_animations(animations: &[Animation], ids: &mut BTreeSet<String>) {
+    for animation in animations {
+        match animation {
+            Animation::Effect(effect) => {
+                for value in effect
+                    .to
+                    .values()
+                    .chain(effect.from.iter().flatten().map(|(_, v)| v))
+                {
+                    collect_media_ids_from_value(value, ids);
+                }
+            }
+            Animation::In(timed) | Animation::Out(timed) | Animation::Custom(timed) => {
+                for value in timed.from.values().chain(timed.to.values()) {
+                    collect_media_ids_from_value(value, ids);
+                }
+            }
+            Animation::Composed(group) => {
+                collect_media_ids_from_animations(&group.animations, ids);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Extract every uploaded media ID referenced anywhere in `document` (`backend/media-use.mjs`).
 /// Includes layer `src`, `fontSource`, `textStyleRanges`, `lineArt.src`, LUT `.cube` effects,
 /// script layer image inputs, and `componentOverrides`.
@@ -235,6 +267,7 @@ pub fn document_media_ids(document: &Document) -> BTreeSet<String> {
             {
                 ids.insert(parsed.id);
             }
+            collect_media_ids_from_animations(&layer.animations, &mut ids);
             if let Some(effects) = layer.extra.get("effects") {
                 collect_media_ids_from_value(effects, &mut ids);
             }
@@ -536,7 +569,7 @@ impl MediaLibrary {
     /// Reference-counted cleanup after a project is permanently deleted.
     /// Deletes unreferenced media bytes, `<id>.json`, ALL known/dynamic sidecars
     /// (`.peaks`, `.lufs`, `.bands`, `.beats`, `.song`, `.sync`, `.heroes-v1`, `.people-v1`,
-    /// `.subjects-v1`, `.sounds-v1`, `.footage-v*`, `.loudness-v*`, `.lang-*`, `.words-*`),
+    /// `.subjects-v1`, `.sounds-v1`, `.footage-v*`, `.loudness-v*`, `.heroes-v*`, `.lang-*`, `.words-*`),
     /// and `<dataRoot>/media-frames/<id>`.
     pub async fn release_project_media(
         &self,

@@ -297,6 +297,25 @@ pub fn ffmpeg_rate_string(fps: f64) -> String {
 pub struct AudioMuxInput {
     pub path: PathBuf,
     pub bitrate_kbps: u32,
+    /// Where in the file the output's first frame plays: the file holds the scene's sound from
+    /// 0 s, and a stretch from 2 s starts its sound at 2 s (the original's audioStart). The export
+    /// sets it from its first frame time.
+    pub start_secs: f64,
+}
+
+impl AudioMuxInput {
+    /// ffmpeg's input arguments for the file, seeking to `start_secs` (an input seek: nothing
+    /// decoded before it, nothing encoded again).
+    fn input_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if self.start_secs > 0.0 {
+            args.push("-ss".to_string());
+            args.push(format!("{:.6}", self.start_secs));
+        }
+        args.push("-i".to_string());
+        args.push(self.path.to_string_lossy().into_owned());
+        args
+    }
 }
 
 /// Full specification for a streaming raw-RGBA `ffmpeg` encode.
@@ -492,8 +511,7 @@ pub fn build_pipe_encode_args(
     if let Some(audio) = &spec.audio
         && spec.format != PipeVideoFormat::Apng
     {
-        args.push("-i".to_string());
-        args.push(audio.path.to_string_lossy().into_owned());
+        args.extend(audio.input_args());
     }
 
     if let Some(frames) = spec.frame_count {
@@ -945,7 +963,18 @@ pub struct PipeDecodeOptions {
     pub start_secs: Option<f64>,
     pub max_frames: Option<usize>,
     pub fps: Option<f64>,
+    /// With `fps`: picture k is the latest frame that starts at or before `start_secs + k / fps`
+    /// (1 ms of tolerance), and the last picture repeats after the file ends.
+    pub on_grid: bool,
+    /// Decoder to use in place of FFmpeg's own pick (`libvpx-vp9` keeps a WebM's transparency).
+    pub decoder: Option<String>,
 }
+
+/// The grid starts decoding this long before its first picture, so the frame already on screen
+/// at that time is decoded too.
+const GRID_SEEK_MARGIN: f64 = 1.0;
+/// A grid picture may show a frame that starts up to this long after its own time.
+const GRID_TOLERANCE: f64 = 0.001;
 
 /// Streaming raw-RGBA video decoder reading frames directly from `ffmpeg` `stdout`.
 pub struct FfmpegPipeDecoder {
@@ -997,11 +1026,21 @@ impl FfmpegPipeDecoder {
             "error".to_string(),
             "-nostdin".to_string(),
         ];
-        if let Some(start) = opts.start_secs
-            && start > 0.0
-        {
+        let start = opts.start_secs.unwrap_or(0.0).max(0.0);
+        let grid_fps = opts.fps.filter(|fps| opts.on_grid && *fps > 0.0);
+        let seek = match grid_fps {
+            Some(_) => (start - GRID_SEEK_MARGIN).max(0.0),
+            None => start,
+        };
+        if seek > 0.0 {
+            if grid_fps.is_some() {
+                args.push("-noaccurate_seek".to_string());
+            }
             args.push("-ss".to_string());
-            args.push(format!("{start:.6}"));
+            args.push(format!("{seek:.6}"));
+        }
+        if let Some(decoder) = &opts.decoder {
+            args.extend(["-c:v".to_string(), decoder.clone()]);
         }
         args.extend([
             "-i".to_string(),
@@ -1014,12 +1053,22 @@ impl FfmpegPipeDecoder {
         ]);
 
         let mut filters = Vec::new();
-        if let Some(fps) = opts.fps
+        if let Some(fps) = grid_fps {
+            filters.push("tpad=stop=-1:stop_mode=clone".to_string());
+            filters.push(format!(
+                "fps=fps={}:start_time={:.6}:round=up",
+                ffmpeg_rate_string(fps),
+                start + GRID_TOLERANCE - seek
+            ));
+        } else if let Some(fps) = opts.fps
             && fps > 0.0
         {
             filters.push(format!("fps={}", ffmpeg_rate_string(fps)));
         }
-        filters.push(format!("scale={width}:{height}:flags=bicubic"));
+        // Full chroma and exact rounding: a resized picture keeps the file's own brightness.
+        filters.push(format!(
+            "scale={width}:{height}:flags=bicubic+accurate_rnd+full_chroma_int"
+        ));
         filters.push("format=rgba".to_string());
         args.extend(["-vf".to_string(), filters.join(",")]);
 
@@ -1155,6 +1204,9 @@ pub struct MediaProbe {
     pub color_primaries: Option<String>,
     pub color_range: Option<String>,
     pub frame_count: Option<u64>,
+    /// The picture has an alpha channel (a see-through WebM or ProRes 4444).
+    #[serde(default)]
+    pub has_alpha: bool,
     pub has_audio: bool,
     pub audio_codec: Option<String>,
     pub sample_rate: Option<u32>,
@@ -1218,6 +1270,9 @@ pub fn probe_media(
     if let Some(streams) = json.get("streams").and_then(Value::as_array) {
         for stream in streams {
             match stream.get("codec_type").and_then(Value::as_str) {
+                // A song's cover picture is not a video.
+                Some("video")
+                    if stream.pointer("/disposition/attached_pic") == Some(&Value::from(1)) => {}
                 Some("video") if probe.video_codec.is_none() => {
                     probe.width = stream
                         .get("width")
@@ -1256,6 +1311,28 @@ pub fn probe_media(
                         .and_then(Value::as_str)
                         .map(ToOwned::to_owned);
                     probe.frame_count = parse_json_u64(stream.get("nb_frames"));
+                    // FFmpeg decodes a rotated phone clip upright: its sides swap.
+                    let turned = stream
+                        .get("side_data_list")
+                        .and_then(Value::as_array)
+                        .and_then(|list| {
+                            list.iter().find_map(|d| parse_json_f64(d.get("rotation")))
+                        })
+                        .or_else(|| parse_json_f64(stream.pointer("/tags/rotate")))
+                        .is_some_and(|degrees| (degrees.abs() % 180.0 - 90.0).abs() < 1.0);
+                    if turned {
+                        std::mem::swap(&mut probe.width, &mut probe.height);
+                    }
+                    probe.has_alpha = ["/tags/alpha_mode", "/tags/ALPHA_MODE"]
+                        .iter()
+                        .any(|key| stream.pointer(key).and_then(Value::as_str) == Some("1"))
+                        || probe.pix_fmt.as_deref().is_some_and(|f| {
+                            f.starts_with("yuva")
+                                || f.contains("rgba")
+                                || f.contains("argb")
+                                || f.contains("bgra")
+                                || f.contains("abgr")
+                        });
                     probe.fps = stream
                         .get("avg_frame_rate")
                         .and_then(Value::as_str)
@@ -2505,8 +2582,7 @@ pub fn concat_segments(
         list_path.to_string_lossy().into_owned(),
     ];
     if let Some(audio_in) = audio {
-        args.push("-i".to_string());
-        args.push(audio_in.path.to_string_lossy().into_owned());
+        args.extend(audio_in.input_args());
         args.extend([
             "-map".to_string(),
             "0:v:0".to_string(),
@@ -2769,6 +2845,9 @@ pub struct RenderCreditsDocument {
     pub rev: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render: Option<String>,
+    /// The rendered file's size in bytes: an import reads the credits only for that very file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     pub credits: Vec<RenderCredit>,
 }
 
@@ -2837,6 +2916,7 @@ pub fn write_credits_sidecar(
     project: Option<String>,
     rev: Option<u64>,
     render_id: Option<String>,
+    size: Option<u64>,
     credits: &[RenderCredit],
 ) -> Result<Option<PathBuf>, RenderError> {
     let path = sidecar_path(&video_path, ".credits.json");
@@ -2851,6 +2931,7 @@ pub fn write_credits_sidecar(
         project,
         rev,
         render: render_id,
+        size,
         credits: cleaned,
     };
     let json = serde_json::to_string_pretty(&doc)
@@ -3364,6 +3445,7 @@ mod tests {
             Some("demo".into()),
             Some(3),
             Some("R1".into()),
+            Some(2048),
             &credits,
         )
         .unwrap()
@@ -3371,6 +3453,7 @@ mod tests {
         let loaded = read_credits_sidecar(&cpath).unwrap();
         assert_eq!(loaded.kino, "render-credits");
         assert_eq!(loaded.version, 1);
+        assert_eq!(loaded.size, Some(2048));
         assert_eq!(loaded.credits.len(), 1);
         assert_eq!(loaded.credits[0].seconds, 12.3);
     }

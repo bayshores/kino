@@ -1,0 +1,15 @@
+[
+  ["roll", {"items": ["LAUNCHER", "HOTKEYS", "NOTES"], "land": "KINO", "ramp": "linear", "first": 0.8, "last": 0.2, "hold": 1.5}, {"align": "start"}],
+  ["roll", {"items": ["ONE", "TWO", "THREE", "FOUR"], "ramp": "none", "first": 0.4, "lead": "NEW"}, {"align": "end", "dur": 4, "at": 5}],
+  ["roll", {"items": ["ONE", "TWO", "THREE", "TWO"], "land": "TWO", "layout": "wheel"}, {"align": "land", "at": 2}],
+  ["roll", {"items": ["screen-a", "screen-b", "logo", "NOTES"], "land": "logo", "first": 0.6}, {"align": "center", "at": 3}],
+  ["roll", {"items": ["screen-c", "logo", "SYNC", "KINO"], "layout": "wheel", "ramp": "linear", "first": 0.5, "last": 0.2}, {"at": 0}],
+  ["roll", {"layers": ["shot-a", "shot-b", "clip", "app-card"], "land": "shot-b", "first": 0.5, "last": 0.2}, {"at": 0.5}],
+  ["roll", {"layers": ["shot-a", "clip", "phone"], "ramp": "linear"}, {"dur": 5, "align": "center", "at": 3}],
+  ["roll", {"items": ["A", "B", "C", "D", "E"], "lead": "NEW", "hold": 0.6, "first": 0.3, "last": 0.05}, {"dur": 3}],
+  ["roll", {"items": ["A", "B", "C", "D"], "first": 2, "hold": 6}, {"dur": 3, "refuses": true}],
+  ["roll", {"layers": ["shot-a", "shot-b"], "layout": "wheel"}, {"refuses": true}],
+  ["roll", {"items": ["screen-a", "SYNC", "NOTES"], "lead": "NEW"}, {"refuses": true}],
+  ["roll", {"items": ["ONE", "ONE"], "land": "ONE"}, {"refuses": true}],
+  ["roll", {"layers": ["shot-a", "shot-b", "missing"]}, {"refuses": true}]
+]

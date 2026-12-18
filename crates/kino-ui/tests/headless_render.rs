@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex};
 
 use kino_ui::{
     AppScreen, AppState, BundledFonts, DecisionKind, DecisionOption, DecisionPayload, DockLayout,
-    DrawerTab, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, KinoWorkspaceView, OverlayState,
-    SettingsSection, StageMode, StudioTab, ThemeMode, ThemePreference, capture_headless_png,
-    capture_workspace_png, register_workspace_keybindings,
+    DrawerTab, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, KinoWorkspaceView, MaterialNeed,
+    NeedOption, NoteRow, NoteStatus, NotesView, OverlayState, SettingsSection, StageMode,
+    StoppedEdit, ThemeMode, ThemePreference, capture_headless_png, capture_workspace_png,
+    register_workspace_keybindings,
 };
 
 fn verify_png(path: &PathBuf, min_w: u32, min_h: u32) -> (u32, u32, u64) {
@@ -35,6 +36,65 @@ fn verify_png(path: &PathBuf, min_w: u32, min_h: u32) -> (u32, u32, u64) {
         path.display()
     );
     (info.width, info.height, meta.len())
+}
+
+/// The open timeline of a video with a voice, captions, music, a sound effect and an agent
+/// holding the music.
+fn timeline_lanes_state() -> AppState {
+    use kino_ui::lanes::{AgentLane, LaneBlock, TimelineLanes};
+    use kino_ui::state::{LayerKind, TimelineLayer};
+    let mut s = AppState::demo_populated();
+    s.timeline_open = true;
+    let sound = |id: &str, name: &str, start: f64, end: f64| TimelineLayer {
+        id: id.into(),
+        name: name.into(),
+        kind: LayerKind::Audio,
+        start_secs: start,
+        end_secs: end,
+        selected: false,
+        muted: false,
+        active_agent_index: None,
+        changed: false,
+        frame_box: None,
+    };
+    // Fewer picture layers so every lane fits without scrolling.
+    s.layers
+        .retain(|l| l.kind == LayerKind::Audio || l.name == "Opening title");
+    s.layers.push(sound("l-vo", "Voiceover", 0.4, 15.0));
+    s.layers.push(sound("l-whoosh", "Whoosh", 3.9, 4.6));
+    let block = |start: f64, end: f64, text: &str, layer: &str| LaneBlock {
+        start,
+        end,
+        text: text.into(),
+        layer_id: layer.into(),
+    };
+    s.lanes = TimelineLanes {
+        voice: vec![
+            block(0.4, 3.1, "Meet the new Pulse.", "l-vo"),
+            block(3.6, 7.8, "Every beat lands where you want it.", "l-vo"),
+            block(8.4, 11.9, "Made in an afternoon.", "l-vo"),
+            block(12.5, 15.0, "Out today.", "l-vo"),
+        ],
+        captions: vec![
+            block(0.4, 3.1, "MEET THE NEW PULSE", "l-cap"),
+            block(3.6, 7.8, "EVERY BEAT LANDS", "l-cap"),
+            block(12.5, 15.0, "OUT TODAY", "l-cap"),
+        ],
+        voice_ids: vec!["l-vo".into()],
+        caption_ids: Vec::new(),
+        music_ids: vec!["l-audio".into()],
+        agents: vec![AgentLane {
+            name: "Claude".into(),
+            blocks: vec![block(0.0, 18.0, "Music", "l-audio")],
+        }],
+        // The whoosh's file peaks are kept: its clip draws them (a swell, then a tail).
+        waves: [(
+            "l-whoosh".to_string(),
+            vec![0.1, 0.3, 0.7, 1.0, 0.8, 0.5, 0.3, 0.2, 0.1, 0.05],
+        )]
+        .into(),
+    };
+    s
 }
 
 fn main() {
@@ -72,6 +132,7 @@ fn main() {
     // 2. Render key workspace states across Dark & Light themes and all 3 breakpoints.
     let scenarios: Vec<(&str, AppState, u32, u32)> = vec![
         ("wide-1440-populated", AppState::demo_populated(), 1440, 900),
+        ("timeline-lanes", timeline_lanes_state(), 1440, 900),
         ("wide-1160-empty", AppState::demo_empty_1s(), 1160, 760),
         ("medium-900", AppState::demo_populated(), 900, 700),
         ("narrow-640", AppState::demo_populated(), 640, 900),
@@ -136,10 +197,116 @@ fn main() {
             800,
         ),
         (
+            // An older turn under review: its Revert chip, the frames it looked at, and the
+            // layers it changed marked on the timeline.
+            "activity-turn-review",
+            {
+                let mut s = AppState::demo_populated();
+                s.drawer_open = true;
+                s.drawer_tab = DrawerTab::Activity;
+                let mut older = s.activity_turns[0].clone();
+                older.id = "turn-2".into();
+                older.number = 2;
+                older.summary = "Edit 2: added the badge".into();
+                older.can_undo = false;
+                older.expanded = false;
+                older.changed_layer_ids = vec!["l-rig".into()];
+                older.after_rev = 12;
+                older.looked = vec![kino_ui::state::InspectedFrame {
+                    label: "Scene 1".into(),
+                    time_secs: 3.0,
+                    note: "sheet".into(),
+                    scene_id: s.scenes[0].id.clone(),
+                }];
+                s.activity_turns.push(older);
+                s.seen_rev = 13;
+                s.layers[1].frame_box = Some([0.1, 0.1, 0.3, 0.2]);
+                kino_ui::turn_review::step_review(&mut s, true);
+                kino_ui::turn_review::step_review(&mut s, true);
+                assert_eq!(s.reviewed_turn.as_deref(), Some("turn-2"));
+                assert!(s.layers[1].changed);
+                assert_eq!(s.looked_times, [3.0]);
+                s
+            },
+            1440,
+            900,
+        ),
+        (
+            // A fixed frame note with its answers, a stopped edit and a material need.
+            "drawer-notes-lifecycle",
+            {
+                let mut s = AppState::demo_populated();
+                s.drawer_tab = DrawerTab::Chat;
+                s.notes_view = NotesView {
+                    notes: vec![NoteRow {
+                        id: "N1".into(),
+                        message_id: "m-3".into(),
+                        status: NoteStatus::Fixed,
+                        always: true,
+                    }],
+                    stopped: vec![StoppedEdit {
+                        id: "S1".into(),
+                        summary: "delete Logo".into(),
+                        agent: "Claude".into(),
+                        note_text: Some("keep the logo".into()),
+                    }],
+                    needs: vec![MaterialNeed {
+                        id: "M1".into(),
+                        ask: "No shot of the product in use".into(),
+                        options: vec![
+                            NeedOption {
+                                number: 2,
+                                label: "Draw the product with shapes".into(),
+                                cost: "about 2 minutes".into(),
+                                recommended: true,
+                            },
+                            NeedOption {
+                                number: 1,
+                                label: "Use the logo instead".into(),
+                                cost: "instant".into(),
+                                recommended: false,
+                            },
+                        ],
+                        answered: None,
+                    }],
+                };
+                s
+            },
+            1280,
+            800,
+        ),
+        (
             "drawer-activity",
             {
                 let mut s = AppState::demo_populated();
                 s.drawer_tab = DrawerTab::Activity;
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            // A filtered log, and the scene chip that two scenes bring.
+            "drawer-activity-filter",
+            {
+                let mut s = AppState::demo_populated();
+                s.drawer_tab = DrawerTab::Activity;
+                s.activity_filter = "title".to_string();
+                let mut outro = s.scenes[0].clone();
+                outro.id = "scene-2".to_string();
+                outro.name = "Outro".to_string();
+                s.scenes.push(outro);
+                s.active_scene_index = 1;
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "stage-zoomed",
+            {
+                let mut s = AppState::demo_populated();
+                s.stage_maximized = true;
                 s
             },
             1280,
@@ -169,11 +336,22 @@ fn main() {
             "screen-studio",
             {
                 let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Studio(StudioTab::Library);
+                s.screen = AppScreen::Studio;
                 s
             },
             1280,
             800,
+        ),
+        (
+            "tool-browser",
+            {
+                let mut s = AppState::demo_populated();
+                s.tools_open = true;
+                s.chat_tools = vec!["3d".to_string(), "chart".to_string()];
+                s
+            },
+            1440,
+            900,
         ),
         (
             "screen-settings",
@@ -236,15 +414,112 @@ fn main() {
     let full_matrix = std::env::var_os("KINO_FULL_MATRIX").is_some();
     let extended_scenarios: Vec<(&str, AppState, u32, u32, ThemeMode)> = vec![
         (
-            "screen-studio-references",
+            // A running render with "Open when done" ticked.
+            "stage-render-open-when-done",
             {
                 let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Studio(StudioTab::References);
+                s.voice.active_render = Some(kino_ui::state::ActiveRender {
+                    format_label: "MP4 1080p".to_string(),
+                    progress_pct: 42,
+                    eta_label: "0:08".to_string(),
+                });
+                s.render_open_when_done = true;
                 s
             },
             1280,
             800,
             ThemeMode::Dark,
+        ),
+        (
+            // The card a finished render leaves: open, show in Finder, length and size.
+            "stage-render-done",
+            {
+                let mut s = AppState::demo_populated();
+                s.render_done = Some(kino_ui::state::RenderDoneCard::new(
+                    "/tmp/kino-no-such-render/launch-final.mp4".to_string(),
+                    Some(4_200_000),
+                    Some(12.0),
+                ));
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Light,
+        ),
+        (
+            // A saved note pinned on the frame, a new spot clicked for the next note, and the
+            // person's good and bad marks on the scrub bar.
+            "stage-pinned-notes",
+            {
+                let mut s = AppState::demo_populated();
+                s.stage_notes = vec![kino_ui::state::PinnedStageNote {
+                    id: "N1".into(),
+                    time_secs: s.playhead_secs,
+                    x_norm: 0.62,
+                    y_norm: 0.3,
+                    w_norm: None,
+                    h_norm: None,
+                    layer_name: None,
+                    text: "Move the logo up".into(),
+                    status: "open".into(),
+                    urgent: false,
+                }];
+                s.pointed_spot = Some((0.25, 0.7));
+                let mark = |id: &str, t: f64, kind| kino_ui::state::ReactionMark {
+                    id: id.into(),
+                    time_secs: t,
+                    end_secs: None,
+                    kind,
+                    scene_id: String::new(),
+                };
+                let dur = s.project.duration_secs;
+                s.reactions = vec![
+                    mark("R1", dur * 0.2, kino_ui::state::ReactionKind::Good),
+                    mark("R2", dur * 0.7, kino_ui::state::ReactionKind::Bad),
+                ];
+                s.drawer_tab = DrawerTab::Chat;
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            // A range pointed at on the timeline, and the note box about it.
+            "timeline-pointed-range",
+            {
+                let mut s = AppState::demo_populated();
+                s.timeline_open = true;
+                s.pointed_range = Some((2.1, 3.4));
+                s.drawer_tab = DrawerTab::Chat;
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            // Videos an agent filed in a folder sit together under its name.
+            "screen-projects-folders",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Projects;
+                s.folders = vec!["Launch videos".to_string()];
+                let mut teaser = s.projects[0].clone();
+                teaser.id = "teaser".to_string();
+                teaser.title = "Teaser".to_string();
+                teaser.folder = Some("Launch videos".to_string());
+                s.projects.push(teaser);
+                let mut loose = s.projects[0].clone();
+                loose.id = "loose".to_string();
+                loose.title = "Loose cut".to_string();
+                s.projects.push(loose);
+                s.projects[0].folder = Some("Launch videos".to_string());
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Light,
         ),
         (
             "settings-agents",
@@ -284,7 +559,7 @@ fn main() {
             {
                 let mut s = AppState::demo_populated();
                 s.screen = AppScreen::Settings(SettingsSection::Notify);
-                s.settings.notify_allowed = false;
+                s.settings.notify_permission = kino_ui::state::NotifyState::Denied;
                 s
             },
             1280,
@@ -304,6 +579,33 @@ fn main() {
             1280,
             800,
             ThemeMode::Light,
+        ),
+        (
+            "settings-agents",
+            {
+                use kino_agent::connections::{AgentLink, CommandLink, Connections};
+                use kino_agent::setup::SingleClient;
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Agents);
+                s.connections = Some(Connections {
+                    agents: vec![
+                        (SingleClient::Claude, AgentLink::UpToDate),
+                        (
+                            SingleClient::Codex,
+                            AgentLink::NeedsUpdate {
+                                why: "Uses another copy of kino.".to_string(),
+                                remind: false,
+                            },
+                        ),
+                        (SingleClient::Agy, AgentLink::NotInstalled),
+                    ],
+                    command: CommandLink::NotInstalled,
+                });
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
         ),
         (
             "settings-screens",
@@ -327,6 +629,18 @@ fn main() {
             1280,
             800,
             ThemeMode::Light,
+        ),
+        (
+            // The launch notice after a crash, with "Show log".
+            "crash-notice",
+            {
+                let mut s = AppState::demo_populated();
+                s.crash_log = Some(PathBuf::from("/tmp/kino-logs/crash-1.log"));
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
         ),
         (
             "overlay-shortcuts",
@@ -477,6 +791,70 @@ fn main() {
             800,
             ThemeMode::Dark,
         ),
+        (
+            // One agent: its app, what it does and its latest calls; then what it studies (a
+            // saved reference's frame strip and take, and this turn's finds).
+            "drawer-activity-solo-studying",
+            {
+                use kino_ui::state::{FoundRef, SavedRefView, StudyingView};
+                let strip = std::env::temp_dir().join("kino-p7-studying-strip.jpg");
+                let picture = image::RgbImage::from_fn(1440, 135, |x, y| {
+                    let frame = (x / 240) as u8;
+                    image::Rgb([40 + frame * 30, 60 + (y as u8 / 3), 160 - frame * 18])
+                });
+                picture.save(&strip).expect("write strip");
+                let mut s = AppState::demo_populated();
+                s.drawer_open = true;
+                s.drawer_tab = DrawerTab::Activity;
+                s.crew.truncate(1);
+                s.crew[0].recent[2].ok = false;
+                s.studying = StudyingView {
+                    found: vec![
+                        FoundRef {
+                            id: "yt:a".into(),
+                            title: "Phone launch film".into(),
+                            maker: "Studio".into(),
+                            length_label: "0:31".into(),
+                            ..FoundRef::default()
+                        },
+                        FoundRef {
+                            id: "yt:b".into(),
+                            title: "Watch reveal".into(),
+                            maker: String::new(),
+                            length_label: "0:12".into(),
+                            ..FoundRef::default()
+                        },
+                        // Found sound effects: one marked use, one not marked yet.
+                        FoundRef {
+                            id: "yt:c".into(),
+                            title: "Whoosh".into(),
+                            length_label: "0:02".into(),
+                            sound: true,
+                            taste: Some(true),
+                            ..FoundRef::default()
+                        },
+                        FoundRef {
+                            id: "yt:d".into(),
+                            title: "Paper swish".into(),
+                            length_label: "0:01".into(),
+                            sound: true,
+                            ..FoundRef::default()
+                        },
+                    ],
+                    saved: vec![SavedRefView {
+                        id: "file:x".into(),
+                        title: "Two shots".into(),
+                        take: "pacing: one hard cut at the middle".into(),
+                        strip_path: Some(strip.display().to_string()),
+                        studied: true,
+                    }],
+                };
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
     ];
 
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
@@ -535,4 +913,5 @@ fn main() {
             }
         }
     }
+    let _ = fs::remove_file(std::env::temp_dir().join("kino-p7-studying-strip.jpg"));
 }

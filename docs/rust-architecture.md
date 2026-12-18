@@ -59,12 +59,13 @@ checked against the original JavaScript engine by the `kino-parity` differential
 - **`kino-ml`**: Runs on-device models (ONNX Runtime, `nnnoiseless` voice cleanup, speech
   transcription, and embeddings) locally with no cloud upload.
 - **`kino-platform`**: Wraps macOS system APIs for zero-copy CoreVideo/IOSurface video frames,
-  bundled font registration, accessibility, native helpers, and consent-first Sparkle updates.
+  bundled font registration, accessibility, native helpers, and consent-first app updates (release feed, signature check, swap on restart).
 
 ### Layer 4: Agent Service, Server, MCP and CLI (4 crates)
 
 - **`kino-agent`**: Implements the ten agent tools (`status`, `edit`, `check`, `look`, `inspect`,
-  `render`, `library`, `history`, `notes`, `project`), plus stops, briefs, storyboards, and crew.
+  `render`, `library`, `history`, `notes`, `project`), plus stops, briefs, storyboards, and crew. It also
+  connects agents to kino and keeps their skill copies current (`setup.rs`, `connections.rs`).
 - **`kino-server`**: Exposes the agent service and dashboard endpoints over Axum HTTP, Server-Sent
   Events (SSE), and WebSockets, including anonymous capability share links.
 - **`kino-mcp`**: Speaks stdio JSON-RPC 2.0 to coding agents, serving the exact 10-tool catalog
@@ -112,7 +113,7 @@ The GPUI app collapses 27 older screens, tabs, and popovers into a calm, predict
 - **1 Slim 3-View Drawer**: `Chat` (conversation and frame notes), `Activity` (live tool calls,
   turn diffs, inspected frames, and automatic multi-agent controls), and `Project` (brief, plan,
   checks, media, and renders). Folds to a `36px` edge rail after 2 minutes of inactivity.
-- **3 Secondary Screens**: `Projects`, `Studio` (`Library` and `References`), and `Settings` (6
+- **3 Secondary Screens**: `Projects`, `Studio` (saved references), and `Settings` (6
   sections), plus lightweight overlays (`Cmd+K` / `:` Command Palette, `?` Shortcuts, Share
   Popover).
 

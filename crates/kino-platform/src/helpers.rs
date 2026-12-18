@@ -133,6 +133,23 @@ impl HelperStaleness {
     }
 }
 
+/// A file kino ships in `assets/` (such as `sound-library.json`): the app bundle's
+/// `Contents/Resources/<name>`, else the workspace's `assets/<name>`, else the `assets/<name>` of
+/// the checkout this binary was built from (a build run in place).
+pub fn discover_asset(name: &str, workspace_root: Option<&Path>) -> Option<PathBuf> {
+    let bundled = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources").join(name)));
+    let workspace = workspace_root.map(|root| root.join("assets").join(name));
+    let built = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets")
+        .join(name);
+    [bundled, workspace, Some(built)]
+        .into_iter()
+        .flatten()
+        .find(|file| file.is_file())
+}
+
 /// Discovers bundled or locally built Swift helper binaries across:
 /// 1. Explicit `KINO_<NAME>_HELPER` env override (`"none"` disables the helper)
 /// 2. Bundled `Contents/Resources/bin/<name>`

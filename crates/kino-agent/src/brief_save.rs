@@ -1,0 +1,2210 @@
+//! The brief save, as the original's notes brief (brief.mjs briefChanges, applyBrief and
+//! savedText). One call's lines, the person's message (ask), the length, style, treatments and
+//! controls, the replies (log) and no_playback are checked all or nothing, then stored where the
+//! original stores them: each line in brief.fields with its revision, client and time; their
+//! messages in brief.fields.ask as typed ([{text, at}], or [{none:true, at}]); no_playback as
+//! {reason, rev, client, at}; the confirmed revision in confirmedRev. A line, style, treatments
+//! or length that changes raises the revision once; a line sent again as it is changes nothing.
+//! A by:"you" quote must be in what the person said: their stored messages, their stop answers
+//! and the notes they typed (a log reply is the agent's note, so it never counts).
+//!
+//! The style spec is checked, merged and stored by style_spec.rs, the controls by controls.rs.
+//! Not ported yet: the direction-lock lapse line, the style line of the receipt and the person's
+//! origin search.
+//! Plain functions over the agent state; no file is read or written here.
+
+use chrono::Utc;
+use kino_store::AgentState;
+use regex_lite::Regex;
+use serde_json::{Map, Value, json};
+use std::sync::LazyLock;
+
+use crate::brief::{BRIEF_FIELDS, REPLY_LIMIT, REQUIRED_FIELDS};
+
+/// The keys a notes brief call takes (the original's BRIEF_KEYS).
+pub(crate) const BRIEF_KEYS: [&str; 5] = ["action", "project", "fields", "log", "no_playback"];
+/// Keys every tool call may carry besides its own.
+const ENVELOPE_KEYS: [&str; 3] = ["why", "next", "projectId"];
+const TEXT_LIMIT: usize = 120;
+const QUOTE_LIMIT: usize = 120;
+const Q_LIMIT: usize = 300;
+const A_LIMIT: usize = 2000;
+const REASON_LIMIT: usize = 80;
+const PER_CALL: usize = 4;
+const LOG_KEPT: usize = 100;
+const ASK_LIMIT: usize = 2000;
+const ASKS_KEPT: usize = 30;
+const REJECTED_LIMIT: usize = 120;
+const REJECTED_KEPT: usize = 12;
+const LENGTH_MAX: f64 = 4.0 * 3600.0;
+const LOG_KINDS: [&str; 4] = ["question", "playback", "rejected", "passed_on"];
+const LINE_KEYS: [&str; 3] = ["text", "by", "quote"];
+const LOG_KEYS: [&str; 5] = ["q", "a", "kind", "rev", "confirmed"];
+/// The marker line of ask:"none".
+pub(crate) const ASK_NONE_LINE: &str = "ask: none (no person's words; quotes not checked)";
+/// The order `step:` asks about missing lines in.
+const ASK_ORDER: [&str; 5] = ["message", "look_sound", "never", "plays_on", "made_from"];
+const QUESTION_LIMIT: usize = 3;
+const SHORT_VIDEO_SECONDS: f64 = 8.0;
+const NOT_LINES: [&str; 5] = ["style", "treatments", "length", "controls", "ask"];
+
+/// A refused save, as the original's BriefError: its code, message and details.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refusal {
+    pub code: String,
+    pub message: String,
+    pub details: Map<String, Value>,
+}
+
+impl Refusal {
+    pub(crate) fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            details: Map::new(),
+        }
+    }
+
+    pub(crate) fn with(mut self, key: &str, value: Value) -> Self {
+        self.details.insert(key.to_string(), value);
+        self
+    }
+}
+
+/// What one save changes (the original's briefChanges result).
+#[derive(Debug, Clone, Default)]
+pub struct Changes {
+    /// Lines that change, in the brief's order; None removes the line.
+    pub lines: Vec<(String, Option<Value>)>,
+    pub ask: Vec<String>,
+    pub ask_none: bool,
+    /// Some(None) removes the style; None leaves it.
+    pub style: Option<Option<Value>>,
+    pub treatments: Option<Value>,
+    pub length: Option<Option<Value>>,
+    pub controls: Option<Option<Value>>,
+    pub log: Vec<Value>,
+    pub no_playback: Option<String>,
+    pub rejected_dropped: Vec<String>,
+}
+
+impl Changes {
+    fn raises_revision(&self) -> bool {
+        !self.lines.is_empty()
+            || self.style.is_some()
+            || self.treatments.is_some()
+            || self.length.is_some()
+    }
+}
+
+fn has_text(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| !s.trim().is_empty())
+}
+
+/// Characters as the original counts them (UTF-16 units).
+fn length(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn plural(count: usize, word: &str) -> String {
+    if count == 1 {
+        format!("{count} {word}")
+    } else {
+        format!("{count} {word}s")
+    }
+}
+
+fn closest(word: &str, choices: &[&str]) -> Value {
+    let owned: Vec<String> = choices.iter().map(|c| (*c).to_string()).collect();
+    json!(crate::refs::closest(word, &owned, 3))
+}
+
+/// A string field of 1 to `limit` characters, trimmed; a problem sentence when it is not.
+fn text_problem(place: &str, value: &Value, limit: usize) -> Option<String> {
+    let Some(text) = value.as_str().map(str::trim).filter(|t| !t.is_empty()) else {
+        return Some(format!("{place} is text of 1\u{2013}{limit} characters."));
+    };
+    let count = length(text);
+    (count > limit).then(|| format!("{place} is 1\u{2013}{limit} characters (it has {count})."))
+}
+
+/// The person's stored messages, [{text, at}], oldest first.
+pub(crate) fn asks_of(brief: Option<&Value>) -> Vec<String> {
+    brief
+        .and_then(|b| b["fields"]["ask"].as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|entry| entry["text"].as_str())
+                .filter(|t| !t.trim().is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// ask:"none" is stored: no message of a person, on purpose.
+pub(crate) fn asks_none(brief: Option<&Value>) -> bool {
+    asks_of(brief).is_empty()
+        && brief
+            .and_then(|b| b["fields"]["ask"].as_array())
+            .is_some_and(|list| list.iter().any(|entry| entry["none"] == true))
+}
+
+/// Their message is stored, or ask:"none" says there is no person.
+pub(crate) fn ask_given(brief: Option<&Value>) -> bool {
+    !asks_of(brief).is_empty() || asks_none(brief)
+}
+
+/// A brief was saved: a revision, a reply or no_playback (the original's hasBrief).
+pub(crate) fn has_brief(brief: Option<&Value>) -> bool {
+    brief.is_some_and(|b| {
+        b["rev"].as_f64().is_some_and(|r| r != 0.0)
+            || b["log"].as_array().is_some_and(|l| !l.is_empty())
+            || truthy(&b["noPlayback"])
+    })
+}
+
+pub(crate) fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+fn rev_of(brief: &Value) -> u64 {
+    brief["rev"].as_u64().unwrap_or(0)
+}
+
+pub(crate) fn is_confirmed(brief: &Value) -> bool {
+    let rev = rev_of(brief);
+    rev > 0 && brief["confirmedRev"].as_u64() == Some(rev)
+}
+
+/// Confirmed, or settled without a playback.
+pub(crate) fn is_settled(brief: &Value) -> bool {
+    is_confirmed(brief) || truthy(&brief["noPlayback"])
+}
+
+/// A brief saved before the original's storage was ported (asks, about, askNone, a plain
+/// noPlayback and a confirmed flag at the top) in the original's shape; other briefs unchanged.
+pub(crate) fn normalized(brief: Option<&Value>) -> Value {
+    let mut out = json!({ "rev": 0, "savedAt": null, "confirmedRev": null, "noPlayback": null, "fields": {}, "log": [] });
+    let Some(saved) = brief.and_then(Value::as_object) else {
+        return out;
+    };
+    for (key, value) in saved {
+        out[key] = value.clone();
+    }
+    if !out["fields"].is_object() {
+        out["fields"] = json!({});
+    }
+    if !out["log"].is_array() {
+        out["log"] = json!([]);
+    }
+    let Some(map) = out.as_object_mut() else {
+        return out;
+    };
+    let asks = map.remove("asks");
+    let none = map.remove("askNone");
+    let about = map.remove("about");
+    let confirmed = map.remove("confirmed");
+    map.remove("updatedAt");
+    if let Some(reason) = map
+        .get("noPlayback")
+        .and_then(Value::as_str)
+        .map(String::from)
+    {
+        map.insert("noPlayback".into(), json!({ "reason": reason }));
+    }
+    let rev = map.get("rev").and_then(Value::as_u64).unwrap_or(0);
+    if confirmed == Some(json!(true)) && map.get("confirmedRev").is_none_or(Value::is_null) {
+        map.insert("confirmedRev".into(), json!(rev));
+    }
+    let fields = map
+        .get_mut("fields")
+        .and_then(Value::as_object_mut)
+        .expect("fields is an object");
+    if let Some(Value::Array(list)) = asks
+        && !fields.contains_key("ask")
+        && !list.is_empty()
+    {
+        fields.insert("ask".into(), Value::Array(list));
+    } else if none == Some(json!(true)) && !fields.contains_key("ask") {
+        fields.insert("ask".into(), json!([{ "none": true }]));
+    }
+    if let Some(about) = about.filter(Value::is_object)
+        && !fields.contains_key("about")
+    {
+        fields.insert("about".into(), about);
+    }
+    out
+}
+
+// ---- the person's words ------------------------------------------------------------------------
+
+/// The words of a text, lowercase, apostrophes kept inside a word ("don't").
+fn words_of(text: &str) -> Vec<String> {
+    let text = text.to_lowercase().replace(['\u{2018}', '\u{2019}'], "'");
+    let chars: Vec<char> = text.chars().collect();
+    let mut words = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_alphanumeric() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        loop {
+            while i < chars.len() && chars[i].is_alphanumeric() {
+                i += 1;
+            }
+            if i + 1 < chars.len() && chars[i] == '\'' && chars[i + 1].is_alphanumeric() {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        words.push(chars[start..i].iter().collect());
+    }
+    words
+}
+
+/// Scripts written without spaces between words.
+fn unspaced(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(c as u32,
+            0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3040..=0x309F | 0x30A0..=0x30FF
+            | 0x0E00..=0x0E7F | 0x0E80..=0x0EFF | 0x1780..=0x17FF | 0x1000..=0x109F)
+    })
+}
+
+fn squash(text: &str) -> String {
+    text.to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// True when the quote is in one of the texts: whole words, any case (the original's isSaid).
+pub(crate) fn is_said(quote: &str, texts: &[String]) -> bool {
+    let need = words_of(quote).join(" ");
+    if !need.is_empty() && !unspaced(quote) {
+        return texts
+            .iter()
+            .any(|text| format!(" {} ", words_of(text).join(" ")).contains(&format!(" {need} ")));
+    }
+    let plain = squash(quote);
+    !plain.is_empty() && texts.iter().any(|text| squash(text).contains(&plain))
+}
+
+fn sentences(text: &str) -> Vec<String> {
+    static SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?]\s+|\n+").unwrap());
+    let mut out = Vec::new();
+    let mut last = 0;
+    for found in SPLIT.find_iter(text) {
+        // Keep the sentence's own end mark, as the original's look-behind split does.
+        let end = if found.as_str().starts_with('\n') {
+            found.start()
+        } else {
+            found.start() + 1
+        };
+        out.push(text[last..end].trim().to_string());
+        last = found.end();
+    }
+    out.push(text[last..].trim().to_string());
+    out.into_iter().filter(|s| !s.is_empty()).collect()
+}
+
+/// The sentence of the texts that shares the most words with the quote, cut to 160 characters.
+fn closest_sentence(quote: &str, texts: &[String]) -> String {
+    let want: std::collections::HashSet<String> = words_of(quote).into_iter().collect();
+    let mut best: (i64, String) = (-1, String::new());
+    for text in texts {
+        for sentence in sentences(text) {
+            let shared: std::collections::HashSet<String> = words_of(&sentence)
+                .into_iter()
+                .filter(|w| want.contains(w))
+                .collect();
+            if shared.len() as i64 > best.0 {
+                best = (shared.len() as i64, sentence);
+            }
+        }
+    }
+    best.1.chars().take(160).collect()
+}
+
+/// What the person said outside the brief's messages: their stop answers and the notes they typed.
+pub(crate) fn said_elsewhere(state: &AgentState) -> Vec<String> {
+    let stops = state.stops.iter().filter_map(|round| {
+        let answer = &round["answer"];
+        answer
+            .as_str()
+            .or_else(|| answer["words"].as_str())
+            .map(String::from)
+    });
+    let notes = state
+        .notes
+        .iter()
+        .filter(|note| note["typed"] == true || note["from"] == "you")
+        .filter_map(|note| note["text"].as_str().map(String::from));
+    stops
+        .chain(notes)
+        .filter(|w| !w.trim().is_empty())
+        .collect()
+}
+
+/// What the person is known to have said, for the quote check.
+struct Said {
+    texts: Vec<String>,
+    logged: Vec<String>,
+    missing: bool,
+    none: bool,
+}
+
+fn said_by(
+    current: &Value,
+    sent_asks: &[String],
+    sent_none: bool,
+    entries: &[Value],
+    extra: &[String],
+) -> Said {
+    let mut asks = asks_of(Some(current));
+    asks.extend(sent_asks.iter().cloned());
+    let answers = |list: &[Value]| -> Vec<String> {
+        list.iter()
+            .filter(|e| e.is_object() && e["kind"] != "rejected")
+            .filter_map(|e| e["a"].as_str())
+            .filter(|a| !a.trim().is_empty())
+            .map(String::from)
+            .collect()
+    };
+    let mut texts = asks.clone();
+    texts.extend(extra.iter().filter(|t| !t.trim().is_empty()).cloned());
+    let mut logged = answers(
+        current["log"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default(),
+    );
+    logged.extend(answers(entries));
+    let none = asks.is_empty() && (sent_none || asks_none(Some(current)));
+    Said {
+        texts,
+        logged,
+        missing: asks.is_empty() && !none,
+        none,
+    }
+}
+
+fn not_said(place: &str, quote: &str, said: &Said) -> Refusal {
+    let mut refused = not_said_about(place, quote, said);
+    if place == "treatments.quote" {
+        refused.message.push_str(" For a pick, by:\"guessed\" is not a field (a pick takes pick, quote and why): send your own pick {pick:\"A\", why:\"<why a viewer would retell it, 1 to 80 characters>\"}. If they said \"your call\", record it first: notes {action:\"answer\", id:\"treatments\", words:\"<their words>\", read_as:\"your call\"}.");
+    }
+    refused
+}
+
+fn not_said_about(place: &str, quote: &str, said: &Said) -> Refusal {
+    if !said.logged.is_empty() && is_said(quote, &said.logged) {
+        let line = place.strip_suffix(".quote").unwrap_or(place);
+        return Refusal::new("quote_not_said", format!("Send fields.ask:\"<their message, pasted whole>\" with this line if they typed these words, or {line} by:\"guessed\" (no quote) if not: {place} is only in a log reply, and a log reply is your note of what they said, not their words (a stored ask, a stop answer or a note they typed is)."))
+            .with("closest", Value::Null)
+            .with("logged", json!(true));
+    }
+    if said.missing {
+        return Refusal::new("quote_not_said", format!("{place} is their words, but no message of theirs is stored to check it against: store it first (ask:\"<their message, pasted whole>\"; ask:\"none\" when no person is giving one), then send this again. If they did not say it, send by:\"guessed\"."))
+            .with("closest", Value::Null);
+    }
+    let near = closest_sentence(quote, &said.texts);
+    let near_value = if near.is_empty() {
+        Value::Null
+    } else {
+        json!(near)
+    };
+    if said.none {
+        return Refusal::new("quote_not_said", format!("{place} is not in a stop answer or a note they typed. ask is \"none\", so nothing else can check it: send by:\"guessed\"."))
+            .with("closest", near_value);
+    }
+    let shown = if near.is_empty() {
+        String::new()
+    } else {
+        format!(" (closest: \"{near}\")")
+    };
+    Refusal::new("quote_not_said", format!("{place} is not in anything they said{shown}. Copy their exact words from their message; if they did not say it, send by:\"guessed\"."))
+        .with("closest", near_value)
+}
+
+fn quote_problem(place: &str, quote: &str, said: &Said) -> Option<Refusal> {
+    (said.missing || !is_said(quote, &said.texts)).then(|| not_said(place, quote, said))
+}
+
+// ---- one line ----------------------------------------------------------------------------------
+
+fn yours_problem(name: &str, current: &Value) -> Refusal {
+    let quote = current["quote"].as_str().unwrap_or("");
+    Refusal::new(
+        "yours",
+        format!(
+            "{name} is the person's (\"{quote}\"). Ask them in the chat, then save their new words with by:\"you\"."
+        ),
+    )
+}
+
+/// The problem with one line, or None (the original's lineProblem).
+fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Option<Refusal> {
+    if name == "pick" {
+        return Some(Refusal::new("bad_input", "pick goes inside treatments: fields:{treatments:{pick:\"A\", why:\"<why a viewer would retell it, 1 to 80 characters>\"}} for your own pick, or {pick:\"A\", quote:\"<their words>\"} for theirs.").with("didYouMean", json!(["treatments"])));
+    }
+    if !BRIEF_FIELDS.contains(&name) && name != "about" {
+        let mut all: Vec<&str> = BRIEF_FIELDS.to_vec();
+        all.extend(["about", "ask", "style", "treatments", "length", "controls"]);
+        return Some(Refusal::new("bad_input", format!("{name} is not a brief line; the lines are {}, about, ask (their message), style (the style spec), treatments, length (seconds) and controls.", BRIEF_FIELDS.join(", "))).with("didYouMean", closest(name, &all)));
+    }
+    if line.is_null() {
+        return (current["by"] == "you").then(|| yours_problem(name, current));
+    }
+    let Some(obj) = line.as_object() else {
+        return Some(Refusal::new(
+            "bad_input",
+            format!(
+                "{name} is text (your guess), {{text, by:\"you\"|\"guessed\", quote?}}, or null to remove it."
+            ),
+        ));
+    };
+    let extra: Vec<&str> = obj
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !LINE_KEYS.contains(k))
+        .collect();
+    if let Some(first) = extra.first() {
+        return Some(
+            Refusal::new(
+                "bad_input",
+                format!("{name} takes text, by and quote, not {}.", extra.join(", ")),
+            )
+            .with("didYouMean", closest(first, &LINE_KEYS)),
+        );
+    }
+    let by = obj.get("by").and_then(Value::as_str).unwrap_or("");
+    if by != "you" && by != "guessed" {
+        return Some(Refusal::new(
+            "bad_input",
+            format!(
+                "{name}.by is \"you\" (the person said it; send quote) or \"guessed\" (your call)."
+            ),
+        ));
+    }
+    if name == "about" && by != "you" && !said.none {
+        return Some(Refusal::new(
+            "bad_input",
+            "about is who or what the video is about, in their words: by:\"you\" with quote (by:\"guessed\" only when ask is \"none\"). Quote the part of their message that says what it is for.",
+        ));
+    }
+    let text = &line["text"];
+    if let Some(problem) = text_problem(&format!("{name}.text"), text, TEXT_LIMIT) {
+        let over = text
+            .as_str()
+            .map_or(0, |t| length(t.trim()) as i64 - TEXT_LIMIT as i64);
+        let keep = if over > 0 {
+            format!(
+                "Cut {over} character{}: keep",
+                if over == 1 { "" } else { "s" }
+            )
+        } else {
+            "Keep".to_string()
+        };
+        return Some(Refusal::new(
+            "bad_input",
+            format!("{problem} {keep} the line short; the quote holds their words."),
+        ));
+    }
+    let text = text.as_str().unwrap_or("").trim();
+    if by == "you" {
+        let quote = &line["quote"];
+        if !has_text(quote) {
+            return Some(Refusal::new("quote_needed", format!("{name} is by:\"you\", so it needs quote: the person's exact words from the chat, copied, not retold. If they did not say it, send by:\"guessed\".")).with("example", json!({ name: { "text": text, "by": "you", "quote": "<their exact words>" } })));
+        }
+        if let Some(problem) = text_problem(&format!("{name}.quote"), quote, QUOTE_LIMIT) {
+            return Some(Refusal::new(
+                "bad_input",
+                format!("{problem} Copy the part of their message that says it."),
+            ));
+        }
+        let quote = quote.as_str().unwrap_or("").trim();
+        let same = current["by"] == "you" && current["text"] == text && current["quote"] == quote;
+        if !same {
+            return quote_problem(&format!("{name}.quote"), quote, said);
+        }
+    } else if has_text(&line["quote"]) {
+        return Some(Refusal::new(
+            "bad_input",
+            format!(
+                "{name} is by:\"guessed\", so it has no quote. If the person said it, send by:\"you\" with the quote."
+            ),
+        ));
+    }
+    if current["by"] == "you" && by == "guessed" {
+        return Some(yours_problem(name, current));
+    }
+    None
+}
+
+// ---- length and ask ----------------------------------------------------------------------------
+
+fn seconds_of(value: &Value) -> Value {
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^\s*(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)?\s*$").unwrap()
+    });
+    match value.as_str() {
+        Some(text) => NUMBER
+            .captures(text)
+            .and_then(|c| c[1].parse::<f64>().ok())
+            .map_or_else(|| value.clone(), |n| json!(n)),
+        None => value.clone(),
+    }
+}
+
+fn clean_length(value: &Value) -> Result<Value, String> {
+    let how = "length is the video's length in seconds (30), or {seconds:30, tolerance:1}; null removes it.";
+    let sent = if value.is_number() || value.is_string() {
+        json!({ "seconds": seconds_of(value) })
+    } else {
+        value.clone()
+    };
+    let Some(obj) = sent.as_object() else {
+        return Err(how.to_string());
+    };
+    if obj.keys().any(|k| k != "seconds" && k != "tolerance") {
+        return Err(how.to_string());
+    }
+    let seconds = obj.get("seconds").map(seconds_of).and_then(|v| v.as_f64());
+    let Some(seconds) = seconds.filter(|s| s.is_finite() && *s > 0.0 && *s <= LENGTH_MAX) else {
+        return Err(format!("{how} seconds is over 0 and at most {LENGTH_MAX}."));
+    };
+    let tolerance = match obj.get("tolerance").map(seconds_of) {
+        None | Some(Value::Null) => None,
+        Some(t) => match t.as_f64() {
+            Some(t) if t.is_finite() && t >= 0.0 && t < seconds => Some(t),
+            _ => {
+                return Err(format!(
+                    "{how} tolerance is 0 or more seconds, under the length."
+                ));
+            }
+        },
+    };
+    let round = |n: f64| crate_number((n * 1000.0).round() / 1000.0);
+    Ok(json!({ "seconds": round(seconds), "tolerance": tolerance.map(round) }))
+}
+
+/// A number as the original stores it: whole numbers without ".0".
+fn crate_number(n: f64) -> Value {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        json!(n as i64)
+    } else {
+        json!(n)
+    }
+}
+
+fn new_asks(value: &Value, current: &Value) -> Result<Vec<String>, Refusal> {
+    let how = "ask is their message, pasted whole: ask:\"<what they typed>\" (a list of up to 4 for several messages).";
+    if value.is_null() {
+        return Err(Refusal::new(
+            "yours",
+            "ask is the person's own words; kino keeps them as typed and nothing removes them.",
+        ));
+    }
+    let list: Vec<&Value> = match value {
+        Value::Array(items) => items.iter().collect(),
+        other => vec![other],
+    };
+    if list.is_empty() || list.len() > PER_CALL {
+        return Err(Refusal::new(
+            "bad_input",
+            format!("{how} At most {PER_CALL} per call."),
+        ));
+    }
+    let stored = asks_of(Some(current));
+    let mut fresh: Vec<String> = Vec::new();
+    for item in list {
+        let text = if item.is_string() {
+            item.clone()
+        } else if item
+            .as_object()
+            .is_some_and(|o| o.keys().all(|k| k == "text"))
+        {
+            item["text"].clone()
+        } else {
+            Value::Null
+        };
+        if let Some(problem) = text_problem("ask", &text, ASK_LIMIT) {
+            return Err(Refusal::new("bad_input", format!("{problem} {how}")));
+        }
+        let typed = text.as_str().unwrap_or("").trim().to_string();
+        if typed.starts_with('<')
+            && typed.ends_with('>')
+            && !typed[1..typed.len() - 1].contains(['<', '>'])
+        {
+            return Err(Refusal::new(
+                "bad_input",
+                format!("{how} It still holds the placeholder {typed}."),
+            ));
+        }
+        if !stored.contains(&typed) && !fresh.contains(&typed) {
+            fresh.push(typed);
+        }
+    }
+    if stored.len() + fresh.len() > ASKS_KEPT {
+        return Err(Refusal::new(
+            "bad_input",
+            format!("ask keeps at most {ASKS_KEPT} messages."),
+        ));
+    }
+    Ok(fresh)
+}
+
+// ---- the save ----------------------------------------------------------------------------------
+
+/// The unknown keys of a notes brief call, as the original refuses them, or None.
+pub(crate) fn unknown_keys(input: &Value) -> Option<Refusal> {
+    let unknown: Vec<&str> = input
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, v)| {
+            !v.is_null()
+                && !BRIEF_KEYS.contains(&k.as_str())
+                && !ENVELOPE_KEYS.contains(&k.as_str())
+        })
+        .map(|(k, _)| k.as_str())
+        .collect();
+    let first = unknown.first()?;
+    Some(
+        Refusal::new(
+            "bad_input",
+            format!(
+                "brief takes fields, log and no_playback, not {}; nothing was saved.",
+                unknown.join(", ")
+            ),
+        )
+        .with("didYouMean", closest(first, &BRIEF_KEYS[2..])),
+    )
+}
+
+/// Checks a save ({fields?, log?, no_playback?}) against the brief as it is now (the original's
+/// briefChanges): every problem of the call is collected, so one resend fixes them all.
+/// `subject`: an edit of a subject in footage, so the style's idea and signature help name it.
+/// `origin` (state.origin) lets a treatment pick take D, the dropped one that names its word.
+pub fn brief_changes(
+    current: &Value,
+    input: &Value,
+    recorded: &[String],
+    subject: bool,
+    origin: Option<&Value>,
+) -> Result<Changes, Refusal> {
+    let fields = &input["fields"];
+    let log = &input["log"];
+    let no_playback = &input["no_playback"];
+    if !fields.is_null() && !fields.is_object() {
+        return Err(Refusal::new(
+            "bad_input",
+            "fields is an object of lines: {never:{text, by:\"you\", quote}}; null removes a line.",
+        ));
+    }
+    if !log.is_null() && !log.is_array() {
+        return Err(Refusal::new(
+            "bad_input",
+            "log is a list of the person's replies: [{q, a, kind?}].",
+        ));
+    }
+    let empty = Map::new();
+    let sent_fields = fields.as_object().unwrap_or(&empty);
+    let sent = |key: &str| sent_fields.contains_key(key);
+    let picking = sent("treatments") && fields["treatments"].get("pick").is_some();
+    let mut lines: Vec<(String, Value)> = sent_fields
+        .iter()
+        .filter(|(name, _)| !NOT_LINES.contains(&name.as_str()))
+        .map(|(name, line)| {
+            let line = match line.as_str() {
+                Some(text) => json!({ "text": text, "by": "guessed" }),
+                None => line.clone(),
+            };
+            (name.clone(), line)
+        })
+        .collect();
+    let entries: Vec<Value> = log.as_array().cloned().unwrap_or_default();
+    if lines.is_empty()
+        && !NOT_LINES.iter().any(|key| sent(key))
+        && entries.is_empty()
+        && no_playback.is_null()
+    {
+        return Err(Refusal::new(
+            "bad_input",
+            "A brief save needs a line in fields, a reply in log or no_playback; send none of them to read the brief.",
+        ));
+    }
+
+    let mut problems: Vec<(String, Refusal)> = Vec::new();
+    let bad = |problems: &mut Vec<(String, Refusal)>, place: &str, message: String| {
+        problems.push((place.to_string(), Refusal::new("bad_input", message)));
+    };
+    if !no_playback.is_null()
+        && let Some(problem) = text_problem("no_playback", no_playback, REASON_LIMIT)
+    {
+        bad(
+            &mut problems,
+            "no_playback",
+            format!(
+                "{problem} Say why there is no playback: \"just start\" or \"no one can answer\"."
+            ),
+        );
+    }
+    let mut changes = Changes::default();
+    if sent("length") {
+        match (!fields["length"].is_null())
+            .then(|| clean_length(&fields["length"]))
+            .transpose()
+        {
+            Ok(next) => {
+                let before = current["length"].is_object().then(|| json!({ "seconds": current["length"]["seconds"], "tolerance": current["length"]["tolerance"] }));
+                if next != before {
+                    changes.length = Some(next);
+                }
+            }
+            Err(message) => bad(&mut problems, "length", message),
+        }
+    }
+    if sent("controls") {
+        match crate::controls::controls_change(&fields["controls"], &current["controls"]) {
+            Ok(change) => changes.controls = change,
+            Err(problem) => problems.push(("controls".into(), problem)),
+        }
+    }
+    let ask_none = sent("ask")
+        && fields["ask"]
+            .as_str()
+            .is_some_and(|a| a.trim().eq_ignore_ascii_case("none"));
+    if sent("ask") && !ask_none {
+        match new_asks(&fields["ask"], current) {
+            Ok(fresh) => changes.ask = fresh,
+            Err(problem) => problems.push(("ask".into(), problem)),
+        }
+    }
+    let said = said_by(current, &changes.ask, ask_none, &entries, recorded);
+    if let Some(Some(controls)) = &changes.controls
+        && let Some(quote) = controls["quote"].as_str()
+        && current["controls"]["quote"].as_str() != Some(quote)
+        && let Some(problem) = quote_problem("controls.quote", quote, &said)
+    {
+        problems.push(("controls".into(), problem));
+    }
+    for (name, line) in &lines {
+        if let Some(problem) = line_problem(name, line, &current["fields"][name], &said) {
+            problems.push((name.clone(), problem));
+        }
+    }
+    let mut merged_style: Option<Value> = None;
+    if sent("style") {
+        let saved = current["style"].as_object().map(|_| &current["style"]);
+        let checked = crate::style_spec::merge_style(&fields["style"], saved).and_then(|merged| {
+            match crate::style_spec::style_problem(&merged, saved, subject) {
+                Some(problem) => Err(problem),
+                None => Ok(merged),
+            }
+        });
+        match checked {
+            Ok(merged) => {
+                let quote = (merged["by"] == "you")
+                    .then(|| merged["quote"].as_str().map(str::trim))
+                    .flatten()
+                    .filter(|q| !q.is_empty());
+                if let Some(quote) = quote
+                    && current["style"]["quote"].as_str() != Some(quote)
+                    && let Some(problem) = quote_problem("style.quote", quote, &said)
+                {
+                    problems.push(("style".into(), problem));
+                }
+                merged_style = Some(merged);
+            }
+            Err(problem) => problems.push(("style".into(), problem)),
+        }
+    }
+    if sent("treatments") && !fields["treatments"].is_null() {
+        let sent_t = &fields["treatments"];
+        let saved = current["treatments"]
+            .as_object()
+            .map(|_| &current["treatments"]);
+        let asks = crate::treatments::ask_texts(current);
+        let mut problem = crate::treatments::treatments_problem(sent_t, saved, origin, &asks)
+            .map(|message| Refusal::new("bad_input", message));
+        if problem.is_none()
+            && picking
+            && let Some(quote) = sent_t["quote"].as_str()
+            && Some(quote.trim()) != current["treatments"]["picked"]["quote"].as_str()
+        {
+            problem = quote_problem("treatments.quote", quote, &said);
+        }
+        match problem {
+            Some(problem) => problems.push(("treatments".into(), problem)),
+            None => {
+                let cleaned = crate::treatments::clean_treatments(sent_t, saved);
+                if picking
+                    && !sent("idea")
+                    && let Some(idea) = crate::treatments::picked_idea(&cleaned)
+                {
+                    match line_problem("idea", &idea, &current["fields"]["idea"], &said) {
+                        Some(problem) => problems.push(("idea".into(), problem)),
+                        None => lines.push(("idea".into(), idea)),
+                    }
+                }
+                if Some(&cleaned) != saved {
+                    changes.treatments = Some(cleaned);
+                }
+            }
+        }
+    }
+
+    if entries.len() > PER_CALL {
+        bad(
+            &mut problems,
+            "log",
+            format!(
+                "log takes at most {PER_CALL} replies in one call (it has {}); log each reply when it comes.",
+                entries.len()
+            ),
+        );
+    }
+    let current_rev = rev_of(current);
+    for (index, entry) in entries.iter().enumerate() {
+        let place = format!("log[{index}]");
+        let before = problems.len();
+        let Some(obj) = entry.as_object() else {
+            bad(
+                &mut problems,
+                &place,
+                format!(
+                    "{place} is {{q, a, kind?}}: your question and the person's reply, word for word."
+                ),
+            );
+            continue;
+        };
+        let extra: Vec<&str> = obj
+            .keys()
+            .map(String::as_str)
+            .filter(|k| !LOG_KEYS.contains(k))
+            .collect();
+        if let Some(first) = extra.first() {
+            problems.push((
+                place.clone(),
+                Refusal::new(
+                    "bad_input",
+                    format!(
+                        "{place} takes q, a, kind, rev and confirmed, not {}.",
+                        extra.join(", ")
+                    ),
+                )
+                .with("didYouMean", closest(first, &LOG_KEYS)),
+            ));
+        }
+        let kind = entry["kind"].as_str().unwrap_or("question");
+        if !LOG_KINDS.contains(&kind) {
+            bad(
+                &mut problems,
+                &place,
+                format!(
+                    "{place}.kind is \"question\" (the default), \"playback\" (their answer to your playback), \"rejected\" (a: text they turned down; it joins style.rejected) or \"passed_on\" (a: their earlier words someone passed on to you; not a reply)."
+                ),
+            );
+        }
+        let rejected = kind == "rejected";
+        let q_optional = (rejected || kind == "passed_on") && obj.get("q").is_none();
+        if !q_optional
+            && let Some(problem) = text_problem(&format!("{place}.q"), &entry["q"], Q_LIMIT)
+        {
+            bad(&mut problems, &place, problem);
+        }
+        let a_limit = if rejected { REJECTED_LIMIT } else { A_LIMIT };
+        if let Some(problem) = text_problem(&format!("{place}.a"), &entry["a"], a_limit) {
+            let long = entry["a"]
+                .as_str()
+                .is_some_and(|a| !a.trim().is_empty() && length(a.trim()) > a_limit);
+            let message = if long {
+                let fix = if rejected {
+                    "Log each turned-down text on its own."
+                } else {
+                    "Log the part of their reply that answers your question, word for word."
+                };
+                format!("{problem} {fix}")
+            } else {
+                problem
+            };
+            bad(&mut problems, &place, message);
+        }
+        let rev = &entry["rev"];
+        let confirmed = &entry["confirmed"];
+        if !rev.is_null() || !confirmed.is_null() {
+            if kind != "playback" {
+                bad(
+                    &mut problems,
+                    &place,
+                    format!(
+                        "{place}: rev and confirmed go with kind:\"playback\" (their answer to your playback)."
+                    ),
+                );
+            }
+            if !confirmed.is_null() && !confirmed.is_boolean() {
+                bad(
+                    &mut problems,
+                    &place,
+                    format!(
+                        "{place}.confirmed is true (they said the playback is right) or false."
+                    ),
+                );
+            }
+            if *confirmed == true && rev.is_null() {
+                bad(
+                    &mut problems,
+                    &place,
+                    format!(
+                        "{place} confirms a playback, so it needs rev: the brief revision you played back (the brief is r{current_rev})."
+                    ),
+                );
+            }
+            if !rev.is_null() && !rev.as_u64().is_some_and(|r| r >= 1 && r <= current_rev) {
+                let range = match current_rev {
+                    0 => "none is saved yet".to_string(),
+                    1 => "1".to_string(),
+                    n => format!("1 to {n}"),
+                };
+                bad(
+                    &mut problems,
+                    &place,
+                    format!(
+                        "{place}.rev is the brief revision you played back: {range} (it has {rev})."
+                    ),
+                );
+            }
+        }
+        if problems.len() > before {
+            continue;
+        }
+        let q = entry["q"].as_str().map(str::trim).unwrap_or("");
+        let mut reply =
+            json!({ "q": q, "a": entry["a"].as_str().unwrap_or("").trim(), "kind": kind });
+        if !rev.is_null() || !confirmed.is_null() {
+            if !rev.is_null() {
+                reply["rev"] = rev.clone();
+            }
+            reply["confirmed"] = json!(*confirmed == true);
+        }
+        changes.log.push(reply);
+    }
+    if let Some((_, first)) = problems.first() {
+        let mut refused = first.clone();
+        if problems.len() > 1 {
+            let also: Vec<&str> = problems[1..]
+                .iter()
+                .map(|(_, p)| p.message.as_str())
+                .collect();
+            refused.message = format!(
+                "{} Also: {} ({} problems; nothing was saved.)",
+                first.message,
+                also.join(" "),
+                problems.len()
+            );
+            let names: Map<String, Value> = problems
+                .iter()
+                .map(|(name, p)| (name.clone(), json!(p.code)))
+                .collect();
+            refused.details.insert("lines".into(), Value::Object(names));
+        }
+        return Err(refused);
+    }
+
+    // Only real changes raise the revision: a line sent again as it is changes nothing.
+    let changed = |name: &str, line: &Value| {
+        let before = &current["fields"][name];
+        if line.is_null() {
+            return !before.is_null();
+        }
+        let quote = (line["by"] == "you").then(|| line["quote"].as_str().unwrap_or("").trim());
+        before.is_null()
+            || before["text"].as_str() != line["text"].as_str().map(str::trim)
+            || before["by"] != line["by"]
+            || before["quote"].as_str() != quote
+    };
+    let mut order: Vec<&str> = BRIEF_FIELDS.to_vec();
+    order.push("about");
+    for name in order {
+        let Some((_, line)) = lines.iter().find(|(n, _)| n == name) else {
+            continue;
+        };
+        if !changed(name, line) {
+            continue;
+        }
+        let stored = (!line.is_null()).then(|| {
+            let by = line["by"].clone();
+            let mut kept = json!({ "text": line["text"].as_str().unwrap_or("").trim(), "by": by });
+            if by == "you" {
+                let quote = line["quote"].as_str().unwrap_or("").trim();
+                kept["quote"] = json!(quote);
+                if name == "plays_on" {
+                    kept["named"] = named_shape(quote).map_or(json!(false), |s| json!(s));
+                }
+            }
+            kept
+        });
+        changes.lines.push((name.to_string(), stored));
+    }
+    if let Some(merged) = merged_style {
+        let next = Some(crate::style_spec::clean_style(&merged)).filter(|s| !s.is_null());
+        let before = current["style"]
+            .is_object()
+            .then(|| crate::style_spec::clean_style(&current["style"]));
+        if next != before {
+            changes.style = Some(next);
+        }
+    }
+    changes.ask_none = ask_none && !ask_given(Some(current));
+    changes.no_playback = no_playback.as_str().map(|r| r.trim().to_string());
+    Ok(changes)
+}
+
+/// The shape the person's words name for where it plays (the original's namedShape for a line):
+/// "portrait", "landscape" or "square"; None for none or two.
+pub(crate) fn named_shape(words: &str) -> Option<&'static str> {
+    shape_named(words, false)
+}
+
+/// The shape a free reply to a stop names (namedShape with reply): a place word ("phone", "tv")
+/// counts only in a place phrase ("for my phone", "on tv"); the shape words count anywhere.
+pub(crate) fn named_shape_reply(words: &str) -> Option<&'static str> {
+    shape_named(words, true)
+}
+
+/// The words that say where it plays rather than the shape itself (PLACE_WORDS).
+const PLACE_WORDS: [&str; 13] = [
+    "phone",
+    "tall",
+    "story",
+    "stories",
+    "reel",
+    "reels",
+    "shorts",
+    "tv",
+    "television",
+    "desktop",
+    "laptop",
+    "monitor",
+    "cinema",
+];
+
+/// True when the text before a place word ends in "for", "on" or "in", with one article between
+/// allowed ("for my phone"): the reply pattern's place phrase.
+fn in_place_phrase(before: &str) -> bool {
+    let word = |token: &str| -> String {
+        token
+            .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
+            .next()
+            .unwrap_or("")
+            .to_string()
+    };
+    if !before.ends_with(' ') {
+        return false;
+    }
+    let mut tokens = before.trim_end().rsplit(' ');
+    let Some(last) = tokens.next() else {
+        return false;
+    };
+    let last = word(last);
+    if ["for", "on", "in"].contains(&last.as_str()) {
+        return true;
+    }
+    if !["my", "our", "your", "the", "a", "an"].contains(&last.as_str()) {
+        return false;
+    }
+    tokens
+        .next()
+        .is_some_and(|prev| ["for", "on", "in"].contains(&word(prev).as_str()))
+}
+
+fn shape_named(words: &str, reply: bool) -> Option<&'static str> {
+    const SHAPES: [(&str, &[&str]); 3] = [
+        (
+            "portrait",
+            &[
+                "vertical", "portrait", "9:16", "9x16", "9 x 16", "4:5", "phone", "tall", "story",
+                "stories", "reel", "reels", "shorts",
+            ],
+        ),
+        (
+            "landscape",
+            &[
+                "horizontal",
+                "landscape",
+                "widescreen",
+                "16:9",
+                "16x9",
+                "tv",
+                "television",
+                "desktop",
+                "laptop",
+                "monitor",
+                "cinema",
+            ],
+        ),
+        ("square", &["square", "1:1"]),
+    ];
+    let text = squash(words);
+    let edge = |c: Option<char>| c.is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == ':'));
+    let found: Vec<&str> = SHAPES
+        .iter()
+        .filter(|(_, list)| {
+            list.iter().any(|word| {
+                text.match_indices(word).any(|(at, hit)| {
+                    edge(text[..at].chars().next_back())
+                        && edge(text[at + hit.len()..].chars().next())
+                        && (!reply || !PLACE_WORDS.contains(word) || in_place_phrase(&text[..at]))
+                })
+            })
+        })
+        .map(|(shape, _)| *shape)
+        .collect();
+    (found.len() == 1).then(|| found[0])
+}
+
+/// Saves checked changes into the brief (the original's applyBrief). `fields` is the call's
+/// fields, for the treatments save (brief.rs save_treatments), which stores a pick's idea line and
+/// style as the original does.
+pub fn apply_changes(
+    state: &mut AgentState,
+    changes: &mut Changes,
+    fields: &Value,
+    client: Option<&str>,
+) -> Result<(), crate::types::AgentError> {
+    let mut brief = normalized(state.brief.as_ref());
+    let at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let client = client.map_or(Value::Null, |c| json!(c));
+    let rev = rev_of(&brief);
+    if let Some(log) = brief["log"].as_array_mut() {
+        for entry in &changes.log {
+            let mut kept = entry.clone();
+            if kept["rev"].is_null() {
+                kept["rev"] = json!(rev);
+            }
+            kept["client"] = client.clone();
+            kept["at"] = json!(at);
+            log.push(kept);
+        }
+        if log.len() > LOG_KEPT {
+            let excess = log.len() - LOG_KEPT;
+            log.drain(0..excess);
+        }
+    }
+    if !changes.ask.is_empty() {
+        let mut asks: Vec<Value> = brief["fields"]["ask"]
+            .as_array()
+            .map(|l| l.iter().filter(|e| has_text(&e["text"])).cloned().collect())
+            .unwrap_or_default();
+        asks.extend(
+            changes
+                .ask
+                .iter()
+                .map(|text| json!({ "text": text, "at": at })),
+        );
+        brief["fields"]["ask"] = json!(asks);
+    } else if changes.ask_none {
+        brief["fields"]["ask"] = json!([{ "none": true, "at": at }]);
+    }
+    if changes.raises_revision() {
+        let keeps_confirmed = is_confirmed(&brief)
+            && changes
+                .lines
+                .iter()
+                .all(|(name, _)| name == "idea" || name == "about");
+        // The treatments save raises the revision itself and stores a pick's idea and style.
+        let raised = changes.treatments.is_some()
+            && crate::brief::save_treatments(&mut brief, fields, state.extra.get("origin"))?;
+        if !raised {
+            brief["rev"] = json!(rev + 1);
+        }
+        let rev = rev_of(&brief);
+        if keeps_confirmed {
+            brief["confirmedRev"] = json!(rev);
+        }
+        for (name, line) in &changes.lines {
+            match line {
+                Some(line) => {
+                    let mut kept = line.clone();
+                    kept["rev"] = json!(rev);
+                    kept["client"] = client.clone();
+                    kept["at"] = json!(at);
+                    brief["fields"][name] = kept;
+                }
+                None => {
+                    brief["fields"].as_object_mut().map(|f| f.remove(name));
+                }
+            }
+        }
+        match &changes.style {
+            Some(Some(style)) => {
+                let mut kept = style.clone();
+                kept["rev"] = json!(rev);
+                kept["client"] = client.clone();
+                kept["at"] = json!(at);
+                brief["style"] = kept;
+            }
+            Some(None) => {
+                brief.as_object_mut().map(|b| b.remove("style"));
+            }
+            None => {}
+        }
+        match &changes.length {
+            Some(Some(length)) => {
+                let mut kept = length.clone();
+                kept["rev"] = json!(rev);
+                kept["client"] = client.clone();
+                kept["at"] = json!(at);
+                brief["length"] = kept;
+            }
+            Some(None) => {
+                brief.as_object_mut().map(|b| b.remove("length"));
+            }
+            None => {}
+        }
+    }
+    let rev = rev_of(&brief);
+    if changes
+        .log
+        .iter()
+        .any(|e| e["confirmed"] == true && e["rev"].as_u64() == Some(rev))
+    {
+        brief["confirmedRev"] = json!(rev);
+    }
+    match &changes.controls {
+        Some(Some(controls)) => {
+            let mut kept = controls.clone();
+            kept["client"] = client.clone();
+            kept["at"] = json!(at);
+            brief["controls"] = kept;
+        }
+        Some(None) => {
+            brief.as_object_mut().map(|b| b.remove("controls"));
+        }
+        None => {}
+    }
+    if let Some(reason) = &changes.no_playback {
+        brief["noPlayback"] = json!({ "reason": reason, "rev": rev, "client": client, "at": at });
+    }
+    // Text the person turned down joins the style spec's never list (the newest 12 kept).
+    let rejected: Vec<String> = changes
+        .log
+        .iter()
+        .filter(|e| e["kind"] == "rejected")
+        .filter_map(|e| e["a"].as_str().map(String::from))
+        .collect();
+    if !rejected.is_empty() {
+        if !brief["style"].is_object() {
+            brief["style"] = json!({ "wants": [], "avoids": [], "lines": [], "by": "guessed" });
+        }
+        let mut all: Vec<String> = brief["style"]["rejected"]
+            .as_array()
+            .map(|l| {
+                l.iter()
+                    .filter_map(|t| t.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for text in rejected {
+            if !all.contains(&text) {
+                all.push(text);
+            }
+        }
+        let cut = all.len().saturating_sub(REJECTED_KEPT);
+        changes.rejected_dropped = all[..cut].to_vec();
+        brief["style"]["rejected"] = json!(all[cut..]);
+    }
+    brief["savedAt"] = json!(at);
+    state.brief = Some(brief);
+    Ok(())
+}
+
+// ---- what the brief still needs, and the answers -----------------------------------------------
+
+/// The person's replies as the agent logged them: (count, questions, playbacks, stops).
+pub(crate) fn reply_count(state: &AgentState) -> (usize, usize, usize, usize) {
+    let log: Vec<&Value> = state
+        .brief
+        .as_ref()
+        .and_then(|b| b["log"].as_array())
+        .map(|l| l.iter().filter(|e| e["kind"] != "passed_on").collect())
+        .unwrap_or_default();
+    let playbacks = log.iter().filter(|e| e["kind"] == "playback").count();
+    let rejected = log.iter().filter(|e| e["kind"] == "rejected").count();
+    let stops = state
+        .stops
+        .iter()
+        .filter(|round| truthy(&round["answer"]))
+        .count();
+    (
+        log.len() + stops,
+        log.len() - playbacks - rejected,
+        playbacks,
+        stops,
+    )
+}
+
+/// What the brief still lacks: ask first while it is not stored, else about, then each required line.
+pub(crate) fn missing_lines(brief: Option<&Value>) -> Vec<String> {
+    let mut missing = Vec::new();
+    if !ask_given(brief) {
+        missing.push("ask".to_string());
+    } else if brief.is_none_or(|b| b["fields"]["about"].is_null()) {
+        missing.push("about".to_string());
+    }
+    for name in REQUIRED_FIELDS {
+        if brief.is_none_or(|b| b["fields"][*name].is_null()) {
+            missing.push((*name).to_string());
+        }
+    }
+    missing
+}
+
+fn brief_state(brief: &Value) -> &'static str {
+    if is_confirmed(brief) {
+        "confirmed"
+    } else if truthy(&brief["noPlayback"]) {
+        "no playback"
+    } else {
+        "unconfirmed"
+    }
+}
+
+/// Status's direction line before any stop (the original's directionLines): the brief's revision,
+/// its guessed lines and whether it is confirmed, and the replies used.
+pub(crate) fn direction_line(state: &AgentState) -> String {
+    let brief = state.brief.as_ref();
+    let direction = match brief {
+        _ if !has_brief(brief) => "no brief".to_string(),
+        Some(b) if !truthy(&b["rev"]) => if truthy(&b["noPlayback"]) {
+            "no brief lines, no playback"
+        } else {
+            "no brief lines"
+        }
+        .to_string(),
+        Some(b) => {
+            let guessed = b["fields"].as_object().map_or(0, |fields| {
+                fields
+                    .values()
+                    .filter(|line| line["by"] == "guessed")
+                    .count()
+            });
+            let note = if guessed > 0 {
+                format!(" ({guessed} guessed)")
+            } else {
+                String::new()
+            };
+            format!("brief r{}{note}, {}", b["rev"], brief_state(b))
+        }
+        None => "no brief".to_string(),
+    };
+    let (count, _, _, _) = reply_count(state);
+    format!("direction: {direction} \u{b7} replies {count}/{REPLY_LIMIT}")
+}
+
+/// The video facts the next step reads: its layers and length, and whether it is built.
+pub(crate) struct Video<'a> {
+    pub doc: Option<&'a kino_schema::Document>,
+    /// The project's picture for a words-only signature (order.rs product_picture).
+    pub picture: crate::order::Picture<'a>,
+}
+
+impl Video<'_> {
+    fn layers(&self) -> usize {
+        self.doc
+            .map_or(0, |d| d.scenes.iter().map(|s| s.layers.len()).sum())
+    }
+
+    fn seconds(&self) -> f64 {
+        self.doc.map_or(0.0, |d| {
+            d.scenes.iter().map(|s| s.duration).fold(0.0, f64::max)
+        })
+    }
+}
+
+fn question_limit(state: &AgentState, video: &Video) -> usize {
+    let brief = state.brief.as_ref();
+    if brief.is_some_and(|b| b["controls"]["stops"]["questions"] == "go") {
+        return 0;
+    }
+    let seconds = video.seconds();
+    let chosen = seconds > 0.0 && Some(seconds) != state.default_length;
+    if chosen && seconds < SHORT_VIDEO_SECONDS {
+        1
+    } else {
+        QUESTION_LIMIT
+    }
+}
+
+/// The brief call that fills every missing line at once.
+fn guess_all(missing: &[String], brief: Option<&Value>) -> Map<String, Value> {
+    let mut fields = Map::new();
+    let has = |name: &str| missing.iter().any(|m| m == name);
+    if has("ask") {
+        fields.insert("ask".into(), json!("<their message, pasted whole>"));
+    }
+    if has("ask") || has("about") {
+        let about = if asks_none(brief) {
+            json!({ "text": "<the subject>", "by": "guessed" })
+        } else {
+            json!({ "text": "<the subject>", "by": "you", "quote": "<their words for it>" })
+        };
+        fields.insert("about".into(), about);
+    }
+    for name in ASK_ORDER {
+        if has(name) {
+            let guess = if name == "never" {
+                "<only what the person said not to do, or \"none said\">".to_string()
+            } else {
+                format!("<your guess: {}>", name.replacen('_', " ", 1))
+            };
+            fields.insert(name.into(), json!(guess));
+        }
+    }
+    fields
+}
+
+fn missing_step(missing: &[String]) -> String {
+    match missing.first().map(String::as_str) {
+        Some("ask") => "save ask and about".to_string(),
+        Some("about") => "save about".to_string(),
+        _ => format!("guess {}", plural(missing.len(), "missing line")),
+    }
+}
+
+pub(crate) fn brief_call(fields: Map<String, Value>) -> Value {
+    json!({ "tool": "notes", "input": { "action": "brief", "fields": fields } })
+}
+
+/// The plan call the build steps lead to (the original's PLAN_CALL).
+fn plan_call(stop: Option<&str>) -> Value {
+    let steps: Vec<String> = if stop == Some("board") {
+        vec![
+            "Board a move per shot (edit board)".into(),
+            "Ask board (notes checkpoint)".into(),
+            "Build the approved board (compose {from:\"board\"})".into(),
+            "check {fix:\"auto\"}".into(),
+            "look {mode:\"review\"} until every moment is reviewed".into(),
+            "Render final".into(),
+        ]
+    } else {
+        let mut steps = vec![
+            "Build the whole video in one edit (compose)".to_string(),
+            "check {fix:\"auto\"}".to_string(),
+        ];
+        if let Some(stop) = stop {
+            steps.push(format!("Ask {stop} (notes checkpoint)"));
+        }
+        steps.push("look {mode:\"review\"} until every moment is reviewed".into());
+        steps.push("Render final".into());
+        steps
+    };
+    json!({ "tool": "notes", "input": { "action": "set_plan", "steps": steps } })
+}
+
+/// What the agent should do next (the original's nextMove): its words and its exact call
+/// ({tool, input}), or no call when the next step is building. `stop` is the first stop this video
+/// still has to ask. Not ported yet: the footage search, the song search and the blind soundtrack
+/// pick (the native app has none of them).
+pub(crate) fn next_move(
+    state: &AgentState,
+    video: &Video,
+    stop: Option<&str>,
+) -> (String, Option<Value>) {
+    let brief = state.brief.as_ref();
+    let planned = !state.plan.steps.is_empty();
+    let missing = missing_lines(brief);
+    let Some(saved) = brief.filter(|_| has_brief(brief)) else {
+        if video.layers() == 0 {
+            let mut fields = guess_all(&missing, brief);
+            fields.insert(
+                "message".into(),
+                json!("<what the video must say, from the chat>"),
+            );
+            return (
+                "new video? brief first (library guide direction)".into(),
+                Some(brief_call(fields)),
+            );
+        }
+        let step = if planned {
+            "follow the plan"
+        } else {
+            "a change to this video needs no brief"
+        };
+        return (step.into(), None);
+    };
+    let (count, questions, _, _) = reply_count(state);
+    let out_of_replies = count >= REPLY_LIMIT;
+    let settled = is_settled(saved);
+    let built = video
+        .doc
+        .is_some_and(|doc| crate::order::is_built(state, doc));
+    let past_playback = !settled && !out_of_replies && built;
+    if !missing.is_empty()
+        && !settled
+        && !out_of_replies
+        && !past_playback
+        && questions < question_limit(state, video)
+    {
+        let step = ASK_ORDER
+            .iter()
+            .find(|name| missing.iter().any(|m| m == *name))
+            .map_or_else(
+                || missing_step(&missing),
+                |name| format!("ask about {name}, or guess it"),
+            );
+        return (step, Some(brief_call(guess_all(&missing, brief))));
+    }
+    if !missing.is_empty() && !past_playback {
+        return (
+            missing_step(&missing),
+            Some(brief_call(guess_all(&missing, brief))),
+        );
+    }
+    // Past a rough first pass, the direction is locked before anything else.
+    if let Some((step, call)) = crate::direction_lock::lock_needed(state, video.doc, video.layers())
+    {
+        return (step, Some(call));
+    }
+    if !settled && !out_of_replies && !past_playback {
+        let last = saved["log"]
+            .as_array()
+            .and_then(|l| l.iter().rev().find(|e| e["kind"] != "passed_on"));
+        if let Some(last) = last
+            && last["kind"] == "playback"
+            && last["confirmed"] != true
+            && last["rev"] == saved["rev"]
+        {
+            let mut fields = Map::new();
+            fields.insert(
+                "<the line they corrected>".into(),
+                json!({ "text": "<their fix>", "by": "you", "quote": "<their words>" }),
+            );
+            return (
+                "save their fix, then play it back".into(),
+                Some(brief_call(fields)),
+            );
+        }
+        let q = format!("<the playback you sent, {Q_LIMIT} characters at most>");
+        return (
+            "play the brief back (5\u{2013}8 lines)".into(),
+            Some(
+                json!({ "tool": "notes", "input": { "action": "brief", "log": [{ "q": q, "a": "<their reply>", "kind": "playback", "rev": saved["rev"], "confirmed": true }] } }),
+            ),
+        );
+    }
+    if let Some(doc) = video.doc
+        && let Some(order) = crate::order::order_steps_with(state, doc, true, video.picture)
+            .into_iter()
+            .next()
+    {
+        let call = json!({ "tool": order.tool, "input": order.input });
+        return (order.step, Some(call));
+    }
+    // The material against the story, before planning.
+    if let Some((step, call)) = video
+        .doc
+        .and_then(|doc| crate::needs::material_step(state, doc))
+    {
+        return (step, Some(call));
+    }
+    if stop == Some("board") {
+        let ask_board =
+            json!({ "tool": "notes", "input": { "action": "checkpoint", "id": "board" } });
+        if planned {
+            return ("ask board, then follow the plan".into(), Some(ask_board));
+        }
+        if built {
+            let then = if past_playback {
+                "; play the brief back then"
+            } else {
+                ""
+            };
+            return (format!("ask board, then build on{then}"), Some(ask_board));
+        }
+        let lead = if settled { "notes" } else { "out of replies:" };
+        return (
+            format!(
+                "{lead} set_plan, board a move per shot (library {{topic:\"moves\"}}), ask board, then build"
+            ),
+            Some(plan_call(stop)),
+        );
+    }
+    let then = stop.map_or(String::new(), |s| format!(", then ask {s}"));
+    if past_playback {
+        return (
+            format!("build on{then}; play the brief back at your next ask"),
+            None,
+        );
+    }
+    if planned {
+        return (format!("follow the plan{then}"), None);
+    }
+    if built {
+        return (format!("build on{then}"), None);
+    }
+    if !settled {
+        return (
+            format!("out of replies: set_plan, build{then}"),
+            Some(plan_call(stop)),
+        );
+    }
+    let step = match stop {
+        Some(stop) => format!("notes set_plan, build, then ask {stop}"),
+        None => "notes set_plan, then build".to_string(),
+    };
+    (step, Some(plan_call(stop)))
+}
+
+/// The call as the agent types it: `notes {"action":"brief",...}`.
+pub(crate) fn call_text(call: &Value) -> String {
+    format!(
+        "{} {}",
+        call["tool"].as_str().unwrap_or("notes"),
+        call["input"]
+    )
+}
+
+/// The facts of a read or save, for programs (the original's briefData): the brief without its
+/// log and messages (asks is their count), what is missing, the replies and the next step.
+pub(crate) fn brief_data(state: &AgentState, step: &str) -> Value {
+    let brief = state.brief.as_ref().map(|saved| {
+        let mut shown = saved.clone();
+        if let Some(map) = shown.as_object_mut() {
+            map.remove("log");
+        }
+        if !saved["fields"]["ask"].is_null() {
+            shown["fields"].as_object_mut().map(|f| f.remove("ask"));
+            shown["asks"] = json!(asks_of(Some(saved)).len());
+            if asks_none(Some(saved)) {
+                shown["askNone"] = json!(true);
+            }
+        }
+        shown
+    });
+    let (count, questions, playbacks, stops) = reply_count(state);
+    let mut data = json!({
+        "brief": brief,
+        "missing": missing_lines(state.brief.as_ref()),
+        "replies": { "count": count, "limit": REPLY_LIMIT, "questions": questions, "playbacks": playbacks, "stops": stops },
+        "next": step,
+    });
+    // The deck: its line and any swaps with their reasons.
+    if let Some(deck) = &state.deck {
+        data["deck"] =
+            json!({ "line": crate::deck_notes::deck_line(deck), "swaps": deck_swaps(deck) });
+    }
+    data
+}
+
+/// The deck's swaps (`deck.swaps`), none when it has none.
+fn deck_swaps(deck: &Value) -> Vec<Value> {
+    deck["swaps"].as_array().cloned().unwrap_or_default()
+}
+
+/// A swap's word as the original prints it (`undefined` when missing).
+fn text_or_undefined(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => "undefined".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn line_text(name: &str, line: &Value) -> String {
+    if line["by"] == "you" {
+        format!(
+            "{name}: you said \"{}\"",
+            line["quote"].as_str().unwrap_or("")
+        )
+    } else {
+        format!(
+            "{name}: guessed \u{2192} {}",
+            line["text"].as_str().unwrap_or("")
+        )
+    }
+}
+
+fn length_line(brief: &Value) -> Option<String> {
+    let seconds = brief["length"]["seconds"].as_f64().filter(|s| *s > 0.0)?;
+    let tolerance = brief["length"]["tolerance"]
+        .as_f64()
+        .unwrap_or_else(|| ((seconds * 0.02).max(0.5) * 1000.0).round() / 1000.0);
+    Some(format!(
+        "length: {} s (within {} s)",
+        crate_number(seconds),
+        crate_number(tolerance)
+    ))
+}
+
+/// The answer to notes {action:"brief"} with nothing to save (the original's briefText, without
+/// the shape, origin, style, treatments and controls lines).
+pub(crate) fn brief_text(state: &AgentState, step: &str) -> String {
+    let brief = state.brief.as_ref();
+    let missing = missing_lines(brief);
+    let Some(saved) = brief.filter(|_| has_brief(brief)) else {
+        let save = if asks_none(brief) {
+            ""
+        } else {
+            "ask:\"<their message, pasted whole>\", "
+        };
+        let note = if !asks_of(brief).is_empty() {
+            " Their message is saved (ask).".to_string()
+        } else if asks_none(brief) {
+            format!(" {ASK_NONE_LINE}.")
+        } else {
+            String::new()
+        };
+        return format!(
+            "No brief yet \u{b7} replies 0 of {REPLY_LIMIT}. Ask in the chat (library guide direction), then save: notes {{action:\"brief\", fields:{{{save}message:{{text, by:\"you\", quote}}}}, log:[{{q, a}}]}}.{note}\nmissing: {}",
+            missing.join(", ")
+        );
+    };
+    let (count, questions, playbacks, stops) = reply_count(state);
+    let stops = if stops > 0 {
+        format!(", {}", plural(stops, "stop"))
+    } else {
+        String::new()
+    };
+    let mut lines = vec![format!(
+        "brief r{}, {} \u{b7} replies {count} of {REPLY_LIMIT} ({}, {}{stops})",
+        rev_of(saved),
+        brief_state(saved),
+        plural(questions, "question"),
+        plural(playbacks, "playback")
+    )];
+    for name in BRIEF_FIELDS {
+        if saved["fields"][*name].is_object() {
+            lines.push(line_text(name, &saved["fields"][*name]));
+        }
+    }
+    if saved["fields"]["about"].is_object() {
+        lines.push(line_text("about", &saved["fields"]["about"]));
+    }
+    let asks = asks_of(brief).len();
+    if asks > 0 {
+        lines.push(format!("ask: {} saved as typed", plural(asks, "message")));
+    } else if asks_none(brief) {
+        lines.push(ASK_NONE_LINE.to_string());
+    }
+    lines.extend(length_line(saved));
+    // The deck the brief dealt, and each swap with its reason.
+    if let Some(deck) = &state.deck {
+        lines.push(crate::deck_notes::deck_line(deck));
+        lines.extend(deck_swaps(deck).iter().map(|swap| {
+            format!(
+                "deck swap: {} \u{2192} {} ({})",
+                text_or_undefined(&swap["out"]),
+                text_or_undefined(&swap["in"]),
+                text_or_undefined(&swap["why"])
+            )
+        }));
+    }
+    if let Some(reason) = saved["noPlayback"]["reason"].as_str() {
+        lines.push(format!("no playback: {reason}"));
+    }
+    lines.push(format!(
+        "missing: {}",
+        if missing.is_empty() {
+            "none".to_string()
+        } else {
+            missing.join(", ")
+        }
+    ));
+    lines.push(format!("step: {step}"));
+    lines.join("\n")
+}
+
+/// The answer to a save (the original's savedText, without the style, treatments, controls and
+/// lock lines): what changed, the count, what is missing and what to do next.
+pub(crate) fn saved_text(
+    state: &AgentState,
+    changes: &Changes,
+    step: &str,
+    video: &Video,
+) -> String {
+    let brief = state.brief.clone().unwrap_or_else(|| json!({}));
+    let rev = rev_of(&brief);
+    let (count_n, questions, _, _) = reply_count(state);
+    let count = format!("replies {count_n} of {REPLY_LIMIT}");
+    let logged = if changes.log.is_empty() {
+        String::new()
+    } else {
+        let mut kinds: Vec<&str> = Vec::new();
+        for entry in &changes.log {
+            let kind = entry["kind"].as_str().unwrap_or("question");
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        format!(
+            "{} logged ({})",
+            plural(changes.log.len(), "reply"),
+            kinds.join(", ")
+        )
+    };
+    let skipped = changes
+        .no_playback
+        .as_ref()
+        .map_or(String::new(), |r| format!("no playback ({r})"));
+    let asked = if !changes.ask.is_empty() {
+        format!(
+            "ask saved ({} as typed)",
+            plural(changes.ask.len(), "message")
+        )
+    } else if changes.ask_none {
+        ASK_NONE_LINE.to_string()
+    } else {
+        String::new()
+    };
+    let head = if changes.raises_revision() {
+        let mut names: Vec<String> = changes
+            .lines
+            .iter()
+            .map(|(name, line)| {
+                let how = match line {
+                    None => "removed",
+                    Some(l) if l["by"] == "you" => "you said",
+                    Some(_) => "guessed",
+                };
+                format!("{name} ({how})")
+            })
+            .collect();
+        if let Some(style) = &changes.style {
+            let how = match style {
+                None => "removed",
+                Some(s) if s["by"] == "you" => "you said",
+                Some(_) => "guessed",
+            };
+            names.push(format!("style ({how})"));
+        }
+        if let Some(length) = &changes.length {
+            names.push(match length {
+                None => "length (removed)".to_string(),
+                Some(l) => format!("length ({} s)", l["seconds"]),
+            });
+        }
+        if let Some(treatments) = &changes.treatments {
+            let by = treatments["picked"]["by"].as_str().unwrap_or("guessed");
+            let how = if by == "you" { "you said" } else { "guessed" };
+            names.push(format!("treatments ({how})"));
+        }
+        [
+            format!("brief r{rev} saved: {}", names.join(", ")),
+            asked,
+            logged,
+            skipped,
+            count,
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
+    } else if !logged.is_empty() || !skipped.is_empty() {
+        let first = if logged.is_empty() {
+            skipped.clone()
+        } else {
+            logged.clone()
+        };
+        let second = if logged.is_empty() {
+            String::new()
+        } else {
+            skipped
+        };
+        [
+            format!("brief r{rev}: {first}"),
+            second,
+            asked,
+            brief_state(&brief).to_string(),
+            count,
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
+    } else if !asked.is_empty() {
+        format!("brief r{rev}: {asked} \u{b7} {count}")
+    } else {
+        format!("brief r{rev}: no line changed \u{b7} {count}")
+    };
+    let mut lines = vec![head];
+    if changes.length.as_ref().is_some_and(Option::is_some)
+        && let Some(line) = length_line(&brief)
+    {
+        lines.push(format!("{line}; check holds the video to it"));
+    }
+    // The receipt of a controls save: what they are now, and each step they pass without the person.
+    if changes.controls.is_some() {
+        lines.push(
+            crate::controls::controls_line(&brief["controls"]).unwrap_or_else(|| {
+                "controls removed: the person's settings ask every stop again".to_string()
+            }),
+        );
+    }
+    if changes.controls.as_ref().is_some_and(Option::is_some)
+        && let Some(line) = crate::controls::skipped_line(&brief["controls"], video.seconds())
+    {
+        lines.push(line);
+    }
+    if let Some(stale) = changes
+        .log
+        .iter()
+        .find(|e| e["confirmed"] == true && e["rev"].as_u64() != Some(rev))
+    {
+        lines.push(format!(
+            "not confirmed: they answered r{}, and the brief is r{rev} now; play it back again.",
+            stale["rev"]
+        ));
+    }
+    if !changes.rejected_dropped.is_empty() {
+        let dropped: Vec<String> = changes
+            .rejected_dropped
+            .iter()
+            .map(|t| format!("\"{t}\""))
+            .collect();
+        lines.push(format!(
+            "style.rejected keeps the newest {REJECTED_KEPT}; dropped: {}",
+            dropped.join(", ")
+        ));
+    }
+    let missing = missing_lines(Some(&brief));
+    lines.push(format!(
+        "missing: {}",
+        if missing.is_empty() {
+            "none".to_string()
+        } else {
+            missing.join(", ")
+        }
+    ));
+    lines.push(format!("step: {step}"));
+    let limit = question_limit(state, video);
+    if questions > limit {
+        let under = if limit < QUESTION_LIMIT {
+            format!(" under {SHORT_VIDEO_SECONDS} s")
+        } else {
+            String::new()
+        };
+        lines.push(format!(
+            "questions: {questions} so far; the guide asks at most {limit}{under}."
+        ));
+    }
+    if count_n >= REPLY_LIMIT {
+        lines.push(format!("replies: {count_n} of {REPLY_LIMIT}; make the remaining calls yourself and say \"my call\"."));
+    }
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state_with(brief: Value) -> AgentState {
+        AgentState {
+            brief: Some(brief),
+            ..AgentState::default()
+        }
+    }
+
+    #[test]
+    fn a_save_stores_lines_in_fields_and_raises_the_revision_once() {
+        let mut state = AgentState::default();
+        let input = json!({ "fields": { "ask": "Make a \"Night Bus\" edit for my phone", "message": { "text": "A night bus story", "by": "you", "quote": "Night Bus" }, "plays_on": { "text": "phone", "by": "you", "quote": "for my phone" }, "never": "none said" } });
+        let mut changes = brief_changes(&normalized(None), &input, &[], false, None).unwrap();
+        apply_changes(&mut state, &mut changes, &input["fields"], Some("cli")).unwrap();
+        let brief = state.brief.as_ref().unwrap();
+        assert_eq!(brief["rev"], 1);
+        assert_eq!(brief["fields"]["message"]["quote"], "Night Bus");
+        assert_eq!(brief["fields"]["plays_on"]["named"], "portrait");
+        assert_eq!(brief["fields"]["never"]["by"], "guessed");
+        assert_eq!(
+            brief["fields"]["ask"][0]["text"],
+            "Make a \"Night Bus\" edit for my phone"
+        );
+        assert!(brief.get("message").is_none());
+        // Sent again as saved: nothing changes, the revision stays.
+        let current = state.brief.clone().unwrap();
+        let again = brief_changes(&current, &input, &[], false, None).unwrap();
+        assert!(!again.raises_revision() && again.ask.is_empty());
+        let mut text = saved_text(
+            &state,
+            &changes,
+            "x",
+            &Video {
+                doc: None,
+                picture: &crate::order::NoFiles,
+            },
+        );
+        text.truncate(text.find('\n').unwrap());
+        assert_eq!(
+            text,
+            "brief r1 saved: message (you said), plays_on (you said), never (guessed) \u{b7} ask saved (1 message as typed) \u{b7} replies 0 of 10"
+        );
+        // Style and controls are checked as the original checks them, and stored cleaned.
+        let bad = json!({ "fields": { "style": { "wants": ["zoomy"], "by": "guessed" }, "controls": { "board": "go" } } });
+        let refused = brief_changes(&current, &bad, &[], false, None).unwrap_err();
+        assert_eq!(refused.code, "quote_needed");
+        assert_eq!(refused.details["lines"]["style"], "bad_input");
+        let good = json!({ "fields": { "style": { "wants": ["cut", "cut"], "by": "guessed" }, "controls": { "board": "go", "quote": "Night Bus" } } });
+        let mut changes = brief_changes(&current, &good, &[], false, None).unwrap();
+        apply_changes(&mut state, &mut changes, &good["fields"], Some("cli")).unwrap();
+        let brief = state.brief.as_ref().unwrap();
+        assert_eq!(brief["style"]["wants"], json!(["cut"]));
+        assert_eq!(brief["controls"]["stops"]["board"], "go");
+        let text = saved_text(
+            &state,
+            &changes,
+            "x",
+            &Video {
+                doc: None,
+                picture: &crate::order::NoFiles,
+            },
+        );
+        assert!(
+            text.contains("\ncontrols (you): board go\nskipped for this video: board (go on)\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_quote_they_did_not_say_and_a_bad_line_are_refused_together() {
+        let current = normalized(Some(
+            &json!({ "rev": 1, "fields": { "ask": [{ "text": "Cut a skate edit. Keep it raw.", "at": "" }] } }),
+        ));
+        let input = json!({ "fields": { "message": { "text": "skate", "by": "you", "quote": "keep it clean" }, "vibe": "x" } });
+        let refused = brief_changes(&current, &input, &[], false, None).unwrap_err();
+        assert_eq!(refused.code, "quote_not_said");
+        assert!(
+            refused.message.starts_with(
+                "message.quote is not in anything they said (closest: \"Keep it raw.\")."
+            ),
+            "{}",
+            refused.message
+        );
+        assert!(
+            refused
+                .message
+                .ends_with("(2 problems; nothing was saved.)")
+        );
+        assert_eq!(refused.details["lines"]["vibe"], "bad_input");
+        // A stop answer counts as their words; no message stored refuses every quote.
+        let said = vec!["keep it clean please".to_string()];
+        assert!(brief_changes(&current, &json!({ "fields": { "message": { "text": "skate", "by": "you", "quote": "keep it clean" } } }), &said, false, None).is_ok());
+        let bare = normalized(None);
+        let none = brief_changes(
+            &bare,
+            &json!({ "fields": { "never": { "text": "no", "by": "you", "quote": "no" } } }),
+            &[],
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert!(none.message.contains("no message of theirs is stored"));
+    }
+
+    #[test]
+    fn the_next_step_plays_the_brief_back_then_boards_and_follows_the_latest_stop() {
+        let mut fields = Map::new();
+        fields.insert("ask".into(), json!([{ "text": "a bus edit", "at": "" }]));
+        fields.insert("about".into(), json!({ "text": "a bus", "by": "guessed" }));
+        for name in REQUIRED_FIELDS {
+            fields.insert((*name).into(), json!({ "text": "x", "by": "guessed" }));
+        }
+        let mut state = state_with(json!({ "rev": 2, "fields": fields, "log": [] }));
+        let none = Video {
+            doc: None,
+            picture: &crate::order::NoFiles,
+        };
+        let (step, call) = next_move(&state, &none, Some("board"));
+        assert_eq!(step, "play the brief back (5\u{2013}8 lines)");
+        assert_eq!(call.unwrap()["input"]["log"][0]["rev"], 2);
+        let guessed = REQUIRED_FIELDS.len() + 1;
+        assert_eq!(
+            direction_line(&state),
+            format!("direction: brief r2 ({guessed} guessed), unconfirmed \u{b7} replies 0/10")
+        );
+        state.brief.as_mut().unwrap()["confirmedRev"] = json!(2);
+        let (step, call) = next_move(&state, &none, Some("board"));
+        assert_eq!(
+            step,
+            "notes set_plan, board a move per shot (library {topic:\"moves\"}), ask board, then build"
+        );
+        assert_eq!(
+            call.unwrap()["input"]["steps"][1],
+            "Ask board (notes checkpoint)"
+        );
+        // After a stop round, status follows it: a waiting one ends the turn, a passed one goes on.
+        state.stops.push(json!({ "id": "C1", "kind": "board", "status": "waiting", "askedAt": "2026-12-17T09:30:00Z", "rev": 4 }));
+        let (direction, step, call) = crate::status::status_move(&state, &none, Some("board"));
+        assert_eq!(
+            direction,
+            "direction: C1 board waiting since 09:30 \u{b7} replies 0/10"
+        );
+        assert_eq!(step, "end your turn until they answer");
+        assert_eq!(call.unwrap()["input"]["rev"], 4);
+        state.stops[0]["status"] = json!("approved");
+        let (direction, step, _) = crate::status::status_move(&state, &none, None);
+        assert_eq!(
+            direction,
+            "direction: C1 board approved \u{b7} replies 0/10"
+        );
+        assert_eq!(step, "notes set_plan, then build");
+        // Past a rough first pass the direction locks first; then footage is checked against the story.
+        let mut doc = kino_schema::create_document();
+        let clip = kino_schema::create_layer_with_id(kino_schema::LayerType::Video, "v1");
+        doc.scenes[0].layers.push(clip);
+        for n in 0..30 {
+            let text = format!("t{n}");
+            let layer = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, &text);
+            doc.scenes[0].layers.push(layer);
+        }
+        let built = Video {
+            doc: Some(&doc),
+            picture: &crate::order::NoFiles,
+        };
+        let (step, call) = next_move(&state, &built, None);
+        assert_eq!(step, "lock direction: idea + signature (31 layers built)");
+        assert_eq!(call.unwrap()["input"]["fields"]["style"]["by"], "guessed");
+        state.brief.as_mut().unwrap()["style"] = json!({ "spine": [{ "role": "hook" }], "fonts": { "display": { "family": "Syne" } }, "waived": "no one is watching" });
+        let (step, call) = next_move(&state, &built, None);
+        assert_eq!(step, "check material: notes needs");
+        assert_eq!(
+            call.unwrap()["input"]["items"][0]["what"],
+            "<missing piece>"
+        );
+        state
+            .extra
+            .insert("needs".into(), json!({ "checked": { "rev": 1 } }));
+        assert_eq!(
+            next_move(&state, &built, None).0,
+            "notes set_plan, then build"
+        );
+    }
+
+    #[test]
+    fn an_old_brief_reads_in_the_original_shape_and_unknown_keys_are_refused() {
+        let state = state_with(
+            json!({ "rev": 2, "asks": [{ "text": "hi", "at": "" }], "confirmed": true, "noPlayback": "just start", "fields": {} }),
+        );
+        let brief = normalized(state.brief.as_ref());
+        assert_eq!(brief["fields"]["ask"][0]["text"], "hi");
+        assert_eq!(brief["confirmedRev"], 2);
+        assert_eq!(brief["noPlayback"]["reason"], "just start");
+        let refused = unknown_keys(&json!({ "action": "brief", "brief": {}, "why": "x" })).unwrap();
+        assert_eq!(
+            refused.message,
+            "brief takes fields, log and no_playback, not brief; nothing was saved."
+        );
+    }
+}

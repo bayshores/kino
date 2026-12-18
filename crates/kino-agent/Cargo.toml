@@ -1,6 +1,6 @@
 [package]
 name = "kino-agent"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -13,6 +13,11 @@ kino-anim = { workspace = true }
 kino-audio-plan = { workspace = true }
 kino-ops = { workspace = true }
 kino-blocks = { workspace = true }
+image = { workspace = true }
+# library {topic:"fonts", like} draws sample letters in each face to measure them (font_like.rs).
+skrifa = { workspace = true }
+rustybuzz = { workspace = true }
+tiny-skia = { workspace = true }
 kino-quality = { workspace = true }
 kino-store = { workspace = true }
 kino-render-gpu = { workspace = true }
@@ -26,9 +31,15 @@ thiserror = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 regex-lite = { workspace = true }
+# Unicode script and emoji classes for fallback fonts (glyph_fallback.rs); regex-lite has none.
+regex = { workspace = true }
 sha2 = { workspace = true }
+# NFKD accent folding when matching said words (footage_words.rs), as the original's normalize.
+unicode-normalization = { workspace = true }
 base64 = { workspace = true }
+lru = { workspace = true }
 reqwest = { workspace = true }
 strsim = { workspace = true }
 url = { workspace = true }
 libc = { workspace = true }
+zip = { workspace = true }

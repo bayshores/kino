@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
@@ -240,6 +241,50 @@ pub fn decode_file(
     let file = File::open(path)?;
     let ext = path.extension().and_then(|e| e.to_str());
     decode_source(Box::new(file), ext, target_sample_rate)
+}
+
+/// The sound of any video or audio file, or `None` when the file has none.
+///
+/// FFmpeg reads what the built-in decoder cannot (Opus in WebM, for example).
+pub fn decode_media_sound(
+    path: &Path,
+    sample_rate: u32,
+) -> Result<Option<StereoAudio>, AudioError> {
+    if let Ok(sound) = decode_file(path, Some(sample_rate))
+        && !sound.left.is_empty()
+    {
+        return Ok(Some(sound));
+    }
+    let output = Command::new(kino_schema::tools::media_tool("ffmpeg"))
+        .args(["-nostdin", "-v", "error", "-i"])
+        .arg(path)
+        .args(["-map", "0:a:0", "-f", "f32le", "-ac", "2", "-ar"])
+        .arg(sample_rate.to_string())
+        .arg("-")
+        .stdin(Stdio::null())
+        .output()?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        if said.contains("matches no streams") {
+            return Ok(None);
+        }
+        let last = said.lines().last().unwrap_or("FFmpeg failed").to_string();
+        return Err(AudioError::Audio(last));
+    }
+    let (pairs, _) = output.stdout.as_chunks::<8>();
+    let channel = |at: usize| -> Vec<f32> {
+        pairs
+            .iter()
+            .map(|p| f32::from_le_bytes([p[at], p[at + 1], p[at + 2], p[at + 3]]))
+            .collect()
+    };
+    Ok(Some(StereoAudio {
+        left: channel(0),
+        right: channel(4),
+        sample_rate,
+        source_sample_rate: sample_rate,
+        source_channels: 2,
+    }))
 }
 
 /// Decodes an in-memory encoded audio byte buffer (WAV, MP3, FLAC, OGG, MP4/M4A, AAC, MKV)
@@ -656,7 +701,7 @@ impl DecodedClipCache {
         self.target_sample_rate
     }
 
-    /// Returns a cached decoded clip for `path`, or decodes, resamples, caches, and returns it.
+    /// The sound of `path`, decoded once and kept. A file without sound gives an empty clip.
     pub fn get_or_decode(&self, path: &Path) -> Result<Arc<StereoAudio>, AudioError> {
         let key = ClipCacheKey::from_path(path)?;
         {
@@ -666,7 +711,14 @@ impl DecodedClipCache {
             }
         }
 
-        let decoded = Arc::new(decode_file(path, Some(self.target_sample_rate))?);
+        let sound = decode_media_sound(path, self.target_sample_rate)?;
+        let decoded = Arc::new(sound.unwrap_or_else(|| StereoAudio {
+            left: Vec::new(),
+            right: Vec::new(),
+            sample_rate: self.target_sample_rate,
+            source_sample_rate: self.target_sample_rate,
+            source_channels: 0,
+        }));
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.insert(key, Arc::clone(&decoded));

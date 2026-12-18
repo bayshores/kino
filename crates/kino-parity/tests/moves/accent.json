@@ -1,0 +1,37 @@
+[
+  ["accent-hit", {"layer": "prompt", "word": "issues", "color": "#FF4F9A"}, {"at": 1}],
+  ["accent-hit", {"layer": "prompt"}, {"at": 1}],
+  ["accent-hit", {"layer": "prompt-field", "glow": 0, "hold": 0.3, "decay": 0.5, "ease": "settle", "repeat": 3}, {"at": 0.5}],
+  ["accent-hit", {"layer": "shot-a", "color": "#3cf06a"}, {"at": 2}],
+  ["accent-hit", {"layer": "card-title", "word": "new"}, {"at": 1}],
+  ["accent-hit", {"layer": "app-card", "glow": 60, "ease": "linear"}, {"at": 1}],
+  ["accent-hit", {"layer": "leaver"}, {"at": 0.5}],
+  ["accent-hit", {"layer": "styled", "word": "brand new"}, {"at": 1, "add": [
+    {"type": "text", "id": "styled", "name": "styled", "x": 200, "y": 300, "width": 900, "height": 80, "text": "Our brand new app", "fontSize": 56, "fontFamily": "Inter", "fill": "#FFFFFF",
+     "textStyleRanges": [{"start": 0, "end": 3, "style": {"fontWeight": 800, "fill": "#123456"}}, {"start": 4, "end": 9, "style": {"fill": "#FF0000"}}, {"start": 10, "end": 13, "style": {"fontSize": 64}}]}]}],
+  ["accent-hit", {"layer": "rocket", "word": "LAUNCH"}, {"at": 1, "add": [
+    {"type": "text", "id": "rocket", "name": "rocket", "x": 200, "y": 300, "width": 900, "height": 80, "text": "🚀 Launch café day", "fontSize": 56, "fontFamily": "Inter", "fill": "#FFFFFF"}]}],
+  ["accent-hit", {"layer": "leaver"}, {"at": 1.3, "refuses": true}],
+  ["accent-hit", {"layer": "leaver"}, {"at": 2, "refuses": true}],
+  ["accent-hit", {"layer": "prompt-field", "word": "fix"}, {"at": 1, "refuses": true}],
+  ["accent-hit", {"layer": "prompt", "word": "load"}, {"at": 1, "refuses": true}],
+  ["accent-hit", {"layer": "prompt", "color": "red"}, {"at": 1, "refuses": true}],
+
+  ["light-sweep", {"layer": "prompt"}, {"at": 1}],
+  ["light-sweep", {"layer": "prompt", "direction": "left", "width": "30%", "color": "#FFE2B0"}, {"at": 1}],
+  ["light-sweep", {"layer": "prompt", "direction": "down"}, {"at": 1}],
+  ["light-sweep", {"layer": "prompt", "angle": 20}, {"at": 1}],
+  ["light-sweep", {"layer": "shot-a", "direction": "up", "repeat": 2, "ease": "settle"}, {"at": 0}],
+  ["light-sweep", {"layer": "leaver"}, {"at": 0.2}],
+  ["light-sweep", {"layer": "prompt-field", "width": "120px", "ease": "linear"}, {"at": 0.5}],
+  ["light-sweep", {"layer": "card-title", "width": "1.5ch"}, {"at": 1}],
+  ["light-sweep", {"layer": "app-card", "angle": -30}, {"at": 2}],
+  ["light-sweep", {"layer": "underline", "width": "40"}, {"at": 0.5}],
+  ["light-sweep", {"layer": "centered", "direction": "up"}, {"at": 0.5, "add": [
+    {"type": "text", "id": "centered", "name": "centered", "x": 100, "y": 300, "width": 1200, "height": 200, "text": "Ship it", "fontSize": 72, "fontFamily": "Inter", "fill": "#FFFFFF", "textAlign": "center"}]}],
+  ["light-sweep", {"layer": "centered", "direction": "right"}, {"at": 0.5, "add": [
+    {"type": "text", "id": "centered", "name": "centered", "x": 100, "y": 300, "width": 1200, "height": 200, "text": "Ship it", "fontSize": 72, "fontFamily": "Inter", "fill": "#FFFFFF", "textAlign": "center"}]}],
+  ["light-sweep", {"layer": "prompt", "width": "wide"}, {"at": 1, "refuses": true}],
+  ["light-sweep", {"layer": "prompt", "width": "1.ch"}, {"at": 1, "refuses": true}],
+  ["light-sweep", {"layer": "leaver"}, {"at": 2, "refuses": true}]
+]

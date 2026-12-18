@@ -1,0 +1,23 @@
+[
+  ["overexpose", {"layer": "shot-a", "into": "shot-b"}, {"at": 1}],
+  ["overexpose", {"layer": "shot-a"}, {"at": 0.5}],
+  ["overexpose", {"layer": "clip", "amount": 0.5, "peak": 0, "shoulder": 0.4, "bloom": 0, "saturation": 2}, {"at": 1.2, "dur": 0.6}],
+  ["overexpose", {"layer": "shot-a", "into": "clip", "color": "#FFF4E0", "peak": 1}, {"at": 2.5, "align": "land"}],
+  ["overexpose", {"layer": "shot-b", "bloom": 1, "amount": 0.2}, {"at": 2, "align": "end"}],
+  ["overexpose", {"layer": "shot-a", "into": "shot-a"}, {"at": 1, "refuses": true}],
+  ["overexpose", {"layer": "shot-a", "color": "white"}, {"at": 1, "refuses": true}],
+
+  ["light-shape", {"shape": "streak", "y": 0.75}, {"at": 0.5}],
+  ["light-shape", {}, {"at": 0, "dur": 1.5}],
+  ["light-shape", {"shape": "plate", "color": "#FF9A3C", "intensity": 2, "softness": 0.2, "x": 0.3, "angle": -8}, {"at": 1}],
+  ["light-shape", {"shape": "halo", "color": "#B48CFF", "height": 0.04, "blend": "screen"}, {"at": 1, "align": "center"}],
+  ["light-shape", {"shape": "ring", "width": 0.5, "motion": "sweep", "softness": 0}, {"at": 0.2}],
+  ["light-shape", {"shape": "streak", "width": 0.3, "height": 0.2, "motion": "hold"}, {"at": 0.3, "dur": 2}],
+  ["light-shape", {"shape": "plate", "motion": "pulse", "height": 0.002}, {"at": 0}],
+  ["light-shape", {"color": "#FFF"}, {"at": 0, "refuses": true}],
+
+  ["mosaic-reveal", {"layer": "shot-a"}, {"at": 0.5}],
+  ["mosaic-reveal", {"layer": "clip", "mode": "out", "cell": 12, "gap": 0, "order": "center-out", "outline": "#101010", "seed": 9}, {"at": 1, "dur": 1.5}],
+  ["mosaic-reveal", {"layer": "shot-b", "order": "sweep", "angle": 90, "merges": 0, "dots": 0, "radius": 6, "ease": "settle"}, {"at": 0, "dur": 2}],
+  ["mosaic-reveal", {"layer": "app-card", "order": "clustered"}, {"at": 0}]
+]

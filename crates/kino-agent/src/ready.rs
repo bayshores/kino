@@ -382,7 +382,9 @@ impl ReadyProbe {
         report
     }
 
-    async fn effective_env(&self) -> HashMap<String, String> {
+    /// The environment with PATH widened to every folder kino searches: the login shell's PATH
+    /// (asked once, so a Finder-opened app still finds `~/.local/bin/claude`) and common tool homes.
+    pub async fn effective_env(&self) -> HashMap<String, String> {
         let mut env = self
             .env_override
             .clone()

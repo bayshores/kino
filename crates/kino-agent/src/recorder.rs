@@ -1,0 +1,1027 @@
+//! Screen recordings for agents (`project {action:"record"}`), on this Mac only
+//! (`backend/recorder/recorder.mjs`).
+//!
+//! What happens, in order:
+//! 1. start: kino runs the bundled `kino-recorder` helper in serve mode (kino-platform
+//!    `RecorderHelper`). It records into `<data>/recordings/<id>.kinorec`: screen.mp4 without the
+//!    pointer, events.jsonl (pointer, clicks, keys, marks, caret) and recording.json.
+//! 2. The agent works and sends mark {label} at each step.
+//! 3. stop, or a stop rule (maxSeconds, idleSeconds, the window closed): the helper finishes the
+//!    files; kino adds screen.mp4 to the media library, keeps the pointer and click data
+//!    ([`compact_recording`]) next to it as `<media id>.recording.json`, and deletes the folder.
+//!    A video layer that plays it gets that data, and the screen-recording move builds from it.
+//!
+//! A folder a crash or a quit left behind is finished the next time a recording starts.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex};
+
+use kino_platform::helpers::{HelperDiscovery, HelperKind, RecorderHelper};
+use serde_json::{Map, Value, json};
+use tokio::sync::Mutex;
+
+use crate::AgentService;
+use crate::types::AgentError;
+
+/// The steps `project {action:"record", options:{step}}` takes.
+pub const RECORD_STEPS: [&str; 9] = [
+    "start",
+    "mark",
+    "pause",
+    "resume",
+    "stop",
+    "status",
+    "windows",
+    "displays",
+    "permissions",
+];
+/// Fields start passes on to the helper (kino-recorder's schema has their meanings).
+const START_FIELDS: [&str; 11] = [
+    "target",
+    "fps",
+    "size",
+    "codec",
+    "audio",
+    "mic",
+    "keys",
+    "caret",
+    "maxSeconds",
+    "idleSeconds",
+    "excludeApps",
+];
+
+const RECORDING_VERSION: u32 = 1;
+const MAX_MOVES: usize = 6000;
+const MAX_ITEMS: usize = 2000;
+const THIN_TOLERANCE: f64 = 0.75;
+const DRAG_DISTANCE: f64 = 4.0;
+
+struct Active {
+    id: String,
+    folder: PathBuf,
+    name: String,
+    project: Option<String>,
+    started: std::time::Instant,
+}
+
+/// What a finished recording left in the media library.
+#[derive(Clone)]
+struct Done {
+    id: String,
+    media_id: String,
+    compact: Value,
+    stopped: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+struct State {
+    helper: Option<Arc<RecorderHelper>>,
+    active: Option<Active>,
+    // The last recording a stop rule or the person finished, told at the next status or stop.
+    last_done: Option<Done>,
+    recovered: bool,
+}
+
+/// The recorder an [`AgentService`] keeps: one recording at a time.
+#[derive(Default)]
+pub struct Recorder {
+    state: Mutex<State>,
+    helper_path: StdMutex<Option<PathBuf>>,
+}
+
+fn failed(error: impl std::fmt::Display) -> AgentError {
+    AgentError::InvalidInput(error.to_string())
+}
+
+fn seconds(value: f64) -> String {
+    format!("{} s", (value * 10.0).round() / 10.0)
+}
+
+impl Recorder {
+    /// Use this helper binary instead of the bundled one (tests, or a local build).
+    pub fn use_helper(&self, path: impl Into<PathBuf>) {
+        *self.helper_path.lock().expect("recorder helper path") = Some(path.into());
+    }
+
+    /// The seconds the recording running now has run, if one runs. A step in progress (a stop
+    /// finishing its files) answers `None` rather than waiting.
+    pub fn active_seconds(&self) -> Option<u64> {
+        let state = self.state.try_lock().ok()?;
+        state.active.as_ref().map(|a| a.started.elapsed().as_secs())
+    }
+
+    fn connect(
+        &self,
+        state: &mut State,
+        svc: &AgentService,
+    ) -> Result<Arc<RecorderHelper>, AgentError> {
+        if let Some(helper) = &state.helper {
+            return Ok(helper.clone());
+        }
+        let chosen = self
+            .helper_path
+            .lock()
+            .expect("recorder helper path")
+            .clone();
+        let binary = match chosen {
+            Some(path) => path,
+            None => {
+                if !cfg!(target_os = "macos") {
+                    return Err(failed("Screen recording is only on macOS."));
+                }
+                HelperDiscovery::for_current_process(svc.config().repo_root.clone())
+                    .resolve(HelperKind::Recorder)
+                    .ok_or_else(|| {
+                        failed("The kino-recorder helper is missing from this kino; reinstall the app.")
+                    })?
+            }
+        };
+        let helper = Arc::new(RecorderHelper::new(binary));
+        state.helper = Some(helper.clone());
+        Ok(helper)
+    }
+
+    async fn call(
+        &self,
+        state: &mut State,
+        svc: &AgentService,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, AgentError> {
+        let helper = self.connect(state, svc)?;
+        match helper.call(method, params, None).await {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                // A helper that quit starts again at the next call.
+                helper.close().await;
+                state.helper = None;
+                Err(failed(error))
+            }
+        }
+    }
+
+    /// A stop rule ended the recording: the helper said so in an event since the last call.
+    async fn finish_if_stopped(&self, state: &mut State, svc: &AgentService) {
+        let Some(helper) = state.helper.clone() else {
+            return;
+        };
+        let events = helper.drain_events().await;
+        if let Some(stopped) = events
+            .iter()
+            .find(|e| e.get("event").and_then(Value::as_str) == Some("stopped"))
+        {
+            let summary = stopped.get("summary").cloned().unwrap_or(Value::Null);
+            if let Some(done) = self.finish(state, svc, &summary).await {
+                state.last_done = Some(done);
+            }
+        }
+    }
+
+    async fn finish(&self, state: &mut State, svc: &AgentService, summary: &Value) -> Option<Done> {
+        let active = state.active.take()?;
+        let kept = keep(
+            svc,
+            &active.folder,
+            &active.name,
+            active.project.clone(),
+            summary,
+        )
+        .await;
+        svc.emit_event(json!({ "type": "recording", "state": "idle" }));
+        match kept {
+            Ok(mut done) => {
+                done.id = active.id;
+                Some(done)
+            }
+            Err(error) => Some(Done {
+                id: active.id,
+                media_id: String::new(),
+                compact: Value::Null,
+                stopped: Some("error".into()),
+                error: Some(error.to_string()),
+            }),
+        }
+    }
+
+    /// Folders a crash left behind: recording.json still saying "recording" means it never
+    /// finished. The video is fragmented every 2 s, so all but the last moments play.
+    async fn recover(&self, state: &mut State, svc: &AgentService) -> usize {
+        if state.recovered {
+            return 0;
+        }
+        state.recovered = true;
+        let root = svc.config().data_dir.join("recordings");
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            return 0;
+        };
+        let mut kept = 0;
+        for entry in entries.flatten() {
+            let folder = entry.path();
+            if folder.extension().and_then(|e| e.to_str()) != Some("kinorec") {
+                continue;
+            }
+            let meta = std::fs::read_to_string(folder.join("recording.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+            let Some(mut meta) = meta.filter(|_| folder.join("screen.mp4").is_file()) else {
+                let _ = std::fs::remove_dir_all(&folder);
+                continue;
+            };
+            if meta.get("state").and_then(Value::as_str) == Some("recording") {
+                let events = read_events(&folder);
+                let last = events
+                    .iter()
+                    .filter_map(|e| e.get("t").and_then(Value::as_f64))
+                    .fold(
+                        meta.get("duration").and_then(Value::as_f64).unwrap_or(0.0),
+                        f64::max,
+                    );
+                meta["state"] = json!("recovered");
+                meta["stopped"] = json!("error");
+                meta["duration"] = json!(last);
+                let _ = std::fs::write(folder.join("recording.json"), meta.to_string());
+            }
+            if keep(
+                svc,
+                &folder,
+                "Recovered screen recording",
+                None,
+                &Value::Null,
+            )
+            .await
+            .is_ok()
+            {
+                kept += 1;
+            }
+        }
+        kept
+    }
+
+    /// One step of `project {action:"record"}`; `project` is the open project, if any.
+    pub async fn step(
+        &self,
+        svc: &AgentService,
+        options: &Value,
+        project: Option<String>,
+        by_person: bool,
+    ) -> Result<(Value, String), AgentError> {
+        let name = options
+            .get("step")
+            .and_then(Value::as_str)
+            .unwrap_or("status");
+        if !RECORD_STEPS.contains(&name) {
+            return Err(failed(format!(
+                "step is one of {}.",
+                RECORD_STEPS.join(", ")
+            )));
+        }
+        let mut guard = self.state.lock().await;
+        let state = &mut *guard;
+        self.finish_if_stopped(state, svc).await;
+        match name {
+            "permissions" => {
+                let found = self.call(state, svc, "permissions", json!({})).await?;
+                let words = [
+                    ("screen", "Screen Recording"),
+                    (
+                        "inputMonitoring",
+                        "Input Monitoring (tells an agent's clicks from a person's; keys)",
+                    ),
+                    ("accessibility", "Accessibility (the text caret)"),
+                ];
+                let text = words
+                    .iter()
+                    .map(|(key, label)| {
+                        let yes = found.get(*key).and_then(Value::as_bool).unwrap_or(false);
+                        format!("{} {label}", if yes { "yes" } else { "no " })
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok((found, text))
+            }
+            "displays" => {
+                let found = self.call(state, svc, "displays", json!({})).await?;
+                let lines: Vec<String> = found
+                    .get("displays")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|d| {
+                        let n = |k: &str| d.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+                        let main = if d.get("main").and_then(Value::as_bool) == Some(true) {
+                            " (main)"
+                        } else {
+                            ""
+                        };
+                        format!(
+                            "display {}{main}: {}×{} pt at {}x, {} Hz",
+                            n("id"),
+                            n("width"),
+                            n("height"),
+                            n("scale"),
+                            n("fps")
+                        )
+                    })
+                    .collect();
+                Ok((found, lines.join("\n")))
+            }
+            "windows" => {
+                let mut params = Map::new();
+                if let Some(app) = options.get("app").and_then(Value::as_str) {
+                    params.insert("app".into(), json!(app));
+                }
+                if options.get("all").and_then(Value::as_bool) == Some(true) {
+                    params.insert("all".into(), json!(true));
+                }
+                let found = self
+                    .call(state, svc, "windows", Value::Object(params))
+                    .await?;
+                let lines: Vec<String> = found
+                    .get("windows")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|w| {
+                        let n = |k: &str| w.get(k).and_then(Value::as_f64).unwrap_or(0.0).round();
+                        let title = w.get("title").and_then(Value::as_str).unwrap_or("");
+                        let title = if title.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" \"{title}\"")
+                        };
+                        let hidden = if w.get("onScreen").and_then(Value::as_bool) == Some(true) {
+                            ""
+                        } else {
+                            " (hidden)"
+                        };
+                        format!(
+                            "{}: {}{title} {}×{} pt{hidden}",
+                            n("id"),
+                            w.get("app").and_then(Value::as_str).unwrap_or("app"),
+                            n("width"),
+                            n("height")
+                        )
+                    })
+                    .collect();
+                let text = if lines.is_empty() {
+                    "no windows to record".to_string()
+                } else {
+                    format!(
+                        "{}\nrecord one with options:{{step:\"start\", target:{{window:<id>}}}} or target:{{app:\"<name>\"}}",
+                        lines.join("\n")
+                    )
+                };
+                Ok((found, text))
+            }
+            "start" => self.start(state, svc, options, project).await,
+            _ => {
+                if state.active.is_none() {
+                    if matches!(name, "stop" | "status")
+                        && let Some(done) = state.last_done.take()
+                    {
+                        return Ok(describe_done(&done));
+                    }
+                    if name == "status" {
+                        return Ok((json!({ "state": "idle" }), "nothing is recording".into()));
+                    }
+                    return Err(failed(
+                        "Nothing is recording; start with project {action:\"record\", options:{step:\"start\"}}.",
+                    ));
+                }
+                match name {
+                    "mark" => {
+                        let label = options
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        if label.is_empty() {
+                            return Err(failed(
+                                "mark needs label: a few words for what happens now (\"open Export\").",
+                            ));
+                        }
+                        let label: String = label.chars().take(120).collect();
+                        let mark = self
+                            .call(state, svc, "mark", json!({ "label": label }))
+                            .await?;
+                        let at = mark.get("t").and_then(Value::as_f64).unwrap_or(0.0);
+                        let shown = mark
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&label)
+                            .to_string();
+                        Ok((
+                            mark,
+                            format!(
+                                "mark \"{shown}\" at {}: a cue and a zoom target",
+                                seconds(at)
+                            ),
+                        ))
+                    }
+                    "pause" | "resume" => {
+                        let answer = self.call(state, svc, name, json!({})).await?;
+                        let text = if name == "pause" {
+                            "paused: this part is cut out of the video; resume with options:{step:\"resume\"}"
+                        } else {
+                            "recording again"
+                        };
+                        Ok((answer, text.into()))
+                    }
+                    "status" => {
+                        let status = self.call(state, svc, "status", json!({})).await?;
+                        let n = |k: &str| status.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+                        let text = format!(
+                            "{} {}: {} clicks, {} marks",
+                            status
+                                .get("state")
+                                .and_then(Value::as_str)
+                                .unwrap_or("recording"),
+                            seconds(n("seconds")),
+                            n("clicks"),
+                            n("marks")
+                        );
+                        Ok((status, text))
+                    }
+                    _ => {
+                        let reason = if by_person { "person" } else { "agent" };
+                        let summary = self
+                            .call(state, svc, "stop", json!({ "reason": reason }))
+                            .await?;
+                        let done = self.finish(state, svc, &summary).await;
+                        match done {
+                            // A person's stop is told to the agent at its next status or stop.
+                            Some(done) if by_person => {
+                                state.last_done = Some(done.clone());
+                                Ok(describe_done(&done))
+                            }
+                            Some(done) => Ok(describe_done(&done)),
+                            None => {
+                                Ok((json!({ "state": "idle" }), "nothing was recording".into()))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn start(
+        &self,
+        state: &mut State,
+        svc: &AgentService,
+        options: &Value,
+        project: Option<String>,
+    ) -> Result<(Value, String), AgentError> {
+        if let Some(active) = &state.active {
+            return Err(failed(format!(
+                "A recording is already running ({}); stop it first: project {{action:\"record\", options:{{step:\"stop\"}}}}.",
+                active.id
+            )));
+        }
+        let recovered = self.recover(state, svc).await;
+        let permissions = self.call(state, svc, "permissions", json!({})).await?;
+        let has = |k: &str| permissions.get(k).and_then(Value::as_bool).unwrap_or(false);
+        if !has("screen") {
+            let _ = self
+                .call(
+                    state,
+                    svc,
+                    "requestPermissions",
+                    json!({ "permissions": ["screen"] }),
+                )
+                .await;
+            return Err(failed(
+                "kino needs Screen Recording permission. macOS has asked the person: System Settings > Privacy & Security > Screen Recording, turn kino on (macOS may ask to reopen kino), then start again.",
+            ));
+        }
+        let id = format!(
+            "rec-{}-{}",
+            chrono::Utc::now().format("%Y%m%d%H%M%S"),
+            &uuid::Uuid::new_v4().simple().to_string()[..4]
+        );
+        let root = svc.config().data_dir.join("recordings");
+        std::fs::create_dir_all(&root)?;
+        let folder = root.join(format!("{id}.kinorec"));
+        let mut params = Map::new();
+        params.insert("folder".into(), json!(folder));
+        for key in START_FIELDS {
+            if let Some(value) = options.get(key) {
+                params.insert(key.into(), value.clone());
+            }
+        }
+        let keys_on = options
+            .get("keys")
+            .is_some_and(|k| k.as_str() != Some("off"));
+        if keys_on && !has("inputMonitoring") && !has("accessibility") {
+            let _ = self
+                .call(
+                    state,
+                    svc,
+                    "requestPermissions",
+                    json!({ "permissions": ["inputMonitoring"] }),
+                )
+                .await;
+        }
+        let mut status = self
+            .call(state, svc, "start", Value::Object(params.clone()))
+            .await?;
+        let name: String = options
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(&id)
+            .chars()
+            .take(120)
+            .collect();
+        state.active = Some(Active {
+            id: id.clone(),
+            folder,
+            name,
+            project: project.clone(),
+            started: std::time::Instant::now(),
+        });
+        svc.emit_event(
+            json!({ "type": "recording", "state": "recording", "id": id, "project": project }),
+        );
+        let missing = if status.get("events").and_then(Value::as_str) == Some("polling") {
+            " Clicks are seen without telling an agent's from a person's (no Input Monitoring permission)."
+        } else {
+            ""
+        };
+        let max = params
+            .get("maxSeconds")
+            .and_then(Value::as_f64)
+            .unwrap_or(600.0);
+        let mut rules = format!("stops itself after {}", seconds(max));
+        if let Some(idle) = params.get("idleSeconds").and_then(Value::as_f64) {
+            rules.push_str(&format!(" or {} without input", seconds(idle)));
+        }
+        let target = describe_target(status.get("target"));
+        if let Some(obj) = status.as_object_mut() {
+            obj.insert("id".into(), json!(id));
+            obj.insert("recovered".into(), json!(recovered));
+        }
+        let text = format!(
+            "recording {id}: {target} ({rules}).{missing} Mark each step with project {{action:\"record\", options:{{step:\"mark\", label:\"<what happens>\"}}}}; stop with options:{{step:\"stop\"}}."
+        );
+        Ok((status, text))
+    }
+}
+
+fn describe_target(target: Option<&Value>) -> String {
+    let kind = target.and_then(|t| t.get("kind")).and_then(Value::as_str);
+    match kind {
+        Some("window") => format!(
+            "the {} window",
+            target
+                .and_then(|t| t.get("app"))
+                .and_then(Value::as_str)
+                .unwrap_or("app")
+        ),
+        Some("area") => "an area of the screen".into(),
+        _ => match target.and_then(|t| t.get("displayId")) {
+            Some(id) => format!("display {id}"),
+            None => "the display".into(),
+        },
+    }
+}
+
+fn describe_done(done: &Done) -> (Value, String) {
+    if done.media_id.is_empty() {
+        let why = done.error.clone().unwrap_or_else(|| "no video".into());
+        return (
+            json!({ "id": done.id, "error": why }),
+            format!("recording {} could not be kept: {why}", done.id),
+        );
+    }
+    let why = match done.stopped.as_deref() {
+        Some("person") => "stopped by the person",
+        Some("maxSeconds") => "reached its time limit",
+        Some("idle") => "stopped after no input",
+        Some("windowClosed") => "stopped when the window closed",
+        Some("error") => "stopped by an error",
+        _ => "stopped",
+    };
+    let c = &done.compact;
+    let duration = c["duration"].as_f64().unwrap_or(0.0);
+    let count = |k: &str| c[k].as_array().map_or(0, Vec::len);
+    let marks: Vec<Value> = c["marks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| json!({ "t": m[0], "label": m[1] }))
+        .collect();
+    let src = format!("/api/media/{}", done.media_id);
+    let error = done
+        .error
+        .as_ref()
+        .map(|e| format!(" ({e})"))
+        .unwrap_or_default();
+    let text = format!(
+        "recording {} {why}: {}, {}×{} pt, {} clicks, {} marks{error}; src {src}. Add it as a video layer, then {{op:\"move\", name:\"screen-recording\", layer}} adds the pointer, clicks and zooms (library guide recording).",
+        done.id,
+        seconds(duration),
+        c["frame"][0],
+        c["frame"][1],
+        count("clicks"),
+        marks.len()
+    );
+    let mut data = json!({
+        "id": done.id, "src": src, "mediaId": done.media_id, "seconds": duration,
+        "frame": c["frame"], "clicks": count("clicks"), "keys": count("keys"), "marks": marks,
+    });
+    if let Some(e) = &done.error {
+        data["error"] = json!(e);
+    }
+    (data, text)
+}
+
+fn read_events(folder: &Path) -> Vec<Value> {
+    std::fs::read_to_string(folder.join("events.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line.trim()).ok())
+        .collect()
+}
+
+/// Adds a finished folder's video to the media library with its compact recording, then
+/// deletes the folder.
+async fn keep(
+    svc: &AgentService,
+    folder: &Path,
+    name: &str,
+    project: Option<String>,
+    summary: &Value,
+) -> Result<Done, AgentError> {
+    let meta: Value =
+        serde_json::from_str(&std::fs::read_to_string(folder.join("recording.json"))?)
+            .map_err(|e| failed(format!("recording.json: {e}")))?;
+    let events = read_events(folder);
+    let file = folder.join(meta["video"]["file"].as_str().unwrap_or("screen.mp4"));
+    if !file.is_file() {
+        return Err(failed("The recording has no video."));
+    }
+    let compact = compact_recording(&meta, &events);
+    let file = {
+        let file = file.clone();
+        tokio::task::spawn_blocking(move || one_sound_track(&file))
+            .await
+            .map_err(|e| AgentError::Internal(format!("sound mix failed: {e}")))?
+    };
+    let text_of = |key: &str| {
+        meta.get(key)
+            .or_else(|| summary.get(key))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let stopped = text_of("stopped");
+    let error = text_of("error");
+    let made = crate::media_import::import_media_file(
+        svc.media(),
+        &file,
+        Some(&format!("{name}.mp4")),
+        project,
+    )
+    .await?;
+    let media_id = made.record.id.clone();
+    let count = |k: &str| compact[k].as_array().map_or(0, Vec::len);
+    let facts = json!({
+        "seconds": compact["duration"], "frame": compact["frame"], "clicks": count("clicks"),
+        "keys": count("keys"), "marks": count("marks"), "stopped": stopped,
+    });
+    svc.media()
+        .update_record(&media_id, |record| {
+            let mut next = record.clone();
+            next.extra.insert("recording".into(), facts.clone());
+            Some(next)
+        })
+        .await?;
+    std::fs::write(
+        svc.media().sidecar_path(&media_id, ".recording.json"),
+        compact.to_string(),
+    )?;
+    let _ = std::fs::remove_dir_all(folder);
+    Ok(Done {
+        id: String::new(),
+        media_id,
+        compact,
+        stopped,
+        error,
+    })
+}
+
+/// The helper writes the computer's sound and the microphone as two tracks; kino plays a clip's
+/// first track only, so both are mixed into one (the picture is copied as it is).
+fn one_sound_track(file: &Path) -> PathBuf {
+    let tools = kino_render_gpu::FfmpegPipeConfig::default();
+    let probe = std::process::Command::new(&tools.ffprobe_path)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=index",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(file)
+        .output();
+    let count = probe
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .count()
+        })
+        .unwrap_or(0);
+    if count < 2 {
+        return file.to_path_buf();
+    }
+    let mixed = file.with_file_name("screen-mixed.mp4");
+    let inputs: String = (0..count).map(|i| format!("[0:a:{i}]")).collect();
+    let made = std::process::Command::new(&tools.ffmpeg_path)
+        .args(["-v", "error", "-y", "-i"])
+        .arg(file)
+        .args([
+            "-filter_complex",
+            &format!("{inputs}amix=inputs={count}:duration=longest:normalize=0[a]"),
+            "-map",
+            "0:v:0",
+            "-map",
+            "[a]",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(&mixed)
+        .status();
+    if made.is_ok_and(|s| s.success()) {
+        mixed
+    } else {
+        file.to_path_buf()
+    }
+}
+
+// ---- compacting (engine/recording.js compactRecording) ---------------------------------------
+
+fn round_to(value: f64, places: i32) -> f64 {
+    let scale = 10f64.powi(places);
+    (value * scale).round() / scale
+}
+fn time(value: f64) -> f64 {
+    round_to(value, 2)
+}
+fn point(value: f64) -> f64 {
+    round_to(value, 1)
+}
+
+/// The kind of a typed character: kino keeps kinds, never the text.
+fn key_kind(key: Option<&str>) -> String {
+    let Some(key) = key.filter(|k| !k.is_empty()) else {
+        return "other".into();
+    };
+    let mut chars = key.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return key.to_string();
+    };
+    if c.is_alphabetic() {
+        "letter"
+    } else if c.is_numeric() {
+        "digit"
+    } else if c == ' ' {
+        "space"
+    } else if !c.is_control() && !c.is_whitespace() {
+        "punctuation"
+    } else {
+        "other"
+    }
+    .into()
+}
+
+fn off_line(a: &[f64; 4], b: &[f64; 4], p: &[f64; 4]) -> f64 {
+    let span = b[0] - a[0];
+    let share = if span > 0.0 {
+        (p[0] - a[0]) / span
+    } else {
+        0.0
+    };
+    (a[1] + (b[1] - a[1]) * share - p[1]).hypot(a[2] + (b[2] - a[2]) * share - p[2])
+}
+
+/// Drops samples the straight line between their kept neighbors passes within `tolerance` of;
+/// samples whose cursor shape differs are kept.
+fn thin_path(samples: &[[f64; 4]], tolerance: f64) -> Vec<[f64; 4]> {
+    if samples.len() < 3 {
+        return samples.to_vec();
+    }
+    let mut kept = vec![samples[0]];
+    let mut anchor = 0;
+    let mut end = 2;
+    while end < samples.len() {
+        let mut fits = samples[end][3] == samples[anchor][3];
+        let mut index = anchor + 1;
+        while fits && index < end {
+            fits = samples[index][3] == samples[anchor][3]
+                && off_line(&samples[anchor], &samples[end], &samples[index]) <= tolerance;
+            index += 1;
+        }
+        if fits && end - anchor < 240 {
+            end += 1;
+            continue;
+        }
+        anchor = end - 1;
+        kept.push(samples[anchor]);
+        end = anchor + 2;
+    }
+    kept.push(samples[samples.len() - 1]);
+    kept
+}
+
+fn evenly<T: Clone>(items: Vec<T>, most: usize) -> Vec<T> {
+    if items.len() <= most {
+        return items;
+    }
+    (0..most)
+        .map(|i| {
+            items[((i * (items.len() - 1)) as f64 / (most - 1) as f64).round() as usize].clone()
+        })
+        .collect()
+}
+
+/// The compact copy of a recording a video layer keeps: `meta` is recording.json, `events` the
+/// parsed lines of events.jsonl.
+pub fn compact_recording(meta: &Value, events: &[Value]) -> Value {
+    let num = |v: &Value| v.as_f64().filter(|n| n.is_finite());
+    let frame = [
+        point(num(&meta["frame"]["width"]).unwrap_or(0.0)),
+        point(num(&meta["frame"]["height"]).unwrap_or(0.0)),
+    ];
+    let duration = round_to(num(&meta["duration"]).unwrap_or(0.0).max(0.0), 3);
+    let late = duration + 0.5;
+    let mut sorted: Vec<&Value> = events
+        .iter()
+        .filter(|e| num(&e["t"]).is_some_and(|t| (0.0..=late).contains(&t)))
+        .collect();
+    sorted.sort_by(|a, b| {
+        num(&a["t"])
+            .unwrap_or(0.0)
+            .partial_cmp(&num(&b["t"]).unwrap_or(0.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut shapes: Vec<String> = Vec::new();
+    let mut shape_index = |cursor: Option<&Value>| -> f64 {
+        let name = cursor
+            .and_then(|c| match c {
+                Value::String(s) => meta["cursors"].get(s),
+                Value::Number(n) => n.as_u64().and_then(|i| meta["cursors"].get(i as usize)),
+                _ => None,
+            })
+            .and_then(|c| c["shape"].as_str())
+            .unwrap_or("arrow")
+            .to_string();
+        match shapes.iter().position(|s| *s == name) {
+            Some(i) => i as f64,
+            None => {
+                shapes.push(name);
+                (shapes.len() - 1) as f64
+            }
+        }
+    };
+    let button_of = |e: &Value| match e["button"].as_str() {
+        Some(b @ ("left" | "right" | "other")) => b.to_string(),
+        _ => "left".to_string(),
+    };
+    let mut raw: Vec<[f64; 4]> = Vec::new();
+    let (mut clicks, mut drags, mut keys, mut marks, mut carets, mut scrolls) = (
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+    // button -> [at, x, y, farthest]
+    let mut pressed: Vec<(String, [f64; 4])> = Vec::new();
+    let mut shape: Option<f64> = None;
+    let mut last: Option<[f64; 4]> = None;
+    for event in sorted {
+        let at = num(&event["t"]).unwrap_or(0.0);
+        let kind = event["type"].as_str().unwrap_or("");
+        let xy = num(&event["x"]).zip(num(&event["y"]));
+        match (kind, xy) {
+            ("move", Some((x, y))) => {
+                if event.get("cursor").is_some() {
+                    shape = Some(shape_index(event.get("cursor")));
+                }
+                let s = *shape.get_or_insert_with(|| shape_index(None));
+                // A long gap means the pointer stood still until just before this move.
+                if let Some(prev) = last
+                    && at - prev[0] > 0.05
+                {
+                    raw.push([at - 1.0 / 60.0, prev[1], prev[2], prev[3]]);
+                }
+                let sample = [at, x, y, s];
+                last = Some(sample);
+                raw.push(sample);
+                for (_, press) in &mut pressed {
+                    press[3] = press[3].max((x - press[1]).hypot(y - press[2]));
+                }
+            }
+            ("down", Some((x, y))) => {
+                let button = button_of(event);
+                let source = event["source"]
+                    .as_str()
+                    .filter(|s| ["agent", "person"].contains(s))
+                    .unwrap_or("unknown");
+                clicks.push(json!([time(at), point(x), point(y), button, source]));
+                pressed.retain(|(b, _)| *b != button);
+                pressed.push((button, [at, x, y, 0.0]));
+            }
+            ("up", _) => {
+                let button = button_of(event);
+                if let Some(index) = pressed.iter().position(|(b, _)| *b == button) {
+                    let (_, press) = pressed.remove(index);
+                    let (ux, uy) = xy.unwrap_or((press[1], press[2]));
+                    if press[3] > DRAG_DISTANCE
+                        || (ux - press[1]).hypot(uy - press[2]) > DRAG_DISTANCE
+                    {
+                        drags.push(json!([time(press[0]), time(at)]));
+                    }
+                }
+            }
+            ("key", _) => {
+                let shortcut = event["shortcut"].as_bool() == Some(true);
+                let kind = if shortcut {
+                    let mut parts: Vec<String> = event["mods"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|m| m.as_str().map(str::to_string))
+                        .collect();
+                    parts.push(event["key"].as_str().unwrap_or("other").to_string());
+                    parts.join("+")
+                } else {
+                    key_kind(event["key"].as_str())
+                };
+                let kind: String = kind.chars().take(32).collect();
+                keys.push(json!([time(at), kind, u8::from(shortcut)]));
+            }
+            ("mark", _) => {
+                if let Some(label) = event["label"].as_str() {
+                    marks.push(json!([
+                        time(at),
+                        label.chars().take(120).collect::<String>()
+                    ]));
+                }
+            }
+            ("caret", Some((x, y))) => {
+                if let (Some(w), Some(h)) = (num(&event["width"]), num(&event["height"])) {
+                    carets.push(json!([time(at), point(x), point(y), point(w), point(h)]));
+                }
+            }
+            ("scroll", Some((x, y))) => scrolls.push(json!([time(at), point(x), point(y)])),
+            _ => {}
+        }
+    }
+    let mut tolerance = THIN_TOLERANCE;
+    let mut moves = thin_path(&raw, tolerance);
+    while moves.len() > MAX_MOVES && tolerance < 64.0 {
+        tolerance *= 2.0;
+        moves = thin_path(&raw, tolerance);
+    }
+    let moves: Vec<[f64; 4]> = evenly(moves, MAX_MOVES)
+        .into_iter()
+        .map(|[t, x, y, s]| [time(t), point(x), point(y), s])
+        .collect();
+    // Rounding can put two samples on one time; the later wins.
+    let moves: Vec<Value> = moves
+        .iter()
+        .enumerate()
+        .filter(|(i, m)| *i + 1 == moves.len() || moves[i + 1][0] > m[0])
+        .map(|(_, m)| json!([m[0], m[1], m[2], m[3] as u64]))
+        .collect();
+    let scale = num(&meta["scale"]).filter(|s| *s > 0.0).unwrap_or(1.0);
+    json!({
+        "version": RECORDING_VERSION, "frame": frame, "scale": scale, "duration": duration,
+        "moves": moves, "shapes": if shapes.is_empty() { vec!["arrow".to_string()] } else { shapes },
+        "clicks": evenly(clicks, MAX_ITEMS), "drags": evenly(drags, MAX_ITEMS),
+        "keys": evenly(keys, MAX_ITEMS), "marks": evenly(marks, MAX_ITEMS),
+        "carets": evenly(carets, MAX_ITEMS), "scrolls": evenly(scrolls, MAX_ITEMS),
+    })
+}
+
+/// The compact recording kept next to a library video, when it has one.
+pub fn recording_for(svc: &AgentService, media_id: &str) -> Option<Value> {
+    let text =
+        std::fs::read_to_string(svc.media().sidecar_path(media_id, ".recording.json")).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    kino_schema::recording::validate_recording_value(&value, "recording")
+        .ok()
+        .map(|()| value)
+}

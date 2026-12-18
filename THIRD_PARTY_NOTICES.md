@@ -95,6 +95,9 @@ All bundled and built-in catalog fonts are licensed under the **SIL Open Font Li
   MacLeod (`incompetech.com`).
 - **App icon reflections** (`scripts/icon-art.py`): uses Blender's `studio.exr` (CC0 HDRI by Greg
   Zaal, Poly Haven).
+- **Studio tool clips** (`crates/kino-ui/assets/studio/`): made with kino from "Spring" (Blender
+  Studio, CC BY 4.0), "Sintel" (Copyright Blender Foundation, CC BY 3.0) and a Rive animation
+  (MIT). Details: [CREDITS.md](crates/kino-ui/assets/studio/CREDITS.md).
 - **README demo clips** (`docs/demos/ride.gif` and `docs/demos/reel.gif`): incorporate stock video
   clips from Mixkit (https://mixkit.co) under the Mixkit Stock Video Free License. These two demo
   GIFs are excluded from kino's AGPL-3.0 license and may not be redistributed as standalone stock.

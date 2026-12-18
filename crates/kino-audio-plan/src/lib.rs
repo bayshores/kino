@@ -13,8 +13,10 @@ pub mod common;
 pub mod keep_line;
 pub mod mix;
 pub mod music;
+pub mod peaks;
 pub mod sequence;
 pub mod sfx;
+pub mod song_shape;
 pub mod speech;
 pub mod sync;
 

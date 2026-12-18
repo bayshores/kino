@@ -85,7 +85,8 @@ pub fn apply_json_patch_to_layer(
 // Text layout bridge, fitNewText, patchTextLayer, style_text_range, outline_text
 // ---------------------------------------------------------------------------
 
-pub(crate) fn schema_to_text_input(layer: &Layer) -> TextLayoutInput {
+/// What the text engine needs to lay out a text layer.
+pub fn schema_to_text_input(layer: &Layer) -> TextLayoutInput {
     let font_style = match layer.font_style {
         kino_schema::FontStyle::Normal => kino_text::FontStyle::Normal,
         kino_schema::FontStyle::Italic => kino_text::FontStyle::Italic,
@@ -1833,7 +1834,9 @@ fn play_changed(before: &Layer, after: &Layer) -> bool {
         || before.playback_windows != after.playback_windows
 }
 
-fn clip_show_window(clip: &Layer, scene_duration: f64) -> Option<PlaybackWindow> {
+/// The playback window a cut-out's outline or line art needs to show only while its clip shows
+/// (`cutoutTiming.js` clipShowWindow).
+pub fn clip_show_window(clip: &Layer, scene_duration: f64) -> Option<PlaybackWindow> {
     let media = clip.layer_type == LayerType::Video
         || (clip.layer_type == LayerType::Image && clip.media_duration > 0.0);
     if !media {

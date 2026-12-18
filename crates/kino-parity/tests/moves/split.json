@@ -1,0 +1,10 @@
+[
+  ["split-fields", {"layer": "shot-a", "edge": "straight", "split": 30, "travel": -1}, {"at": 1}],
+  ["split-fields", {"layer": "shot-b", "colors": ["#112233", "#ABCDEF"], "angle": -20, "roughness": 120, "boil": 0}, {"at": 2, "dur": 1.2}],
+  ["split-fields", {"layer": "shot-a", "travel": 0, "boil": 24, "split": 70}, {"at": 3, "align": "center"}],
+  ["split-fields", {"layer": "clip", "angle": 45, "roughness": 0}, {"at": 5, "align": "end", "dur": 0.8}],
+  ["split-fields", {"layer": "phone", "colors": ["#FF0000", "#00FF00"]}, {"at": 1.5, "align": "land"}],
+  ["split-fields", {"layer": "card-panel"}, {"at": 1}],
+  ["split-fields", {"layer": "missing"}, {"at": 1, "refuses": true}],
+  ["split-fields", {"layer": "shot-a", "edge": "straight"}, {"at": 5.8, "refuses": true}]
+]

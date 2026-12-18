@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::AgentService;
-use crate::types::{AgentError, ToolResponse};
+use crate::types::{AgentError, CallerContext, ToolResponse};
 
 const ALLOWED_LICENSES: [&str; 12] = [
     "cc0",
@@ -155,11 +155,41 @@ pub fn list_cached_refs(data_dir: &Path) -> Vec<Value> {
     serde_json::from_str::<Vec<Value>>(&text).unwrap_or_default()
 }
 
+/// One writer of refs.json at a time (a call and a background replay ask).
+fn cache_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Changes one cached reference in place; nothing when it is not cached.
+pub(crate) fn update_cached_ref(
+    data_dir: &Path,
+    id: &str,
+    change: impl FnOnce(&mut serde_json::Map<String, Value>),
+) {
+    let _lock = cache_lock();
+    let mut items = list_cached_refs(data_dir);
+    let Some(entry) = items
+        .iter_mut()
+        .find(|i| i.get("id").and_then(Value::as_str) == Some(id))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    change(entry);
+    if let Ok(bytes) = serde_json::to_vec_pretty(&items) {
+        let _ = fs::write(inspire_dir(data_dir).join("refs.json"), bytes);
+    }
+}
+
 fn save_cached_ref(data_dir: &Path, entry: Value) {
     let dir = inspire_dir(data_dir);
     if fs::create_dir_all(&dir).is_err() {
         return;
     }
+    let _lock = cache_lock();
     let path = dir.join("refs.json");
     let mut items = list_cached_refs(data_dir);
     let new_id = entry.get("id").and_then(Value::as_str).unwrap_or("");
@@ -214,30 +244,227 @@ pub fn parse_ytdlp_search_lines(stdout: &str) -> Vec<Value> {
             .and_then(Value::as_str)
             .unwrap_or("Unknown");
         let duration = row.get("duration").and_then(Value::as_f64);
-        out.push(json!({
+        let mut found = json!({
             "id": format!("yt:{raw_id}"),
             "title": title,
             "maker": channel,
             "duration": duration,
             "url": format!("https://www.youtube.com/watch?v={raw_id}"),
             "source": "youtube",
-        }));
+        });
+        // A page read carries the most replayed graph (`parseVideoInfo`); a search row has none.
+        if let Some(replay) = crate::ref_replay::read_replay(row.get("heatmap")) {
+            found["replay"] = serde_json::to_value(replay).unwrap_or(Value::Null);
+        }
+        out.push(found);
     }
     out
 }
 
-fn is_offline(svc: &AgentService) -> bool {
+/// Where a turn keeps the references its inspire calls found (`AgentTurn.extra`).
+pub const TURN_FOUND_KEY: &str = "inspire";
+/// Searches kept on one turn, and references kept per search.
+const TURN_SEARCHES_KEPT: usize = 4;
+const FOUND_REFS_KEPT: usize = 6;
+
+/// What one inspire call found, to keep on the turn: `{query, refs:[{id,title,maker,duration}]}`.
+/// `None` for anything else (saving, a plain list of the cache, other topics, errors).
+pub fn found_entry(input: &Value, data: &Value) -> Option<Value> {
+    if data.get("topic").and_then(Value::as_str) != Some("inspire") {
+        return None;
+    }
+    let text = |key: &str| {
+        input
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let query = text("search")
+        .or_else(|| text("query"))
+        .or_else(|| text("name"))
+        .or_else(|| text("ref"))
+        .or_else(|| text("url"))?;
+    if query.starts_with("save ") || query.starts_with("unsave ") {
+        return None;
+    }
+    // A sounds search lists its sound effects under `results`.
+    let refs: Vec<Value> = match (data.get("refs"), data.get("ref"), data.get("results")) {
+        (Some(Value::Array(list)), _, _) => list.clone(),
+        (_, Some(one), _) if one.is_object() => vec![one.clone()],
+        (_, _, Some(Value::Array(list))) => list.clone(),
+        _ => Vec::new(),
+    };
+    let refs: Vec<Value> = refs
+        .iter()
+        .filter_map(|r| {
+            let id = r.get("id").and_then(Value::as_str)?;
+            let mut kept = json!({
+                "id": id,
+                "title": r.get("title").and_then(Value::as_str).unwrap_or(id),
+                "maker": r.get("maker").or_else(|| r.get("channel")).and_then(Value::as_str),
+                "duration": r.get("duration").and_then(Value::as_f64),
+            });
+            if r.get("kind").and_then(Value::as_str) == Some("sound") {
+                kept["sound"] = json!(true);
+            }
+            Some(kept)
+        })
+        .take(FOUND_REFS_KEPT)
+        .collect();
+    if refs.is_empty() {
+        return None;
+    }
+    let query: String = query.chars().take(80).collect();
+    Some(json!({ "query": query, "refs": refs }))
+}
+
+/// For found sound effects (the app's Studying chips): per id, whether it is measured (so the
+/// person can mark it use or no) and their mark on it (`Some(true)` use, `Some(false)` no).
+/// Reads the taste file and one record per id. Blocking.
+pub fn sound_marks(data_dir: &std::path::Path, ids: &[String]) -> Vec<(bool, Option<bool>)> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let taste = crate::sound_rank::read_taste(data_dir);
+    let marked = |list: &[Value], id: &str| list.iter().any(|e| e["id"].as_str() == Some(id));
+    ids.iter()
+        .map(|id| {
+            let measured = crate::inspire_sounds::read_sound(data_dir, id)
+                .is_some_and(|record| record.sound.is_some());
+            let mark = if marked(&taste.liked, id) {
+                Some(true)
+            } else if marked(&taste.rejected, id) {
+                Some(false)
+            } else {
+                None
+            };
+            (measured, mark)
+        })
+        .collect()
+}
+
+/// Keeps `found` on the turn, newest last, at most `TURN_SEARCHES_KEPT` searches.
+pub fn remember_found(turn: &mut kino_store::AgentTurn, found: Value) {
+    let list = turn
+        .extra
+        .entry(TURN_FOUND_KEY.to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if !list.is_array() {
+        *list = Value::Array(Vec::new());
+    }
+    if let Some(items) = list.as_array_mut() {
+        let query = found.get("query").cloned();
+        items.retain(|item| item.get("query") != query.as_ref());
+        items.push(found);
+        if items.len() > TURN_SEARCHES_KEPT {
+            let drop = items.len() - TURN_SEARCHES_KEPT;
+            items.drain(..drop);
+        }
+    }
+}
+
+/// Searches and reads kept for the compare step (the original's refSearches and read).
+const SEARCHES_KEPT: usize = 8;
+const READS_KEPT: usize = 20;
+
+/// What an agent's inspire call keeps for the compare step (order.rs compare_step), as the
+/// original stores it: a search's `{n, query, kind, ids}` in `refSearches` (newest 8; a sounds
+/// search goes to `soundSearches`, inspire_sounds.rs), or the one reference it read in `read` (newest 20). Saves, lists and
+/// failed calls keep nothing. Runs inside the call's one bookkeeping write.
+pub fn keep_for_compare(state: &mut kino_store::AgentState, input: &Value, data: &Value) {
+    if data.get("topic").and_then(Value::as_str) != Some("inspire") {
+        return;
+    }
+    let text = |key: &str| {
+        input
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(target) = text("name").or_else(|| text("ref")).or_else(|| text("url")) {
+        if target.starts_with("save ") || target.starts_with("unsave ") {
+            return;
+        }
+        let id = data["ref"]["id"]
+            .as_str()
+            .map(String::from)
+            .or_else(|| extract_ref_id(target));
+        let Some(id) = id else { return };
+        let read = state
+            .extra
+            .entry("read".to_string())
+            .or_insert_with(|| json!([]));
+        if !read.is_array() {
+            *read = json!([]);
+        }
+        if let Some(list) = read.as_array_mut() {
+            list.retain(|one| one.as_str() != Some(id.as_str()));
+            list.push(json!(id));
+            let over = list.len().saturating_sub(READS_KEPT);
+            list.drain(..over);
+        }
+        return;
+    }
+    let Some(query) = text("search").or_else(|| text("query")) else {
+        return;
+    };
+    let kind = text("kind").unwrap_or("videos");
+    if kind == "sounds" {
+        crate::inspire_sounds::keep_search(state, query, data);
+        return;
+    }
+    let n = crate::inspire_sounds::next_search(state);
+    let ids: Vec<Value> = data["refs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["id"].as_str().map(|id| json!(id)))
+        .collect();
+    let searches = state
+        .extra
+        .entry("refSearches".to_string())
+        .or_insert_with(|| json!([]));
+    if !searches.is_array() {
+        *searches = json!([]);
+    }
+    if let Some(list) = searches.as_array_mut() {
+        list.push(json!({ "n": n, "query": query, "kind": kind, "ids": ids }));
+        let over = list.len().saturating_sub(SEARCHES_KEPT);
+        list.drain(..over);
+    }
+}
+
+pub(crate) fn is_offline(svc: &AgentService) -> bool {
     svc.config().no_outside || std::env::var("KINO_NO_OUTSIDE").ok().as_deref() == Some("1")
+}
+
+/// The most replayed lines of a cached reference (`replayLines`), beside what kino measured of it
+/// (its kept record's cuts and heard sound), or none without a graph.
+fn replay_lines_of(data_dir: &Path, entry: &Value) -> Vec<String> {
+    let Some(replay) = crate::ref_replay::kept_replay(entry) else {
+        return Vec::new();
+    };
+    let id = entry.get("id").and_then(Value::as_str).unwrap_or("");
+    let record = crate::references::read_record(data_dir, id).filter(|r| r.duration > 0.0);
+    let measured = record.as_ref().map(|record| crate::ref_replay::Measured {
+        seconds: record.duration,
+        cuts: record.cuts.as_deref().unwrap_or(&[]),
+        heard: record.heard.as_ref(),
+    });
+    let duration = entry.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
+    crate::ref_replay::replay_lines(Some(&replay), duration, measured.as_ref())
 }
 
 /// Handle `library { topic: "inspire", ... }` requests.
 pub async fn handle_inspire(
     svc: &AgentService,
+    caller: &CallerContext,
     input: &Value,
     search: &str,
 ) -> Result<ToolResponse, AgentError> {
     let data_dir = &svc.config().data_dir;
-    let cached = list_cached_refs(data_dir);
     let target = input
         .get("name")
         .or_else(|| input.get("ref"))
@@ -245,6 +472,46 @@ pub async fn handle_inspire(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    // Saving to a project (references.rs): `save <ref> [as <key>]` and `unsave <ref>`.
+    if let Some(name) = target
+        && (name.starts_with("save ") || name.starts_with("unsave "))
+    {
+        return Box::pin(crate::references::handle_save(svc, caller, input, name)).await;
+    }
+    // Sound effects found on YouTube (inspire_sounds.rs): `sounds <n>`, a found sound's id, and a
+    // search with kind "sounds".
+    if let Some(rest) = target.and_then(|name| name.strip_prefix("sounds"))
+        && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+    {
+        return crate::inspire_sounds::ranked(svc, caller, input, rest).await;
+    }
+    if let Some(name) = target
+        && crate::inspire_sounds::is_found_sound(data_dir, name)
+    {
+        return crate::inspire_sounds::read(svc, name).await;
+    }
+    let kind = input.get("kind").filter(|kind| !kind.is_null());
+    if let Some(kind) = kind
+        && !kind
+            .as_str()
+            .is_some_and(|kind| crate::inspire_sounds::KINDS.contains(&kind))
+    {
+        return Err(crate::inspire_sounds::bad_kind(kind));
+    }
+    if target.is_none()
+        && !search.trim().is_empty()
+        && kind.and_then(Value::as_str) == Some("sounds")
+    {
+        return crate::inspire_sounds::search(svc, caller, input, search).await;
+    }
+    // The other verbs (inspire_verbs.rs): seen, measure, cancel, forget, use, no.
+    if let Some((verb, rest)) = target.and_then(crate::inspire_verbs::verb_of) {
+        return Box::pin(crate::inspire_verbs::handle_verb(
+            svc, caller, input, &verb, &rest,
+        ))
+        .await;
+    }
+    let cached = list_cached_refs(data_dir);
 
     // Listing cached references when no query/target is provided.
     if search.trim().is_empty() && target.is_none() {
@@ -268,12 +535,24 @@ pub async fn handle_inspire(
                 .collect();
             format!("{} saved reference(s):\n{}", cached.len(), lines.join("\n"))
         };
+        // The project's numbered searches first, for forget and sounds <n> (projectText).
+        let mut searches = Vec::new();
+        let mut text = text;
+        if let Ok(project_id) = crate::look::resolve_project_id(svc, input, caller) {
+            let state = svc.agent_state().read(&project_id).await?;
+            let line = crate::inspire_verbs::searches_line(&state);
+            if !line.is_empty() {
+                text = format!("{line}\n{text}");
+            }
+            searches = crate::inspire_verbs::project_searches(&state);
+        }
         return Ok(ToolResponse::ok(
             json!({
                 "topic": "inspire",
                 "offline": offline,
                 "ytDlpVersion": ytdlp,
                 "refs": cached,
+                "searches": searches,
             }),
             text,
         ));
@@ -286,17 +565,35 @@ pub async fn handle_inspire(
             .iter()
             .find(|r| r.get("id").and_then(Value::as_str) == Some(wanted_id.as_str()))
         {
+            // Its most replayed graph, asked once (`reference(id, {replay: true})`).
+            let ytdlp = (!is_offline(svc))
+                .then(|| crate::ref_fetch::ytdlp_command(svc.config().ytdlp.as_deref()));
+            crate::ref_replay::fill_replay(data_dir, hit, ytdlp).await;
+            let hit = list_cached_refs(data_dir)
+                .into_iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(wanted_id.as_str()))
+                .unwrap_or_else(|| hit.clone());
             let title = hit
                 .get("title")
                 .and_then(Value::as_str)
                 .unwrap_or(&wanted_id);
+            let mut text = format!("Cached reference {wanted_id}: {title}");
+            for line in replay_lines_of(data_dir, &hit) {
+                text.push('\n');
+                text.push_str(&line);
+            }
+            // The data keeps the reference, not the graph's 100 numbers.
+            let mut short = hit.clone();
+            if let Some(map) = short.as_object_mut() {
+                map.remove("replay");
+            }
             return Ok(ToolResponse::ok(
                 json!({
                     "topic": "inspire",
                     "cached": true,
-                    "ref": hit,
+                    "ref": short,
                 }),
-                format!("Cached reference {wanted_id}: {title}"),
+                text,
             ));
         }
     }
@@ -371,10 +668,15 @@ pub async fn handle_inspire(
         ]
     };
 
-    let output = tokio::task::spawn_blocking(move || Command::new(bin).args(&args).output())
-        .await
-        .map_err(|e| AgentError::Internal(format!("yt-dlp join error: {e}")))?
-        .map_err(AgentError::Io)?;
+    let output = tokio::task::spawn_blocking(move || {
+        Command::new(bin)
+            .args(crate::ref_fetch::PRIVATE_ARGS)
+            .args(&args)
+            .output()
+    })
+    .await
+    .map_err(|e| AgentError::Internal(format!("yt-dlp join error: {e}")))?
+    .map_err(AgentError::Io)?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -385,19 +687,32 @@ pub async fn handle_inspire(
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let results = parse_ytdlp_search_lines(&stdout);
-    for item in &results {
+    let mut results = parse_ytdlp_search_lines(&stdout);
+    let mut replay = Vec::new();
+    for item in &mut results {
         let mut with_ts = item.clone();
         if let Some(map) = with_ts.as_object_mut() {
             map.insert("cachedAt".to_string(), json!(Utc::now().to_rfc3339()));
+            // A page read of one video asked for its graph too (`add` sets replayAt).
+            if target.is_some() {
+                map.insert("replayAt".to_string(), json!(Utc::now().to_rfc3339()));
+                replay.extend(replay_lines_of(data_dir, &with_ts));
+            }
         }
         save_cached_ref(data_dir, with_ts);
+        if let Some(map) = item.as_object_mut() {
+            map.remove("replay");
+        }
     }
 
-    let text = format!(
+    let mut text = format!(
         "Found {} reference(s) via yt-dlp {ytdlp_ver}.",
         results.len()
     );
+    for line in replay {
+        text.push('\n');
+        text.push_str(&line);
+    }
     Ok(ToolResponse::ok(
         json!({
             "topic": "inspire",
@@ -551,4 +866,49 @@ pub async fn handle_footage_search(
         }),
         text,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turns_keep_what_inspire_searches_found() {
+        let data = json!({ "topic": "inspire", "refs": [
+            { "id": "yt:aaaaaaaaaaa", "title": "Phone launch", "maker": "Studio", "duration": 31.0 },
+            { "title": "no id" },
+        ]});
+        let found = found_entry(&json!({ "search": "phone ad" }), &data).expect("found");
+        assert_eq!(found["query"], "phone ad");
+        assert_eq!(found["refs"].as_array().map(Vec::len), Some(1));
+        assert_eq!(found["refs"][0]["maker"], "Studio");
+        assert!(found["refs"][0].get("sound").is_none());
+        // Saving, plain cache lists and other topics are not searches.
+        let save = json!({ "name": "save yt:aaaaaaaaaaa", "take": "cuts" });
+        assert!(found_entry(&save, &data).is_none());
+        assert!(found_entry(&json!({}), &data).is_none());
+        assert!(found_entry(&json!({ "search": "x" }), &json!({ "topic": "footage" })).is_none());
+        // A sounds search keeps its sound effects, marked as sounds.
+        let sounds = json!({ "topic": "inspire", "search": 1, "kind": "sounds", "results": [
+            { "id": "yt:bbbbbbbbbbb", "title": "Whoosh", "channel": "SFX", "duration": 2.0, "kind": "sound" },
+        ]});
+        let found = found_entry(&json!({ "search": "whoosh", "kind": "sounds" }), &sounds);
+        let found = found.expect("found sounds");
+        assert_eq!(found["refs"][0]["sound"], true);
+        assert_eq!(found["refs"][0]["maker"], "SFX");
+
+        let mut turn: kino_store::AgentTurn = serde_json::from_value(json!({
+            "id": "T1", "startedAt": "2026-01-01T00:00:00Z", "lastCallAt": "2026-01-01T00:00:00Z",
+        }))
+        .expect("turn");
+        for n in 0..6 {
+            let mut each = found.clone();
+            each["query"] = json!(format!("q{n}"));
+            remember_found(&mut turn, each);
+        }
+        remember_found(&mut turn, json!({ "query": "q3", "refs": [] }));
+        let kept = turn.extra[TURN_FOUND_KEY].as_array().expect("kept");
+        let queries: Vec<&str> = kept.iter().filter_map(|k| k["query"].as_str()).collect();
+        assert_eq!(queries, ["q2", "q4", "q5", "q3"]);
+    }
 }

@@ -328,7 +328,11 @@ fn apply_single_operation(
             {
                 return Err(OpsError::Operation(prob));
             }
-            document.scenes.push(added);
+            // `index` is the place in the scene list; the end without one.
+            let end = document.scenes.len();
+            let index = op.get("index").and_then(Value::as_u64);
+            let place = index.map_or(end, |index| (index as usize).min(end));
+            document.scenes.insert(place, added);
             return Ok(());
         }
         "create_component_from_layers" => {

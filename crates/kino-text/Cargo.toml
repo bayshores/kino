@@ -1,6 +1,6 @@
 [package]
 name = "kino-text"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -16,6 +16,7 @@ unicode-segmentation = { workspace = true }
 unicode-normalization = { workspace = true }
 unicode-script = { workspace = true }
 flate2 = { workspace = true }
+wuff = { workspace = true }
 roxmltree = { workspace = true }
 lru = { workspace = true }
 thiserror = { workspace = true }

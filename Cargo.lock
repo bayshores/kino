@@ -119,6 +119,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "alloc-no-stdlib"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a"
+
+[[package]]
 name = "alloca"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -779,6 +785,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "6.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "968e28b51837a735d00f25c8d10cca6ab376cec4813a65bb8eab1bbce97502c2"
+dependencies = [
+ "alloc-no-stdlib",
 ]
 
 [[package]]
@@ -3602,10 +3617,11 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kino-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
+ "image",
  "kino-anim",
  "kino-audio",
  "kino-audio-plan",
@@ -3620,21 +3636,28 @@ dependencies = [
  "kino-store",
  "kino-text",
  "libc",
+ "lru",
+ "regex",
  "regex-lite",
  "reqwest",
+ "rustybuzz",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "skrifa 0.44.0",
  "strsim 0.11.1",
  "thiserror 2.0.21",
+ "tiny-skia",
  "tokio",
+ "unicode-normalization",
  "url",
  "uuid",
+ "zip",
 ]
 
 [[package]]
 name = "kino-anim"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kino-geom",
  "kino-schema",
@@ -3646,8 +3669,9 @@ dependencies = [
 
 [[package]]
 name = "kino-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "chrono",
  "clap 4.6.10",
  "gpui",
  "gpui_platform",
@@ -3662,7 +3686,7 @@ dependencies = [
 
 [[package]]
 name = "kino-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "ebur128",
@@ -3678,7 +3702,7 @@ dependencies = [
 
 [[package]]
 name = "kino-audio-plan"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kino-anim",
  "kino-geom",
@@ -3690,7 +3714,7 @@ dependencies = [
 
 [[package]]
 name = "kino-blocks"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kino-anim",
  "kino-audio-plan",
@@ -3698,6 +3722,7 @@ dependencies = [
  "kino-ops",
  "kino-schema",
  "kino-text",
+ "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3705,7 +3730,7 @@ dependencies = [
 
 [[package]]
 name = "kino-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -3730,7 +3755,7 @@ dependencies = [
 
 [[package]]
 name = "kino-geom"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kino-schema",
  "kurbo",
@@ -3743,7 +3768,7 @@ dependencies = [
 
 [[package]]
 name = "kino-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -3762,7 +3787,7 @@ dependencies = [
 
 [[package]]
 name = "kino-ml"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "image",
@@ -3779,7 +3804,7 @@ dependencies = [
 
 [[package]]
 name = "kino-ops"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kino-anim",
  "kino-audio-plan",
@@ -3794,7 +3819,7 @@ dependencies = [
 
 [[package]]
 name = "kino-parity"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kino-agent",
  "kino-anim",
@@ -3814,8 +3839,10 @@ dependencies = [
 
 [[package]]
 name = "kino-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
+ "block2 0.6.2",
  "gpui",
  "kino-schema",
  "objc2 0.6.5",
@@ -3827,23 +3854,28 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-io-surface",
  "objc2-metal 0.3.2",
+ "objc2-user-notifications",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
+ "zip",
 ]
 
 [[package]]
 name = "kino-quality"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kino-anim",
  "kino-audio-plan",
+ "kino-blocks",
  "kino-geom",
  "kino-schema",
  "kino-text",
  "rayon",
+ "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3851,7 +3883,7 @@ dependencies = [
 
 [[package]]
 name = "kino-render-gpu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "bytemuck",
@@ -3885,7 +3917,7 @@ dependencies = [
 
 [[package]]
 name = "kino-schema"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "regex-lite",
  "serde",
@@ -3896,7 +3928,7 @@ dependencies = [
 
 [[package]]
 name = "kino-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3934,7 +3966,7 @@ dependencies = [
 
 [[package]]
 name = "kino-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "kino-ops",
@@ -3951,7 +3983,7 @@ dependencies = [
 
 [[package]]
 name = "kino-text"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "kino-geom",
@@ -3968,16 +4000,19 @@ dependencies = [
  "unicode-normalization",
  "unicode-script",
  "unicode-segmentation",
+ "wuff",
 ]
 
 [[package]]
 name = "kino-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui",
  "gpui_platform",
  "image",
  "kino-agent",
+ "kino-anim",
+ "kino-audio",
  "kino-platform",
  "kino-render-gpu",
  "kino-schema",
@@ -6707,7 +6742,7 @@ dependencies = [
 
 [[package]]
 name = "spike-a11y"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -6718,7 +6753,7 @@ dependencies = [
 
 [[package]]
 name = "spike-gpui-video"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -6735,7 +6770,7 @@ dependencies = [
 
 [[package]]
 name = "spike-wgpu-surface"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -8741,6 +8776,17 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "wuff"
+version = "0.2.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6a992b57b3d1ee972b2e3fd9225e44793104d49818836dd812d5459187712dd"
+dependencies = [
+ "brotli-decompressor",
+ "bytes",
+ "flate2",
+]
 
 [[package]]
 name = "x11"

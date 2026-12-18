@@ -58,9 +58,10 @@ impl MotionSpec {
     pub const DIALOG_LEAVE: Duration = Duration::from_millis(110);
     pub const DIALOG_RISE_PX: f32 = 10.0;
 
-    /// Pull-up Home Videos Vault glass sheet glide (`240ms` enter, `150ms` dismiss).
-    pub const VAULT_ENTER: Duration = Duration::from_millis(240);
-    pub const VAULT_EXIT: Duration = Duration::from_millis(150);
+    /// The videos page growing out of the Home pill (`340ms` ease-out) and folding back into
+    /// it (`230ms` ease-in-out).
+    pub const VAULT_ENTER: Duration = Duration::from_millis(340);
+    pub const VAULT_EXIT: Duration = Duration::from_millis(230);
 
     /// Morphing hover button expansion (`170ms` ease-out) and optical switch thumb slide (`150ms`).
     pub const HOVER_MORPH: Duration = Duration::from_millis(170);
@@ -215,6 +216,12 @@ impl AnimatedFloat {
         self.started_at.is_some()
     }
 
+    /// How long the animation in flight has run, if one is.
+    pub fn elapsed(&self, now: Instant) -> Option<Duration> {
+        self.started_at
+            .map(|start| now.saturating_duration_since(start))
+    }
+
     /// Retargets smoothly from the current in-flight value without jumping.
     pub fn animate_to(&mut self, target: f32, now: Instant, reduce_motion: bool) {
         self.animate_to_with_curve(target, self.duration, EASE_OUT, now, reduce_motion);
@@ -272,15 +279,20 @@ impl AnimatedFloat {
         }
     }
 
-    /// Animates the Home Pull-Up Vault sheet using `VAULT_ENTER` (`240ms`) and `VAULT_EXIT` (`150ms`).
+    /// Animates the videos page growing out of the Home pill (`VAULT_ENTER`, ease-out) and
+    /// folding back into it (`VAULT_EXIT`, ease-in-out).
     pub fn animate_vault(&mut self, open: bool, now: Instant, reduce_motion: bool) {
-        self.animate_toggle(
-            open,
-            MotionSpec::VAULT_ENTER,
-            MotionSpec::VAULT_EXIT,
-            now,
-            reduce_motion,
-        );
+        if open {
+            self.animate_to_with_curve(1.0, MotionSpec::VAULT_ENTER, EASE_OUT, now, reduce_motion);
+        } else {
+            self.animate_to_with_curve(
+                0.0,
+                MotionSpec::VAULT_EXIT,
+                EASE_IN_OUT,
+                now,
+                reduce_motion,
+            );
+        }
     }
 
     /// Animates an anchored popover using `POPOVER_ENTER` (`160ms`) and `POPOVER_EXIT` (`110ms`).
@@ -822,59 +834,7 @@ impl Element for HoverWash {
         cx: &mut App,
     ) {
         let Some(id) = id else { return };
-        let state = window.with_element_state(id, |state: Option<Rc<WashState>>, _| {
-            let state = state.unwrap_or_default();
-            (state.clone(), state)
-        });
-
-        let key = (
-            f32::from(bounds.origin.x).round() as i32,
-            f32::from(bounds.origin.y).round() as i32,
-        );
-        let mut cell = state.borrow().get(&key).copied().unwrap_or_default();
-
-        let hovered = hitbox.is_hovered(window);
-        if !hovered {
-            cell.down = false;
-        }
-        let pressed = hovered && cell.down;
-        let now = Instant::now();
-        let reduce_motion = motion_reduced(cx);
-
-        let glide =
-            |slot: &mut Option<AnimatedFloat>, on: bool, enter: Duration, exit: Duration| {
-                let mut anim = slot.unwrap_or_else(|| AnimatedFloat::settled(0.0, enter));
-                let (target, duration) = if on { (1.0, enter) } else { (0.0, exit) };
-                anim.animate_to_with_duration(target, duration, now, reduce_motion);
-                let (value, running) = anim.value_at(now, reduce_motion);
-                if !running {
-                    anim.snap(target);
-                }
-                *slot = Some(anim);
-                (value, running)
-            };
-        let (hover_t, hover_running) = glide(
-            &mut cell.hover,
-            hovered,
-            MotionSpec::HOVER_IN,
-            MotionSpec::HOVER_OUT,
-        );
-        let (press_t, press_running) = glide(
-            &mut cell.press,
-            pressed,
-            MotionSpec::PRESS_IN,
-            MotionSpec::PRESS_OUT,
-        );
-        if hover_running || press_running {
-            window.request_animation_frame();
-        }
-        {
-            let mut cells = state.borrow_mut();
-            if cells.len() >= WASH_CELLS_MAX && !cells.contains_key(&key) {
-                cells.clear();
-            }
-            cells.insert(key, cell);
-        }
+        let (hover_t, press_t) = track_pointer(id, bounds, hitbox, window, cx);
 
         let wash_h = f32::from(bounds.size.height);
         let wash_r = self.radius.min(wash_h * 0.5);
@@ -934,40 +894,300 @@ impl Element for HoverWash {
         if self.pointer {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         }
+    }
+}
 
-        let view = window.current_view();
-        window.on_mouse_event({
-            let hitbox = hitbox.clone();
-            move |_: &MouseMoveEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture && hitbox.is_hovered(window) != hovered {
-                    cx.notify(view);
-                }
+/// Hover and press progress (0 to 1) of the control under `hitbox`, eased with the pointer
+/// timings, kept between frames under `id`. It asks for a frame only while either moves and
+/// redraws the view when the pointer enters, leaves, presses or lets go.
+fn track_pointer(
+    id: &GlobalElementId,
+    bounds: Bounds<Pixels>,
+    hitbox: &Hitbox,
+    window: &mut Window,
+    cx: &mut App,
+) -> (f32, f32) {
+    let state = window.with_element_state(id, |state: Option<Rc<WashState>>, _| {
+        let state = state.unwrap_or_default();
+        (state.clone(), state)
+    });
+
+    let key = (
+        f32::from(bounds.origin.x).round() as i32,
+        f32::from(bounds.origin.y).round() as i32,
+    );
+    let mut cell = state.borrow().get(&key).copied().unwrap_or_default();
+
+    let hovered = hitbox.is_hovered(window);
+    if !hovered {
+        cell.down = false;
+    }
+    let pressed = hovered && cell.down;
+    let now = Instant::now();
+    let reduce_motion = motion_reduced(cx);
+
+    let glide = |slot: &mut Option<AnimatedFloat>, on: bool, enter: Duration, exit: Duration| {
+        let mut anim = slot.unwrap_or_else(|| AnimatedFloat::settled(0.0, enter));
+        let (target, duration) = if on { (1.0, enter) } else { (0.0, exit) };
+        anim.animate_to_with_duration(target, duration, now, reduce_motion);
+        let (value, running) = anim.value_at(now, reduce_motion);
+        if !running {
+            anim.snap(target);
+        }
+        *slot = Some(anim);
+        (value, running)
+    };
+    let (hover_t, hover_running) = glide(
+        &mut cell.hover,
+        hovered,
+        MotionSpec::HOVER_IN,
+        MotionSpec::HOVER_OUT,
+    );
+    let (press_t, press_running) = glide(
+        &mut cell.press,
+        pressed,
+        MotionSpec::PRESS_IN,
+        MotionSpec::PRESS_OUT,
+    );
+    if hover_running || press_running {
+        window.request_animation_frame();
+    }
+    {
+        let mut cells = state.borrow_mut();
+        if cells.len() >= WASH_CELLS_MAX && !cells.contains_key(&key) {
+            cells.clear();
+        }
+        cells.insert(key, cell);
+    }
+    let view = window.current_view();
+    window.on_mouse_event({
+        let hitbox = hitbox.clone();
+        move |_: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && hitbox.is_hovered(window) != hovered {
+                cx.notify(view);
+            }
+        }
+    });
+    window.on_mouse_event({
+        let hitbox = hitbox.clone();
+        let state = state.clone();
+        move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble
+                && event.button == MouseButton::Left
+                && hitbox.is_hovered(window)
+            {
+                state.borrow_mut().entry(key).or_default().down = true;
+                cx.notify(view);
+            }
+        }
+    });
+    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+        if phase == DispatchPhase::Capture {
+            let mut cells = state.borrow_mut();
+            if let Some(cell) = cells.get_mut(&key)
+                && cell.down
+            {
+                cell.down = false;
+                cx.notify(view);
+            }
+        }
+    });
+    (hover_t, press_t)
+}
+
+/// A drawing that follows the pointer: `draw` gets the eased hover and press progress
+/// (0 to 1) of the area it fills, for a mark that leans in on hover and on press. It fills its
+/// parent, so add it as a child of the clickable element. It keeps the cursor as it is, asks
+/// for frames only while it moves, and snaps under Reduce Motion.
+pub struct PointerCanvas {
+    id: ElementId,
+    draw: PointerDraw,
+}
+
+/// Draws a `PointerCanvas`: the area to draw in, hover and press progress, and the window.
+type PointerDraw = Box<dyn Fn(Bounds<Pixels>, f32, f32, &mut Window)>;
+
+/// Builds a drawing that eases with the pointer over its parent.
+pub fn pointer_canvas(
+    id: impl Into<ElementId>,
+    draw: impl Fn(Bounds<Pixels>, f32, f32, &mut Window) + 'static,
+) -> PointerCanvas {
+    PointerCanvas {
+        id: id.into(),
+        draw: Box::new(draw),
+    }
+}
+
+impl Element for PointerCanvas {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (window.request_layout(fill_parent_style(), [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        hitbox: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(id) = id else { return };
+        let (hover_t, press_t) = track_pointer(id, bounds, hitbox, window, cx);
+        (self.draw)(bounds, hover_t, press_t, window);
+    }
+}
+
+/// A drawing for a control that comes alive when `armed` (for example Start once there is a
+/// prompt). `draw` gets its area, a `Spark` and the window. It asks for frames for `burst` seconds
+/// after arming and while the pointer is over it, and none otherwise, so a waiting control
+/// costs nothing. Under Reduce Motion the clock stays at `burst`: the settled look, no motion.
+pub struct SparkCanvas {
+    id: ElementId,
+    armed: bool,
+    burst: f32,
+    draw: SparkDraw,
+}
+
+/// Where a `SparkCanvas` is in its life, for its drawing.
+#[derive(Clone, Copy, Debug)]
+pub struct Spark {
+    /// Seconds since it was armed; `None` while it is not.
+    pub age: Option<f32>,
+    /// Eased hover progress, 0 to 1.
+    pub hover: f32,
+    /// Eased press progress, 0 to 1.
+    pub press: f32,
+    /// Reduce Motion is on: draw the settled look, nothing that travels.
+    pub still: bool,
+}
+
+/// Draws a `SparkCanvas`: its area, where it is, and the window.
+type SparkDraw = Box<dyn Fn(Bounds<Pixels>, Spark, &mut Window)>;
+
+/// Builds a drawing that plays for `burst` seconds when `armed` turns on and keeps playing
+/// while hovered. It fills its parent, so add it as a child of the control.
+pub fn spark_canvas(
+    id: impl Into<ElementId>,
+    armed: bool,
+    burst: f32,
+    draw: impl Fn(Bounds<Pixels>, Spark, &mut Window) + 'static,
+) -> SparkCanvas {
+    SparkCanvas {
+        id: id.into(),
+        armed,
+        burst,
+        draw: Box::new(draw),
+    }
+}
+
+/// When a `SparkCanvas` was armed, kept between frames.
+#[derive(Clone, Copy, Default)]
+struct ArmedAt(Option<Instant>);
+
+impl Element for SparkCanvas {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (window.request_layout(fill_parent_style(), [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        hitbox: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(id) = id else { return };
+        let (hover_t, press_t) = track_pointer(id, bounds, hitbox, window, cx);
+        let armed = self.armed;
+        let armed_at = window.with_element_state(id, |state: Option<ArmedAt>, _| {
+            let at = match (armed, state.unwrap_or_default().0) {
+                (true, Some(at)) => Some(at),
+                (true, None) => Some(Instant::now()),
+                (false, _) => None,
+            };
+            (at, ArmedAt(at))
+        });
+        let reduce = motion_reduced(cx);
+        let age = armed_at.map(|at| {
+            if reduce {
+                self.burst
+            } else {
+                at.elapsed().as_secs_f32()
             }
         });
-        window.on_mouse_event({
-            let hitbox = hitbox.clone();
-            let state = state.clone();
-            move |event: &MouseDownEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble
-                    && event.button == MouseButton::Left
-                    && hitbox.is_hovered(window)
-                {
-                    state.borrow_mut().entry(key).or_default().down = true;
-                    cx.notify(view);
-                }
-            }
-        });
-        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-            if phase == DispatchPhase::Capture {
-                let mut cells = state.borrow_mut();
-                if let Some(cell) = cells.get_mut(&key)
-                    && cell.down
-                {
-                    cell.down = false;
-                    cx.notify(view);
-                }
-            }
-        });
+        if !reduce && age.is_some_and(|age| age < self.burst || hover_t > 0.0) {
+            window.request_animation_frame();
+        }
+        let spark = Spark {
+            age,
+            hover: hover_t,
+            press: press_t,
+            still: reduce,
+        };
+        (self.draw)(bounds, spark, window);
     }
 }
 
@@ -1099,6 +1319,8 @@ pub struct Entrance<E> {
     duration: Duration,
     rise_px: f32,
     delay: Duration,
+    /// Built inside `settled_entrances`: drawn at rest.
+    settled: bool,
 }
 
 /// Fade and rise for a pane of content (`TAB_ENTER`).
@@ -1112,6 +1334,7 @@ pub fn entrance<E: gpui::Styled + IntoElement + 'static>(
         duration: MotionSpec::TAB_ENTER,
         rise_px: MotionSpec::TAB_RISE_PX,
         delay: Duration::ZERO,
+        settled: entrances_settled(),
     }
 }
 
@@ -1156,7 +1379,7 @@ impl<E: gpui::Styled + IntoElement + 'static> Element for Entrance<E> {
         let reduce = motion_reduced(cx);
         let total = self.delay + self.duration;
         let progress = match global_id {
-            Some(global_id) if !reduce => {
+            Some(global_id) if !reduce && !self.settled => {
                 window.with_element_state(global_id, |phase: Option<EntrancePhase>, window| {
                     let now = Instant::now();
                     let (progress, next) = match phase {
@@ -1358,8 +1581,8 @@ mod tests {
         assert!(open_run);
         assert!(mid_open > 0.5 && mid_open < 1.0);
 
-        // Settle open, then dismiss with faster VAULT_EXIT (150ms EASE_IN).
-        let t1 = t0 + Duration::from_millis(300);
+        // Settle open, then fold back into the pill with the shorter VAULT_EXIT.
+        let t1 = t0 + MotionSpec::VAULT_ENTER + Duration::from_millis(20);
         vault.animate_vault(false, t1, false);
         let (mid_close, close_run) = vault.value_at(t1 + Duration::from_millis(75), false);
         assert!(close_run);
@@ -1370,6 +1593,52 @@ mod tests {
         );
         assert!(!done_run);
         assert!(done_close.abs() < 1e-4);
+    }
+
+    #[test]
+    fn grid_cards_arrive_row_by_row_from_the_top_left_within_a_cap() {
+        assert_eq!(card_wait(0, 0), Duration::ZERO);
+        assert!(card_wait(0, 1) < card_wait(1, 0));
+        assert!(card_wait(1, 0) < card_wait(1, 1));
+        assert_eq!(card_wait(9, 9), MotionSpec::CARD_WAIT_MAX);
+    }
+
+    #[test]
+    fn a_page_grows_out_of_its_opener_and_a_menu_unfolds_from_its_corner() {
+        let rect = |x: f32, y: f32, w: f32, h: f32| Bounds {
+            origin: gpui::point(gpui::px(x), gpui::px(y)),
+            size: gpui::size(gpui::px(w), gpui::px(h)),
+        };
+        let (card, page) = (
+            rect(40.0, 300.0, 240.0, 135.0),
+            rect(0.0, 0.0, 1400.0, 900.0),
+        );
+        assert_eq!(grow_window(card, page, 0.0), card);
+        assert_eq!(grow_window(card, page, 1.0), page);
+        let mid = grow_window(card, page, 0.5);
+        assert!(mid.size.width > card.size.width && mid.size.width < page.size.width);
+
+        let menu = rect(100.0, 50.0, 300.0, 200.0);
+        let first = unfold_window(menu, MenuCorner::TopRight, 0.0);
+        assert_eq!(first.top_right(), menu.top_right());
+        assert!(first.size.width < menu.size.width);
+        assert_eq!(unfold_window(menu, MenuCorner::TopLeft, 1.0), menu);
+
+        // The editor's panels slide in one after another and land as the growth ends.
+        let first = MotionSpec::PANEL_STAGGER;
+        let second = MotionSpec::PANEL_STAGGER * 2;
+        assert_eq!(panel_settle_left(Duration::ZERO, first), 1.0);
+        let mid = Duration::from_millis(120);
+        assert!(panel_settle_left(mid, first) < panel_settle_left(mid, second));
+        assert_eq!(panel_settle_left(MotionSpec::PAGE_GROW, second), 0.0);
+    }
+
+    #[test]
+    fn entrances_built_for_a_page_being_left_draw_at_rest() {
+        assert!(!entrance("a", gpui::div()).settled);
+        let still = settled_entrances(|| entrance("b", gpui::div()));
+        assert!(still.settled);
+        assert!(!entrance("c", gpui::div()).settled);
     }
 }
 
@@ -2692,5 +2961,428 @@ impl<T: Clone + 'static> Element for PresenceKeep<T> {
         cx: &mut App,
     ) {
         element.paint(window, cx);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Screen-to-screen motion: a page that grows out of the thing that opened it
+// ---------------------------------------------------------------------------
+//
+// GPUI cannot scale a tree of elements, so a page "grows" by showing itself through a window
+// that widens from the opener's rectangle (a pill, a card's picture, a menu row) to the page's
+// own bounds. The page itself stays still and keeps its size, so nothing warps; only the edge of
+// what is visible moves.
+
+impl MotionSpec {
+    /// A video's editor opening out of the card or menu row that was picked.
+    pub const PAGE_GROW: Duration = Duration::from_millis(360);
+    /// A menu unfolding from the corner of the control that opened it.
+    pub const MENU_UNFOLD: Duration = Duration::from_millis(170);
+    /// The editor's panels sliding in from their edges as it grows, one after another.
+    pub const PANEL_STAGGER: Duration = Duration::from_millis(35);
+    /// How much of a menu shows on its first frame (it unfolds from there).
+    pub const MENU_UNFOLD_FROM: f32 = 0.82;
+    /// Cards of a grid arriving one after another: per row, per column, longest wait.
+    pub const CARD_ROW_STEP: Duration = Duration::from_millis(45);
+    pub const CARD_COL_STEP: Duration = Duration::from_millis(30);
+    pub const CARD_WAIT_MAX: Duration = Duration::from_millis(240);
+    pub const CARD_ENTER: Duration = Duration::from_millis(300);
+    pub const CARD_RISE_PX: f32 = 12.0;
+}
+
+/// Standard ease-in-out curve (`cubic-bezier(0.4, 0.0, 0.2, 1.0)`): for a page folding back
+/// into where it came from, so it neither lurches away nor slams into place.
+pub const EASE_IN_OUT: CubicBezier = CubicBezier::new(0.4, 0.0, 0.2, 1.0);
+
+/// How long a grid card waits before it arrives: rows first, then columns, top left first.
+pub fn card_wait(row: usize, col: usize) -> Duration {
+    (MotionSpec::CARD_ROW_STEP * row as u32 + MotionSpec::CARD_COL_STEP * col as u32)
+        .min(MotionSpec::CARD_WAIT_MAX)
+}
+
+/// How far a panel still has to travel into place (1 = all the way, 0 = in place) when it
+/// starts `wait` after a page began to grow and lands with it at `PAGE_GROW`.
+pub fn panel_settle_left(elapsed: Duration, wait: Duration) -> f32 {
+    let run = MotionSpec::PAGE_GROW
+        .saturating_sub(wait)
+        .as_secs_f32()
+        .max(0.001);
+    let t = elapsed.saturating_sub(wait).as_secs_f32() / run;
+    1.0 - EASE_OUT.sample(t.clamp(0.0, 1.0))
+}
+
+/// The visible window of a growing page at `t` (0 = the opener's rectangle, 1 = the page).
+pub fn grow_window(from: Bounds<Pixels>, to: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
+    lerp_bounds(from, to, t.clamp(0.0, 1.0))
+}
+
+/// `bounds` grown by `by` on every side.
+fn dilate(bounds: Bounds<Pixels>, by: f32) -> Bounds<Pixels> {
+    Bounds {
+        origin: Point {
+            x: bounds.origin.x - gpui::px(by),
+            y: bounds.origin.y - gpui::px(by),
+        },
+        size: Size {
+            width: bounds.size.width + gpui::px(by * 2.0),
+            height: bounds.size.height + gpui::px(by * 2.0),
+        },
+    }
+}
+
+/// Most places `remember_place` keeps; past it the memory starts over.
+const PLACES_MAX: usize = 128;
+
+thread_local! {
+    /// Where each `remember_place` element was drawn last, in window coordinates.
+    static PLACES: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::new(HashMap::new());
+}
+
+/// Fills its parent and notes where that is drawn under `key`, so a page opened from it can
+/// grow out of it (`remembered_place`). Draws nothing and takes no clicks.
+pub fn remember_place(key: impl Into<String>) -> impl IntoElement {
+    use gpui::Styled as _;
+    let key = key.into();
+    gpui::canvas(
+        move |bounds, _, _| {
+            PLACES.with(|places| {
+                let mut places = places.borrow_mut();
+                if places.len() >= PLACES_MAX && !places.contains_key(&key) {
+                    places.clear();
+                }
+                places.insert(key, bounds);
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// Where the `remember_place` element for `key` was drawn last, if it was.
+pub fn remembered_place(key: &str) -> Option<Bounds<Pixels>> {
+    PLACES.with(|places| places.borrow().get(key).copied())
+}
+
+thread_local! {
+    /// Set while a page is built only to be seen leaving (`settled_entrances`): its entrances
+    /// draw at rest instead of playing again.
+    static ENTRANCES_SETTLED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Builds content whose `entrance`s are already over: for a copy of the page that was just
+/// left, drawn under the next page while that one grows.
+pub fn settled_entrances<R>(build: impl FnOnce() -> R) -> R {
+    let before = ENTRANCES_SETTLED.with(|flag| flag.replace(true));
+    let built = build();
+    ENTRANCES_SETTLED.with(|flag| flag.set(before));
+    built
+}
+
+fn entrances_settled() -> bool {
+    ENTRANCES_SETTLED.with(Cell::get)
+}
+
+/// Shows its content through a window that grows from `from` (window coordinates) to the
+/// content's own bounds as `progress` goes from 0 to 1. The caller drives `progress` (an
+/// `AnimatedFloat` that asks for frames only while it moves). At 1 the content draws as usual.
+pub struct GrowClip {
+    from: Bounds<Pixels>,
+    progress: f32,
+    bleed: f32,
+    fill: Option<Hsla>,
+    rim: Option<Hsla>,
+    radius: f32,
+    element: Option<AnyElement>,
+}
+
+/// Content seen through a window that grows from the rectangle `from` to the content itself.
+pub fn grow_clip(from: Bounds<Pixels>, progress: f32, element: impl IntoElement) -> GrowClip {
+    GrowClip {
+        from,
+        progress,
+        bleed: 0.0,
+        fill: None,
+        rim: None,
+        radius: 0.0,
+        element: Some(element.into_any_element()),
+    }
+}
+
+impl GrowClip {
+    /// How far past its bounds the content paints (a shadow); the window grows to cover it.
+    pub fn bleed(mut self, px: f32) -> Self {
+        self.bleed = px;
+        self
+    }
+
+    /// Paints this color inside the window first, so whatever is under the page stays hidden.
+    pub fn fill(mut self, color: Hsla) -> Self {
+        self.fill = Some(color);
+        self
+    }
+
+    /// A hairline around the window while it grows, fading as it reaches the page's edges.
+    pub fn rim(mut self, color: Hsla, radius: f32) -> Self {
+        self.rim = Some(color);
+        self.radius = radius;
+        self
+    }
+}
+
+impl Element for GrowClip {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = Option<Bounds<Pixels>>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut element = self.element.take().expect("laid out once");
+        (element.request_layout(window, cx), element)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        if self.progress >= 1.0 {
+            element.prepaint(window, cx);
+            return None;
+        }
+        let shown = grow_window(self.from, dilate(bounds, self.bleed), self.progress);
+        // Hitboxes outside the window are clipped too, so the page takes no clicks there yet.
+        window.with_content_mask(Some(gpui::ContentMask { bounds: shown }), |window| {
+            element.prepaint(window, cx)
+        });
+        Some(shown)
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        shown: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(shown) = *shown else {
+            element.paint(window, cx);
+            return;
+        };
+        let radius = gpui::Corners::all(gpui::px(self.radius));
+        window.with_content_mask(Some(gpui::ContentMask { bounds: shown }), |window| {
+            if let Some(fill) = self.fill {
+                window.paint_quad(gpui::quad(
+                    shown,
+                    radius,
+                    fill,
+                    gpui::px(0.0),
+                    gpui::transparent_black(),
+                    BorderStyle::default(),
+                ));
+            }
+            element.paint(window, cx);
+        });
+        if let Some(rim) = self.rim {
+            let fade = (1.0 - self.progress).clamp(0.0, 1.0).sqrt();
+            window.paint_quad(gpui::quad(
+                shown,
+                radius,
+                gpui::transparent_black(),
+                gpui::px(1.0),
+                rim.opacity(rim.a * fade),
+                BorderStyle::default(),
+            ));
+        }
+    }
+}
+
+/// Where an `Unfold` is in its run.
+#[derive(Clone, Copy)]
+enum UnfoldPhase {
+    FirstFrame,
+    Running(Instant),
+    Done,
+}
+
+/// A menu that unfolds from the corner of the control that opened it: on its first frame a
+/// `MENU_UNFOLD_FROM` share of it shows from that corner, and the rest is uncovered over
+/// `MENU_UNFOLD`. The rows do not move or scale. It runs once per `id`, asks for frames only
+/// while it runs, and under Reduce Motion the menu simply shows.
+pub struct Unfold {
+    id: ElementId,
+    corner: MenuCorner,
+    element: Option<AnyElement>,
+}
+
+/// A menu unfolding from its top left corner (`corner` picks another).
+pub fn unfold(id: impl Into<ElementId>, element: impl IntoElement) -> Unfold {
+    Unfold {
+        id: id.into(),
+        corner: MenuCorner::TopLeft,
+        element: Some(element.into_any_element()),
+    }
+}
+
+impl Unfold {
+    pub fn corner(mut self, corner: MenuCorner) -> Self {
+        self.corner = corner;
+        self
+    }
+}
+
+/// The corner of a menu that sits against the control that opened it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// How far past a menu's edge its shadow reaches; the unfolding window includes it.
+const UNFOLD_BLEED: f32 = 28.0;
+
+/// The part of `bounds` an unfold shows at `t` (0 = its first frame, 1 = all of it), pinned
+/// to `corner`.
+pub fn unfold_window(bounds: Bounds<Pixels>, corner: MenuCorner, t: f32) -> Bounds<Pixels> {
+    let share = lerp(MotionSpec::MENU_UNFOLD_FROM, 1.0, t.clamp(0.0, 1.0));
+    let size = Size {
+        width: bounds.size.width * share,
+        height: bounds.size.height * share,
+    };
+    let right = bounds.origin.x + bounds.size.width - size.width;
+    let bottom = bounds.origin.y + bounds.size.height - size.height;
+    let origin = match corner {
+        MenuCorner::TopLeft => bounds.origin,
+        MenuCorner::TopRight => Point {
+            x: right,
+            y: bounds.origin.y,
+        },
+        MenuCorner::BottomLeft => Point {
+            x: bounds.origin.x,
+            y: bottom,
+        },
+        MenuCorner::BottomRight => Point {
+            x: right,
+            y: bottom,
+        },
+    };
+    Bounds { origin, size }
+}
+
+impl Element for Unfold {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = Option<Bounds<Pixels>>;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut element = self.element.take().expect("laid out once");
+        (element.request_layout(window, cx), element)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let progress = match id {
+            Some(id) if !motion_reduced(cx) => {
+                window.with_element_state(id, |phase: Option<UnfoldPhase>, window| {
+                    let now = Instant::now();
+                    let (progress, next) = match phase {
+                        None => (0.0, UnfoldPhase::FirstFrame),
+                        Some(UnfoldPhase::FirstFrame) => (0.0, UnfoldPhase::Running(now)),
+                        Some(UnfoldPhase::Running(start)) => {
+                            let (t, running) = sample_progress(
+                                now.saturating_duration_since(start),
+                                MotionSpec::MENU_UNFOLD,
+                                EASE_OUT,
+                                MotionTravel::Place,
+                                false,
+                            );
+                            if running {
+                                (t, UnfoldPhase::Running(start))
+                            } else {
+                                (1.0, UnfoldPhase::Done)
+                            }
+                        }
+                        Some(UnfoldPhase::Done) => (1.0, UnfoldPhase::Done),
+                    };
+                    if !matches!(next, UnfoldPhase::Done) {
+                        window.request_animation_frame();
+                    }
+                    (progress, next)
+                })
+            }
+            _ => 1.0,
+        };
+        if progress >= 1.0 {
+            element.prepaint(window, cx);
+            return None;
+        }
+        let shown = unfold_window(dilate(bounds, UNFOLD_BLEED), self.corner, progress);
+        window.with_content_mask(Some(gpui::ContentMask { bounds: shown }), |window| {
+            element.prepaint(window, cx)
+        });
+        Some(shown)
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        shown: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        match *shown {
+            Some(shown) => {
+                window.with_content_mask(Some(gpui::ContentMask { bounds: shown }), |window| {
+                    element.paint(window, cx)
+                });
+            }
+            None => element.paint(window, cx),
+        }
     }
 }

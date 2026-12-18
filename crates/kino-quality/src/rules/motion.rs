@@ -1235,135 +1235,799 @@ pub fn judder(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
+/// Whether something visibly moves at sample `idx` (`held_static`'s measure): a clip playing, a
+/// layer marked moving (particles, typed text, a script layer whose drawn picture changed), a fade,
+/// or an edge moving 1% of the frame diagonal a second (0.4% for a picture filling 30% of it).
+pub fn still_motion_at(view: &CheckView, idx: usize) -> bool {
+    motion_at(view, idx, true)
+}
+
+/// [`still_motion_at`] with the 0.4% bar for a large picture (`creep`) on or off (the original's
+/// `motionAt(model, index, {creep})`): with it off, a slow push or drift alone does not count.
+fn motion_at(view: &CheckView, idx: usize, creep: bool) -> bool {
+    view.items
+        .iter()
+        .any(|item| layer_moving_at(view, item, idx, creep))
+}
+
+/// Whether one layer visibly moves at a sample (`layerMovingAt` with `least` 0.2% of the frame):
+/// a playing video, a moving mark, an effect animating, a fade of 0.08 or travel fast enough
+/// over the last half second.
+fn layer_moving_at(view: &CheckView, item: &ViewItem, index: usize, creep: bool) -> bool {
+    // A covered layer never counts: asked last, as it is the costly test.
+    moves_if_shown(view, item, index, creep) && !crate::techniques::covered_at(view, item, index)
+}
+
+fn moves_if_shown(view: &CheckView, item: &ViewItem, index: usize, creep: bool) -> bool {
+    if item.is_mask || item.kind == "group" {
+        return false;
+    }
+    let lookback = ((0.5 * view.fps).round() as usize).max(1);
+    let before = index.saturating_sub(lookback);
+    let time = view.times[index];
+    let opacity = item.samples.opacity[index];
+    let moving = item.samples.moving.as_ref().is_some_and(|m| m[index] > 0);
+    if opacity < 0.05 && item.samples.opacity[before] < 0.05 && !moving {
+        return false;
+    }
+    let rect = box_at(item, index);
+    let share = view.frame_share(rect);
+    if share < 0.002 || share <= 0.0 {
+        return false;
+    }
+    if item.kind == "video" && opacity >= 0.3 && share >= 0.03 {
+        // A retime that freezes the clip (to 0) stops its picture after its end.
+        let frozen = view
+            .retimes
+            .iter()
+            .filter(|entry| entry.item_id == item.id && entry.start <= time)
+            .fold(
+                None::<&crate::types::ViewRetime>,
+                |latest, entry| match latest {
+                    Some(latest) if entry.start < latest.start => Some(latest),
+                    _ => Some(entry),
+                },
+            )
+            .is_some_and(|last| last.to == 0.0 && time >= last.end);
+        if !frozen {
+            return true;
+        }
+    }
+    if moving {
+        return true;
+    }
+    if opacity >= 0.05
+        && view.tweens_of(&item.id).iter().any(|tween| {
+            tween.keys.iter().any(|key| key.starts_with("effect."))
+                && time > tween.start
+                && time < tween.end
+        })
+    {
+        return true;
+    }
+    if before == index {
+        return false;
+    }
+    if (opacity - item.samples.opacity[before]).abs() >= 0.08 {
+        return true;
+    }
+    let old = box_at(item, before);
+    let moved = (rect.x0 - old.x0)
+        .abs()
+        .max((rect.y0 - old.y0).abs())
+        .max((rect.x1 - old.x1).abs())
+        .max((rect.y1 - old.y1).abs());
+    let speed = (moved * view.fps) / (index - before) as f64 / view.width.hypot(view.height);
+    speed >= 0.01 || (creep && share >= 0.3 && speed >= 0.004)
+}
+
+/// `held_static`'s limits (`rules/polishStatic.js`).
+const STILL_SECONDS: f64 = 1.5;
+const END_HOLD: f64 = 3.0;
+const END_FROZEN: f64 = 4.5;
+const END_DEAD: f64 = 5.0;
+const END_KEEP: f64 = 2.5;
+const SOUND_STEP: f64 = 0.1;
+const END_PUSH_MIN: f64 = 1.04;
+const END_PUSH_MAX: f64 = 1.15;
+const HOLD_EASING: [f64; 4] = [0.37, 0.0, 0.63, 1.0];
+const PICTURE_MOTIONS: [&str; 2] = ["slow-push", "drift"];
+const TEXT_MOTIONS: [&str; 2] = ["type-kinetic", "drift"];
+
+fn round3(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+fn run_seconds(view: &CheckView, run: &SampleRun) -> f64 {
+    run.length as f64 / view.fps
+}
+
+fn union_rect(boxes: impl IntoIterator<Item = Rect>) -> Option<Rect> {
+    boxes.into_iter().reduce(|all, b| {
+        Rect::new(
+            all.x0.min(b.x0),
+            all.y0.min(b.y0),
+            all.x1.max(b.x1),
+            all.y1.max(b.y1),
+        )
+    })
+}
+
+/// The first of `items` with the largest box at `index` (the original's reduce with `>`).
+fn largest_at<'a>(
+    items: impl IntoIterator<Item = &'a ViewItem>,
+    index: usize,
+) -> Option<&'a ViewItem> {
+    items.into_iter().fold(None, |best, item| match best {
+        Some(best) if area(box_at(item, index)) <= area(box_at(best, index)) => Some(best),
+        _ => Some(item),
+    })
+}
+
+/// Total eased edge travel (frame pixels) needed over `duration` to clear the held_static speed bar
+/// by 1.2 s from each end, with 10% margin (`easedHoldTravel`).
+fn eased_hold_travel(view: &CheckView, rect: Rect, duration: f64) -> f64 {
+    use std::f64::consts::FRAC_PI_2;
+    let diagonal = view.width.hypot(view.height);
+    let ends = FRAC_PI_2 * (FRAC_PI_2.min((1.2 * std::f64::consts::PI) / duration.max(1.2))).sin();
+    let bar = if view.frame_share(rect) >= 0.3 {
+        0.004
+    } else {
+        0.01
+    };
+    (1.1 / ends) * bar * diagonal * duration
+}
+
+/// Whether any sound plays from `from` to `to` and whether it changes there (`soundIn`).
+#[derive(Clone, Copy)]
+struct SoundIn {
+    heard: bool,
+    changes: bool,
+}
+
+/// Any audio or video layer of the scene at audible volume from `from` to `to`, and whether it
+/// changes there: starts, stops, its volume moves, or a song reaches its end.
+fn sound_in(view: &CheckView, from: f64, to: f64) -> SoundIn {
+    let mut found = SoundIn {
+        heard: false,
+        changes: false,
+    };
+    for layer in &view.scene.layers {
+        let enabled = layer
+            .extra
+            .get("enabled")
+            .and_then(serde_json::Value::as_bool)
+            != Some(false);
+        let sound = matches!(
+            layer.layer_type,
+            kino_schema::LayerType::Audio | kino_schema::LayerType::Video
+        );
+        if !sound || !enabled || layer.src.is_empty() {
+            continue;
+        }
+        let Some(range) = media_playback_range(layer, view.scene.duration) else {
+            continue;
+        };
+        if range.end <= from + 0.05 || range.start >= to - 0.05 {
+            continue;
+        }
+        let (mut low, mut high) = (1.0_f64, 0.0_f64);
+        let mut time = from.max(range.start);
+        while time < to.min(range.end) {
+            let volume = volume_at(layer, time);
+            low = low.min(volume);
+            high = high.max(volume);
+            time += SOUND_STEP;
+        }
+        if high < 0.08 {
+            continue;
+        }
+        found.heard = true;
+        let source = layer.media_source_duration;
+        let ending = layer.layer_type == kino_schema::LayerType::Audio
+            && !range.remapped
+            && source > 0.0
+            && range.offset + range.duration >= source - 0.5;
+        if range.start > from + 0.25 || range.end < to - 0.25 || high - low >= 0.2 || ending {
+            found.changes = true;
+        }
+    }
+    found
+}
+
+fn change_hint(keep: f64) -> FixSpec {
+    FixSpec::hint(format!(
+        "End the scene at {keep}s (lengthen earlier shots to keep the running time), bring one more element in after {keep}s (the link or call to action), or end the song under the card."
+    ))
+}
+
+/// An end card where only a slow push or drift moves for over 4.5 s, the sound not changing: it
+/// reads as frozen all the same (`creepingEnd`). The finding and where its stretch starts.
+fn creeping_end(view: &CheckView) -> Option<(Finding, f64)> {
+    let last_index = view.times.len() - 1;
+    let last = *runs(view.times.len(), |idx| {
+        !motion_at(view, idx, false) && !view.in_rest(view.times[idx])
+    })
+    .last()?;
+    if last.to != last_index {
+        return None;
+    }
+    let from = view.times[last.from];
+    let length = view.duration - from;
+    if length <= END_FROZEN || from < 2.0 {
+        return None;
+    }
+    // The song fading out over the last 2 s does not carry the seconds before it.
+    let sound = sound_in(view, from, (from + 1.0).max(view.duration - 2.0));
+    if sound.changes {
+        return None;
+    }
+    let keep = sec(from + END_KEEP);
+    let finding = Finding::new(
+        "held_static",
+        Severity::Error,
+        format!(
+            "From {}s to the end ({}s) only a slow push or drift moves{}: it reads as a frozen card.",
+            sec(from),
+            sec(length),
+            if sound.heard {
+                " and the sound does not change"
+            } else {
+                " and nothing is heard"
+            }
+        ),
+    )
+    .with_span(sec(from), sec(view.times[last.to]))
+    .with_measured(
+        format!(
+            "only a slow creep moves from {}s to the end ({}s)",
+            sec(from),
+            sec(length)
+        ),
+        format!("an end card changes within {END_FROZEN}s"),
+    )
+    .with_fix(change_hint(keep));
+    Some((finding, sec(from)))
+}
+
+/// The end card's push (`cardPush`): everything shown on the card grows together about the card's
+/// middle, one slow eased scale per top layer, moved outward with the card.
+struct CardPush {
+    changes: Vec<FixSpec>,
+    item_id: String,
+    why: String,
+}
+
+fn card_push(view: &CheckView, run: SampleRun) -> Option<CardPush> {
+    let middle = (run.from + run.to).div_ceil(2);
+    let start = view.times[run.from];
+    let duration = view.duration - start;
+    // A cut_out's source that shows stays in: it must grow with its copy, which sits on its pixels.
+    let shown: Vec<&ViewItem> = view
+        .items
+        .iter()
+        .filter(|item| {
+            !view.in_mask(item)
+                && item.kind != "group"
+                && !item.scene_background
+                && item.samples.opacity[middle] >= 0.3
+                && !crate::techniques::covered_at(view, item, middle)
+                && (matches!(item.kind.as_str(), "image" | "video" | "text")
+                    || !view.covers_frame(item))
+        })
+        .collect();
+    if shown.is_empty() || duration < 1.2 {
+        return None;
+    }
+    let card = union_rect(shown.iter().map(|item| box_at(item, middle)))?;
+    let (cx, cy) = card.center();
+    // An edge `reach` from the card's middle travels reach times (scale - 1).
+    let needed = shown
+        .iter()
+        .map(|item| {
+            let b = box_at(item, middle);
+            let reach = (b.x0 - cx)
+                .abs()
+                .max((b.x1 - cx).abs())
+                .max((b.y0 - cy).abs())
+                .max((b.y1 - cy).abs());
+            if reach > 0.0 {
+                1.0 + eased_hold_travel(view, b, duration) / reach
+            } else {
+                f64::INFINITY
+            }
+        })
+        .fold(f64::INFINITY, f64::min);
+    if needed > END_PUSH_MAX {
+        return None;
+    }
+    let scale = round3(END_PUSH_MIN.max(needed));
+    let top_of = |item: &&ViewItem| -> String {
+        view.chain_of(item)
+            .last()
+            .map_or_else(|| item.id.clone(), |top| top.id.clone())
+    };
+    let mut tops: Vec<String> = Vec::new();
+    for item in &shown {
+        let top = top_of(item);
+        if !tops.contains(&top) {
+            tops.push(top);
+        }
+    }
+    // A scale animation that spans under 60% of the hold leaves the card to the cut.
+    let busy = tops.iter().filter_map(|id| view.item_by_id(id)).any(|top| {
+        view.chain_of(top)
+            .iter()
+            .flat_map(|entry| view.tweens_of(&entry.id))
+            .any(|tween| {
+                tween.end > start
+                    && tween.keys.iter().any(|key| key.starts_with("scale"))
+                    && tween.end - tween.start.max(start) < 0.6 * duration
+            })
+    });
+    if busy {
+        return None;
+    }
+    let changes = tops
+        .iter()
+        .filter_map(|top| {
+            let group = union_rect(
+                shown
+                    .iter()
+                    .filter(|item| view.chain_of(item).iter().any(|entry| entry.id == *top))
+                    .map(|item| box_at(item, middle)),
+            )?;
+            let (gx, gy) = group.center();
+            Some(FixSpec::Motion {
+                technique: "slow-push".to_string(),
+                item_id: top.clone(),
+                start: sec(start),
+                duration: sec(duration),
+                easing: json!(HOLD_EASING),
+                scale: Some(scale),
+                // Math.round: halves go up, also below zero.
+                dx: Some(((gx - cx) * (scale - 1.0) + 0.5).floor() + 0.0),
+                dy: Some(((gy - cy) * (scale - 1.0) + 0.5).floor() + 0.0),
+                spacing: None,
+                card: true,
+                auto: false,
+                why: None,
+            })
+        })
+        .collect();
+    let main = largest_at(shown.iter().copied(), middle)?;
+    Some(CardPush {
+        changes,
+        item_id: main.id.clone(),
+        why: format!(
+            "a slow push (scale 1 to {scale}) on the whole end card at {}s",
+            sec(start)
+        ),
+    })
+}
+
+/// The end card finding (`stillEnd`): dead silent air is cut; a held card under sound gets a slow
+/// push (marked `push`).
+fn still_end(view: &CheckView, run: SampleRun, sound: SoundIn) -> Finding {
+    let from = view.times[run.from];
+    let length = view.duration - from;
+    let dead = length > END_DEAD && !sound.heard && from >= 2.0;
+    let frozen = length > END_FROZEN && sound.heard && from >= 2.0;
+    let push = card_push(view, run);
+    let keep = sec(from + END_KEEP);
+    let push_text = push.as_ref().map_or_else(
+        || "a slow push (scale 1 to 1.06) on the whole card".to_string(),
+        |push| push.why.clone(),
+    );
+    let fix = if dead {
+        FixSpec::Scene {
+            properties: BTreeMap::from([("duration".to_string(), json!(keep))]),
+            auto: false,
+        }
+    } else if frozen {
+        change_hint(keep)
+    } else if let Some(push) = &push {
+        FixSpec::Group {
+            changes: push.changes.clone(),
+            auto: true,
+            push: true,
+            why: Some(push.why.clone()),
+        }
+    } else {
+        FixSpec::hint(format!("Add {push_text}, or end the scene at {keep}s."))
+    };
+    let mut finding = Finding::new(
+        "held_static",
+        if dead || frozen {
+            Severity::Error
+        } else {
+            Severity::Warn
+        },
+        format!(
+            "Nothing moves from {}s to the end ({}s){}: the video {} on a frozen card. End the scene at {keep}s, or add {push_text}; a song ending under it also carries it.",
+            sec(from),
+            sec(length),
+            if sound.heard {
+                " and the sound does not change"
+            } else {
+                " and nothing is heard"
+            },
+            if dead { "dies" } else { "stalls" }
+        ),
+    )
+    .with_span(sec(from), sec(view.times[run.to]))
+    .with_measured(
+        format!(
+            "the end holds still for {}s{}",
+            sec(length),
+            if sound.heard { "" } else { " with no sound" }
+        ),
+        format!(
+            "a still end card at most {END_HOLD}s{}",
+            if sound.heard {
+                format!(", never over {END_FROZEN}s")
+            } else {
+                format!(", never over {END_DEAD}s silent")
+            }
+        ),
+    )
+    .with_fix(fix);
+    if let Some(push) = push {
+        finding = finding.with_item(push.item_id);
+    }
+    finding
+}
+
+/// A cut_out copy sits on its source's pixels: a hold motion on one of them goes on the clip and
+/// every copy of it, so the subject never shows twice (`withCutouts`).
+fn with_cutouts(view: &CheckView, change: FixSpec) -> Vec<FixSpec> {
+    let FixSpec::Motion { item_id, .. } = &change else {
+        return vec![change];
+    };
+    let root = view
+        .item_by_id(item_id)
+        .and_then(|item| item.cutout_of.clone())
+        .filter(|of| view.item_by_id(of).is_some())
+        .unwrap_or_else(|| item_id.clone());
+    let family: Vec<&ViewItem> = view
+        .items
+        .iter()
+        .filter(|other| other.id == root || other.cutout_of.as_deref() == Some(root.as_str()))
+        .collect();
+    if family.len() <= 1 {
+        return vec![change];
+    }
+    family
+        .into_iter()
+        .map(|other| {
+            let mut copy = change.clone();
+            if let FixSpec::Motion { item_id, .. } = &mut copy {
+                *item_id = other.id.clone();
+            }
+            copy
+        })
+        .collect()
+}
+
+/// The motion for one hold, or `None` (`holdMotion`): the largest picture or text shown there
+/// moves just fast enough for the eye, a push of 2 to 4% or a drift of at most 4% of the frame
+/// diagonal, in a property nothing else animates then. The deck's techniques go first.
+fn hold_motion(view: &CheckView, run: SampleRun, ctx: &CheckContext<'_>) -> Option<FixSpec> {
+    let middle = (run.from + run.to).div_ceil(2);
+    let main = largest_at(
+        view.items.iter().filter(|item| {
+            matches!(item.kind.as_str(), "image" | "video" | "text")
+                && !view.is_helper_layer(item)
+                && !matches!(item.role.as_deref(), Some("decor" | "background"))
+                && !item.scene_background
+                && item.samples.opacity[middle] >= 0.3
+                && !crate::techniques::covered_at(view, item, middle)
+        }),
+        middle,
+    )?;
+    let start = view.times[run.from];
+    let end = if run.to == view.times.len() - 1 {
+        view.duration
+    } else {
+        view.times[run.to]
+    };
+    let duration = end - start;
+    if duration < 1.2 {
+        return None;
+    }
+    // A screenshot frozen_screen finds still gets its stronger push instead.
+    let screen = main.kind == "image"
+        && main
+            .src
+            .as_deref()
+            .and_then(|src| ctx.media_sizes.get(src))
+            .is_some_and(|size| size.is_screenshot)
+        || main.kind == "image" && main.name.to_ascii_lowercase().contains("screenshot");
+    if screen {
+        return None;
+    }
+    let rect = box_at(main, middle);
+    let diagonal = view.width.hypot(view.height);
+    let travel = eased_hold_travel(view, rect, duration);
+    // Properties another animation of the layer (or a group around it) moves during the hold.
+    let busy: HashSet<String> = view
+        .chain_of(main)
+        .iter()
+        .flat_map(|entry| view.tweens_of(&entry.id))
+        .filter(|tween| tween.start < end && tween.end > start)
+        .flat_map(|tween| tween.keys.iter().cloned())
+        .collect();
+    let free = |keys: &[&str]| !keys.iter().any(|key| busy.contains(*key));
+    let deck: HashSet<&str> = ctx
+        .deck
+        .as_ref()
+        .map(|deck| deck.cards.iter().map(|card| card.tag.as_str()).collect())
+        .unwrap_or_default();
+    let list = if main.kind == "text" {
+        TEXT_MOTIONS
+    } else {
+        PICTURE_MOTIONS
+    };
+    let order = list
+        .iter()
+        .filter(|tag| deck.contains(**tag))
+        .chain(list.iter().filter(|tag| !deck.contains(**tag)));
+    let name = ctx.format_item_name(Some(&main.name));
+    let motion = |technique: &str, scale, dx, dy, spacing, why: String| FixSpec::Motion {
+        technique: technique.to_string(),
+        item_id: main.id.clone(),
+        start: sec(start),
+        duration: sec(duration),
+        easing: json!(HOLD_EASING),
+        scale,
+        dx,
+        dy,
+        spacing,
+        card: false,
+        auto: false,
+        why: Some(why),
+    };
+    let (safe, _) = crate::rules::layout::safe_rect(view);
+    for technique in order {
+        if *technique == "slow-push" && free(&["scaleX", "scaleY"]) {
+            let scale = 1.0 + (2.0 * travel) / (rect.x1 - rect.x0).max(rect.y1 - rect.y0);
+            if scale <= 1.04 {
+                return Some(motion(
+                    technique,
+                    Some(round3(scale.max(1.02))),
+                    None,
+                    None,
+                    None,
+                    format!("a slow push on {name} at {}s", sec(start)),
+                ));
+            }
+        }
+        // Only a text that sizes itself to its line: in a fixed box, wider letters would wrap.
+        if *technique == "type-kinetic"
+            && free(&["letterSpacing"])
+            && main.text_align.as_deref() == Some("center")
+            && main.text_resize.as_deref() == Some("width-height")
+        {
+            let gaps = (main.text.as_deref().unwrap_or("").chars().count() as f64 - 1.0).max(1.0);
+            let spread = (2.0 * travel) / gaps;
+            let scale = f64::from(main.samples.scale[middle]);
+            let size = main.font_size.unwrap_or(48.0) * if scale != 0.0 { scale } else { 1.0 };
+            // Letter spacing is a percentage of the font size: at most 12% more.
+            let more = (100.0 * spread) / size;
+            if more <= 12.0 {
+                return Some(motion(
+                    technique,
+                    None,
+                    None,
+                    None,
+                    Some((more * 10.0).round() / 10.0),
+                    format!("the letters of {name} spread slowly from {}s", sec(start)),
+                ));
+            }
+        }
+        if *technique == "drift" {
+            let distance = travel.min(0.04 * diagonal).round();
+            // A picture inside a mask or a clipping group would show its edge: it only gets the push.
+            if main.kind != "text" && !main.clip_ids.is_empty() {
+                continue;
+            }
+            let why = format!("a slow drift of {name} at {}s", sec(start));
+            if main.kind != "text" && free(&["x"]) {
+                return Some(motion(
+                    technique,
+                    None,
+                    Some(-distance),
+                    Some(0.0),
+                    None,
+                    why,
+                ));
+            }
+            if free(&["y"]) {
+                // The room above and below: to the safe area's edge, or to the nearest other thing shown.
+                let others: Vec<Rect> = view
+                    .items
+                    .iter()
+                    .filter(|item| {
+                        item.id != main.id
+                            && !item.is_mask
+                            && item.kind != "group"
+                            && !item.scene_background
+                            && item.samples.opacity[middle] >= 0.3
+                            && !view.covers_frame(item)
+                    })
+                    .map(|item| box_at(item, middle))
+                    .filter(|other| other.x1 > rect.x0 && other.x0 < rect.x1)
+                    .collect();
+                let above = others
+                    .iter()
+                    .filter(|other| other.y1 <= rect.y0)
+                    .map(|other| rect.y0 - other.y1)
+                    .fold(rect.y0 - safe.y0, f64::min);
+                let below = others
+                    .iter()
+                    .filter(|other| other.y0 >= rect.y1)
+                    .map(|other| other.y0 - rect.y1)
+                    .fold(safe.y1 - rect.y1, f64::min);
+                let dy = if above >= below { -distance } else { distance };
+                return Some(motion(technique, None, Some(0.0), Some(dy), None, why));
+            }
+        }
+    }
+    None
+}
+
 /// `held_static`: something visibly moves at least every 1.5s; still end card >3s warns, >4.5s / >5s silent errors.
-pub fn held_static(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
+pub fn held_static(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if view.duration < 3.0 || view.times.len() < 2 {
         return Vec::new();
     }
-    let diag = view.width.hypot(view.height);
-    let motion_at = |idx: usize| -> bool {
-        if idx == 0 {
-            return true;
-        }
-        for item in &view.items {
-            if item.is_mask || item.kind == "group" || item.scene_background {
-                continue;
-            }
-            if item.samples.opacity[idx] < 0.05 && item.samples.opacity[idx - 1] < 0.05 {
-                continue;
-            }
-            if item.kind == "video" && item.samples.opacity[idx] >= 0.05 {
-                return true;
-            }
-            if item.samples.moving.as_ref().is_some_and(|m| m[idx] > 0) {
-                return true;
-            }
-            if (item.samples.opacity[idx] - item.samples.opacity[idx - 1]).abs() > 0.01 {
-                return true;
-            }
-            let a = box_at(item, idx - 1);
-            let b = box_at(item, idx);
-            let moved = (b.x0 - a.x0)
-                .abs()
-                .max((b.y0 - a.y0).abs())
-                .max((b.x1 - a.x1).abs())
-                .max((b.y1 - a.y1).abs());
-            let bar = if view.frame_share(b) >= 0.3 {
-                0.004
-            } else {
-                0.01
-            };
-            if moved * view.fps >= bar * diag {
-                return true;
-            }
-        }
-        false
-    };
-
     let still: Vec<SampleRun> = runs(view.times.len(), |idx| {
-        !motion_at(idx) && !view.in_rest(view.times[idx])
+        !still_motion_at(view, idx) && !view.in_rest(view.times[idx])
     })
     .into_iter()
-    .filter(|r| (r.length as f64 / view.fps) > 1.5)
+    .filter(|r| run_seconds(view, r) > STILL_SECONDS)
     .collect();
-    if still.is_empty() {
-        return Vec::new();
-    }
-
-    let mut findings = Vec::new();
-    let last_run = *still.last().unwrap();
-    let is_end_card =
-        last_run.to == view.times.len() - 1 && (view.duration - view.times[last_run.from]) > 3.0;
-    if is_end_card {
-        let from = view.times[last_run.from];
-        let len = view.duration - from;
-        let has_sound = view.audio_layers.iter().any(|l| {
-            media_playback_range(l, view.duration)
-                .is_some_and(|r| r.end > from + 0.05 && volume_at(l, from + 0.1) >= 0.08)
-        });
-        let dead = len > 5.0 && !has_sound && from >= 2.0;
-        let frozen = len > 4.5 && has_sound && from >= 2.0;
-        findings.push(
-            Finding::new(
-                "held_static",
-                if dead || frozen {
-                    Severity::Error
-                } else {
-                    Severity::Warn
-                },
-                format!(
-                    "Nothing moves from {}s to the end ({}s){}: the video stalls on a frozen card.",
-                    sec(from),
-                    sec(len),
-                    if has_sound {
-                        ""
-                    } else {
-                        " and nothing is heard"
-                    }
-                ),
-            )
-            .with_span(sec(from), sec(view.duration))
-            .with_measured(
-                format!("end holds still for {}s", sec(len)),
-                "still end card at most 3s (never over 4.5s / 5s silent)",
-            )
-            .with_fix(FixSpec::hint(
-                "Trim the still tail or add a gentle slow push on the end card.",
-            )),
-        );
-    }
-
-    let rest: Vec<SampleRun> = if is_end_card {
-        still[..still.len() - 1].to_vec()
-    } else {
-        still
+    let Some(&last) = still.last() else {
+        return creeping_end(view)
+            .map(|(finding, _)| finding)
+            .into_iter()
+            .collect();
     };
+    let end_hold = (last.to == view.times.len() - 1
+        && view.duration - view.times[last.from] > END_HOLD)
+        .then_some(last);
+    let end_card = end_hold.and_then(|run| {
+        let sound = sound_in(view, view.times[run.from], view.duration);
+        (!sound.changes).then_some((run, sound))
+    });
+    let others: Vec<SampleRun> = match end_card {
+        Some((card, _)) => still.iter().copied().filter(|run| *run != card).collect(),
+        None => still,
+    };
+    let card = end_card.map(|(run, sound)| still_end(view, run, sound));
+    // An end card that is an error stands; else a creeping end wins over a warned card, and the
+    // holds after where it starts are its.
+    let (end, creep_at) = match card {
+        Some(card) if card.severity == Severity::Error => (Some(card), None),
+        card => match creeping_end(view) {
+            Some((creep, at)) => (Some(creep), Some(at)),
+            None => (card, None),
+        },
+    };
+    let rest: Vec<SampleRun> = match creep_at {
+        Some(at) => others
+            .into_iter()
+            .filter(|run| view.times[run.to] < at)
+            .collect(),
+        None => others,
+    };
+    let mut findings: Vec<Finding> = end.into_iter().collect();
     if let Some(longest) = longest_run(&rest) {
-        findings.push(
-            Finding::new(
-                "held_static",
-                Severity::Warn,
-                format!(
-                    "Nothing moves on screen at {}s for {}s. A held frame reads as a slide.",
-                    sec(view.times[longest.from]),
-                    sec(longest.length as f64 / view.fps)
-                ),
-            )
-            .with_span(sec(view.times[longest.from]), sec(view.times[longest.to]))
-            .with_measured(
-                format!(
-                    "{} still hold(s), longest {}s",
-                    rest.len(),
-                    sec(longest.length as f64 / view.fps)
-                ),
-                "motion at least every 1.5s",
-            )
-            .with_fix(FixSpec::hint(
-                "Add a subtle slow push, drift, or cut the hold shorter.",
-            )),
-        );
+        findings.push(held_finding(view, ctx, &rest, longest));
     }
     findings
+}
+
+/// The `held_static` finding for the holds before the end (`heldFinding`): each hold named (four
+/// at most), and the largest thing shown at the longest one that just sits there.
+fn held_finding(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    still: &[SampleRun],
+    longest: SampleRun,
+) -> Finding {
+    let middle = (longest.from + longest.to).div_ceil(2);
+    let main = view
+        .items
+        .iter()
+        .filter(|item| {
+            !view.is_helper_layer(item)
+                && item.kind != "group"
+                && !item.scene_background
+                && item.samples.opacity[middle] >= 0.3
+                && !crate::techniques::covered_at(view, item, middle)
+        })
+        .fold(None::<&ViewItem>, |best, item| match best {
+            Some(best) if box_at(item, middle).area() <= box_at(best, middle).area() => Some(best),
+            _ => Some(item),
+        });
+    let seconds = |run: &SampleRun| run.length as f64 / view.fps;
+    let last = view.times.len() - 1;
+    let holds: Vec<String> = still
+        .iter()
+        .take(4)
+        .map(|run| {
+            format!(
+                "{}s for {}s{}",
+                sec(view.times[run.from]),
+                sec(seconds(run)),
+                if run.to == last { " (to the end)" } else { "" }
+            )
+        })
+        .collect();
+    let more = if still.len() > 4 {
+        format!(" and {} more", still.len() - 4)
+    } else {
+        String::new()
+    };
+    let name = main.map(|item| ctx.format_item_name(Some(&item.name)));
+    let sits = name
+        .as_ref()
+        .map(|name| format!("; at the longest, {name} just sits there"))
+        .unwrap_or_default();
+    let pixels = (0.01 * view.width.hypot(view.height)).round();
+    let mut finding = Finding::new(
+        "held_static",
+        Severity::Warn,
+        format!(
+            "Nothing moves on screen at {}{more}{sits}. A held frame reads as a slide.",
+            holds.join(", ")
+        ),
+    )
+    .with_span(sec(view.times[longest.from]), sec(view.times[longest.to]))
+    .with_measured(
+        format!(
+            "{} {} with nothing moving (longest {}s)",
+            still.len(),
+            if still.len() == 1 { "hold" } else { "holds" },
+            sec(seconds(&longest))
+        ),
+        "motion at least every 1.5s",
+    )
+    .with_fix({
+        let motions: Vec<FixSpec> = still
+            .iter()
+            .take(8)
+            .filter_map(|run| hold_motion(view, *run, ctx))
+            .flat_map(|change| with_cutouts(view, change))
+            .collect();
+        if motions.is_empty() {
+            FixSpec::hint(format!(
+                "Keep it alive through the hold: a drift of {} of at least {pixels} px a second, a slow push on a full-frame picture (scale 1 to 1.06), type that keeps building, particles or a light sweep; or cut the hold shorter.",
+                name.as_deref().unwrap_or("the main layer")
+            ))
+        } else {
+            let mut whys: Vec<&str> = Vec::new();
+            for change in &motions {
+                if let FixSpec::Motion { why: Some(why), .. } = change
+                    && !whys.contains(&why.as_str())
+                {
+                    whys.push(why);
+                }
+            }
+            let why = whys.join("; ");
+            FixSpec::Group {
+                changes: motions,
+                auto: true,
+                push: false,
+                why: Some(why),
+            }
+        }
+    });
+    if let Some(item) = main {
+        finding = finding.with_item(&item.id);
+    }
+    finding
 }
 
 /// `static_scene`: something changes within the recommended hold + 2 s (`rules/pacing.js`).

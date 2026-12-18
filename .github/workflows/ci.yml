@@ -45,12 +45,22 @@ jobs:
           key: apt-ffmpeg-xvfb-libgbm1-libasound2t64-${{ steps.image.outputs.version }}
 
       - name: Install media and headless rendering dependencies
+        # A package that asks a question waits forever (twice the whole 15 min job):
+        # answer none, wait at most 2 min for another apt, stop the step after 6.
+        timeout-minutes: 6
         run: |
           packages="ffmpeg xvfb libgbm1 libasound2t64"
+          # sudo drops DEBIAN_FRONTEND, so set debconf itself.
+          echo 'debconf debconf/frontend select Noninteractive' | sudo debconf-set-selections
+          echo 'DPkg::Lock::Timeout "120";' | sudo tee /etc/apt/apt.conf.d/90kino-lock > /dev/null
           # apt-get, not dpkg -i: it puts the saved packages in order when one replaces a
           # package the image already has, and it changes nothing when they do not fit
           # (dpkg -i stopped halfway there, and the usual way below then failed too).
-          if [ "${{ steps.apt.outputs.cache-hit }}" = true ] && sudo apt-get install -y ~/apt-packages/*.deb > /dev/null; then
+          # The man page index rebuild after an install can take minutes on these runners.
+          sudo rm -f /var/lib/man-db/auto-update
+          # Show the saved-package install (a silent stall hid where it hung) and give up
+          # on it after 3 min, so the usual way below still has time.
+          if [ "${{ steps.apt.outputs.cache-hit }}" = true ] && sudo timeout 180 apt-get install -y -q ~/apt-packages/*.deb; then
             echo "Installed from the saved packages."
             exit 0
           fi
@@ -119,6 +129,8 @@ jobs:
       - run: xvfb-run -a npm test
         env:
           TEST_SHARD: ${{ matrix.shard }}/8
+          # The old JavaScript dashboard's browser tests are left out: the native app replaced it.
+          KINO_TEST_SKIP: '^tests/dashboard.*-browser\.test\.mjs$'
           KINO_TEST_TIMES: ${{ runner.temp }}/test-times.json
           KINO_GOLDEN_FAILURES: ${{ runner.temp }}/golden-failures
           KINO_DASHBOARD_TIMEOUT_SHOTS: ${{ runner.temp }}/dashboard-shots

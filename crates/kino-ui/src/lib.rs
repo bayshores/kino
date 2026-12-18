@@ -8,22 +8,31 @@ pub mod decision;
 pub mod drawer;
 pub mod drive;
 pub mod input;
+pub mod lanes;
 pub mod live_bridge;
 pub mod motion;
 pub mod new_video;
+pub mod notices;
 pub mod overlays;
 pub mod projects;
 pub mod reference;
 pub mod settings;
 pub mod shell;
+pub mod sound_waves;
 pub mod stage;
+pub mod stage_frames;
+pub mod stage_sound;
 pub mod state;
 pub mod statusbar;
 pub mod storyboard;
 pub mod studio;
 pub mod theme;
 pub mod timeline;
+pub mod tool_browser;
 pub mod topbar;
+pub mod turn_review;
+pub mod viewing_log;
+pub mod whats_new;
 
 use std::fs::{self, File};
 use std::io::BufWriter;
@@ -34,17 +43,17 @@ use gpui::{App, AppContext, HeadlessAppContext, Render, px, size};
 use thiserror::Error;
 
 pub use components::{
-    ChipTone, CrystalTone, OpticalMaterial, agent_signal_mark, aspect_icon_mark, badge_chip,
+    ChipTone, CrystalTone, OpticalMaterial, agent_app_mark, aspect_icon_mark, badge_chip,
     card_panel, chevron_down_mark, chevron_up_mark, compact_button, control_wash, crystal_button,
-    director_notes_mark, easing_curve_canvas, export_gate_mark, follow_reticle_mark, glass_shadows,
-    hairline_divider, icon_button, liquid_glass_pod, liquid_glass_sheet, liquid_glass_stage_pod,
-    lock_clamp_mark, machined_well, morphing_glass_control, optical_cta_button,
-    optical_drop_shadows, optical_glass_slider, optical_glass_slider_interactive,
-    optical_glass_switch, optical_surface_backdrop, paint_optical_surface, pause_blades_mark,
-    play_prism_mark, redo_prism_mark, segment_item, segmented_control, setting_row,
-    settings_sliders_mark, solid_button, stage_edition_mark, start_shutter_mark, starter_icon_mark,
-    surface_wash, tahoe_glass_capsule, theme_half_mark, timeline_bar, timeline_row_shell,
-    timeline_tracks_mark, top_button, voice_banner, yellow_button,
+    director_notes_mark, export_gate_mark, follow_reticle_mark, glass_shadows, hairline_divider,
+    icon_button, liquid_glass_pod, liquid_glass_sheet, liquid_glass_stage_pod, lock_clamp_mark,
+    machined_well, morphing_glass_control, optical_cta_button, optical_drop_shadows,
+    optical_glass_slider, optical_glass_slider_interactive, optical_glass_switch,
+    optical_surface_backdrop, paint_optical_surface, pause_blades_mark, play_prism_mark,
+    redo_prism_mark, segment_item, segmented_control, setting_row, settings_sliders_mark,
+    solid_button, stage_edition_mark, start_shutter_mark, starter_icon_mark, surface_wash,
+    tahoe_glass_capsule, theme_half_mark, timeline_bar, timeline_row_shell, timeline_tracks_mark,
+    top_button, voice_banner, yellow_button,
 };
 pub use decision::{render_decision, render_decision_with_focus};
 pub use drawer::{
@@ -57,7 +66,7 @@ pub use input::{
 };
 pub use live_bridge::{
     LiveDesktopBridge, LiveEvent, UiCommand, WorkspaceSyncPayload, build_clean_empty_state,
-    build_workspace_snapshot,
+    build_workspace_snapshot, read_whats_new_seen, save_whats_new_seen,
 };
 pub use new_video::{
     NEW_VIDEO_STARTERS, PromptFocusHandler, clear_stage_theme_asset_cache,
@@ -72,8 +81,7 @@ pub use projects::{ProjectsEvent, render_home_vault_sheet, render_projects, rend
 pub use reference::render_reference;
 pub use settings::{SettingsEvent, render_settings, render_settings_with};
 pub use shell::{
-    GoCrewOrAgents, KinoWorkspaceView, build_synthetic_preview_image,
-    register_workspace_keybindings, render_document_preview_image, rgba_to_render_image,
+    GoCrewOrAgents, KinoWorkspaceView, register_workspace_keybindings, rgba_to_render_image,
 };
 pub use stage::{
     StageEvent, StageEventHandler, StageOptions, build_voice_trailing, compute_video_frame_size,
@@ -81,18 +89,20 @@ pub use stage::{
     render_stage_with_options,
 };
 pub use state::{
-    ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckSeverity, CloseOverlay,
-    CrewMember, DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab, GoProjects,
-    GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo, InspectedFrame,
-    InstalledStagePack, LayerKind, MediaItem, NeedsItem, NewVideoPopover, OpenPalette,
-    OverlayState, PinnedStageNote, ProjectMeta, ProjectsFilter, QualityCheck, ReactionKind,
-    ReactionMark, ReferencePayload, RenderRecord, STAGE_THEMES, SceneSummary, SettingsSection,
-    SettingsState, ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StageThemeMeta,
-    StartRender, StepBack, StepForward, StopCheckpoint, StoryboardShot, StudioLibraryItem,
-    StudioReferenceItem, StudioTab, TimelineLayer, ToggleDrawer, ToggleFollowAgent, TogglePlay,
-    ToggleShortcuts, ToggleTheme, ToggleTimeline, ToolCallItem, UiSnapshot, UndoTurn,
-    ViewerComment, VoiceState, WorkStep, format_agent_label, format_short_time, format_timecode,
-    stage_theme_by_id,
+    AboutKino, ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckForUpdates,
+    CheckSeverity, CloseOverlay, CloseWindow, CopyText, CrewMember, CutText, DecisionKind,
+    DecisionOption, DecisionPayload, DockLayout, DrawerTab, GoProjects, GoSettings,
+    GoStudioReferences, GoYourVideo, HideApp, HideOtherApps, InspectedFrame, InstalledStagePack,
+    LayerKind, MaterialNeed, MediaItem, MinimizeWindow, NeedOption, NeedsItem, NewVideoPopover,
+    NoteRow, NoteStatus, NotesView, OpenLicenses, OpenPalette, OpenProjectPage, OpenReleaseNotes,
+    OpenTools, OverlayState, PasteText, PinnedStageNote, ProjectMeta, ProjectsFilter, QualityCheck,
+    ReactionKind, ReactionMark, RedoTurn, ReferencePayload, RenderRecord, STAGE_THEMES,
+    SceneSummary, SettingsSection, SettingsState, ShareLinkItem, ShowAllApps, StageBackgroundMode,
+    StageMode, StageMotionMode, StageThemeMeta, StartRender, StepBack, StepForward, StopCheckpoint,
+    StoppedEdit, StoryboardShot, StudioReferenceItem, TimelineLayer, ToggleDrawer,
+    ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
+    ToolCallItem, UiSnapshot, UndoTurn, ViewerComment, VoiceState, WorkStep, ZoomWindow,
+    format_agent_label, format_short_time, format_timecode, stage_theme_by_id,
 };
 pub use statusbar::render_status_toast;
 pub use storyboard::{render_storyboard, render_storyboard_with_draft};

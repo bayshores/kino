@@ -839,32 +839,71 @@ fn format_counter_value(fmt: &CounterFmt, val: f64) -> String {
     }
 }
 
-fn text_effect_total_len(effect: Option<&kino_schema::TextEffect>, text: &str) -> f64 {
+/// How long a Change text's effect plays on `text` (textChange.js textEffectLength): its duration
+/// plus the delay before its last unit, the units counted on the layer's text laid out with the
+/// check's fonts (textUnitCount, as counterSchedule.js textScheduleAt counts them), only for an
+/// effect with a stagger.
+fn text_effect_total_len(
+    layer: &Layer,
+    effect: Option<&kino_schema::TextEffect>,
+    text: &str,
+    fonts: Option<&FontRegistry>,
+) -> f64 {
     let Some(ef) = effect else {
         return 0.0;
     };
     let dur = finite(ef.duration, 0.0).max(0.0);
-    let stag = finite(ef.stagger, 0.0).max(0.0);
-    if stag <= 0.0 || ef.unit == TextUnit::Layer {
+    let mode = match ef.unit {
+        TextUnit::Letters => TextUnitMode::Letters,
+        TextUnit::Words => TextUnitMode::Words,
+        TextUnit::Lines => TextUnitMode::Lines,
+        TextUnit::Layer => TextUnitMode::Layer,
+    };
+    let count = if finite(ef.stagger, 0.0) > 0.0 && mode != TextUnitMode::Layer {
+        kino_text::text_unit_count(&to_text_layout_input(layer), text, mode, fonts)
+    } else {
+        1
+    };
+    // textTiming.js totalUnitDelay: none under a range, the effect's own delays, else the stagger.
+    if ef
+        .range
+        .as_ref()
+        .is_some_and(|range| !matches!(range, Value::Null | Value::Bool(false)))
+    {
         return dur;
     }
-    let count = match ef.unit {
-        TextUnit::Letters => text.chars().filter(|c| !c.is_whitespace()).count().max(1),
-        TextUnit::Words => text.split_whitespace().count().max(1),
-        TextUnit::Lines => text.lines().count().max(1),
-        TextUnit::Layer => 1,
+    if let Some(delays) = ef.extra.get("delays").and_then(Value::as_array)
+        && !delays.is_empty()
+    {
+        let most = delays
+            .iter()
+            .take(count.max(1))
+            .map(|delay| delay.as_f64().filter(|v| v.is_finite()).unwrap_or(0.0))
+            .fold(0.0_f64, f64::max);
+        return dur + most;
+    }
+    let order = match ef.order {
+        kino_schema::TextUnitOrder::Forward => kino_text::TextUnitOrder::Forward,
+        kino_schema::TextUnitOrder::Reverse => kino_text::TextUnitOrder::Reverse,
+        kino_schema::TextUnitOrder::CenterOut => kino_text::TextUnitOrder::CenterOut,
+        kino_schema::TextUnitOrder::EdgesIn => kino_text::TextUnitOrder::EdgesIn,
+        kino_schema::TextUnitOrder::Random => kino_text::TextUnitOrder::Random,
     };
-    dur + stag * (count.saturating_sub(1) as f64)
+    dur + kino_text::total_unit_delay(ef.stagger, order, false, count)
 }
 
-fn has_text_changes(layer: &Layer) -> bool {
+/// Whether a text layer changes its words over time (a Change text or a Counter that is on).
+pub fn has_text_changes(layer: &Layer) -> bool {
     layer.layer_type == LayerType::Text
         && layer.animations.iter().any(|a| {
             is_animation_enabled(a) && matches!(a, Animation::ChangeText(_) | Animation::Counter(_))
         })
 }
 
-fn shown_text_at(layer: &Layer, time: f64) -> String {
+/// The words a text layer shows at scene `time`, after its Change texts and Counters
+/// (textChangeDraw.js shownTextAt). `fonts` counts the units that stagger an effect, as the
+/// original measures them.
+pub fn shown_text_at(layer: &Layer, time: f64, fonts: Option<&FontRegistry>) -> String {
     if !has_text_changes(layer) {
         return layer.text.clone();
     }
@@ -887,7 +926,7 @@ fn shown_text_at(layer: &Layer, time: f64) -> String {
         }
         match anim {
             Animation::ChangeText(ct) => {
-                let out_len = text_effect_total_len(ct.out.as_ref(), &cur_text);
+                let out_len = text_effect_total_len(layer, ct.out.as_ref(), &cur_text, fonts);
                 let appear = if ct.overlap {
                     op_start
                 } else {
@@ -1400,7 +1439,7 @@ fn eval_local_state(
 
     let mut text_index: i16 = 0;
     if let Some(list) = texts.as_mut() {
-        let shown_txt = shown_text_at(layer, time);
+        let shown_txt = shown_text_at(layer, time, fonts);
         if let Some(pos) = list.iter().position(|s| s == &shown_txt) {
             text_index = pos as i16;
         } else {

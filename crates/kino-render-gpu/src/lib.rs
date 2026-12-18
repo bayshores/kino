@@ -12,6 +12,7 @@ pub mod compositor;
 pub mod effects_gpu;
 pub mod export;
 pub mod ffmpeg_pipe;
+pub mod fit;
 pub mod gif_codec;
 pub mod gpu_context;
 pub mod look;
@@ -29,7 +30,9 @@ mod tests_gpu;
 pub use compositor::{CompositorFrameRenderer, DitherMode, GpuCompositor, RenderFrameOptions};
 pub use lut::{CubeLut, LutCache};
 pub use quality_bridge::GpuFrameProvider;
-pub use raster_cache::{ExternalLayerSource, ExternalRgbaFrame, MemoryLayerSource};
+pub use raster_cache::{
+    ExternalLayerSource, ExternalRgbaFrame, LineArtDrawing, MemoryLayerSource, ScriptFrameAsk,
+};
 pub use surface_bridge::{ZeroCopyNv12Surface, supports_zero_copy_nv12};
 
 #[derive(Debug, Error)]
@@ -56,8 +59,8 @@ pub struct FfmpegPipeConfig {
 impl Default for FfmpegPipeConfig {
     fn default() -> Self {
         Self {
-            ffmpeg_path: PathBuf::from("ffmpeg"),
-            ffprobe_path: PathBuf::from("ffprobe"),
+            ffmpeg_path: kino_schema::tools::media_tool("ffmpeg"),
+            ffprobe_path: kino_schema::tools::media_tool("ffprobe"),
             prefer_videotoolbox: cfg!(target_os = "macos"),
         }
     }

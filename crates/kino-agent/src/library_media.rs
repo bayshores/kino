@@ -1,0 +1,438 @@
+//! `library {topic:"media", search?, page?}`: the workspace's imported files, found by part of
+//! their name or id, 30 a page, as the original's libraryMediaTopic (service-library.mjs) says
+//! them. One video found alone lists all its shots (shotsLine in shot-detection.mjs).
+
+use serde_json::{Value, json};
+
+use crate::{AgentError, AgentService, ToolResponse};
+use kino_store::MediaRecord;
+
+/// Files listed a page (pageOf in service-help.mjs).
+const PAGE_SIZE: usize = 30;
+
+/// Seconds to the hundredth, printed the way JavaScript prints a number (`4.5`, `4`).
+fn sec(value: f64) -> String {
+    format!("{}", (value * 100.0).round() / 100.0 + 0.0)
+}
+
+fn plural(count: usize, word: &str) -> String {
+    format!("{count} {word}{}", if count == 1 { "" } else { "s" })
+}
+
+fn src_of(record: &MediaRecord) -> String {
+    record
+        .src
+        .clone()
+        .unwrap_or_else(|| format!("/api/media/{}", record.id))
+}
+
+fn is_video(record: &MediaRecord) -> bool {
+    record
+        .mime
+        .as_deref()
+        .is_some_and(|mime| mime.starts_with("video/"))
+}
+
+fn number(record: &MediaRecord, key: &str) -> Option<f64> {
+    record
+        .extra
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|n| *n != 0.0)
+}
+
+/// A JavaScript number as text: whole numbers without a decimal point.
+fn js_number(value: &Value) -> String {
+    match value {
+        Value::Number(n) => n
+            .as_f64()
+            .map(|f| format!("{}", f + 0.0))
+            .unwrap_or_else(|| n.to_string()),
+        Value::String(s) => s.clone(),
+        Value::Null => "undefined".into(),
+        other => other.to_string(),
+    }
+}
+
+/// One file's line: `src 'name' mime W×H Ds · N shots · credit: ... · carries N credits ...`.
+fn media_line(record: &MediaRecord) -> String {
+    let mut line = format!(
+        "{} '{}' {}",
+        src_of(record),
+        record.name.as_deref().unwrap_or("undefined"),
+        record.mime.as_deref().unwrap_or("undefined")
+    );
+    if number(record, "width").is_some() {
+        let height = record.extra.get("height").cloned().unwrap_or(Value::Null);
+        line.push_str(&format!(
+            " {}×{}",
+            js_number(&record.extra["width"]),
+            js_number(&height)
+        ));
+    }
+    if let Some(duration) = number(record, "duration") {
+        line.push_str(&format!(" {}s", sec(duration)));
+    }
+    if is_video(record)
+        && let Some(shots) = record.extra.get("shots").and_then(Value::as_array)
+    {
+        line.push_str(&format!(" · {}", plural(shots.len(), "shot")));
+    }
+    if let Some(credit) = record
+        .extra
+        .get("credit")
+        .and_then(|c| c.get("line"))
+        .and_then(Value::as_str)
+        .filter(|l| !l.is_empty())
+    {
+        line.push_str(&format!(" · credit: {credit}"));
+    }
+    let carried = record
+        .extra
+        .get("renderCredits")
+        .and_then(|c| c.get("sources"))
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    if carried > 0 {
+        line.push_str(&format!(" · carries {carried} credits from its render"));
+    }
+    line
+}
+
+fn span_of(value: &Value) -> Option<(f64, f64)> {
+    Some((value.get("start")?.as_f64()?, value.get("end")?.as_f64()?))
+}
+
+/// The held-frame facts of drawn footage (holdsLine): "" for live footage.
+fn holds_line(holds: Option<&Value>) -> String {
+    let Some(holds) = holds else {
+        return String::new();
+    };
+    let frames = holds.get("frames").and_then(Value::as_f64).unwrap_or(0.0);
+    if frames < 2.0 {
+        return String::new();
+    }
+    let stills: Vec<(f64, f64)> = holds
+        .get("stills")
+        .and_then(Value::as_array)
+        .map(|all| all.iter().filter_map(span_of).collect())
+        .unwrap_or_default();
+    let listed: Vec<String> = stills
+        .iter()
+        .take(4)
+        .map(|(start, end)| format!("{}–{} s", sec(*start), sec(*end)))
+        .collect();
+    let posed = if listed.is_empty() {
+        String::new()
+    } else {
+        let more = if stills.len() > 4 {
+            format!(" +{}", stills.len() - 4)
+        } else {
+            String::new()
+        };
+        format!("; still poses {}{more}", listed.join(" "))
+    };
+    let repeated = holds.get("repeated").and_then(Value::as_f64).unwrap_or(0.0);
+    let fps = holds.get("fps").and_then(Value::as_f64).unwrap_or(0.0);
+    let drawings = if fps > 0.0 {
+        format!(", {} drawings a second", sec(fps / frames))
+    } else {
+        String::new()
+    };
+    format!(
+        " · drawn on {}s ({}% repeated frames{drawings}; slowed, nearest keeps whole drawings, \
+         blend overlays two{posed})",
+        frames + 0.0,
+        (repeated * 100.0).round() + 0.0
+    )
+}
+
+/// What is wrong with a file's picture (damageText in engine/clipDamage.js).
+fn damage_text(damage: &Value) -> String {
+    let where_ = damage
+        .get("spans")
+        .and_then(Value::as_array)
+        .map(|spans| {
+            spans
+                .iter()
+                .filter_map(span_of)
+                .take(4)
+                .map(|(start, end)| format!("{}-{} s", sec(start), sec(end)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    let count = damage.get("errors").cloned().unwrap_or(Value::Null);
+    let mut errors = format!(
+        "{} decode error{}",
+        js_number(&count),
+        if count.as_f64() == Some(1.0) { "" } else { "s" }
+    );
+    if !where_.is_empty() {
+        errors.push_str(&format!(" around {where_} of the file"));
+    }
+    if let Some(first) = damage
+        .get("first")
+        .and_then(Value::as_str)
+        .filter(|f| !f.is_empty())
+    {
+        errors.push_str(&format!(" (first: {first})"));
+    }
+    match damage.get("endsAt").and_then(Value::as_f64) {
+        Some(ends_at) => {
+            let stated = damage.get("stated").and_then(Value::as_f64).unwrap_or(0.0);
+            format!(
+                "{errors}; the picture stops at {} s of the {} s the file states",
+                sec(ends_at),
+                sec(stated)
+            )
+        }
+        None => errors,
+    }
+}
+
+/// All of one video's shots (shotsLine with all): at most 200 listed.
+fn shots_line(record: &MediaRecord) -> String {
+    let crop = " · crop with look {mode:\"source\", layer}";
+    let Some(shots) = record.extra.get("shots").and_then(Value::as_array) else {
+        return match record.extra.get("shotsError").and_then(Value::as_str) {
+            Some(reason) if !reason.is_empty() => format!("shots: not found ({reason})"),
+            _ => "shots: not found yet (look sheet or library media finds them)".to_string(),
+        };
+    };
+    let mut held = holds_line(record.extra.get("holds"));
+    if let Some(damage) = record.extra.get("damage").filter(|d| !d.is_null()) {
+        held.push_str(&format!(
+            "\ndamaged: {}. Look at the file (look {{mode:\"source\"}}), keep to its clean parts \
+             and tell the person; a clean copy of the file fixes it",
+            damage_text(damage)
+        ));
+    }
+    if shots.len() <= 1 {
+        return format!("shots: 1 (no cuts found){crop}{held}");
+    }
+    let limit = 200;
+    let listed: Vec<String> = shots
+        .iter()
+        .take(limit)
+        .enumerate()
+        .map(|(i, shot)| {
+            let (start, end) = span_of(shot).unwrap_or((0.0, 0.0));
+            format!("{}) {}–{} s", i + 1, sec(start), sec(end))
+        })
+        .collect();
+    let more = if shots.len() > limit {
+        format!(" … ({} in all)", shots.len())
+    } else {
+        String::new()
+    };
+    format!(
+        "shots: {}: {}{more}{crop}{held}",
+        shots.len(),
+        listed.join(" ")
+    )
+}
+
+/// One shot search at a time, so library media never runs two FFmpeg jobs at once (the
+/// original's createShotFinder shares one run per file).
+static SHOT_JOB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// The start of the error a video too long to search gives (shot-detection.mjs TOO_LONG).
+const TOO_LONG: &str = "too long to look for shots in";
+
+/// What kino keeps of a failed search (firstErrorLine): the first line, 200 characters at most.
+fn first_error_line(error: &str) -> String {
+    error
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(200)
+        .collect()
+}
+
+/// Why a video has no shots (shotsErrorReason).
+fn shots_error_reason(line: &str) -> String {
+    if line.starts_with(TOO_LONG) {
+        line.to_string()
+    } else {
+        format!("FFmpeg could not read its frames: {line}")
+    }
+}
+
+/// Shots found with held frames by the current finder (SHOTS_VERSION) stay the answer.
+fn current(record: &MediaRecord) -> bool {
+    let held = record
+        .extra
+        .get("holds")
+        .is_some_and(|holds| !holds.is_null() && *holds != Value::Bool(false));
+    let version = record
+        .extra
+        .get("shotsFound")
+        .and_then(|found| found.get("version"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    held && version >= u64::from(kino_render_gpu::shot_detect::SHOTS_VERSION)
+}
+
+/// Background work must not compete with the preview or an export for the fast cores.
+fn lower_thread_priority() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: changes the scheduling class of the calling thread only.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
+/// `fileShots` (shot-detection.mjs forSource) for a video of the library: the shots kept with its
+/// record, or, for a video imported before kino found shots (or by an older finder), the shots
+/// found now and kept in its record, so this runs once a file. A failure is kept too
+/// (`shotsError`), so later calls do not run FFmpeg on that file again. Err: why there are none.
+async fn file_shots(svc: &AgentService, record: &MediaRecord) -> Result<Value, String> {
+    let known = record.extra.get("shots").filter(|s| s.is_array()).cloned();
+    let failed = record
+        .extra
+        .get("shotsError")
+        .and_then(Value::as_str)
+        .filter(|line| !line.is_empty());
+    if let Some(shots) = &known
+        && (current(record) || failed.is_some())
+    {
+        return Ok(shots.clone());
+    }
+    if let Some(line) = failed {
+        return Err(shots_error_reason(line));
+    }
+    let _job = SHOT_JOB.lock().await;
+    // Another call may have found them while this one waited.
+    if let Ok(Some(now)) = svc.media().read_record(&record.id)
+        && current(&now)
+        && let Some(shots) = now.extra.get("shots").filter(|s| s.is_array())
+    {
+        return Ok(shots.clone());
+    }
+    let path = svc.media().media_path(&record.id);
+    let duration = record.extra.get("duration").and_then(Value::as_f64);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("kino-shots".into())
+        .spawn(move || {
+            lower_thread_priority();
+            let options = kino_render_gpu::shot_detect::ShotDetectionOptions {
+                duration,
+                ..Default::default()
+            };
+            let found = kino_render_gpu::shot_detect::find_shots_ffmpeg(
+                &kino_render_gpu::FfmpegPipeConfig::default(),
+                &path,
+                options,
+            );
+            let _ = tx.send(found.map_err(|error| error.to_string()));
+        })
+        .map_err(|error| error.to_string())?;
+    let found = rx.await.map_err(|error| error.to_string())?;
+    let (fields, answer) = match found {
+        Ok(found) => {
+            let mut holds = json!(found.holds);
+            holds["fps"] = json!(found.fps);
+            let shots = json!(found.shots);
+            let fields = vec![
+                ("shots", shots.clone()),
+                ("holds", holds),
+                ("shotsFound", json!(found.found)),
+            ];
+            (fields, Ok(shots))
+        }
+        Err(error) => {
+            let line = first_error_line(&error);
+            let answer = known.ok_or_else(|| shots_error_reason(&line));
+            (vec![("shotsError", json!(line))], answer)
+        }
+    };
+    // Not kept (a record that cannot be written): this answer still says them, the next call
+    // looks again.
+    let _ = svc
+        .media()
+        .update_record(&record.id, |now| {
+            let mut next = now.clone();
+            for (key, value) in fields {
+                next.extra.insert(key.to_string(), value);
+            }
+            Some(next)
+        })
+        .await;
+    answer
+}
+
+/// `library {topic:"media", search?, page?}`.
+pub(crate) async fn topic_media(
+    svc: &AgentService,
+    input: &Value,
+    search: &str,
+) -> Result<ToolResponse, AgentError> {
+    let records = svc.media().read_all_records()?;
+    // The search matches a file's name or its id (in its src), as uploads of one file share a name.
+    let wanted = search.to_lowercase();
+    let found: Vec<&MediaRecord> = records
+        .iter()
+        .filter(|record| {
+            wanted.is_empty()
+                || record
+                    .name
+                    .as_deref()
+                    .is_some_and(|name| name.to_lowercase().contains(&wanted))
+                || src_of(record).to_lowercase().contains(&wanted)
+        })
+        .collect();
+    let pages = found.len().div_ceil(PAGE_SIZE).max(1);
+    let asked = input
+        .get("page")
+        .and_then(|p| p.as_f64().or_else(|| p.as_str()?.trim().parse().ok()))
+        .filter(|p| p.is_finite() && *p >= 1.0)
+        .map_or(1, |p| p.floor() as usize);
+    let page = asked.clamp(1, pages);
+    let shown =
+        &found[((page - 1) * PAGE_SIZE).min(found.len())..(page * PAGE_SIZE).min(found.len())];
+    let left = found.len().saturating_sub(page * PAGE_SIZE);
+    let mut lines: Vec<String> = shown.iter().map(|record| media_line(record)).collect();
+    // One video: all of its shots (found now when it was imported before kino found shots).
+    if shown.len() == 1 && is_video(shown[0]) {
+        let mut seen = shown[0].clone();
+        match file_shots(svc, shown[0]).await {
+            Ok(shots) => {
+                seen.extra.insert("shots".into(), shots);
+            }
+            Err(reason) => {
+                seen.extra.remove("shots");
+                seen.extra.insert("shotsError".into(), json!(reason));
+            }
+        }
+        lines.push(shots_line(&seen));
+    } else if !search.is_empty() && shown.iter().filter(|r| is_video(r)).count() > 1 {
+        lines.push("search a video's id (after /api/media/) to list all its shots".to_string());
+    }
+    if left > 0 {
+        let again = if search.is_empty() {
+            String::new()
+        } else {
+            format!(", search:{}", Value::from(search))
+        };
+        lines.push(format!(
+            "{left} more: library {{topic:\"media\", page:{}{again}}}",
+            page + 1
+        ));
+    }
+    let text = if shown.is_empty() {
+        "No media matches. project {action:\"import\", file} adds a local file.".to_string()
+    } else {
+        lines.join("\n")
+    };
+    let media: Vec<Value> = shown
+        .iter()
+        .filter_map(|record| serde_json::to_value(record).ok())
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({ "topic": "media", "media": media, "page": page, "pages": pages,
+            "total": found.len() }),
+        text,
+    ))
+}

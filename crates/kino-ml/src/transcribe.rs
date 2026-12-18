@@ -1498,11 +1498,7 @@ impl WhisperCliConfig {
                     .find(|p| p.is_file())
             });
 
-        let ffmpeg_path = if Path::new("/opt/homebrew/bin/ffmpeg").is_file() {
-            PathBuf::from("/opt/homebrew/bin/ffmpeg")
-        } else {
-            PathBuf::from("ffmpeg")
-        };
+        let ffmpeg_path = kino_schema::tools::media_tool("ffmpeg");
 
         Self {
             binary_path: discover_whisper_binary(),

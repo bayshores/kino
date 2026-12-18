@@ -202,6 +202,46 @@ pub struct RenderNode {
     pub world_bounds: Option<BoundingBox>,
     /// Preserves evaluated extension channels (trim paths, repeater, modifiers, component metadata).
     pub extra: Value,
+    /// Traced line art (`trace_image lines:true`): the renderer draws, in place of `d`, the
+    /// drawing its clip shows now, read from the side file (`lineArt.js` lineArtPathAt).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_art: Option<RenderLineArt>,
+}
+
+/// Which drawing of a line art side file a path node shows: the one at `source_time` seconds
+/// of the clip it was traced from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderLineArt {
+    pub src: String,
+    pub source_time: f64,
+}
+
+/// A line art path layer's clip time at scene `time`: the source second its clip (`lineArt.of`)
+/// shows then on the clip's own clock, 0 for a still, or the scene time when the clip is gone.
+fn line_art_for(layer: &Layer, items: &[TreeItem<'_>], time: f64) -> Option<RenderLineArt> {
+    if layer.layer_type != LayerType::Path {
+        return None;
+    }
+    let line_art = layer.extra.get("lineArt")?;
+    let src = line_art.get("src")?.as_str()?.to_string();
+    let of = line_art.get("of").and_then(Value::as_str);
+    let clip = of.and_then(|id| items.iter().find(|item| item.layer.id == id));
+    let source_time = match clip.map(|item| item.layer) {
+        Some(clip) if clip.layer_type == LayerType::Video => {
+            media_frame_state(clip, resolve_playback(clip, time).time).source_time
+        }
+        Some(_) => 0.0,
+        None => time,
+    };
+    Some(RenderLineArt {
+        src,
+        source_time: if source_time.is_finite() {
+            source_time
+        } else {
+            0.0
+        },
+    })
 }
 
 /// Evaluated audio track entry in a scene at `time`.
@@ -683,8 +723,35 @@ fn build_node(
         kind,
         children,
         world_bounds,
-        extra: serde_json::to_value(&state.extra).unwrap_or(Value::Null),
+        extra: with_boil_step(
+            serde_json::to_value(&state.extra).unwrap_or(Value::Null),
+            time,
+        ),
+        line_art: if opts.design {
+            None
+        } else {
+            line_art_for(layer, items, time)
+        },
     })
+}
+
+/// A boiling rough edge (`roughenBoil`, steps a second) draws a new seed each step; the step
+/// goes into the node so the rasterizer, which has no clock, draws it and its cache tells the
+/// steps apart (shapeModifiers.js modifiersOf).
+fn with_boil_step(mut extra: Value, time: f64) -> Value {
+    let boil = extra
+        .get("roughenBoil")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    if boil > 0.0
+        && boil.is_finite()
+        && time.is_finite()
+        && let Some(map) = extra.as_object_mut()
+    {
+        let step = (time * boil.min(30.0) + 1e-6).floor();
+        map.insert("roughenBoilStep".to_string(), Value::from(step));
+    }
+    extra
 }
 
 /// Resolves sibling paint order, mask groups, and adjacent sibling masks (`render.js renderSiblings`).
@@ -791,6 +858,7 @@ fn build_siblings(
                 children: masked_children,
                 world_bounds: group_bounds,
                 extra: Value::Null,
+                line_art: None,
             };
             below.push(wrapper);
             return Ok(below);

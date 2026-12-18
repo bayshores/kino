@@ -122,6 +122,10 @@ pub struct CallerContext {
     pub allow_held: bool,
     pub force_stop: bool,
     pub meter_file: Option<PathBuf>,
+    /// Set only when the person allowed this call in the app (approvals::run_approved); never read
+    /// from the wire.
+    #[serde(skip)]
+    pub approved: Option<crate::approvals::Approved>,
 }
 
 impl Default for CallerContext {
@@ -137,6 +141,7 @@ impl Default for CallerContext {
             allow_held: false,
             force_stop: false,
             meter_file: None,
+            approved: None,
         }
     }
 }
@@ -227,6 +232,10 @@ pub struct ServiceConfig {
     pub repo_root: Option<PathBuf>,
     pub base_url: Option<String>,
     pub no_outside: bool,
+    /// The yt-dlp that downloads YouTube references (None: KINO_YTDLP, else Homebrew's, else the
+    /// one on the PATH).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ytdlp: Option<PathBuf>,
 }
 
 impl ServiceConfig {
@@ -237,6 +246,7 @@ impl ServiceConfig {
             repo_root: None,
             base_url: None,
             no_outside: false,
+            ytdlp: None,
         }
     }
 }
