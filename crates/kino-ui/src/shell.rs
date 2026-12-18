@@ -123,6 +123,18 @@ pub fn register_workspace_keybindings(cx: &mut App) {
     ]);
 }
 
+/// Puts the launch theme back over a synced one while the window has saved no settings of its
+/// own (`settings_rev` 0). After a save the saved theme is the one on screen, so it wins.
+fn keep_launch_theme(state: &mut AppState, launch: Option<ThemeMode>, settings_rev: u64) {
+    if let Some(mode) = launch.filter(|_| settings_rev == 0) {
+        state.settings.theme_mode = mode;
+        state.settings.theme_preference = match mode {
+            ThemeMode::Dark => ThemePreference::Dark,
+            ThemeMode::Light => ThemePreference::Light,
+        };
+    }
+}
+
 /// How long the picture waits for the sound to start before it plays on without it.
 const SOUND_START_SECS: f64 = 1.0;
 
@@ -206,6 +218,9 @@ pub struct KinoWorkspaceView {
     /// Counts this window's settings changes. A sync that includes an older save than this does
     /// not replace the settings on screen (`apply_keeping_newer_settings`).
     settings_rev: Cell<u64>,
+    /// The theme asked for at launch (`--theme`): it stays over the saved one until this window
+    /// saves settings of its own (`keep_launch_theme`).
+    launch_theme: Option<ThemeMode>,
     /// Saves a slider's value shortly after its last move, instead of once per move.
     settings_save_task: Option<Task<()>>,
     _signal_task: Task<()>,
@@ -382,6 +397,7 @@ impl KinoWorkspaceView {
             ambient_task: None,
             bridge_task: None,
             settings_rev: Cell::new(0),
+            launch_theme: None,
             settings_save_task: None,
             _signal_task: signal_task,
             signal_tx,
@@ -455,6 +471,13 @@ impl KinoWorkspaceView {
         let mut view = Self::new(state, fonts, agent_service, cx);
         view.preserve_explicit_layout = true;
         view
+    }
+
+    /// Shows `mode` now and keeps it over the saved theme the engine syncs, until this window
+    /// saves settings of its own (a launch with `--theme`, and every `--snapshot` run).
+    pub fn keep_theme(&mut self, mode: ThemeMode) {
+        self.launch_theme = Some(mode);
+        keep_launch_theme(&mut self.state, self.launch_theme, 0);
     }
 
     /// Attaches the live Tokio `LiveDesktopBridge` and spawns a zero-poll event-driven GPUI
@@ -785,6 +808,7 @@ impl KinoWorkspaceView {
                 } => {
                     state_patch
                         .apply_keeping_newer_settings(&mut self.state, self.settings_rev.get());
+                    keep_launch_theme(&mut self.state, self.launch_theme, self.settings_rev.get());
                     let needs_count = u32::try_from(self.state.needs_items.len()).unwrap_or(999);
                     kino_platform::set_dock_badge((needs_count > 0).then_some(needs_count));
                     self.tell_notices(cx);
@@ -1466,6 +1490,17 @@ impl KinoWorkspaceView {
             let mods = &event.keystroke.modifiers;
             if !mods.platform && !mods.control && !mods.alt {
                 let k = event.keystroke.key.as_str();
+                // Tab and Shift+Tab move the keyboard between the buttons that take it.
+                if k == "tab" {
+                    if mods.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 let video = self.video_on_screen();
                 let handled = match (k, mods.shift) {
                     // Every key but "1" (back to the video) acts on the video, so it does
@@ -6233,6 +6268,50 @@ mod tests {
         cx.simulate_keystrokes("cmd-w");
         cx.run_until_parked();
         assert!(cx.windows().is_empty());
+    }
+
+    #[gpui::test]
+    fn tab_and_return_mark_a_found_sound(cx: &mut gpui::TestAppContext) {
+        cx.update(register_workspace_keybindings);
+        let mut state = AppState::demo_populated();
+        state.settings.reduce_motion = true;
+        state.drawer_open = true;
+        state.drawer_tab = DrawerTab::Activity;
+        state.studying.found = vec![crate::state::FoundRef {
+            id: "yt:c".into(),
+            title: "Whoosh".into(),
+            sound: true,
+            ..Default::default()
+        }];
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        cx.focus(&view);
+        let taste = |v: &KinoWorkspaceView| v.state.studying.found[0].taste;
+        // A key press is a key down and a key up; the button acts on the key up.
+        let press = |keys: &str, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_keystrokes(keys);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").expect("enter"),
+            });
+        };
+        // Tab reaches Use, Return presses it; the next Tab reaches No.
+        press("tab enter", cx);
+        view.read_with(cx, |v, _| assert_eq!(taste(v), Some(true)));
+        press("tab enter", cx);
+        view.read_with(cx, |v, _| assert_eq!(taste(v), Some(false)));
+    }
+
+    #[test]
+    fn the_launch_theme_stays_until_the_window_saves() {
+        let mut state = AppState::demo_populated();
+        keep_launch_theme(&mut state, Some(ThemeMode::Light), 0);
+        assert_eq!(state.settings.theme_mode, ThemeMode::Light);
+        assert_eq!(state.settings.theme_preference, ThemePreference::Light);
+        // Once this window saved its own settings, the synced theme is the person's choice.
+        state.settings.theme_mode = ThemeMode::Dark;
+        keep_launch_theme(&mut state, Some(ThemeMode::Light), 1);
+        assert_eq!(state.settings.theme_mode, ThemeMode::Dark);
     }
 
     #[test]

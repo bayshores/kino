@@ -2178,7 +2178,9 @@ where
 }
 
 /// A found sound's Use or No: kept as the person's sound taste. The marked one takes a quiet
-/// fill that eases in (still under reduced motion); pressing it again marks it again.
+/// fill that eases in (still under reduced motion); pressing it again marks it again. Tab
+/// reaches it and Return presses it; focused from the keyboard it shows the text fields' focus
+/// color as a ring (`input_border_color`), drawn at once, so reduced motion changes nothing.
 fn sound_mark_button<F>(
     found: &FoundRef,
     used: bool,
@@ -2196,6 +2198,7 @@ where
     let on = found.taste == Some(used);
     let id = found.id.clone();
     let (fill, quiet, lit) = (theme.fg0, theme.fg2, theme.fg0);
+    let ring = crate::input::input_border_color(true, theme);
     let face = div()
         .h(px(18.0))
         .px(px(6.0))
@@ -2214,10 +2217,19 @@ where
         } else {
             gpui::Toggled::False
         })
+        .tab_index(0)
         .flex_shrink_0()
         .cursor_pointer()
-        .rounded(px(4.0))
-        .hover(|d| d.bg(theme.fg0.opacity(0.06)))
+        // The ring sits just outside the face; the negative margin keeps the layout unchanged.
+        .m(px(-1.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .rounded(px(5.0))
+        .focus_visible(move |s| s.border_color(ring))
+        // A click marks the sound without taking the keyboard from the window.
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+            window.prevent_default()
+        })
         .on_click(move |_, window, cx| {
             on_event(
                 DrawerEvent::MarkSound {
@@ -2228,14 +2240,19 @@ where
                 cx,
             );
         })
-        .child(crate::motion::tween_on(
-            SharedString::from(format!("found-{word}-tone-{}", found.id)),
-            on,
-            move |t| {
-                face.bg(fill.opacity(0.12 * t))
-                    .text_color(crate::motion::mix(quiet, lit, t))
-            },
-        ))
+        .child(
+            div()
+                .rounded(px(4.0))
+                .hover(|d| d.bg(theme.fg0.opacity(0.06)))
+                .child(crate::motion::tween_on(
+                    SharedString::from(format!("found-{word}-tone-{}", found.id)),
+                    on,
+                    move |t| {
+                        face.bg(fill.opacity(0.12 * t))
+                            .text_color(crate::motion::mix(quiet, lit, t))
+                    },
+                )),
+        )
 }
 
 /// An agent's latest calls as small tool chips, newest first; a call that failed reads red.

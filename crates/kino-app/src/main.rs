@@ -224,6 +224,8 @@ fn run_drive(opts: &SnapshotOptions, script_path: &std::path::Path) {
             if let Some(doc) = active_doc {
                 view.set_active_document(doc);
             }
+            // The folder's saved theme syncs in after the first frame; the asked one stays.
+            view.keep_theme(theme_mode);
             if let Some(bridge) = bridge {
                 view.attach_live_bridge(bridge, cx);
             }
@@ -263,6 +265,24 @@ fn build_fixture(name: &str) -> AppState {
         "settings" => {
             let mut s = AppState::demo_populated();
             s.screen = AppScreen::Settings(SettingsSection::Appearance);
+            s
+        }
+        // Activity with two found sounds to mark use or no.
+        "studying" => {
+            use kino_ui::state::FoundRef;
+            let mut s = AppState::demo_populated();
+            s.drawer_open = true;
+            s.drawer_tab = kino_ui::DrawerTab::Activity;
+            s.studying.found = ["Whoosh", "Paper swish"]
+                .into_iter()
+                .map(|title| FoundRef {
+                    id: format!("fixture:{title}"),
+                    title: title.to_string(),
+                    length_label: "0:02".to_string(),
+                    sound: true,
+                    ..FoundRef::default()
+                })
+                .collect();
             s
         }
         _ => AppState::demo_populated(),
@@ -683,6 +703,7 @@ fn open_workspace_window(
     let agent_service = runtime.as_ref().map(|rt| Arc::clone(&rt.service));
     let live_bridge = runtime.as_ref().map(|rt| rt.live_bridge.clone());
     let fonts = launch.fonts.clone();
+    let theme = launch.theme;
 
     let bounds = Bounds {
         origin: point(px(60.0), px(60.0)),
@@ -707,6 +728,9 @@ fn open_workspace_window(
                 let mut view = KinoWorkspaceView::new(initial_state, fonts, agent_service, cx);
                 if let Some(doc) = active_doc {
                     view.set_active_document(doc);
+                }
+                if let Some(theme) = theme {
+                    view.keep_theme(theme);
                 }
                 if let Some(bridge) = live_bridge {
                     view.attach_live_bridge(bridge, cx);

@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Native app: Tab and Shift+Tab reach the Use and No sound buttons in Activity's Studying, which show a focus ring and press with Return, and `--theme light` or `--theme dark` now holds in a normal launch and in `--snapshot` runs on a data folder instead of giving way to the folder's saved theme.
 - Native reference_drift also compares text alone on a plain frame, camera still and moving, cuts in motion and the longest still hold (optical flow read on the saved references and the render), and a rendered or leveled stretch that starts late plays the scene's sound from its own start.
 - Native reference_drift compares big type and word-by-word text entrances with the saved references, look versus reads the kept check without building fonts or gathering facts, and a quieter try sketch gets the loudest one's level by its sound alone, its video copied.
 - Native look versus says the reference_drift, reference_range and skeleton gap lines above its rows, look source of every clip names the shortest lines its videos say, and a try round without a measured reference levels its sketches to the loudest one.
