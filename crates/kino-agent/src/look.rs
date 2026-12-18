@@ -230,6 +230,11 @@ pub async fn hear_media(svc: &AgentService, media_id: &str) -> Option<HeardMedia
     Some(heard)
 }
 
+/// Part of every list picture's file name. Raise it when the frames a picture is made from
+/// change (pictures made before drew image layers as plain blocks), so kept pictures are made
+/// again; the old files leave with the poster cache's size limit.
+const LIST_POSTER_VERSION: u32 = 2;
+
 /// The picture of a video in the app's videos list: one 320 px JPEG per project revision in
 /// the posters cache (16 MiB, oldest files deleted first). The cached file is returned when
 /// it exists, so only the first request for a revision renders. The render runs on its own
@@ -250,7 +255,10 @@ pub async fn list_poster(
         .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
     let pruner = CachePruner::new(&svc.config().data_dir);
     let generator = PosterGenerator::new(pruner.posters_dir(), POSTER_CACHE_BYTES);
-    let key = format!("list-r{}-{project_id}", entry.revision);
+    let key = format!(
+        "list-v{LIST_POSTER_VERSION}-r{}-{project_id}",
+        entry.revision
+    );
     let cached = generator.poster_path(&key);
     if std::fs::metadata(&cached).is_ok_and(|m| m.is_file() && m.len() > 0) {
         return Ok(Some(cached));

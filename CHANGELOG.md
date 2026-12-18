@@ -158,6 +158,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A final render in the native app waits while a check error, or in a real edit a warning that is not taste, is open, and names each (a draft is allowed).
 
 ### Fixed
+- The Videos page showed plain colored blocks for videos made of pictures. Each video's picture is now made again from its real frames.
 - The packaged app includes the kino skill, so `kino setup` works outside the project folder.
 - Settings' copied MCP configuration names the app's real path, not a `kino` command that may not exist.
 
@@ -165,6 +166,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `place_move` and `remove_move` in the native app: `move` with an id makes a move again, and `move {remove:true}` takes it away.
 
 ### Changed
+- Three icons now show what their buttons do: Follow edits is an eye, Lock is a padlock that closes when locked, and Redo beat is a circular arrow.
 - Home's Start button is a small "Start" button with an arrow at the end of the prompt box, instead of a tall block with a diamond beside it. It fills in once there is a prompt, and the arrow leans forward on hover.
 - Top bar groups over the Home photo sit in dark rounded shelters with a faint edge, and the window buttons get one too, so they read as controls instead of loose words.
 - The native app opens on Home instead of inside the last video; a question you already saw no longer pulls you off Home.

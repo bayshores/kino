@@ -2543,41 +2543,40 @@ pub fn pause_blades_mark(color: Hsla, paused: bool) -> Div {
     })
 }
 
-/// Bespoke four-corner magnetic framing reticle for `Follow edits`.
+/// An eye for `Follow edits`: the pupil fills in while the view follows the agent.
 pub fn follow_reticle_mark(color: Hsla, active: bool) -> Div {
     vector_mark(14.0, 14.0, move |origin, window| {
-        let mut pb = PathBuilder::stroke(px(1.4));
-        // Top-left bracket
-        pb.move_to(point(origin.x + px(2.0), origin.y + px(5.0)));
-        pb.line_to(point(origin.x + px(2.0), origin.y + px(2.0)));
-        pb.line_to(point(origin.x + px(5.0), origin.y + px(2.0)));
-        // Top-right bracket
-        pb.move_to(point(origin.x + px(9.0), origin.y + px(2.0)));
-        pb.line_to(point(origin.x + px(12.0), origin.y + px(2.0)));
-        pb.line_to(point(origin.x + px(12.0), origin.y + px(5.0)));
-        // Bottom-right bracket
-        pb.move_to(point(origin.x + px(12.0), origin.y + px(9.0)));
-        pb.line_to(point(origin.x + px(12.0), origin.y + px(12.0)));
-        pb.line_to(point(origin.x + px(9.0), origin.y + px(12.0)));
-        // Bottom-left bracket
-        pb.move_to(point(origin.x + px(5.0), origin.y + px(12.0)));
-        pb.line_to(point(origin.x + px(2.0), origin.y + px(12.0)));
-        pb.line_to(point(origin.x + px(2.0), origin.y + px(9.0)));
-        if let Ok(path) = pb.build() {
+        let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
+        let mut eye = PathBuilder::stroke(px(1.4));
+        eye.move_to(at(1.2, 7.0));
+        eye.cubic_bezier_to(at(12.8, 7.0), at(4.0, 2.4), at(10.0, 2.4));
+        eye.cubic_bezier_to(at(1.2, 7.0), at(10.0, 11.6), at(4.0, 11.6));
+        eye.close();
+        if let Ok(path) = eye.build() {
             window.paint_path(path, color);
         }
-        if active {
-            let mut center = PathBuilder::fill();
-            center.move_to(point(origin.x + px(7.0), origin.y + px(4.8)));
-            center.line_to(point(origin.x + px(9.2), origin.y + px(7.0)));
-            center.line_to(point(origin.x + px(7.0), origin.y + px(9.2)));
-            center.line_to(point(origin.x + px(4.8), origin.y + px(7.0)));
-            center.close();
-            if let Ok(path) = center.build() {
-                window.paint_path(path, color);
-            }
+        let pupil = if active {
+            PathBuilder::fill()
+        } else {
+            PathBuilder::stroke(px(1.3))
+        };
+        if let Ok(path) = circle_path(pupil, at(7.0, 7.0), 2.0).build() {
+            window.paint_path(path, color);
         }
     })
+}
+
+/// A circle of radius `r` around `center`, from four curves.
+fn circle_path(mut pb: PathBuilder, center: Point<Pixels>, r: f32) -> PathBuilder {
+    let k = r * 0.552_284_8;
+    let at = |x: f32, y: f32| point(center.x + px(x), center.y + px(y));
+    pb.move_to(at(r, 0.0));
+    pb.cubic_bezier_to(at(0.0, r), at(r, k), at(k, r));
+    pb.cubic_bezier_to(at(-r, 0.0), at(-k, r), at(-r, k));
+    pb.cubic_bezier_to(at(0.0, -r), at(-r, -k), at(-k, -r));
+    pb.cubic_bezier_to(at(r, 0.0), at(k, -r), at(r, -k));
+    pb.close();
+    pb
 }
 
 /// Bespoke precision timeline tracks + playhead needle mark for `Open timeline`.
@@ -2623,37 +2622,15 @@ pub fn director_notes_mark(color: Hsla) -> Div {
     })
 }
 
-/// Bespoke faceted diamond + twin vertical clamp bars mark for `Lock <time>`.
+/// A padlock for `Lock <time>`: closed and filled when `locked`, open when not.
 pub fn lock_clamp_mark(color: Hsla, locked: bool) -> Div {
     vector_mark(14.0, 14.0, move |origin, window| {
-        let mut diamond = if locked {
-            PathBuilder::fill()
-        } else {
-            PathBuilder::stroke(px(1.4))
-        };
-        diamond.move_to(point(origin.x + px(7.0), origin.y + px(1.8)));
-        diamond.line_to(point(origin.x + px(10.5), origin.y + px(7.0)));
-        diamond.line_to(point(origin.x + px(7.0), origin.y + px(12.2)));
-        diamond.line_to(point(origin.x + px(3.5), origin.y + px(7.0)));
-        diamond.close();
-        if let Ok(path) = diamond.build() {
-            window.paint_path(path, color);
-        }
-
-        // Twin vertical clamp ticks at left and right flanks
-        let mut clamps = PathBuilder::stroke(px(1.4));
-        clamps.move_to(point(origin.x + px(1.8), origin.y + px(4.2)));
-        clamps.line_to(point(origin.x + px(1.8), origin.y + px(9.8)));
-        clamps.move_to(point(origin.x + px(12.2), origin.y + px(4.2)));
-        clamps.line_to(point(origin.x + px(12.2), origin.y + px(9.8)));
-        if let Ok(path) = clamps.build() {
-            window.paint_path(path, color);
-        }
+        paint_padlock(origin, if locked { 1.0 } else { 0.0 }, color, window);
     })
 }
 
-/// `lock_clamp_mark` whose diamond fills in (and empties) and whose ink mixes from `off` to
-/// `on` over `STATE_TONE` when `locked` changes.
+/// `lock_clamp_mark` whose shackle drops shut (and lifts open), whose body fills in, and
+/// whose ink mixes from `off` to `on` over `STATE_TONE` when `locked` changes.
 pub fn lock_clamp_mark_glide(id: impl Into<ElementId>, off: Hsla, on: Hsla, locked: bool) -> Div {
     div()
         .w(px(14.0))
@@ -2664,61 +2641,91 @@ pub fn lock_clamp_mark_glide(id: impl Into<ElementId>, off: Hsla, on: Hsla, lock
             if locked { 1.0 } else { 0.0 },
             MotionSpec::STATE_TONE,
             move |bounds, t, window| {
-                let origin = bounds.origin;
-                let color = mix(off, on, t);
-                let diamond = |mut pb: PathBuilder| {
-                    pb.move_to(point(origin.x + px(7.0), origin.y + px(1.8)));
-                    pb.line_to(point(origin.x + px(10.5), origin.y + px(7.0)));
-                    pb.line_to(point(origin.x + px(7.0), origin.y + px(12.2)));
-                    pb.line_to(point(origin.x + px(3.5), origin.y + px(7.0)));
-                    pb.close();
-                    pb.build()
-                };
-                // The outline fades out while the filled diamond fades in.
-                if t < 0.999
-                    && let Ok(path) = diamond(PathBuilder::stroke(px(1.4)))
-                {
-                    window.paint_path(path, color.opacity(1.0 - t));
-                }
-                if t > 0.001
-                    && let Ok(path) = diamond(PathBuilder::fill())
-                {
-                    window.paint_path(path, color.opacity(t));
-                }
-                let mut clamps = PathBuilder::stroke(px(1.4));
-                clamps.move_to(point(origin.x + px(1.8), origin.y + px(4.2)));
-                clamps.line_to(point(origin.x + px(1.8), origin.y + px(9.8)));
-                clamps.move_to(point(origin.x + px(12.2), origin.y + px(4.2)));
-                clamps.line_to(point(origin.x + px(12.2), origin.y + px(9.8)));
-                if let Ok(path) = clamps.build() {
-                    window.paint_path(path, color);
-                }
+                paint_padlock(bounds.origin, t, mix(off, on, t), window);
             },
         ))
 }
 
-/// Bespoke twin notched chevron rewind mark for `Redo beat` (zero cliche circular arrows).
+/// A 14 px padlock; `shut` runs from 0 (shackle lifted, one leg free, body outlined) to 1
+/// (shackle down in the body, body filled).
+fn paint_padlock(origin: Point<Pixels>, shut: f32, color: Hsla, window: &mut Window) {
+    let shut = shut.clamp(0.0, 1.0);
+    let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
+    let lift = (1.0 - shut) * 1.6;
+    let shoulder = 4.6 - lift;
+    let free_leg = shoulder + 0.4 + shut * (6.6 - shoulder - 0.4);
+    let mut shackle = PathBuilder::stroke(px(1.4));
+    shackle.move_to(at(4.6, 6.6));
+    shackle.line_to(at(4.6, shoulder));
+    shackle.cubic_bezier_to(
+        at(9.4, shoulder),
+        at(4.6, shoulder - 3.1),
+        at(9.4, shoulder - 3.1),
+    );
+    shackle.line_to(at(9.4, free_leg));
+    if let Ok(path) = shackle.build() {
+        window.paint_path(path, color);
+    }
+    let body = |mut pb: PathBuilder| {
+        pb.move_to(at(4.0, 6.6));
+        pb.line_to(at(10.0, 6.6));
+        pb.cubic_bezier_to(at(11.4, 8.0), at(10.8, 6.6), at(11.4, 7.2));
+        pb.line_to(at(11.4, 11.4));
+        pb.cubic_bezier_to(at(10.0, 12.8), at(11.4, 12.2), at(10.8, 12.8));
+        pb.line_to(at(4.0, 12.8));
+        pb.cubic_bezier_to(at(2.6, 11.4), at(3.2, 12.8), at(2.6, 12.2));
+        pb.line_to(at(2.6, 8.0));
+        pb.cubic_bezier_to(at(4.0, 6.6), at(2.6, 7.2), at(3.2, 6.6));
+        pb.close();
+        pb.build()
+    };
+    if let Ok(path) = body(PathBuilder::stroke(px(1.4))) {
+        window.paint_path(path, color);
+    }
+    if shut > 0.001
+        && let Ok(path) = body(PathBuilder::fill())
+    {
+        window.paint_path(path, color.opacity(shut));
+    }
+}
+
+/// A clockwise circular arrow for `Redo beat`.
 pub fn redo_prism_mark(color: Hsla) -> Div {
     vector_mark(14.0, 14.0, move |origin, window| {
-        let mut chevrons = PathBuilder::stroke(px(1.6));
-        // Left notched chevron
-        chevrons.move_to(point(origin.x + px(6.8), origin.y + px(3.0)));
-        chevrons.line_to(point(origin.x + px(2.4), origin.y + px(7.0)));
-        chevrons.line_to(point(origin.x + px(6.8), origin.y + px(11.0)));
-        // Right notched chevron
-        chevrons.move_to(point(origin.x + px(11.6), origin.y + px(3.0)));
-        chevrons.line_to(point(origin.x + px(7.2), origin.y + px(7.0)));
-        chevrons.line_to(point(origin.x + px(11.6), origin.y + px(11.0)));
-        if let Ok(path) = chevrons.build() {
+        let (cx, cy, r) = (7.0_f32, 7.2_f32, 4.6_f32);
+        let on_ring = |degrees: f32| {
+            let a = degrees.to_radians();
+            (cx + r * a.cos(), cy + r * a.sin())
+        };
+        let at = |(x, y): (f32, f32)| point(origin.x + px(x), origin.y + px(y));
+        let mut ring = PathBuilder::stroke(px(1.5));
+        ring.move_to(at(on_ring(20.0)));
+        let mut degrees = 20.0;
+        while degrees < 292.0 {
+            degrees = (degrees + 12.0_f32).min(292.0);
+            ring.line_to(at(on_ring(degrees)));
+        }
+        if let Ok(path) = ring.build() {
             window.paint_path(path, color);
         }
-
-        // Subtle stepped notch tick on right shoulder
-        let mut notch = PathBuilder::stroke(px(1.3));
-        notch.move_to(point(origin.x + px(11.8), origin.y + px(5.6)));
-        notch.line_to(point(origin.x + px(11.8), origin.y + px(8.4)));
-        if let Ok(path) = notch.build() {
-            window.paint_path(path, color.opacity(0.75));
+        // The head points along the ring, clockwise, at its open end.
+        let end = on_ring(292.0);
+        let a = 292.0_f32.to_radians();
+        let (tx, ty) = (-a.sin(), a.cos());
+        let (nx, ny) = (-ty, tx);
+        let mut head = PathBuilder::fill();
+        head.move_to(at((end.0 + tx * 2.6, end.1 + ty * 2.6)));
+        head.line_to(at((
+            end.0 - tx * 0.6 + nx * 2.4,
+            end.1 - ty * 0.6 + ny * 2.4,
+        )));
+        head.line_to(at((
+            end.0 - tx * 0.6 - nx * 2.4,
+            end.1 - ty * 0.6 - ny * 2.4,
+        )));
+        head.close();
+        if let Ok(path) = head.build() {
+            window.paint_path(path, color);
         }
     })
 }
