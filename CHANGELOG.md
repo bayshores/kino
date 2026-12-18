@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- Top bar groups (window buttons, the kino menu, the toolbar, Export and the right buttons) keep their rounded boxes off the Home photo too: the Videos list, a video and Settings now draw them in the theme's raised panel color with a hairline edge (`components.rs` `page_shelter`), where the matte look drew nothing before.
+
 ## [0.2.0] - 2026-12-18
 
 The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.0-mac-arm64.dmg`, with the zip and `kino-update.json` that in-app updates read.

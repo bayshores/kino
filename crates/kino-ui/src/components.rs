@@ -996,7 +996,14 @@ pub fn liquid_glass_pod(theme: &KinoTheme, radius: f32) -> Div {
         .items_center()
         .gap(px(4.0))
         .px(px(6.0))
-        .child(optical_surface_backdrop_inner(mat, radius, theme))
+        // Matte look: the same rounded box as over the Home photo, in the page's own colors,
+        // so top bar groups keep their boxes on every screen.
+        .when(crate::theme::matte_look(), |d| {
+            d.child(page_shelter(theme, radius))
+        })
+        .when(!crate::theme::matte_look(), |d| {
+            d.child(optical_surface_backdrop_inner(mat, radius, theme))
+        })
 }
 
 /// Floating smoked Tahoe Liquid Glass pod tailored for dark stage backdrops (Home over dark video
@@ -1043,6 +1050,24 @@ pub fn stage_shelter(radius: f32) -> Div {
             spread_radius: px(0.0),
             inset: false,
         }])
+}
+
+/// Fill and edge of [`page_shelter`]: the raised panel color and the theme's hairline.
+fn page_shelter_colors(theme: &KinoTheme) -> (Hsla, Hsla) {
+    (theme.bg2, theme.line)
+}
+
+/// The matte look's shelter behind top bar controls off the stage photo: the same rounded box
+/// as [`stage_shelter`], flat, in the theme's raised panel color with its hairline edge.
+pub fn page_shelter(theme: &KinoTheme, radius: f32) -> Div {
+    let (fill, edge) = page_shelter_colors(theme);
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(radius.min(13.0)))
+        .bg(fill)
+        .border_1()
+        .border_color(edge)
 }
 
 /// A card that is part of a page (a choice, a shot tray, a reference). Matte look: a faint
@@ -3264,6 +3289,15 @@ pub fn optical_cta_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_shelter_is_visible_and_stands_off_the_page_in_both_themes() {
+        for theme in [KinoTheme::dark(), KinoTheme::light()] {
+            let (fill, edge) = page_shelter_colors(&theme);
+            assert!(fill.a > 0.9 && edge.a > 0.05);
+            assert!((fill.l - theme.bg0.l).abs() > 0.03);
+        }
+    }
 
     #[test]
     fn slider_fraction_clamps_cleanly_at_endpoints() {

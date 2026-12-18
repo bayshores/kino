@@ -19,8 +19,9 @@ use gpui::{
 use crate::components::{
     CrystalTone, OpticalMaterial, chevron_down_mark, crystal_button, director_notes_mark,
     export_gate_mark, follow_reticle_mark, liquid_glass_pod, liquid_glass_stage_pod,
-    morphing_glass_control, optical_drop_shadows, optical_surface_backdrop, pause_blades_mark,
-    settings_sliders_mark, stage_edition_mark, theme_half_mark, timeline_tracks_mark,
+    morphing_glass_control, optical_drop_shadows, optical_surface_backdrop, page_shelter,
+    pause_blades_mark, settings_sliders_mark, stage_edition_mark, theme_half_mark,
+    timeline_tracks_mark,
 };
 use crate::motion::{key_fade, mix, presence, tween, tween_on};
 use crate::new_video::load_stage_theme_assets_by_id;
@@ -1061,7 +1062,13 @@ where
             .gap(px(7.0))
             .cursor_pointer()
             .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleRenderMenu, window, cx))
-            .child(optical_surface_backdrop(idle_mat, 999.0, theme))
+            // Matte look: the same box as the other top bar groups.
+            .when(crate::theme::matte_look(), |d| {
+                d.child(page_shelter(theme, 999.0))
+            })
+            .when(!crate::theme::matte_look(), |d| {
+                d.child(optical_surface_backdrop(idle_mat, 999.0, theme))
+            })
             .child(crate::components::control_wash(999.0, false, theme))
             .child(export_gate_mark(theme.fg_mid))
             .child("Export")
