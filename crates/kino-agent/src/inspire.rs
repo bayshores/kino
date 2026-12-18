@@ -535,12 +535,24 @@ pub async fn handle_inspire(
                 .collect();
             format!("{} saved reference(s):\n{}", cached.len(), lines.join("\n"))
         };
+        // The project's numbered searches first, for forget and sounds <n> (projectText).
+        let mut searches = Vec::new();
+        let mut text = text;
+        if let Ok(project_id) = crate::look::resolve_project_id(svc, input, caller) {
+            let state = svc.agent_state().read(&project_id).await?;
+            let line = crate::inspire_verbs::searches_line(&state);
+            if !line.is_empty() {
+                text = format!("{line}\n{text}");
+            }
+            searches = crate::inspire_verbs::project_searches(&state);
+        }
         return Ok(ToolResponse::ok(
             json!({
                 "topic": "inspire",
                 "offline": offline,
                 "ytDlpVersion": ytdlp,
                 "refs": cached,
+                "searches": searches,
             }),
             text,
         ));

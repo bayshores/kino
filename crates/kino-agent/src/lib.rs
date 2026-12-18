@@ -76,6 +76,7 @@ mod look_plan;
 pub mod loudness;
 mod lyrics_lookup;
 pub mod manage;
+pub mod manage_exports;
 pub mod manage_files;
 pub mod media_import;
 mod mix_peaks;
@@ -5876,6 +5877,45 @@ done
         );
         assert!(saved.data["rest"]["x"].is_number(), "{}", saved.data);
 
+        // An export queue saves each scene's file in its folder, zips them and closes.
+        let out = ws.dir.join("exports");
+        let started = manage(json!({ "resource": "exports", "quality": "draft",
+            "options": { "format": "png" }, "out": out }))
+        .await;
+        assert!(started.ok, "{}", started.text);
+        assert!(
+            started.text.contains("started draft png for 1 scene"),
+            "{}",
+            started.text
+        );
+        let batch = started.data["batch"].as_str().expect("batch").to_string();
+        let done = manage(json!({ "resource": "exports", "action": "wait", "batch": batch })).await;
+        assert_eq!(done.data["status"], json!("completed"), "{}", done.text);
+        let file = done.data["jobs"][0]["path"].as_str().expect("path");
+        assert!(
+            file.ends_with(".png") && std::path::Path::new(file).exists(),
+            "{file}"
+        );
+        let zipped =
+            manage(json!({ "resource": "exports", "action": "zip", "batch": batch })).await;
+        assert!(
+            std::path::Path::new(zipped.data["zip"].as_str().expect("zip")).exists(),
+            "{}",
+            zipped.text
+        );
+        manage(json!({ "resource": "exports", "action": "close", "batch": batch })).await;
+        let gone = svc
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "manage", "id": pid, "options": { "resource": "exports", "action": "status", "batch": batch } }),
+                caller.clone(),
+            )
+            .await;
+        assert!(
+            format!("{gone:?}").contains("No open export queue with that batch ID"),
+            "{gone:?}"
+        );
+
         // A file's credit set by hand is listed by the project that plays it.
         let record: kino_store::MediaRecord =
             serde_json::from_value(json!({ "id": "abc-1.png", "src": "/api/media/abc-1.png",
@@ -9635,6 +9675,34 @@ done
         let unknown = copy("copy nowhere".into()).await.expect("refusal");
         assert_eq!(unknown.error_code.as_deref(), Some("unknown_project"));
         assert!(unknown.text.contains("; there is no project \"nowhere\"."));
+
+        // `forget <n>` takes a search off the project's numbered list, listed with no search.
+        svc.agent_state()
+            .update(&other, |draft| {
+                draft.extra.insert(
+                    "refSearches".into(),
+                    json!([
+                    { "n": 1, "query": "night drive edit", "kind": "videos", "ids": ["yt:a"] },
+                    { "n": 2, "query": "city loop", "kind": "shorts", "ids": [] }]),
+                );
+            })
+            .await
+            .expect("searches");
+        let listed = copy(String::new()).await.expect("list");
+        assert!(
+            listed.text.starts_with("inspire searches (name:\"forget <n>\" removes one): 1) \"night drive edit\" 1 found · 2) shorts \"city loop\" 0 found\n"),
+            "{}",
+            listed.text
+        );
+        let forgot = copy("forget 2".into()).await.expect("forget");
+        assert_eq!(forgot.text, "Forgot search 2 (\"city loop\").");
+        let missing = copy("forget 9".into()).await;
+        assert!(
+            format!("{missing:?}").contains("There is no search 9 in this project: they are 1."),
+            "{missing:?}"
+        );
+        let state = svc.agent_state().read(&other).await.expect("state");
+        assert_eq!(crate::inspire_sounds::next_search(&state), 3);
     }
 
     #[tokio::test]

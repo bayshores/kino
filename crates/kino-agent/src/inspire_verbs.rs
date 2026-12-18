@@ -7,8 +7,8 @@
 //! original's inspire project state `seen`), `{at, kinds, words}` per reference, and feed check's
 //! type rules (check_facts.rs) and the order's label step (order.rs). What this app cannot do is
 //! refused with the reason: it measures a reference inside the call that saves or measures it (so
-//! nothing runs in the background to cancel) and keeps no numbered list of video searches on a
-//! project. `use` and `no` keep a found sound effect as the person's sound taste (sound_rank.rs).
+//! nothing runs in the background to cancel). `forget <n>` takes a search off the project's
+//! numbered list (`refSearches` and `soundSearches`). `use` and `no` keep a found sound effect as the person's sound taste (sound_rank.rs).
 
 use std::sync::LazyLock;
 
@@ -72,7 +72,7 @@ pub(crate) async fn handle_verb(
         "seen" => Box::pin(seen(svc, caller, input, rest)).await,
         "measure" => Box::pin(measure(svc, caller, input, rest)).await,
         "cancel" => cancel(rest),
-        "forget" => forget(rest),
+        "forget" => forget(svc, caller, input, rest).await,
         "copy" => copy(svc, caller, input, rest).await,
         _ => sound_taste(svc, caller, input, verb, rest).await,
     }
@@ -582,9 +582,56 @@ fn cancel(rest: &str) -> Result<ToolResponse, AgentError> {
     ))
 }
 
-/// `forget <n>`: refused with the reason, as this app keeps no numbered list of searches on a
-/// project (search results go to the shared reference cache).
-fn forget(rest: &str) -> Result<ToolResponse, AgentError> {
+/// The project's numbered searches, oldest first: its video and shorts searches
+/// (`refSearches`) and its sounds searches (`soundSearches`), as `{n, query, kind, ids}`.
+pub(crate) fn project_searches(state: &kino_store::AgentState) -> Vec<Value> {
+    let mut all: Vec<Value> = ["refSearches", crate::inspire_sounds::STATE_KEY]
+        .iter()
+        .filter_map(|key| state.extra.get(*key).and_then(Value::as_array))
+        .flatten()
+        .filter(|one| one["n"].as_u64().is_some())
+        .cloned()
+        .collect();
+    all.sort_by_key(|one| one["n"].as_u64());
+    all
+}
+
+/// The list line of the project's searches (the original's projectText): the newest 8 as
+/// `n) "query" k found`, a sounds or shorts search with its kind first; "" with none.
+pub(crate) fn searches_line(state: &kino_store::AgentState) -> String {
+    let all = project_searches(state);
+    if all.is_empty() {
+        return String::new();
+    }
+    let shown: Vec<String> = all[all.len().saturating_sub(8)..]
+        .iter()
+        .map(|one| {
+            let kind = match one["kind"].as_str() {
+                Some(kind @ ("sounds" | "shorts")) => format!("{kind} "),
+                _ => String::new(),
+            };
+            let found = one["ids"].as_array().map_or(0, Vec::len);
+            format!(
+                "{}) {kind}\"{}\" {found} found",
+                one["n"],
+                one["query"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    format!(
+        "inspire searches (name:\"forget <n>\" removes one): {}",
+        shown.join(" · ")
+    )
+}
+
+/// `forget <n>`: takes search n off the project's numbered list (the original's inspire
+/// forget); its number is not given to a later search.
+async fn forget(
+    svc: &AgentService,
+    caller: &CallerContext,
+    input: &Value,
+    rest: &str,
+) -> Result<ToolResponse, AgentError> {
     let n = rest
         .trim()
         .parse::<u64>()
@@ -595,11 +642,38 @@ fn forget(rest: &str) -> Result<ToolResponse, AgentError> {
             "forget names a search by its number: library {topic:\"inspire\", name:\"forget 2\"} (library {topic:\"inspire\"} lists them).".to_string(),
         ));
     };
-    Ok(ToolResponse::error(
-        "unavailable",
-        format!(
-            "There is no search {n} to forget: this kino keeps no numbered list of searches on a project (search results go to the shared reference cache, not the project). unsave <ref> removes a saved reference."
-        ),
+    let project_id = crate::look::resolve_project_id(svc, input, caller)?;
+    let state = svc.agent_state().read(&project_id).await?;
+    let all = project_searches(&state);
+    let Some(found) = all.iter().find(|one| one["n"].as_u64() == Some(n)).cloned() else {
+        let numbers: Vec<String> = all.iter().map(|one| one["n"].to_string()).collect();
+        let they = if numbers.is_empty() {
+            String::new()
+        } else {
+            format!(": they are {}", numbers.join(", "))
+        };
+        return Err(AgentError::NotFound(format!(
+            "There is no search {n} in this project{they}."
+        )));
+    };
+    svc.agent_state()
+        .update(&project_id, |draft| {
+            let next = crate::inspire_sounds::next_search(draft);
+            for key in ["refSearches", crate::inspire_sounds::STATE_KEY] {
+                if let Some(list) = draft.extra.get_mut(key).and_then(Value::as_array_mut) {
+                    list.retain(|one| one["n"].as_u64() != Some(n));
+                }
+            }
+            draft.extra.insert(
+                crate::inspire_sounds::NEXT_SEARCH_KEY.to_string(),
+                json!(next),
+            );
+        })
+        .await?;
+    let query = found["query"].as_str().unwrap_or("");
+    Ok(ToolResponse::ok(
+        json!({ "forgot": n }),
+        format!("Forgot search {n} (\"{query}\")."),
     ))
 }
 

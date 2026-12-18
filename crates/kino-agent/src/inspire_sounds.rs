@@ -493,16 +493,26 @@ fn offline() -> AgentError {
     )
 }
 
-/// The next search number of a project: one past the newest of its video and sounds searches.
+/// Where a forget keeps the next search number, so a forgotten number is not given again.
+pub(crate) const NEXT_SEARCH_KEY: &str = "nextSearch";
+
+/// The next search number of a project: one past the newest of its video and sounds searches,
+/// and never below the number kept by a forget.
 pub(crate) fn next_search(state: &kino_store::AgentState) -> u64 {
-    ["refSearches", STATE_KEY]
+    let past_newest = ["refSearches", STATE_KEY]
         .iter()
         .filter_map(|key| state.extra.get(*key).and_then(Value::as_array))
         .flatten()
         .filter_map(|one| one["n"].as_u64())
         .max()
         .unwrap_or(0)
-        + 1
+        + 1;
+    let kept = state
+        .extra
+        .get(NEXT_SEARCH_KEY)
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    past_newest.max(kept)
 }
 
 /// Keeps a sounds search on the project (`state.searches`, newest 30): runs inside the call's one

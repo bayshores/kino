@@ -18,7 +18,7 @@ use crate::types::{AgentError, CallerContext, ToolResponse, ToolVerb};
 /// A field an update may leave alone (None), clear (Some(None)) or set.
 type Clearable = Option<Option<String>>;
 
-const RESOURCES: &str = "projects, templates, folders, trash, comments, shares, easings, effects, pieces, document, csv, media";
+const RESOURCES: &str = "projects, templates, folders, trash, comments, shares, easings, effects, pieces, document, csv, media, exports";
 
 fn bad(message: impl Into<String>) -> AgentError {
     AgentError::InvalidInput(message.into())
@@ -362,6 +362,12 @@ pub async fn manage(
             crate::manage_files::document_action(svc, options, &action, project.clone()).await
         }
         ("csv", _) => crate::manage_files::csv_action(svc, options, &action, project.clone()).await,
+        ("exports", _) => {
+            // An export's action is start when none is given (reach-exports.mjs).
+            let action = text(options, "action").unwrap_or_else(|| "start".to_string());
+            crate::manage_exports::exports_action(svc, options, &action, &need_project()?, caller)
+                .await
+        }
         ("media", "original" | "peaks") => {
             crate::manage_files::media_file_action(svc, options, &action).await
         }
