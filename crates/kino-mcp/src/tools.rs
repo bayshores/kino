@@ -27,7 +27,7 @@ pub const RELOADED_LINE: &str =
 /// Notice appended when `x-kino-tools` detects an update that could not be fetched.
 pub const RECONNECT_LINE: &str = "kino was updated; reconnect the kino MCP server (/mcp in Claude Code) to get the new tools. Until then the kino command takes the same call (kino look mode=critique).";
 
-/// The 23 `notes` actions an agent may send (matches `backend/agent/actions.mjs`).
+/// The 21 `notes` actions an agent may send.
 pub const NOTES_ACTIONS: &[&str] = &[
     "list",
     "set_plan",
@@ -39,13 +39,11 @@ pub const NOTES_ACTIONS: &[&str] = &[
     "deck",
     "checkpoint",
     "answer",
-    "helper",
     "release",
     "judge",
     "try",
     "ask",
     "withdraw",
-    "radio",
     "intents",
     "viewer",
     "critique",
@@ -493,17 +491,14 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(
-                    "Read the open motion project as an outline: one line per layer: name, code (L1), type, position, size, look, animations (A1 in fade 0.2–0.8); layers already read are only counted. Also: direction, step and deck (trust them over memory), the plan, check counts, the person's notes (inbox). No project open: lists projects.",
+                    "Outline of the open project: layers (code, type, box, anims; read ones counted), direction, step, deck, plan, check counts, inbox notes. No project open: lists projects.",
                 ),
             ),
             (
                 "inputSchema",
                 obj_schema(
                     vec![
-                        (
-                            "project",
-                            str_prop_desc("Id or name; default: the open one"),
-                        ),
+                        ("project", str_prop()),
                         ("scene", str_prop()),
                         ("page", int_min(1)),
                         ("full", bool_prop_desc("Repeat unchanged layers")),
@@ -524,10 +519,8 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(concat!(
-                    "Change the motion project (layers, animations, scenes) with a list of ops, saved as one revision. The receipt: new names, codes, changes, check counts.\n",
-                    "Each op is {op, ...fields}; refer to things by name, code (L3, s1, A2) or layer.kind (title.in); one scene needs no sceneId.\n",
-                    "Common ops: add_layer {layerType:rectangle|ellipse|text|image|video|audio|group|script, name, properties:{x,y,width,height,fill,text,fontSize}} · update_layer {layer, properties} · delete_layer · add_animation {layer, preset, start, duration} (preset-fade, move, …) · set_font {layers, family, weight}\n",
-                    "library {topic:\"op\", name} gives exact fields. A refused edit saves nothing; resend it fixed: {retry:\"E1\", fix:{\"3\":{fields}}}."
+                    "Apply ops in one revision; returns receipt (codes, changes, check counts). Each op: {op, ...fields}; refs use name, code (L3, s1, A2) or layer.kind.\n",
+                    "Core: add_layer {layerType, name, properties, animations?}, update_layer, delete_layer, add_animation {layer, preset, start, duration}, set_font. Refused edit: {retry:\"E1\", fix:{\"3\":{fields}}}."
                 )),
             ),
             (
@@ -541,7 +534,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                                 (
                                     "description",
                                     JsonNode::s(
-                                        "add_layer may hold animations:[{preset, start, duration}]. compose {format, look, duration, beats:[{recipe, text}]} builds a scene, format {name, slots} a whole video; recipe, move, place/align/stack/fit, set_brand, set_cue, variants, templates, retime: library blocks. at: seconds, \"after:x\", \"with:x+0.1\", \"cue:x\", \"auto\".",
+                                        "compose {format, look, duration, beats} or format {name, slots} build scenes/videos. Layout/blocks/cues: library blocks. at: seconds, after:x, with:x, cue:x, auto.",
                                     ),
                                 ),
                                 ("minItems", JsonNode::Int(1)),
@@ -556,10 +549,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                             "retry",
                             JsonNode::obj(vec![
                                 ("type", JsonNode::s("string")),
-                                (
-                                    "description",
-                                    JsonNode::s("A refused edit's code: send its ops again"),
-                                ),
+                                ("description", JsonNode::s("Refused edit code to resend")),
                                 ("maxLength", JsonNode::Int(16)),
                             ]),
                         ),
@@ -569,9 +559,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                                 ("type", JsonNode::s("object")),
                                 (
                                     "description",
-                                    JsonNode::s(
-                                        "With retry: op number → fields to change (null removes one), a whole op, or null to drop it",
-                                    ),
+                                    JsonNode::s("Op index -> patch (null drops field or op)"),
                                 ),
                             ]),
                         ),
@@ -581,26 +569,18 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                                 ("type", JsonNode::s("integer")),
                                 (
                                     "description",
-                                    JsonNode::s(
-                                        "The rev you read: rebased, or refused if it no longer applies",
-                                    ),
+                                    JsonNode::s("Expected rev (rebased or refused)"),
                                 ),
                                 ("minimum", JsonNode::Int(1)),
                             ]),
                         ),
                         ("project", str_prop()),
-                        (
-                            "dry_run",
-                            bool_prop_desc("Plan: the receipt, nothing saved"),
-                        ),
+                        ("dry_run", bool_prop_desc("Preview receipt only")),
                         (
                             "request_id",
                             JsonNode::obj(vec![
                                 ("type", JsonNode::s("string")),
-                                (
-                                    "description",
-                                    JsonNode::s("Repeat-safe: the same id is saved once"),
-                                ),
+                                ("description", JsonNode::s("Idempotency key")),
                                 ("maxLength", JsonNode::Int(128)),
                             ]),
                         ),
@@ -620,12 +600,9 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             ("title", JsonNode::s("Check quality")),
             (
                 "description",
-                JsonNode::s(concat!(
-                    "Check the animation's quality: the top 10 findings, each with a measured value, what is required and a fix op.\n",
-                    "Errors (type size, overlap, contrast, reading time, …) block a final render, in a real edit warnings too; taste and advice never.\n",
-                    "fix:\"auto\" applies the fixes marked (auto) as one edit. rules: only these rule codes (true: repeat the Rules line). pixels:false skips pixel checks.\n",
-                    "A deliberate exception: edit with waive_check {code, target, reason}."
-                )),
+                JsonNode::s(
+                    "Top findings with measured values and fix ops. fix:\"auto\" applies safe fixes. rules: codes (or true to repeat Rules). pixels:false skips renders; listen:false reads saved audio. Waive: edit waive_check.",
+                ),
             ),
             (
                 "inputSchema",
@@ -633,6 +610,16 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                     vec![
                         ("project", str_prop()),
                         ("scene", str_prop()),
+                        (
+                            "scope",
+                            JsonNode::obj(vec![
+                                ("type", JsonNode::s("string")),
+                                (
+                                    "enum",
+                                    JsonNode::str_array(&["scene", "all", "document", "project"]),
+                                ),
+                            ]),
+                        ),
                         (
                             "fix",
                             JsonNode::obj(vec![
@@ -658,14 +645,20 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                             )]),
                         ),
                         ("pixels", bool_prop()),
+                        ("listen", bool_prop()),
+                        (
+                            "limit",
+                            JsonNode::obj(vec![
+                                ("type", JsonNode::s("integer")),
+                                ("minimum", JsonNode::Int(1)),
+                                ("maximum", JsonNode::Int(100)),
+                            ]),
+                        ),
                         (
                             "fps",
                             JsonNode::obj(vec![
                                 ("type", JsonNode::s("number")),
-                                (
-                                    "description",
-                                    JsonNode::s("Frame rate to judge judder at (default 30)"),
-                                ),
+                                ("description", JsonNode::s("Judder fps (default 30)")),
                                 ("minimum", JsonNode::Int(1)),
                                 ("maximum", JsonNode::Int(120)),
                             ]),
@@ -686,26 +679,9 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             ("title", JsonNode::s("See frames")),
             (
                 "description",
-                JsonNode::s(concat!(
-                    "See frames. Modes:\n",
-                    "sheet (default): 12 frames by shot; from/to stretch.\n",
-                    "review: key moments, findings, seams; repeat: changed. Final needs it.\n",
-                    "frame: at t, 1280 px max; times:[2-4] side by side.\n",
-                    "frames: from/to (every:n), or times:[60]; layer crops.\n",
-                    "motion: graph + trace (movers, cover, slivers, cuts).\n",
-                    "zoom: one layer close up.\n",
-                    "strip: 6 frames of anim; every:true all.\n",
-                    "compare: beside rev.\n",
-                    "changed: since your last look.\n",
-                    "variants: in rows.\n",
-                    "try: try/sketch clip (option?, round?, t|from/to|times|every).\n",
-                    "source: all clips or layer crop; times:[s].\n",
-                    "board: storyboard, 4 shots a page.\n",
-                    "reference: an inspire ref near t.\n",
-                    "versus: beside saved refs, gaps; final runs it.\n",
-                    "viewer: fresh-viewer packet; beats: intents.\n",
-                    "critique: fresh-critic packet; P0s block final."
-                )),
+                JsonNode::s(
+                    "See frames. sheet (default): 12 by shot; from/to. review: moments/seams (final needs). frame: at t or times. frames: from/to, every:n, times. motion: graph+trace. zoom: layer. strip: anim (every:true). compare: rev. changed: since last. variants. try: sketch clip. source: clips/layer crop. board: storyboard. reference: ref at t. versus: vs refs. viewer: fresh viewer. critique: P0s block final.",
+                ),
             ),
             (
                 "inputSchema",
@@ -753,7 +729,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(
-                    "Exact properties of up to 10 layers or animations: non-default fields, every animation. Targets: names, codes or selectors like text, text[fontSize>40], *[name~=title], animation[kind=in], s2 rectangle. fields: only those keys. cues (or cues[kind=beat]) lists named moments and rhythm; speech:<layer> a voice's words; cuts the cut list.",
+                    "Exact non-default props and anims for up to 10 targets (names, codes, selectors like text[fontSize>40], cues, speech:<layer>, cuts). fields limits keys; at samples time.",
                 ),
             ),
             (
@@ -777,6 +753,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                                 ("items", str_prop()),
                             ]),
                         ),
+                        ("at", num_min(0)),
                         ("project", str_prop()),
                     ],
                     &["targets"],
@@ -791,7 +768,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(
-                    "Export: start, wait (checked, 55s), status, queue, cancel. draft: half size/30fps; preview:fast: 640px/15fps. from/to: draft excerpt. final: full size, gated. awaiting_approval: wait {job:id}. More: library rules render.",
+                    "Export: start, wait, status, queue, cancel. draft (half/30fps) or preview:fast (640px/15fps); from/to excerpt; final gated. More: library rules render.",
                 ),
             ),
             (
@@ -839,15 +816,8 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                                 (
                                     "enum",
                                     JsonNode::str_array(&[
-                                        "mp4",
-                                        "webm",
-                                        "mov",
-                                        "gif",
-                                        "png",
-                                        "jpeg",
-                                        "apng",
-                                        "png-sequence",
-                                        "lottie",
+                                        "mp4", "webm", "mov", "gif", "png", "jpeg", "apng",
+                                        "png-zip", "lottie", "still",
                                     ]),
                                 ),
                             ]),
@@ -875,7 +845,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                             ]),
                         ),
                         ("job", str_prop()),
-                        ("wait", bool_prop_desc("start: answer with checked files")),
+                        ("wait", bool_prop_desc("Wait for checked files")),
                         ("out", str_prop_desc("Absolute folder")),
                         ("project", str_prop()),
                     ],
@@ -898,7 +868,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(
-                    "How kino works: op {name} (fields), rules {name} (captions, beats, cues…), search {search}, fonts {search}, media {page}, sounds|music {search}, blocks (recipes, looks), inspire {search|name|ideas} (YouTube edits), techniques.",
+                    "Docs: op {name}, rules {name}, search/fonts/sounds/music {search}, media {page}, blocks, inspire {search|name|ideas}, guide, techniques.",
                 ),
             ),
             (
@@ -955,7 +925,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(
-                    "Undo turns (groups of edits) or saved revisions. list; revert {turn} undoes one turn, keeping later ones; restore {rev} brings one back.",
+                    "list; revert {turn} (undoes one turn); restore {rev} (reverts to rev).",
                 ),
             ),
             (
@@ -985,7 +955,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(
-                    "Plan, notes. set_plan {steps}, {done:[2]}; reply {id, text}; resolve {id}; add {text}; keep {id, layers}; brief {fields?, log?, no_playback?}; deck {reroll|swap}; checkpoint {id} asks a stop; answer {id, rev, words, read_as, rejected?}; ask {question, options}; radio {apply?}; helper {text}; release; judge {refs|videos:[[a,b]]}. intents {beats:[{from,to,intent}]}; viewer {rev, report, matches, bugs}; critique {rev, lines, +matches, bugs}; verdict {of, rev, words, best}: theirs, best = bar; needs {items:[{what,why,ask,options}]} or {id, answer|status}: material. publish {where}.",
+                    "set_plan {steps|done}; add {text}; reply {id, text}; resolve/keep {id}; brief {fields?, log?, no_playback?}; deck {reroll|swap}; checkpoint {id}; answer {id, rev, words, read_as, rejected?}; ask {question, options}; release; judge {refs}; intents {beats}; viewer/critique {rev, ...}; verdict {of, rev, words, best}; needs {items|id}; publish {where}.",
                 ),
             ),
             (
@@ -1104,7 +1074,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(
-                    "list; create {id, name, width, height, duration}; open, archive to Trash {id}; duplicate {id, name}; import {file} (absolute path or openverse:<id>); share {id, role} (person approves); record {options:{step}} the screen (library guide recording); manage {options} (library rules workspace).",
+                    "list; create {id, name, width, height, duration}; open/archive {id}; duplicate {id, name}; import {file}; share {id, role}; record {options}; manage {options}.",
                 ),
             ),
             (
@@ -1370,6 +1340,8 @@ impl SchemaValidationError {
 
 /// Validate `raw_input` against the schema for `tool_name` and return the cleaned object.
 ///
+/// Performs BAML-style silent boundary coercion (stringified numbers/booleans, single scalar
+/// to 1-element array, and safe enum aliases) before returning the validated object.
 /// For the 6 `keepUnknownKeys` tools (`edit`, `look`, `render`, `library`, `notes`, `project`),
 /// unknown keys are preserved verbatim. For the 4 strict tools (`status`, `check`, `inspect`,
 /// `history`), unknown keys are stripped to match Zod `z.object(...)` behavior.
@@ -1378,7 +1350,7 @@ pub fn validate_tool_input(
     schema: &JsonNode,
     raw_input: &Value,
 ) -> Result<Value, SchemaValidationError> {
-    let map = match raw_input {
+    let mut map = match raw_input {
         Value::Null => Map::new(),
         Value::Object(m) => m.clone(),
         _ => {
@@ -1389,7 +1361,7 @@ pub fn validate_tool_input(
         }
     };
 
-    validate_object_schema(schema, &map, "")?;
+    coerce_validate_object_schema(tool_name, schema, &mut map, "")?;
 
     if tool_keeps_unknown_keys(tool_name) {
         Ok(Value::Object(map))
@@ -1419,9 +1391,63 @@ fn join_path(prefix: &str, segment: &str) -> String {
     }
 }
 
-fn validate_object_schema(
+fn enum_alias(tool_name: &str, field_path: &str, raw: &str) -> Option<&'static str> {
+    let word = raw.trim().to_ascii_lowercase();
+    match (tool_name, field_path, word.as_str()) {
+        ("project", "action", "new") => Some("create"),
+        ("library", "topic", "recipes") => Some("blocks"),
+        ("notes", "action", "plan") => Some("set_plan"),
+        ("render", "format", "png-sequence") => Some("png-zip"),
+        _ => None,
+    }
+}
+
+fn parse_coerced_bool(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_coerced_integer(raw: &str) -> Option<Value> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(i) = trimmed.parse::<i64>() {
+        return Some(Value::Number(serde_json::Number::from(i)));
+    }
+    let f = trimmed.parse::<f64>().ok()?;
+    if !f.is_finite()
+        || f.fract() != 0.0
+        || f < (MIN_SAFE_INTEGER as f64)
+        || f > (MAX_SAFE_INTEGER as f64)
+    {
+        return None;
+    }
+    Some(Value::Number(serde_json::Number::from(f as i64)))
+}
+
+fn parse_coerced_number(raw: &str) -> Option<Value> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(i) = trimmed.parse::<i64>() {
+        return Some(Value::Number(serde_json::Number::from(i)));
+    }
+    let f = trimmed.parse::<f64>().ok()?;
+    if !f.is_finite() {
+        return None;
+    }
+    serde_json::Number::from_f64(f).map(Value::Number)
+}
+
+fn coerce_validate_object_schema(
+    tool_name: &str,
     schema: &JsonNode,
-    map: &Map<String, Value>,
+    map: &mut Map<String, Value>,
     path: &str,
 ) -> Result<(), SchemaValidationError> {
     if let Some(JsonNode::Array(required)) = schema.get("required") {
@@ -1438,30 +1464,32 @@ fn validate_object_schema(
 
     if let Some(JsonNode::Object(props)) = schema.get("properties") {
         for (prop_name, prop_schema) in props {
-            if let Some(val) = map.get(prop_name) {
+            if let Some(val) = map.get(prop_name).cloned() {
                 let field_path = join_path(path, prop_name);
-                validate_node_value(prop_schema, val, &field_path)?;
+                let coerced = coerce_validate_node(tool_name, prop_schema, &val, &field_path)?;
+                map.insert(prop_name.clone(), coerced);
             }
         }
     }
     Ok(())
 }
 
-fn validate_node_value(
+fn coerce_validate_node(
+    tool_name: &str,
     schema: &JsonNode,
     value: &Value,
     path: &str,
-) -> Result<(), SchemaValidationError> {
+) -> Result<Value, SchemaValidationError> {
     // Empty schema `{}` accepts any JSON value (e.g. `library.explore`, `notes.log[]`).
     if matches!(schema, JsonNode::Object(entries) if entries.is_empty()) {
-        return Ok(());
+        return Ok(value.clone());
     }
 
     if let Some(JsonNode::Array(variants)) = schema.get("anyOf") {
         let mut last_err = None;
         for variant in variants {
-            match validate_node_value(variant, value, path) {
-                Ok(()) => return Ok(()),
+            match coerce_validate_node(tool_name, variant, value, path) {
+                Ok(coerced) => return Ok(coerced),
                 Err(e) => last_err = Some(e),
             }
         }
@@ -1483,16 +1511,19 @@ fn validate_node_value(
                         choices: vec![expected.clone()],
                     });
                 }
-                return Ok(());
+                return Ok(value.clone());
             }
             JsonNode::Bool(expected) => {
-                if value.as_bool() != Some(*expected) {
+                let coerced = value
+                    .as_bool()
+                    .or_else(|| value.as_str().and_then(parse_coerced_bool));
+                if coerced != Some(*expected) {
                     return Err(SchemaValidationError::InvalidField {
                         field: path.to_string(),
                         message: format!("Expected {expected}"),
                     });
                 }
-                return Ok(());
+                return Ok(Value::Bool(*expected));
             }
             _ => {}
         }
@@ -1503,17 +1534,21 @@ fn validate_node_value(
             .iter()
             .filter_map(|n| n.as_str().map(ToString::to_string))
             .collect();
-        let matched = value
-            .as_str()
-            .is_some_and(|s| choices.iter().any(|c| c == s));
-        if !matched {
-            return Err(SchemaValidationError::BadChoice {
-                field: path.to_string(),
-                value: value.clone(),
-                choices,
-            });
+        if let Some(raw) = value.as_str() {
+            if let Some(exact) = choices.iter().find(|c| c.as_str() == raw) {
+                return Ok(Value::String(exact.clone()));
+            }
+            if let Some(mapped) = enum_alias(tool_name, path, raw)
+                && choices.iter().any(|c| c == mapped)
+            {
+                return Ok(Value::String(mapped.to_string()));
+            }
         }
-        return Ok(());
+        return Err(SchemaValidationError::BadChoice {
+            field: path.to_string(),
+            value: value.clone(),
+            choices,
+        });
     }
 
     if let Some(expected_type) = schema.get("type").and_then(JsonNode::as_str) {
@@ -1533,22 +1568,29 @@ fn validate_node_value(
                         message: format!("Too long: expected at most {max_len} characters"),
                     });
                 }
+                return Ok(value.clone());
             }
             "boolean" => {
-                if !value.is_boolean() {
-                    return Err(SchemaValidationError::InvalidField {
+                let b = value
+                    .as_bool()
+                    .or_else(|| value.as_str().and_then(parse_coerced_bool))
+                    .ok_or_else(|| SchemaValidationError::InvalidField {
                         field: path.to_string(),
                         message: "Expected boolean".to_string(),
-                    });
-                }
+                    })?;
+                return Ok(Value::Bool(b));
             }
             "integer" => {
-                let Some(n) = value.as_f64() else {
-                    return Err(SchemaValidationError::InvalidField {
-                        field: path.to_string(),
-                        message: "Expected integer".to_string(),
-                    });
-                };
+                let coerced = match value {
+                    Value::String(s) => parse_coerced_integer(s),
+                    Value::Number(_) => Some(value.clone()),
+                    _ => None,
+                }
+                .ok_or_else(|| SchemaValidationError::InvalidField {
+                    field: path.to_string(),
+                    message: "Expected integer".to_string(),
+                })?;
+                let n = coerced.as_f64().unwrap_or(f64::NAN);
                 if !n.is_finite() || n.fract() != 0.0 {
                     return Err(SchemaValidationError::InvalidField {
                         field: path.to_string(),
@@ -1556,14 +1598,19 @@ fn validate_node_value(
                     });
                 }
                 check_numeric_bounds(schema, n, path)?;
+                return Ok(coerced);
             }
             "number" => {
-                let Some(n) = value.as_f64() else {
-                    return Err(SchemaValidationError::InvalidField {
-                        field: path.to_string(),
-                        message: "Expected number".to_string(),
-                    });
-                };
+                let coerced = match value {
+                    Value::String(s) => parse_coerced_number(s),
+                    Value::Number(_) => Some(value.clone()),
+                    _ => None,
+                }
+                .ok_or_else(|| SchemaValidationError::InvalidField {
+                    field: path.to_string(),
+                    message: "Expected number".to_string(),
+                })?;
+                let n = coerced.as_f64().unwrap_or(f64::NAN);
                 if !n.is_finite() {
                     return Err(SchemaValidationError::InvalidField {
                         field: path.to_string(),
@@ -1571,13 +1618,18 @@ fn validate_node_value(
                     });
                 }
                 check_numeric_bounds(schema, n, path)?;
+                return Ok(coerced);
             }
             "array" => {
-                let Some(arr) = value.as_array() else {
-                    return Err(SchemaValidationError::InvalidField {
-                        field: path.to_string(),
-                        message: "Expected array".to_string(),
-                    });
+                let mut arr = match value {
+                    Value::Array(items) => items.clone(),
+                    Value::String(_) | Value::Number(_) | Value::Object(_) => vec![value.clone()],
+                    _ => {
+                        return Err(SchemaValidationError::InvalidField {
+                            field: path.to_string(),
+                            message: "Expected array".to_string(),
+                        });
+                    }
                 };
                 if let Some(JsonNode::Int(min_items)) = schema.get("minItems")
                     && (arr.len() as i64) < *min_items
@@ -1596,25 +1648,32 @@ fn validate_node_value(
                     });
                 }
                 if let Some(item_schema) = schema.get("items") {
-                    for (idx, item) in arr.iter().enumerate() {
-                        validate_node_value(item_schema, item, &format!("{path}[{idx}]"))?;
+                    for (idx, item) in arr.iter_mut().enumerate() {
+                        *item = coerce_validate_node(
+                            tool_name,
+                            item_schema,
+                            item,
+                            &format!("{path}[{idx}]"),
+                        )?;
                     }
                 }
+                return Ok(Value::Array(arr));
             }
             "object" => {
-                let Some(obj) = value.as_object() else {
+                let Some(mut obj) = value.as_object().cloned() else {
                     return Err(SchemaValidationError::InvalidField {
                         field: path.to_string(),
                         message: "Expected object".to_string(),
                     });
                 };
-                validate_object_schema(schema, obj, path)?;
+                coerce_validate_object_schema(tool_name, schema, &mut obj, path)?;
+                return Ok(Value::Object(obj));
             }
             _ => {}
         }
     }
 
-    Ok(())
+    Ok(value.clone())
 }
 
 fn check_numeric_bounds(
@@ -1845,10 +1904,6 @@ fn missing_field_call(tool: &str, input: &Value) -> Option<String> {
             ("read_as", json!("<what you take them to mean>")),
         ],
         "notes.set_plan" => vec![("steps", json!(["<step 1>", "<step 2>", "<step 3>"]))],
-        "notes.helper" => vec![(
-            "text",
-            json!("<the task, such as: find 3 fast-cut edits like this one>"),
-        )],
         "library.op" => vec![("name", json!("<the op's name, such as add_layer>"))],
         "library.search" => vec![("search", json!("<a word, such as move>"))],
         _ if tool == "inspect" => {
@@ -1922,11 +1977,44 @@ pub fn with_home_folders(tool_name: &str, input: Value, home_override: Option<&s
     Value::Object(obj)
 }
 
+/// Build the effective reply text for an MCP `tools/call` result, appending `next: <call>` when
+/// `response.next` is set and not already reflected in `response.text` (matching
+/// `kino-cli`'s `effective_reply_text`).
+fn effective_response_text(response: &ToolResponse) -> String {
+    let base = response.text.as_str();
+    let Some(next) = response
+        .next
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return base.to_string();
+    };
+    if base.contains(&format!("next: {next}")) {
+        return base.to_string();
+    }
+    let last_line_is_next = base
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .is_some_and(|l| l.trim_start().starts_with("next: "));
+    if last_line_is_next || base.trim_start().starts_with('{') {
+        return base.to_string();
+    }
+    if base.is_empty() {
+        format!("next: {next}")
+    } else if base.ends_with('\n') {
+        format!("{base}next: {next}")
+    } else {
+        format!("{base}\nnext: {next}")
+    }
+}
+
 /// Format an `AgentService` [`ToolResponse`] as an MCP `tools/call` result object.
 pub fn tool_result_from_response(response: &ToolResponse) -> Value {
     let mut content = vec![json!({
         "type": "text",
-        "text": response.text,
+        "text": effective_response_text(response),
     })];
 
     if let Some(images) = response.data.get("images").and_then(Value::as_array) {
@@ -2010,10 +2098,16 @@ mod tests {
             report.instructions_chars,
             INSTRUCTIONS_CHAR_LIMIT
         );
-        // Exact hash parity with kino's JS `agentToolList()` (`backend/agent/tool-sync.mjs`).
-        assert_eq!(tools_hash(&tools), "b552bd9d41318fdc");
-        assert_eq!(report.definition_chars, 12_162);
-        assert_eq!(report.definition_tokens, 5_792);
+        // New Rust catalog hash after reclaiming prose tokens, syncing enums, and declaring check/inspect keys.
+        assert_eq!(tools_hash(&tools), "427fc5c869a7d4bf");
+        assert!(
+            report.definition_tokens <= 5_400,
+            "tool list is {} tokens ({} chars), over 5,400 target",
+            report.definition_tokens,
+            report.definition_chars
+        );
+        assert_eq!(report.definition_chars, 10_043);
+        assert_eq!(report.definition_tokens, 4_783);
 
         // No em dashes (U+2014) anywhere in instructions or tool definitions.
         assert!(!AGENT_INSTRUCTIONS.contains('\u{2014}'));
@@ -2021,6 +2115,179 @@ mod tests {
         for tool in &tools {
             assert!(!tool.to_json_string().contains('\u{2014}'));
         }
+    }
+
+    #[test]
+    fn tool_result_from_response_appends_next_without_duplicating() {
+        let ok_resp = ToolResponse::ok(json!({}), "saved rev 2").with_next("check {}");
+        let ok_res = tool_result_from_response(&ok_resp);
+        assert!(ok_res.get("isError").is_none());
+        assert_eq!(ok_res["content"][0]["text"], "saved rev 2\nnext: check {}");
+
+        let err_resp = ToolResponse::error("no_project", "No open project.")
+            .with_next("project {action:\"create\"}");
+        let err_res = tool_result_from_response(&err_resp);
+        assert_eq!(err_res["isError"], true);
+        assert_eq!(
+            err_res["content"][0]["text"],
+            "No open project.\nnext: project {action:\"create\"}"
+        );
+
+        let already_end = ToolResponse::ok(json!({}), "ok\nnext: look {mode:\"review\"}")
+            .with_next("look {mode:\"review\"}");
+        assert_eq!(
+            tool_result_from_response(&already_end)["content"][0]["text"],
+            "ok\nnext: look {mode:\"review\"}"
+        );
+
+        let already_inline =
+            ToolResponse::ok(json!({}), "next: check {}\nlong body").with_next("check {}");
+        assert_eq!(
+            tool_result_from_response(&already_inline)["content"][0]["text"],
+            "next: check {}\nlong body"
+        );
+
+        let other_final_next =
+            ToolResponse::ok(json!({}), "ok\nnext: status {}").with_next("check {}");
+        assert_eq!(
+            tool_result_from_response(&other_final_next)["content"][0]["text"],
+            "ok\nnext: status {}"
+        );
+
+        let empty_text = ToolResponse::ok(json!({}), "").with_next("status {}");
+        assert_eq!(
+            tool_result_from_response(&empty_text)["content"][0]["text"],
+            "next: status {}"
+        );
+
+        let trailing_nl = ToolResponse::ok(json!({}), "done\n").with_next("status {}");
+        assert_eq!(
+            tool_result_from_response(&trailing_nl)["content"][0]["text"],
+            "done\nnext: status {}"
+        );
+
+        let blank_next = ToolResponse::ok(json!({}), "done").with_next("   ");
+        assert_eq!(
+            tool_result_from_response(&blank_next)["content"][0]["text"],
+            "done"
+        );
+
+        let json_text = ToolResponse::ok(json!({}), r#"{"ok":true}"#).with_next("status {}");
+        assert_eq!(
+            tool_result_from_response(&json_text)["content"][0]["text"],
+            r#"{"ok":true}"#
+        );
+    }
+
+    #[test]
+    fn validate_tool_input_coerces_scalars_and_aliases_and_keeps_valid_keys() {
+        let tools = default_agent_tools();
+        let status_schema = tools[0].get("inputSchema").unwrap();
+        let edit_schema = tools[1].get("inputSchema").unwrap();
+        let check_schema = tools[2].get("inputSchema").unwrap();
+        let look_schema = tools[3].get("inputSchema").unwrap();
+        let inspect_schema = tools[4].get("inputSchema").unwrap();
+        let render_schema = tools[5].get("inputSchema").unwrap();
+        let library_schema = tools[6].get("inputSchema").unwrap();
+        let notes_schema = tools[8].get("inputSchema").unwrap();
+        let project_schema = tools[9].get("inputSchema").unwrap();
+
+        // Stringified integers and floats
+        let v = validate_tool_input(
+            "status",
+            status_schema,
+            &json!({"page": "3", "full": "true"}),
+        )
+        .unwrap();
+        assert_eq!(v["page"].as_u64(), Some(3));
+        assert_eq!(v["full"], true);
+
+        let v = validate_tool_input("status", status_schema, &json!({"page": "3.0"})).unwrap();
+        assert_eq!(v["page"].as_u64(), Some(3));
+
+        let v = validate_tool_input("look", look_schema, &json!({"t": "0.5"})).unwrap();
+        assert_eq!(v["t"].as_f64(), Some(0.5));
+
+        for bad in ["NaN", "inf", "infinity", "abc", "   "] {
+            assert!(
+                validate_tool_input("look", look_schema, &json!({"t": bad})).is_err(),
+                "expected {bad} to fail number coercion"
+            );
+        }
+        assert!(validate_tool_input("status", status_schema, &json!({"page": "3.5"})).is_err());
+        assert!(validate_tool_input("status", status_schema, &json!({"full": "yes"})).is_err());
+        assert!(validate_tool_input("status", status_schema, &json!({"full": "1"})).is_err());
+
+        // Single scalar coerced to 1-element array
+        let v = validate_tool_input(
+            "inspect",
+            inspect_schema,
+            &json!({"targets": "L1", "at": "1.25", "unknown": 1}),
+        )
+        .unwrap();
+        assert_eq!(v["targets"], json!(["L1"]));
+        assert_eq!(v["at"].as_f64(), Some(1.25));
+        assert!(v.get("unknown").is_none());
+
+        let v =
+            validate_tool_input("edit", edit_schema, &json!({"ops": {"op": "add_layer"}})).unwrap();
+        assert_eq!(v["ops"], json!([{"op": "add_layer"}]));
+
+        let v = validate_tool_input(
+            "notes",
+            notes_schema,
+            &json!({"action": "plan", "steps": "draft", "done": "2"}),
+        )
+        .unwrap();
+        assert_eq!(v["action"], "set_plan");
+        assert_eq!(v["steps"], json!(["draft"]));
+        assert_eq!(v["done"].as_u64(), Some(2));
+
+        assert!(validate_tool_input("inspect", inspect_schema, &json!({"targets": true})).is_err());
+        assert!(validate_tool_input("inspect", inspect_schema, &json!({"targets": null})).is_err());
+
+        // check keeps newly declared listen/scope/limit and coerces them
+        let v = validate_tool_input(
+            "check",
+            check_schema,
+            &json!({"listen": "FALSE", "scope": "scene", "limit": "10", "rules": "contrast", "extra": 9}),
+        )
+        .unwrap();
+        assert_eq!(v["listen"], false);
+        assert_eq!(v["scope"], "scene");
+        assert_eq!(v["limit"].as_u64(), Some(10));
+        assert_eq!(v["rules"], json!(["contrast"]));
+        assert!(v.get("extra").is_none());
+
+        let v = validate_tool_input("check", check_schema, &json!({"rules": "true"})).unwrap();
+        assert_eq!(v["rules"], true);
+
+        // Safe enum aliases and synced formats
+        assert_eq!(
+            validate_tool_input("project", project_schema, &json!({"action": "new"})).unwrap()["action"],
+            "create"
+        );
+        assert_eq!(
+            validate_tool_input("library", library_schema, &json!({"topic": "recipes"})).unwrap()["topic"],
+            "blocks"
+        );
+        assert_eq!(
+            validate_tool_input("render", render_schema, &json!({"format": "png-sequence"}))
+                .unwrap()["format"],
+            "png-zip"
+        );
+        assert_eq!(
+            validate_tool_input("render", render_schema, &json!({"format": "png-zip"})).unwrap()["format"],
+            "png-zip"
+        );
+        assert_eq!(
+            validate_tool_input("render", render_schema, &json!({"format": "still"})).unwrap()["format"],
+            "still"
+        );
+
+        // Dead notes actions removed
+        assert!(validate_tool_input("notes", notes_schema, &json!({"action": "radio"})).is_err());
+        assert!(validate_tool_input("notes", notes_schema, &json!({"action": "helper"})).is_err());
     }
 
     #[test]
@@ -2069,26 +2336,26 @@ mod tests {
         );
         assert_eq!(parsed["next"], r#"look {"mode":"sheet","t":2}"#);
 
-        // notes action:"plan" -> set_plan via underscore part match
+        // notes action:"chekpoint" -> checkpoint via Damerau-Levenshtein
         let notes_schema = tools[8].get("inputSchema").unwrap();
-        let bad_notes = json!({"action": "plan", "steps": ["a"]});
+        let bad_notes = json!({"action": "chekpoint", "id": "rough"});
         let err = validate_tool_input("notes", notes_schema, &bad_notes).unwrap_err();
         let refusal = schema_refusal("notes", &bad_notes, &err);
         let parsed: Value =
             serde_json::from_str(refusal["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(
             parsed["next"],
-            r#"notes {"action":"set_plan","steps":["a"]}"#
+            r#"notes {"action":"checkpoint","id":"rough"}"#
         );
 
-        // library topic:"recipes" -> blocks via CHOICE_WORDS
+        // library topic:"docs" -> guide via closest_choice alias hint
         let library_schema = tools[6].get("inputSchema").unwrap();
-        let bad_lib = json!({"topic": "recipes"});
+        let bad_lib = json!({"topic": "docs"});
         let err = validate_tool_input("library", library_schema, &bad_lib).unwrap_err();
         let refusal = schema_refusal("library", &bad_lib, &err);
         let parsed: Value =
             serde_json::from_str(refusal["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(parsed["next"], r#"library {"topic":"blocks"}"#);
+        assert_eq!(parsed["next"], r#"library {"topic":"guide"}"#);
 
         // inspect {} -> fills targets placeholder
         let inspect_schema = tools[4].get("inputSchema").unwrap();
