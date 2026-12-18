@@ -1194,6 +1194,22 @@ pub struct ClipLineSpec {
     pub slowed: bool,
 }
 
+/// One saved spoken line a clip of the scene plays (`ctx.savedLines`, `speech_unplayed`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedLineSpec {
+    pub layer_id: String,
+    #[serde(default)]
+    pub layer: String,
+    pub text: String,
+    pub from: f64,
+    pub to: f64,
+    #[serde(default)]
+    pub slowed: bool,
+    #[serde(default)]
+    pub partial: bool,
+}
+
 /// Measured fingerprint of a saved reference (`backend/measure/fingerprint.mjs`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1300,11 +1316,25 @@ pub struct ScriptIssue {
     pub message: String,
 }
 
-/// Song frequency band hits for `music_follow`.
+/// Song frequency band hits for `music_follow` (`.bands` sidecar, `engine/audioLevels.js`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SongBandHits {
+    /// Legacy hit timestamps in scene seconds (used when per-band curves are empty).
     #[serde(default)]
     pub hits: Vec<f64>,
+    /// Sample rate (frames per second) of `low`, `mid`, `high` onset curves (typically 30).
+    #[serde(default)]
+    pub rate: f64,
+    /// Low-band (< 150 Hz) onset strengths `0.0..=1.0` at `rate` frames/s in file time.
+    #[serde(default)]
+    pub low: Vec<f64>,
+    /// Mid-band (150..2500 Hz) onset strengths `0.0..=1.0` at `rate` frames/s in file time.
+    #[serde(default)]
+    pub mid: Vec<f64>,
+    /// High-band (>= 2500 Hz) onset strengths `0.0..=1.0` at `rate` frames/s in file time.
+    #[serde(default)]
+    pub high: Vec<f64>,
 }
 
 /// Optional rich context passed to quality checks (`engine/quality/index.js context`).
@@ -1328,6 +1358,8 @@ pub struct CheckContext<'a> {
     pub speech: Vec<SpeechEntry>,
     /// The lines the scene's clips say (reference_range's voice row names them in its fix).
     pub clip_lines: Vec<ClipLineSpec>,
+    /// Saved spoken lines of every enabled clip in the scene, heard or muted (`speech_unplayed`).
+    pub saved_lines: Vec<SavedLineSpec>,
     pub people: HashMap<String, PeopleData>,
     pub source_shots: HashMap<String, Vec<SourceShotSpan>>,
     pub media_damage: HashMap<String, ClipDamage>,

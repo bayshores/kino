@@ -1614,10 +1614,11 @@ pub(crate) fn next_move(
         return (order.step, Some(call));
     }
     // The material against the story, before planning.
-    if let Some((step, call)) = video
-        .doc
-        .and_then(|doc| crate::needs::material_step(state, doc))
-    {
+    if let Some((step, call)) = video.doc.and_then(|doc| {
+        crate::needs::material_step(state, doc, |scene| {
+            video.picture.has_speech(doc, state.brief.as_ref(), scene)
+        })
+    }) {
         return (step, Some(call));
     }
     if stop == Some("board") {

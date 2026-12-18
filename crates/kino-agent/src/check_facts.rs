@@ -3,19 +3,21 @@
 //! looked like (house memory).
 //!
 //! [`gather`] reads them once per call from what the native app already stores (media records,
-//! the agent state, the document, house memory). It never runs a new analysis and never writes.
-//! The project's saved references count when their record was measured (a scanned file), as the
-//! original counts only fingerprinted ones; their labeled moments (`library inspire seen`) feed
-//! the type rules. A fact the native app does not store (spoken words, people, song bands,
-//! burned-in text) is left out, so the rules that need it stay quiet instead of guessing.
+//! the agent state, the document, house memory, kept audio/transcript sidecars). It never runs a
+//! new analysis and never writes. The project's saved references count when their record was
+//! measured (a scanned file), as the original counts only fingerprinted ones; their labeled
+//! moments (`library inspire seen`) feed the type rules. A fact with no saved sidecar or media
+//! record (for instance a clip not yet transcribed or scanned for people) is left out, so the
+//! rules that need it stay quiet instead of guessing.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use kino_quality::{
-    AskItem, CheckContext, ClipLineSpec, DeckSpec, HouseMemoryEntry, HouseMoment, LengthSpec,
-    MediaHolds, MediaSize, ReferenceFingerprint, ReferenceHeard, ReferenceSpec, SeenRefMoment,
-    SourceShotSpan, StyleContext, TECHNIQUES,
+    AskItem, BurnedTextData, CheckContext, ClipDamage, ClipLineSpec, DeckSpec, HouseMemoryEntry,
+    HouseMoment, LengthSpec, MediaHolds, MediaSize, ReferenceFingerprint, ReferenceHeard,
+    ReferenceSpec, SavedLineSpec, SeenRefMoment, SongBandHits, SourceShotSpan, StyleContext,
+    TECHNIQUES,
 };
 use kino_render_gpu::shot_detect::{DetectedShot, HoldPattern};
 use kino_schema::{BoardShot, Document, LayerType, Scene};
@@ -59,6 +61,8 @@ pub struct CheckFacts {
     pub media_sizes: BTreeMap<String, MediaSize>,
     pub media_names: BTreeMap<String, String>,
     pub media_holds: BTreeMap<String, MediaHolds>,
+    pub media_damage: BTreeMap<String, ClipDamage>,
+    pub burned_text: BTreeMap<String, BurnedTextData>,
     pub source_shots: BTreeMap<String, Vec<SourceShotSpan>>,
     /// The project's saved references that were measured, in save order (`savedRefIds`).
     pub saved_ref_ids: Vec<String>,
@@ -77,6 +81,12 @@ pub struct CheckFacts {
     /// check call only. Not serialized: its stamp counts in the fingerprint.
     #[serde(skip)]
     pub speech: BTreeMap<String, Vec<kino_quality::SpeechEntry>>,
+    /// Saved band onset hits (`<file>.bands`) per scene and music layer id (`music_follow`).
+    #[serde(skip)]
+    pub song_bands: BTreeMap<String, BTreeMap<String, SongBandHits>>,
+    /// Saved spoken lines per scene for all enabled clips (heard or muted, `speech_unplayed`).
+    #[serde(skip)]
+    pub saved_lines: BTreeMap<String, Vec<SavedLineSpec>>,
     /// Draws script layers where nothing else moves (script_frames.rs), for `held_static`.
     #[serde(skip)]
     pub(crate) script_pictures: Option<std::sync::Arc<crate::script_frames::CheckScriptPictures>>,
@@ -103,6 +113,21 @@ impl CheckFacts {
                 .hash(&mut hasher);
         }
         crate::heard_speech::stamp(&self.speech, &mut hasher);
+        crate::heard_speech::stamp_bands(&self.song_bands, &mut hasher);
+        for (scene, lines) in &self.saved_lines {
+            scene.hash(&mut hasher);
+            for line in lines {
+                (
+                    &line.layer_id,
+                    &line.text,
+                    line.from.to_bits(),
+                    line.to.to_bits(),
+                    line.slowed,
+                    line.partial,
+                )
+                    .hash(&mut hasher);
+            }
+        }
         hasher.finish()
     }
 
@@ -151,6 +176,8 @@ impl CheckFacts {
         ctx.media_sizes = self.media_sizes.clone().into_iter().collect();
         ctx.media_names = self.media_names.clone().into_iter().collect();
         ctx.media_holds = self.media_holds.clone().into_iter().collect();
+        ctx.media_damage = self.media_damage.clone().into_iter().collect();
+        ctx.burned_text = self.burned_text.clone().into_iter().collect();
         ctx.source_shots = self.source_shots.clone().into_iter().collect();
         ctx.house = self.house.iter().filter_map(house_entry).collect();
         ctx.saved_ref_ids = self.saved_ref_ids.clone();
@@ -166,6 +193,14 @@ impl CheckFacts {
             Vec::new()
         };
         ctx.speech = self.speech.get(scene_id).cloned().unwrap_or_default();
+        ctx.song_bands = self
+            .song_bands
+            .get(scene_id)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        ctx.saved_lines = self.saved_lines.get(scene_id).cloned().unwrap_or_default();
     }
 
     /// The script layer drawer for a context that lives as long as these facts.
@@ -232,10 +267,13 @@ pub fn gather(
         });
     add_media_facts(svc, doc, &mut facts);
     // What each scene's heard layers say and how loud they are, from kept transcripts, peaks,
-    // loudness curves and song shapes only (never measuring), so status, look and review judge
-    // the sound rules as check does.
+    // loudness curves, band hits and song shapes only (never measuring), so status, look and
+    // review judge the sound rules as check does.
     let scenes: Vec<&Scene> = doc.scenes.iter().collect();
     facts.speech = crate::heard_speech::scene_speech(svc, doc, state.brief.as_ref(), &scenes);
+    facts.song_bands = crate::heard_speech::scene_song_bands(svc, &scenes, &facts.speech);
+    let codes = crate::refs::assign_codes(&state.codes, doc, &BTreeMap::new());
+    facts.saved_lines = all_saved_lines(svc, doc, state.brief.as_ref(), &scenes, &codes);
     // One small record file per saved reference; an unmeasured one (a link this app did not
     // download, a file that did not scan) is not counted.
     let data_dir = &svc.config().data_dir;
@@ -273,7 +311,6 @@ pub fn gather(
     if looked >= RANGE_REFS
         && let Some(scene) = video
     {
-        let codes = crate::refs::assign_codes(&state.codes, doc, &BTreeMap::new());
         facts.clip_lines = scene_lines(svc, doc, state.brief.as_ref(), scene, &codes);
     }
     facts.house = svc.house().others(project_id, Some(&doc.name));
@@ -459,6 +496,84 @@ pub(crate) fn heard_scene_lines(
     found
 }
 
+/// Saved spoken lines for every enabled video/audio layer in `scenes` (heard or muted, for
+/// `speech_unplayed`). Reads each unique media file's saved transcript at most once; never
+/// transcribes.
+fn all_saved_lines(
+    svc: &AgentService,
+    doc: &Document,
+    brief: Option<&Value>,
+    scenes: &[&Scene],
+    codes: &kino_store::AgentCodes,
+) -> BTreeMap<String, Vec<SavedLineSpec>> {
+    use kino_anim::playback::{
+        is_remapped, media_playback_range, media_scene_time, media_sound_time,
+    };
+    let mut by_src: HashMap<&str, Vec<kino_audio_plan::speech::ClipLine>> = HashMap::new();
+    let mut out = BTreeMap::new();
+    for scene in scenes {
+        let mut found = Vec::new();
+        for layer in &scene.layers {
+            let sound = matches!(layer.layer_type, LayerType::Video | LayerType::Audio);
+            if !sound || layer.src.is_empty() || !kino_audio_plan::common::layer_enabled(layer) {
+                continue;
+            }
+            let lines = by_src
+                .entry(layer.src.as_str())
+                .or_insert_with(|| crate::deck_notes::saved_lines_of(svc, doc, brief, &layer.src));
+            if lines.is_empty() {
+                continue;
+            }
+            let Some(range) = media_playback_range(layer, scene.duration) else {
+                continue;
+            };
+            let slowed = is_remapped(layer);
+            let ends = if slowed {
+                (range.offset, media_sound_time(layer, range.end))
+            } else {
+                (range.offset, range.offset + range.duration)
+            };
+            let plays = (ends.0.min(ends.1), ends.0.max(ends.1));
+            let at = |file: f64, step: fn(f64) -> f64| -> Option<f64> {
+                let scene_time = if slowed {
+                    media_scene_time(layer, file)?
+                } else {
+                    range.start + file - range.offset
+                };
+                let time = step(scene_time * 100.0) / 100.0;
+                time.is_finite().then_some(time)
+            };
+            let name = crate::refs::ref_name(&layer.id, codes);
+            for line in lines.iter() {
+                let whole = line.start >= plays.0 - 1e-6 && line.end <= plays.1 + 1e-6;
+                if !whole && !(line.end > plays.0 + 1e-6 && line.start < plays.1 - 1e-6) {
+                    continue;
+                }
+                let clip_start = line.start.max(plays.0);
+                let clip_end = line.end.min(plays.1);
+                let (Some(a), Some(b)) = (at(clip_start, f64::floor), at(clip_end, f64::ceil))
+                else {
+                    continue;
+                };
+                found.push(SavedLineSpec {
+                    layer_id: layer.id.clone(),
+                    layer: name.clone(),
+                    text: line.text.clone(),
+                    from: a.min(b),
+                    to: a.max(b),
+                    slowed,
+                    partial: !whole,
+                });
+            }
+        }
+        if !found.is_empty() {
+            found.sort_by(|a, b| a.from.total_cmp(&b.from));
+            out.insert(scene.id.clone(), found);
+        }
+    }
+    out
+}
+
 /// The longest shown scene: not a component, not a copy of another scene for another format.
 pub fn video_scene(doc: &Document) -> Option<&Scene> {
     doc.scenes
@@ -502,14 +617,14 @@ fn add_media_facts(svc: &AgentService, doc: &Document, facts: &mut CheckFacts) {
             if let Some(name) = &record.name {
                 facts.media_names.insert(src.clone(), name.clone());
             }
+            let is_video = layer.layer_type == LayerType::Video;
+            let is_screenshot =
+                is_video && record.extra.get("recording").is_some_and(Value::is_object);
             let number = |key: &str| record.extra.get(key).and_then(Value::as_f64);
             if let (Some(width), Some(height)) = (number("width"), number("height"))
                 && width > 0.0
                 && height > 0.0
             {
-                let is_video = layer.layer_type == LayerType::Video;
-                let is_screenshot =
-                    is_video && record.extra.get("recording").is_some_and(Value::is_object);
                 facts.media_sizes.insert(
                     src.clone(),
                     MediaSize {
@@ -519,15 +634,149 @@ fn add_media_facts(svc: &AgentService, doc: &Document, facts: &mut CheckFacts) {
                     },
                 );
             }
-            if layer.layer_type == LayerType::Video {
-                add_footage_facts(&src, &record.extra, facts);
+            if is_video {
+                add_footage_facts(
+                    &src,
+                    &record.extra,
+                    is_screenshot,
+                    record.name.as_deref(),
+                    facts,
+                );
             }
         }
     }
 }
 
-/// The shots and the held-frame pattern the importer measured for a video (kept in its record).
-fn add_footage_facts(src: &str, extra: &BTreeMap<String, Value>, facts: &mut CheckFacts) {
+/// True when a file name identifies a screen recording (`engine/movePicks.js SCREEN_NAME`).
+fn is_screen_name(name: Option<&str>) -> bool {
+    let Some(name) = name else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("screen")
+        || lower.contains("recording")
+        || lower.contains("capture")
+        || lower.contains("screencast")
+    {
+        return true;
+    }
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| word == "rec")
+}
+
+/// True for a word that looks like real text rather than footage stroke texture
+/// (`engine/footage/burned.js wordShaped`).
+fn word_shaped(word: &str) -> bool {
+    let core = word.trim_matches(|c: char| !c.is_alphanumeric());
+    if core.is_empty() {
+        return false;
+    }
+    let has_letter = core.chars().any(char::is_alphabetic);
+    let has_digit = core.chars().any(char::is_numeric);
+    if !has_letter && has_digit {
+        let valid_num = core
+            .chars()
+            .all(|c| c.is_numeric() || matches!(c, '.' | ',' | ':' | '/' | '\'' | '"' | '-'));
+        if !valid_num {
+            return false;
+        }
+        let digits = core.chars().filter(|c| c.is_numeric()).count();
+        let non_stroke = core
+            .chars()
+            .any(|c| matches!(c, '0' | '2' | '3' | '5' | '6' | '8' | '9'));
+        return digits >= 2 && non_stroke;
+    }
+    let joined_ok = core
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '\'' | '\u{2019}' | '-'));
+    if !joined_ok {
+        return false;
+    }
+    let letters: Vec<char> = core.chars().filter(|c| c.is_alphabetic()).collect();
+    if letters.len() < 3 {
+        return false;
+    }
+    let all_latin = letters
+        .iter()
+        .all(|c| c.is_ascii_alphabetic() || matches!(*c as u32, 0x00C0..=0x024F));
+    let has_vowel = core.chars().any(|c| {
+        matches!(
+            c.to_ascii_lowercase(),
+            'a' | 'e'
+                | 'i'
+                | 'o'
+                | 'u'
+                | 'à'
+                | 'á'
+                | 'â'
+                | 'ã'
+                | 'ä'
+                | 'å'
+                | 'æ'
+                | 'è'
+                | 'é'
+                | 'ê'
+                | 'ë'
+                | 'ì'
+                | 'í'
+                | 'î'
+                | 'ï'
+                | 'ò'
+                | 'ó'
+                | 'ô'
+                | 'õ'
+                | 'ö'
+                | 'ø'
+                | 'ù'
+                | 'ú'
+                | 'û'
+                | 'ü'
+        )
+    });
+    if all_latin && !has_vowel {
+        return false;
+    }
+    let thin = core
+        .chars()
+        .filter(|c| matches!(c, 'I' | 'l' | '1' | '|' | '!' | 'i' | 'j' | 'J'))
+        .count();
+    thin * 2 <= core.chars().count()
+}
+
+/// True when a burned-in subtitle line reads as words (`engine/footage/burned.js readsAsWords`).
+fn reads_as_words(text: &str) -> bool {
+    text.split_whitespace().any(word_shaped)
+}
+
+fn parse_box4(value: &Value) -> Option<[f64; 4]> {
+    let arr = value.as_array()?;
+    if arr.len() != 4 {
+        return None;
+    }
+    let mut out = [0.0; 4];
+    for (slot, item) in out.iter_mut().zip(arr) {
+        let v = item.as_f64()?;
+        if !v.is_finite() {
+            return None;
+        }
+        *slot = v;
+    }
+    Some(out)
+}
+
+fn round3(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+/// The shots, holds, clip damage and burned-in text/marks kept on a video's media record.
+fn add_footage_facts(
+    src: &str,
+    extra: &BTreeMap<String, Value>,
+    is_screenshot: bool,
+    name: Option<&str>,
+    facts: &mut CheckFacts,
+) {
     if let Some(shots) = extra
         .get("shots")
         .and_then(|v| serde_json::from_value::<Vec<DetectedShot>>(v.clone()).ok())
@@ -559,6 +808,130 @@ fn add_footage_facts(src: &str, extra: &BTreeMap<String, Value>, facts: &mut Che
                 },
             );
         }
+    }
+    if let Some(damage) = extra
+        .get("damage")
+        .and_then(|v| serde_json::from_value::<ClipDamage>(v.clone()).ok())
+        .filter(|d| d.errors > 0)
+    {
+        facts.media_damage.insert(src.to_string(), damage);
+    }
+    let is_screen = is_screenshot || is_screen_name(name);
+    let mut bt = BurnedTextData::default();
+    if !is_screen {
+        if let Some(marks) = extra
+            .get("footage")
+            .and_then(|f| f.get("marks"))
+            .and_then(Value::as_array)
+        {
+            for mark in marks {
+                if let Some(b) = mark.get("box").and_then(parse_box4)
+                    && !bt.marks.contains(&b)
+                {
+                    bt.marks.push(b);
+                }
+            }
+        }
+        if let Some(burned) = extra.get("burnedText") {
+            if let Some(marks) = burned.get("marks").and_then(Value::as_array) {
+                for mark in marks {
+                    let b = mark
+                        .get("box")
+                        .and_then(parse_box4)
+                        .or_else(|| parse_box4(mark));
+                    if let Some(b) = b
+                        && !bt.marks.contains(&b)
+                    {
+                        bt.marks.push(b);
+                    }
+                }
+            }
+            if let Some(subs) = burned.get("subtitles").and_then(Value::as_array) {
+                let step = burned
+                    .get("step")
+                    .and_then(Value::as_f64)
+                    .filter(|s| s.is_finite() && *s > 0.0)
+                    .unwrap_or(0.0);
+                let reach = (step / 2.0).max(0.125);
+                let mut ranges: Vec<[f64; 2]> = Vec::new();
+                for sub in subs {
+                    if let Some(words) = sub.get("words").and_then(Value::as_str)
+                        && !reads_as_words(words)
+                    {
+                        continue;
+                    }
+                    let (Some(from), Some(to)) = (
+                        sub.get("from")
+                            .and_then(Value::as_f64)
+                            .filter(|v| v.is_finite()),
+                        sub.get("to")
+                            .and_then(Value::as_f64)
+                            .filter(|v| v.is_finite()),
+                    ) else {
+                        continue;
+                    };
+                    let span = [round3((from - reach).max(0.0)), round3(to + reach)];
+                    if let Some(last) = ranges.last_mut()
+                        && span[0] <= last[1]
+                    {
+                        last[1] = last[1].max(span[1]);
+                    } else {
+                        ranges.push(span);
+                    }
+                }
+                bt.subtitle_ranges.extend(ranges);
+            }
+            if let Some(raw_ranges) = burned
+                .get("subtitleRanges")
+                .or_else(|| burned.get("subtitle_ranges"))
+                .and_then(Value::as_array)
+            {
+                for pair in raw_ranges {
+                    if let Some(arr) = pair.as_array()
+                        && arr.len() == 2
+                        && let (Some(a), Some(b)) = (arr[0].as_f64(), arr[1].as_f64())
+                        && a.is_finite()
+                        && b.is_finite()
+                    {
+                        bt.subtitle_ranges.push([a, b]);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(burned) = extra.get("burnedText")
+        && let Some(frames) = burned.get("words").and_then(Value::as_array)
+    {
+        for frame in frames {
+            let Some(t) = frame
+                .get("t")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite())
+            else {
+                continue;
+            };
+            let Some(lines) = frame.get("lines").and_then(Value::as_array) else {
+                continue;
+            };
+            let mut total = 0usize;
+            for line in lines {
+                if let Some(arr) = line.as_array() {
+                    let shaped = arr.get(5).and_then(Value::as_u64).unwrap_or(1);
+                    if shaped == 0 && !is_screen {
+                        continue;
+                    }
+                    if let Some(wc) = arr.get(3).and_then(Value::as_u64) {
+                        total += wc as usize;
+                    }
+                }
+            }
+            if total > 0 {
+                bt.word_counts.push((t, total));
+            }
+        }
+    }
+    if !bt.marks.is_empty() || !bt.subtitle_ranges.is_empty() || !bt.word_counts.is_empty() {
+        facts.burned_text.insert(src.to_string(), bt);
     }
 }
 
@@ -1002,5 +1375,80 @@ mod tests {
         assert!(!style.avoids_by_you);
         assert_eq!(style.quote.as_deref(), Some("fast and punchy"));
         assert_eq!(style.signature_ranges.len(), 2);
+    }
+
+    #[test]
+    fn burned_text_reader_filters_texture_noise_and_screen_recordings() {
+        assert!(!reads_as_words("Iill 11111 lll"));
+        assert!(reads_as_words("Hello world"));
+        assert!(reads_as_words("10:42"));
+        assert!(is_screen_name(Some("demo-screen-capture.mp4")));
+        assert!(!is_screen_name(Some("interview-camera-a.mp4")));
+
+        let mut extra = BTreeMap::new();
+        extra.insert(
+            "footage".to_string(),
+            json!({ "marks": [{ "where": "top-left", "box": [0.02, 0.02, 0.14, 0.06] }] }),
+        );
+        extra.insert(
+            "burnedText".to_string(),
+            json!({
+                "version": 5,
+                "step": 0.25,
+                "read": 4,
+                "marks": [{ "where": "top-right", "box": [0.82, 0.03, 0.15, 0.06], "words": "Site", "frames": 4 }],
+                "subtitles": [
+                    { "from": 1.0, "to": 1.5, "words": "11111 Iill", "box": [0.4, 0.85, 0.2, 0.05] },
+                    { "from": 2.0, "to": 3.0, "words": "Wait for me", "box": [0.35, 0.85, 0.3, 0.06] }
+                ],
+                "words": [
+                    { "t": 1.0, "lines": [[0.5, 0.5, 0.04, 8, "abc", 1], [0.5, 0.6, 0.04, 5, "def", 0]] }
+                ]
+            }),
+        );
+        extra.insert(
+            "damage".to_string(),
+            json!({ "errors": 2, "first": "Invalid NAL", "spans": [{ "start": 3.0, "end": 4.0 }] }),
+        );
+
+        let mut camera = CheckFacts::default();
+        add_footage_facts(
+            "/api/media/cam.mp4",
+            &extra,
+            false,
+            Some("cam.mp4"),
+            &mut camera,
+        );
+        let bt = camera
+            .burned_text
+            .get("/api/media/cam.mp4")
+            .expect("burned");
+        assert_eq!(bt.marks.len(), 2);
+        assert_eq!(bt.subtitle_ranges, vec![[1.875, 3.125]]);
+        assert_eq!(bt.word_counts, vec![(1.0, 8)]);
+        assert_eq!(
+            camera
+                .media_damage
+                .get("/api/media/cam.mp4")
+                .map(|d| d.errors),
+            Some(2)
+        );
+
+        // Screen recordings keep word_counts (including unshaped UI lines) but no marks/subtitles.
+        let mut screen = CheckFacts::default();
+        add_footage_facts(
+            "/api/media/rec.mp4",
+            &extra,
+            true,
+            Some("screen-recording.mp4"),
+            &mut screen,
+        );
+        let sbt = screen
+            .burned_text
+            .get("/api/media/rec.mp4")
+            .expect("screen burned");
+        assert!(sbt.marks.is_empty());
+        assert!(sbt.subtitle_ranges.is_empty());
+        assert_eq!(sbt.word_counts, vec![(1.0, 13)]);
     }
 }

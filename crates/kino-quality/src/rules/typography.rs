@@ -1792,14 +1792,24 @@ pub fn text_load(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
 }
 
 /// `word_load`: new words/sec over 5s and simultaneous words in one frame (`rules/wordLoad.js`).
-pub fn word_load(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
+pub fn word_load(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let (floor, _) = view.readable_floor();
     let texts: Vec<&ViewItem> = view
         .reading_texts()
         .into_iter()
         .filter(|i| i.role.as_deref() != Some("logo") && view.drawn_size(i) + 0.5 >= floor)
         .collect();
-    if texts.is_empty() || view.times.is_empty() {
+    let video_words: Vec<(&ViewItem, &[(f64, usize)])> = view
+        .items
+        .iter()
+        .filter(|i| i.kind == "video" && !i.is_mask)
+        .filter_map(|i| {
+            let src = i.src.as_deref()?;
+            let bt = ctx.burned_text.get(src)?;
+            (!bt.word_counts.is_empty()).then_some((i, bt.word_counts.as_slice()))
+        })
+        .collect();
+    if (texts.is_empty() && video_words.is_empty()) || view.times.is_empty() {
         return Vec::new();
     }
     let step = (view.fps / 10.0).round().max(1.0) as usize;
@@ -1832,6 +1842,35 @@ pub fn word_load(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
                 has_caption = true;
             }
             let key = format!("{}:{}", item.id, txt.trim().to_ascii_lowercase());
+            let known = seen.get(&key).is_some_and(|&prev| prev >= t - 0.5 - 1e-6);
+            seen.insert(key, t);
+            if !known {
+                new_words += wc;
+                if main_id.is_none() {
+                    main_id = Some(item.id.clone());
+                }
+            }
+        }
+        for &(item, counts) in &video_words {
+            if item.samples.opacity[idx] < 0.5
+                || item.samples.blur[idx] > 2.0
+                || covered_at(view, item, idx)
+            {
+                continue;
+            }
+            let Some(layer) = view.layer_of(&item.id) else {
+                continue;
+            };
+            let source_t = kino_anim::media_frame_state(layer, t).source_time;
+            let nearest = counts
+                .iter()
+                .min_by(|a, b| (a.0 - source_t).abs().total_cmp(&(b.0 - source_t).abs()))
+                .filter(|&&(rt, wc)| wc > 0 && (rt - source_t).abs() <= 0.5);
+            let Some(&(_, wc)) = nearest else {
+                continue;
+            };
+            frame_words += wc;
+            let key = format!("f:{}:{wc}", item.id);
             let known = seen.get(&key).is_some_and(|&prev| prev >= t - 0.5 - 1e-6);
             seen.insert(key, t);
             if !known {

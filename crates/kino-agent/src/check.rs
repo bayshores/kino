@@ -681,6 +681,7 @@ pub(crate) struct FixTrial {
     /// Each fix tried and left out: its rule and thing, and why (check's "not applied" lines).
     pub dropped: Vec<(String, Option<String>, DropWhy)>,
     /// The last scene's data check of `document` as it ends.
+    #[allow(dead_code)]
     pub report: Option<CheckReport>,
 }
 
@@ -1530,8 +1531,10 @@ pub async fn handle_check(
     if want_pixels && listen {
         crate::audio_peaks::fill_scene_peaks(svc, &checked_scenes).await;
         crate::heard_speech::measure_scene_levels(svc, &checked_scenes).await;
+        crate::heard_speech::measure_scene_bands(svc, &checked_scenes, &facts.speech).await;
         let scenes: Vec<&Scene> = doc.scenes.iter().collect();
         facts.speech = crate::heard_speech::scene_speech(svc, &doc, state.brief.as_ref(), &scenes);
+        facts.song_bands = crate::heard_speech::scene_song_bands(svc, &scenes, &facts.speech);
     }
 
     // Every rule: each scene's report is kept by revision (data rules, or the full check with
