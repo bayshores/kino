@@ -900,6 +900,7 @@ fn doctor_reports_pass_and_fail_tables_with_actionable_fixes() {
     )
     .unwrap();
 
+    // Good scenario without Node.js installed: kino is native Rust and must pass with zero Node warning.
     let good_cfg = DoctorConfig {
         home: fake_home.clone(),
         data_dir: data_dir.clone(),
@@ -910,13 +911,36 @@ fn doctor_reports_pass_and_fail_tables_with_actionable_fixes() {
         ffprobe_cmd: stub_bin.join("ffprobe").to_string_lossy().into_owned(),
         gifski_cmd: stub_bin.join("gifski").to_string_lossy().into_owned(),
         whisper_cmd: stub_bin.join("whisper-cli").to_string_lossy().into_owned(),
-        node_cmd: stub_bin.join("node").to_string_lossy().into_owned(),
+        node_cmd: stub_bin.join("missing-node").to_string_lossy().into_owned(),
         rustc_cmd: "rustc".to_string(),
     };
 
     let good_report = run_doctor(&good_cfg);
     assert!(good_report.ok, "report={:?}", good_report);
+    let node_check = good_report
+        .checks
+        .iter()
+        .find(|c| c.name == "Node.js")
+        .expect("Node.js check");
+    assert_eq!(node_check.status, CheckStatus::Pass);
+    assert!(node_check.detail.contains("not required by kino"));
+    assert!(node_check.fix.is_none());
+
+    // When Node.js is present, it is reported as optional pass (available for yt-dlp).
+    let mut with_node_cfg = good_cfg.clone();
+    with_node_cfg.node_cmd = stub_bin.join("node").to_string_lossy().into_owned();
+    let with_node_report = run_doctor(&with_node_cfg);
+    let node_present = with_node_report
+        .checks
+        .iter()
+        .find(|c| c.name == "Node.js")
+        .expect("Node.js check");
+    assert_eq!(node_present.status, CheckStatus::Pass);
+    assert!(node_present.detail.contains("v22.14.0"));
+    assert!(node_present.detail.contains("optional"));
+
     let table = format_doctor_report(&good_report);
+    assert!(table.contains("[PASS] Node.js"));
     assert!(table.contains("[PASS] FFmpeg"));
     assert!(table.contains("[PASS] ffprobe"));
     assert!(table.contains("[PASS] Gifski"));
@@ -1268,4 +1292,69 @@ async fn e2e_live_runtime_json_http_routing() {
     assert_eq!(legacy.exit_code, 1);
 
     server_handle.abort();
+}
+
+#[tokio::test]
+async fn skill_fields_reference_lists_all_agent_operations() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .to_path_buf();
+    let fields_text = fs::read_to_string(repo_root.join("skills/kino/references/fields.md"))
+        .expect("read skills/kino/references/fields.md");
+
+    let mut listed = std::collections::BTreeSet::new();
+    for line in fields_text.lines() {
+        if let Some(rest) = line.strip_prefix("- `")
+            && let Some(op) = rest
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .next()
+            && !op.is_empty()
+        {
+            assert!(
+                listed.insert(op.to_string()),
+                "duplicate op entry in skills/kino/references/fields.md: {op}"
+            );
+        }
+    }
+
+    let tmp = TempDir::new("fields-check");
+    let svc = AgentService::open(ServiceConfig::new(tmp.path())).expect("open agent service");
+    let caller = build_caller_context(None, false, "fields-check".to_string());
+    let resp = dispatch_in_process(&svc, ToolVerb::Library, json!({ "topic": "op" }), caller).await;
+    assert!(resp.ok, "library op failed: {:?}", resp);
+    let ops = resp.data["ops"].as_array().expect("ops array");
+    assert!(!ops.is_empty());
+
+    // Internal/shorthand Rust op names exposed in `library {topic:"op"}` that are documented
+    // under parent ops (`compose`, `add_layer`, `variants`) rather than separate `fields.md` rows.
+    const SHORTHAND_OR_INTERNAL: &[&str] = &[
+        "apply_look",
+        "borrow_rhythm",
+        "compose_footage",
+        "deal_deck",
+        "doodle",
+        "hatch",
+        "pen",
+        "splatter",
+        "transition",
+    ];
+
+    let mut missing = Vec::new();
+    for op in ops {
+        let name = op.as_str().expect("op name");
+        if !listed.contains(name) && !SHORTHAND_OR_INTERNAL.contains(&name) {
+            missing.push(name.to_string());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "skills/kino/references/fields.md is missing ops from library: {missing:?}"
+    );
+    assert!(
+        listed.len() >= 95,
+        "expected full edit op sheet in fields.md, found {}",
+        listed.len()
+    );
 }

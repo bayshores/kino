@@ -2,7 +2,7 @@
 
 Every `edit` op on one line: `?` marks a field you may leave out, `|` a choice. One scene needs
 no `scene`. `library {topic:"op", name}` gives an op's full rules and an example that works.
-Made by `npm run skill:fields` from the agent service; do not edit by hand.
+Keep in sync with kino's agent operations (checked by `cargo test -p kino-cli --test cli_tests`).
 
 Contents: Building blocks · Layers · Layout · Text · Animations · Scenes · Components · Media, sound, captions and cues · Project, copies and data · Other
 

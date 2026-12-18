@@ -478,7 +478,7 @@ fn host_thread() -> Result<&'static Sender<Job>, String> {
                 "this kino has no kino-script-host to run scripts (build the app with scripts/package-macos-app.sh)".to_string()
             })?;
             let libs = WkWebViewScriptHost::discover_libs(Some(&root))
-                .unwrap_or_else(|| root.join("dist/script-libraries"));
+                .unwrap_or_else(|| root.join(".local/script-libraries"));
             let config = ScriptHostConfig::new(binary, libs);
             let (tx, rx) = mpsc::channel::<Job>();
             std::thread::Builder::new()

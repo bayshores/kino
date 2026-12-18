@@ -7,8 +7,8 @@
   "keywords": ["motion design", "video", "animation", "mcp"],
   "mcpServers": {
     "kino": {
-      "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/bin/kino.mjs", "mcp"]
+      "command": "kino",
+      "args": ["mcp"]
     }
   }
 }

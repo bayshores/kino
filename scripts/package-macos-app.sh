@@ -24,8 +24,8 @@ Options:
   --out <path>              Output .app bundle path (default: target/bundle/kino.app)
   --skip-build              Reuse existing target/<profile>/kino-app without running cargo
   --skip-script-host        Skip building or bundling Helpers/kino-script-host
-  --bundle-ffmpeg           Copy ffmpeg and ffprobe into Contents/Helpers/
-  --symlink-ffmpeg          Dev-only: symlink ffmpeg and ffprobe (skips strict external-link guarantee)
+  --bundle-ffmpeg           Copy static ffmpeg, ffprobe, and gifski into Contents/Helpers/ (checks otool -L)
+  --symlink-ffmpeg          Dev-only: symlink ffmpeg, ffprobe, and gifski (skips strict external-link guarantee)
   --sign <identity>         Codesign identity (default: "-" for ad-hoc signing)
   --version <ver>           Override CFBundleShortVersionString and CFBundleVersion
   -h, --help                Show this help text
@@ -193,10 +193,9 @@ fi
 
 # The catalogs library and place_sounds read (kino_platform::discover_asset, AssetCatalogs): the
 # sound library (each sound downloads on first use), fonts, moves and the label and lane vectors.
-for catalog in sound-library.json foundry-fonts.json hero-prompt-vectors.json sound-label-vectors.json move-bank.json; do
+for catalog in sound-library.json foundry-fonts.json hero-prompt-vectors.json sound-label-vectors.json move-bank.json music-lane-vectors.json; do
   cp "${REPO_ROOT}/assets/${catalog}" "${RESOURCES_DIR}/${catalog}"
 done
-cp "${REPO_ROOT}/backend/music-lane-vectors.json" "${RESOURCES_DIR}/music-lane-vectors.json"
 
 # The instructions kino copies into each agent's skill folder (Settings > Agents, kino setup)
 mkdir -p "${RESOURCES_DIR}/skills/kino"
@@ -207,16 +206,20 @@ cp "${NOTICES_SRC}" "${RESOURCES_DIR}/THIRD_PARTY_NOTICES.md"
 mkdir -p "${RESOURCES_DIR}/licenses"
 [[ -f "${REPO_ROOT}/LICENSE" ]] && cp "${REPO_ROOT}/LICENSE" "${RESOURCES_DIR}/licenses/LICENSE"
 cp "${NOTICES_SRC}" "${RESOURCES_DIR}/licenses/THIRD_PARTY_NOTICES.md"
-if [[ -d "${REPO_ROOT}/backend/licenses" ]]; then
+if [[ -d "${REPO_ROOT}/assets/licenses" ]]; then
   mkdir -p "${RESOURCES_DIR}/licenses/app"
-  cp -R "${REPO_ROOT}/backend/licenses/." "${RESOURCES_DIR}/licenses/app/"
+  cp -R "${REPO_ROOT}/assets/licenses/." "${RESOURCES_DIR}/licenses/app/"
 fi
 
 if [[ -f "${MCPB_SRC}" ]]; then
   cp "${MCPB_SRC}" "${RESOURCES_DIR}/mcpb-manifest.json"
 fi
 
-# 4. Helpers: kino-script-host (use prebuilt if present, otherwise compile via swiftc)
+# 4. Helpers: kino-script-host (use fresh prebuilt if newer than source, otherwise compile via swiftc)
+HOST_ARCH="$(uname -m)"
+SWIFT_OPT="-O"
+[[ "${PROFILE}" == "debug" ]] && SWIFT_OPT="-Onone"
+
 if [[ "${SKIP_SCRIPT_HOST}" -eq 0 ]]; then
   SCRIPT_HOST_DST="${HELPERS_DIR}/kino-script-host"
   PREBUILT_SCRIPT_HOST=""
@@ -224,7 +227,7 @@ if [[ "${SKIP_SCRIPT_HOST}" -eq 0 ]]; then
     "${REPO_ROOT}/target/${PROFILE}/kino-script-host" \
     "${REPO_ROOT}/.local/macos-tools/helpers/kino-script-host" \
     "${REPO_ROOT}/.local/macos-tools/dist/bin/kino-script-host"; do
-    if [[ -x "${candidate}" ]]; then
+    if [[ -x "${candidate}" ]] && [[ ! -f "${SCRIPT_HOST_SRC}" || "${candidate}" -nt "${SCRIPT_HOST_SRC}" ]]; then
       PREBUILT_SCRIPT_HOST="${candidate}"
       break
     fi
@@ -235,9 +238,6 @@ if [[ "${SKIP_SCRIPT_HOST}" -eq 0 ]]; then
     cp "${PREBUILT_SCRIPT_HOST}" "${SCRIPT_HOST_DST}"
     chmod 755 "${SCRIPT_HOST_DST}"
   elif [[ -f "${SCRIPT_HOST_SRC}" ]] && command -v xcrun >/dev/null 2>&1 && xcrun --find swiftc >/dev/null 2>&1; then
-    HOST_ARCH="$(uname -m)"
-    SWIFT_OPT="-O"
-    [[ "${PROFILE}" == "debug" ]] && SWIFT_OPT="-Onone"
     echo "==> Compiling kino-script-host (${HOST_ARCH}-apple-macos14.0, ${SWIFT_OPT})..."
     xcrun swiftc "${SWIFT_OPT}" \
       -target "${HOST_ARCH}-apple-macos14.0" \
@@ -258,34 +258,82 @@ if [[ "${SKIP_SCRIPT_HOST}" -eq 0 ]]; then
 
   # The libraries a script layer may import (three.js, its model loader, rive.js), with their
   # licenses. Canvas2D scripts run without them; 3D and Rive layers need them.
-  SCRIPT_LIBS_SRC="${REPO_ROOT}/dist/script-libraries"
-  if [[ ! -f "${SCRIPT_LIBS_SRC}/three.js" ]] && [[ -d "${REPO_ROOT}/node_modules/three" ]] && command -v node >/dev/null 2>&1; then
-    echo "==> Building the script libraries..."
-    (cd "${REPO_ROOT}" && node backend/script-libraries.mjs)
+  SCRIPT_LIBS_SRC="${REPO_ROOT}/.local/script-libraries"
+  if [[ -x "${SCRIPT_DIR}/fetch-script-libraries.sh" ]]; then
+    if ! bash "${SCRIPT_DIR}/fetch-script-libraries.sh" --check --out "${SCRIPT_LIBS_SRC}" >/dev/null 2>&1; then
+      echo "==> Fetching verified script libraries into ${SCRIPT_LIBS_SRC}..."
+      bash "${SCRIPT_DIR}/fetch-script-libraries.sh" --out "${SCRIPT_LIBS_SRC}" || true
+    fi
   fi
-  if [[ -f "${SCRIPT_LIBS_SRC}/three.js" ]]; then
+  if [[ -x "${SCRIPT_DIR}/fetch-script-libraries.sh" ]] && bash "${SCRIPT_DIR}/fetch-script-libraries.sh" --check --out "${SCRIPT_LIBS_SRC}" >/dev/null 2>&1; then
     rm -rf "${RESOURCES_DIR}/script-libraries"
     cp -R "${SCRIPT_LIBS_SRC}" "${RESOURCES_DIR}/script-libraries"
+  elif [[ -f "${REPO_ROOT}/dist/script-libraries/three.js" ]]; then
+    rm -rf "${RESOURCES_DIR}/script-libraries"
+    cp -R "${REPO_ROOT}/dist/script-libraries" "${RESOURCES_DIR}/script-libraries"
   else
-    echo "warning: dist/script-libraries missing (npm install, then npm run build); 3D and Rive script layers will not draw" >&2
+    echo "warning: .local/script-libraries missing or unverified (run scripts/fetch-script-libraries.sh); 3D and Rive script layers will not draw" >&2
   fi
 fi
 
-# Copy any optional prebuilt macOS Swift helpers if present
+# Bundle the 5 macOS Swift helpers: reuse prebuilt only if newer than Swift source, else compile via swiftc
 for helper in kino-recorder kino-cutout kino-measure kino-frames kino-voice; do
+  HELPER_SRC="${REPO_ROOT}/crates/kino-platform/swift/${helper}.swift"
+  HELPER_DST="${HELPERS_DIR}/${helper}"
+  PREBUILT_HELPER=""
   for candidate in \
     "${REPO_ROOT}/.local/macos-tools/helpers/${helper}" \
     "${REPO_ROOT}/.local/macos-tools/dist/bin/${helper}"; do
-    if [[ -x "${candidate}" ]]; then
-      cp "${candidate}" "${HELPERS_DIR}/${helper}"
-      chmod 755 "${HELPERS_DIR}/${helper}"
-      ln -sf "../../Helpers/${helper}" "${RES_BIN_DIR}/${helper}"
+    if [[ -x "${candidate}" ]] && [[ ! -f "${HELPER_SRC}" || "${candidate}" -nt "${HELPER_SRC}" ]]; then
+      PREBUILT_HELPER="${candidate}"
       break
     fi
   done
+
+  if [[ -n "${PREBUILT_HELPER}" ]]; then
+    echo "==> Copying prebuilt ${helper} from ${PREBUILT_HELPER}"
+    cp "${PREBUILT_HELPER}" "${HELPER_DST}"
+    chmod 755 "${HELPER_DST}"
+  elif [[ -f "${HELPER_SRC}" ]] && command -v xcrun >/dev/null 2>&1 && xcrun --find swiftc >/dev/null 2>&1; then
+    echo "==> Compiling ${helper} (${HOST_ARCH}-apple-macos13.0, ${SWIFT_OPT})..."
+    xcrun swiftc "${SWIFT_OPT}" \
+      -target "${HOST_ARCH}-apple-macos13.0" \
+      -o "${HELPER_DST}" \
+      "${HELPER_SRC}"
+    chmod 755 "${HELPER_DST}"
+  else
+    echo "warning: ${helper} not prebuilt and swiftc unavailable; skipping" >&2
+  fi
+
+  if [[ -x "${HELPER_DST}" ]]; then
+    ln -sf "../../Helpers/${helper}" "${RES_BIN_DIR}/${helper}"
+  fi
 done
 
-# 5. Optional FFmpeg & FFprobe bundling (--bundle-ffmpeg)
+# 5. Optional FFmpeg, FFprobe, and Gifski bundling (--bundle-ffmpeg) + ONNX Runtime dylib
+verify_system_only_dylibs() {
+  local bin_path="$1"
+  local label="$2"
+  local bad_deps=""
+  while IFS= read -r dep; do
+    [[ -z "${dep}" ]] && continue
+    case "${dep}" in
+      /usr/lib/*|/System/Library/*|/System/Cryptexes/App/usr/lib/*|/System/Volumes/Preboot/Cryptexes/OS/usr/lib/*|@executable_path/*|@loader_path/*|@rpath/*)
+        ;;
+      *)
+        bad_deps+="${dep}"$'\n'
+        ;;
+    esac
+  done < <(xcrun otool -L "${bin_path}" | tail -n +2 | awk '{ print $1 }')
+
+  if [[ -n "${bad_deps}" ]]; then
+    echo "error: ${label} (${bin_path}) links against non-system dylibs:" >&2
+    printf '%s' "${bad_deps}" >&2
+    echo "hint: build static macOS media tools with 'scripts/build-macos-tools.sh --build' (or use --symlink-ffmpeg for local dev only)" >&2
+    exit 1
+  fi
+}
+
 find_media_tool() {
   local tool="$1"
   for candidate in \
@@ -307,6 +355,7 @@ if [[ "${BUNDLE_FFMPEG}" -eq 1 ]]; then
       if [[ "${SYMLINK_FFMPEG}" -eq 1 ]]; then
         ln -sf "${TOOL_PATH}" "${HELPERS_DIR}/${tool}"
       else
+        verify_system_only_dylibs "${TOOL_PATH}" "${tool}"
         cp "${TOOL_PATH}" "${HELPERS_DIR}/${tool}"
         chmod 755 "${HELPERS_DIR}/${tool}"
       fi
@@ -316,9 +365,50 @@ if [[ "${BUNDLE_FFMPEG}" -eq 1 ]]; then
       exit 1
     fi
   done
+
+  if GIFSKI_PATH="$(find_media_tool gifski)"; then
+    if [[ "${SYMLINK_FFMPEG}" -eq 1 ]]; then
+      ln -sf "${GIFSKI_PATH}" "${HELPERS_DIR}/gifski"
+    else
+      verify_system_only_dylibs "${GIFSKI_PATH}" "gifski"
+      cp "${GIFSKI_PATH}" "${HELPERS_DIR}/gifski"
+      chmod 755 "${HELPERS_DIR}/gifski"
+    fi
+    ln -sf "../../Helpers/gifski" "${RES_BIN_DIR}/gifski"
+  else
+    echo "warning: gifski not found; GIF export will fall back to FFmpeg" >&2
+  fi
+
+  if [[ "${SYMLINK_FFMPEG}" -eq 0 ]]; then
+    if [[ -d "${REPO_ROOT}/.local/macos-tools/dist/licenses" ]]; then
+      cp -R "${REPO_ROOT}/.local/macos-tools/dist/licenses/." "${RESOURCES_DIR}/licenses/"
+    fi
+    if [[ -d "${REPO_ROOT}/.local/macos-tools/dist/sources" ]]; then
+      mkdir -p "${RESOURCES_DIR}/sources"
+      cp -R "${REPO_ROOT}/.local/macos-tools/dist/sources/." "${RESOURCES_DIR}/sources/"
+    fi
+  fi
 fi
 
-# 6. Code signing (sign nested Mach-O helpers first, then deep-sign the .app bundle)
+# Optional ONNX Runtime dynamic library (Contents/Frameworks/libonnxruntime.dylib) when provided
+# locally via KINO_ORT_DYLIB_PATH or .local/macos-tools/dist/lib/libonnxruntime.dylib.
+ORT_DYLIB_SRC=""
+for candidate in \
+  "${KINO_ORT_DYLIB_PATH:-}" \
+  "${REPO_ROOT}/.local/macos-tools/dist/lib/libonnxruntime.dylib"; do
+  if [[ -n "${candidate}" && -f "${candidate}" ]]; then
+    ORT_DYLIB_SRC="${candidate}"
+    break
+  fi
+done
+if [[ -n "${ORT_DYLIB_SRC}" ]]; then
+  echo "==> Bundling libonnxruntime.dylib from ${ORT_DYLIB_SRC}"
+  mkdir -p "${CONTENTS_DIR}/Frameworks"
+  cp "${ORT_DYLIB_SRC}" "${CONTENTS_DIR}/Frameworks/libonnxruntime.dylib"
+  chmod 755 "${CONTENTS_DIR}/Frameworks/libonnxruntime.dylib"
+fi
+
+# 6. Code signing (sign nested Mach-O helpers and Frameworks first, then deep-sign the .app bundle)
 sign_item() {
   local target="$1"
   local deep_flag="${2:-}"
@@ -339,6 +429,13 @@ sign_item() {
 
 echo "==> Signing ${OUT_PATH} (identity: ${SIGN_IDENTITY})..."
 shopt -s nullglob
+if [[ -d "${CONTENTS_DIR}/Frameworks" ]]; then
+  for fw_file in "${CONTENTS_DIR}/Frameworks"/*.dylib; do
+    if [[ -f "${fw_file}" && ! -L "${fw_file}" ]]; then
+      sign_item "${fw_file}"
+    fi
+  done
+fi
 for helper_file in "${HELPERS_DIR}"/*; do
   if [[ -f "${helper_file}" && ! -L "${helper_file}" ]]; then
     sign_item "${helper_file}"

@@ -76,11 +76,11 @@ impl HelperKind {
     /// Relative path to the helper's Swift source file in the repository.
     pub fn swift_source_relpath(self) -> &'static str {
         match self {
-            Self::Recorder => "backend/recorder/kino-recorder.swift",
-            Self::Cutout => "backend/cutout/kino-cutout.swift",
-            Self::Measure => "backend/measure/kino-measure.swift",
-            Self::Frames => "backend/frames/kino-frames.swift",
-            Self::Voice => "backend/voice/kino-voice.swift",
+            Self::Recorder => "crates/kino-platform/swift/kino-recorder.swift",
+            Self::Cutout => "crates/kino-platform/swift/kino-cutout.swift",
+            Self::Measure => "crates/kino-platform/swift/kino-measure.swift",
+            Self::Frames => "crates/kino-platform/swift/kino-frames.swift",
+            Self::Voice => "crates/kino-platform/swift/kino-voice.swift",
         }
     }
 }
@@ -1502,5 +1502,23 @@ done
             .with(MeasureJobs::FACES)
             .with(MeasureJobs::PEOPLE);
         assert_eq!(jobs.bits(), 1 | 2 | 8 | 16 | 32);
+    }
+
+    #[test]
+    fn all_swift_helper_sources_live_under_kino_platform_swift() {
+        let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root")
+            .to_path_buf();
+        for kind in HelperKind::ALL {
+            let rel = kind.swift_source_relpath();
+            assert!(
+                rel.starts_with("crates/kino-platform/swift/"),
+                "{rel} should live under crates/kino-platform/swift/"
+            );
+            let full = workspace_root.join(rel);
+            assert!(full.is_file(), "missing Swift source: {}", full.display());
+        }
     }
 }
