@@ -80,7 +80,7 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
   (the app's What's new).
 - When a tool or op changes, update `skills/kino/SKILL.md` and `skills/kino/references/fields.md`
   in the same change and keep its examples runnable (checked by `.github/workflows/ci.yml` and
-  `kino-agent` op-sheet sync tests).
+  `kino-cli` op-sheet sync tests).
 - Agent answers stay small: the tool list within its 5,800-token budget (`kino-mcp` tests), no
   answer over 8k tokens.
 - Never run `kino setup` against a real home folder or real agent configs: use `--dry-run`, stub

@@ -103,7 +103,7 @@ All bundled and built-in catalog fonts are licensed under the **SIL Open Font Li
 - **README demo clips** (`docs/demos/ride.gif` and `docs/demos/reel.gif`): incorporate stock video
   clips from Mixkit (https://mixkit.co) under the Mixkit Stock Video Free License. These two demo
   GIFs are excluded from kino's AGPL-3.0 license and may not be redistributed as standalone stock.
-- **Test fixtures** (not shipped in the Mac app): Sintel trailer clip (Copyright Blender Foundation,
-  CC BY 3.0, [tests/fixtures/footage/SOURCES.md](tests/fixtures/footage/SOURCES.md)), LibriSpeech
-  speech clip (CC BY 4.0, [tests/fixtures/speech/SOURCES.md](tests/fixtures/speech/SOURCES.md)),
-  and Rive animation fixture (MIT, [tests/fixtures/rive/SOURCES.md](tests/fixtures/rive/SOURCES.md)).
+- **Test fixtures** (not shipped in the Mac app): Rive animation fixture (MIT,
+  [assets/test-fixtures/rive/SOURCES.md](assets/test-fixtures/rive/SOURCES.md)) and Noto Sans Hebrew
+  test font (SIL OFL-1.1,
+  [assets/test-fixtures/fonts/noto-sans-hebrew-LICENSE.txt](assets/test-fixtures/fonts/noto-sans-hebrew-LICENSE.txt)).

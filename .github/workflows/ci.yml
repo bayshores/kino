@@ -147,18 +147,31 @@ jobs:
                       if pkg == "kino-ui" and dep == "kino-app":
                           errors.append("Layer violation: kino-ui must not depend on kino-app")
 
-          # 3. Verify skills/kino/SKILL.md relative links resolve to real files.
-          skill_path = pathlib.Path("skills/kino/SKILL.md")
-          if not skill_path.exists():
-              errors.append("Missing skills/kino/SKILL.md")
-          else:
-              skill_text = skill_path.read_text(encoding="utf-8")
-              for target in re.findall(r"\[[^\]]+\]\(([^)#]+)", skill_text):
+          # 3. Verify relative markdown links resolve to real files in core docs and SKILL.md.
+          doc_files = [
+              "skills/kino/SKILL.md",
+              "README.md",
+              "AGENTS.md",
+              "THIRD_PARTY_NOTICES.md",
+              "docs/code-map.md",
+              "docs/rust-architecture.md",
+              "docs/connect-an-agent.md",
+              "docs/running.md",
+              "docs/bundled-tools.md",
+              "docs/testing.md",
+          ]
+          for doc in doc_files:
+              doc_path = pathlib.Path(doc)
+              if not doc_path.exists():
+                  errors.append(f"Missing required doc: {doc}")
+                  continue
+              doc_text = doc_path.read_text(encoding="utf-8")
+              for target in re.findall(r"\[[^\]]+\]\(([^)#]+)", doc_text):
                   if target.startswith(("http://", "https://", "mailto:")):
                       continue
-                  resolved = (skill_path.parent / target).resolve()
+                  resolved = (doc_path.parent / target).resolve()
                   if not resolved.exists():
-                      errors.append(f"Broken link in skills/kino/SKILL.md: {target}")
+                      errors.append(f"Broken link in {doc}: {target}")
 
           if errors:
               print("Repo rules guard failed:")
