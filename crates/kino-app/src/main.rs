@@ -430,7 +430,7 @@ fn build_app_menus() -> Vec<Menu> {
         Menu {
             name: "File".into(),
             items: vec![
-                MenuItem::action("All Projects", GoProjects),
+                MenuItem::action("All Videos", GoProjects),
                 MenuItem::separator(),
                 MenuItem::action("Render / Export", StartRender),
                 MenuItem::separator(),
@@ -441,7 +441,7 @@ fn build_app_menus() -> Vec<Menu> {
         Menu {
             name: "Edit".into(),
             items: vec![
-                MenuItem::action("Undo Last Edit", UndoTurn),
+                MenuItem::action("Undo", UndoTurn),
                 MenuItem::action("Redo", RedoTurn),
                 MenuItem::separator(),
                 MenuItem::os_action("Cut", CutText, OsAction::Cut),
@@ -459,12 +459,12 @@ fn build_app_menus() -> Vec<Menu> {
                 MenuItem::action("Add a Tool", OpenTools),
                 MenuItem::separator(),
                 MenuItem::action("Toggle Timeline", ToggleTimeline),
-                MenuItem::action("Toggle Drawer", ToggleDrawer),
+                MenuItem::action("Show/Hide Notes", ToggleDrawer),
                 MenuItem::action("Toggle Dark / Light Theme", ToggleTheme),
                 MenuItem::separator(),
                 MenuItem::action("Keyboard Shortcuts", ToggleShortcuts),
                 MenuItem::separator(),
-                MenuItem::action("Enter or Exit Full Screen", ToggleFullScreen),
+                MenuItem::action("Toggle Full Screen", ToggleFullScreen),
             ],
             disabled: false,
         },
@@ -475,7 +475,7 @@ fn build_app_menus() -> Vec<Menu> {
                 MenuItem::action("Step Back", StepBack),
                 MenuItem::action("Step Forward", StepForward),
                 MenuItem::separator(),
-                MenuItem::action("Follow Agent", ToggleFollowAgent),
+                MenuItem::action("Follow Edits", ToggleFollowAgent),
             ],
             disabled: false,
         },

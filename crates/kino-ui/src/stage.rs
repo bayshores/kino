@@ -937,7 +937,7 @@ fn render_material_board(
             .filter(|w| !w.is_empty())
             .copied()
             .collect::<Vec<_>>()
-            .join(" · ");
+            .join(", ");
         cards.push(MaterialCard {
             title: found.title.clone(),
             detail,
@@ -950,7 +950,7 @@ fn render_material_board(
             .filter(|w| !w.is_empty())
             .copied()
             .collect::<Vec<_>>()
-            .join(" · ");
+            .join(", ");
         cards.push(MaterialCard {
             title: media.name.clone(),
             detail,
@@ -1290,9 +1290,9 @@ fn render_pin_spot_overlay(
         .inset_0()
         .cursor_crosshair()
         .aria_label(if state.pointed_spot.is_some() {
-            "Pinned spot. Click again to remove it, or elsewhere to move it".to_string()
+            "Pinned spot. Click again to clear, or click elsewhere to move.".to_string()
         } else {
-            "Click the picture to pin the note".to_string()
+            "Click the frame to pin this note".to_string()
         })
         .on_mouse_down(MouseButton::Left, move |event, _window, cx| {
             let Some(bounds) = last_bounds.get() else {
@@ -2104,7 +2104,7 @@ fn render_redo_popover(
 ) -> gpui::Stateful<Div> {
     let t = progress.clamp(0.0, 1.0);
     let ts = format_short_time(state.playhead_secs);
-    let reasons = ["Off beat", "Too slow", "Wrong vibe", "New take"];
+    let reasons = ["Off beat", "Too slow", "Wrong feel", "New take"];
 
     let mut chips = div()
         .flex()
@@ -2137,7 +2137,7 @@ fn render_redo_popover(
     chips = chips.child(
         crystal_button(
             "stage-redo-say-why",
-            "Say why...",
+            "Write a note...",
             CrystalTone::Amber,
             34.0,
             theme,

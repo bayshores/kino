@@ -1528,10 +1528,10 @@ fn chosen_effort(state: &AppState, app: &str) -> Option<String> {
         .find(|level| level == saved)
 }
 
-/// A level as the menu shows it: `xhigh` is XHigh, others start with a capital.
+/// A level as the menu shows it: `xhigh` is Extra high, others start with a capital.
 fn effort_label(level: &str) -> String {
     if level == "xhigh" {
-        return "XHigh".to_string();
+        return "Extra high".to_string();
     }
     let mut chars = level.chars();
     chars
@@ -1776,7 +1776,7 @@ const AGENT_MENU_H: f32 = 310.0;
 /// The effort row's height, kept even for an app with no choice of effort.
 const AGENT_EFFORT_H: f32 = 54.0;
 
-/// The row under the effort levels for the "Watches your video and audio" note.
+/// The row under the effort levels for the "Can view video and audio" note.
 const AGENT_NOTE_H: f32 = 20.0;
 
 /// The agent apps with models of their own, by settings key, with the name the menu uses.
@@ -2797,7 +2797,7 @@ fn render_active_popover(
                             h(StageEvent::OpenMcpSettings);
                         }
                     })
-                    .child("Connect external agent (MCP)"),
+                    .child("Set up another agent..."),
             );
 
             // The pointed-at app's models sit on the left, so the app list never moves under
@@ -2864,7 +2864,7 @@ fn render_active_popover(
                             .opacity(t)
                             .text_size(px(11.0))
                             .text_color(palette.ink_muted)
-                            .child("Watches your video and audio")
+                            .child("Can view video and audio")
                     },
                 ));
             Some(

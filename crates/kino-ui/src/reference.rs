@@ -78,11 +78,11 @@ pub fn render_reference(
     };
 
     let status_phrase = if reference.waveform_peaks.is_empty() && reference.measured {
-        "No sound in"
+        "No audio detected"
     } else if reference.waveform_peaks.is_empty() {
-        "Measuring..."
+        "Analyzing audio..."
     } else {
-        "Agent is listening to..."
+        "Listening to reference"
     };
 
     let header = div()

@@ -54,12 +54,6 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
             keys: None,
         },
         PaletteCommand {
-            id: "project",
-            words: "project",
-            hint: "Brief, plan, stops, checks, media, and renders",
-            keys: None,
-        },
-        PaletteCommand {
             id: "checks",
             words: "checks",
             hint: "Quality findings on your video",
@@ -172,7 +166,7 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
         PaletteCommand {
             id: "settings",
             words: "settings",
-            hint: "Appearance, agents, stops, export, storage",
+            hint: "General, agents, video, approvals, advanced",
             keys: Some("Cmd+,"),
         },
         PaletteCommand {
@@ -824,7 +818,7 @@ where
             "Stage",
             &[
                 ("Follow agent", "f"),
-                ("Hold or release agent", "h"),
+                ("Pause or resume agent", "h"),
                 ("Toggle safe area", "s"),
                 ("Toggle alignment grid", "g"),
                 ("Toggle layer bounds", "b"),
@@ -839,9 +833,9 @@ where
                 ("Show or hide notes", "2"),
                 ("Focus timeline", "3"),
                 ("Raw tool calls", "t"),
-                ("Mark timeline changes seen", "l"),
+                ("Mark changes as seen", "l"),
                 ("Review older or newer turn", "[ / ]"),
-                ("Zoom or restore stage", "+ / _"),
+                ("Zoom video", "+ / _"),
                 ("Filter the log", "/"),
                 ("Zoom the timeline", "< / >"),
             ],
@@ -1148,7 +1142,7 @@ where
                         })
                         .child(render_editable_line(
                             &label,
-                            "Label (optional, for example Client review)",
+                            "Label (optional, e.g. Client review)",
                             share_label_focused,
                             theme.fg2,
                             theme,
@@ -1507,7 +1501,7 @@ where
         ))
         .child(switcher_action_row(
             "switcher-all-projects",
-            "All projects",
+            "All videos",
             None,
             theme,
             fonts,

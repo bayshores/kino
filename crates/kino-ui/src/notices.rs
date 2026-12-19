@@ -141,7 +141,7 @@ impl Notices {
             out.push(Notice {
                 kind: NotifyKind::Quiet,
                 title: "kino".into(),
-                body: format!("Agent {} went quiet: {what}", member.index + 1),
+                body: format!("Agent {} finished: {what}", member.index + 1),
             });
         }
         out
@@ -229,7 +229,7 @@ mod tests {
         );
         let quiet = notices.due_quiet(&state, start + QUIET_AFTER);
         assert_eq!(quiet.len(), 1);
-        assert_eq!(quiet[0].body, "Agent 1 went quiet: made the title");
+        assert_eq!(quiet[0].body, "Agent 1 finished: made the title");
         assert!(
             notices
                 .due_quiet(&state, start + QUIET_AFTER * 2)

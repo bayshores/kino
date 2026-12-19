@@ -328,7 +328,7 @@ fn render_span_indicator(
                     .text_size(px(Geometry::TEXT_MONO_CHIP))
                     .text_color(theme.fg1)
                     .child(format!(
-                        "Decides {} to {}",
+                        "Applies to {} to {}",
                         format_precise_short_time(start),
                         format_precise_short_time(end)
                     ))
@@ -934,7 +934,7 @@ fn render_question_round(
         .child(
             crystal_button(
                 "decision-q-your-call",
-                "Your call",
+                "Let Agent decide",
                 CrystalTone::Neutral,
                 Geometry::BTN_H,
                 theme,
@@ -1414,7 +1414,7 @@ fn render_blind_compare(
     let both_bad_cb = on_event.cloned();
     let both_bad_btn = crystal_button(
         "compare-both-bad",
-        "Both bad",
+        "Neither",
         CrystalTone::Neutral,
         Geometry::BTN_H,
         theme,

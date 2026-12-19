@@ -56,7 +56,7 @@ pub static STUDIO_TOOLS: [StudioTool; 12] = [
     tool!(
         "3d",
         "3D scene",
-        "Lit product hero, camera moves and 3D models",
+        "3D objects, lighting, and camera moves",
         18
     ),
     tool!(
@@ -90,16 +90,11 @@ pub static STUDIO_TOOLS: [StudioTool; 12] = [
         "Animated graphics, icons and characters",
         20
     ),
-    tool!(
-        "hand-drawn",
-        "Hand-drawn",
-        "Ink illustration and sketch, drawn on",
-        24
-    ),
+    tool!("hand-drawn", "Hand-drawn", "Ink and sketch animations", 24),
     tool!(
         "transitions",
         "Transitions",
-        "Light and wipes between shots",
+        "Wipes, fades, and light transitions",
         17
     ),
     tool!("color", "Color grade", "Film color look and grain", 20),

@@ -925,7 +925,7 @@ where
             let words = if plan.current.is_empty() {
                 format!("Step {step_no} of {}", plan.total)
             } else {
-                format!("Step {step_no} of {} · {}", plan.total, plan.current)
+                format!("Step {step_no} of {}: {}", plan.total, plan.current)
             };
             label_row = label_row.child(
                 div()
@@ -1071,7 +1071,7 @@ where
     if hidden > 0 || (open && steps.len() > shown) {
         let id = list_id.to_string();
         let words = if open {
-            "Fewer".to_string()
+            "Show less".to_string()
         } else {
             format!("+{hidden} earlier")
         };
@@ -1124,7 +1124,7 @@ where
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_color(quiet_ink(theme))
-                    .child(format!(" · {}", step.detail)),
+                    .child(format!(": {}", step.detail)),
             );
         }
         let mut row = div()
@@ -1353,7 +1353,7 @@ where
         );
 
     if !msg.work_steps.is_empty() {
-        // A finished reply folds its steps into one chip ("14 steps · 3 min"); a click opens them.
+        // A finished reply folds its steps into one chip ("14 steps, 3 min"); a click opens them.
         let open = open_steps.contains(&msg.id);
         let total = msg.work_steps.len();
         let mut words = format!("{total} {}", if total == 1 { "step" } else { "steps" });
@@ -1361,12 +1361,12 @@ where
         if let (Some(first), Some(last)) = (times.iter().min(), times.iter().max()) {
             let mins = (last - first) / 60_000;
             if mins >= 1 {
-                words.push_str(&format!(" · {mins} min"));
+                words.push_str(&format!(", {mins} min"));
             }
         }
         let failed = msg.work_steps.iter().filter(|s| s.failed).count();
         if failed > 0 {
-            words.push_str(&format!(" · {failed} failed"));
+            words.push_str(&format!(", {failed} failed"));
         }
         let msg_id = msg.id.clone();
         let on_toggle = on_event.clone();
@@ -1477,7 +1477,7 @@ where
         note_chip(if always { 1 } else { 0 }, theme, fonts)
             .id(SharedString::from(format!("note-always-{id}")))
             .role(gpui::Role::Switch)
-            .aria_label("Always")
+            .aria_label("Keep rule")
             .aria_description("Keep this note for every later edit")
             .aria_toggled(if always {
                 gpui::Toggled::True
@@ -1496,7 +1496,7 @@ where
                     cx,
                 );
             })
-            .child("Always"),
+            .child("Keep rule"),
     );
 
     let answer = |key: &str, label: &'static str, primary: bool, action: NoteActionKind| {
@@ -1542,7 +1542,7 @@ where
     row
 }
 
-/// A small quiet label over a card ("Stopped", "Material").
+/// A small quiet label over a card ("Blocked edit", "Missing media").
 fn card_label(text: &'static str, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
     div()
         .font_family(fonts.display.clone())
@@ -1576,7 +1576,7 @@ fn render_stopped_card<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let let_label = SharedString::from(format!("Let {}", item.agent));
+    let let_label = SharedString::from("Allow edit");
     let button = |key: &str, label: SharedString, keep: bool| {
         let on_answer = on_event.clone();
         let id = item.id.clone();
@@ -1600,7 +1600,7 @@ where
         })
     };
     answer_card(theme)
-        .child(card_label("Stopped", theme, fonts))
+        .child(card_label("Blocked edit", theme, fonts))
         .child(
             div()
                 .text_size(px(13.5))
@@ -1621,13 +1621,13 @@ where
                 .flex_row()
                 .flex_wrap()
                 .gap(px(6.0))
-                .child(button("keep", "Keep it".into(), true))
+                .child(button("keep", "Keep".into(), true))
                 .child(button("let", let_label, false)),
         )
 }
 
 /// What the material cannot give the video: ready answers (the recommended one first),
-/// "I have it" and "Do without"; once answered, the answer as a chip.
+/// "I'll add it" and "Skip it"; once answered, the answer as a chip.
 fn render_need_card<F>(
     need: &MaterialNeed,
     theme: &KinoTheme,
@@ -1638,7 +1638,7 @@ where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let mut card = answer_card(theme)
-        .child(card_label("Material", theme, fonts))
+        .child(card_label("Missing media", theme, fonts))
         .child(
             div()
                 .text_size(px(13.5))
@@ -1744,8 +1744,8 @@ where
             .flex_row()
             .flex_wrap()
             .gap(px(6.0))
-            .child(plain("have", "I have it", "have"))
-            .child(plain("drop", "Do without", "drop")),
+            .child(plain("have", "I'll add it", "have"))
+            .child(plain("drop", "Skip it", "drop")),
     )
 }
 
@@ -1765,7 +1765,7 @@ where
         Some((start, end)) if input.comment_on_frame => crate::timeline::range_label(start, end),
         // A spot clicked on the picture: the note is pinned there.
         _ if input.comment_on_frame && state.pointed_spot.is_some() => {
-            format!("{} pin", format_short_time(state.playhead_secs))
+            format!("Pinned {}", format_short_time(state.playhead_secs))
         }
         _ => format_short_time(state.playhead_secs),
     };
@@ -2461,7 +2461,7 @@ where
     let mut section = div()
         .id("studying")
         .role(gpui::Role::Group)
-        .aria_label("Studying")
+        .aria_label("References")
         .w_full()
         .flex_shrink_0()
         .px(px(if matte { PANEL_INSET } else { 14.0 }))
@@ -2476,7 +2476,7 @@ where
                 .text_size(px(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg2)
-                .child("Studying"),
+                .child("References"),
         );
     for saved in &studying.saved {
         let picture = saved.strip_path.as_deref().and_then(strip_picture);
@@ -2606,7 +2606,7 @@ where
         .border_color(theme.line_soft.opacity(0.6))
 }
 
-/// A found sound's Use or No: kept as the person's sound taste. The marked one takes a quiet
+/// A found sound's Use or Skip: kept as the person's sound taste. The marked one takes a quiet
 /// fill that eases in (still under reduced motion); pressing it again marks it again. Tab
 /// reaches it and Return presses it; focused from the keyboard it shows the text fields' focus
 /// color as a ring (`input_border_color`), drawn at once, so reduced motion changes nothing.
@@ -2622,7 +2622,7 @@ where
     let (word, label) = if used {
         ("use", "Use".to_string())
     } else {
-        ("no", format!("no to {}", found.title))
+        ("no", format!("Skip {}", found.title))
     };
     let on = found.taste == Some(used);
     let id = found.id.clone();
@@ -2636,7 +2636,7 @@ where
         .items_center()
         .text_size(px(11.5))
         .font_weight(FontWeight::MEDIUM)
-        .child(if used { "Use" } else { "No" });
+        .child(if used { "Use" } else { "Skip" });
     div()
         .id(SharedString::from(format!("found-{word}-{}", found.id)))
         .role(gpui::Role::Button)
@@ -3012,7 +3012,7 @@ where
         trailing = trailing.child(
             compact_button(
                 SharedString::from(format!("call-see-{}", call.id)),
-                "See",
+                "View",
                 false,
                 theme,
             )

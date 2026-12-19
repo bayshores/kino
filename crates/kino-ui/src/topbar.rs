@@ -875,7 +875,7 @@ where
         .gap(px(gap))
         .flex_shrink_0();
 
-    // The progress pod eases in and out, so Back to stage slides instead of jumping.
+    // The progress pod eases in and out, so Back to video slides instead of jumping.
     let (pod_tight, pod_theme, on_pod) = (tight || narrow, *theme, on_event.clone());
     right = right.child(presence_keep(
         "topbar-render-in",
@@ -891,7 +891,7 @@ where
     ));
 
     let on_back = on_event.clone();
-    let back_label = if narrow { "Stage" } else { "Back to stage" };
+    let back_label = if narrow { "Video" } else { "Back to video" };
     right = right.child(
         palette
             .pod(theme, "pod-back")

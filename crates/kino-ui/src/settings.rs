@@ -757,7 +757,7 @@ where
                                     .text_size(px(Geometry::TEXT_BODY))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.fg0)
-                                    .child("Dark layer"),
+                                    .child("Background dim"),
                             )
                             .child(
                                 div()
@@ -1541,14 +1541,14 @@ where
                 ),
             ),
             AgentLink::NotConnected => (
-                Some("Ready in kino. Connect for its own app.".to_string()),
+                Some("Works in kino. Connect to use from its app too.".to_string()),
                 button(id, "Connect", true, SettingsEvent::ConnectAgent(client)),
             ),
             AgentLink::NeedsUpdate { why, .. } => (
                 Some(why.clone()),
                 button(id, "Update", true, SettingsEvent::ConnectAgent(client)),
             ),
-            AgentLink::Blocked(why) => (Some(why.clone()), chip("Needs a fix", ChipTone::Error)),
+            AgentLink::Blocked(why) => (Some(why.clone()), chip("Setup issue", ChipTone::Error)),
         };
         card = card.child(setting_row(
             client.label(),
@@ -1579,7 +1579,7 @@ where
         ),
         CommandLink::Taken(path) => (
             Some(format!("Another program is at {}.", path.display())),
-            chip("Name taken", ChipTone::Neutral),
+            chip("Path in use", ChipTone::Neutral),
         ),
     };
     card.child(setting_row(
@@ -1676,13 +1676,13 @@ where
             theme,
         ))
         .child(setting_row(
-            "Shape",
+            "Aspect ratio",
             None,
             segmented_control(shape_items, theme),
             theme,
         ))
         .child(setting_row(
-            "Size",
+            "Resolution",
             None,
             segmented_control(size_items, theme),
             theme,
@@ -1842,8 +1842,8 @@ where
         ),
         (
             "crew-budget",
-            "Add more helpers",
-            "Past the helper limit.",
+            "Extra agents",
+            "Above the parallel agent limit.",
             s.approval_crew_budget.as_str(),
         ),
     ];
@@ -1930,7 +1930,7 @@ where
     );
     let agents_card = card_panel(theme, false)
         .child(setting_row(
-            "Helper agents at once",
+            "Max parallel agents",
             None,
             segmented_control(helper_items, theme),
             theme,
@@ -1972,18 +1972,10 @@ where
     // Ask me first: when a pause is skipped, and how big counts as big.
     let mut ask_card = card_panel(theme, false);
     for (key, title, secs) in [
-        (
-            "board",
-            "Skip the storyboard pause under",
-            s.skip_board_under,
-        ),
-        (
-            "rough",
-            "Skip the rough cut pause under",
-            s.skip_rough_under,
-        ),
-        ("color", "Skip the color pause under", s.skip_color_under),
-        ("sound", "Skip the sound pause under", s.skip_sound_under),
+        ("board", "Skip storyboard review under", s.skip_board_under),
+        ("rough", "Skip rough cut review under", s.skip_rough_under),
+        ("color", "Skip color review under", s.skip_color_under),
+        ("sound", "Skip sound review under", s.skip_sound_under),
     ] {
         ask_card = ask_card.child(setting_row(
             title,
@@ -2011,7 +2003,7 @@ where
     }
     ask_card = ask_card
         .child(setting_row(
-            "Long render means over",
+            "Ask before renders over",
             None,
             step(
                 "appr-frames",
@@ -2022,7 +2014,7 @@ where
             theme,
         ))
         .child(setting_row(
-            "Large import means over",
+            "Ask before imports over",
             None,
             step(
                 "appr-mb",
@@ -2101,7 +2093,7 @@ where
             theme,
         ))
         .child(setting_row(
-            "Memory to leave free",
+            "Free memory reserve",
             None,
             step(
                 "render-mem",
@@ -2355,7 +2347,7 @@ where
         NotifyState::Allowed => {}
         NotifyState::Unavailable => {
             notify_controls = notify_controls.child(badge_chip(
-                "Needs kino.app",
+                "Installed app only",
                 ChipTone::Neutral,
                 theme,
                 fonts,

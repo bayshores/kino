@@ -1021,7 +1021,7 @@ where
     let matte = crate::theme::matte_look();
     // Matte look: the length sits beside the date, so nothing is printed over the picture.
     let meta_text = if matte {
-        format!("{}  \u{b7}  {}", project.updated_label, duration_text)
+        format!("{}, {}", project.updated_label, duration_text)
     } else {
         project.updated_label.clone()
     };
