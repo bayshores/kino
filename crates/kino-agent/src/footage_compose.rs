@@ -999,6 +999,21 @@ fn ids_from_names(ops: &mut [Value], doc: &Document) {
     }
 }
 
+/// The card move (`id` starting `card-`) that a move's "already moves its place or size"
+/// refusal names, as its index in `ops`.
+fn clashing_card_move(ops: &[Value], message: &str) -> Option<usize> {
+    let (before, _) = message.split_once(" already moves its place or size")?;
+    let mut parts = before.rsplit(": ");
+    let layer = parts.next()?;
+    let name = parts.next()?;
+    ops.iter().position(|op| {
+        op["op"] == "move"
+            && op["name"] == name
+            && op["layer"] == layer
+            && op["id"].as_str().is_some_and(|id| id.starts_with("card-"))
+    })
+}
+
 fn staying_of(message: &str) -> Option<f64> {
     let (_, after) = message.split_once(" needs ")?;
     let (number, _) = after.split_once(" s from ")?;
@@ -1428,9 +1443,25 @@ pub(crate) async fn apply(
             )
         });
     }
-    let mut next = run_ops(svc, &working, &state, &scene_id, &ops_list)
-        .await
-        .map_err(|error| format!("compose {{footage}} could not build its plan: {error}"))?;
+    // A card's move that lands on a shot already moving there (a glitch out into its cut, a
+    // push) is left out with a note, so compose never refuses a plan it made itself.
+    let mut next = loop {
+        let error = match run_ops(svc, &working, &state, &scene_id, &ops_list).await {
+            Ok(next) => break next,
+            Err(error) => error,
+        };
+        let Some(at) = clashing_card_move(&ops_list, &error) else {
+            return Err(format!(
+                "compose {{footage}} could not build its plan: {error}"
+            ));
+        };
+        let left_out = ops_list.remove(at);
+        notes.push(format!(
+            "{} on {} left out: that shot already moves there",
+            left_out["name"].as_str().unwrap_or("a card"),
+            left_out["layer"].as_str().unwrap_or("a shot")
+        ));
+    };
     let built_index = next
         .scenes
         .iter()
@@ -2812,6 +2843,18 @@ mod tests {
             status.text
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_card_move_on_an_already_moving_shot_is_found_to_leave_out() {
+        let ops = vec![
+            json!({"op": "move", "name": "punch-in", "id": "pick-punch", "layer": "shot-3"}),
+            json!({"op": "move", "name": "punch-in", "id": "card-punch-in", "layer": "shot-3"}),
+        ];
+        let refusal = "punch-in: shot-3 already moves its place or size from 5.9 to 6.35 s, inside the punch-in (6.1 to 6.95 s); put the punch-in before or after that move, or on another layer.";
+        assert_eq!(super::clashing_card_move(&ops, refusal), Some(1));
+        assert_eq!(super::clashing_card_move(&ops[..1], refusal), None);
+        assert_eq!(super::clashing_card_move(&ops, "fit: too long"), None);
     }
 
     #[tokio::test]
