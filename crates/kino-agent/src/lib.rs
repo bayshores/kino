@@ -2415,7 +2415,7 @@ mod tests {
             &svc,
             json!({ "project": pid, "ops": [
                 { "op": "add_scene", "id": "plain", "background": "#ffffff" },
-                { "op": "recipe", "name": "headline-reveal", "id": "a", "scene": "plain", "at": 0, "text": "First point" },
+                { "op": "recipe", "name": "headline-reveal", "id": "a", "scene": "plain", "at": 0, "look": "editorial", "text": "First point" },
                 { "op": "recipe", "name": "headline-reveal", "id": "b", "scene": "plain", "at": 2, "text": "Second point" },
                 { "op": "recipe", "name": "push", "scene": "plain", "out": "a", "in": "b" },
             ] }),
