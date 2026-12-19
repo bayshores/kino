@@ -24,8 +24,8 @@ use crate::components::{
 };
 use crate::input::render_editable_multiline;
 use crate::motion::{
-    MotionSpec, Spark, entrance, key_fade, mix, presence, spark_canvas, text_swap, tween, tween_on,
-    wipe,
+    MotionSpec, Spark, entrance, key_fade, mix, presence, presence_keep, spark_canvas, text_swap,
+    tween, tween_on, wipe,
 };
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
@@ -560,7 +560,9 @@ pub fn render_new_video_with_motion(
         } else {
             36.0
         };
-    let composer_h = card_h;
+    // The group is placed for the card without its files row. The card eases to `card_h` on its
+    // own (`nv-card-h`), so adding a file grows it downward and nothing above it jumps.
+    let composer_h = CARD_H;
     let chips_h = if avail_w < 660.0 { 76.0 } else { 34.0 };
     let chips_gap = if small_h { 16.0 } else { 30.0 };
 
@@ -1917,9 +1919,7 @@ fn render_prompt_card(
             on_focus_prompt,
         ));
 
-    if let Some(files) = attachments_row(state, palette, on_event) {
-        card = card.child(files.px(px(10.0)));
-    }
+    card = card.child(attachments_row(state, palette, on_event));
 
     let mut chips = div()
         .flex()
@@ -2260,14 +2260,28 @@ fn start_ready(state: &AppState) -> bool {
     !state.new_video_prompt.trim().is_empty() || !state.new_video_attachments.is_empty()
 }
 
+/// The files row of the prompt card. It fades in with the first file and out with the last
+/// (keeping the names it showed), while the card eases its height.
 fn attachments_row(
     state: &AppState,
     palette: DockPalette,
     on_event: Option<&StageEventHandler>,
-) -> Option<Div> {
-    if state.new_video_attachments.is_empty() {
-        return None;
-    }
+) -> crate::motion::PresenceKeep<Vec<String>> {
+    let names =
+        (!state.new_video_attachments.is_empty()).then(|| state.new_video_attachments.clone());
+    let on_event = on_event.cloned();
+    presence_keep("nv-attachments", names, move |names, t| {
+        attachment_chips(&names, palette, on_event)
+            .px(px(10.0))
+            .opacity(t)
+    })
+}
+
+fn attachment_chips(
+    names: &[String],
+    palette: DockPalette,
+    on_event: Option<StageEventHandler>,
+) -> Div {
     let mut row = div()
         .w_full()
         .flex()
@@ -2276,8 +2290,8 @@ fn attachments_row(
         .items_center()
         .gap(px(6.0));
 
-    for (idx, name) in state.new_video_attachments.iter().enumerate() {
-        let cb = on_event.cloned();
+    for (idx, name) in names.iter().enumerate() {
+        let cb = on_event.clone();
         // Each chip fades and rises in once, when its file is added.
         let arrival = ElementId::Name(SharedString::from(format!("nv-att-in-{name}")));
         row = row.child(
@@ -2311,7 +2325,7 @@ fn attachments_row(
             .rise(MotionSpec::ITEM_RISE_PX),
         );
     }
-    Some(row)
+    row
 }
 
 /// Where a prompt-card menu opens: under the card (distance from the top of the stage) or, on a

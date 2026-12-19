@@ -307,11 +307,8 @@ where
             .items_center()
             .font_family(fonts.display.clone())
             .text_size(px(15.0))
-            .font_weight(if is_active {
-                FontWeight::BOLD
-            } else {
-                FontWeight::MEDIUM
-            })
+            // The picked row's bold comes from `state_label` below, which keeps the width.
+            .font_weight(FontWeight::MEDIUM)
             .text_color(fg)
             .cursor_pointer()
             .child(crate::components::control_wash(14.0, false, theme))

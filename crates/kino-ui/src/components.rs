@@ -1243,9 +1243,30 @@ pub fn crystal_button(
     height: f32,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
+    // New words cross-fade and the button eases to their width, so a count or a status that
+    // changes never makes the button (or its neighbors) jump.
+    let label: SharedString = label.into();
+    crystal_button_words(
+        id,
+        crate::motion::text_swap("state-label", label),
+        tone,
+        height,
+        theme,
+    )
+}
+
+/// `crystal_button` with its words built by the caller (for words that change often, such as a
+/// running clock, which must hold their room instead of cross-fading).
+pub fn crystal_button_words(
+    id: impl Into<ElementId>,
+    words: impl IntoElement,
+    tone: CrystalTone,
+    height: f32,
+    theme: &KinoTheme,
+) -> Stateful<Div> {
     let (mat, fg) = crystal_look(tone, theme);
     let tall = height >= Geometry::BTN_PRIMARY_H;
-    let label: SharedString = label.into();
+    let words = words.into_any_element();
     let look_theme = *theme;
 
     div()
@@ -1289,13 +1310,13 @@ pub fn crystal_button(
             "state-ink",
             tone,
             move |old, tone, t| {
-                let mut words = div().child(label);
+                let mut ink = div().child(words);
                 if let Some(old) = old {
                     let from = crystal_look(old, &look_theme).1;
                     let to = crystal_look(tone, &look_theme).1;
-                    words = words.text_color(mix(from, to, t));
+                    ink = ink.text_color(mix(from, to, t));
                 }
-                words
+                ink
             },
         ))
 }

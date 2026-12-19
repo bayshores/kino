@@ -450,6 +450,19 @@ fn field_ids(placeholder: &str) -> (ElementId, ElementId) {
     )
 }
 
+/// A caret in an empty field: it sits over the start of the placeholder and takes no room, so
+/// focusing the field never moves the placeholder words. The parent must be `relative()`.
+fn empty_caret(caret: PulseCaret) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .child(caret)
+}
+
 /// The placeholder words, eased out when typing starts and back in when the field empties.
 /// While the field is empty they sit in the row as before; while they fade out they float over
 /// the typed text from where they were, so the typed text does not move.
@@ -457,7 +470,6 @@ fn fading_placeholder(
     id: ElementId,
     placeholder: &str,
     is_empty: bool,
-    caret_shown: bool,
     color: Hsla,
     single_line: bool,
 ) -> impl IntoElement {
@@ -481,9 +493,8 @@ fn fading_placeholder(
         if is_empty {
             return words_box.flex_1().into_any_element();
         }
-        // The caret (1.5 px) and the row gap (1 px) stood before the words.
-        let left = if caret_shown { 2.5 } else { 0.0 };
-        let overlay = div().absolute().left(px(left)).right_0().top_0();
+        // The words stay where they stood while the field was empty (the caret never took room).
+        let overlay = div().absolute().left_0().right_0().top_0();
         let overlay = if single_line {
             overlay.bottom_0().flex().items_center()
         } else {
@@ -517,13 +528,12 @@ pub fn render_editable_line(
 
     if is_empty {
         if focused {
-            row = row.child(pulse_caret(caret_id, key, theme));
+            row = row.child(empty_caret(pulse_caret(caret_id, key, theme)));
         }
         row = row.child(fading_placeholder(
             placeholder_id,
             placeholder,
             true,
-            focused,
             placeholder_color,
             true,
         ));
@@ -545,7 +555,6 @@ pub fn render_editable_line(
             placeholder_id,
             placeholder,
             false,
-            focused,
             placeholder_color,
             true,
         ));
@@ -574,15 +583,19 @@ pub fn render_editable_multiline(
     let key = text_key(value);
 
     if value.is_empty() {
-        let mut row = div().flex().flex_row().items_center().gap(px(1.0));
+        let mut row = div()
+            .relative()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(1.0));
         if focused {
-            row = row.child(pulse_caret(caret_id, key, theme));
+            row = row.child(empty_caret(pulse_caret(caret_id, key, theme)));
         }
         row = row.child(fading_placeholder(
             placeholder_id,
             placeholder,
             true,
-            focused,
             placeholder_color,
             false,
         ));
@@ -592,7 +605,6 @@ pub fn render_editable_multiline(
         placeholder_id,
         placeholder,
         false,
-        focused,
         placeholder_color,
         false,
     ));

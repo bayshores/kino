@@ -17,13 +17,16 @@ use gpui::{
 };
 
 use crate::components::{
-    CrystalTone, OpticalMaterial, chevron_down_mark, crystal_button, director_notes_mark,
-    export_gate_mark, follow_reticle_mark, liquid_glass_pod, liquid_glass_stage_pod,
-    morphing_glass_control, optical_drop_shadows, optical_surface_backdrop, page_shelter,
-    pause_blades_mark, settings_sliders_mark, stage_edition_mark, theme_half_mark,
+    CrystalTone, OpticalMaterial, chevron_down_mark, crystal_button, crystal_button_words,
+    director_notes_mark, export_gate_mark, follow_reticle_mark, liquid_glass_pod,
+    liquid_glass_stage_pod, morphing_glass_control, optical_drop_shadows, optical_surface_backdrop,
+    page_shelter, pause_blades_mark, settings_sliders_mark, stage_edition_mark, theme_half_mark,
     timeline_tracks_mark,
 };
-use crate::motion::{key_fade, mix, presence, tween, tween_on};
+use crate::motion::{
+    SizeAxis, ease_size, key_fade, mix, presence, presence_keep, presence_w, text_swap, tween,
+    tween_on,
+};
 use crate::new_video::load_stage_theme_assets_by_id;
 use crate::state::{
     ActiveRender, AppScreen, AppState, GoProjects, GoSettings, GoYourVideo, OverlayState,
@@ -38,6 +41,8 @@ const POD_H: f32 = 38.0;
 const CENTER_POD_H: f32 = 44.0;
 /// Pixel-locked width of `[Theme | Settings]` capsule (`5 + 28 + 4 + 28 + 5 = 70px`).
 const UTILITY_POD_W: f32 = 70.0;
+/// Width of the idle Export pod, so it can ease to the progress pod's width.
+const EXPORT_IDLE_W: f32 = 100.0;
 
 /// Adaptive ink palette for topbar pods so Home over dark stage footage uses smoked crystal
 /// with crisp luminous ink in both Dark and Light modes, while editing/secondary screens use
@@ -300,7 +305,7 @@ where
     let right = if is_home {
         render_home_right_pods(state, theme, narrow, gap, palette, on_event)
     } else if is_secondary {
-        render_secondary_right_pods(state, theme, fonts, tight, narrow, gap, palette, on_event)
+        render_secondary_right_pods(state, theme, tight, narrow, gap, palette, on_event)
     } else {
         render_editing_right_pods(state, theme, fonts, tight, gap, palette, on_event)
     };
@@ -335,8 +340,23 @@ where
 
     bar = bar.child(left);
 
+    // The center pod is placed on the window's middle, outside the row, so it stays put however
+    // wide the pills on either side get (Needs you, REC, Export). The wrapper holds no handlers,
+    // so it takes no clicks.
     if let Some(center_el) = center {
-        bar = bar.child(center_el);
+        bar = bar.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .child(center_el),
+        );
     }
 
     bar.child(right).into_any_element()
@@ -427,16 +447,14 @@ where
     };
     let radius = if matte { 7.0 } else { 999.0 };
     // The words: one plain line at rest; while they change, the old words fade out over the
-    // new ones fading in.
-    let words = |text: String| {
-        div()
-            .flex_1()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .text_ellipsis()
-            .whitespace_nowrap()
-            .child(text)
-    };
+    // new ones and the button eases to the new width.
+    let words = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .child(text_swap("switcher-words", title));
 
     div()
         .id("topbar-project-switcher")
@@ -462,25 +480,7 @@ where
         }))
         .child(palette.wash(999.0))
         .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleProjectSwitcher, window, cx))
-        .child(key_fade(
-            "switcher-words",
-            title,
-            move |previous, title, t| match previous.filter(|_| t < 1.0) {
-                None => words(title),
-                Some(previous) => div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .relative()
-                    .child(words(title).opacity(t))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .opacity(1.0 - t)
-                            .child(words(previous)),
-                    ),
-            },
-        ))
+        .child(words)
         .child(chevron_down_mark(palette.fg1))
 }
 
@@ -525,22 +525,26 @@ where
     } else {
         pause_icon_color
     };
-    let pause_btn = morphing_glass_control(
-        "topbar-hold",
-        pause_blades_mark(pause_icon_color, state.held).into_any_element(),
-        pause_label,
-        pause_morph,
-        state.held,
-        pause_tone,
-        82.0,
-        theme,
-    )
-    .h(px(34.0))
-    .min_w(px(34.0))
-    .on_hover(move |hovered, window, cx| {
-        on_pause_hover(TopbarEvent::HoverControl("pause", *hovered), window, cx);
-    })
-    .on_click(move |_, window, cx| on_pause_click(TopbarEvent::ToggleHold, window, cx));
+    // The words slide open and shut with the window size or the held state, not in one jump.
+    let (held, theme_pause) = (state.held, *theme);
+    let pause_btn = tween("topbar-hold-morph", pause_morph, move |morph| {
+        morphing_glass_control(
+            "topbar-hold",
+            pause_blades_mark(pause_icon_color, held).into_any_element(),
+            pause_label,
+            morph,
+            held,
+            pause_tone,
+            82.0,
+            &theme_pause,
+        )
+        .h(px(34.0))
+        .min_w(px(34.0))
+        .on_hover(move |hovered, window, cx| {
+            on_pause_hover(TopbarEvent::HoverControl("pause", *hovered), window, cx);
+        })
+        .on_click(move |_, window, cx| on_pause_click(TopbarEvent::ToggleHold, window, cx))
+    });
 
     // Active Follow edits paints AuroFlow(Sapphire) behind the icon, so ink must be sapphire_ink
     // (crisp white in both Dark and Light modes, never dark accent blue on blue).
@@ -659,7 +663,7 @@ const HOVER_TAG_BOX_W: f32 = 160.0;
 /// A toolbar button with its words in a small tag under it while hovered (`t` 0 to 1).
 /// The button never changes width, so nothing in the row moves under the pointer. The tag is
 /// painted after the page, so the stage below never covers it, and it takes no clicks.
-fn with_hover_tag(button: Stateful<Div>, label: &'static str, t: f32, theme: &KinoTheme) -> Div {
+fn with_hover_tag(button: impl IntoElement, label: &'static str, t: f32, theme: &KinoTheme) -> Div {
     let t = settle(t);
     let wrap = div().relative().flex_shrink_0().child(button);
     if t <= 0.0 {
@@ -833,7 +837,7 @@ where
         if narrow {
             edition_pod = edition_pod.w(px(POD_H));
         } else {
-            edition_pod = edition_pod.child(assets.name);
+            edition_pod = edition_pod.child(text_swap("topbar-edition-name", assets.name));
         }
 
         right = right.child(edition_pod);
@@ -854,7 +858,6 @@ where
 fn render_secondary_right_pods<F>(
     state: &AppState,
     theme: &KinoTheme,
-    fonts: &BundledFonts,
     tight: bool,
     narrow: bool,
     gap: f32,
@@ -872,15 +875,20 @@ where
         .gap(px(gap))
         .flex_shrink_0();
 
-    if let Some(render) = &state.voice.active_render {
-        right = right.child(render_export_pod(
-            Some(render),
-            tight || narrow,
-            theme,
-            fonts,
-            on_event.clone(),
-        ));
-    }
+    // The progress pod eases in and out, so Back to stage slides instead of jumping.
+    let (pod_tight, pod_theme, on_pod) = (tight || narrow, *theme, on_event.clone());
+    right = right.child(presence_keep(
+        "topbar-render-in",
+        state.voice.active_render.clone(),
+        move |render, t| {
+            ease_size(
+                "presence-size",
+                SizeAxis::Width,
+                t,
+                render_export_pod(Some(&render), pod_tight, &pod_theme, on_pod),
+            )
+        },
+    ));
 
     let on_back = on_event.clone();
     let back_label = if narrow { "Stage" } else { "Back to stage" };
@@ -946,23 +954,39 @@ where
     };
     let needs = crystal_button("topbar-needs-bar", label, CrystalTone::Amber, POD_H, theme)
         .on_click(move |_, window, cx| on_needs(TopbarEvent::OpenNeeds, window, cx));
-    right = right.child(presence("topbar-needs-in", needs_count > 0, move |t| {
+    right = right.child(presence_w("topbar-needs-in", needs_count > 0, move |t| {
         needs.when(t < 1.0, |pill| pill.opacity(t))
     }));
 
     let on_stop_rec = on_event.clone();
     let mins = state.recording_elapsed_secs / 60;
     let secs = state.recording_elapsed_secs % 60;
-    let rec = crystal_button(
+    // The clock ticks every second, so it sits in a box that holds its room instead of
+    // cross-fading or nudging the words beside it.
+    let rec_words = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .child("REC")
+        .child(
+            div()
+                .min_w(px(42.0))
+                .flex()
+                .justify_center()
+                .child(format!("{mins:02}:{secs:02}")),
+        )
+        .child("Stop");
+    let rec = crystal_button_words(
         "topbar-recording-stop",
-        format!("REC {mins:02}:{secs:02} Stop"),
+        rec_words,
         CrystalTone::Crimson,
         POD_H,
         theme,
     )
     .font_family(fonts.display.clone())
     .on_click(move |_, window, cx| on_stop_rec(TopbarEvent::StopRecording, window, cx));
-    right = right.child(presence("topbar-rec-in", state.recording, move |t| {
+    right = right.child(presence_w("topbar-rec-in", state.recording, move |t| {
         rec.when(t < 1.0, |pill| pill.opacity(t))
     }));
 
@@ -971,7 +995,6 @@ where
             state.voice.active_render.as_ref(),
             tight,
             theme,
-            fonts,
             on_event.clone(),
         ))
         .child(render_utility_capsule(
@@ -982,17 +1005,17 @@ where
         ))
 }
 
+/// The Export pod: idle glass, or the sapphire progress pod while a render runs. Its width
+/// eases between the two so the pods beside it slide.
 fn render_export_pod<F>(
     active_render: Option<&ActiveRender>,
     tight: bool,
     theme: &KinoTheme,
-    fonts: &BundledFonts,
     on_event: F,
-) -> crate::motion::KeyFade<bool>
+) -> crate::motion::Tween
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let _ = fonts;
     // Idle Export is quiet dark glass; the sapphire body appears only while a render runs.
     let mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
     let idle_mat = OpticalMaterial::LiquidGlass {
@@ -1015,7 +1038,6 @@ where
             .id("topbar-render")
             .relative()
             .h(px(POD_H))
-            .min_w(px(if tight { 64.0 } else { 112.0 }))
             .px(px(14.0))
             .rounded(px(999.0))
             .shadow(optical_drop_shadows(mat, true, theme))
@@ -1073,8 +1095,18 @@ where
             .child(export_gate_mark(theme.fg_mid))
             .child("Export")
     };
-    // When a render starts or ends, the new pod fades in.
-    key_fade("topbar-export-kind", busy, move |previous, _, t| {
-        pod.when(previous.is_some() && t < 1.0, |pod| pod.opacity(t))
+    let width = if !busy {
+        EXPORT_IDLE_W
+    } else if tight {
+        64.0
+    } else {
+        112.0
+    };
+    // When a render starts or ends, the new pod fades in while the width glides.
+    tween("topbar-export-w", width, move |width| {
+        key_fade("topbar-export-kind", busy, move |previous, _, t| {
+            pod.w(px(width))
+                .when(previous.is_some() && t < 1.0, |pod| pod.opacity(t))
+        })
     })
 }
