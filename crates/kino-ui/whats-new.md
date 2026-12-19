@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-18
 
+- Picking an agent keeps its menu open.
 - Approve the storyboard in kino; the agent waits.
 - Project tab removed; Add files is in the menu.
 - Press Esc or click Stop to cancel a running agent.

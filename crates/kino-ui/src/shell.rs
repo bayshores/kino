@@ -3017,9 +3017,12 @@ impl KinoWorkspaceView {
                 self.set_new_video_popover(NewVideoPopover::None);
             }
             StageEvent::SelectNewVideoAgent(agent) => {
+                // The menu stays open on the picked app's models, so its model and effort are
+                // the next click.
+                self.state.new_video_model_app = Some(agent.clone());
                 self.state.settings.selected_agent_app = agent;
-                self.set_new_video_popover(NewVideoPopover::None);
                 self.send_settings_sync();
+                cx.notify();
             }
             StageEvent::OpenMcpSettings => {
                 self.set_new_video_popover(NewVideoPopover::None);
@@ -6999,6 +7002,21 @@ mod tests {
             let shown = v.state.settings.stage_theme_id.clone();
             assert_ne!(shown, "seascape");
             assert_eq!(kept(v), keep(&shown));
+        });
+    }
+
+    #[gpui::test]
+    fn picking_an_agent_keeps_its_menu_open_on_its_models(cx: &mut gpui::TestAppContext) {
+        let mut state = AppState::demo_populated();
+        state.new_video_popover = NewVideoPopover::Agent;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        view.update(cx, |v, cx| {
+            v.handle_stage_event(StageEvent::SelectNewVideoAgent("Codex".into()), cx);
+            assert_eq!(v.state.settings.selected_agent_app, "Codex");
+            assert_eq!(v.state.new_video_popover, NewVideoPopover::Agent);
+            assert_eq!(v.state.new_video_model_app.as_deref(), Some("Codex"));
         });
     }
 
